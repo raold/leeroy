@@ -1,0 +1,128 @@
+From 01fea802f734f1400e8c8c0d507cbee4400dad8a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:04:11 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Keep free bots running out of Rom'ogg's
+ blast
+
+Stub for the tests: the names are there, nothing is held and no order is
+given again.
+---
+ src/Ai/Dungeon/BRC/BRCRules.h      | 35 ++++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 14 ++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h   |  9 ++++++++
+ src/PlayerbotAIConfig.cpp          |  1 +
+ src/PlayerbotAIConfig.h            |  1 +
+ 5 files changed, 60 insertions(+)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index b027db89..20595e92 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -479,6 +479,41 @@ private:
+     std::map<std::uint64_t, Kept> escapes;
+ };
+ 
++// Patch 0108. Killing Spree has no charge effect: its script makes the jumps, so its spell data doesn't show that it
++// takes the rogue to its targets. It is known by its id.
++constexpr std::uint32_t KILLING_SPREE = 51690;
++// A bot that moves but gets nowhere for this many of its updates in a row is ordered to run again.
++constexpr int RUN_ASTRAY = 2;
++// Less than this between two updates is no way made.
++constexpr float RUN_PROGRESS = 0.1f;
++
++// Each bot's run out of one cast: whether it is on its way, how often it was ordered, and which spells were held.
++class EscapeRuns
++{
++public:
++    // One update of a bot that should be running: how far it is from him and from its spot (0 with none).
++    bool Astray(std::uint64_t /*bot*/, Caster /*romogg*/, std::uint32_t /*cast*/, bool /*moving*/, float /*from*/,
++                float /*left*/)
++    {
++        return false;
++    }
++
++    // An order to run was given: which one of the cast it is, 1 for the first.
++    std::uint32_t Ordered(std::uint64_t /*bot*/, Caster /*romogg*/, std::uint32_t /*cast*/) { return 0; }
++
++    // Whether this is the first time in the cast that this spell of the bot's is held.
++    bool FirstHeld(std::uint64_t /*bot*/, Caster /*romogg*/, std::uint32_t /*cast*/, std::uint32_t /*spell*/)
++    {
++        return false;
++    }
++};
++
++inline EscapeRuns& Runs()
++{
++    static EscapeRuns runs;
++    return runs;
++}
++
+ inline EscapeCache& Escapes()
+ {
+     static EscapeCache cache;
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index a8233561..accd8586 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -620,3 +620,17 @@ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position
+     return BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() }) ? BrcRules::MovePlan::Stay
+                                                                                      : BrcRules::MovePlan::Go;
+ }
++
++bool BrcHoldsCharge(Player* /*bot*/, std::string const& /*name*/)
++{
++    return false;
++}
++
++bool BrcSkullcrackerRunAgain(Player* /*bot*/, Creature* /*romogg*/, Position const* /*to*/)
++{
++    return false;
++}
++
++void BrcSkullcrackerRunOrdered(Player* /*bot*/, Creature* /*romogg*/, bool /*moving*/)
++{
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 3fcd921a..4e0ab028 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -76,6 +76,15 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
+ // already; NoPath: its search found no checked way out; Unsearched: it was never searched in this cast. In both of
+ // those the old step-out runs.
+ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to);
++// Patch 0108. The Skullcracker comes and the bot is free: whether a spell of its own (by name) would take it to its
++// target.
++bool BrcHoldsCharge(Player* bot, std::string const& name);
++// Patch 0108. One update of a bot that should be running out of the blast: whether it is not on its way, so its run is
++// to be ordered again whatever the last order's time says. to: its spot, null on the old step-out.
++bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
++// Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
++// moved when it was given.
++void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
+ // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
+ bool BrcBeamMove(Player* bot, Position& to);
+ // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index c05b4d3e..ee782b30 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -320,6 +320,7 @@ bool PlayerbotAIConfig::Initialize()
+     ValithriaAdds = sConfigMgr->GetOption<bool>("Playerbots.ValithriaAdds", true);
+     ValithriaPortalTurns = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortalTurns", true);
+     TocWormSupport = sConfigMgr->GetOption<bool>("Playerbots.TocWormSupport", true);
++    BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
+     RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
+     LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
+ 
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 6591a0e9..9aa20efc 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -113,6 +113,7 @@ public:
+     bool ValithriaAdds;
+     bool ValithriaPortalTurns;
+     bool TocWormSupport;
++    bool BrcSkullcrackerKeepRunning;
+     bool RaidVehicleSupport;
+     bool LichKingMechanics;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;

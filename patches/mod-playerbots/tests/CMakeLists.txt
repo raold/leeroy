@@ -173,6 +173,14 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerSpellListenerScript
     BrcSkullcrackerSpellListener)
 extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerRootListenerScript : public UnitScript"
     BrcSkullcrackerRootListener)
+# Patch 0108: a free bot keeps running. The two checks that refuse a repeated order are playerbots' own.
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsCharge(Player*" BrcHoldsCharge)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerRunAgain(Player*" BrcSkullcrackerRunAgain)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerRunOrdered(Player*" BrcSkullcrackerRunOrdered)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsDuplicateMove(float x, float y, float z)" BrcIsDuplicateMove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsWaitingForLastMove(MovementPriority priority)" BrcIsWaitingForLastMove)
 add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
 target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 add_executable(brc_escape_priority_test BrcEscapePriority.cpp)

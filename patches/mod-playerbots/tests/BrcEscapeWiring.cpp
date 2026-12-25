@@ -2,12 +2,14 @@
 // searched once per bot per cast, on the cast's start or the bot's root dropping. The real functions (BRCTriggers.cpp,
 // BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as 0098's chain wiring test does. The fake
 // path generator refuses a path built on the last one's corridor, as the core's splices it (review I1 on #724).
+// Patch 0108: a free bot keeps running. The checks that refuse a repeated order are playerbots' own, extracted too.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -163,12 +165,98 @@ void Log(char const* filter, std::string const& format, Args const&... args)
 }
 #define LOG_INFO(filter, ...) Log(filter, __VA_ARGS__)
 
+enum SpellEffects : uint32
+{
+    SPELL_EFFECT_SCHOOL_DAMAGE = 2,
+    SPELL_EFFECT_APPLY_AURA = 6,
+    SPELL_EFFECT_LEAP = 29,
+    SPELL_EFFECT_TRIGGER_SPELL = 64,
+    SPELL_EFFECT_CHARGE = 96,
+    SPELL_EFFECT_LEAP_BACK = 138,
+    SPELL_EFFECT_CHARGE_DEST = 149
+};
 struct SpellInfo
 {
     uint32 Id = 0;
     bool root = false;
+    std::set<uint32> effects = {};
     bool HasAura(AuraType type) const { return type == SPELL_AURA_MOD_ROOT && root; }
+    bool HasEffect(SpellEffects effect) const { return effects.count(effect) > 0; }
 };
+// The spells' data, with the effects the client's Spell.dbc gives each (read on 2026-12-25).
+struct SpellMgr
+{
+    std::map<uint32, SpellInfo> spells;
+    SpellInfo const* GetSpellInfo(uint32 id) const
+    {
+        auto const it = spells.find(id);
+        return it == spells.end() ? nullptr : &it->second;
+    }
+};
+SpellMgr spellMgr;
+#define sSpellMgr (&spellMgr)
+
+struct Config
+{
+    uint32 MaxWaitForMove = 5000;  // the default: a repeated order is refused this long
+    bool BrcSkullcrackerKeepRunning = true;
+};
+Config sPlayerbotAIConfig;
+uint32 now = 1000000;
+uint32 getMSTime() { return now; }
+
+// What playerbots keeps of a bot's last move order, as far as its two refusals read it.
+struct WorldPosition
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float GetExactDist(float toX, float toY, float toZ) const
+    {
+        return std::sqrt((x - toX) * (x - toX) + (y - toY) * (y - toY) + (z - toZ) * (z - toZ));
+    }
+};
+struct LastMovement
+{
+    WorldPosition lastMoveShort;
+    uint32 msTime = 0;
+    float lastdelayTime = 0.0f;
+    MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;
+};
+struct LastMovementValue
+{
+    LastMovement held;
+    LastMovement& Get() { return held; }
+    operator LastMovement&() { return held; }
+};
+struct SpellIdValue
+{
+    uint32 id = 0;
+    uint32 Get() const { return id; }
+};
+struct AiObjectContext
+{
+    LastMovementValue lastMovement;
+    SpellIdValue spellId;
+    std::map<std::string, uint32> spells;  // the bot's own, by name
+
+    template <typename T>
+    LastMovementValue* GetValue(std::string const& name)
+    {
+        check(name == "last movement", "the only value without a parameter that the run reads");
+        return &lastMovement;
+    }
+    template <typename T>
+    SpellIdValue* GetValue(std::string const& name, std::string const& param)
+    {
+        check(name == "spell id", "the only value with a parameter that the hold reads");
+        auto const it = spells.find(param);
+        spellId.id = it == spells.end() ? 0 : it->second;
+        return &spellId;
+    }
+};
+#define AI_VALUE(type, name) context->GetValue<type>(name)->Get()
+#define AI_VALUE2(type, name, param) context->GetValue<type>(name, param)->Get()
 struct Spell
 {
     SpellInfo info;
@@ -317,6 +405,9 @@ struct Unit
         return nullptr;
     }
     float GetExactDist2d(Unit const* other) const { return std::hypot(x - other->x, y - other->y); }
+    float GetExactDist2d(Position const* to) const { return std::hypot(x - to->x, y - to->y); }
+    bool moving = false;
+    bool isMoving() const { return moving; }
     Creature* FindNearestCreature(uint32 wanted, float range) const;
     virtual Player* ToPlayer() { return nullptr; }
     virtual Creature* ToCreature() { return nullptr; }
@@ -343,9 +434,11 @@ public:
         return state == BOT_STATE_COMBAT && strategies.count(name) > 0;
     }
     void RequestSpellInterrupt() { ++interrupts; }
+    AiObjectContext* GetAiObjectContext() { return &context; }
 
     std::set<std::string> strategies{ "cata-brc" };
     int interrupts = 0;
+    AiObjectContext context;
 };
 #define GET_PLAYERBOT_AI(object) ((object)->ai)
 
@@ -462,6 +555,21 @@ namespace
 #include "BrcSkullcrackerCastStarts.inc"
 #include "BrcSkullcrackerEscapeNow.inc"
 #include "BrcSkullcrackerEscape.inc"
+#include "BrcHoldsCharge.inc"
+#include "BrcSkullcrackerRunAgain.inc"
+#include "BrcSkullcrackerRunOrdered.inc"
+
+class MovementAction
+{
+public:
+    explicit MovementAction(AiObjectContext* values) : context(values) {}
+    bool IsDuplicateMove(float x, float y, float z);
+    bool IsWaitingForLastMove(MovementPriority priority);
+
+    AiObjectContext* context;
+};
+#include "BrcIsDuplicateMove.inc"
+#include "BrcIsWaitingForLastMove.inc"
 
 // The run action, with its moves recorded.
 struct Move
@@ -471,25 +579,48 @@ struct Move
     float z;
     MovementPriority priority;
 };
-class BrcSkullcrackerRunAction
+class BrcSkullcrackerRunAction : public MovementAction
 {
 public:
-    explicit BrcSkullcrackerRunAction(Player* player) : bot(player) {}
+    explicit BrcSkullcrackerRunAction(Player* player) : MovementAction(player->ai->GetAiObjectContext()), bot(player) {}
     bool Execute(Event event);
+
+    // As MovementAction::MoveTo: refused while playerbots' own checks say the last order still runs; else the bot sets
+    // off, and the order is kept with the time its walk should take.
+    bool Order(float x, float y, float z, MovementPriority priority)
+    {
+        if (IsDuplicateMove(x, y, z) || IsWaitingForLastMove(priority))
+            return false;
+        LastMovement& last = context->lastMovement.held;
+        last.lastMoveShort = { x, y, z };
+        last.msTime = now;
+        last.lastdelayTime = 1000.0f * std::hypot(x - bot->x, y - bot->y) / 7.0f;
+        last.priority = priority;
+        bot->moving = true;
+        return true;
+    }
 
     bool MoveTo(uint32 /*mapId*/, float x, float y, float z, bool /*idle*/, bool /*react*/, bool /*normalOnly*/,
                 bool /*exactWaypoint*/, MovementPriority priority)
     {
+        if (!Order(x, y, z, priority))
+            return false;
         moves.push_back({ x, y, z, priority });
         return true;
     }
-    bool StepOutOf(Position const& /*center*/, float radius)
+    // Straight out on the bot's side, an ordinary combat move as MoveToSpot's.
+    bool StepOutOf(Position const& center, float radius)
     {
+        if (!Order(center.x + (bot->x < center.x ? -radius : radius), bot->y, bot->z,
+                   MovementPriority::MOVEMENT_COMBAT))
+            return false;
         steps.push_back(radius);
         return true;
     }
     bool MoveAway(Unit* /*target*/, float distance)
     {
+        if (IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
+            return false;
         aways.push_back(distance);
         return true;
     }
@@ -767,7 +898,8 @@ int main()
           "a path above lava is no hazard");
     lava.clear();
 
-    // No way out: the search tries all 48, and the old step-out runs.
+    // No way out: the search tries all 48, and the old step-out runs. His next cast comes 35 s later.
+    now += 35000;
     navmesh = [](Player const*, G3D::Vector3 spot) -> std::optional<Way>
     { return Way{ PATHFIND_NOPATH, spot, {}, 0.0f }; };
     int const before = paths;
@@ -811,6 +943,145 @@ int main()
         check(!refused.normal && !refused.level, "then one the core refuses is neither whole nor on the bot's level");
         floors = nullptr;
     }
+
+    // Patch 0108: a free bot keeps running. playerbots refuses an order again for the time the walk should take, and the
+    // same spot for 5 s, whether the bot still moves or not. Every case below is read before the program fails.
+    int failed = 0;
+    auto const expect = [&failed](bool pass, char const* what)
+    {
+        if (pass)
+            return;
+        std::cerr << "brc escape wiring regression (0108): " << what << "\n";
+        ++failed;
+    };
+    auto const lines = [](std::string const& start)
+    {
+        return std::count_if(logged.begin(), logged.end(),
+                             [&start](std::string const& line) { return line.rfind(start, 0) == 0; });
+    };
+    now += 35000;
+    romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+    PlayerbotAI chargerAI;
+    Player charger = Bot(instance, chargerAI, 21, 105.0f);
+    Seat(instance, { &charger });
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    std::string const cast = std::to_string(BrcRules::Escapes().Current(him));
+    std::string const again = "playerbots: brc_escape_again instance=7 bot=21 cast=" + cast;
+    {
+        BrcSkullcrackerRunAction run(&charger);
+        // One of its updates: how long after the last, where it is by then, and whether it moves.
+        auto const update = [&](uint32 ms, float x, bool moves)
+        {
+            now += ms;
+            charger.x = x;
+            charger.moving = moves;
+            return run.Execute(Event());
+        };
+        expect(run.Execute(Event()) && run.moves.size() == 1, "the first order goes");
+        expect(!update(100, 105.7f, true) && !update(100, 106.4f, true) && run.moves.size() == 1,
+               "a bot on its way is left alone");
+        expect(update(800, 108.0f, false) && run.moves.size() == 2 && same(run.moves.back().x, 117.0f),
+               "one that stands still in his reach is ordered again at once, though its walk's time isn't up");
+        expect(LastLog() == again + " order=2 yd=8.00 moving=0", "logged with the order's number and its distance");
+        expect(!update(100, 108.7f, true) && !update(100, 108.7f, true) && update(100, 108.7f, true),
+               "one that moves but gets nowhere is ordered again at the second such update");
+        expect(LastLog() == again + " order=3 yd=8.70 moving=1", "and logged so");
+        expect(!update(100, 108.7f, true), "but never at every update");
+        expect(!update(100, 109.4f, true) && !update(100, 110.1f, true), "on its way again: left alone");
+        std::size_t const moved = run.moves.size();
+        expect(update(3000, 111.0f, false) && run.moves.size() == moved + 1,
+               "its walk's time is up, but the same spot is refused for 5 s: ordered again too");
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        expect(!update(1000, 111.0f, false) && !update(1000, 111.0f, false) && run.moves.size() == moved + 1,
+               "switched off, it stands there until the 5 s are over, as before");
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+        charger.x = 116.5f;
+        std::size_t const all = run.moves.size();
+        expect(!run.Execute(Event()) && run.moves.size() == all, "within a yard of its spot it still stays");
+    }
+    {
+        // Never searched in this cast, so the old step-out: the same, with no spot to get nearer to.
+        PlayerbotAI lateAI;
+        Player late = Bot(instance, lateAI, 22, 114.0f);
+        BrcSkullcrackerRunAction run(&late);
+        expect(run.Execute(Event()) && run.steps.size() == 1, "the step-out goes");
+        now += 300;
+        late.x = 115.0f;
+        expect(!run.Execute(Event()) && run.steps.size() == 1 && run.aways.empty(), "and is left alone on its way");
+        now += 100;
+        late.moving = false;
+        expect(run.Execute(Event()) && run.steps.size() == 2, "it stands still: it steps out again");
+        expect(LastLog() == "playerbots: brc_escape_again instance=7 bot=22 cast=" + cast + " order=2 yd=15.00 moving=0",
+               "logged the same way");
+    }
+    {
+        // Only a spot across him is free: the way there leads past him, and is a way all the same.
+        PlayerbotAI acrossAI;
+        Player across = Bot(instance, acrossAI, 23, 105.0f);
+        Seat(instance, { &across });
+        navmesh = [](Player const*, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (same(spot.x, 83.0f) && same(spot.y, 200.0f))
+                return std::nullopt;
+            return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+        };
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        navmesh = nullptr;
+        BrcSkullcrackerRunAction run(&across);
+        expect(run.Execute(Event()) && run.moves.size() == 1 && same(run.moves[0].x, 83.0f), "it goes across him");
+        for (float x : { 104.3f, 103.6f, 102.9f, 102.2f, 101.5f })
+        {
+            now += 100;
+            across.x = x;
+            run.Execute(Event());
+        }
+        expect(run.moves.size() == 1, "nearer to him, but nearer its spot too: its walk is never started anew");
+        Seat(instance, { &charger });
+    }
+
+    // ... and a free bot casts nothing that takes it to its target while the blow comes: a charge effect (96 or 149) in
+    // the spell's data, or Killing Spree, whose jumps are its script's.
+    spellMgr.spells = {
+        { 54785, { 54785, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_TRIGGER_SPELL } } },
+        { 25275, { 25275, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_TRIGGER_SPELL } } },
+        { 16979, { 16979, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_TRIGGER_SPELL } } },
+        { 3411, { 3411, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_APPLY_AURA } } },
+        { 99001, { 99001, false, { SPELL_EFFECT_CHARGE_DEST } } },  // made up: no class spell of a bot's has it
+        { 51690, { 51690, false, { SPELL_EFFECT_APPLY_AURA } } },
+        { 1953, { 1953, false, { SPELL_EFFECT_LEAP, SPELL_EFFECT_APPLY_AURA } } },
+        { 781, { 781, false, { SPELL_EFFECT_LEAP_BACK } } },
+        { 47809, { 47809, false, { SPELL_EFFECT_SCHOOL_DAMAGE } } },
+    };
+    chargerAI.context.spells = { { "demon charge", 54785 },  { "intercept", 25275 },    { "feral charge - bear", 16979 },
+                                 { "intervene", 3411 },      { "charge to a place", 99001 }, { "killing spree", 51690 },
+                                 { "blink", 1953 },          { "disengage", 781 },      { "shadow bolt", 47809 } };
+    charger.x = 105.0f;
+    std::string const heldNow =
+        "playerbots: brc_charge_held instance=7 bot=21 cast=" + std::to_string(BrcRules::Escapes().Current(him)) +
+        " spell=";
+    for (char const* name :
+         { "demon charge", "intercept", "feral charge - bear", "intervene", "charge to a place", "killing spree" })
+        expect(BrcHoldsCharge(&charger, name), (std::string("held: ") + name).c_str());
+    for (char const* name : { "blink", "disengage", "shadow bolt", "a spell it doesn't have" })
+        expect(!BrcHoldsCharge(&charger, name), (std::string("not held: ") + name).c_str());
+    BrcHoldsCharge(&charger, "demon charge");
+    expect(lines(heldNow + "54785") == 1 && lines(heldNow + "51690") == 1 && lines(heldNow) == 6,
+           "each held spell is logged once a cast, however often it is asked for");
+    charger.x = 130.0f;
+    expect(BrcHoldsCharge(&charger, "demon charge"), "a bot out of the blast isn't taken back into it either");
+    charger.rooted = true;
+    expect(!BrcHoldsCharge(&charger, "demon charge"), "a rooted bot isn't free: nothing of its own is held");
+    charger.rooted = false;
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+    expect(!BrcHoldsCharge(&charger, "demon charge"), "switched off, nothing is held");
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+    romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
+    expect(!BrcHoldsCharge(&charger, "demon charge"), "nor with no Skullcracker coming");
+    romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    std::size_t const before0108 = logged.size();
+    expect(BrcHoldsCharge(&charger, "demon charge") && logged.size() == before0108 + 1, "a new cast logs it again");
+    check(failed == 0, "patch 0108's cases above");
 
     std::cout << "brc escape wiring: ok\n";
     return 0;
