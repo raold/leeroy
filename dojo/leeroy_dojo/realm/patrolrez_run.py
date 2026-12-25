@@ -5,6 +5,10 @@ Each case is an ordinary `brc` run from the entrance, seed 1, level 82, ilvl 245
 run_one. Once the run stands in its instance the case is started. The runner stops the run when the case is over or
 could not be set up. When the party has left the instance the run ends by itself, so that its record says why.
 
+Before them comes the fall watch's control: two damage dealers of one run are killed with `dojo killat`, on the ground
+far under Rom'ogg's room and 15 yd under it. `falls.control` says whether the watch saw both. A fail of it leaves the
+falls bar without data in the whole build.
+
 What a case comes to, over every folder of this build:
     pass, fail   final: it never runs again
     no data      it runs again; twice in a row goes to a person
@@ -25,12 +29,14 @@ stimulus's."""
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import brc_diag, mysql, offline, patrolrez, presence, runs, sets, world
+from . import brc_diag, falls, gates, mysql, offline, patrolrez, presence, runs, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -38,13 +44,16 @@ NAME = "patrolrez"
 KIND = f"dojo-{NAME}"
 TABLE = replace(sets.BRC, label=NAME)
 SEED, LEVEL, ILVL = 1, 82, 245
-CASES = tuple(patrolrez.CASES)
+CONTROL = "control"
+CASES = (CONTROL, *patrolrez.CASES)
+SPOTS = (falls.CONTROL_SPOT, falls.CONTROL_HIGH)
 READ_BACK = "read-back"
 CONF, KEY, JUDGED_S = sets.DC_CONF, sets.PAUSE_KEY, runs.PAUSE_GRACE_S
 SCENARIO_S = 300
 IN_A_ROW = 2  # attempts at a case without data, for a person
 GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
-REFUSALS = ("busy", "no such case", "no such instance")
+REFUSALS = ("busy", "no such case", "no such instance", "bad_spot", "no_player", "not_a_bot", "not_in_a_dungeon",
+            "another_instance", "no_party", "dead")
 ERRORS = ("error", "void_error", "shutdown_error", "limit_error")
 
 
@@ -108,12 +117,12 @@ def _log(layout, name: str) -> list[str]:
     return sets._lines(Path(layout.logs) / name)
 
 
-def _start(layout, instance: int, case: str, note: dict) -> str | None:
-    """Start the case; a reason once the run is of no use. A call that got no answer is made again at the next poll, and
-    two in a row end the session."""
+def _start(layout, command: str, note: dict) -> str | None:
+    """Give a start command; a reason once the run is of no use. One without an answer may have been carried out: the
+    next poll sees its first line, or gives it again. Two in a row end the session."""
     try:
         with world.ra(layout) as client:
-            reply = (client.command(f"dojo patrolrez start {instance} {case}") or "").strip()
+            reply = (client.command(f"dojo {command}") or "").strip()
     except (RaError, OSError):
         if not world.running(layout):
             return None  # the next poll sees it
@@ -121,13 +130,46 @@ def _start(layout, instance: int, case: str, note: dict) -> str | None:
         if note["unanswered"] > 1:
             raise
         return None
-    said = reply.removeprefix("dojo patrolrez: ")
-    if said == "started" or (said == "busy" and note.pop("unanswered", 0)):  # that call did start it
-        note["started"] = True
+    note.pop("unanswered", None)
+    said = reply.removeprefix(f"dojo {command.split()[0]}: ")
+    if said == "started":
         return None
-    note["refused"] = "the case did not start: " + (said if said in REFUSALS else
-                                                    f"an unexpected answer ({len(reply)} chars)")
+    note["refused"] = "it did not start: " + (said if said in REFUSALS else
+                                              f"an unexpected answer ({len(reply)} chars)")
     return note["refused"]
+
+
+def _case_over(layout, case: str, instance: int, run: str, note: dict) -> str | None:
+    steps = patrolrez._own(_log(layout, "Server.log"), patrolrez.STEP, instance)
+    if not steps:
+        return _start(layout, f"patrolrez start {instance} {case}", note)
+    state, why = steps[-1].get("state"), steps[-1].get("why")
+    if state == "failed":
+        return f"{case} could not be set up"
+    return f"{case} is over" if (state, why) == ("done", "none") else None
+
+
+def _control_over(layout, instance: int, run: str, note: dict) -> str | None:
+    """One kill after the other, then a poll's time for the watch to say so."""
+    lines = _log(layout, "Server.log")
+    kills = Counter(f.get("state") for f in gates.raw(lines, falls.KILLAT) if f.get("instance") == str(instance))
+    if kills["failed"]:
+        return "the control could not be set up"
+    if kills["struck"] < kills["placing"]:
+        return None
+    if kills["struck"] == len(SPOTS):
+        if note.get("waited") or falls.control(lines, instance) is None:
+            return "the control is over"
+        note["waited"] = True
+        return None
+    dealers = [m.group(1) for line in _log(layout, "DungeonClear.log")
+               if (m := re.search(rf"TESTRUN {re.escape(run)} provisioned (\S+) \([^)]* pve dps,", line))]
+    if len(dealers) < len(SPOTS):
+        note["refused"] = f"the log names {len(dealers)} damage dealers"
+        return note["refused"]
+    second = kills["struck"]
+    spot = " ".join(map(str, SPOTS[second]))
+    return _start(layout, f"killat start {instance} {dealers[-1 if second else 0]} {spot}", note)
 
 
 def _until(layout, case: str, note: dict):
@@ -135,14 +177,21 @@ def _until(layout, case: str, note: dict):
     def until(plan, run) -> str | None:
         if (instance := brc_diag.running_instance(_log(layout, "DungeonClear.log"), run)) is None:
             return None
-        if "started" not in note:
-            return _start(layout, instance, case, note)
-        steps = patrolrez._own(_log(layout, "Server.log"), patrolrez.STEP, instance)
-        state, why = (steps[-1].get("state"), steps[-1].get("why")) if steps else (None, None)
-        if state == "failed":
-            return f"{case} could not be set up"
-        return f"{case} is over" if (state, why) == ("done", "none") else None
+        if case == CONTROL:
+            return _control_over(layout, instance, run, note)
+        return _case_over(layout, case, instance, run, note)
     return until
+
+
+def _proven(lines, record, waited: bool) -> patrolrez.Result:
+    """The control's verdict. A kill that the watch had its time to see and didn't is a fail: the falls bar then has no
+    data in the whole build."""
+    if record is None:
+        return patrolrez.Result(CONTROL, "no data", "the run left no record", ask=True)
+    missing = falls.control(lines, record.get("instanceId"))
+    if missing is None:
+        return patrolrez.Result(CONTROL, "pass", "the watch saw both members by both marks")
+    return patrolrez.Result(CONTROL, "fail" if waited else "no data", missing)
 
 
 def _run(layout, out: Path, state: dict, sessions, name: str, until, log) -> tuple[dict, dict | None, str | None]:
@@ -195,11 +244,14 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
     ours = _held(out, entry["plan"], gone)
     if fault and not gone and not ours:
         got = patrolrez.Result(case, "no data", fault)
+    elif case == CONTROL:
+        got = _proven(_log(layout, "Server.log"), record, note.get("waited", False))
+        got = patrolrez.Result(case, "no data", ours) if ours else patrolrez.crashed(got) if gone else got
     else:
         got = patrolrez.judge(case, _log(layout, "Server.log"), _log(layout, "DungeonClear.log"), record,
                               world_gone=gone, ours=ours)
-        if "refused" in note:
-            got = replace(got, detail=f"{note['refused']}; {got.detail}")
+    if "refused" in note:
+        got = replace(got, detail=f"{note['refused']}; {got.detail}")
     entry["result"] = asdict(got)
     sets._save(out, state)
     log(f"{case}: {got.verdict} ({got.detail})")

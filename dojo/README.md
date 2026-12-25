@@ -1777,8 +1777,8 @@ dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [
 lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
 killat status` says `state=idle|placing|done|failed` and why it failed.
 
-**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
-priest. In Spirit of Redemption one isn't dead yet, and the control says no.
+**The watch's control, once per build** (`falls.control`; `realm patrolrez --only control` runs it): two bots killed under
+Rom'ogg's room, neither of them a holy priest. In Spirit of Redemption one isn't dead yet, and the control says no.
 - One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
   `dojo_under` line whose `ground_z` is that ground.
 - One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
@@ -1811,7 +1811,8 @@ dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim=
 The last two come once a second while it is watched; `path_yd` is the member's distance from his round. `stop` ends a case
 at any point, `status` says its step.
 
-- `realm patrolrez [--only CASE]` runs the cases on a stopped realm, seed 1, one run each, in a folder of its own. A case
+- `realm patrolrez [--only CASE]` runs the fall watch's control, then the cases, on a stopped realm, seed 1, one run each,
+  in a folder of its own. The control fails only when the watch had a poll's time after both kills and still missed one. A case
   that passed or failed on a build never runs again there. One without data does; twice in a row stops the session, and so
   does a world that ended by itself or an end nobody knows. After such a stop the next start needs `--go-on "<reason>"`.
 - A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So the command writes

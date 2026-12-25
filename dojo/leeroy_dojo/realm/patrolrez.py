@@ -317,6 +317,12 @@ def _no_regroup(story: Story, noted: list) -> tuple[list[str], str]:
     raise NoData(f"a raise from outside after {up / 1000:.1f} s: the place wasn't as closed as calculated")
 
 
+def crashed(got: Result) -> Result:
+    """What a run came to whose world ended by itself: never a pass, and a person reads why first."""
+    return Result(got.case, "fail" if got.verdict == "fail" else "no data", f"the world ended by itself; {got.detail}",
+                  ask=True, crashed=True)
+
+
 def judge(case: str, lines, dc_lines, record, *, world_gone: bool = False, ours: str | None = None) -> Result:
     """One case, from its world session's Server.log and DungeonClear.log and its run's record. ours: the runner's or
     the guard's own record that it stopped the world or held the attempt, and why; no reading of such a run counts. A
@@ -333,7 +339,4 @@ def judge(case: str, lines, dc_lines, record, *, world_gone: bool = False, ours:
         got = Result(case, "fail" if broke else "pass", "; ".join([*broke, *([shown] if shown else [])]))
     except (NoData, gates.Malformed) as why:
         got = Result(case, "no data", str(why), getattr(why, "ask", False))
-    if not world_gone:
-        return got
-    return Result(case, "fail" if got.verdict == "fail" else "no data", f"the world ended by itself; {got.detail}",
-                  ask=True, crashed=True)
+    return crashed(got) if world_gone else got

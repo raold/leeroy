@@ -51,13 +51,14 @@ def moved(line, instance, by):
 
 class FakeRealm:
     """dungeon-clear and mod-dojo over RA. `plays[case]` says what each attempt at it does, "pass" once they run out:
-    fail (a contact before the raise), setup (the case can't be set up), gaveup (the party wipes), gone (it leaves and
-    dungeon-clear ends the run), unknown (an end nobody knows), crash (the world goes down under the run), diestop (it
-    goes down at the runner's stop), after (it goes down once the record is written), norecord, refused (the command's
-    answer) and launch (the plan ends without a run). `lost` start commands get no answer, although they are carried
-    out, and `deaf` ones are not even that. A case takes two polls; a run that ends by itself writes its record a poll later, and its last line and the
-    plan's END one after that.
-    The control's two members die a poll after each start, and the watch's lines come a poll later: every one with
+    fail (a contact before the raise), setup (the case can't be set up), gaveup (the party wipes), gone (it leaves
+    and dungeon-clear ends the run), unknown (an end nobody knows), crash (the world goes down under the run),
+    diestop (it goes down at the runner's stop), after (it goes down once the record is written), norecord, refused
+    (the command's answer), text (it answers something else) and launch (the plan ends without a run). `lost` start
+    commands get no answer, although they are carried out; `deaf` ones, by their number, are not even that. A case
+    takes two polls; a run that ends by itself writes its record a poll later, and its last line and the plan's END
+    one after that.
+    The control's two members die two polls after each start, and the watch's lines come a poll later: every one with
     "pass", none of the second member's with "blind". "unkilled" fails the second kill, "gone" ends the run after the
     first and "cut" after the second."""
 
@@ -65,7 +66,7 @@ class FakeRealm:
              "Knighta (frost pve dps")
 
     def __init__(self, test):
-        self.test, self.plays, self.lost, self.deaf = test, {}, 0, 0
+        self.test, self.plays, self.lost, self.deaf, self.starts = test, {}, 0, (), 0
         self.sent, self.plans, self.instance = [], {}, 0
         self.grace = []  # the pause limit of each world
         self.members = 5  # of the party in the log
@@ -119,37 +120,45 @@ class FakeRealm:
         [plan] = [name for name, p in self.plans.items() if not p["over"]]
         p = self.plans[plan]
         self.test.assertEqual(int(instance), p["instance"])
-        self.heard("deaf")
+        self.hears()
         if p["case"] is not None:
             return "dojo patrolrez: busy"
         p["play"] = (self.plays.get(case) or ["pass"]).pop(0)
         if p["play"] == "refused":
             return "dojo patrolrez: no such instance"
+        if p["play"] == "text":
+            return "Tanka is not in the mood"
         p["case"] = case
         self.test.log("Server.log", moved(lines_of.step("waiting", -20000, case=case), p["instance"],
                                           HOUR * p["instance"]))
-        self.heard("lost")
+        self.answers()
         return "dojo patrolrez: started"
 
-    def heard(self, how):
-        if getattr(self, how):
-            setattr(self, how, getattr(self, how) - 1)
+    def hears(self):
+        self.starts += 1
+        if self.starts in self.deaf:
+            raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+
+    def answers(self):
+        if self.lost:
+            self.lost -= 1
             raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
 
     def kill(self, instance, name, *spot):
         [plan] = [name for name, p in self.plans.items() if not p["over"]]
         p = self.plans[plan]
         self.test.assertEqual(int(instance), p["instance"])
+        self.hears()
         if p["case"] is None:
             p["case"], p["kills"], p["play"] = "control", [], (self.plays.get("control") or ["pass"]).pop(0)
-        if any(kill["polls"] < 1 for kill in p["kills"]):
+        if any(kill["polls"] < 2 for kill in p["kills"]):
             return "dojo killat: busy"
         if name in [kill["name"] for kill in p["kills"]]:
             return "dojo killat: dead"
         p["kills"].append(dict(polls=0, name=name, who=dict(player=(201, 203)[len(p["kills"])], instance=p["instance"],
                                                             z=f"{float(spot[2]):.2f}")))
         self.test.log("Server.log", test_falls.killat("placing", **p["kills"][-1]["who"]))
-        self.heard("lost")
+        self.answers()
         return "dojo killat: started"
 
     def killing(self, plan, p):
@@ -157,13 +166,13 @@ class FakeRealm:
         for at, kill in enumerate(p["kills"]):
             kill["polls"] += 1
             who = kill["who"]
-            if kill["polls"] == 1:
+            if kill["polls"] == 2:
                 bad = p["play"] == "unkilled" and at
                 self.test.log("Server.log", *(test_falls.killat(state, **who) for state in (
                     ("failed",) if bad else ("strike", "struck"))))
                 if p["play"] == ("cut" if at else "gone"):
                     self.end(plan, result="disabled", failReason="run disabled: Magea died")
-            elif kill["polls"] == 2 and not (at and p["play"] == "blind"):
+            elif kill["polls"] == 3 and not (at and p["play"] == "blind"):
                 self.test.log("Server.log", test_falls.under("-489.10", dead=1, **who),
                               *([] if at else [test_falls.fell(dead=1, **who)]))
 
@@ -226,7 +235,7 @@ class FakeRealm:
         found = lines_of.record(planId=plan, runId=f"tr-{plan}", instanceId=p["instance"], compSeed=p["seed"], level=82,
                                 gearIlvl=245, regroups=p.get("regroups") or [],
                                 watchdog=dict(pauseGraceS=self.said or self.grace[-1]), **fields)
-        if p["play"] != "norecord":
+        if p["play"] != "norecord" or p["case"] is None:
             with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(found) + "\n")
 
@@ -394,13 +403,19 @@ class RunTest(SessionTest):
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
         self.assertEqual(self.started(), ["R1"])
 
+    def test_an_answer_of_another_kind_is_counted_and_never_printed(self):
+        self.realm.plays = {"R1": ["text"]}
+        report = self.scenarios(only=("R1",))
+        self.assertIn("an unexpected answer (24 chars)", report["attempts"][0]["detail"])
+        self.assertNotIn("mood", json.dumps(report))
+
     def test_a_start_nobody_heard_is_made_again(self):
-        self.realm.deaf = 1
+        self.realm.deaf = (1,)
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
         self.assertEqual(self.started(), ["R1", "R1"])
 
     def test_two_starts_without_an_answer_end_the_session(self):
-        self.realm.deaf = 2
+        self.realm.deaf = (1, 2)
         report = self.scenarios(only=("R1", "R2"))
         self.assertEqual((self.started(), report["ok"], self.limit(), self.running), (["R1", "R1"], False, "60", False))
         self.assertIn("error", report)
@@ -468,6 +483,17 @@ class ControlTest(SessionTest):
         self.realm.lost = 1
         self.assertEqual(self.cases(self.scenarios(only=("control",))), [("control", "pass")])
         self.assertEqual([name for name, *_ in self.killed()], ["Magea", "Knighta"])
+
+    def test_one_unheard_start_at_each_kill_is_not_two_in_a_row(self):
+        self.realm.deaf = (1, 3)
+        self.assertEqual(self.cases(self.scenarios(only=("control",))), [("control", "pass")])
+        self.assertEqual([name for name, *_ in self.killed()], ["Magea", "Magea", "Knighta", "Knighta"])
+
+    def test_a_run_without_a_record_goes_to_a_person(self):
+        self.realm.plays = {"control": ["norecord"]}
+        report = self.scenarios()
+        self.assertEqual(self.cases(report), [("control", "no data")])
+        self.assertIn("control: a person looks at it first", report["error"])
 
     def test_a_world_that_ends_under_it_is_a_crash(self):
         def poll():
@@ -558,11 +584,22 @@ class CrashTest(SessionTest):
         self.assertFalse(report["ok"])
 
     def test_a_held_attempt_never_counts_whatever_it_showed(self):
-        self.guard(after=0)
-        held = {"R1": ["after"]}
-        self.realm.plays = held
-        report = self.scenarios(only=("R1",))
-        self.assertEqual(self.cases(report), [("R1", "no data"), ("R1", "pass")])
+        for case in ("R1", "control"):
+            with self.subTest(case):
+                self.realm.plays, self.source, held = {case: ["after"]}, dict(source=case), []
+
+                def poll():
+                    self.realm.tick()
+                    if not self.running and self.realm.plans and not held:
+                        out = max((self.root / "data/runs").iterdir(), key=lambda p: p.stat().st_mtime)
+                        held.append(max(self.realm.plans, key=lambda plan: int(plan[3:])))
+                        (out / "guard-void.json").write_text(json.dumps(dict(format=1, unreadable=[], void=[dict(
+                            hold=1, instance="x", reason="wow", at="now", tries=[
+                                dict(plan=held[0], set=case, seed=1, state="launched")])])), encoding="utf-8")
+                self.clock.on_sleep = poll
+                report = self.scenarios(only=(case,))
+                self.assertEqual(self.cases(report), [(case, "no data"), (case, "pass")])
+                self.assertFalse(report["attempts"][0]["crashed"])
 
     def test_a_hold_named_later_takes_a_pass_back(self):
         def poll():
