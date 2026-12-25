@@ -1,14 +1,28 @@
-From 72bc3a0eb34201d2475e8dd4984cf3c11e51f40a Mon Sep 17 00:00:00 2001
+From e0b8c9511c2dda6c3186ee7455a6d7926906e29b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 03:12:13 -0500
+Date: Fri, 25 Dec 2026 03:12:14 -0500
 Subject: [PATCH] Use the playerbots action name "eat"
 
-Only the test: every action dungeon-clear asks for or compares against by
-name must be registered in mod-playerbots or in dungeon-clear.
+The three lines of upstream's 34bc622e (2026-12-22), unchanged.
+mod-playerbots#2982 renamed the action "food" to "eat"; the strategy is
+still called "food". The engine passes over a name nobody registers
+without an error, so since then:
+
+- "dungeon clear needs eat" sent nobody to eat. A rest that ends only at
+  full health (DungeonClear.SmartRest) waited for a heal, for natural
+  regeneration or for its 180 s limit.
+- the cap in DungeonClearMultiplier no longer held eating back.
+
+New here is a test: every action dungeon-clear asks for by name, and every
+one its multipliers compare against, must be registered in mod-playerbots
+or in dungeon-clear. The next renaming fails there.
 ---
- mod-dungeon-clear.cmake |   3 +
- t/TestActionNames.cpp   | 122 ++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 125 insertions(+)
+ mod-dungeon-clear.cmake                       |   3 +
+ .../Multiplier/DungeonClearMultiplier.cpp     |   2 +-
+ .../Strategy/DungeonClearStrategy.cpp         |   2 +-
+ .../Trigger/DungeonClearTriggers.h            |   2 +-
+ t/TestActionNames.cpp                         | 122 ++++++++++++++++++
+ 5 files changed, 128 insertions(+), 3 deletions(-)
  create mode 100644 t/TestActionNames.cpp
 
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
@@ -32,6 +46,45 @@ index e47ce0e..500b413 100644
              ${DC_CORE_COMPAT_DEFS}
          )
  
+diff --git a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
+index 088b5ee..c140558 100755
+--- a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
+@@ -335,7 +335,7 @@ float DungeonClearMultiplier::GetValue(Action* action)
+     // DungeonClearNeeds{Eat,Drink} triggers raise the floor (drink/eat up to the
+     // target even above the stock playerbots stop); this caps the ceiling so a
+     // target BELOW the stock stop is honoured too. 0 = inherit, no cap.
+-    if (name == "food" || name == "drink")
++    if (name == "eat" || name == "drink")
+     {
+         if (Player* tank = AI_VALUE(Player*, DcKey::PartyTank))
+         {
+diff --git a/src/Ai/Dungeon/DungeonClear/Strategy/DungeonClearStrategy.cpp b/src/Ai/Dungeon/DungeonClear/Strategy/DungeonClearStrategy.cpp
+index b8c4b35..54d3424 100755
+--- a/src/Ai/Dungeon/DungeonClear/Strategy/DungeonClearStrategy.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Strategy/DungeonClearStrategy.cpp
+@@ -412,7 +412,7 @@ void DungeonClearStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+         { NextAction("drink", DcRel::NeedsRest) }));
+     triggers.push_back(new TriggerNode(
+         "dungeon clear needs eat",
+-        { NextAction("food", DcRel::NeedsRest) }));
++        { NextAction("eat", DcRel::NeedsRest) }));
+ 
+     // Keep the DC loot policy (quality floor / IgnoreChests) enforced for the
+     // WHOLE party while the run is PAUSED — leader and followers alike. The
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.h b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.h
+index a495cee..8501b9c 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.h
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.h
+@@ -235,7 +235,7 @@ public:
+ // Rest-target triggers. Fire on every bot in an active DC run (tank AND
+ // followers) while out of combat and below the run's chosen rest target
+ // (DungeonClear.RestManaPct / RestHealthPct). They drive the stock playerbots
+-// "drink" / "food" actions so bots top up to the group's target even when it is
++// "drink" / "eat" actions so bots top up to the group's target even when it is
+ // above mod-playerbots' own stop thresholds; DungeonClearMultiplier caps the
+ // other side so a target below the stock stop is honoured too. Inert when the
+ // target is 0 (inherit the playerbots value).
 diff --git a/t/TestActionNames.cpp b/t/TestActionNames.cpp
 new file mode 100644
 index 0000000..cbd4124
