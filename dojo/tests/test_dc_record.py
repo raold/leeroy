@@ -172,6 +172,7 @@ class EarlyCase:
                      {"wipeOpponentEntry": None}, {"wipeOpponentEntry": "0"}, {"pulls": ["x"]}, {"pulls": [{"t": 1}]},
                      {"deaths": [{"opponentEntry": "0"}]}, {"bossTimeline": [{"t": 1, "name": "objective"}]},
                      {"bossTimeline": [{"t": 1, "entry": 0, "name": "encounter #0", "via": "mask"}]},
+                     {"bossTimeline": [{"t": 1, "entry": 39978, "name": "x", "via": "anchor"}]},
                      {"statusTimeline": [{"t": 1, "state": "fighting_boss", "detail": "Engaging x."}]},
                      {"statusTimeline": ["x"]}):
             with self.subTest(over=over):
@@ -180,7 +181,7 @@ class EarlyCase:
             for field, named in naming(entry, 0, self.PREFIX):
                 with self.subTest(entry=entry, field=field):
                     self.unread({**early, "record": rec | {field: named[field]}})
-        for over in ({"record": None}, {"record": None, "crashed": True}, {"manual": True}):
+        for over in ({"record": None}, {"record": None, "crashed": True}, {"crashed": True}, {"manual": True}):
             with self.subTest(over=over):
                 self.unread({**early, **over})
 

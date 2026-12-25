@@ -665,8 +665,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     boot log from the world's start to the first run and its error and warning lines (None when there is no boot
     log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data."""
     a = [_Parsed.of(r) for r in set_82]
-    if len(a) == SET_82:
-        a = g.leave_out_early(a, _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
+    a = g.leave_out_early(a, _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
     b = [_Parsed.of(r) for r in set_80]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),

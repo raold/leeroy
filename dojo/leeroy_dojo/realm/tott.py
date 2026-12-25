@@ -957,8 +957,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
     the installed rows' sizes the dry run printed (G1)."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
-    if len(a) == SET_82:
-        a = g.leave_out_early(a, _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
+    a = g.leave_out_early(a, _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {
