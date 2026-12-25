@@ -185,13 +185,19 @@ public:
     Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses as the first player enters: the run's start and its first reading, so a pull begun before the first
+    // tick is this run's. The rest of the party entering changes nothing.
+    void Baseline(std::array<uint8_t, BossCount> const& states);
     // Each second: the bosses' events first (fight lines), then the sample. A boss's done second is not one of its
     // pull's samples, except that the instance's counters (volleys, wash and waters ticks) are read once more at the
-    // end. The first reading is the run's baseline.
+    // end.
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
     // Counted in every open pull, up to the health the tank had.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
-    void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);  // a cast's start
+    // A cast's start, with the living players then. Bounds of Reality opens its wave here: it is channeled, so the core
+    // prepares it inside the script's CastSpell and casts it in his next update, and the figments the script makes
+    // in between are its own. Only its aura makes it a Bounds. A spell cast at once is prepared after its effects.
+    void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);      // a cast that went off (a player: entry 0)
     // A watched spell's landed hit: counted in its boss's open pull when anything landed (Q4, even absorbed to 0). A
     // HIT_SPELLS hit on a member is kept for the damage that follows it.
@@ -202,8 +208,8 @@ public:
     void Heal(uint32_t targetEntry, uint32_t healerEntry, uint32_t spell);  // either may be the Sha (the core's order)
     // Damage dealt, at least one point to count: on Mari while 106062 held, on a Haunting Sha by a melee dealer.
     void Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint64_t nowMs);
-    // An aura applied or stacked (stacks: after it); living: the members living at it.
-    void AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t nowMs);
+    // An aura applied or stacked (stacks: after it).
+    void AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint64_t nowMs);
     void AuraRemoved(Who who, uint32_t spell, AuraEnd end, uint64_t nowMs);
     void Created(Who who, uint64_t nowMs);  // a creature added to the world
     void Died(Who who, Death const& death, uint64_t nowMs);
@@ -295,10 +301,15 @@ private:
         uint32_t doubtSeen = 0;
         uint32_t releaseHeals = 0;
         uint32_t touchDispels = 0;
-        uint32_t figmentsExpected = 0;
-        uint32_t figmentsMade = 0;
-        uint32_t figmentsWrong = 0;
-        std::optional<std::pair<uint32_t, uint32_t>> wave;  // the open Bounds: living at it, figments made since
+        struct Wave  // one Bounds of Reality, from its cast's start
+        {
+            uint64_t at = 0;
+            uint32_t living = 0;
+            uint32_t made = 0;
+            bool up = false;
+        };
+        std::vector<Wave> waves;
+        uint32_t strayFigments = 0;  // made before any
     };
     // A chain's two readings and its seen flag, as a pull leaves them.
     struct MariChain
@@ -340,7 +351,6 @@ private:
     std::vector<std::string> End(Boss boss, bool kill, bool partyLeft, Sample const& sample, uint64_t nowMs);
     static PullEnd EndOf(PullCounts const& c, bool kill, bool partyLeft, std::optional<uint32_t> alive);
     void Read(Sample const& sample, uint64_t nowMs);
-    void CloseWave(PullCounts& c);
     void FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs);
 
     uint32_t instance;

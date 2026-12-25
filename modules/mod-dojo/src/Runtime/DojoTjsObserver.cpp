@@ -112,7 +112,8 @@ Role RoleOf(Player* player)
     return PlayerbotAI::IsTank(player) ? Role::Tank : PlayerbotAI::IsHeal(player) ? Role::Healer : Role::Dps;
 }
 
-// The living non-GM players in the map.
+// The living non-GM players in the map. One on a far teleport still counts, as it does for the script, which makes each
+// Bounds' figments from the same list. As the last player leaves, everybody on it is out of the world already.
 uint32 Living(Map* map)
 {
     uint32 living = 0;
@@ -238,7 +239,7 @@ void OpenRun(Map* map)
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance, Now()));
+    runs.emplace(instance, Run(instance, Now())).first->second.Baseline(States(ScriptOf(map)));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance, setup.ForcedOf(instance).value_or(Variant::None)) });
 }
@@ -464,10 +465,9 @@ public:
     {
         if (!unit || !aura || !Tjs(unit->FindMap()))
             return;
-        uint32 const living = Living(unit->FindMap());
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
-            run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), living, Now());
+            run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), Now());
     }
     void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
     {
@@ -519,14 +519,15 @@ class TjsSpells : public AllSpellScript
 {
 public:
     TjsSpells() : AllSpellScript("DojoTjsSpells", {ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST}) { }
-    // A creature's cast as it begins (Bubble Burst's start, Q6).
+    // A creature's cast as it begins (Bubble Burst's start, Q6; Bounds of Reality's, before its figments are made).
     void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo) override
     {
         if (!caster || !spellInfo || caster->IsPlayer() || !Tjs(caster->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(caster->FindMap()))
-            run->Prepared(caster->GetEntry(), spellInfo->Id, Now());
+            run->Prepared(caster->GetEntry(), spellInfo->Id, Now(),
+                spellInfo->Id == Id::Bounds ? Living(caster->FindMap()) : 0);
     }
     // A creature's cast as it ends, and every Touch of Nothingness pulse, whatever its caster (Q10).
     void OnSpellCast(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
