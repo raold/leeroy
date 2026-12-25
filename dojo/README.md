@@ -1651,7 +1651,8 @@ A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon use
   and `at=end` on every way out, an abort and a failed cleanup included. So the instance's own lines stand among the
   stimulus's. Marks that are missing, doubled or out of order, another mark between them, or a line the native reported
   and the log lacks make the stimulus void, and the report carries `logs_error` with the reason and the lines the native
-  reported. Such a report never counts as a finished run.
+  reported. Logs that can't be read at all do the same for every stimulus not read. Such a report never counts as a
+  finished run.
 - **A failing line in a stimulus the log voided doesn't count by itself**, because the runner can't tell which of its
   fields rest on the log. A person decides: the report is refused, the lines are printed, and the PM reads them. If the
   line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't.
