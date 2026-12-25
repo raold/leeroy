@@ -468,6 +468,7 @@ def run(layout, d, log=print):
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:
+        save_progress(out, report)  # with the stimulus that ended the run, before the world takes its time to stop
         try:
             if world.running(layout):
                 world.stop(layout, log=log)

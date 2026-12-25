@@ -275,23 +275,24 @@ def _wipe_restart(stimuli: dict) -> Gate:
     for name in ("wipe", "restart"):
         rows, why = _stim(stimuli, name)
         if rows is None:
-            return Gate("G8", "no data", why)
+            parts.append((None, why))
+            continue
         good = sum(1 for s in rows if s["obsidius_attackable"] == 1 and s["engaged"] == 1)
         parts.append((good == len(rows), f"{name}: attackable and engaged in {good}/{len(rows)}, pulls forced "
                                          f"{sum(s['forced'] for s in rows)}"))
-    return _gate("G8", parts)
+    return g.gate("G8", parts, fail_first=True)
 
 
 def _quick_kill(stimuli: dict) -> Gate:
+    """An aura left by any quick kill fails the bar, whatever boss has none."""
     rows, why = _stim(stimuli, "quickkill")
     if rows is None:
         return Gate("G9", "no data", why)
     missing = [b for b in BOSSES if b not in {s["boss"] for s in rows}]
-    if missing:
-        return Gate("G9", "no data", f"no quick kill of {', '.join(missing)}")
-    left = {b: max(s["auras_left"] for s in rows if s["boss"] == b) for b in BOSSES}
-    return Gate("G9", "fail" if any(left.values()) else "pass",
-                f"{len(rows)} quick kills, most auras left: " + " ".join(f"{b}={n}" for b, n in left.items())
+    left = {b: max(s["auras_left"] for s in rows if s["boss"] == b) for b in BOSSES if b not in missing}
+    return Gate("G9", "fail" if any(left.values()) else "no data" if missing else "pass",
+                (f"no quick kill of {', '.join(missing)}; " if missing else "")
+                + f"{len(rows)} quick kills, most auras left: " + " ".join(f"{b}={n}" for b, n in left.items())
                 + "".join(f"; {b}: nothing to check" for b in NOTHING_TO_CHECK))
 
 

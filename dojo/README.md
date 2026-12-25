@@ -2450,8 +2450,9 @@ runner holds the realm between runs:
     On the run's own folder, a void that the report doesn't list means the report is out of date, and the release
     refuses; one it lists has run again. On the stimulus folder named in `stimuli_report`, any void refuses. So does
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
-  - It calls `sets.failing` for the report's build too: a failing stimulus line that the report's `attempts` don't list
-    came after it, and the release refuses.
+  - It calls `sets.failing` for the report's build too, and refuses over a failing stimulus line that the report's
+    `attempts` don't count: one they don't list, or one they list for a run with `voids` or `void_error` beside it, for
+    the guard's file may have been put right since.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
     attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
@@ -2465,10 +2466,19 @@ runner holds the realm between runs:
     with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
     was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
-    and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run.
+    and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run. A run
+    named ahead of the PC's clock stays the last until the clock has passed that name, so a new run doesn't help; the
+    refusal then names the folder and the clock.
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
-    neither. Only a new build clears it; there is no switch.
+    neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
+    each line is also judged by itself.
+  - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
+    Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
+    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
+    run of the same build under another configuration with `other_config`.
+  - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
+    says so.
   - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
     failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.

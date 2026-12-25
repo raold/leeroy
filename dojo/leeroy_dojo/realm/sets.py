@@ -20,7 +20,8 @@ console's text. state.json keeps each seed's variant and each clear.
 The stimuli (PM, 2026-12-24): their passes come from one report, the newest of the build or the one the run has already.
 A newest one that ended with an error, left no report or was held is not sound: no set starts, and none stands in for
 it, until a later sound one. A failing line counts from every stimulus run of the build, finished or not, older or
-newer: it fails its gate and no set starts, until there is a new build (`failing`). One of a held run doesn't.
+newer: it fails its gate and no set starts, until there is a new build (`failing`). One of a held run doesn't. For the
+passes a build is the whole source, layout and configs included; for a failing line the commits and the binary alone.
 
 The machine's guard holds the world while a game runs, and first names each attempt it holds in the run's
 guard-void.json (`voids`). Such an attempt is void whatever its result: a run moves from the state's `runs` to its
@@ -86,6 +87,8 @@ POLL_S = 30
 START_TRIES = 20  # a plan refused (a plan still draining, the driver not ready) is asked again START_RETRY_S apart
 START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
+BUILD = ("revisions", "worldserver_sha256")  # of raids.provenance: what a failing stimulus line stands for
+STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
 FAULTS_IN_ROW = 2  # plans in a row that never set up a run stop the sets: a systematic fault burns no seeds
@@ -346,6 +349,11 @@ class VoidsUnread(world.WorldError):
 class StimHeld(world.WorldError):
     """The build's last stimulus run is void, or nobody can tell which was the last: no older one stands in, so there
     are none until the stimuli have run again."""
+
+
+class StimAhead(StimHeld):
+    """The last stimulus run doesn't count and is named ahead of the clock, which was set back since. A new run would
+    not come after it."""
 
 
 def voids(run_dir: Path) -> dict[str, dict]:
@@ -743,13 +751,52 @@ def _no_stim(table: Sets) -> str:
     return f"no {table.stim_kind} report of this build that did not abort"
 
 
+def _same_build(one, other) -> bool:
+    """Whether two runs' `source` is one build for a failing line (PM, 2026-12-24): the same commits and binary. An
+    overlay, a layout or a config is no new build, or provisioning another would clear the line."""
+    return one == other or (isinstance(one, dict) and isinstance(other, dict)
+                            and all(one.get(key) and one.get(key) == other.get(key) for key in BUILD))
+
+
+def _failing_gates(table: Sets, cases) -> dict[str, str]:
+    """Each gate a run's stimuli fail, and how; C8-S5 is C8's half in S5. They are judged together, and then line by
+    line for the gates that did not fail so: one line that can't be read makes its whole stimulus no data, the failing
+    one beside it too. A line judged by itself can only fail by its own fields, since what is missing then is no data.
+    What can't be judged at all costs its line, never the judgment (as in stim.run)."""
+    def fails(of) -> list[gates.Gate]:
+        try:
+            return [gate for gate in table.stim_gates(stimuli_of(of)) if gate.verdict == "fail"]
+        except Exception:
+            return []
+
+    def lines():
+        for case in cases if isinstance(cases, list) else ():
+            try:
+                read = stimuli_of([case])
+            except Exception:
+                continue
+            for name, said in read.items():
+                yield from ([dict(name=name, observation=dict(lines=[line]))] for line in said)
+
+    together = fails(cases or [])
+    found, names = {}, {gate.name for gate in together}
+    alone = [gate for line in lines() for gate in fails(line) if gate.name not in names]
+    for gate in [*together, *alone]:
+        found.setdefault(gate.name.partition("-")[0], {})[gate.detail] = None
+    return {gate: "; ".join(details) for gate, details in found.items()}
+
+
 def _stim_runs(layout, table: Sets, source) -> list[dict]:
     """Every stimulus run of the table's kind and this build, newest first by its folder's name, and those that may be:
-    nothing in them names their build. `unsound` says why a run's passes don't count: the guard held it or may have
-    (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing` has each gate with a
-    failing line in it; a run killed before its report still has what it kept as it went (stim.save_progress)."""
+    nothing in them names their build. `ours` is False for one of the same commits and binary under another
+    configuration, whose passes are another source's (_same_build). `unsound` says why a run's passes don't count: the
+    guard held it or may have (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing`
+    has each gate with a failing line in it; a run killed before its report still has what it kept as it went
+    (stim.save_progress)."""
     def named(report):
-        return report if report["kind"] and report["source"] else None
+        if not report["kind"] or not report["source"]:
+            raise KeyError("no build")  # unreadable, as if cut short
+        return report
 
     found = []
     for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*"), key=lambda p: p.name,
@@ -759,7 +806,8 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
         unsound = [unread] if unread else []
         if unread:
             report = _said(folder, "progress.json", named)
-        if "unread" not in report and (report["kind"] != table.stim_kind or report["source"] != source):
+        if "unread" not in report and (report["kind"] != table.stim_kind
+                                       or not _same_build(report["source"], source)):
             continue
         void = True
         try:
@@ -769,23 +817,23 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
         except VoidsUnread as error:
             unsound.insert(0, str(error))
         unsound += [f"ended with {key}" for key in STIM_ABORTS if key in report]
-        stimuli, failing = {}, {}
+        stimuli = {}
         try:
             stimuli = stimuli_of(report.get("stimuli") or [])
-            for gate in table.stim_gates(stimuli):
-                if gate.verdict == "fail":  # C8-S5 is C8's half in S5
-                    failing.setdefault(gate.name.partition("-")[0], []).append(gate.detail)
+            table.stim_gates(stimuli)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
-                          failing={gate: "; ".join(details) for gate, details in failing.items()}))
+                          ours="unread" in report or report["source"] == source,
+                          failing=_failing_gates(table, report.get("stimuli"))))
     return found
 
 
 def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
     """Each gate a stimulus run of this build has a failing line for, by run, oldest first (PM, 2026-12-24): finished or
-    not, older or newer than the one the judge reads. Nothing clears it but a new build, or repeating the stimuli would
-    until they pass. A run the guard held, or may have, is not counted."""
+    not, older or newer than the one the judge reads, under this configuration or another (_same_build). Nothing clears
+    it but a new build, or repeating the stimuli would until they pass. A run the guard held, or may have, is not
+    counted."""
     found = {}
     for run in reversed(_stim_runs(layout, table, source)):
         for gate, detail in run["failing"].items() if not run["void"] else ():
@@ -797,19 +845,29 @@ def stim_report(layout, table: Sets, source) -> dict | None:
     """The newest stimulus run of the table's kind and this build and its lines, for the passes, or None without a run.
     No older one stands in for a newest that is not sound (_stim_runs): that is StimHeld, naming every such run since
     the last sound one. The newest is the last by its folder's name; one before it whose files are newer makes that
-    StimHeld too, since the clock was set in between."""
-    stim_runs = _stim_runs(layout, table, source)
+    StimHeld too, since the clock was set in between. It is StimAhead when the name is ahead of the clock."""
+    stim_runs = [run for run in _stim_runs(layout, table, source) if run["ours"]]
     if unsound := list(itertools.takewhile(lambda run: run["unsound"], stim_runs)):
-        raise StimHeld("the last stimulus run is not sound: "
-                       + "; ".join(f"{run['folder']}: {run['unsound']}" for run in unsound))
+        raise _stim_held("the last stimulus run is not sound: "
+                         + "; ".join(f"{run['folder']}: {run['unsound']}" for run in unsound), unsound)
     if not stim_runs:
         return None
     newest, *before = stim_runs
     folders = Path(layout.data) / "runs"
     for run in before:
         if _written(folders / run["folder"]) > _written(folders / newest["folder"]):
-            raise StimHeld(f"the last stimulus run is not known: {run['folder']} was written after {newest['folder']}")
+            raise _stim_held(f"the last stimulus run is not known: {run['folder']} was written after "
+                             f"{newest['folder']}", [newest])
     return dict(stimuli_report=newest["folder"], stimuli=newest["stimuli"])
+
+
+def _stim_held(why: str, stim_runs: list[dict]) -> StimHeld:
+    """The refusal over these runs, newest first: StimAhead if the newest is named ahead of the clock."""
+    newest, now = stim_runs[0]["folder"], time.strftime(STAMP)
+    if newest[:len(now)] <= now:
+        return StimHeld(why)
+    return StimAhead(f"{why}; {newest} is named ahead of this PC's clock ({now}), so no new stimulus run comes after "
+                     "it until the clock has passed that name")
 
 
 def _written(folder: Path) -> float:
@@ -837,6 +895,8 @@ def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
                 "starts before it")
     try:
         _stimuli(layout, table, state)
+    except StimAhead as error:
+        return f"{error}: check the clock; no {table.label} set starts before that"
     except (StimHeld, VoidsUnread) as error:
         return f"{error}; the {table.label} sets start once the stimuli have run again"
     return None
@@ -860,8 +920,9 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     """Every stimulus folder of this build and every set folder of it but this run's, oldest first, so that a repeat is
     seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
     runs, faults, stop and gates, and what of either the guard held (`voids`, no run of the count). A stimulus folder's
-    `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()). A
-    folder that cannot be read is named as such, since its build is unknown."""
+    `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()).
+    `other_config` marks one of the same commits and binary under another configuration: its passes are none here, its
+    failing lines count. A folder that cannot be read is named as such, since its build is unknown."""
     def stimuli(report):
         failures = [case["name"] + ("" if case.get("arg") is None else f"-{case['arg']}") + f": {code}"
                     for case in report.get("stimuli") or []
@@ -889,7 +950,8 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     for run in _stim_runs(layout, table, source):
         folder = folders / run["folder"]
         said = dict(unread=run["unread"]) if run["unread"] else _said(folder, "report.json", stimuli)
-        found[folder.name] = dict(said, **held(folder), **({"failing": run["failing"]} if run["failing"] else {}))
+        found[folder.name] = dict(said, **held(folder), **({"failing": run["failing"]} if run["failing"] else {}),
+                                  **({} if run["ours"] else {"other_config": True}))
     for folder in folders.glob(f"*-{table.key}-sets-*"):
         if folder.name != Path(out).resolve().name:
             guard = held(folder)
