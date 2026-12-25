@@ -786,13 +786,13 @@ def test_what_the_mask_left_is_counted_and_warned_of(empty, bank, capsys):
     is; "Rab" is too short to count in "rabbit"."""
     empty.say(T0, HUMAN, "belra2 u around", member=101)
     empty.say(T0 + 20, 101, "Bel'ra is in Nightfallen.")
-    empty.say(T0 + 40, HUMAN, "ok ashfordian rabbit", member=101)
+    empty.say(T0 + 40, HUMAN, "ok ashfordian rabbit, lil'Belra", member=101)
     assert export_manifest(empty, bank).get("unmasked") == {
-        "name": {"whole": 2, "glued": 1}, "guild": {"whole": 0, "glued": 2},
+        "name": {"whole": 2, "glued": 2}, "guild": {"whole": 0, "glued": 2},
         "place": {"whole": 0, "glued": 1}}
     assert cli(empty) == 0
     warning, = (x for x in capsys.readouterr().err.splitlines() if "still hold" in x)
-    assert "name 2 whole, 1 glued; guild 0 whole, 2 glued; place 0 whole, 1 glued" in warning
+    assert "name 2 whole, 2 glued; guild 0 whole, 2 glued; place 0 whole, 1 glued" in warning
     assert "whole is the number that matters" in warning and "glued is only a hint" in warning
     assert not any(w in warning.casefold() for w in ("belra", "nightfall", "ashford"))
 

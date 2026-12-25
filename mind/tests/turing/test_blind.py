@@ -173,9 +173,10 @@ def test_a_listed_word_of_marks_alone_masks_nothing():
     ("nights fall", "whole"), ("zul`gurub", "whole"), ("belrabot and belra", "whole"),
     ("belrabot", "glued"), ("hi belra2", "glued"), ("nights fallen", "glued"),
     ("nightsfall", "whole"), ("nights-fall", "whole"), ("nights_fallen", "glued"),
-    ("nights. fall", None), ("zulgurub anabel", None), ("mybelra", None), ("[NAME] hi", None), ("", None)])
+    ("mybelra", "glued"), ("lilbelras hi", "glued"), ("mybelra and belra", "whole"), ("midnights fall", "glued"),
+    ("nights. fall", None), ("zulgurub anabel", None), ("banana", None), ("[NAME] hi", None), ("", None)])
 def test_what_is_left_of_a_listed_word_is_found(text, left):
-    """`zulgurub`: only a word of four letters or more counts where it begins a longer one."""
+    """`zulgurub`: only a word of four letters or more counts where it begins or ends a longer one."""
     assert blind.leftover(text, [*CAST, *GUILDS, "Name"]) == left
 
 
