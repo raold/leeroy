@@ -142,6 +142,15 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertTrue("Id::Map" in text, "filters on Id::Map")
         self.assertTrue("GetInstanceId() != 0" in text, "filters out the open world")
 
+    def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
+        """A pull begun before the first tick is this run's: the states at the entry are where it starts, and later
+        entries change nothing."""
+        body = body_of(observer(), "OpenRun")
+        self.assertHas(body, r"if \(runs\.count\(instance\)\)\n\s*return;\n"
+                             r"\s*runs\.emplace\(instance, Run\(instance, Now\(\)\)\)\.first->second"
+                             r"\.Baseline\(States\(ScriptOf\(map\)\)\);")
+        self.assertEqual(observer().count(".Baseline("), 1)
+
     def test_it_feeds_the_run_from_every_designed_hook(self):
         text = observer()
         for hook in HOOKS:

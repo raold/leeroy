@@ -275,6 +275,114 @@ DOJO_TEST(TjsRunWritesAFightLinePerPullAndTheMechLineAtClose)
     CHECK(run.Close(13000).empty());
 }
 
+namespace
+{
+// A fresh instance as its first player enters: no boss has loaded, so each encounter is to be decided.
+States Fresh()
+{
+    return States{ Enc::ToBeDecided, Enc::ToBeDecided, Enc::ToBeDecided, Enc::ToBeDecided };
+}
+
+std::string FightOf(std::vector<std::string> const& lines)
+{
+    std::vector<std::string> const fights = Lines(lines, "dojo_tjs_fight");
+    return fights.size() == 1 ? fights[0] : std::to_string(fights.size()) + " fight lines";
+}
+}  // namespace
+
+DOJO_TEST(TjsRunCountsAPullBegunBeforeItsFirstTick)
+{
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        Boss const boss = static_cast<Boss>(i);
+        for (States const& entry : { Fresh(), Calm() })
+        {
+            Run run(Instance, 0);
+            run.Baseline(entry);
+            CHECK(run.Tick(Only(boss, Enc::InProgress), {}, 1000).empty());
+            run.TankDamage(50, 1000, 1000);  // 5% of the tank's health, in the pull
+            std::string const want = std::string("dojo_tjs_fight boss=") + BossName(boss) +
+                                     " pull=1 result=kill ms=2000 tank_loss_pct_s=2.50 variant=none";
+            CHECK_EQ(FightOf(Kill(run, boss, 3000)), want);
+        }
+    }
+}
+
+DOJO_TEST(TjsRunHasNoLineForABossDoneAsItOpened)
+{
+    Run run(Instance, 0);
+    run.Baseline(Only(Boss::Mari, Enc::Done));  // a saved instance
+    CHECK(run.Tick(Only(Boss::Mari, Enc::Done), {}, 1000).empty());
+    States next = Only(Boss::Mari, Enc::Done);
+    CHECK(run.Tick(With(next, Boss::Liu, Enc::InProgress), {}, 2000).empty());
+    CHECK_EQ(FightOf(run.Tick(With(next, Boss::Liu, Enc::Done), {}, 5000)),
+             std::string("dojo_tjs_fight boss=liu pull=1 result=kill ms=3000 tank_loss_pct_s=0.00 variant=none"));
+    std::string const mask = std::to_string((1u << unsigned(Boss::Mari)) | (1u << unsigned(Boss::Liu)));
+    CHECK_EQ(FieldOf(MechOf(run, 6000), "done_mask"), mask);
+}
+
+// Bosses a stimulus or a stage sets done before the first tick, without a fight: no line, and no count but the mask's.
+DOJO_TEST(TjsRunCountsNothingForABossSetDoneBeforeItsFirstTick)
+{
+    Run run(Instance, 0);
+    run.Baseline(Fresh());
+    CHECK(run.Tick(With(Only(Boss::Mari, Enc::Done), Boss::Lorewalker, Enc::Done), {}, 1000).empty());
+    std::map<std::string, std::string> mech = MechOf(run, 2000);
+    Run plain(Instance, 0);
+    plain.Baseline(Fresh());
+    CHECK(plain.Tick(Calm(), {}, 1000).empty());
+    std::map<std::string, std::string> const none = MechOf(plain, 2000);
+    CHECK(FieldOf(mech, "done_mask") != FieldOf(none, "done_mask"));
+    mech["done_mask"] = FieldOf(none, "done_mask");
+    CHECK(mech == none);
+}
+
+DOJO_TEST(TjsRunKeepsItsBaselineAsTheRestOfThePartyEnters)
+{
+    Run run(Instance, 0);
+    run.Baseline(Fresh());
+    run.Tick(Only(Boss::Sha, Enc::InProgress), {}, 1000);
+    run.Baseline(Calm());  // neither his end nor a new start
+    run.Baseline(Only(Boss::Sha, Enc::Done));
+    CHECK_EQ(FightOf(Kill(run, Boss::Sha, 5000)),
+             std::string("dojo_tjs_fight boss=sha pull=1 result=kill ms=4000 tank_loss_pct_s=0.00 variant=none"));
+}
+
+// Everybody out of the instance and in again: the first run closes with the pull it saw, and the second, opened on a
+// boss still in its fight, neither writes that pull again nor misses the next.
+DOJO_TEST(TjsRunOpenedAgainWritesEachPullOnce)
+{
+    Run first(Instance, 0);
+    first.Baseline(Fresh());
+    first.Tick(Only(Boss::Mari, Enc::InProgress), {}, 1000);
+    CHECK_EQ(FightOf(first.Close(Only(Boss::Mari, Enc::InProgress), {}, 4000)),
+             std::string("dojo_tjs_fight boss=mari pull=1 result=wipe ms=3000 tank_loss_pct_s=0.00 variant=none"));
+
+    Run second(Instance, 5000);
+    second.Baseline(Only(Boss::Mari, Enc::InProgress));
+    CHECK(second.Tick(Only(Boss::Mari, Enc::InProgress), {}, 6000).empty());
+    CHECK(second.Tick(Calm(), {}, 7000).empty());
+    CHECK(second.Tick(Only(Boss::Mari, Enc::InProgress), {}, 8000).empty());
+    CHECK_EQ(FightOf(Kill(second, Boss::Mari, 10000)),
+             std::string("dojo_tjs_fight boss=mari pull=1 result=kill ms=2000 tank_loss_pct_s=0.00 variant=none"));
+}
+
+// A start seen only by a sample errs long: before the first tick, back to the entry.
+DOJO_TEST(TjsRunTimesWhatItsFirstTickFindsFromTheEntry)
+{
+    Run run(Instance, 500);
+    run.Baseline(Fresh());
+    Sample beaten;
+    beaten.yulonSeen = true;
+    beaten.yulonBeaten = true;
+    run.Tick(Only(Boss::Liu, Enc::InProgress), beaten, 1500);
+    run.Cast(Id::Yulon, Id::CleansingBreath, 3000);
+    Kill(run, Boss::Liu, 5000, beaten);
+    std::map<std::string, std::string> const mech = MechOf(run, 6000);
+    CHECK_EQ(FieldOf(mech, "lethal_seen"), std::string("1"));
+    CHECK_EQ(FieldOf(mech, "lethal_to_breath_ms"), std::string("2500"));
+}
+
 DOJO_TEST(TjsRunEndsAPullByWhoWasStillAlive)
 {
     auto const fight = [](Run& run) {
