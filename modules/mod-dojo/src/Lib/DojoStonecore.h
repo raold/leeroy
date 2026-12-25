@@ -309,7 +309,9 @@ struct AzilWipeStim
     uint32_t fixtureMaxHp = 0;  // the fixture's maximum health at the start, his lowest up to the stimulus's wipe
     uint32_t fixtureMinHp = 0;
     bool fixtureDied = false;  // before that wipe: the stimulus's own fault, so nothing else on the line is read
-    std::optional<uint32_t> evades;  // azil_evades so far: 0 expected, a full party death is no evade; na with no run
+    // azil_evades at the end of the watch after the wipe: 0 expected, a full party death is no evade; na before that
+    // watch ended, or with no open run.
+    std::optional<uint32_t> evades;
 };
 std::string FormatAzilWipeStim(AzilWipeStim const& wipe);
 // S9: Azil's evade from a fixture who left her fight alive, the one case azil_evades (C9) counts, so a 0 there can be

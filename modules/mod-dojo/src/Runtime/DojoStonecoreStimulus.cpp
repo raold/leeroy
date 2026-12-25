@@ -10,8 +10,9 @@
 //   wipe          S1 (Corborus) and S2 (Slabhide): the fixture killed by the boss WipeAfterMs into the pull, then the
 //                 watch: the boss back, the copies alive at each summon (R10) and each second, S2's walls; then a kill.
 //   azil-wipe     S8: the fixture killed by Azil 20 s into her phase 2, her followers gone, her back as a row; a kill.
-//   azil-evade    S9: the fixture moved to the entrance EvadeAfterMs into Azil's pull and, once there with her still in
-//                 her fight, taken out of combat: her evade as the observer counts it, her back as a row; no kill.
+//   azil-evade    S9: the fixture moved to the entrance EvadeAfterMs into Azil's pull and, after EntranceMs there with
+//                 her still in her fight, taken out of combat: her evade as the observer counts it, her back as a row;
+//                 no kill.
 //   softlock      S7: into 6070's box before Corborus's intro, its trigger, the hold, then the clear in order.
 //   restart-prep  S4: the event played to its point, then the fixture logged out inside.
 //   restart       S4: after the worldserver restarted, back in that instance, read once settled.
@@ -98,6 +99,7 @@ constexpr uint64 ForceAfterMs = 3000;         // a pull nobody answered by proxi
 constexpr uint64 EngageWaitMs = 10000;        // the boss in its fight after the pull
 constexpr uint64 WipeAfterMs = 5000;          // S1 and S2: the fixture dies this long into the pull (recorded)
 constexpr uint64 EvadeAfterMs = 5000;         // S9: he goes this long into the pull, before her curse at 6 s
+constexpr uint64 EntranceMs = 500;            // S9: he stands at the entrance this long, still in her fight
 constexpr uint64 WallsClosedMs = 6000;        // S2: C3's bar, both walls shut within 6 s of her engage (r2 N-3)
 constexpr uint64 Phase2WaitMs = 60000;        // Azil's phase 2 begins 35-36 s into her fight (SchedulePhaseOne)
 constexpr uint64 ReadWaitMs = 20000;          // S4: the boss the instance summons at the fixture's entry
@@ -390,6 +392,7 @@ struct Trial
     bool wiped = false, goneSeen = false, backAttackable = false, backFull = false;
     uint64 wipedMs = 0, leftMs = 0, lastSampleMs = 0;
     std::optional<uint64> backMs, wallsOpenMs, followersGoneMs, furyMs;
+    std::optional<uint32> wipeEvades;  // S8's azil_evades at the end of the watch after its wipe
     float backDist = 0.0f;
     uint32 aliveMax = 0, intoP2Ms = 0, followersAtWipe = 0;
     bool wallsClosedAtWipe = false, furyBegan = false;
@@ -496,6 +499,7 @@ struct Trial
         wiped = goneSeen = backAttackable = backFull = false;
         wipedMs = leftMs = lastSampleMs = 0;
         backMs.reset(); wallsOpenMs.reset(); followersGoneMs.reset(); furyMs.reset();
+        wipeEvades.reset();
         backDist = 0.0f;
         aliveMax = intoP2Ms = followersAtWipe = 0;
         wallsClosedAtWipe = furyBegan = false;
@@ -556,6 +560,7 @@ struct Trial
         else if (state == "azil_back") AzilBack(player, map);
         else if (state == "evade_hold") EvadeHold(player, map);
         else if (state == "leave") Leave(player, map);
+        else if (state == "entrance") Entrance(player, map);
         else if (state == "evade_back") EvadeBack(player, map);
         else if (state == "box") Box(player);
         else if (state == "hold") Hold(player);
@@ -1344,6 +1349,7 @@ struct Trial
         Back(map, since);
         if (since < S::BackWatchMs)
             return;
+        wipeEvades = C::AzilEvadesSoFar(instance);
         if (!backMs)
         {
             Note("azil_never_back");
@@ -1355,7 +1361,7 @@ struct Trial
         Phase("settle");
     }
 
-    // S9: EvadeAfterMs into her pull he goes. Leaving takes two phases, so that the move can't be what resets her.
+    // S9: EvadeAfterMs into her pull he goes. Leaving takes three phases, so that the move can't be what resets her.
     void EvadeHold(Player* player, Map* map)
     {
         if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
@@ -1373,9 +1379,7 @@ struct Trial
     }
 
     // S9: to the entrance by a near teleport, which keeps his combat (a dungeon's creature keeps its target at any
-    // distance). Arrived, with her still in her fight, his combat ends: that takes him off her threat list and touches
-    // nothing else of hers, and her next update finds nobody to fight, as when a last player gets away alive. Her auras
-    // go first: a tick of one could take him back into her fight.
+    // distance).
     void Leave(Player* player, Map* map)
     {
         if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
@@ -1387,6 +1391,29 @@ struct Trial
             Away(player);
             return;
         }
+        Phase("entrance");
+    }
+
+    // S9: arrived, he stands there EntranceMs and SettleTicks world ticks, and she must be in her fight on each: she is
+    // updated with him there, so a move that reset her shows now. Ticks alone would not do: the core gives a dungeon's
+    // creatures one tick in three at most, and waits for its map interval before it begins the three again.
+    // Then his combat ends: that takes him off her threat list and touches nothing else of hers, and her next update
+    // finds nobody to fight, as when a last player gets away alive. Her auras go first: a tick of one could take him
+    // back into her fight.
+    void Entrance(Player* player, Map* map)
+    {
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
+        if (!AzilHeld(player, map))
+            return;
+        player->SetFullHealth();
+        if (First())
+        {
+            clock.Begin(elapsed);
+            return;
+        }
+        clock.Tick(elapsed);
+        if (!clock.GivenUp(EntranceMs))
+            return;
         for (uint32 spell : L::PlayerAuras(BossData(Boss::Azil)))
             player->RemoveAurasDueToSpell(spell);
         facts["left_after_engage_ms"] = elapsed - engagedMs;
@@ -1447,7 +1474,7 @@ struct Trial
             w.fixtureMaxHp = fixture.MaxHp();
             w.fixtureMinHp = fixture.MinHp();
             w.fixtureDied = fixture.Died();
-            w.evades = C::AzilEvadesSoFar(instance);
+            w.evades = wipeEvades;
             Line(C::FormatAzilWipeStim(w));
             return;
         }

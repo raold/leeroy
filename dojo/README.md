@@ -2344,15 +2344,15 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   reads her followers' going and her return before her kill. The stimulus refills the fixture every tick, so the line
   says what a tick took from him: `fixture_max_hp` at the start, `fixture_min_hp`, his lowest before the wipe, and
   `fixture_died=1` if he died before it. That is the stimulus's own fault: the line reads nothing, C5b is no data, and
-  the stimulus fails as `fixture_died`. `evades` is the observer's count of her evades so far (C9's `azil_evades`): 0 is
-  expected, since a full party death is no evade.
-- S9: shows that C9's count can rise; no gate reads it yet. 5 s into Azil's pull the fixture goes to the entrance by a
-  near teleport, which keeps his combat. Once there, she must still be in her fight: if she isn't, the stimulus fails by
-  name and writes no line, so the move is never what resets her. Then his combat ends, and at her next update she evades
-  for want of anybody to fight. The line has `evades` (1 expected, `na` when the observer has no open run), then her
-  return within 60 s: `back_ms` since he left, `back_dist` from her spot, `attackable` and `back_full` (full health).
-  She is not killed. `fixture_alive=0` means he died on the way: nothing else on the line is read, and the stimulus
-  fails as `fixture_died`.
+  the stimulus fails as `fixture_died`. `evades` is the observer's count of her evades (C9's `azil_evades`) at the end
+  of the watch after the wipe, before her second pull: 0 is expected, since a full party death is no evade.
+- S9: shows that C9's count can rise. 5 s into Azil's pull the fixture goes to the entrance by a near teleport, which
+  keeps his combat. He stands there half a second, and she must be in her fight all that time: if she isn't, the
+  stimulus fails by name and writes no line, so the move is never what resets her. Then his combat ends, and at her next
+  update she evades for want of anybody to fight. The line has `evades` (1 expected, `na` when the observer has no open
+  run), then her return within 60 s: `back_ms` since he left, `back_dist` from her spot, `attackable` and `back_full`
+  (full health). She is not killed. `fixture_alive=0` means he died on the way: nothing else on the line is read, and
+  the stimulus fails as `fixture_died`.
 - S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and they stand 30 yd of
   navmesh path from him toward Millhouse's first spot (the way in; a real path only, never a straight-line fallback),
   outside 30002's box, facing him (no such spot: `party_behind_unreachable`). He takes teleporter 30002 as a client does
@@ -2361,7 +2361,9 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
-`stonecore.stimulus_gates` judges the lines. Reports go under `<data>/runs/*-sc-stim-*/`.
+`stonecore.stimulus_gates` judges the lines. No gate reads S9's line or S8's `evades` yet, so the stimuli pass whatever
+these say, or with no S9 line at all. `sc-stim` prints both after the gates, as they were written, each beside what it
+should say: read them before any set starts. Reports go under `<data>/runs/*-sc-stim-*/`.
 
 The mech line's `azil_followers_max` and `azil_wells_max` show that C5's count of Azil's summons can rise: the most of
 her summoned followers (42428) and Gravity Wells (42499) alive at one sample of her kill pull, from the list C5 reads
