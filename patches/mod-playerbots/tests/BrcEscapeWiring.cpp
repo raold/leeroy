@@ -1417,15 +1417,18 @@ int main()
         for (Player* bot : { &tied, &outer })
             expect(bot->ai->delay == 300 && bot->cut.empty() && bot->m_Events.events.empty(),
                    "past the limit, a rooted bot and one outside the blast are still left alone");
-        // Switched off: all at once, as before patch 0108.
+        // Switched off: all at once, as before patch 0108, and the last one's cast is cut there too.
         asked.clear();
+        bots[4].current[CURRENT_GENERIC_SPELL] = &cast;
         now += 35000;
         sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
         before = paths;
         castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
         sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
         navmesh = nullptr;
-        expect(paths - before == 90 && bots[4].m_Events.events.empty(), "switched off: the start searches all five");
+        expect(paths - before == 90 && bots[4].m_Events.events.empty() && bots[4].cut.size() == 2 &&
+                   ais[4].interrupts == 0,
+               "switched off: the start searches all five and cuts their casts itself");
     }
     {
         // The blow reaches 12 yd, and a bot has to be 13 yd out. Between the two it is in his blast as well.
@@ -1526,6 +1529,7 @@ int main()
         return std::nullopt;
     };
     int from = paths;
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
               same(to.y, 200.0f) && same(to.z, GROUND),
@@ -1548,6 +1552,7 @@ int main()
         return Way{ PATHFIND_NORMAL, spot, { { bot->x, bot->y, bot->z }, round, spot },
                     std::hypot(round.x - bot->x, round.y - bot->y) + std::hypot(spot.x - round.x, spot.y - round.y) };
     };
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
               LastLog().find(" shortest_blast_yd=3.40") != std::string::npos,
@@ -1560,6 +1565,7 @@ int main()
     };
     sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = false;
     from = paths;
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 100.0f) &&
               paths - from < 48,
@@ -1567,6 +1573,7 @@ int main()
     quick(LastLog().find(" way_yd=19.53 blast_yd=13.33 changed=0 ") != std::string::npos, "logged the same way");
     sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = true;
     navmesh = nullptr;
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
               LastLog().find(" tried=8 valid=8 ") != std::string::npos &&

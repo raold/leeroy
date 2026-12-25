@@ -1,6 +1,6 @@
-From 9d54a7dbd97ba962ebd6e3f51aed68d919e9801b Mon Sep 17 00:00:00 2001
+From b110dbb9e7c879daa700514cbc79569b5b50b299 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:39:33 -0500
+Date: Fri, 25 Dec 2026 02:45:57 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Save who cannot get out of Rom'ogg's blast
 
 A member still rooted when The Skullcracker lands takes 57,000 to 63,000
@@ -31,6 +31,10 @@ brc_defense_used, brc_defense_unused and brc_defense_result log each use,
 what stayed unused and why, and who was hit.
 Playerbots.BrcSkullcrackerDefenses = 0 turns it off.
 
+The start of his cast keeps to 0108's limit of 32 tried paths in one
+update as well. It searched for every free bot at once, up to 320 tries.
+Bots past the limit wait for their search, as after a root drops.
+
 brc_escape_start logs for each bot at each blow what the cast had left
 when its root dropped, and how long it then stood. It changes nothing a
 bot does, so it has no switch.
@@ -39,15 +43,15 @@ bot does, so it has no switch.
  src/Ai/Dungeon/BRC/BRCActionContext.h  |   2 +
  src/Ai/Dungeon/BRC/BRCActions.cpp      |  27 ++
  src/Ai/Dungeon/BRC/BRCActions.h        |   8 +
- src/Ai/Dungeon/BRC/BRCDefenses.h       | 329 ++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCDefenses.h       | 329 +++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCScripts.cpp      |  73 ++++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp     |   7 +-
  src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 330 ++++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 345 ++++++++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCTriggers.h       |  39 +++
  src/PlayerbotAIConfig.cpp              |   1 +
  src/PlayerbotAIConfig.h                |   1 +
- 12 files changed, 817 insertions(+), 7 deletions(-)
+ 12 files changed, 830 insertions(+), 9 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCDefenses.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -614,7 +618,7 @@ index e274372f..9b9ca4c4 100644
      static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
      static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 85d2b529..54d33983 100644
+index 85d2b529..195200e3 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -595,16 +595,21 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
@@ -644,7 +648,33 @@ index 85d2b529..54d33983 100644
             bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
  }
  
-@@ -757,3 +762,318 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
+@@ -623,12 +628,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
+ 
+ void BrcSkullcrackerCastStarts(Creature* romogg)
+ {
+-    BrcRules::Escapes().Begin(CasterOf(romogg));
++    BrcRules::Caster const caster = CasterOf(romogg);
++    uint32 const begun = BrcRules::Escapes().Begin(caster);
+     Map::PlayerList const& players = romogg->GetMap()->GetPlayers();
+     for (Map::PlayerList::const_iterator it = players.begin(); it != players.end(); ++it)
+     {
+         Player* player = it->GetSource();
+-        if (!player || !BrcSkullcrackerEscapeNow(player, romogg))
++        if (!player)
++            continue;
++        // Patch 0111: past the limit on paths a bot waits for its search here too, as after its root drops.
++        if (sPlayerbotAIConfig.BrcSkullcrackerKeepRunning &&
++            !BrcRules::Escapes().MaySearch(player->GetGUID().GetRawValue(), caster, begun,
++                                           GameTime::GetGameTimeMS().count()))
++        {
++            BrcSkullcrackerWake(player, romogg, true);
++            continue;
++        }
++        if (!BrcSkullcrackerEscapeNow(player, romogg))
+             continue;
+         // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
+         // Cut here, a tick sooner than its AI would: this runs in Rom'ogg's cast, on his map's thread, which updates
+@@ -757,3 +773,318 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
                   caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
                   moving ? 1 : 0, casting);
  }
