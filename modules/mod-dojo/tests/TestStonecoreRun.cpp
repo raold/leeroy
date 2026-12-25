@@ -779,7 +779,9 @@ DOJO_TEST(StonecoreRunCountsAzilsEvadeFromAMemberNotDeadSinceHerEngage)
     Engage(run, states, Boss::Azil, 100000);
     run.MemberDown(1, Open + 110000);
     Finish(run, states, Boss::Azil, 150000, false);
+    CHECK_EQ(run.AzilEvades(), 0u);  // what S8 and S9 read while the run is open
     run.AzilEvaded({ 2 }, Open + 150000);
+    CHECK_EQ(run.AzilEvades(), 1u);
     run.MemberUp(1);
     Engage(run, states, Boss::Azil, 200000);
     Finish(run, states, Boss::Azil, 300000);  // the kill after it does not take it back
@@ -949,6 +951,60 @@ DOJO_TEST(StonecoreRunSummonsAreOneSampleFiveSecondsAfterEachDone)
     CHECK_EQ(f["summons_alive_5s_corborus"], std::string("1"));
     CHECK_EQ(f["summons_alive_5s_slabhide"], std::string("4"));
     CHECK_EQ(f["summons_alive_5s_azil"], std::string("na"));
+}
+
+DOJO_TEST(StonecoreRunKeepsTheMostFollowersAndWellsAliveInAzilsKillPull)
+{
+    // Gate rule H: the samples C5 reads 5 s after her kill, shown above 0 for the same entries in the same pull.
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.Summons({ 42428, 42428, 42428, 42499, 42499, 42499 }, Open + 50000);  // before her engage
+    Engage(run, states, Boss::Azil, 100000);
+    run.Summons({ 42428, 42428, 42428, 42428, 42499, 42499 }, Open + 110000);
+    Finish(run, states, Boss::Azil, 150000, false);  // the wipe's are not the kill's
+    Engage(run, states, Boss::Azil, 200000);
+    run.Summons({ 42428, 42499, 42355, 43917 }, Open + 210000);
+    run.Summons({ 42499, 42428, 42499, 42428, 42428 }, Open + 210200);
+    run.Summons({ 42428 }, Open + 210400);  // the most, not the last
+    Finish(run, states, Boss::Azil, 300000);
+    run.Summons({ 42428, 42428, 42428, 42428, 42428, 42499, 42499, 42499 }, Open + 300200);  // after the kill
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["azil_followers_max"], std::string("3"));
+    CHECK_EQ(f["azil_wells_max"], std::string("2"));
+
+    Run none(8, Open);  // a kill that saw none reads 0, a pull without a kill na
+    States other = Calm();
+    none.BossStates(other, Open);
+    Engage(none, other, Boss::Azil, 100000);
+    none.Summons({ 42355 }, Open + 110000);
+    Finish(none, other, Boss::Azil, 200000);
+    std::vector<std::string> const shut = none.Close(other, {}, {}, Open + 300000);
+    CHECK(!shut.empty());
+    if (!shut.empty())
+    {
+        std::map<std::string, std::string> g = Fields(shut.back());
+        CHECK_EQ(g["azil_followers_max"], std::string("0"));
+        CHECK_EQ(g["azil_wells_max"], std::string("0"));
+    }
+    Run lost(9, Open);
+    States wiped = Calm();
+    lost.BossStates(wiped, Open);
+    Engage(lost, wiped, Boss::Azil, 100000);
+    lost.Summons({ 42428, 42499 }, Open + 110000);
+    Finish(lost, wiped, Boss::Azil, 200000, false);
+    std::vector<std::string> const over = lost.Close(wiped, {}, {}, Open + 300000);
+    CHECK(!over.empty());
+    if (!over.empty())
+    {
+        std::map<std::string, std::string> h = Fields(over.back());
+        CHECK_EQ(h["azil_followers_max"], std::string("na"));
+        CHECK_EQ(h["azil_wells_max"], std::string("na"));
+    }
 }
 
 DOJO_TEST(StonecoreRunReadsTheSummonsDueAtItsClose)

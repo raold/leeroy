@@ -32,6 +32,8 @@ std::string Ids(std::vector<uint32_t> const& ids)
 }
 
 std::string N(uint32_t value) { return std::to_string(value); }
+
+std::string OrNa(std::optional<uint32_t> value) { return value ? N(*value) : std::string("na"); }
 }  // namespace
 
 char const* BossName(Boss boss) { return BossNames[static_cast<std::size_t>(boss)]; }
@@ -175,7 +177,15 @@ std::string FormatAzilWipeStim(AzilWipeStim const& w)
            " followers_gone_ms=" + N(w.followersGoneMs) +
            " back_ms=" + N(w.backMs) + " back_dist=" + Rate(w.backDist) + " attackable=" + Bit(w.attackable) +
            " killed=" + Bit(w.killed) + " fixture_max_hp=" + N(w.fixtureMaxHp) +
-           " fixture_min_hp=" + N(w.fixtureMinHp) + " fixture_died=" + Bit(w.fixtureDied);
+           " fixture_min_hp=" + N(w.fixtureMinHp) + " fixture_died=" + Bit(w.fixtureDied) +
+           " evades=" + OrNa(w.evades);
+}
+
+std::string FormatAzilEvadeStim(AzilEvadeStim const& e)
+{
+    return "dojo_sc_stim name=azil-evade evades=" + OrNa(e.evades) + " fixture_alive=" + Bit(e.fixtureAlive) +
+           " back_ms=" + N(e.backMs) + " back_dist=" + Rate(e.backDist) + " attackable=" + Bit(e.attackable) +
+           " back_full=" + Bit(e.backFull);
 }
 
 std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs, float pathYd, float straightYd)

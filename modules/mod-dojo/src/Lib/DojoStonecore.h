@@ -174,6 +174,8 @@ enum class MechId : std::size_t
     AzilP3MeleeHits,
     SummonsAlive5sAzil,
     ReentriesAzil,
+    AzilFollowersMax,  // these two: the most alive at one sample of her pull, so C5's count of them can count (rule H)
+    AzilWellsMax,
     Count
 };
 
@@ -186,7 +188,8 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "slab_stalactites", "walls_closed_ms", "walls_open_after_ms", "summons_alive_5s_slabhide", "reentries_slabhide",
     "ozr_shatters", "ozr_shatter_hits", "ozr_slams", "ozr_slam_nontank_hits", "reentries_ozruk", "deadband_s",
     "azil_grips", "azil_grip_interrupts", "azil_shards", "azil_shard_hits", "azil_wells", "azil_well_streak_s_max",
-    "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil", "reentries_azil"
+    "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil", "reentries_azil", "azil_followers_max",
+    "azil_wells_max"
 };
 static_assert(
     [] {
@@ -306,8 +309,23 @@ struct AzilWipeStim
     uint32_t fixtureMaxHp = 0;  // the fixture's maximum health at the start, his lowest up to the stimulus's wipe
     uint32_t fixtureMinHp = 0;
     bool fixtureDied = false;  // before that wipe: the stimulus's own fault, so nothing else on the line is read
+    // azil_evades at the end of the watch after the wipe: 0 expected, a full party death is no evade; na before that
+    // watch ended, or with no open run.
+    std::optional<uint32_t> evades;
 };
 std::string FormatAzilWipeStim(AzilWipeStim const& wipe);
+// S9: Azil's evade from a fixture who left her fight alive, the one case azil_evades (C9) counts, so a 0 there can be
+// told from a count that never rises (gate rule H).
+struct AzilEvadeStim
+{
+    std::optional<uint32_t> evades;  // azil_evades so far: 1 expected; na with no open run
+    bool fixtureAlive = false;       // on every tick; if not, that is the stimulus's own fault and nothing else is read
+    uint32_t backMs = 0;             // since he left her fight
+    float backDist = 0.0f;
+    bool attackable = false;
+    bool backFull = false;           // back with full health
+};
+std::string FormatAzilEvadeStim(AzilEvadeStim const& evade);
 // S6: the party in Slabhide's room after the teleporter (Q5's pair), and the three's start: its navmesh path length
 // and straight distance from the fixture (r2 N-1, report-only).
 std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs, float pathYd, float straightYd);
