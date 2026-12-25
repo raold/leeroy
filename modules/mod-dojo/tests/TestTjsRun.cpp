@@ -1090,6 +1090,28 @@ DOJO_TEST(TjsRunCountsTheShasBoundsFigmentsAndDoubt)
     CHECK_EQ(mech.at("touch_dispels"), std::string("1"));
 }
 
+// Bounds of Reality is channeled: its aura goes up an update after the cast, and the cast's call made its figments.
+DOJO_TEST(TjsRunCountsFigmentsMadeBeforeTheirBounds)
+{
+    Run run = Opened();
+    Engage(run, Boss::Sha, 1000);
+    Who const sha = Npc(900, Id::Sha);
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1100 + i, Id::Figment), 10000);
+    run.AuraApplied(sha, Id::Bounds, 1, 5, 10060);
+    run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);
+    for (uint64_t i = 0; i < 4; ++i)  // four living, one figment short
+        run.Created(Npc(1200 + i, Id::Figment), 70000);
+    run.AuraApplied(sha, Id::Bounds, 1, 5, 70400);
+    run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
+    run.Died(sha, Plain(), 90000);
+    Kill(run, Boss::Sha, 91000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("figments_expected"), std::string("10"));
+    CHECK_EQ(mech.at("figments_made"), std::string("9"));
+    CHECK_EQ(mech.at("figments_wrong"), std::string("1"));
+}
+
 DOJO_TEST(TjsRunCountsTouchAndNothingnessOverEveryShaPull)
 {
     Run run = Opened();

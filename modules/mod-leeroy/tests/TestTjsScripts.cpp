@@ -789,6 +789,73 @@ LEEROY_TEST(TjsScripts_ShaLogsBoundsEnd)
     CHECK(Has(sha, "\"expiry\""));
 }
 
+// 117665 is channeled, so CastSpell returns before its aura is up. The Bounds' state follows what happened: the aura on
+// him in SpellHit, a figment's death, the aura run out.
+LEEROY_TEST(TjsScripts_BoundsFollowTheirAura)
+{
+    std::string const sha = Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct boss_sha_of_doubt");
+    std::string const cast = Block(sha, "void BoundsOfReality()");
+    CHECK(Before(cast, "wave.Begin(FigmentCount(alive));", "SPELL_FIGMENT_OF_DOUBT_2"));
+    CHECK(Has(cast, "SPELL_BOUNDS_OF_REALITY, true)"));
+    CHECK(!Has(cast, "HasAura("));
+
+    std::string const hit = Block(sha, "void SpellHit(Unit* caster, SpellInfo const* spellInfo) override");
+    CHECK(Has(hit, "JadeBossAI::SpellHit(caster, spellInfo);"));
+    CHECK(Before(hit, "me->HasAura(SPELL_BOUNDS_OF_REALITY)", "if (wave.AuraUp())"));
+    CHECK(Before(hit, "if (wave.AuraUp())", "EndBounds();"));
+
+    std::string const died = Block(sha, "void SetData(uint32 type, uint32 generation) override");
+    CHECK(Before(died, "wave.FigmentDied(generation)", "EndBounds();"));
+    std::string const end = Block(sha, "void EndBounds()");
+    CHECK(Before(end, "\"figments\"", "RemoveAurasDueToSpell(SPELL_BOUNDS_OF_REALITY)"));
+    std::string const gone = Block(sha, "void OnAuraRemove(AuraApplication* aurApp, AuraRemoveMode mode) override");
+    CHECK(Before(gone, "wave.AuraExpired()", "\"expiry\""));
+    CHECK(Has(Block(sha, "void Cleanup()"), "wave.Clear();"));
+}
+
+// Between the cast and its aura he casts nothing else: a generic cast would cut the waiting channel. Two of his events
+// can come due in one update.
+LEEROY_TEST(TjsScripts_NothingCutsTheWaitingBounds)
+{
+    std::string const update =
+        Block(Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct boss_sha_of_doubt"), "void UpdateAI(uint32 diff) override");
+    std::string const loop = Block(update, "while (uint32 eventId = events.ExecuteEvent())");
+    CHECK(Before(loop, "ExecuteEvent(eventId);", "if (me->HasUnitState(UNIT_STATE_CASTING))"));
+    CHECK(Before(loop, "if (me->HasUnitState(UNIT_STATE_CASTING))", "return;"));
+}
+
+// A figment that released its doubt was not killed: it releases in the second the Bounds run out in, and must not turn
+// that end into one by its figments.
+LEEROY_TEST(TjsScripts_AReleasedFigmentIsNoKill)
+{
+    std::string const figment = Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct npc_figment_of_doubt");
+    CHECK(Before(Block(figment, "bool ReleaseDoubt()"), "released = true;", "me->KillSelf();"));
+    std::string const died = Block(figment, "void JustDied(Unit* /*killer*/) override");
+    CHECK(Before(died, "released", "SetData(FIGMENT_DIED, bounds)"));
+}
+
+// Every dungeon: a cast's aura is not asked for right after it. A channeled spell's isn't there yet, triggered or not,
+// nor is one with a cast time. The ones named here are neither.
+LEEROY_TEST(DungeonScripts_NoAuraAskedRightAfterItsCast)
+{
+    std::set<std::string> asked;
+    for (auto const& entry : std::filesystem::recursive_directory_iterator(LEEROY_SOURCE "/Dungeons"))
+    {
+        if (entry.path().extension() != ".cpp")
+            continue;
+        std::string const text = Code(ReadPath(entry.path()));
+        std::regex const cast(R"re(Cast\w*\([^;]*?\b(SPELL_\w+)[^;]*;)re");
+        for (std::sregex_iterator it(text.begin(), text.end(), cast), end; it != end; ++it)
+        {
+            std::size_t const from = static_cast<std::size_t>(it->position() + it->length());
+            std::string const after = text.substr(from, text.find('}', from) - from);
+            if (std::regex_search(after, std::regex("(Has|Get)Aura\\w*\\(\\s*" + (*it)[1].str() + "\\b")))
+                asked.insert(entry.path().filename().string() + " " + (*it)[1].str());
+        }
+    }
+    CHECK(asked == std::set<std::string>({ "Ozumat.cpp SPELL_TIDAL_SURGE_2", "WiseMari.cpp SPELL_HYDROLANCE_PULSE" }));
+}
+
 // N-M5 and N3-M7: the kneel takes the residue's owners away, corpses too, and only the living droplets, before it
 // strips Mari's auras from the players.
 LEEROY_TEST(TjsScripts_KneelClearsTheResidue)

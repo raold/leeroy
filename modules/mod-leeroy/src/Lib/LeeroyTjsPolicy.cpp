@@ -162,6 +162,34 @@ std::uint32_t FigmentCount(std::vector<bool> const& membersAlive)
     return static_cast<std::uint32_t>(std::count(membersAlive.begin(), membersAlive.end(), true));
 }
 
+void BoundsWave::Begin(std::uint32_t /*figmentsMade*/)
+{
+}
+
+bool BoundsWave::AuraUp()
+{
+    return up;
+}
+
+bool BoundsWave::FigmentDied(std::uint32_t /*generation*/)
+{
+    return dead && made && open;
+}
+
+bool BoundsWave::AuraExpired()
+{
+    return up;
+}
+
+void BoundsWave::Clear()
+{
+}
+
+std::uint32_t BoundsWave::Generation() const
+{
+    return current;
+}
+
 bool OutOfPool(float z)
 {
     return z > WadingHigh;
