@@ -119,8 +119,9 @@ the bars over every kill in G7, C3, C4 and C5, G12 (Lorewalker's kills in either
 runs), C8 (the runs that engaged the Sha), C6 and C1's door for Mari (those that engaged her), C1's twin doors (those
 with Mari and Lorewalker done), its door for the Sha (those that engaged him) and C2 (those with a 17th courtyard
 kill). It needs REACHED_NEED of set A's ten, each of which has to meet the bar; with fewer it is no data. C1, C2 and C6
-name the others. A run that fought a boss behind that point did get there, and one that ended within 10 s of its 17th
-kill did too: without the reading they are unread, never left out.
+name the others. A run that fought a boss behind that point did get there, whichever of its lines says so, and so did
+one behind the doors past Mari and Lorewalker, or one that ended within 10 s of its 17th kill: without the reading they
+are unread, never left out.
 
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
@@ -131,6 +132,7 @@ no pull: a report, not a bar. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
+import re
 import statistics
 from dataclasses import dataclass, field
 
@@ -478,6 +480,11 @@ KILL_FIELDS = {
             "touch_dispels", "figments_expected", "figments_made", "figments_wrong")}
 LAST_PULL = {"mari": ("waters", "burst", "water4_to_burst_ms", "burst_end_to_bubble_gone_ms"),
              "liu": ("lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms")}
+# What the mech line counts over every pull of the boss, not only the kill.
+MARI_PULLS = ("bubble_stuck_pulls", "bubble_gone_seen", "waters_ticks", "waters_hits", "waters_hits_dry",
+              "waters_hits_unknown")
+SHA_PULLS = ("touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits")
+BEHIND_DOORS = ("twin_opened", "exits_opened", "kill17_ms", "liu_summoned")  # Mari's and Lorewalker's DONE open them
 _NA = {name for names in KILL_FIELDS.values() for name in names}
 MECH = {name: f"{kind}|na" if name in _NA else kind for name, kind in MECH_FIELDS}
 
@@ -744,11 +751,16 @@ def _reached(runs: list[_Parsed], *bosses: str):
 
 
 def _fought(p: _Parsed, *bosses: str) -> bool:
-    """Whether the run may have fought one of these bosses: an encounter or fight line or its mask says so, or its
-    encounter lines can't be read."""
-    return "encounter" in p.bad or any(b in p.engaged or _m(p, "done_mask") >> BOSSES.index(b) & 1
-                                       or any("dojo_tjs_fight " in x and f" boss={b} " in x for x in p.run.lines)
-                                       for b in bosses)
+    """Whether the run may have fought one of these bosses: an encounter line, a fight or end line, torn or not, its
+    mask or the fields of the last pull say so, or its encounter lines can't be read."""
+    return "encounter" in p.bad or any(
+        b in p.engaged or _m(p, "done_mask") >> BOSSES.index(b) & 1
+        or any(_m(p, k) is not None for k in LAST_PULL.get(b, ()))
+        or any(re.search(rf"dojo_tjs_(?:fight|end) .*\bboss={b}(?:\s|$)", x) for x in p.run.lines) for b in bosses)
+
+
+def _counted_any(p: _Parsed, names: tuple[str, ...]) -> bool:
+    return any(_m(p, name) for name in names)
 
 
 def _told_apart(runs: list[_Parsed]) -> tuple[list[_Parsed], list[_Parsed]]:
@@ -1109,20 +1121,22 @@ def _doors(stim: dict[str, Gate]):
             return (_m(p, "twin_opened") == 1 and _m(p, "twin_after_ms") <= DOOR_MS and _m(p, "exits_opened") == 1
                     and _m(p, "exits_after_ms") <= DOOR_MS and _m(p, "doors_early") == 0)
         return [
-            _every_read(runs, u, (lambda p: unsampled(p, "mari") and not _fought(p, "mari", "liu", "sha"),
-                                  "no Mari pull"),
+            _every_read(runs, u, (lambda p: unsampled(p, "mari") and not _fought(p, "mari", "liu", "sha")
+                                  and not _counted_any(p, MARI_PULLS + BEHIND_DOORS), "no Mari pull"),
                         ((lambda p: unsampled(p, "mari") and "mari" in p.engaged,
                           "door 213545 never loaded in Mari's fight"),
                          (lambda p: unsampled(p, "mari") and "mari" not in p.engaged,
-                          "no Mari pull, though a later boss was fought")),
+                          "no Mari pull, though she, the courtyard or a later boss was reached")),
                         lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights"),
             # An early opening is a known fail even without both DONEs (A19 M10, A20).
-            _every_read(runs, u, (lambda p: not both(p) and not _m(p, "doors_early") and not _fought(p, "liu", "sha"),
-                                  "Mari and Lorewalker not both done"),
+            _every_read(runs, u, (lambda p: not both(p) and not _m(p, "doors_early") and not _fought(p, "liu", "sha")
+                                  and not _counted_any(p, BEHIND_DOORS), "Mari and Lorewalker not both done"),
                         ((lambda p: not both(p) and not _m(p, "doors_early"),
-                          "Mari and Lorewalker not both done, though a later boss was fought"),), twin,
+                          "Mari and Lorewalker not both done, though the courtyard or a later boss was reached"),),
+                        twin,
                         "door 213544 and both exits open within 2 s of the second DONE, none before it"),
-            _every_read(runs, u, (lambda p: unsampled(p, "sha") and not _fought(p, "sha"), "no Sha pull"),
+            _every_read(runs, u, (lambda p: unsampled(p, "sha") and not _fought(p, "sha")
+                                  and not _counted_any(p, SHA_PULLS), "no Sha pull"),
                         ((lambda p: unsampled(p, "sha"), "door 213548 never loaded in the Sha's fight"),
                          (lambda p: not unsampled(p, "sha") and "sha" not in p.engaged,
                           "door 213548 read without a Sha pull")),
@@ -1257,7 +1271,7 @@ def _waters(runs: list[_Parsed], unread: list[_Parsed]):
     """A run with a hit on a floor the observer could not find, and none on dry floor, is unread and named (r1 M3). One
     that ended before Mari never met her waters and is left out (rule E)."""
     gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
-            and not any(_m(p, k) for k in ("waters_ticks", "waters_hits", "waters_hits_dry", "waters_hits_unknown"))]
+            and not _counted_any(p, MARI_PULLS + BEHIND_DOORS)]
     blind = [p for p in runs if _m(p, "waters_hits_unknown") > 0 and _m(p, "waters_hits_dry") == 0]
     out = {id(p) for p in gone + blind}
     verdict, detail = _floored_every([p for p in runs if id(p) not in out], len(unread) + len(blind),
