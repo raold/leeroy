@@ -1,6 +1,7 @@
 """The scorer and its file. The ONNX model itself is tried with `-m model`, where onnxruntime is there."""
 import json
 import re
+import time
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -160,6 +161,14 @@ def test_a_model_that_is_not_the_one_its_version_names_is_not_loaded(tmp_path):
 def test_what_is_read_before_the_reply():
     assert score.first_text(["hello there", "ready?"], "dm") == "[dm] hello there | ready?"
     assert score.first_text([], "guild") == "[guild] "
+
+
+def test_the_latency_is_in_milliseconds(monkeypatch):
+    """The gate's bar is 150 of them: in seconds every picker would pass it."""
+    monkeypatch.setattr(score, "LATENCY_RUNS", 20)
+    took = score.latency(lambda context, channel, drafts: time.sleep(0.03),
+                         [{"context": ["hello there"], "channel": "dm", "text": "one"}])
+    assert 25 <= took["p50_ms"] <= took["p99_ms"] < 3000
 
 
 # -- what is left of a context that is too long --------------------------------------------------------
