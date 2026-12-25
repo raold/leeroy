@@ -38,8 +38,8 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         G10 judges gained5 of the members with none; what each member was paid is printed, never judged
         member: its number, from 1 in order of entry, and G10 needs a line for each of 1-5; paying_kills: the run's
         kills that paid the party
-        a line from before 2026-12-24 has no member, gained5 or paying_kills. Missing or unreadable, each reads as na;
-        lines that all lack member and paying_kills are judged as they came, with nobody to miss
+        a line from before 2026-12-24 has no member, gained5 or paying_kills. Missing or unreadable, each reads as na
+        and takes a pass away, never a fail
         every stimulus line names its own stimulus
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
@@ -350,10 +350,8 @@ def _xp(stimuli: dict) -> Gate:
     """G10: the share as if five were alive inside 30-36%, for every member there and alive at every paid kill (the
     owner's decision of 2026-12-24). What each was paid is printed, and so are those left out. The lines name five
     different members; a missing one's, and a field that cannot be read, is no data, unless a judged one already
-    fails, and with nobody to judge the bar is no data. Lines from before the member's number name nobody to miss."""
-    lines = stimuli.get("xp", ())
-    numbered = any(name in ("member", "paying_kills") for line in lines for name, _ in FIELD.findall(line))
-    rows, why = _stim({**stimuli, "xp": [_xp_line(line) for line in lines]}, "xp")
+    fails, and with nobody to judge the bar is no data."""
+    rows, why = _stim({**stimuli, "xp": [_xp_line(line) for line in stimuli.get("xp", ())]}, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
 
@@ -365,12 +363,11 @@ def _xp(stimuli: dict) -> Gate:
     problems = []
     for name, key in (("share of five", "gained5"), ("paying kills", "paying_kills")):
         unread = sum(1 for s in rows if s[key] is None)
-        if unread and (numbered or key == "gained5"):
+        if unread:
             problems.append(f"no {name} in {unread}/{len(rows)} lines")
-    members = [s["member"] for s in rows if s["member"] is not None]
-    if numbered and (len(rows) != len(XP_MEMBERS) or set(members) != XP_MEMBERS):
-        problems.append(f"xp lines for {len(XP_MEMBERS & set(members))} of {len(XP_MEMBERS)} members "
-                        f"({len(rows)} lines)")
+    members = {s["member"] for s in rows}
+    if len(rows) != len(XP_MEMBERS) or members != XP_MEMBERS:
+        problems.append(f"xp lines for {len(XP_MEMBERS & members)} of {len(XP_MEMBERS)} members ({len(rows)} lines)")
     dead = ", ".join(f"{share(s)} missed {s['dead_kills']}"
                      + (f" of {s['paying_kills']}" if s["paying_kills"] is not None else "")
                      for s in rows if s["dead_kills"])

@@ -85,8 +85,7 @@ is Neptulon's gossip).
     dojo_tott_stim name=sentries door4_open=<flag> corruptions=<count>       S4, and its prep when door 4 stays shut
     dojo_tott_stim name=xp member=<count1> level=81 gained=<count> gained5=<count|na> needed=<count1> missed=<count>
                                   paying_kills=<count>   S5, from the runs' spans. member: its number, from 1 in order
-                                  of entry, and G10 needs a line for each of 1-5; lines that all lack it, from before
-                                  2026-12-24, are judged as they came. gained5: its share of each kill as if
+                                  of entry, and G10 needs a line for each of 1-5. gained5: its share of each kill as if
                                   five members were alive, for the core pays the living more while one is dead; na once
                                   a payment's rate was unread. missed: the paid kills the member was not there alive
                                   for, of the run's paying_kills. G10 judges gained5 of the members who missed none;
@@ -772,13 +771,11 @@ def _xp(stimuli: dict) -> Gate:
     """The share as if five were alive inside 30-36%, for every member alive at every paid kill (the owner's decision of
     2026-12-24): the core pays the living more while a member is dead. What each was paid is printed, and so are those
     left out. The lines name five different members; a missing one's, or a line with anything unread, is no data,
-    unless a judged one already fails, and with nobody to judge the bar is no data. Lines from before the member's
-    number name nobody to miss."""
+    unless a judged one already fails, and with nobody to judge the bar is no data."""
     rows, why = _stim(stimuli, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
-    named = [fields["member"] for fields in g.raw(stimuli["xp"], STIM_TAG) if "member" in fields]
-    members = {int(m) for m in named if g.COUNT.fullmatch(m)}
+    members = {r["member"] for r in rows}
 
     def share(r):
         return f"{100 * r['gained'] / r['needed']:.3f}%"
@@ -790,7 +787,7 @@ def _xp(stimuli: dict) -> Gate:
     unread = {name: sum(1 for r in rows if r[key] is None) for name, key in (
         ("share of five", "gained5"), ("missed kills", "missed"), ("paying kills", "paying_kills"))}
     problems = [f"no {name} in {n} of {len(rows)} lines" for name, n in unread.items() if n]
-    if named and (len(rows) != len(XP_MEMBERS) or members != XP_MEMBERS):
+    if len(rows) != len(XP_MEMBERS) or members != XP_MEMBERS:
         problems.append(f"xp lines for {len(XP_MEMBERS & members)} of {len(XP_MEMBERS)} members ({len(rows)} lines)")
     parts += problems
     if missed:

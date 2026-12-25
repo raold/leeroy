@@ -1359,9 +1359,8 @@ every paid kill.
   at every kill that paid XP (rule D). The core pays the living more while a member is dead, so the paid share is
   printed and never judged. With no such member, or a line whose `gained5` is missing or damaged, G10 is `no data`
   unless another member fails it.
-- S5's xp lines have to name five different members (`member`, 1-5): a missing line is `no data`, never a pass, unless
-  another member fails G10. Lines from before 2026-12-24, which name neither `member` nor `paying_kills`, are judged as
-  they came.
+- S5's xp lines have to name five different members (`member`, 1-5): a missing line, or one that names none, is `no
+  data`, never a pass, unless another member fails G10.
 
 mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
 formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
@@ -1767,10 +1766,10 @@ combat does (a third of its health every 2 s): each is halved and read 3 s later
 G10 judges `gained5` alone, a member's share of each kill as if five members were alive (`Tjs::Gained5`, from the rate
 the core shows just before each payment), and only of members that missed no paid kill (rule D): the core pays the
 living more while one is dead, so what each was paid is printed, never judged. It prints how many of the run's paid
-kills each member left out has missed, and with nobody left it is `no data`. Lines that name their member have to name
-five different ones, 1-5: a missing one is `no data`, unless another member fails. G8 prints how often S2's pull was
-forced, which is no bar. It fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7 (Ozumat's reach) are
-reported, not judged.
+kills each member left out has missed, and with nobody left it is `no data`. Its lines have to name five different
+members, 1-5: a missing line, or one that names none, is `no data`, unless another member fails. G8 prints how often
+S2's pull was forced, which is no bar. It fails closed the same way, and C6 (Tidal Surge's flat amounts) and C7
+(Ozumat's reach) are reported, not judged.
 
 ### Throne of the Tides gate: the observer
 
@@ -2063,21 +2062,22 @@ through `realm/gates.py` as Throne of the Tides does; `gates.judge("tjs", ...)` 
 stimuli, boot, ids, counts)` reads mod-leeroy's `tjs_encounter` lines and the observer's `dojo_tjs_fight`,
 `dojo_tjs_hit`, `dojo_tjs_xp` and `dojo_tjs_mech` lines, whose fields (Task 10's contract as the PM ruled it on
 2026-12-22) the module's docstring fixes, and `DojoTjs.h`'s `Format*` writes (pinned to the judge by the shared golden
-`tjs_lines.jsonl`); `dojo_tjs_open` bounds a run's span for the sets runner. G10's `gained5` is each kill's amount times
-0.28 over the rate the core paid it at (`Gained5`), the share of five living members. Set A's runs 1-5 force the suns
-and 6-10 the trial, and Lorewalker's bars are read per forced variant (R7): a run that told the other variant is unread
-for them and named. A bar on a fight that a run may not reach reads the runs that got there (rule E, see Blackrock
-Caverns' judge): G7's, C3's, C4's and C5's bars over every kill, G12, C1's three doors, C2, C6 and C8 each need nine
-of set A's ten. Each upper bound reads a kill pull only at or above its floor (R8), and below it that run has no
-reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's `C1-S2` and `C1-S4`, and C2, C4 and C8
-take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`' own verdicts. The Sha's kill pull needs
-as many of his script's `bounds_end` lines, by reason, as the mech line's counts, or that run has no G7 reading and is
-named with both counts. G10 reads each member's five-member share (`gained5`) in every clear, skipping a member dead at
-a paying kill; a run that is not a clear gives it no reading, and a variant with no judged member is `no data`, as is a
-clear with a member's line missing or a damaged `gained5`, unless a judged member fails. Times
-from an event to one that never came read long, to the run's close, beside a flag for the event (Liu's summon, the
-doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading Corrupted
-Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the observer
+`tjs_lines.jsonl`); `dojo_tjs_open` bounds a run's span for the sets runner. G10's `gained5` is each kill's amount
+times 0.28 over the rate the core paid it at (`Gained5`), the share of five living members. Set A's runs 1-5 force the
+suns and 6-10 the trial, and Lorewalker's bars are read per forced variant (R7): a run that told the other variant is
+unread for them and named. A bar on a fight that a run may not reach reads the runs that got there (rule E, the owner's
+decision of 2026-12-24): G7's, C3's, C4's and C5's bars over every kill, G12, C1's three doors, C2, C6 and C8 each need
+nine of set A's ten and are `no data` with fewer; a breach fails them at any count, and a run whose lines are lost is
+unread, never one that didn't get there. Each upper bound reads a kill pull only at or above its floor (R8), and below
+it that run has no reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's `C1-S2` and `C1-S4`,
+and C2, C4 and C8 take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`' own verdicts. The
+Sha's kill pull needs as many of his script's `bounds_end` lines, by reason, as the mech line's counts, or that run has
+no G7 reading and is named with both counts. G10 reads each member's five-member share (`gained5`) in every clear,
+skipping a member dead at a paying kill; a run that is not a clear gives it no reading, and a variant with no judged
+member is `no data`, as is a clear with a member's line missing or a damaged `gained5`, unless a judged member fails.
+Times from an event to one that never came read long, to the run's close, beside a flag for the event (Liu's summon,
+the doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading
+Corrupted Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the observer
 could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The judge
 reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs
 every one of its kill fields. With the fight lines usable, a boss without its kill needs `na` in the others, and its
@@ -2086,8 +2086,8 @@ the run is no data for the bars that need it, never a pass (the stricter reading
 read a done mask short of all four that agrees with the done lines as a non-clear. The done mask is checked against the
 done lines first: when the observer's last read came before a DONE the script logged, that boss's strict kill fields
 are `na` too (Mari's and Liu's last-pull ones come from the cut pull) and the mask is suspect, so the run is no clear
-reading rather than a non-clear. C5 names as unread a last Mari
-pull, or a last Liu pull that reached her beaten blow, that the script saw and the observer did not.
+reading rather than a non-clear. C5 names as unread a last Mari pull, or a last Liu pull that reached her beaten blow,
+that the script saw and the observer did not.
 
 ### Temple of the Jade Serpent gate: the observer
 
