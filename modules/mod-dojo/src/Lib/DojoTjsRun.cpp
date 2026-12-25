@@ -528,7 +528,7 @@ void Run::Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint6
         Of(Boss::Lorewalker).shasHit.insert(victim.guid);
 }
 
-void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t)
+void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t nowMs)
 {
     if (spell == Id::Touch && who.IsPlayer())
     {
