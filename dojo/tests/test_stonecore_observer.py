@@ -174,6 +174,19 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertIn("IsAlive()", living)
         self.assertIn("!player->IsGameMaster()", living)
 
+    def test_the_stimuli_read_azil_s_evades_from_the_open_run(self):
+        """Gate rule H: S8 and S9 print the count C9 reads, from the same run, so S9 shows that it can count and S8 that
+        a full party death does not. Without an open run there is nothing to print, never a 0."""
+        text = observer()
+        self.assertIn("std::optional<uint32_t> AzilEvadesSoFar(uint32_t instance);",
+                      OBSERVER_H.read_text(encoding="utf-8"))
+        body = " ".join(body_of(text, "AzilEvadesSoFar").split())
+        self.assertIn("std::lock_guard<std::recursive_mutex> guard(observer);", body)
+        self.assertIn("runs.find(instance)", body)
+        self.assertIn("return std::nullopt;", body)
+        self.assertIn("it->second.AzilEvades()", body)
+        self.assertEqual(text.count("AzilEvadesSoFar("), 1)
+
     def test_c5_s_floors_are_told_each_summon_as_it_enters_the_world(self):
         """The audit's stonecore-4 (PM 2026-12-24): summons only, so a creature row of the same entry is none."""
         body = body_of(observer(), "OnCreatureAddWorld")

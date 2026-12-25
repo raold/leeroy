@@ -164,7 +164,7 @@ class DungeonRecordTest(unittest.TestCase):
         self.assertEqual(self.d.sessions, (
             (("quickkill", "corborus"), ("quickkill", "slabhide"), ("quickkill", "ozruk"), ("quickkill", "azil"),
              ("wipe", "corborus"), ("wipe", "slabhide"), ("azil-wipe", None), ("softlock", None),
-             ("restart-prep", "corborus")),
+             ("azil-evade", None), ("restart-prep", "corborus")),
             (("restart", stim.PREPARED), ("restart-prep", "slabhide")),
             (("restart", stim.PREPARED), ("teleport", None))))
         self.assertEqual(len(self.d.session_names), 3)
@@ -377,6 +377,8 @@ class GuardedRunTest(unittest.TestCase):
         self.assertTrue(stim.passed(dict(report, stimuli=[dict(cases[0], void=None), cases[1]]), d))
 
 
+AZIL_EVADE = ("dojo_sc_stim name=azil-evade evades=1 fixture_alive=1 back_ms=30400 back_dist=0.50 attackable=1 "
+              "back_full=1")
 PREPS = {"restart-prep corborus": 77, "restart-prep slabhide": 78}  # the instance each prep leaves the fixture in
 
 
@@ -384,7 +386,7 @@ def sc_lines():
     clean = judge_clean()
     return {**{f"quickkill {b}": [x] for b, x in zip(stonecore.BOSSES, clean["quickkill"])},
             "wipe corborus": [clean["wipe"][0]], "wipe slabhide": [clean["wipe"][1]],
-            "azil-wipe": clean["azil-wipe"], "softlock": clean["softlock"],
+            "azil-wipe": clean["azil-wipe"], "softlock": clean["softlock"], "azil-evade": [AZIL_EVADE],
             "restart-prep corborus": [], "restart 77": [clean["restart"][0]],
             "restart-prep slabhide": [], "restart 78": [clean["restart"][1]], "teleport": clean["teleport"]}
 
@@ -430,7 +432,8 @@ class StonecoreRunTest(unittest.TestCase):
     stop, presence, keep_logs, ra, prepare = (_tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra, _tjs.prepare)
     start = guarded_start
     ORDER = ([["quickkill", b] for b in stonecore.BOSSES]
-             + [["wipe", "corborus"], ["wipe", "slabhide"], ["azil-wipe"], ["softlock"], ["restart-prep", "corborus"],
+             + [["wipe", "corborus"], ["wipe", "slabhide"], ["azil-wipe"], ["softlock"], ["azil-evade"],
+                ["restart-prep", "corborus"],
                 ["restart", "77"], ["restart-prep", "slabhide"], ["restart", "78"], ["teleport"]])
 
     def setUp(self):
@@ -839,6 +842,66 @@ class NativeStimulusTest(unittest.TestCase):
         for name in ("Settle", "Engage", "Phase2", "IntoPhase2"):
             with self.subTest(name=name):
                 self.assertIn("!why.empty()) { Died(why); return; }", self.method(name))
+
+    def test_s8_and_s9_print_the_observer_s_own_evade_count(self):
+        """Gate rule H: S8's is expected 0 (a full party death is no evade), S9's 1."""
+        self.assertIn("w.evades = C::AzilEvadesSoFar(instance);", self.method("WipeLine"))
+        self.assertIn("e.evades = C::AzilEvadesSoFar(instance);", self.method("EvadeLine"))
+        self.assertIn('#include "DojoStonecoreObserver.h"', self.native())
+
+    def test_s9_s_fixture_leaves_her_fight_alive_by_the_core_s_own_way(self):
+        """The PM, 2026-12-24: the move to the entrance must not be what resets her. It keeps his combat; once he has
+        arrived she must still be in her fight (AzilHeld, else a named failure and no line), and only then his combat
+        ends, which leaves her nobody to fight."""
+        hold = self.method("EvadeHold")
+        order = [hold.index(word) for word in ("S::FixtureFailure(player->IsAlive())", "AzilHeld(player, map)",
+                                               "clock.GivenUp(EvadeAfterMs)", 'Phase("leave");')]
+        self.assertEqual(order, sorted(order))
+        leave = self.method("Leave")
+        order = [leave.index(word) for word in ("S::FixtureFailure(player->IsAlive())", "AzilHeld(player, map)",
+                                                "Away(player);", "player->RemoveAurasDueToSpell(spell);",
+                                                "player->CombatStop(true);", 'Phase("evade_back");')]
+        self.assertEqual(order, sorted(order))
+        self.assertRegex(leave, r"if \(First\(\)\)\n\s+\{\n\s+Away\(player\);\n\s+return;\n\s+\}")
+        for name in ("EvadeHold", "Leave", "EvadeBack"):
+            with self.subTest(name=name):
+                for act in ("EnterEvadeMode(", "DespawnO", "Unit::Kill(", "SetBossState(", "StandUp("):
+                    self.assertNotIn(act, self.method(name))
+
+    def test_s9_leaves_before_azil_put_anything_on_him(self):
+        """Her first aura on a player is the curse, 6 s into her fight; a tick of it could take him back into it."""
+        after = int(re.search(r"constexpr uint64 EvadeAfterMs = (\d+);", self.native()).group(1))
+        azil = (Path(__file__).resolve().parents[2] / "modules/mod-leeroy/src/Dungeons/Stonecore/Azil.cpp").read_text(
+            encoding="utf-8")
+        curse = int(re.search(r"ScheduleEvent\(EVENT_CURSE_OF_BLOOD, (\d+)s, 0, PHASE_ONE\)", azil).group(1))
+        self.assertLess(after, curse * 1000)
+        self.assertGreaterEqual(after, 3000)  # and she is well in her fight
+
+    def test_s9_s_fixture_dead_on_the_way_says_so_and_fails(self):
+        """The PM, 2026-12-24: a death on the way out reads "no data", never an evade seen."""
+        died = self.method("Died")
+        self.assertRegex(died, r"if \(Current\(\)\.step == S::Step::AzilEvade\)\n\s+EvadeLine\(false\);")
+        self.assertLess(died.index("EvadeLine(false);"), died.index("Fail(why);"))
+        for name in ("EvadeHold", "Leave", "EvadeBack"):
+            with self.subTest(name=name):
+                body = self.method(name)
+                self.assertIn("!why.empty()) { Died(why); return; }", body)
+                self.assertLess(body.index("Died(why);"), body.index("player->SetFullHealth();"))
+        self.assertIn("e.fixtureAlive = fixtureAlive;", self.method("EvadeLine"))
+
+    def test_s9_reads_her_back_at_her_spot_in_full_health_and_kills_nobody(self):
+        """She stays at home, unhurt. One that never came back writes its line too (the audit's rule B)."""
+        self.assertIn("backFull = boss->IsFullHealth();", self.method("Back"))
+        back = self.method("EvadeBack")
+        self.assertIn("Back(map, since);", back)
+        self.assertRegex(back, r'Note\("azil_never_back"\);\n\s+Step\(false\);\n\s+EvadeLine\(true\);\n'
+                               r'\s+Phase\("cleanup"\);')
+        self.assertRegex(back, r"\n        EvadeLine\(true\);\n\s+StepDone\(\);\n$")
+        line = self.method("EvadeLine")
+        for word in ("e.backMs = backMs ? uint32(*backMs) : uint32(S::BackWatchMs);", "e.backDist = backDist;",
+                     "e.attackable = backAttackable;", "e.backFull = backFull;"):
+            self.assertIn(word, line)
+        self.assertEqual(self.native().count("C::FormatAzilEvadeStim("), 1)
 
     def test_a_forced_pull_goes_on_its_step_s_line(self):
         """The audit's rule G (PM 2026-12-24): each phase clears forced, so the step keeps its own flag, from its first

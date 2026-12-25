@@ -157,7 +157,21 @@ std::string ScFormat(nlohmann::json const& c)
         w.fixtureMaxHp = U(f, "fixture_max_hp");
         w.fixtureMinHp = U(f, "fixture_min_hp");
         w.fixtureDied = f.at("fixture_died") == 1;
+        if (!f.at("evades").is_null())
+            w.evades = U(f, "evades");
         return FormatAzilWipeStim(w);
+    }
+    if (kind == "azil-evade")
+    {
+        AzilEvadeStim e;
+        if (!f.at("evades").is_null())
+            e.evades = U(f, "evades");
+        e.fixtureAlive = f.at("fixture_alive") == 1;
+        e.backMs = U(f, "back_ms");
+        e.backDist = f.at("back_dist").get<float>();
+        e.attackable = f.at("attackable") == 1;
+        e.backFull = f.at("back_full") == 1;
+        return FormatAzilEvadeStim(e);
     }
     if (kind == "teleport")
         return FormatTeleportStim(U(f, "members"), U(f, "in_room"), U(f, "last_ms"), f.at("path_yd").get<float>(),
@@ -172,7 +186,7 @@ std::string ScFormat(nlohmann::json const& c)
 DOJO_TEST(StonecoreLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadScCases();
-    CHECK(cases.size() >= 35u);
+    CHECK(cases.size() >= 38u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(ScFormat(c), c.at("line").get<std::string>());
 }
@@ -217,11 +231,13 @@ DOJO_TEST(StonecoreMechNamesTheJudgesFieldsInOrder)
     CHECK(KillOf(MechId::DeadbandS) == Boss::Ozruk);
     CHECK(KillOf(MechId::AzilGrips) == Boss::Azil);
     CHECK(KillOf(MechId::ReentriesAzil) == Boss::Azil);
+    CHECK(KillOf(MechId::AzilFollowersMax) == Boss::Azil);
+    CHECK(KillOf(MechId::AzilWellsMax) == Boss::Azil);
     std::array<std::size_t, BossCount> kills{};
     for (std::size_t i = 0; i < MechNames.size(); ++i)
         if (std::optional<Boss> boss = KillOf(static_cast<MechId>(i)))
             ++kills[std::size_t(*boss)];
-    CHECK(kills == (std::array<std::size_t, BossCount>{ 6, 10, 6, 10 }));
+    CHECK(kills == (std::array<std::size_t, BossCount>{ 6, 10, 6, 12 }));
     // C5's floors are kill fields; Azil's evades are the run's (her pull has ended when the evade is seen).
     auto const bossOf = [](std::string const& name) -> std::string {
         for (std::size_t i = 0; i < MechNames.size(); ++i)

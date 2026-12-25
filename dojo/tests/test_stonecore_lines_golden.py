@@ -12,13 +12,16 @@ from leeroy_dojo.realm import gates, stonecore
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "sc_lines.jsonl"
 RUN_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreRun.h"
+# Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
+EXPOSURE = {"mech": {"azil_followers_max": "count|na", "azil_wells_max": "count|na"},
+            "azil-wipe": {"evades": "count|na"}}
 TAGS = {"open": (stonecore.OPEN_TAG, stonecore.OPEN), "fight": (stonecore.FIGHT_TAG, stonecore.FIGHT),
         "intro": (stonecore.INTRO_TAG, stonecore.INTRO), "gone": (stonecore.GONE_TAG, stonecore.GONE),
         "door": (stonecore.DOOR_TAG, stonecore.DOOR),
         "hit": (stonecore.HIT_TAG, stonecore.HIT), "loot": (stonecore.LOOT_TAG, stonecore.LOOT_LINE),
         "gold": (stonecore.GOLD_TAG, stonecore.GOLD), "xp": (stonecore.XP_TAG, stonecore.XP),
         "reentry": (stonecore.REENTRY_TAG, stonecore.REENTRY), "m1": (stonecore.M1_TAG, stonecore.M1),
-        "mech": (stonecore.MECH_TAG, stonecore.MECH)}
+        "mech": (stonecore.MECH_TAG, {**stonecore.MECH, **EXPOSURE["mech"]})}
 
 
 def load_cases():
@@ -39,7 +42,7 @@ def read(case):
         raw, = gates.raw([case["line"]], stonecore.STIM_TAG)
         if raw.pop("name") != kind:
             raise AssertionError(f"a {kind} case whose line names another stimulus")
-        schema = stonecore.STIM[kind]
+        schema = {**stonecore.STIM[kind], **EXPOSURE.get(kind, {})}
         return raw, gates.typed(raw, schema, kind, stonecore.BOSSES), schema
     tag, schema = TAGS[kind]
     raw, = gates.raw([case["line"]], tag)
@@ -79,6 +82,8 @@ class StonecoreLinesGoldenTest(unittest.TestCase):
         self.assertEqual({c["fields"]["forced"] for c in cases if c["kind"] == "step"}, {0, 1})
         self.assertEqual({c["fields"]["attackable"] for c in cases if c["kind"] == "restart"}, {0, 1})
         self.assertEqual({c["fields"]["fixture_died"] for c in cases if c["kind"] == "azil-wipe"}, {0, 1})
+        self.assertEqual({(c["fields"]["evades"], c["fields"]["fixture_alive"]) for c in cases
+                          if c["kind"] == "azil-evade"}, {(1, 1), (0, 1), (None, 0)})
         self.assertIn(-1, {(c["fields"]["ms"] > 0) - (c["fields"]["ms"] < 0) for c in cases if c["kind"] == "gone"})
         mechs = [c["fields"] for c in cases if c["kind"] == "mech"]
         self.assertTrue(any(all(v is not None for v in m.values()) for m in mechs), "a mech line with every field")
@@ -95,7 +100,21 @@ class StonecoreLinesGoldenTest(unittest.TestCase):
     def test_the_mech_line_carries_every_field_in_order(self):
         for case in (c for c in load_cases() if c["kind"] == "mech"):
             raw, = gates.raw([case["line"]], stonecore.MECH_TAG)
-            self.assertEqual(list(raw), ["instance", *stonecore.MECH])
+            self.assertEqual(list(raw), ["instance", *TAGS["mech"][1]])
+
+    def test_the_new_counts_change_no_verdict(self):
+        """Additive: the judge reads a line with them as it reads one without, so an older run's lines stay good."""
+        for case in (c for c in load_cases() if c["kind"] in EXPOSURE):
+            tag, schema = ((stonecore.MECH_TAG, stonecore.MECH) if case["kind"] == "mech" else
+                           (stonecore.STIM_TAG, stonecore.STIM[case["kind"]]))
+            old = case["line"]
+            for name in EXPOSURE[case["kind"]]:
+                self.assertNotIn(name, schema)
+                old = re.sub(rf" {name}=\S+", "", old)
+            self.assertNotEqual(old, case["line"])
+            rows = [gates.typed(gates.raw([line], tag)[0], schema, tag, stonecore.BOSSES)
+                    for line in (old, case["line"])]
+            self.assertEqual(rows[0], rows[1])
 
 
 class RunIdsTest(unittest.TestCase):
