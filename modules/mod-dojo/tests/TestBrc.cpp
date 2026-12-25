@@ -1326,7 +1326,7 @@ DOJO_TEST(BrcRunWritesTheRomoggLinesOfAPullLostAtCloseBeforeTheMechLine)
                          "chains=1 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
                          "stuck_bots=0"));
     CHECK_EQ(lines.size() == 6 ? lines[3] : std::string(),
-             std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=9000 total=0 pets=0 by=none"));
+             std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=9000 total=0 early=0 pets=0 by=none"));
     CHECK(lines.size() == 6 && lines[5].rfind("dojo_brc_mech instance=77 ", 0) == 0);
 }
 

@@ -614,8 +614,9 @@ class ReadTest(unittest.TestCase):
     def test_the_chain_window_s_lines_change_no_reading_and_tell_of_no_pull(self):
         """PM, 2026-12-25: nobody reads them. A line with his name in a boss field would count as one of his fight's."""
         window = ["dojo_brc_window instance=77 pull=1 ms=33500 chains=1 casting=1 camp_yd=27.13 "
-                  "m=1003/d/14.40/230.50/912.25/190.00/0/1/8/54785/boss/250",
-                  "dojo_brc_spill instance=77 pull=1 chain=1 ms=8400 total=5200 pets=0 by=d/0/dot:47843/5200"]
+                  "m=1003/d/14.40/230.50/912.25/190.00/0/1/8/0/54785/boss/250",
+                  "dojo_brc_spill instance=77 pull=1 chain=1 ms=8400 total=5200 early=2100 pets=0 "
+                  "by=1003/d/0/dot:47843/5200/2100"]
         self.assertEqual(brc_diag._of_his_pulls(window, "romogg"), [])
         for result, rec in (("kill", KILLED), ("wipe", record())):
             with self.subTest(result=result):

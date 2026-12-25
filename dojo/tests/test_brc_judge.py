@@ -719,11 +719,12 @@ def with_round_zero(log):
 
 # The chain window's lines (PM, 2026-12-25), as modules/mod-dojo/tests/TestBrc.cpp has them.
 WINDOW = ["dojo_brc_window instance=1 pull=1 ms=33500 chains=1 casting=1 camp_yd=27.13 "
-          "m=12/d/14.40/230.50/912.25/190.00/0/1/8/54785/boss/250;98/h/3.46/228.00/905.00/190.50/1/0/0/0/none/-1",
+          "m=12/d/14.40/230.50/912.25/190.00/0/1/8/0/54785/boss/250;"
+          "98/h/3.46/228.00/905.00/190.50/1/0/0/48782/0/none/-1",
           "dojo_brc_window instance=1 pull=1 ms=0 chains=0 casting=0 camp_yd=na m=none",
-          "dojo_brc_spill instance=1 pull=1 chain=2 ms=8400 total=8400 pets=1400 "
-          "by=d/0/dot:47843/5200,d/1/spell:47468/1400,t/0/melee/900,h/0/none/900",
-          "dojo_brc_spill instance=1 pull=1 chain=1 ms=0 total=0 pets=0 by=none"]
+          "dojo_brc_spill instance=1 pull=1 chain=2 ms=8400 total=8400 early=3100 pets=1400 "
+          "by=12/d/0/dot:47843/5200/2100,12/d/26125/spell:47468/1400/0,33/t/0/melee/900/100,98/h/0/none/900/900",
+          "dojo_brc_spill instance=1 pull=1 chain=1 ms=0 total=0 early=0 pets=0 by=none"]
 
 
 class ChainWindowLinesTest(unittest.TestCase):
