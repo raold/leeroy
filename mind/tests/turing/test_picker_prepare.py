@@ -277,7 +277,7 @@ def test_the_phases_run_the_picker_in_its_own_venv_and_the_gate_in_the_minds(rea
 
 
 @pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
-def test_the_picker_takes_the_commands_of_its_phases(ready):
+def test_the_picker_takes_the_commands_of_its_phases(ready, ollama):
     """Asked of its own parser, in a process of its own: a wrong flag would cost an evening on the GPU."""
     assert ready.prepare() == 0
     script = ("import json, sys; sys.path.insert(0, sys.argv[1]); from leeroy_picker.__main__ import parser\n"
@@ -294,6 +294,7 @@ def test_the_picker_takes_the_commands_of_its_phases(ready):
     assert (replies["contexts"], replies["preset"], replies["out"]) == (
         str(run / "contexts.jsonl"), str(data / "preset.json"), str(ready.train / "picker" / "replies"))
     assert replies["digest"] == ready.replies.parent.name       # `train` reads those of these weights
+    assert bench["ollama"] == replies["ollama"] == ollama.url   # the one whose weights these are
     assert (train["local"], train["contexts"], train["public_replies"], train["out"], train["models"]) == (
         str(data / "pairs_local.jsonl"), str(run / "contexts.jsonl"), str(ready.replies), str(run),
         str(ready.train / "models"))
