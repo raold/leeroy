@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:43:33 -0500
+Date: Fri, 25 Dec 2026 01:52:42 -0500
 Subject: [PATCH] Hold a room-clear fight at a camp the boss walks past
 
 A room-aggro row whose boss walks a round (Rom'ogg) drags its trash to a
@@ -321,17 +321,17 @@ index 65c3e9ac..293e4161 100644
                  pull.scriptedRecall = false;
                  pull.scriptedRecallBest = 0.0f;
 diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
-index 5bf5f19f..b7354dee 100644
+index 5bf5f19f..3f339bc8 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
-@@ -10,6 +10,7 @@
+@@ -8,6 +8,7 @@
  
+ #include <vector>
+ 
++#include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
  #include "ObjectGuid.h"
  #include "Position.h"
-+#include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcLabTap.h"
- 
- // Advanced-pull (LOS pull-to-camp) sub-phase. The leader's private control state
 @@ -136,6 +137,17 @@ struct DcPullContext
                                                   // and woke Moroes
                                                   // (tr-20260927-210901-8). See
