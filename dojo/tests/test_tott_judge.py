@@ -1089,6 +1089,12 @@ class StimulusTest(unittest.TestCase):
                     self.assertEqual(got.verdict, want, got.detail)
                     self.assertIn("xp lines for 4 of 5 members (4 lines)", got.detail)
 
+    def test_g10_a_line_too_many_that_cannot_be_read_is_no_data(self):
+        """Five good lines don't make up for it: it may be one of theirs, written twice with another number."""
+        for good, torn in self.TORN:
+            xp = [*STIMULI["xp"], STIMULI["xp"][1].replace(good, torn)]
+            self.assertEqual(gates(stimuli={**STIMULI, "xp": xp})["G10"].verdict, "no data", torn)
+
     def test_g10_reads_a_field_after_a_stray_character(self):
         """Review of #790, R2-1, which the Throne's judge never had: it takes the fields from the line's own parser."""
         line = ("dojo_tott_stim name=xp member={} level=81 gained=330 gained5={} needed=1000 missed=0 "

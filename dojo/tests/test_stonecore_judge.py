@@ -1450,6 +1450,12 @@ class XpTest(unittest.TestCase):
                                         | (over if m == 2 else {}))) for m in range(1, 6)]
                     self.assertEqual(self.g10(*lines).verdict, want)
 
+    def test_a_line_too_many_is_no_data(self):
+        """Five good lines don't make up for it: it may be one of theirs, written twice with another number."""
+        for over in ({}, dict(dead_kills="x"), dict(gained="x"), dict(level=84), dict(level="x"), dict(member="x")):
+            lines = [*(xp_line(m) for m in range(1, 6)), xp_line(**({"member": 2} | over))]
+            self.assertEqual(self.g10(*lines).verdict, "no data", over)
+
     def test_a_dead_member_s_share_that_cannot_be_read_is_no_data_too(self):
         """Nobody judges it, but its line is damaged, and a damaged line never passes."""
         for torn in ("x", "na", ""):
@@ -1463,7 +1469,9 @@ class XpTest(unittest.TestCase):
                 lines = [xp_line(m, **({"gained5": torn} if m == 2 else {})) for m in range(1, 6)]
                 if torn is None:
                     lines = [line.replace(" gained5=None", "") for line in lines]
-                self.assertEqual(self.g10(*lines).verdict, "no data")
+                got = self.g10(*lines)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no share of five in 1 of 5 lines", got.detail)
                 self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000)).verdict, "fail")
                 self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000, dead_kills=1)).verdict, "no data")
 

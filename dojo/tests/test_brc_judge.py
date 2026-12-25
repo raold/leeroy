@@ -837,6 +837,12 @@ class StimuliTest(unittest.TestCase):
                     self.assertEqual(got.verdict, want, got.detail)
                     self.assertIn("xp lines for 4 of 5 members (4 lines)", got.detail)
 
+    def test_g10_a_line_too_many_that_cannot_be_read_is_no_data(self):
+        """Five good lines don't make up for it: it may be one of theirs, written twice with another number."""
+        for good, torn in self.TORN:
+            got = gates(stimuli=self.stim(xp=[*STIMULI["xp"], STIMULI["xp"][1].replace(good, torn)]))["G10"]
+            self.assertEqual(got.verdict, "no data", torn)
+
     def test_g10_refuses_a_line_with_a_field_twice(self):
         for twice in ("member=2", "gained5=560000", "paying_kills=60"):
             self.assertEqual(self.g10(f"{twice} gained=560000 gained5=500000").verdict, "no data", twice)
