@@ -154,12 +154,6 @@ std::optional<Boss> TrashOf(Creature const* creature)
     return std::nullopt;
 }
 
-bool BossSummon(uint32 entry)
-{
-    return entry == V::ErtansVortex || entry == V::InvisibleStalker || entry == V::StormTarget ||
-           entry == V::UnstableField || entry == V::GroundingField || entry == V::SkyfallStar;
-}
-
 // A creature of this spawn id in the world, a living one first.
 Creature* BySpawn(Map* map, uint32 spawnId)
 {
@@ -458,7 +452,7 @@ private:
     static void Struck(Unit* target, Unit* attacker, uint32 spell, uint32 damage)
     {
         Player* player = target->ToPlayer();
-        if (!player || !Vp(player->FindMap()))
+        if (!player || !V::HitSpell(spell) || !Vp(player->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         Run* run = RunOf(player->FindMap());
@@ -522,7 +516,7 @@ public:
         if (!creature || !Vp(creature->GetMap()))
             return;
         std::optional<Boss> const group = creature->IsSummon() ? std::nullopt : TrashOf(creature);
-        bool const summon = creature->IsSummon() && BossSummon(creature->GetEntry());
+        bool const summon = creature->IsSummon() && V::BossSummon(creature->GetEntry());
         if (!group && !summon)
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);

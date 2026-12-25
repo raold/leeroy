@@ -39,8 +39,8 @@ RUN_CALLS = set("""Added AuraApplied BossStates BossSummon CastDone CastStarted 
     Port RelocateOnEnter SafeAreaOn Sample Summoned TankLoss XpGained""".split())
 STD_CALLS = set("begin count emplace end equal_range erase find insert optional push_back size".split())
 OWN_CALLS = set("""AddSC_dojo_vortex_pinnacle Boss BySpawn Close LOG_INFO LOG_WARN Now OpenRun OthersRemain Ours Party
-    RoleOf Run RunOf SampleOf ScriptOf SpotAt States Struck TrashIn TrashOf Vp WorldOf Write WriteIf at for guard if
-    static_assert uint32 uint64 uint8""".split())
+    RoleOf Run RunOf SampleOf ScriptOf SpotAt States Struck TrashIn TrashOf Vp WorldOf Write WriteIf at dest for guard
+    if static_assert uint32 uint64 uint8""".split())
 OWN_CONTAINERS = {"death.items", "present", "runs", "t.summons", "t.trashSeen", "tracked", "trash", "world.currents",
                   "world.gales", "world.members", "world.summons"}
 
