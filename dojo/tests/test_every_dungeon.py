@@ -516,6 +516,24 @@ def looks(text: str, start: int, head: str, body: str) -> bool:
     return bool(ahead and re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body)))
 
 
+def looks_always(text: str, start: int, head: str, body: str) -> bool:
+    """The same, for a look that no condition can keep from being reached: in the head it stands ahead of the draw, and
+    elsewhere in no branch."""
+    def reached(part):
+        part = re.sub(r"\{((?:return|break);)\}", r"\1", squeezed(part))
+        while (less := re.sub(r"\{[^{}]*\}", ";", part)) != part:
+            part = less
+        return part
+    look = r"(?:^|[;{}])" + LOOK
+    return bool(re.search(rf"!{CASTING}", DRAW.split(head)[0]) or
+                re.search(look, reached(up_to(text, start))) and re.search(look + "$", reached(body[1:-1])))
+
+
+def casting_events_in_place(body: str, own: dict[str, str]) -> int:
+    """The same as casting_events, with what each function does that takes the event read in the place of its call."""
+    return casting_events(re.sub(r"\b(\w+)\s*\(\s*eventId\s*\)", lambda m: own.get(m[1], m[0]), body), own)
+
+
 def named(source: str, looked, count) -> list[str]:
     """The creatures with an event loop that has not `looked` and in which more than one event casts by this `count`."""
     text = code(source)
@@ -527,9 +545,18 @@ def named(source: str, looked, count) -> list[str]:
 def run_on(source: str) -> list[str]:
     """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
     event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
-    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception is none,
-    and neither is one at the end that a continue passes by. Not seen: `me` cast through a pointer of another name."""
-    return named(source, looks, casting_events)
+    an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception or in a
+    branch is none, and neither is one at the end that a continue passes by.
+
+    Each is read in two ways, and the worse reading holds, so neither way can hide what the other names. Keep it so: a
+    reader that sees less looks the same as code without a fault. The functions of one name in a file count together,
+    which can name a creature for another's casts; LOOPS_ALLOWED is for that.
+
+    Not seen: a handler that is a lambda; `me` cast through a pointer of another name or as (*me).; a cast after the
+    switch when the last case casts too. A creature declared in a header goes by the name of the class ahead of its
+    loop in the file, and without one the reader stops with an IndexError."""
+    return named(source, lambda *loop: looks(*loop) and looks_always(*loop),
+                 lambda body, own: max(casting_events(body, own), casting_events_in_place(body, own)))
 
 
 def drawn_outside(source: str) -> list[str]:
@@ -693,6 +720,8 @@ class LoopReaderTest(unittest.TestCase):
             for place, ahead, last in ("ahead", branch % look, look), ("at the end", look, branch % look):
                 with self.subTest(branch, place=place):
                     self.assertEqual(run_on(self.loop(self.TWO, ahead, last)), ["npc_one"])
+        early = self.loop(self.TWO, look, f"if (_phase == 7) {look}").replace("{ switch", f"{{ {look} switch")
+        self.assertEqual(run_on(early), ["npc_one"], "the look at the start of a turn spends the event")
         for always in self.LOOKS:
             between = "if (_phase == 7) { Land(); } else { Go(); } " + always
             self.assertEqual(run_on(self.loop(self.TWO, between, between)), [], always)
@@ -717,6 +746,11 @@ class LoopReaderTest(unittest.TestCase):
                     continue
                 self.assertEqual(named(row["source"], looks, casting_events), row["main"])
                 self.assertLessEqual(Counter(row["main"]), Counter(run_on(row["source"])))
+        # Here the second reading finds less: every event the function casts for is EVENT_A by then.
+        fewer = self.loop("", more=f"void OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }}")
+        fewer = fewer.replace("switch (eventId) {  }", "if (eventId == EVENT_A) OnTimer(eventId);", 1)
+        self.assertEqual(named(fewer, looks, casting_events_in_place), [])
+        self.assertEqual(run_on(fewer), ["npc_one"])
         for path in sorted(DUNGEONS.glob("*/*")):
             source = path.read_text(encoding="utf-8")
             for text in (source, re.sub(CASTING, "Busy()", source)):
