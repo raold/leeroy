@@ -297,7 +297,9 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   refuse what is there: fewer than 200 contexts of people held out or, with the replies there, whatever
   `leeroy_picker pairs check` ends with. It warns when the night judge has fewer pairs from after the cut than the
   gate takes. A run that was stopped goes on with the
-  same plan and another go; once `train.jsonl` is there, `prepare` refuses that id.
+  same plan and another go; once `train.jsonl` is there, `prepare` refuses that id. When the live
+  model's tag has other weights by then, the go ends with `live_model_changed`, and the picker of the new weights
+  takes a new id.
 - `turing picker gate --dataset DIR --run RUN_DIR` is that run's last phase: it trains and scores the baseline
   on the run's `holdouts.jsonl` and `judged.jsonl`, runs gate P0 into `gate.json` and prints the run's JSON events
   only (`decision_onnx`, `decision_baseline`, each check's value). With `gate.json` there it runs the gate over the

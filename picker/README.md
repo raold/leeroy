@@ -131,7 +131,8 @@ other than now, or the file is gone, nothing is added to those replies and no ru
 `turing picker prepare` asks it.
 
 With `--digest`, as a run's plan has it, `public generate` refuses to ask when the live model's tag has other weights by
-now (`live_model_changed`): `train` reads the replies of the ones the plan was made with. Prepare the run again then.
+now (`live_model_changed`): `train` reads the replies of the ones the plan was made with. Prepare the run again then, or
+under a new id once it has begun: a begun run stays with the weights it was prepared for.
 
 ## The training set
 
