@@ -8,6 +8,7 @@ import io
 import json
 import re
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
@@ -244,6 +245,215 @@ if __name__ == "__main__":
     unittest.main()
 
 
+# The driver's lines are the judge's only source for most of what they say, and CI never compiles it. So this is every
+# statement that writes a line's field, or a value one is read from, each with its condition, by the function it stands
+# in; a write that isn't here fails too (test_every_field_of_a_line_is_filled_from_what_it_says).
+WRITES = {
+    "Start": ("*this = Trial();", "carry = start.carry;", "seenIn.store(0, REL);", "supremacyHits.store(0, REL);"),
+    "First": ("if (entered) return false; entered = true; return true;",),
+    "Step": ("stepWritten = true;",),
+    "Update": ("if (!active) return; elapsed += diff; phaseMs += diff;",
+               'if (placing && elapsed - sentMs > ArriveWaitMs) Lost("placement_not_acked"); return; } '
+               "placing = false;"),
+    "Place": ("placing = true; sentMs = elapsed; return true;",),
+    "Watch": ("instance = map->GetInstanceId();", "seenIn.store(instance, REL);"),
+    "Login": ("restart.misplaced = L::RelocateOnEnter(L::IslandOfGround(player->GetPositionX(), "
+              "player->GetPositionY()), L::StatesOf(*ScriptOf(map))) ? 1 : 0;",),
+    "Begin": ("stepWritten = pulled = forcedPull = sent = placed = false;",),
+    "Pulled": ("if (!engaged && !forced && clock.Ms() >= ForceAfterMs) { forced = true; "
+               "(wiped ? forcedReturn : forcedPull) = true;",),
+    "Engage": ("if (First()) { clock.Begin(elapsed); supremacyHits.store(0, REL); }",
+               "engagedMs = elapsed; pulled = true;",
+               'if (Current().step == S::Step::QuickKill) Phase("kill"); else if (Current().step == S::Step::Wipe && '
+               '!wiped) Phase("hold"); else Phase("blow");'),
+    "Blow": ('if (!InFight(boss)) { Lost("boss_left_before_blow"); return; } Unit::Kill(player, boss);',
+             "bool const done = script && script->GetBossState(uint32(Current().boss)) == DONE;",
+             'if (Current().step == S::Step::Wipe) WipeLine(done); else if (!done) { Lost("boss_not_done"); return; }'),
+    "Kill": ("player->SetFullHealth(); Creature* boss = BossOf(map, Current().boss); "
+             'if (!InFight(boss)) { Lost("boss_left_before_blow"); return; }',
+             "for (uint32 spell : S::ListedAuras(Current().boss)) if (player->HasAura(spell)) held.push_back(spell);",
+             "uint64 const into = elapsed - engagedMs; if (!S::QuickKillDue(Current().boss, held, into)) { "
+             "if (Current().boss == Boss::Asaad) UnderTheField(player, map); "
+             "else if (Current().boss == Boss::Ertan) OntoVortex(player, boss); return; }",
+             "quick = V::QuickKillStim{}; quick.boss = Current().boss; quick.killMs = uint32(into); "
+             "quick.forced = forcedPull; quick.held = held; Unit::Kill(player, boss); killedMs = elapsed;"),
+    "Sample": ("if (elapsed - killedMs < AurasAfterMs) return; for (uint32 spell : S::ListedAuras(Current().boss)) "
+               "if (player->HasAura(spell)) quick.aurasLeft.push_back(spell); Line(V::FormatQuickKillStim(quick));",),
+    "Hold": ("bool const asaad = Current().boss == Boss::Asaad; bool const fell = Down(player); "
+             "strikes = supremacyHits.load(ACQ); if (!fell) { intoMs = uint32(elapsed - engagedMs);",
+             "inSupremacy = asaad && boss->FindCurrentSpellBySpellId(SupremacyChannel) != nullptr;",
+             "if (!S::WipeDue(Current().boss, intoMs, inSupremacy, strikes)) return; } aliveBeforeMax.store(0, REL); "
+             "summonsSeen.store(0, REL); watchEntry.store(BossEntry(Current().boss), REL); "
+             "if (!fell) Unit::Kill(boss, player);",
+             "wipedMs = elapsed; wiped = true;"),
+    "Back": ("uint64 const since = elapsed - wipedMs; Creature* boss = BossOf(map, Current().boss); "
+             "std::optional<float> dist; if (boss && boss->IsAlive()) dist = boss->GetExactDist(Spot(Current().boss)); "
+             "watch.Sample(Copies(map, BossEntry(Current().boss)), dist, Attackable(boss), since); "
+             "if (since < S::BackWatchMs) return; watch.Added(aliveBeforeMax.load(ACQ));",),
+    "WipeLine": ("w.boss = Current().boss; w.intoMs = intoMs; w.inSupremacy = inSupremacy; w.supremacyHits = strikes; "
+                 "watch.ReadInto(w); w.forced = forcedReturn; w.killed = killed; Line(V::FormatWipeStim(w));",),
+    "Trash": ("Unit::Kill(player, creature);",
+              "if (Current().step == S::Step::Late) { lateGuid = *pick; killedMs = elapsed; ++carry.lateDead; "
+              'Phase("late_read"); return; }'),
+    "LateRead": ("if (elapsed - killedMs < LateReadMs) return; if (DueBack(map, lateGuid)) ++carry.lateDue;",),
+    "Leave": ("L::Island const out = Current().boss == Boss::Ertan ? L::Island::Asaad : L::Island::Altairus;",
+              "carry.point = Current().boss; for (S::GroupCreature const& creature : GroupOf(map, Current().boss)) "
+              "if (creature.alive) ++carry.alive; else carry.dead.push_back(creature.guid);",
+              "seenIn.store(0, REL); cleanup = Dojo::EndHumanFixture(start.token); if (!cleanup) "
+              'failure = "human_cleanup_failed";'),
+    "Read": ("L::Point const arrival = *L::RelocateOnEnter(L::Island::Asaad, L::BossStates{}); "
+             "for (Port const& port : Taken(ports)) if (port.guid == player->GetGUID().GetCounter() && "
+             "port.to.GetExactDist(arrival.x, arrival.y, arrival.z) <= SpotYards) restart.relocated = 1;",
+             "if (restart.misplaced && restart.relocated) restart.relocatedDist = DistTo(player, arrival); "
+             "restart.trashUp = S::TrashUp(carry.dead, GroupOf(map, carry.point));"),
+    "Leg": ("sent = true;",
+            "bool const ported = std::any_of(seenPorts.begin(), seenPorts.end(), [player](Port const& port) "
+            "{ return port.guid == player->GetGUID().GetCounter(); }); if (!ported)",
+            "restart.landed = IslandOf(player); L::BossStates const open{ true, true, true }; "
+            "restart.dist = DistTo(player, *L::SlipstreamArrival(LegTrigger(carry.point), open));"),
+    "RestartLine": ("restart.point = carry.point; restart.trigger = LegTrigger(carry.point); "
+                    "restart.trashDead = uint32(carry.dead.size()); restart.trashAlive = carry.alive; "
+                    "restart.lateDead = carry.lateDead; restart.lateDue = carry.lateDue; "
+                    "Line(V::FormatRestartStim(restart));",),
+    "Box": ("bool const client = Current().step == S::Step::Client; Player* who = client ? player : Member(0);",
+            "std::optional<L::Island> const under = L::IslandOfCatchTrigger(Current().trigger);",
+            "L::BossStates const states = L::StatesOf(*vp);",
+            "Taken(ports); Taken(called);",
+            "placedMs = Now(); placing = client; sentMs = elapsed;",
+            "placed = true; caughtMs.reset(); voidFrom.reset(); row = V::BoxStim{}; row.trigger = at->entry; "
+            "row.client = client; row.guid = guid; row.live = L::LandingIsland(*under, states) == *under; return;",
+            "if (!caughtMs && !who->IsBeingTeleported() && who->IsInAreaTriggerRadius(at)) { row.inBox = true; "
+            'if (client && !sent) { sent = true; if (!Send(player, at->entry, "box")) return; '
+            "row.inCall = S::CaughtMs(placedMs, Now(), vp->MsSinceCaught(who->GetGUID())).has_value(); } }",
+            "for (Port const& port : Taken(ports)) row.inBox = row.inBox || (!client && port.guid == guid && "
+            "InBox(at, port.from));",
+            "for (Called const& call : Taken(called)) row.handled = row.handled || (call.guid == guid && "
+            "call.trigger == at->entry && call.scripted);",
+            "if (!caughtMs) { caughtMs = S::CaughtMs(placedMs, Now(), vp->MsSinceCaught(who->GetGUID())); "
+            "if (caughtMs && !client) polledMs = placedMs + *caughtMs; }",
+            "if (!caughtMs && !who->IsBeingTeleported() && !voidFrom && OverVoid(map, who)) voidFrom = Now();",
+            "uint64 const until = caughtMs ? placedMs + *caughtMs : Now(); "
+            "row.voidMs = voidFrom && until > *voidFrom ? uint32(until - *voidFrom) : 0; row.caughtMs = caughtMs;",
+            "row.island = IslandOf(who); row.dist = DistTo(who, L::CatchLanding(*under, states)); BoxLine();"),
+    "BoxLine": ("placed = false; Line(V::FormatBoxStim(boxRow));",),
+    "Spots": ("placedMs = Now(); placed = true; hitMs.reset(); caughtMs.reset(); row = V::GaleStim{}; "
+              "row.spot = uint32(spotAt) + 1; row.phase = V::Phase(uint8(phase)); return;",
+              "for (Gust const& gust : Taken(gusts)) if (gust.guid == guid && gust.ms >= placedMs && !row.overVoid) "
+              "{ row.hit = true; row.phase = gust.phase; hitMs = gust.ms; }",
+              "if (hitMs && !caughtMs) caughtMs = S::CaughtMs(*hitMs, Now(), vp->MsSinceCaught(bot->GetGUID()));",
+              "if (hitMs && !caughtMs && !bot->IsBeingTeleported() && OverVoid(map, bot)) row.overVoid = true; "
+              "row.caughtMs = caughtMs;",
+              "if (caughtMs && !bot->IsBeingTeleported()) { row.island = IslandOf(bot); "
+              "row.dist = DistTo(bot, L::CatchLanding(L::Island::Altairus, L::StatesOf(*vp))); }"),
+    "GaleLine": ("placed = false; Line(V::FormatGaleStim(galeRow));",),
+    "Blocked": ('Taken(ports); boxBots.clear(); if (!SendTrigger(player, LegTrigger(Boss::Ertan), "blocked")) return;',
+                "for (ObjectGuid guid : party) bots.push_back(guid.GetCounter()); "
+                "follow.emplace(player->GetGUID().GetCounter(), bots);"),
+    "Followers": ("for (Port const& port : Taken(ports)) follow->Ported(port.guid);",
+                  "bool const shut = script && !L::StatesOf(*script).ertanDone;",
+                  "std::vector<S::MemberAt> members{ { player->GetGUID().GetCounter(), On(map, player) } };",
+                  "members.push_back({ party[i].GetCounter(), On(map, bot) }); "
+                  "if (shut && box && bot->IsInAreaTriggerRadius(box)) boxBots.insert(party[i].GetCounter());",
+                  "follow->Sample(members, Now());"),
+    "Follow": ("sent = true;",),
+    "FollowersLine": ("Line(V::FormatFollowersStim(follow->Line(uint32(boxBots.size()))));",),
+    "Cleanup": ("seenIn.store(0, REL); follow.reset();",),
+    "Release": ('cleanup = Dojo::EndHumanFixture(start.token); if (!cleanup) AlsoFailed("human_cleanup_failed");',),
+    "AlsoFailed": ('failure += (failure.empty() ? "" : "; ") + std::string(why);',),
+    "Logout": ('case T::PartyLogout::Failed: AlsoFailed("party_cleanup_failed"); cleanup = false; break;',),
+    # The file's own functions and its hooks.
+    "Disarm": ("watchEntry.store(0, REL);",),
+    "OnCreatureAddWorld": ("uint32 const before = Copies(map, entry, creature->GetGUID()); "
+                           "summonsSeen.fetch_add(1, std::memory_order_acq_rel);",),
+    "ModifySpellDamageTaken": ("supremacyHits.fetch_add(1, std::memory_order_acq_rel);",),
+}
+# What the driver reads the world with, and whom its hooks count, word for word.
+READERS = {
+    "BySpawn": "Creature* found = nullptr; auto const range = map->GetCreatureBySpawnIdStore().equal_range(spawnId); "
+               "for (auto it = range.first; it != range.second; ++it) if (it->second && it->second->IsInWorld() && "
+               "(!found || it->second->IsAlive())) found = it->second; return found;",
+    "Spot": "CreatureData const* row = BossRows()[std::size_t(boss)].front().second; "
+            "return Position(row->posX, row->posY, row->posZ, row->orientation);",
+    "Attackable": "return c && c->IsAlive() && !c->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && !c->IsImmuneToPC() && "
+                  "!c->IsInEvadeMode();",
+    "GroupOf": "std::vector<S::GroupCreature> group; auto const [first, last] = "
+               "sObjectMgr->GetSpawnDataForGroup(L::TrashGroups[std::size_t(boss)]); "
+               "for (auto it = first; it != last; ++it) { SpawnData const* data = it->second; "
+               "if (data->type != SPAWN_TYPE_CREATURE) continue; map->LoadGrid(data->posX, data->posY); "
+               "CreatureData const* row = sObjectMgr->GetCreatureData(data->spawnId); "
+               "Creature* creature = BySpawn(map, data->spawnId); group.push_back({ uint32(data->spawnId), "
+               "row ? row->id : 0, creature && creature->IsAlive() }); } return group;",
+    "DueBack": "if (Creature* creature = BySpawn(map, spawnId); creature && creature->IsAlive()) return true; "
+               "time_t const respawn = map->GetCreatureRespawnTime(spawnId); "
+               "return !respawn || respawn < GameTime::GetGameTime().count() + time_t(V::RespawnDueS);",
+    "Copies": "CopyWorker worker; worker.entry = entry; worker.skip = skip; "
+              "TypeContainerVisitor<CopyWorker, MapStoredObjectTypesContainer> visitor(worker); "
+              "visitor.Visit(map->GetObjectsStore()); return worker.count;",
+    "IslandOf": "return Ours(L::IslandOfGround(player->GetPositionX(), player->GetPositionY()));",
+    "On": "if (!player->IsInWorld() || player->GetMap() != map || !player->IsAlive() || player->IsBeingTeleported()) "
+          "return std::nullopt; float const z = player->GetPositionZ(); float const ground = "
+          "map->GetHeight(player->GetPhaseMask(), player->GetPositionX(), player->GetPositionY(), z, true); "
+          "return z - ground < L::GroundedWithin ? IslandOf(player) : std::nullopt;",
+    "OverVoid": "float const z = player->GetPositionZ(); float const ground = map->GetHeight(player->GetPhaseMask(), "
+                "player->GetPositionX(), player->GetPositionY(), z, true); "
+                "return ground <= L::InvalidHeight || z - ground > FloorYards;",
+    "InBox": "if (at->radius > 0.0f) return place.GetExactDist(at->x, at->y, at->z) <= at->radius; "
+             "return place.IsWithinBox(Position(at->x, at->y, at->z, at->orientation), at->length / 2, "
+             "at->width / 2, at->height / 2);",
+    "InStimulus": "return instance && map && map->GetId() == L::MapId && map->GetInstanceId() == instance;",
+}
+ONE_LINERS = (
+    "uint32 LegTrigger(Boss point) { return point == Boss::Ertan ? LegToAltairus : LegToAsaad; }",
+    "uint64 Now() { return uint64(GameTime::GetGameTimeMS().count()); }",
+    "bool InFight(Creature* c) { return c && c->IsAlive() && !c->IsInEvadeMode(); }",
+    "if (guid != skip && c->IsInWorld() && c->IsAlive() && c->GetEntry() == entry) ++count;",
+    "float DistTo(Player* player, L::Point const& point) { return player->GetExactDist(point.x, point.y, point.z); }",
+    "static bool Down(Player* player) { return !player->IsAlive(); }",
+    "S::PlanStep Current() const { return index < plan.size() ? plan[index] : S::PlanStep{}; }",
+    "void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; forced = false; }",
+    'void Fail(std::string_view why) { failure = std::string(why); Phase("cleanup"); }',
+)
+FILTERS = {
+    "OnCreatureAddWorld": ("if (!creature || !entry || creature->GetEntry() != entry || !creature->IsAlive()) return;",
+                           "if (!InStimulus(map, seenIn.load(ACQ))) return;",
+                           "while (before > most && !aliveBeforeMax.compare_exchange_weak(most, before, "),
+    "OnPlayerBeforeTeleport": ("if (!player || mapid != L::MapId || ours.load(ACQ) || "
+                               "!InStimulus(player->FindMap(), seenIn.load(ACQ))) return true;",
+                               "ports.push_back({ player->GetGUID().GetCounter(), Now(), player->GetPosition(), "
+                               "Position(x, y, z, orientation) });"),
+    "CanAreaTrigger": ("if (!player || !trigger || !InStimulus(player->FindMap(), seenIn.load(ACQ))) return false;",
+                       "bool const scripted = ScriptRegistry<AreaTriggerScript>::GetScriptById( "
+                       "sObjectMgr->GetAreaTriggerScriptId(trigger->entry)) != nullptr;",
+                       "called.push_back({ player->GetGUID().GetCounter(), trigger->entry, scripted });"),
+    "OnSpellCast": ("if (!spell || !caster || !spellInfo || (spellInfo->Id != V::GaleStrong && "
+                    "spellInfo->Id != V::GaleWeak)) return;",
+                    "if (!InStimulus(map, seenIn.load(ACQ))) return;",
+                    "V::Phase const phase = gale && script ? V::Phase(uint8(script->GetData(gale->GetSpawnId()))) "
+                    ": V::Phase::Strong;",
+                    "for (TargetInfo const& target : *spell->GetUniqueTargetInfo()) if (target.missCondition == "
+                    "SPELL_MISS_NONE && target.targetGUID.IsPlayer()) "
+                    "gusts.push_back({ target.targetGUID.GetCounter(), Now(), phase });"),
+    "ModifySpellDamageTaken": ("if (target && target->IsPlayer() && spellInfo && spellInfo->Id == V::Supremacy && "
+                               "InStimulus(target->FindMap(), seenIn.load(ACQ))) supremacyHits.fetch_add(",),
+}
+LINE_STRUCTS = {"WipeStim": "w", "QuickKillStim": "quick", "RestartStim": "restart", "BoxStim": "row",
+                "GaleStim": "row"}
+READ_INTO = {"backMs", "backDist", "attackable", "summonAliveBeforeMax", "aliveMax"}  # ReturnWatch::ReadInto's
+WRITTEN = re.compile(r"(\+\+|--)?(?<![\w.>\]])(?:(?<=else )|(?<![\w*&>] ))((?:\w+\.)?\w+)"
+                     r"(\.(?:push_back|reset|emplace|insert|clear|store|fetch_add|exchange)\(| ?(?:=(?!=)|[-+|&]=))?")
+
+
+def plain(text):
+    """Code without its comments, all white space one blank, the memory orders short."""
+    text = re.sub(r"\s+", " ", re.sub(r"//[^\n]*", "", text)).strip()
+    return text.replace("std::memory_order_release", "REL").replace("std::memory_order_acquire", "ACQ")
+
+
+def writes(text):
+    """How often each name is written to: assigned, counted, or changed as a list. A declaration isn't a write."""
+    return Counter(name for before, name, after in WRITTEN.findall(text) if before or after)
+
+
 class NativeStimulusTest(unittest.TestCase):
     """`dojo vp` itself (DojoVortexPinnacleStimulus.cpp). CI compiles only mod-dojo's disabled build, so its text is
     held to what the design and the shared runner need of it (task9-stim-design.md, sections 3 to 10)."""
@@ -260,6 +470,10 @@ class NativeStimulusTest(unittest.TestCase):
 
     def method(self, name):
         return self.body(name, "    ")
+
+    def one(self, name):
+        """A member function's body, or a function's of the file."""
+        return self.body(name) if re.search(rf"^\w[\w:<>* ]*\b{name}\(", self.text, re.M) else self.method(name)
 
     def ordered(self, body, *words):
         at = -1
@@ -503,3 +717,64 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, cleanup)
         self.assertIn("PlayerUnbindInstance(", self.method("Home"))
         self.ordered(self.method("Logout"), "PlayerUnbindInstance(", "Dojo::LogoutRaidFixture(")
+
+    def test_every_field_of_a_line_is_filled_from_what_it_says(self):
+        """Each write stands where the table has it, with its condition, and the driver has no other write to any of
+        those names: neither a second one nor one somewhere else."""
+        fields = self.text[self.text.index("struct Trial\n{"):self.text.index("    Player* Human()")]
+        code = self.text.replace(fields, "")
+        for name, texts in WRITES.items():
+            body = plain(self.one(name))
+            for text in texts:
+                with self.subTest(function=name, text=text[:60]):
+                    self.assertEqual(body.count(text), 1, text)
+        listed = sum((writes(text) for texts in (*WRITES.values(), ONE_LINERS) for text in texts), Counter())
+        found = writes(plain(code))
+        self.assertEqual({name: found[name] for name in listed}, dict(listed))
+        lines_h = (STIM_H.parent / "DojoVortexPinnacle.h").read_text(encoding="utf-8")
+        for struct, row in LINE_STRUCTS.items():
+            fields = re.findall(r"^    [\w:<>]+(?: [\w:<>]+)? (\w+)(?: = [^;]*)?;",
+                                re.search(rf"^struct {struct}\n\{{\n(.*?)^\}};", lines_h, re.M | re.S)[1], re.M)
+            self.assertGreater(len(fields), 4, struct)
+            written = {name.split(".")[1] for name in found if name.startswith(f"{row}.")}
+            self.assertEqual(set(fields) - written, READ_INTO if row == "w" else set(), struct)
+
+    def test_the_world_is_read_as_the_judge_expects_it(self):
+        for name, text in READERS.items():
+            with self.subTest(reader=name):
+                self.assertEqual(plain(self.body(name)), text)
+        for text in ONE_LINERS:
+            with self.subTest(line=text[:60]):
+                self.assertEqual(plain(self.text).count(text), 1, text)
+        for name, texts in FILTERS.items():
+            for text in texts:
+                with self.subTest(hook=name, text=text[:60]):
+                    self.assertEqual(plain(self.method(name)).count(text), 1, text)
+
+    def test_what_the_stimulus_does_to_the_world_is_done_once_and_where_it_should_be(self):
+        """Its blows, who follows whom, and that nothing outlives it."""
+        code = plain(self.text)
+        self.assertEqual(code.count("Unit::Kill("), 4)  # each with its place in WRITES
+        self.assertEqual(re.findall(r"SetGameMaster\(\w*\)", code), ["SetGameMaster(false)"])
+        self.assertEqual(re.findall(r"SetMaster\(\w*\)", code), ["SetMaster(player)", "SetMaster(nullptr)"])
+        self.assertEqual(code.count("RemoveAllAuras"), 0)
+        self.assertEqual(re.findall(r"RemoveAurasDueToSpell\(", code), ["RemoveAurasDueToSpell("])
+        self.assertIn("RemoveAurasDueToSpell(", self.method("Cleanup"))
+        for name, text in (
+                ("Behind", "!bot->TeleportTo(L::MapId, at->GetPositionX(), at->GetPositionY(), at->GetPositionZ(), "
+                           "at->GetOrientation())"),
+                ("Start", 'if (active || state == "cleanup_failed") return "fixture_busy";'),
+                ("Update", 'if (elapsed > S::TrialMs) { Lost("vp_deadline"); return; }'),
+                ("Owed", 'if (why == "fixture_died") return false;'),
+                ("Cleanup", "if (bot->GetMapId() != 0 && !bot->IsBeingTeleported()) bot->TeleportTo(0,"),
+                ("Cleanup", "if (player->GetMapId() != 0 && !player->IsBeingTeleported()) player->TeleportTo(0,")):
+            with self.subTest(function=name):
+                self.assertEqual(plain(self.method(name)).count(text), 1, text)
+
+    def test_a_forged_trigger_is_answered_on_the_tick_it_is_sent(self):
+        """S10's in_call: the human fixture's tick, which acknowledges his teleport, runs before the stimulus's, and
+        the world runs its scripts in the order they were added."""
+        loader = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
+        for call in ("AddSC_dojo_human();", "AddSC_dojo_vp_stimulus();"):
+            self.assertEqual(len(re.findall(rf"^    {re.escape(call)}$", loader, re.M)), 1)
+        self.assertLess(loader.index("    AddSC_dojo_human();"), loader.index("    AddSC_dojo_vp_stimulus();"))
