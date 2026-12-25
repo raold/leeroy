@@ -306,7 +306,9 @@ WRITES = {
               "if (creature.alive) ++carry.alive; else carry.dead.push_back(creature.guid);",
               "seenIn.store(0, REL); cleanup = Dojo::EndHumanFixture(start.token); if (!cleanup) "
               'failure = "human_cleanup_failed";'),
-    "Read": ("L::Point const arrival = *L::RelocateOnEnter(L::Island::Asaad, L::BossStates{}); "
+    "Read": ("if (First()) clock.Begin(elapsed); else clock.Tick(elapsed);",
+             "if (!clock.GivenUp(ReadAfterMs)) return; if (restart.misplaced && restart.relocated)",
+             "L::Point const arrival = *L::RelocateOnEnter(L::Island::Asaad, L::BossStates{}); "
              "for (Port const& port : Taken(ports)) if (port.guid == player->GetGUID().GetCounter() && "
              "port.to.GetExactDist(arrival.x, arrival.y, arrival.z) <= SpotYards) restart.relocated = 1;",
              "if (restart.misplaced && restart.relocated) restart.relocatedDist = DistTo(player, arrival); "
@@ -426,7 +428,25 @@ ENDS = {
     "Step": "stepWritten = true; Line(V::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok));",
     "Lost": "if (!stepWritten) Step(false); if (!Owed(why)) { Fail(why); return; } Note(std::string(why)); OwedLine(); "
             'Phase("cleanup");',
+    "Blocked": 'if (Down(player)) { Lost("fixture_died"); return; } player->SetFullHealth(); if (First()) { '
+               'Taken(ports); boxBots.clear(); if (!SendTrigger(player, LegTrigger(Boss::Ertan), "blocked")) return; '
+               "std::vector<uint32> bots; for (ObjectGuid guid : party) bots.push_back(guid.GetCounter()); "
+               "follow.emplace(player->GetGUID().GetCounter(), bots); clock.Begin(elapsed); return; } "
+               "clock.Tick(elapsed); if (clock.GivenUp(BlockedWatchMs)) StepDone();",
     "Line": 'lines.push_back(line); LOG_INFO("module.dojo", "{}", line);',
+}
+# Every use of the clock, by function and in order. A phase that forgets to begin it reads at once, on the last one's.
+CLOCK = {
+    "Settle": ["Begin(elapsed)", "Tick(elapsed)", "!Settled()", "GivenUp(Dojo::StonecoreStim::SettleMs + "
+               "AttackableWaitMs)", "Ms()"],
+    "Pulled": ["Ms()"],
+    "Engage": ["Begin(elapsed)", "Tick(elapsed)", "GivenUp(EngageWaitMs)", "Ms()"],
+    "Trash": ["Begin(elapsed)", "Tick(elapsed)", "!Settled()"],
+    "Read": ["Begin(elapsed)", "Tick(elapsed)", "!GivenUp(ReadAfterMs)"],
+    "Leg": ["Begin(elapsed)", "Tick(elapsed)", "GivenUp(LandWaitMs)"],
+    "Blocked": ["Begin(elapsed)", "Tick(elapsed)", "GivenUp(BlockedWatchMs)"],
+    "Follow": ["Begin(elapsed)", "Tick(elapsed)", "!GivenUp(GatherWaitMs)", "Begin(elapsed)",
+               "!GivenUp(FollowWaitMs)"],
 }
 ONE_LINERS = (
     "uint32 LegTrigger(Boss point) { return point == Boss::Ertan ? LegToAltairus : LegToAsaad; }",
@@ -782,6 +802,19 @@ class NativeStimulusTest(unittest.TestCase):
             for text in texts:
                 with self.subTest(hook=name, text=text[:60]):
                     self.assertEqual(plain(self.method(name)).count(text), 1, text)
+
+    def test_every_reading_waits_on_a_clock_begun_for_it(self):
+        def uses(text):
+            return ["".join(use) for use in re.findall(r"(!?)\bclock\.(\w+\([^()]*\))", plain(text))]
+        for name, listed in CLOCK.items():
+            with self.subTest(function=name):
+                self.assertEqual(uses(self.method(name)), listed)
+        self.assertEqual(len(uses(self.text)), sum(map(len, CLOCK.values())))
+        self.assertEqual(self.number("ReadAfterMs"), 5000)  # S5: the core's own respawn check comes seconds later
+        self.assertEqual(self.number("BlockedWatchMs"), 10000)
+        observer = (RUNTIME / "DojoVortexPinnacleObserver.cpp").read_text(encoding="utf-8")
+        self.assertEqual(self.number("FloorYards"),
+                         float(re.search(r"^constexpr float FloorWithin = ([\d.]+)f;", observer, re.M)[1]))
 
     def test_what_the_stimulus_does_to_the_world_is_done_once_and_where_it_should_be(self):
         """Its blows, who follows whom, and that nothing outlives it."""
