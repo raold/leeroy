@@ -2137,6 +2137,57 @@ class SessionTest(unittest.TestCase):
         self.went_on(report, "after Karsh seed 5")
         self.assertEqual((self.starts, len(self.ran())), (1, 5))
 
+    def ended_in_the_wait(self, stop):
+        """The whole diagnosis, every part of it run. Then the world ends by itself, and the runner is stopped as it
+        waits for the guard's word. The run's folder, and its state.json as it was at that moment."""
+        self.diag()
+        self.dies_as_asked(2 * len(self.ran()))
+        kept = []
+
+        def sleep(seconds, after=self.clock.sleep):
+            after(seconds)
+            if not self.running and seconds == sets.GUARD_WAIT_S and not kept:
+                [path] = [path for path in (self.root / "data/runs").glob("*/state.json")
+                          if "world_ended" in json.loads(path.read_text(encoding="utf-8"))]
+                kept.append((path, path.read_bytes()))
+                raise stop
+        with patch.object(self.clock, "sleep", sleep), self.assertRaises(stop):
+            self.diag()
+        [(path, state)] = kept
+        return path.parent, state
+
+    def not_finished(self, report):
+        self.assertEqual((report["left"], report["finished"], report["sets_wait"]), ([], False, "undecided"))
+        self.assertRegex(report.get("error", ""), "^the world ended by itself after .* seed .*; its last log: ")
+        self.assertIn(f"the session stopped on an error: {report['error']}", report["open"])
+        self.assertIn(": no reason yet (", brc_diag.text(report))
+
+    def test_ctrl_c_in_the_wait_leaves_a_diagnosis_with_every_part_run_unfinished(self):
+        """No part is left, and the runner had no time to write an error of its own."""
+        out, _ = self.ended_in_the_wait(KeyboardInterrupt)
+        self.not_finished(json.loads((out / "diag-report.json").read_text(encoding="utf-8")))
+        self.not_finished(brc_diag.reread(out))
+        starts = self.starts
+        report = self.diag(resume=out, reason="a stack overflow")
+        self.assertEqual((report["finished"], report.get("error"), self.starts), (True, None, starts))
+        self.assertEqual((brc_diag.reread(out)["finished"], report["sets_wait"]), (True, "no"))
+
+    def test_a_runner_killed_in_the_wait_leaves_a_diagnosis_with_every_part_run_unfinished(self):
+        out, state = self.ended_in_the_wait(Killed)
+        (out / "state.json").write_bytes(state)  # a real kill leaves no time to write more
+        with self.assertRaisesRegex(LayoutError, "the world ended by itself after .*--reason"):
+            self.diag(resume=out)
+        self.not_finished(brc_diag.reread(out))
+
+    def test_an_end_whose_plan_the_guard_names_by_now_leaves_nothing_to_explain(self):
+        out, _ = self.ended_in_the_wait(KeyboardInterrupt)
+        [end] = json.loads((out / "state.json").read_text(encoding="utf-8"))["world_ended"]
+        (out / sets.VOID_FILE).write_text(json.dumps(dict(void=[dict(reason="game", tries=[
+            dict(plan=end["plan"], set=end["set"], seed=end["seed"], state="done")])])), encoding="utf-8")
+        report = brc_diag.reread(out)
+        self.assertNotIn("error", report)
+        self.assertEqual([void["plan"] for void in report["voids"]], [end["plan"]])
+
     def test_a_world_that_dies_while_its_bot_pool_is_counted_ended_by_itself(self):
         def dies(_):
             self.running = False
