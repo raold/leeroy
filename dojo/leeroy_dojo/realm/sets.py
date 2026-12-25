@@ -64,12 +64,13 @@ import re
 import time
 import uuid
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import brc, gates, gear, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, trace, world
+from . import (brc, gates, gear, ids, mysql, offline, presence, provision, raids, rest, runs, tjs, tott, trace,
+               world)
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -153,6 +154,7 @@ class Sets:
     clears: tuple = ()  # the clears set A and set B need, its judge's constants; proof has nothing to stop by without
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
     limit: str = ""  # what the sets say nothing about, as their ruling words it: every judgment's report states it
+    rest: dict = field(default_factory=lambda: dict(rest.GATE), hash=False)  # the rest settings its runs must have had
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)

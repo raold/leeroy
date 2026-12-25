@@ -54,9 +54,9 @@ class RestTest(unittest.TestCase):
         self.assertIn("smartRest 0, not False", rest.fault(rested(smartRest=0), rest.GATE) or "")
 
     def test_a_run_folder_takes_new_runs_only_under_the_values_it_began_with(self):
-        self.assertIsNone(rest.refuse_older(dict(settings=dict(rest.GATE))))
-        self.assertIn("before", rest.refuse_older({}) or "")
-        self.assertIn("restManaPct", rest.refuse_older(dict(settings=dict(rest.GATE, restManaPct=0))) or "")
+        self.assertIsNone(rest.refuse_older(dict(settings=dict(rest.GATE)), rest.GATE))
+        self.assertIn("before", rest.refuse_older({}, rest.GATE) or "")
+        self.assertIn("restManaPct", rest.refuse_older(dict(settings=dict(rest.GATE, restManaPct=0)), rest.GATE) or "")
 
 
 if __name__ == "__main__":

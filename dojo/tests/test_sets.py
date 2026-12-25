@@ -2389,7 +2389,8 @@ class SetsTest(unittest.TestCase):
     # How the groups rest (PM 2026-12-25 03:08): 65 % mana from then on, and the record says what applied
 
     def test_a_run_under_other_rest_settings_stops_the_sets_and_counts_for_nothing(self):
-        for rested, why in ((dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False)), "restManaPct 0, not 65"),
+        for rested, why in ((dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False)),
+                             "restManaPct 0, not 65"),
                             (dict(watchdog=dict(pauseGraceS=300)), "pauseGraceS 300, not 60"),
                             (dict(settings=None), "restManaPct not in the record")):
             for lose, result in ((set(), "success"), ({2}, "wipe")):
@@ -2409,6 +2410,23 @@ class SetsTest(unittest.TestCase):
                     report = self.run_sets(resume=report["out"])
                     self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
                     self.assertTrue(report["ok"], report)
+
+    def test_a_table_that_registers_another_pause_is_held_to_its_own(self):
+        self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
+        report = self.run_sets()
+        self.assertIn("pauseGraceS 60, not 300", report.get("error", ""))
+        self.setUp()
+        self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
+        self.dc.rested = {f"tp-{n}": dict(watchdog=dict(pauseGraceS=300)) for n in range(1, 7)}
+        report = self.run_sets()
+        self.assertEqual((report["ok"], report["settings"]["pauseGraceS"]), (True, 300))
+
+    def test_every_dungeon_registers_the_gates_values(self):
+        tables = [table for table in vars(sets).values() if isinstance(table, sets.Sets)]
+        self.assertGreaterEqual(len(tables), 3)
+        for table in tables:
+            with self.subTest(table=table.key):
+                self.assertEqual(table.rest, rest.GATE)
 
     def test_the_report_names_the_settings_every_counted_run_had(self):
         report = self.run_sets()

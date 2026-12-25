@@ -13,5 +13,5 @@ def fault(record: dict, expected: dict) -> str | None:
     return None
 
 
-def refuse_older(state: dict) -> str | None:
+def refuse_older(state: dict, expected: dict) -> str | None:
     return None

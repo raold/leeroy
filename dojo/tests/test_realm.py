@@ -528,7 +528,7 @@ class LogProvisionTest(unittest.TestCase):
             (dist_dir / "modules/mod_dungeon_clear.conf.dist").write_text(
                 'DungeonClear.TestRun.DriverCharacter = ""\nDungeonClear.TestRun.DriverAccount = ""\n'
                 'DungeonClear.OfflineValithria = "1"\nAppender.DungeonClear = "2,4,0,DungeonClear.log"\n'
-                'Logger.playerbots.dungeonclear = "4,DungeonClear"\n', encoding="utf-8")
+                'Logger.playerbots.dungeonclear = "4,DungeonClear"\nDungeonClear.RestManaPct = 0\n', encoding="utf-8")
             (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
                 json.dumps({"raid_acceptance": False, "offline_acceptance": True}), encoding="utf-8")
             # A full provision writes modules/playerbots.conf first, which makes the folder; this one writes two files.
@@ -548,6 +548,7 @@ class LogProvisionTest(unittest.TestCase):
             self.assertEqual(world_text.count("Logger.playerbots.dungeonclear.pull ="), 1)
             self.assertEqual(conf.check(rules, world, conf.parse(original)), [])
             self.assertEqual(dc["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+            self.assertEqual(dc["DungeonClear.RestManaPct"], "65")
             routed = {}
             for name, parsed in (("worldserver.conf", world), ("modules/mod_dungeon_clear.conf", dc)):
                 for key, value in parsed.items():

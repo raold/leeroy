@@ -174,7 +174,8 @@ class OverlayProvisionTest(unittest.TestCase):
         for overlay in (GATE, "dungeon-gate-pulltrace", "tott-r8-trace"):
             with self.subTest(overlay=overlay):
                 (self.s.live_configs / "modules" / "mod_leeroy.conf").unlink(missing_ok=True)
-                _, got, db = self.provision(db=FakeDojoDb(accounts=(), owners=(), guilds=()), overlay=overlay, name=CLEAR)
+                nobody = FakeDojoDb(accounts=(), owners=(), guilds=())
+                _, got, db = self.provision(db=nobody, overlay=overlay, name=CLEAR)
                 self.assertEqual((got[MANA], got["DungeonClear.RestHealthPct"], got["DungeonClear.SmartRest"]),
                                  ("65", "0", "0"))
                 self.assertEqual(got["DungeonClear.TestRun.DriverCharacter"], "Dojodriver")
