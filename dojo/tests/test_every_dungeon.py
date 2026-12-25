@@ -400,6 +400,10 @@ CAST = re.compile(r"(?:(?<![\w>.])|\bthis->)(DoCast\w*|me->Cast\w*Spell)\s*\(")
 TRIGGERED_AT = {"DoCastRandomTarget": 4, "DoCastMaxThreat": 4}
 DRAW = re.compile(r"\bExecuteEvent\s*\(\s*\)")
 FUNCTION = re.compile(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:override\s*)?(?:final\s*)?\{")
+CLASS = re.compile(r"\b(?:struct|class)\s+(\w+)([^;{}]*)\{")
+# What follows it, to the end of its block, is one event's.
+ONE_ALONE = re.compile(r"\bif\s*\(\s*eventId\s*!=\s*\w+\s*\)\s*(?:(?:return|continue|break)\s*;|"
+                       r"\{\s*(?:return|continue|break)\s*;\s*\})")
 
 
 def code(text: str) -> str:
@@ -438,24 +442,58 @@ def cast_calls(text: str) -> int:
     return found
 
 
-def functions(text: str) -> dict[str, str]:
-    """The bodies of the functions defined in `text`, those of one name together."""
+def functions(text: str, of: str | None = None) -> dict[str, str]:
+    """The bodies of the functions defined in `text`, those of one name together: all of them, or one class's."""
     out: dict[str, str] = {}
     for m in FUNCTION.finditer(text):
-        if m.group(1) not in ("if", "while", "for", "switch", "catch"):
-            out[m.group(1)] = out.get(m.group(1), "") + text[m.end() - 1:closed(text, m.end() - 1)]
+        if m[1] not in ("if", "while", "for", "switch", "catch") and of in (None, creature(text, m.end())):
+            out[m[1]] = out.get(m[1], "") + text[m.end() - 1:closed(text, m.end() - 1)]
     return out
 
 
+@functools.cache
+def classes(text: str) -> dict[str, tuple[int, int, tuple[str, ...]]]:
+    """The classes and structs of the file: where each begins and ends, and the earlier ones it derives from."""
+    found: dict[str, tuple[int, int, tuple[str, ...]]] = {}
+    for m in CLASS.finditer(text):
+        bases = tuple(name for name in found if name in re.findall(r"\w+", m[2]))
+        found[m[1]] = m.start(), closed(text, m.end() - 1), bases
+    return found
+
+
+def creature(text: str, at: int) -> str:
+    """The class or struct around `at`, or the one whose function, defined outside it, is around `at`."""
+    around = [(start, name) for name, (start, end, _) in classes(text).items() if start < at < end]
+    around += [(m.start(), m[1]) for m in re.finditer(r"\b(\w+)::(?=~?\w+\s*\()", text[:at])
+               if (f := FUNCTION.match(text, m.end())) and at < closed(text, f.end() - 1)]
+    return max(around, default=(0, ""))[1]
+
+
+@functools.cache
+def runs_as(text: str, name: str) -> list[dict[str, str]]:
+    """The functions of each creature that runs a loop of the class `name`: of itself and of every one derived from it
+    in the file. Each has the file's free functions, those it inherits, and its own in their place."""
+    def line(of):
+        return [base for up in classes(text)[of][2] for base in line(up)] + [of]
+    return [functools.reduce(lambda has, one: has | functions(text, one), ["", *line(of)], {})
+            for of in classes(text) if name in line(of)] or [functions(text, "")]
+
+
 def casting_events(body: str, own: dict[str, str]) -> int:
-    """How many of a loop's events cast. An event handed on to a function of the file is followed there; a cast that
-    stands under no event of its own is any event's, so it counts as two."""
-    if (on := re.search(r"\b(\w+)\s*\(\s*eventId\s*\)", body)) and on.group(1) in own:
-        body = own[on.group(1)]
+    """How many of a loop's events cast. An event handed on to one of the creature's functions is followed there; a
+    cast that stands under no event of its own is any event's, so it counts as two."""
+    body = re.sub(r"\b(\w+)\s*\(\s*eventId\s*\)\s*;", lambda m: own.get(m[1], m[0]), body)
 
     def casts(text):
         return cast_calls(text) or any(cast_calls(own[n]) for n in re.findall(r"\b(\w+)\s*\(", text) if n in own)
     events = []
+    while alone := ONE_ALONE.search(body):
+        depth, end = 0, alone.end()
+        while end < len(body) and depth >= 0:
+            depth += (body[end] == "{") - (body[end] == "}")
+            end += 1
+        events.append(body[alone.end():end])
+        body = body[:alone.start()] + body[end - (depth < 0):]
     while alone := re.search(r"\bif\s*\(\s*eventId\s*==\s*\w+\s*\)", body):
         events.append(statement(body, alone.end()))
         body = body[:alone.start()] + body[alone.end():].replace(events[-1], "", 1)
@@ -468,11 +506,6 @@ LOOK = rf"if\({CASTING}\)(?:return;|{{return;}}|break;|{{break;}})"
 
 def squeezed(text: str) -> str:
     return re.sub(r"\s", "", text)
-
-
-def creature(text: str, at: int) -> str:
-    """The class or struct last begun before `at`."""
-    return re.findall(r"\b(?:struct|class)\s+(\w+)[^;{}]*\{", text[:at])[-1]
 
 
 def loops(text: str) -> tuple[list[tuple[int, str, str]], list[int]]:
@@ -504,17 +537,18 @@ def run_on(source: str) -> list[str]:
     """The creatures with an event loop that can start a cast during another: one of the two casts is lost, and its
     event is spent all the same. Such a loop needs a look at the cast in progress twice: ahead of it, for one begun in
     an earlier update, and after each event. The core's own loop (BossAI) has both. A look with an exception is none,
-    and neither is one at the end that a continue passes by. Not seen: `me` cast through a pointer of another name."""
+    and neither is one at the end that a continue passes by. A loop is read once for each creature of the file that runs
+    it. Not seen: `me` cast through a pointer of another name, and what a creature inherits from another file."""
     text, out = code(source), []
-    own = functions(text)
     for start, head, body in loops(text)[0]:
         if re.search(rf"!{CASTING}", head) and "||" not in head:
             continue
         around = [f.end() for f in FUNCTION.finditer(text, 0, start) if closed(text, f.end() - 1) > start]
         ahead = re.search(LOOK, squeezed(text[around[-1]:start]))
         after = re.search(LOOK + "}$", squeezed(body)) and not re.search(r"\bcontinue\b", turn(body))
-        if not (ahead and after) and casting_events(body, own) > 1:
-            out.append(creature(text, start))
+        name = creature(text, start)
+        if not (ahead and after) and any(casting_events(body, own) > 1 for own in runs_as(text, name)):
+            out.append(name)
     return out
 
 
