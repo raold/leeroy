@@ -1381,12 +1381,13 @@ one loop. The close reads the five encounter states once more (a boss dead in th
 the fight line of each pull still open (a wipe) and the mech line. A run still open when its map unloads is closed then,
 with a plain `module.dojo` warning, since that means its leave was missed. A party back in a closed instance opens a
 second span for the same instance, which the runner calls no data rather than merging. The boss watch starts from the
-encounter states as the first player enters, so a pull begun before the first tick counts; a boss already in his fight
-then does not, until that fight ends. A pull's engage is still read at a tick, so it comes up to a second late and its
-`ms` up to a second short. Each second on the instance's own map update it
-reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
-and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
-once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
+encounter states as the first player enters, so a pull begun before the first tick and still going on at it counts, from
+that tick on; a boss already in his fight as that player enters does not, until that fight ends. A pull's engage is
+still read at a tick, so it comes up to a second late and its `ms` up to a second short; hits and casts before that tick
+are not counted in it, and a pull that begins and ends between two ticks is never seen. Each second on the instance's
+own map update it reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose
+run is enabled) and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every
+hook returns at once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
 them. Its ids are in `Dojo::Brc::Id` in the Lib, which the native tests build without the core (mod-leeroy's
 `BlackrockCaverns.h` pulls in core headers); `dojo/tests/test_brc_ids.py` checks the copy against mod-leeroy's scripts,
 patch 0092 and the judge.

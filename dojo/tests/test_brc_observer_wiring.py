@@ -72,6 +72,12 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(body, r"runs\.size\(\) > 1\)\s*for \(auto& \w+ : runs\)\s*\w+\.second\.PlansShared\(\);")
         self.assertLess(body.index("runs.emplace("), body.index("PlansShared("))
 
+    def test_each_boss_s_state_is_its_own(self):
+        """One boss's state read for all would open a pull for every boss at once, from the entry on."""
+        body = function_body(OBSERVER, "std::array<uint8_t, BossCount> States")
+        self.assertRegex(body, r"for \(uint32 i = 0; i < BossCount; \+\+i\)\n"
+                               r"\s*states\[i\] = uint8\(script \? script->GetBossState\(i\) : TO_BE_DECIDED\);")
+
     def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
         """A pull in the first second, before the first tick, is this run's: the watch starts from the states at the
         entry, before the stage or a tick reads or sets any."""

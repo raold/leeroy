@@ -905,6 +905,21 @@ DOJO_TEST(TottRunCountsEveryStalledSecondOfTheRun)
     CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
 }
 
+// The fourth sentry dead before the first tick: nobody has read the door yet, so an open one is not his doing.
+DOJO_TEST(TottRunReadsNoDoorFourFromItsEntry)
+{
+    Run run(TottInstance);
+    run.Baseline(Fresh(), 0, 0);
+    for (uint64_t guid : { Mob1, Mob2, Mob3, Mob4 })
+        run.Died(Mob(guid, Id::Sentry), 500);
+    Sample sample;
+    sample.door4Open = true;
+    run.Tick(Calm(), sample, 1000);
+    std::map<std::string, std::string> const mech = MechOf(run, 2000);
+    CHECK_EQ(mech.at("sentry4_dead"), std::string("1"));
+    CHECK_EQ(mech.at("door4_opened"), std::string("0"));
+}
+
 DOJO_TEST(TottRunTimesDoorFourFromTheFourthSentry)
 {
     Run run(TottInstance);
