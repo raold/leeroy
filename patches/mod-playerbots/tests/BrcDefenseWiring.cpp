@@ -51,6 +51,7 @@ enum BlackrockCavernsIds : uint32
     SPELL_THE_SKULLCRACKER = 75543
 };
 float const BOSS_RANGE = 100.0f;
+float const SKULLCRACKER_SAFE = BrcRules::SKULLCRACKER_SAFE;
 
 enum CurrentSpellTypes
 {
@@ -78,6 +79,7 @@ enum SpellEffects : uint32
 enum AuraType : uint32
 {
     SPELL_AURA_NONE = 0,
+    SPELL_AURA_MOD_ROOT = 26,
     SPELL_AURA_SCHOOL_IMMUNITY = 39,
     SPELL_AURA_DAMAGE_IMMUNITY = 40,
     SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN = 87,
@@ -108,6 +110,14 @@ enum UnitMoveType
 {
     MOVE_RUN = 1
 };
+
+// The core's: the same all through one update of the world.
+uint32 now = 1000000;
+namespace GameTime
+{
+Milliseconds GetGameTimeMS() { return Milliseconds(now); }
+}  // namespace GameTime
+using namespace std::chrono_literals;
 
 // The log: each line as the format fills it, "{}" and "{:.2f}" alike.
 std::vector<std::string> logged;
@@ -168,6 +178,11 @@ struct SpellInfo
     bool channeled = false;
     bool passive = false;
     uint32 next = 0;  // the next rank
+    bool HasAura(AuraType type) const
+    {
+        return std::any_of(Effects.begin(), Effects.end(),
+                           [type](SpellEffectInfo const& effect) { return effect.ApplyAuraName == type; });
+    }
     bool IsPassive() const { return passive; }
     bool IsChanneled() const { return channeled; }
     uint32 CalcCastTime() const { return castTime; }
@@ -223,6 +238,20 @@ struct Spell
 };
 class SpellCastTargets;
 class AuraEffect;
+struct DroppedAura
+{
+    SpellInfo info;
+    SpellInfo const* GetSpellInfo() const { return &info; }
+};
+struct AuraApplication
+{
+    DroppedAura* base = nullptr;
+    DroppedAura* GetBase() const { return base; }
+};
+enum AuraRemoveMode
+{
+    AURA_REMOVE_BY_DEFAULT = 1
+};
 
 namespace G3D
 {
@@ -526,12 +555,16 @@ void BrcDefenseUsed(Player* bot, Creature* romogg, BrcDefensePlan const& plan, i
 void BrcCutCastsForDefense(Creature* romogg);
 void BrcBlowComes(Creature* romogg);
 void BrcBlowLanded(Creature* romogg, Spell* blow);
+void BrcRootEnded(Player* bot, Creature* romogg);
+void BrcWatchFirstStep(Player* bot);
+void BrcLogFirstSteps(Creature* romogg);
 
 namespace
 {
 #include "BrcCasterOf.inc"
 #include "BrcCastOf.inc"
 #include "BrcActsNow.inc"
+#include "BrcFreeInBlast.inc"
 #include "BrcDefenseOf.inc"
 #include "BrcReadyDefenses.inc"
 #include "BrcBlowScene.inc"
@@ -546,6 +579,9 @@ namespace
 #include "BrcCutCastsForDefense.inc"
 #include "BrcBlowComes.inc"
 #include "BrcBlowLanded.inc"
+#include "BrcRootEnded.inc"
+#include "BrcWatchFirstStep.inc"
+#include "BrcLogFirstSteps.inc"
 
 class BrcSkullcrackerDefenseTrigger
 {
@@ -585,6 +621,19 @@ enum AllSpellHook : uint16
     ALLSPELLHOOK_ON_PREPARE
 };
 #include "BrcDefenseListener.inc"
+;
+class UnitScript
+{
+public:
+    UnitScript(char const* /*name*/, bool /*addToScripts*/, std::vector<uint16> /*hooks*/) {}
+    virtual ~UnitScript() = default;
+    virtual void OnAuraRemove(Unit* /*unit*/, AuraApplication* /*aurApp*/, AuraRemoveMode /*mode*/) {}
+};
+enum UnitHook : uint16
+{
+    UNITHOOK_ON_AURA_REMOVE = 1
+};
+#include "BrcFirstStepListener.inc"
 ;
 
 namespace
@@ -650,6 +699,7 @@ Spell skullcracker;
 Spell blow;
 Group party;
 BrcSkullcrackerDefenseListenerScript listener;
+BrcFirstStepListenerScript stepListener;
 
 // One of the party: rooted 5 yd east of him unless a case says otherwise.
 struct Actor
@@ -705,6 +755,24 @@ void Begin(std::vector<Actor*> const& actors)
 }
 
 std::string CastNumber() { return std::to_string(BrcRules::Escapes().Current(CasterOf(&romogg))); }
+
+std::ptrdiff_t Count(std::string const& start)
+{
+    return std::count_if(logged.begin(), logged.end(), [&start](std::string const& line)
+                         { return line.rfind("playerbots: " + start, 0) == 0; });
+}
+
+// One update of a bot, up to its events: they run before its AI. What they add waits for the next.
+void Update(Player& bot)
+{
+    std::vector<std::pair<int, std::function<void()>>> due;
+    due.swap(bot.m_Events.events);
+    for (auto const& event : due)
+    {
+        check(event.first == 1, "never in the same update again");
+        event.second();
+    }
+}
 
 bool Logs(std::string const& line)
 {
@@ -1003,7 +1071,7 @@ int main()
         for (Actor* actor : all)
         {
             actor->player.current[CURRENT_GENERIC_SPELL] = &casting;
-            actor->ai.delay = 3000;  // playerbots waits a cast or channel out before it decides again
+            actor->ai.delay = 700;  // the longest a bot in a fight waits between two decisions
         }
         priest.player.current[CURRENT_GENERIC_SPELL] = nullptr;
         priest.player.current[CURRENT_CHANNELED_SPELL] = &casting;
@@ -1026,9 +1094,8 @@ int main()
                       priest.player.cut == std::vector<CurrentSpellTypes>{ CURRENT_CHANNELED_SPELL },
                   "then everyone with something to use, a channel too");
             check(two.ai.delay == 0 && mage.ai.delay == 0 && priest.ai.delay == 0,
-                  "and it decides at once, not when the cast would have ended");
-            check(druid.ai.delay == 3000 && runner.ai.delay == 3000 && plain.ai.delay == 3000 &&
-                      flying.ai.delay == 3000,
+                  "and it decides at once, not up to 0.7 s later");
+            check(druid.ai.delay == 700 && runner.ai.delay == 700 && plain.ai.delay == 700 && flying.ai.delay == 700,
                   "nobody else is woken");
             check(druid.player.cut.empty(), "not one with nothing to use: its heal goes on");
             check(runner.player.cut.empty(), "nor a free one with time to run");
@@ -1073,7 +1140,7 @@ int main()
         check(Logs(start + "16" + cast + " spell=47585 kind=reduce target=16 why=casting"), "a cast of its own");
         check(Logs(start + "14" + cast + " spell=642 kind=immune target=14 why=turn"), "its turn never came");
         check(Logs(start + "22" + cast + " spell=642 kind=immune target=22 why=refused"), "the game refuses it");
-        check(logged.size() == 4, "nothing for one with nothing ready, nor for one out of his reach");
+        check(Count("brc_defense_") == 4, "nothing for one with nothing ready, nor for one out of his reach");
         logged.clear();
         listener.CanPrepare(&skullcracker, nullptr, nullptr);
         check(logged.empty(), "no other spell is the blow");
@@ -1107,6 +1174,81 @@ int main()
         check(logged.size() == 3, "once");
     }
 
+    // How long a bot stood after its root dropped in his cast: one line for each bot at each blow, so that a missing
+    // line never reads as "nobody was rooted".
+    {
+        DroppedAura chains{ { 82192, { Aura(SPELL_AURA_MOD_ROOT, 0, 0) } } };
+        DroppedAura slow{ { 1604, { Aura(33, 0, -50) } } };
+        AuraApplication rootGone{ &chains };
+        AuraApplication slowGone{ &slow };
+        auto const drop = [&](Actor& actor, AuraApplication& aura)
+        {
+            actor.player.rooted = false;
+            stepListener.OnAuraRemove(&actor.player, &aura, AURA_REMOVE_BY_DEFAULT);
+        };
+        Actor runs(11, ROLE_DAMAGE, {});
+        Actor atOnce(12, ROLE_DAMAGE, {});
+        Actor stands(13, ROLE_DAMAGE, {});
+        Actor held(14, ROLE_DAMAGE, {});
+        Actor free(15, ROLE_HEALER, {});
+        free.player.rooted = false;
+        Actor slowed(16, ROLE_DAMAGE, {});
+        Actor outside(17, ROLE_DAMAGE, {}, 113.5f);
+        Actor dead(18, ROLE_DAMAGE, {});
+        Actor plain(19, ROLE_DAMAGE, {});
+        plain.ai.strategies.clear();
+        Actor person(20, ROLE_DAMAGE, {});
+        person.player.ai = nullptr;
+        Begin({ &runs, &atOnce, &stands, &held, &free, &slowed, &outside, &dead, &plain, &person });
+        skullcracker.left = 5000;
+        for (Actor* actor : { &runs, &atOnce, &stands, &outside, &dead, &plain, &person })
+            drop(*actor, rootGone);
+        drop(slowed, slowGone);
+        for (Actor* actor : { &held, &free, &slowed, &outside, &plain, &person })
+            check(actor->player.m_Events.events.empty(), "nobody looks at one that was not freed in his blast");
+        atOnce.player.moving = true;
+        now += 50;
+        for (Actor* actor : { &runs, &atOnce, &stands })
+            Update(actor->player);
+        now += 50;
+        Update(runs.player);
+        runs.player.moving = true;
+        now += 50;
+        Update(runs.player);
+        check(runs.player.m_Events.events.empty() && atOnce.player.m_Events.events.empty() &&
+                  stands.player.m_Events.events.size() == 1,
+              "looked at until it sets off, once in each of its updates");
+        dead.player.alive = false;
+        listener.CanPrepare(&skullcracker, nullptr, nullptr);
+        check(logged.empty(), "not at another spell of his");
+        listener.CanPrepare(&blow, nullptr, nullptr);
+        auto const line = [](std::string const& bot, std::string const& times)
+        { return Logs("brc_escape_start instance=7 bot=" + bot + " cast=" + CastNumber() + " " + times); };
+        check(line("11", "freed_left_ms=5000 step_ms=100"), "freed with 5 s left, and off 0.1 s later");
+        check(line("12", "freed_left_ms=5000 step_ms=0"), "off in the update its root dropped in");
+        check(line("13", "freed_left_ms=5000 step_ms=na"), "freed, and it never took a step");
+        check(line("14", "freed_left_ms=na step_ms=na"), "still rooted as the blow came");
+        check(line("15", "freed_left_ms=na step_ms=na"), "never rooted");
+        check(line("16", "freed_left_ms=na step_ms=na"), "another aura than a root is not timed");
+        check(line("17", "freed_left_ms=na step_ms=na"), "nor a root that dropped out of his blast");
+        check(Count("brc_escape_start") == 7, "no line for the dead, for a person, or without the dungeon's strategy");
+    }
+    {
+        Actor mage(11, ROLE_DAMAGE, {});
+        Begin({ &mage });
+        DroppedAura chains{ { 82192, { Aura(SPELL_AURA_MOD_ROOT, 0, 0) } } };
+        AuraApplication rootGone{ &chains };
+        mage.player.rooted = false;
+        mage.player.mapId = 0;
+        stepListener.OnAuraRemove(&mage.player, &rootGone, AURA_REMOVE_BY_DEFAULT);
+        mage.player.mapId = BRC_MAP_ID;
+        stepListener.OnAuraRemove(&romogg, &rootGone, AURA_REMOVE_BY_DEFAULT);
+        romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
+        stepListener.OnAuraRemove(&mage.player, &rootGone, AURA_REMOVE_BY_DEFAULT);
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        check(mage.player.m_Events.events.empty(), "not in another dungeon, for a creature, or without his cast");
+    }
+
     // The switch, and when the bot looks at all.
     {
         Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
@@ -1131,8 +1273,9 @@ int main()
         listener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
         logged.clear();
         check(listener.CanPrepare(&blow, nullptr, nullptr), "the switch off: the blow is never held up either");
-        check(!mage.trigger.IsActive() && romogg.m_Events.events.empty() && logged.empty(),
-              "the switch off: no turn, no cut cast, no line");
+        check(!mage.trigger.IsActive() && romogg.m_Events.events.empty() && Count("brc_defense_") == 0,
+              "the switch off: no turn, no cut cast, no line on it");
+        check(Count("brc_escape_start") == 1, "but the time to the first step, to compare it with the switches on");
         sPlayerbotAIConfig.BrcSkullcrackerDefenses = true;
     }
 

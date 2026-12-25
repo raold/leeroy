@@ -239,6 +239,39 @@ int main()
     uses.Used(first, 6, { 11, 11, 642, DefenseKind::Immune });
     check(uses.Take(first, 7).empty(), "and never read for the next");
 
+    // How long a bot stood after its root dropped: from there to the last look that found it where it stood, since each
+    // of its updates looks at it before its AI decides.
+    {
+        FirstSteps steps;
+        Point const at{ 105.0f, 200.0f };
+        auto const is = [&steps](std::uint64_t bot, Caster romogg, std::uint32_t cast, int left, int step)
+        {
+            FirstStep const found = steps.Of(bot, romogg, cast);
+            return found.freedLeftMs == left && found.stepMs == step;
+        };
+        check(is(11, first, 3, -1, -1), "never rooted: neither time");
+        check(!steps.Look(11, 1000, true, at), "and nobody looks at it");
+        check(steps.Freed(11, first, 3, 1000, 5000, at), "its root drops: timed from here");
+        check(is(11, first, 3, 5000, -1), "no step yet");
+        check(steps.Look(11, 1050, false, at) && steps.Look(11, 1100, false, { 105.3f, 200.0f }),
+              "it stands: look again, and a shuffle is no step");
+        check(!steps.Look(11, 1150, true, at), "it runs: no other look");
+        check(is(11, first, 3, 5000, 100), "it set off in the update of the last look before");
+        check(!steps.Freed(11, first, 3, 2000, 4000, at) && is(11, first, 3, 5000, 100),
+              "a second root in the same cast changes nothing");
+        check(is(11, first, 4, -1, -1) && is(11, second, 3, -1, -1), "nothing for another cast or another Rom'ogg");
+        check(steps.Freed(12, first, 3, 1000, 5000, at) && !steps.Look(12, 1050, true, at) && is(12, first, 3, 5000, 0),
+              "off in the very update its root dropped in: 0");
+        check(steps.Freed(13, first, 3, 1000, 5000, at) && steps.Look(13, 1050, false, at) &&
+                  !steps.Look(13, 1100, false, { 125.0f, 200.0f }) && is(13, first, 3, 5000, 50),
+              "a leap leaves no moving flag, and is a way out too");
+        check(steps.Freed(14, first, 3, 1000, 100, at) && steps.Look(14, 1050, false, at) &&
+                  !steps.Look(14, 1100, false, at) && is(14, first, 3, 100, -1),
+              "it stood until the cast was over: no step, and no other look");
+        check(steps.Freed(11, first, 4, 36000, 3000, at) && is(11, first, 4, 3000, -1), "the next cast starts anew");
+        check(Shown(0) == "0" && Shown(150) == "150" && Shown(-1) == "na", "na where there is none");
+    }
+
     // One counter per kind: the names the log gives them.
     check(NameOf(DefenseKind::Leap) == std::string("leap") && NameOf(DefenseKind::Deflect) == std::string("deflect") &&
               NameOf(DefenseKind::Immune) == std::string("immune") &&

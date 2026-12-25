@@ -1,6 +1,6 @@
-From f9b2a6675f971e5996e2662a9ad9cf6d49aa64b1 Mon Sep 17 00:00:00 2001
+From 2a12aeafd16a3049f07b2db1940be18b10f78dc2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:29:38 -0500
+Date: Fri, 25 Dec 2026 02:38:01 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Save who cannot get out of Rom'ogg's blast
 
 A member still rooted when The Skullcracker lands takes 57,000 to 63,000
@@ -35,15 +35,15 @@ Playerbots.BrcSkullcrackerDefenses = 0 turns it off.
  src/Ai/Dungeon/BRC/BRCActionContext.h  |   2 +
  src/Ai/Dungeon/BRC/BRCActions.cpp      |  27 +++
  src/Ai/Dungeon/BRC/BRCActions.h        |   8 +
- src/Ai/Dungeon/BRC/BRCDefenses.h       | 251 +++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCScripts.cpp      |  50 +++++
+ src/Ai/Dungeon/BRC/BRCDefenses.h       | 274 ++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp      |  57 +++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp     |   7 +-
  src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 289 ++++++++++++++++++++++++-
- src/Ai/Dungeon/BRC/BRCTriggers.h       |  32 +++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 301 ++++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.h       |  35 +++
  src/PlayerbotAIConfig.cpp              |   1 +
  src/PlayerbotAIConfig.h                |   1 +
- 12 files changed, 668 insertions(+), 7 deletions(-)
+ 12 files changed, 713 insertions(+), 7 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCDefenses.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -148,10 +148,10 @@ index 5d2dbfc6..12101c46 100644
  public:
 diff --git a/src/Ai/Dungeon/BRC/BRCDefenses.h b/src/Ai/Dungeon/BRC/BRCDefenses.h
 new file mode 100644
-index 00000000..e0a13709
+index 00000000..00abea91
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCDefenses.h
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,274 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -168,6 +168,7 @@ index 00000000..e0a13709
 +#include <map>
 +#include <mutex>
 +#include <set>
++#include <string>
 +#include <utility>
 +#include <vector>
 +
@@ -400,14 +401,36 @@ index 00000000..e0a13709
 +    static DefenseUses uses;
 +    return uses;
 +}
++
++struct FirstStep
++{
++    int freedLeftMs = -1;
++    int stepMs = -1;
++};
++
++class FirstSteps
++{
++public:
++    bool Freed(std::uint64_t /*bot*/, Caster /*romogg*/, std::uint32_t /*cast*/, std::int64_t /*now*/, int /*leftMs*/,
++               Point /*at*/)
++    {
++        return false;
++    }
++
++    bool Look(std::uint64_t /*bot*/, std::int64_t /*now*/, bool /*moving*/, Point /*at*/) { return false; }
++
++    FirstStep Of(std::uint64_t /*bot*/, Caster /*romogg*/, std::uint32_t /*cast*/) { return {}; }
++};
++
++inline std::string Shown(int /*ms*/) { return ""; }
 +}  // namespace BrcRules
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
-index de4bea58..c0b16a66 100644
+index de4bea58..b03787aa 100644
 --- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
-@@ -75,6 +75,55 @@ public:
+@@ -75,6 +75,61 @@ public:
      }
  };
  
@@ -460,14 +483,21 @@ index de4bea58..c0b16a66 100644
 +    }
 +};
 +
++class BrcFirstStepListenerScript : public UnitScript
++{
++public:
++    BrcFirstStepListenerScript() : UnitScript("BrcFirstStepListenerScript", true, { UNITHOOK_ON_AURA_REMOVE }) {}
++};
++
  // Patch 0105: one of Corla's beams feeds someone, who casts the stack on itself; the stack is on it by now. A bot
  // decides nothing during a cast, so this is where one that must move has its cast cut.
  class BrcEvolutionSpellListenerScript : public AllSpellScript
-@@ -94,5 +143,6 @@ void AddSC_BlackrockCavernsBotScripts()
+@@ -94,5 +149,7 @@ void AddSC_BlackrockCavernsBotScripts()
      new BrcChainsOfWoeSpellListenerScript();
      new BrcSkullcrackerSpellListenerScript();
      new BrcSkullcrackerRootListenerScript();
 +    new BrcSkullcrackerDefenseListenerScript();
++    new BrcFirstStepListenerScript();
      new BrcEvolutionSpellListenerScript();
  }
 diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
@@ -509,7 +539,7 @@ index e274372f..9b9ca4c4 100644
      static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
      static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 85d2b529..362d929b 100644
+index 85d2b529..7199e120 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -595,16 +595,21 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
@@ -539,7 +569,7 @@ index 85d2b529..362d929b 100644
             bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
  }
  
-@@ -757,3 +762,277 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
+@@ -757,3 +762,289 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
                   caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
                   moving ? 1 : 0, casting);
  }
@@ -817,8 +847,20 @@ index 85d2b529..362d929b 100644
 +    Spell* cast = romogg ? romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) : nullptr;
 +    return cast && cast->GetCastTimeRemaining() <= BrcRules::DEFENSE_LATE_MS + BrcRules::GLOBAL_COOLDOWN_MS;
 +}
++
++void BrcRootEnded(Player* /*bot*/, Creature* /*romogg*/)
++{
++}
++
++void BrcWatchFirstStep(Player* /*bot*/)
++{
++}
++
++void BrcLogFirstSteps(Creature* /*romogg*/)
++{
++}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index f701607c..37345390 100644
+index f701607c..26c302b0 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -7,12 +7,14 @@
@@ -844,7 +886,7 @@ index f701607c..37345390 100644
  
      NPC_CORLA_HERALD_OF_TWILIGHT        = 39679,
      NPC_TWILIGHT_ZEALOT                 = 50284,
-@@ -90,6 +93,28 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
+@@ -90,6 +93,31 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
  // Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
  // moved when it was given.
  void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
@@ -870,10 +912,13 @@ index f701607c..37345390 100644
 +void BrcBlowComes(Creature* romogg);
 +// The blow was dealt: logs what became of everyone something was used on.
 +void BrcBlowLanded(Creature* romogg, Spell* blow);
++void BrcRootEnded(Player* bot, Creature* romogg);
++void BrcWatchFirstStep(Player* bot);
++void BrcLogFirstSteps(Creature* romogg);
  // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
  bool BrcBeamMove(Player* bot, Position& to);
  // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
-@@ -127,6 +152,13 @@ public:
+@@ -127,6 +155,13 @@ public:
      bool IsActive() override;
  };
  

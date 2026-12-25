@@ -208,6 +208,11 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerDefenseTrigger::IsA
 extract_method("${brc}/BRCActions.cpp" "bool BrcSkullcrackerDefenseAction::Execute(Event /*event*/)" BrcDefenseExecute)
 extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerDefenseListenerScript : public AllSpellScript"
     BrcDefenseListener)
+# How long a bot stood after its root dropped.
+extract_method("${brc}/BRCTriggers.cpp" "void BrcRootEnded(Player*" BrcRootEnded)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcWatchFirstStep(Player*" BrcWatchFirstStep)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcLogFirstSteps(Creature*" BrcLogFirstSteps)
+extract_method("${brc}/BRCScripts.cpp" "class BrcFirstStepListenerScript : public UnitScript" BrcFirstStepListener)
 add_executable(brc_defense_wiring_test BrcDefenseWiring.cpp)
 target_include_directories(brc_defense_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 
