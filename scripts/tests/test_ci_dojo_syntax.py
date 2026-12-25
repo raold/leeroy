@@ -176,7 +176,7 @@ class NeverGreenAndEmpty(Case):
             self.assertIn(text, out)
 
     def test_fewer_files_than_when_it_was_written(self):
-        for name, one_more in zip(dojo_syntax.FLOORS, (4, 2, 2)):
+        for name, one_more in zip(dojo_syntax.FLOORS, (3, 2, 2, 2)):
             with self.subTest(rule=name), mock.patch.dict(dojo_syntax.FLOORS, {name: one_more}):
                 self.refused(name, f"at least {one_more}")
 
@@ -214,6 +214,12 @@ class NeverGreenAndEmpty(Case):
         self.source(HAZARD, HAZARD_CODE.replace("DOJO_RAID_ACCEPTANCE", "DOJO_RAID"), ON[1:2])
         self.refused("HazardJob.cpp: DOJO_RAID is not 1 for it")
 
+    def test_a_leeroy_switch_renamed_in_the_code_and_the_build(self):
+        self.source(RUNTIME + "DojoNew.cpp", "#if DOJO_TRAINING_BUILD\n#endif\n", ON[:1])  # the total stays the same
+        self.put("mod-leeroy/src/Guild/HazardJob.h", "#if defined(RAID_ACCEPTANCE)\n#endif\n")
+        self.source(HAZARD, HAZARD_CODE.replace("DOJO_RAID_ACCEPTANCE", "RAID_ACCEPTANCE"), ["-DRAID_ACCEPTANCE=1"])
+        self.refused("a DOJO_ switch outside Runtime/: 0 file(s), at least 1 expected")
+
     def test_a_switch_the_code_no_longer_asks_for(self):
         self.source(HAZARD, HAZARD_CODE.replace("DOJO_RAID_ACCEPTANCE", "RAID_ACCEPTANCE"), ON[1:2])
         self.refused("HazardJob.cpp: no conditional of it names DOJO_RAID_ACCEPTANCE")
@@ -242,7 +248,8 @@ class NeverGreenAndEmpty(Case):
     def test_an_optional_header_that_is_missing(self):
         asks = '#if DOJO_TRAINING_BUILD\n#endif\n#if __has_include("Plan.h")\n#endif\n'
         self.source(RUNTIME + "DojoReset.cpp", asks, ON[:1])
-        self.refused("DojoReset.cpp: Plan.h is not in its include folders")
+        self.refused("DojoReset.cpp: Plan.h is not in its include folders",
+                     "the patch that brings it goes to main first, or into the same pull request")
         self.put("mod-playerbots/src/Other/Plan.h", "")  # in the tree, but not where the compiler looks
         self.refused("DojoReset.cpp: Plan.h is not in its include folders")
         for found in ("mod-playerbots/src/Plan/Plan.h", RUNTIME + "Plan.h"):  # on the path, or beside the file
@@ -322,9 +329,9 @@ class Repository(unittest.TestCase):
         chosen = dojo_syntax.choose(core, entries, series)
         self.assertEqual(dojo_syntax.problems(core, entries, chosen), [])
         # Every file that asks for a switch is checked by itself, so the first floor need not follow each new dungeon.
-        # Nothing else speaks up when one of the other two rules loses a file: raise those floors with the files.
-        switch, *others = dojo_syntax.FLOORS
-        self.assertGreaterEqual(len(chosen[switch]), dojo_syntax.FLOORS[switch])
+        # Nothing else speaks up when one of the other rules loses a file: raise those floors with the files.
+        runtime, *others = dojo_syntax.FLOORS
+        self.assertGreaterEqual(len(chosen[runtime]), dojo_syntax.FLOORS[runtime])
         self.assertEqual({name: len(chosen[name]) for name in others}, {n: dojo_syntax.FLOORS[n] for n in others})
 
 
