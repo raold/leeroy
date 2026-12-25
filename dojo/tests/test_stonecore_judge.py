@@ -1228,6 +1228,24 @@ class LootTest(unittest.TestCase):
         failing = set_a(golds=(), replace={0: dict(golds=(), loot={"azil": "55812"})})
         self.assertEqual(c8(a=failing, b=set_b(golds=())).verdict, "fail")
 
+    def test_set_a_s_runs_need_gold_lines_of_their_own(self):
+        """PM, 2026-12-25: with all of set A's lost, set B's passed the bar. A run with a boss kill went through
+        Millhouse's elites, so without a line of one it has lost them."""
+        self.assertEqual(c8(b=set_b(golds=())).verdict, "pass")
+        summon = ("dojo_sc_gold entry=43014 summon=1 copper=0 items=",)
+        for golds in ((), summon):
+            for runs, named in ((range(10), "run A10"), ((4,), "run A5")):
+                with self.subTest(golds=golds, runs=runs):
+                    gate = c8(a=set_a(replace=every_index(dict(golds=golds), runs)))
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertIn(f"{named}: boss kills and no elite gold", gate.detail)
+        self.assertEqual(c8(a=set_a(golds=(), replace={0: dict(golds=(), loot={"azil": "55812"})})).verdict, "fail")
+        self.assertEqual(c8(a=set_a(golds=()), items=INSTALLED - {55812}).verdict, "fail")
+
+    def test_a_run_without_a_kill_may_have_no_gold(self):
+        early = dict(golds=(), skip=BOSSES, wipes=("corborus",))
+        self.assertEqual(c8(a=set_a(replace={4: early})).verdict, "pass")
+
     def test_no_kill_in_either_set_is_no_data(self):
         """The same rule for the kills: every pull a wipe leaves every run read with no done line, no data, never 0/0
         passed."""

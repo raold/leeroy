@@ -236,10 +236,12 @@ class StonecoreTest(MaskCase):
     NAMED = ("dojo_sc_fight boss={} pull=1 result=kill ms=150000 tank_loss_pct_s=2.50",
              "dojo_sc_loot boss={} items=55792 credit=5",
              "dojo_sc_reentry boss={} victim=12 role=dps hazard=well out_ms=600 move=follow")
-    WAY = "no bar leaves a run out by it: C1 and C2 read every run"
+    # For the bars over a boss's kills. C2 asks more: every line but those of the way to Slabhide's intro is a trace
+    # there (StonecoreIntroTest in test_dc_record.py).
     QUIET = {**dict.fromkeys(("sc_encounter", "dojo_sc_fight", "dojo_sc_loot", "dojo_sc_reentry", "dojo_sc_door",
                               "dojo_sc_gone", "dojo_sc_gold", "dojo_sc_m1"), MASK),
-             "dojo_sc_intro": WAY, "dojo_sc_hit": "names a spell, no boss and no step",
+             "dojo_sc_intro": "C1 reads every run, and C2 has its own test of all lines",
+             "dojo_sc_hit": "names a spell, no boss and no step",
              "dojo_sc_open": CREATED, "dojo_sc_xp": "S5's clear alone, which is read whole or not at all",
              "dojo_sc_mech": "the mask's own line: C4 to C10 need it whole", "dojo_sc_stim": STIMULUS,
              "dojo_sc_step": STIMULUS,

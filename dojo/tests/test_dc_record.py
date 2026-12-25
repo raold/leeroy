@@ -1,13 +1,15 @@
 """What dungeon-clear's own record says of how far a run got (second look at #820, S2 and S3): a trace beside the
-log's lines, and with them the proof that a run ended before its first boss. Rule E (the owner's decision of 2026-12-24,
-as the PM ruled on 2026-12-25) leaves such a run out, at most one of set A's ten, and only when both sources say so."""
+log's lines, and with them the proof that a run ended before its first boss. Rule E (the owner's decision of 2026-12-24)
+is about late bosses. So the later bosses' bars leave such a run out, at most one of set A's ten, and only when both
+sources say so (PM, 2026-12-25). A bar with the first boss in it still can't read the run."""
 
 import unittest
 
 import test_brc_judge as brc_runs
 import test_judge_traces as traces
+import test_stonecore_judge as sc_runs
 import test_tott_judge as tott_runs
-from leeroy_dojo.realm import brc, tott
+from leeroy_dojo.realm import brc, stonecore, tott
 
 OBJECTIVE = {"entry": 0, "name": "objective", "via": "anchor"}
 
@@ -111,25 +113,177 @@ class BlackrockTraceTest(unittest.TestCase):
         for _, rec in naming(39705, 4, "brc"):
             got = brc_runs.gates(set_82=brc_runs.mixed({**early, "record": rec}, 1))["C3"]
             self.assertEqual(got.verdict, "no data", got.detail)
-            self.assertIn("run 1: dungeon-clear's record names Obsidius, its lines don't", got.detail)
+            self.assertIn("run 1: dungeon-clear's record names Obsidius, its lines don't, 0 wardens dead", got.detail)
+
+    def test_a_person_sees_the_wardens_that_only_the_record_makes_doubtful(self):
+        """PM, 2026-12-25: unread, and the reason names them."""
+        early = {**brc_runs.ended("obsidius"), "record": record("brc", 4, wipeOpponentEntry=39705)}
+        for dead in (0, 5, 7):
+            with self.subTest(dead=dead):
+                runs = brc_runs.mixed({**early, "mech": {**early.get("mech", {}), "wardens_dead_at_engage": dead}}, 1)
+                got = brc_runs.gates(set_82=runs)["C3"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertIn(f"run 1: dungeon-clear's record names Obsidius, its lines don't, {dead} wardens dead",
+                              got.detail)
+
+
+class StonecoreIntroTest(unittest.TestCase):
+    """C2 reads the order of two intros, the second one Slabhide's, the second boss. Under rule E it leaves out one run
+    that ended before it (PM, 2026-12-25)."""
+    LATER = (43214, 43159, 43242, 43357, 42188, 42189, 42333, 42355, 42428, 42499)
+    # What such a run may write: all but the intros' own lines and Corborus's.
+    EVER = {"dojo_sc_open", "dojo_sc_mech"}
+    TELLS = ("sc_encounter boss=slabhide event=engage ms=0 alive=5 deaths=0", "sc_encounter event=engage",
+             "sc_encounter", "dojo_sc_fight boss=ozruk pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00",
+             "dojo_sc_loot boss=azil items=55812,55819 credit=5",
+             "dojo_sc_reentry boss=slabhide victim=12 role=dps hazard=fissure out_ms=600 move=follow",
+             "dojo_sc_door entry=204381 guid=5403003 pull=1 state=closed ms=4000",
+             "dojo_sc_door entry=204381 guid=5403003 pull=0 state=closed ms=na",
+             "dojo_sc_door entry=204381 guid=5403003", sc_runs.hit(80800), sc_runs.hit(79249), "dojo_sc_hit spell=",
+             "dojo_sc_gold entry=42428 summon=0 copper=5000 items=", "dojo_sc_gold entry=",
+             "dojo_sc_m1 entry=42188 ms=400", "dojo_sc_open instance=7")
+    WAY = ("done_mask", "millhouse_gone_10s", "last_group_party_kills", *sc_runs.CORB)
+
+    def early(self, killed=True, mech=None, more=(), **over):
+        """A run that wiped on Corborus and ended there, or after his kill."""
+        fields = {"intro_order_ok": "na", "fol_engaged": 0, "fol_deaths": "na", "fol_wipe": "na", **(mech or {})}
+        log = sc_runs.run_lines(wipes=("corborus",), skip=stonecore.BOSSES[killed:], mech=fields, doors=(),
+                                intros=sc_runs.INTROS[:3], hits=(sc_runs.hit(81828),))
+        walls = [sc_runs.door(w, "open", "na", pull=0) for w in sc_runs.WALLS]
+        return {"record": record("stonecore", 4 + killed, bossTimeline=[], wipeOpponentEntry=43438), "dc": (),
+                "log": [*log[:1], *walls, *log[1:], *more], **over}
+
+    def judged(self, *early):
+        return sc_runs.judged(a=sc_runs.set_a(replace=dict(enumerate(early))))["C2"]
+
+    def unread(self, early, why=""):
+        got = self.judged(early)
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertRegex(got.detail, "run 1: (Slabhide's intro never moved|dojo_sc_intro)")
+        self.assertIn(why, got.detail)
+
+    def test_one_run_that_ended_before_it_is_left_out_by_name(self):
+        for killed in (True, False):
+            for more in ((), ("dojo_sc_gold entry=43430 summon=0 copper=5000 items=", "dojo_sc_m1 entry=42696 ms=300")):
+                with self.subTest(killed=killed, more=more):
+                    got = self.judged(self.early(killed, more=more))
+                    self.assertEqual(got.verdict, "pass", got.detail)
+                    self.assertIn("9/9, not run 1, which ended before it", got.detail)
+
+    def test_a_second_one_leaves_too_few(self):
+        for count in (2, 3, 10):
+            got = self.judged(*[self.early()] * count)
+            self.assertEqual(got.verdict, "no data", got.detail)
+            self.assertIn(f"run 1: Slabhide's intro never moved ({count} runs ended before it, at most 1 is left out)",
+                          got.detail)
+
+    def test_one_beside_an_unread_run_leaves_too_few(self):
+        self.assertEqual(self.judged(self.early(), {"dc": (), "intros": sc_runs.INTROS[:3],
+                                                    "mech": {"intro_order_ok": "na"}}).verdict, "no data")
+
+    def test_a_wrong_order_still_fails(self):
+        wrong = {"intros": (sc_runs.intro("slabhide", "sent", 50000, 0), sc_runs.intro("slabhide", "moved", 50400, 2),
+                            *sc_runs.INTROS[:3]), "mech": {"intro_order_ok": 0}}
+        self.assertEqual(self.judged(self.early(), wrong).verdict, "fail")
+
+    def test_an_engaged_slabhide_without_her_intro_is_no_data(self):
+        for over in ({"wipes": ("slabhide",), "skip": stonecore.BOSSES[1:]}, {"skip": stonecore.BOSSES[2:]}, {}):
+            with self.subTest(over=over):
+                log = sc_runs.run_lines(intros=sc_runs.INTROS[:3], mech={"intro_order_ok": "na"}, hits=(), **over)
+                self.unread({**self.early(), "log": log})
+
+    def test_every_other_line_says_that_it_got_there(self):
+        for name in sorted(traces.names("sc", stonecore) - self.EVER):
+            with self.subTest(line=name):
+                self.unread(self.early(more=(f"{name} instance=7",)))
+        for line in (*self.TELLS, *(f"dojo_sc_gold entry={x} summon=0 copper=5000 items=" for x in self.LATER)):
+            with self.subTest(line=line):
+                self.unread(self.early(more=(line,)))
+        for step in ("sent", "attackable"):
+            with self.subTest(step=step):
+                self.unread(self.early(more=(sc_runs.intro("slabhide", step, 400000, 1),)))
+
+    def test_every_later_count_says_so_too(self):
+        for count in sc_runs.MECH:
+            if count not in self.WAY:
+                with self.subTest(count=count):
+                    self.unread(self.early(mech={count: 1}))
+        for mask in (0, 2, 3, 8, 9, 15, 17, "x"):
+            with self.subTest(mask=mask):
+                self.unread(self.early(mech={"done_mask": mask}))
+
+    def test_a_log_that_lost_a_line_never_proves_it(self):
+        early = self.early()
+        for gone in ("dojo_sc_open", "dojo_sc_mech", "sc_encounter", "dojo_sc_intro intro=corborus step=moved"):
+            with self.subTest(gone=gone):
+                self.unread({**early, "log": [x for x in early["log"] if gone not in x]})
+        self.unread({**early, "log": [x.rsplit(" ", 1)[0] if "_mech" in x else x for x in early["log"]]})
+
+    def test_dungeon_clear_s_record_has_to_say_so_too(self):
+        early = self.early()
+        for entry in self.LATER:
+            for field, rec in naming(entry, 5, "stonecore"):
+                with self.subTest(entry=entry, field=field):
+                    self.unread({**early, "record": rec}, f"its record names {entry}")
+        for field, rec in naming(43430, 5, "stonecore"):  # a Berserker of Millhouse's
+            self.assertEqual(self.judged({**early, "record": rec}).verdict, "pass", field)
+        self.unread({**early, "record": record("stonecore", 6)}, "its record counts 6 kills and objectives")
+        for over in ({"result": "success"}, {"result": None}, {"deaths": 1}, {"pulls": None}, {"bossTimeline": 3},
+                     {"wipeOpponentEntry": "0"}, {"bossesKilled": None}):
+            with self.subTest(over=over):
+                self.unread({**early, "record": early["record"] | over})
+        for over in ({"record": None}, {"crashed": True}, {"manual": True}, sc_runs.CRASHED):
+            with self.subTest(over=over):
+                self.unread({**early, **over})
+
+    def test_dungeon_clear_s_own_hook_says_so_too(self):
+        for line in sc_runs.DC_LINES[2:]:
+            self.unread({**self.early(), "dc": (*sc_runs.DC_LINES[:2], line)}, "hook 77")
+        self.assertEqual(self.judged({**self.early(), "dc": sc_runs.DC_LINES[:2]}).verdict, "pass")
+        self.assertEqual(self.judged({**self.early(), "dc": None}).verdict, "pass", "not every runner collects it")
 
 
 class EarlyCase:
-    """One dungeon's runs that ended before the first boss. `runs` are its judge's tests, `clean` such a run."""
+    """One dungeon's runs that ended before the first boss. `runs` are its judge's tests, `clean` such a run. LATER are
+    the bars on later bosses alone, FIRST those with the first one in them, WHOLE those over the whole run."""
 
     def judged(self, *early):
         return self.gates([self.runs.run(**x) for x in early] + [self.runs.run() for _ in range(10 - len(early))])
 
     def good(self):
-        return {name: bar.verdict for name, bar in self.judged().items() if name in self.BARS}
+        return {name: bar.verdict for name, bar in self.judged().items() if name in (*self.LATER, *self.WHOLE)}
 
-    def test_one_such_run_is_left_out_of_every_bar(self):
+    def test_every_bar_on_set_a_is_in_one_of_the_three_groups(self):
+        """A bar on set A is one that has no data without it."""
+        empty = self.gates([])
+        judged = {name for name, bar in self.judged().items() if bar.verdict != empty[name].verdict}
+        self.assertEqual(sorted((*self.LATER, *self.FIRST, *self.WHOLE, "G2")), sorted(judged))
+
+    def test_one_such_run_is_left_out_of_the_later_bosses_bars_and_read_by_those_over_the_whole_run(self):
         for early in self.clean():
             with self.subTest(early=early["record"]):
                 got = self.judged(early)
-                self.assertEqual({name: got[name].verdict for name in self.BARS}, self.good(),
-                                 {name: got[name].detail for name in self.BARS})
+                self.assertEqual({name: got[name].verdict for name in (*self.LATER, *self.WHOLE)}, self.good(),
+                                 {name: got[name].detail for name in (*self.LATER, *self.WHOLE)})
                 self.assertEqual(got["G2"].verdict, "pass", "a non-clear, which it can carry once")
+
+    def test_a_bar_with_the_first_boss_in_it_cannot_read_such_a_run(self):
+        """The owner's rule is about late bosses (PM, 2026-12-25)."""
+        for early in self.clean():
+            got = self.judged(early)
+            for name in self.FIRST:
+                with self.subTest(gate=name):
+                    self.assertEqual(got[name].verdict, "no data", got[name].detail)
+                    self.assertIn(f"run 1: {self.PREFIX}_encounter: ", got[name].detail)
+                    self.assertIn("it ended before the first boss, which only the later bosses' bars leave out",
+                                  got[name].detail)
+
+    def test_what_the_whole_run_shows_counts_there_too(self):
+        """It is read by such a bar, not left out."""
+        early = self.clean()[0]
+        for name, bad in self.SHOWS:
+            with self.subTest(gate=name):
+                self.assertEqual(self.judged(bad(early))[name].verdict, "fail")
 
     def test_a_second_one_is_unread(self):
         """At most one of set A's ten, for every bar."""
@@ -154,7 +308,7 @@ class EarlyCase:
                 self.assertEqual(self.judged(early, *[bad] * 3)[name].verdict, "fail")
 
     def unread(self, early, why=""):
-        """The run is unread, as every one without an encounter line was before the ruling."""
+        """The run is unread for every bar, as each one without an encounter line was before the ruling."""
         got = self.judged(early)
         for name in self.UNREAD:
             self.assertEqual(got[name].verdict, "no data", got[name].detail)
@@ -168,7 +322,7 @@ class EarlyCase:
                       "statusTimeline"):
             with self.subTest(without=field):
                 self.unread({**early, "record": {k: v for k, v in rec.items() if k != field}})
-        for over in ({"result": "success"}, {"result": None}, {"bossesKilled": self.FIRST + 1}, {"deaths": 1},
+        for over in ({"result": "success"}, {"result": None}, {"bossesKilled": self.STEPS + 1}, {"deaths": 1},
                      {"wipeOpponentEntry": None}, {"wipeOpponentEntry": "0"}, {"pulls": ["x"]}, {"pulls": [{"t": 1}]},
                      {"deaths": [{"opponentEntry": "0"}]}, {"bossTimeline": [{"t": 1, "name": "objective"}]},
                      {"bossTimeline": [{"t": 1, "entry": 0, "name": "encounter #0", "via": "mask"}]},
@@ -207,7 +361,7 @@ class EarlyCase:
                     line = self.runs.mech_line({**self.ZERO, count: value})
                     log = [line if "_mech" in x else x for x in early["log"]]
                     if value and count in self.WAY:
-                        self.assertEqual(self.judged({**early, "log": log})["G4"].verdict, "pass")
+                        self.assertEqual(self.judged({**early, "log": log})["C5"].verdict, "pass")
                     else:
                         self.unread({**early, "log": log})
 
@@ -217,8 +371,10 @@ class EarlyCase:
 
 
 class ThroneEarlyTest(EarlyCase, unittest.TestCase):
-    runs, judge, PREFIX, FIRST = tott_runs, tott, "tott", 3
-    BARS = ("G4", "G5", "G6", "G7", "G12", "C1", "C2", "C3", "C4", "C5", "C6", "C7")
+    runs, judge, PREFIX, STEPS = tott_runs, tott, "tott", 3
+    LATER, FIRST, WHOLE = ("G12", "C2", "C3", "C4", "C5", "C7"), ("G4", "G6", "G7"), ("G5", "C1", "C6")
+    SHOWS = (("C1", lambda early: {**early, "log": [*early["log"][:-1], tott_runs.mech_line(
+        {**ThroneEarlyTest.ZERO, "door1_shut": 3})]}),)
     UNREAD = ("G4", "G5", "G6", "G7", "G12", "C2", "C3", "C4", "C5", "C7")
     BREACH = (("G7", {"mech": {"geyser_hits": 1}}), ("C2", {"mech": {"ulthok_after_defense_ms": 60001}}),
               ("C3", {"mech": {"corruptions_65s": 1}}), ("G12", {"mech": {"p3_ms": 90001}}))
@@ -267,8 +423,10 @@ class ThroneEarlyTest(EarlyCase, unittest.TestCase):
 
 
 class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
-    runs, judge, PREFIX, FIRST = brc_runs, brc, "brc", 0
-    BARS = brc_runs.SET_BARS
+    runs, judge, PREFIX, STEPS = brc_runs, brc, "brc", 0
+    LATER, FIRST, WHOLE = ("C2", "C3", "C4", "C5", "C9"), ("G4", "G6", "G7"), ("G5", "C1", "C6", "C7")
+    SHOWS = (("C7", lambda early: {**early, "log": [
+        "dojo_brc_pool pool=900 spawned=0 limit=1 entries=", *early["log"][1:]]}),)
     UNREAD = ("G4", "G5", "G6", "G7", "C3", "C5", "C9")  # C2 wants eight of the ten, which nine good ones have
     BREACH = (("G7", {"mech": {"skull_hits": 1}}), ("C3", {"mech": {"wardens_dead_at_engage": 6}}),
               ("C9", {"mech": {"beam_on_player": 0}}))
