@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:06:44 -0500
+Date: Fri, 25 Dec 2026 01:19:13 -0500
 Subject: [PATCH] Hold a room-clear fight at a camp the boss walks past
 
 A room-aggro row whose boss walks a round (Rom'ogg) drags its trash to a
@@ -16,11 +16,11 @@ Switch: DungeonClear.RoomClearHoldRoundCamp (1).
  conf/mod_dungeon_clear.conf.dist              |  14 +
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  16 +-
- .../DungeonClear/Action/DcPullActions.cpp     | 145 ++++++++--
- src/Ai/Dungeon/DungeonClear/DcPullContext.h   |  35 +++
+ .../DungeonClear/Action/DcPullActions.cpp     | 146 ++++++++--
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |  37 +++
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |   4 +
- .../Dungeon/DungeonClear/Util/DcBossRound.h   | 191 ++++++++++++++
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   | 205 ++++++++++++++
  .../DungeonClear/Util/DcBossRoundLive.cpp     | 132 ++++++++++
  .../DungeonClear/Util/DcBossRoundLive.h       |  43 +++
  .../DungeonClear/Util/DcLeaderSignal.cpp      |   5 +
@@ -28,7 +28,7 @@ Switch: DungeonClear.RoomClearHoldRoundCamp (1).
  .../DungeonClear/Util/DcPullPlanner.cpp       | 103 +++++---
  .../Dungeon/DungeonClear/Util/DcPullPlanner.h |   8 +
  t/TestBossRound.cpp                           | 249 ++++++++++++++++++
- 15 files changed, 904 insertions(+), 51 deletions(-)
+ 15 files changed, 921 insertions(+), 51 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
@@ -106,7 +106,7 @@ index 04320443..a049426e 100644
                                    "{} is {:.1f}yd off the camp and our reach is {:.1f}",
                                    bot->GetName(), followerLeash,
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
-index 65c3e9ac..56620a5f 100644
+index 65c3e9ac..293e4161 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 @@ -46,10 +46,12 @@
@@ -122,7 +122,7 @@ index 65c3e9ac..56620a5f 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcTankForm.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
-@@ -586,30 +588,138 @@ namespace
+@@ -586,30 +588,139 @@ namespace
          pull.Transition(p, getMSTime());
      }
  
@@ -231,7 +231,8 @@ index 65c3e9ac..56620a5f 100644
 +            if (fighting && !pull.roundCounted)
 +            {
 +                pull.roundCounted = true;
-+                DcRun::Of(ctx).AddTestExtra(DcBossRound::Counter(hold.why));
++                if (char const* const counter = DcBossRound::Counter(hold.why))
++                    DcRun::Of(ctx).AddTestExtra(counter);
 +            }
 +            pull.roomCampFight = true;
 +            pull.roomCampYards = hold.yards;
@@ -272,7 +273,7 @@ index 65c3e9ac..56620a5f 100644
      }
  
      // HARD loss of control: the four states under which the drag-back is not happening
-@@ -2092,7 +2202,7 @@ namespace
+@@ -2092,7 +2203,7 @@ namespace
              // what advances the plan: the next Idle tick re-derives the due stage,
              // finds this pack's volume empty, and arms the following one.
              AbandonScriptedStage(pull);
@@ -281,7 +282,7 @@ index 65c3e9ac..56620a5f 100644
  
              DcSetPullPhase(context, DcPullPhase::Idle);
              DC_PULL_DEBUG("[DC:{}] advanced-pull: camp fight done -> idle, ready for "
-@@ -2401,6 +2511,9 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -2401,6 +2512,9 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
          char const* const leashTag =
              pull.scriptedStage >= 0 ? "scripted-pull" : "room-clear";
          float const toCamp = bot->GetExactDist(&camp);
@@ -291,7 +292,7 @@ index 65c3e9ac..56620a5f 100644
          // A TANK STANDING IN FIRE IS ALLOWED TO BE OFF THE CAMP. The leash and a
          // ground-effect step-out are both right and they want different places, so
          // the leash is the one that gives — see DcInGroundEffect. It suppresses the
-@@ -2408,7 +2521,7 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -2408,7 +2522,7 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
          // false the instant the tank is clear, so the leash re-arms by itself if the
          // step-out left it genuinely out of position.
          bool const inGroundEffect = DcInGroundEffect(context);
@@ -300,7 +301,7 @@ index 65c3e9ac..56620a5f 100644
          {
              pull.scriptedRecall = true;
              // Arm the ground ratchet at the distance the leash tripped at (see the
-@@ -2420,15 +2533,15 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -2420,15 +2534,15 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
              DcMovement::StopBot(bot, DcMovement::Stop::Hold);
              DcMovement::ClearMovementWait(bot);
              DC_PULL_INFO("[DC:{}] {}: tank strayed {:.1f}yd from the camp "
@@ -320,7 +321,7 @@ index 65c3e9ac..56620a5f 100644
                  pull.scriptedRecall = false;
                  pull.scriptedRecallBest = 0.0f;
 diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
-index 5bf5f19f..df7fb807 100644
+index 5bf5f19f..b7354dee 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
 @@ -10,6 +10,7 @@
@@ -349,18 +350,20 @@ index 5bf5f19f..df7fb807 100644
      float       scriptedReturnBest = 0.0f;       // closest the tank has been to the
                                                   // camp on the CURRENT scripted
                                                   // drag-back. A ratchet: the drag
-@@ -579,6 +591,29 @@ struct DcPullContext
+@@ -579,6 +591,31 @@ struct DcPullContext
      // hold that survives Engage and the assist stand-downs all key on this.
      bool AnchoredCampFight() const { return scriptedStage >= 0 || roomCampFight; }
  
 +    // A camp leash cut to the yards a boss on his round leaves around the camp (roomCampYards).
 +    float CampLeash(float stock) const { return DcBossRound::Leash(stock, roomCampYards); }
 +
-+    // The room's camp fight goes back to stock combat.
++    // The room's camp fight goes back to stock combat, and a recall under way ends with it.
 +    void LetRoomCampGo()
 +    {
 +        roomCampFight = false;
 +        roomCampYards = 0.0f;
++        scriptedRecall = false;
++        scriptedRecallBest = 0.0f;
 +    }
 +
 +    // The pull is over (Idle): nothing of its room camp carries into the next one.
@@ -418,10 +421,10 @@ index bdbbff5c..175e74b5 100755
      // time it arrives, so there is nothing to steer. A scripted pull tags at range,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
 new file mode 100644
-index 00000000..8efeb57b
+index 00000000..3ec58832
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,205 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -453,8 +456,8 @@ index 00000000..8efeb57b
 +        float y = 0.0f;
 +    };
 +
-+    // One point of the round. `speed` (yd/s) is that of the leg that leads here, `pauseMs` how long he then stands. From
-+    // the last stop he walks on to the first; there and back on one line is a list with the way back in it.
++    // One point of the round. `speed` (yd/s) is that of the leg that leads here, `pauseMs` how long he then stands.
++    // From the last stop he walks on to the first; there and back on one line is a list with the way back in it.
 +    struct Stop
 +    {
 +        Spot at;
@@ -564,15 +567,29 @@ index 00000000..8efeb57b
 +            return {};
 +        if (facts.bossFighting)
 +            return { Hold::BossJoined, 0.0f };
++        if (facts.tankAway || facts.nobodyMs >= kNobodyMs)
++            return { Hold::NotHere, 0.0f };
 +        if (CampTooClose(facts.campToRound, facts.notice))
 +            return { Hold::TooClose, 0.0f };
 +        return { Hold::Round, FreeYards(facts.campToRound, facts.notice) };
 +    }
 +
 +    // The run record's counter for an answer, or nullptr.
-+    inline char const* Counter(Hold /*why*/)
++    inline char const* Counter(Hold why)
 +    {
-+        return "";
++        switch (why)
++        {
++            case Hold::Round:
++                return "roundCampHeld";
++            case Hold::BossJoined:
++                return "roundCampBossJoined";
++            case Hold::TooClose:
++                return "roundCampTooClose";
++            case Hold::NotHere:
++                return "roundCampNotHere";
++            default:
++                return nullptr;
++        }
 +    }
 +
 +    // A stock leash cut to the yards the camp has (0 = no such boss, the stock leash).
