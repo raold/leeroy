@@ -153,6 +153,25 @@ std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint6
            " ms=" + std::to_string(ms);
 }
 
+std::string FormatTrash(uint32_t /*instance*/, TrashEvent /*event*/, TrashMob const& /*mob*/, uint64_t /*ms*/)
+{
+    return {};
+}
+
+bool IsTrash(TrashMob const& /*mob*/) { return false; }
+
+std::vector<std::string> TrashWatch::Joined(uint64_t /*guid*/, TrashMob const& /*mob*/, uint64_t /*nowMs*/)
+{
+    return {};
+}
+
+std::vector<std::string> TrashWatch::Died(uint64_t /*guid*/, uint64_t /*nowMs*/) { return {}; }
+
+std::vector<std::string> TrashWatch::Read(std::map<uint64_t, TrashMob> const& /*fighting*/, uint64_t /*nowMs*/)
+{
+    return {};
+}
+
 void Run::Engage(Boss boss, uint64_t nowMs)
 {
     pulls.Engage(boss, nowMs);

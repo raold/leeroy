@@ -18,6 +18,11 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertIsNotNone(found, f"one {name}")
         return found.group(1)
 
+    def function(self, head):
+        found = re.search(rf"^{re.escape(head)}\([^{{]*\)\n\{{\n(.*?)^\}}$", self.text, re.M | re.S)
+        self.assertIsNotNone(found, f"one {head}")
+        return found.group(1)
+
     def test_a_removed_aura_brings_the_unit_s_health_and_its_line_is_written(self):
         """tott-2: Erunak's health is read as his hold leaves him, before the core heals him out of combat."""
         body = self.method("OnAuraRemove")
@@ -64,6 +69,22 @@ class TottObserverWiringTest(unittest.TestCase):
                                  r"\s*if \(Creature\* boss = script->GetCreature\(i\); boss && boss->IsAlive\(\)\)\n"
                                  r"\s*sample\.bossPct\[i\] = boss->GetHealthPct\(\);")
         self.assertRegex(sample, r"sample\.alive = sample\.alive\.value_or\(0\) \+ \(player->IsAlive\(\) \? 1 : 0\);")
+
+    def test_a_mob_s_fight_with_the_party_is_written_as_it_begins_and_ends(self):
+        """PM, 2026-12-24: a short try at a boss has to show whether a patrol was in it. Only a fight with a player or
+        a player's pet begins at the hook; the reading each second finds one that began on somebody else."""
+        self.assertRegex(self.text, r'UnitScript\("DojoTottUnits", true, \{[^}]*UNITHOOK_ON_UNIT_ENTER_COMBAT[^}]*\}')
+        begin = self.method("OnUnitEnterCombat")
+        self.assertIn("!victim->GetCharmerOrOwnerPlayerOrPlayerItself()", begin)
+        self.assertRegex(begin, r"Write\(watch->Joined\(mob->GetGUID\(\)\.GetRawValue\(\), MobOf\(mob\), Now\(\)\)\);")
+        self.assertIn("Write(watch->Died(unit->GetGUID().GetRawValue(), Now()));", self.method("OnUnitDeath"))
+        self.assertIn("Write(watch->Read(TrashFighting(map), Now()));", self.function("void Tick"))
+        self.assertIn("trash.emplace(instance, TrashWatch(instance, Now()));", self.function("void OpenRun"))
+        self.assertIn("trash.erase(instance);", self.function("bool Close"))
+        fighting = self.function("std::map<uint64_t, TrashMob> TrashFighting")
+        for part in ("GetPvECombatRefs()", "mob->IsAlive()", "player->m_Controlled"):
+            self.assertIn(part, fighting)
+        self.assertIn("IsTrash(MobOf(mob))", self.function("Creature* TrashOf"))
 
 
 if __name__ == "__main__":
