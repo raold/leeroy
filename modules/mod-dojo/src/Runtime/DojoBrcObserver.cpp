@@ -478,8 +478,6 @@ void SnapChains(Run& run, Map* map, uint64 now)
     }
 }
 
-// Round 1: a player's cast gone off: a rooted melee player's spell at a chain from beyond melee reach (an auto-repeat
-// shot is triggered, and counts), and a held boost.
 // The chain window: what a member's cast went at. No unit is a spot on the ground, or nothing.
 CastOn CastTarget(Player const* player, Unit const* target)
 {
@@ -490,6 +488,21 @@ CastOn CastTarget(Player const* player, Unit const* target)
                     target == player);
 }
 
+// The chain window: the spell a member is casting or channelling right now, 0 for none. Its last one gone off doesn't
+// tell of a heal it dies in the middle of.
+uint32 CastingOf(Player const* player)
+{
+    std::optional<SlotNow> cast;
+    std::optional<SlotNow> channel;
+    if (Spell const* spell = player->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        cast = SlotNow{ spell->GetSpellInfo()->Id, spell->getState() == SPELL_STATE_PREPARING };
+    if (Spell const* spell = player->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        channel = SlotNow{ spell->GetSpellInfo()->Id, spell->getState() != SPELL_STATE_FINISHED };
+    return ReadCasting(cast, channel);
+}
+
+// Round 1: a player's cast gone off: a rooted melee player's spell at a chain from beyond melee reach (an auto-repeat
+// shot is triggered, and counts), and a held boost. The chain window: its last that was no trigger of another.
 void PlayerCast(Spell* spell, Player* player, SpellInfo const* spellInfo)
 {
     if (!spell)
@@ -619,7 +632,7 @@ void SeeWindow(Map* map)
         seen.members.push_back(WindowMember{ player->GetGUID().GetRawValue(), RoleOf(player), yards, SpotOf(player),
                                              Rooted(player), player->isMoving(),
                                              uint32(player->GetMotionMaster()->GetCurrentMovementGeneratorType()),
-                                             std::nullopt });
+                                             CastingOf(player), std::nullopt });
         PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
         if (!ai || !DcRun::Of(ai).enabled)
             return;
@@ -850,9 +863,10 @@ public:
             if (victim->GetEntry() == Id::Chain)
                 run->ChainDamaged(victim->GetGUID().GetRawValue(), player->GetGUID().GetRawValue(), RoleOf(player),
                                   damage, Now(), attacker != player);
-            else if (victim->GetEntry() == Id::Romogg)
+            else if (victim->GetEntry() == Id::Romogg)  // a pet's, a guardian's and a totem's with its own entry
                 run->Spilled(victim->GetGUID().GetRawValue(), attacker->GetGUID().GetRawValue(),
-                             RoleOf(player), attacker != player, damage, Now());
+                             player->GetGUID().GetRawValue(), RoleOf(player),
+                             attacker != player ? attacker->GetEntry() : 0, damage, Now());
             else if (Creature* mob = TrashOf(ScriptOf(victim->GetMap()), victim))  // round 3: what may have started it
                 run->TrashHit(mob->GetGUID().GetRawValue(), Now());
             return;

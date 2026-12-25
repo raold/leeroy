@@ -347,9 +347,11 @@ CastOn ReadCast(std::optional<TargetNow> const& target, bool self)
     return target->boss ? CastOn::Boss : target->entry == Id::Chain ? CastOn::Chain : CastOn::Trash;
 }
 
-uint32_t ReadCasting(std::optional<SlotNow> const& /*cast*/, std::optional<SlotNow> const& /*channel*/)
+uint32_t ReadCasting(std::optional<SlotNow> const& cast, std::optional<SlotNow> const& channel)
 {
-    return 0;
+    if (cast && cast->underWay)
+        return cast->spell;
+    return channel && channel->underWay ? channel->spell : 0;
 }
 
 std::string FormatWindow(WindowLine const& line)
@@ -360,6 +362,7 @@ std::string FormatWindow(WindowLine const& line)
         members += (members.empty() ? "" : ";") + std::to_string(member.guid) + "/" + RoleText(member.role) + "/" +
                    Rate(member.yards) + "/" + Rate(member.at.x) + "/" + Rate(member.at.y) + "/" + Rate(member.at.z) +
                    "/" + Bit(member.rooted) + "/" + Bit(member.moving) + "/" + std::to_string(member.motion) + "/" +
+                   std::to_string(member.casting) + "/" +
                    (member.cast ? std::to_string(member.cast->spell) + "/" +
                                       Targets[static_cast<std::size_t>(member.cast->on)] + "/" +
                                       std::to_string(member.cast->agoMs)
@@ -376,18 +379,21 @@ std::string FormatSpill(SpillLine const& line)
     std::stable_sort(sources.begin(), sources.end(),
                      [](Spill const& a, Spill const& b) { return a.damage > b.damage; });
     uint64_t total = 0;
+    uint64_t early = 0;
     uint64_t pets = 0;
     std::string by;
     for (Spill const& source : sources)
     {
         total += source.damage;
+        early += source.early;
         pets += source.entry ? source.damage : 0;
-        by += (by.empty() ? "" : ",") + std::string(RoleText(source.role)) + "/" + Bit(source.entry != 0) + "/" +
-              BlowText(source.kind, source.spell) + "/" + std::to_string(source.damage);
+        by += (by.empty() ? "" : ",") + std::to_string(source.guid) + "/" + RoleText(source.role) + "/" +
+              std::to_string(source.entry) + "/" + BlowText(source.kind, source.spell) + "/" +
+              std::to_string(source.damage) + "/" + std::to_string(source.early);
     }
     return "dojo_brc_spill instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " chain=" + std::to_string(line.chain) + " ms=" + std::to_string(line.ms) +
-           " total=" + std::to_string(total) + " pets=" + std::to_string(pets) +
+           " total=" + std::to_string(total) + " early=" + std::to_string(early) + " pets=" + std::to_string(pets) +
            " by=" + (by.empty() ? std::string("none") : by);
 }
 
@@ -1174,13 +1180,19 @@ void Run::MemberCast(uint64_t player, uint32_t spell, CastOn on, uint64_t nowMs)
     casts[player] = { spell, on, nowMs };
 }
 
-void Run::Spilled(uint64_t romoggGuid, uint64_t attacker, uint64_t /*member*/, Role role, uint32_t entry,
-                  uint32_t damage, uint64_t nowMs)
+void Run::Spilled(uint64_t romoggGuid, uint64_t attacker, uint64_t member, Role role, uint32_t entry, uint32_t damage,
+                  uint64_t nowMs)
 {
     Tag const tag = TagOf(romoggGuid, attacker, nowMs);
-    for (auto& chain : romogg.chains)
-        if (chain.second.Up())
-            chain.second.spilled[{ 0, role, entry, tag.kind, tag.spell }].first += damage;
+    for (auto& known : romogg.chains)
+    {
+        Chain& chain = known.second;
+        if (!chain.Up())
+            continue;
+        auto& [all, early] = chain.spilled[{ member, role, entry, tag.kind, tag.spell }];
+        all += damage;
+        early += nowMs < chain.upMs + SpillEarlyMs ? damage : 0;
+    }
 }
 
 uint32_t Run::ChainsUp() const

@@ -1579,14 +1579,17 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as
-  guid/role/yards/x/y/z/rooted/moving/motion/spell/on/ago, parted by `;`. The yards are 3D from him, `motion` is the
-  core's movement type, `spell` the member's last cast that went off and was no trigger of another, `on` what it went at
+  guid/role/yards/x/y/z/rooted/moving/motion/casting/spell/on/ago, parted by `;`. The yards are 3D from him, `motion` is
+  the core's movement type, `casting` the spell it is casting or channelling right now (0 for none; a bolt in flight
+  isn't one), `spell` the member's last cast that went off and was no trigger of another, `on` what it went at
   (`none`, `self`, `member`, `boss`, `chain`, `trash`; `none` is a spot on the ground or no target) and `ago` how many
   ms ago; `0/none/-1` when none was seen.
 - `dojo_brc_spill` (the same date), one per chain at his pull's end, after his `dojo_brc_romogg` line: the damage that
   went into him while that chain was up, as it landed. `chain` is the chain line's number, `ms` how long it was up, then
-  `total`, `pets`, and `by`, each source as role/pet/blow/damage, most first (a pet has its owner's role). `blow` is as
-  in `dojo_brc_death`: `none` where no hook named it, as for a damage shield or a split hit. It is written with nothing
+  `total`, `early`, what of it fell into the chain's first 2 s, in which hardly anyone can have turned yet, `pets`, and
+  `by`, each source as guid/role/entry/blow/damage/early, most first. The guid and the role are the member's, `entry`
+  its pet's, guardian's or totem's, 0 for the member itself. `blow` is as in `dojo_brc_death`: `none` where no hook
+  named it, as for a damage shield or a split hit. It is written with nothing
   in it as well (`by=none`). What went in while two chains were up is in both their lines, so they must not be added up.
   Neither line has a `boss=` field: `brc_diag.py` takes a line with one for his fight's own.
 - `dojo_brc_trash`, a trash mob joining the pull or dying in it: `event`, `entry`, `spawn` and `reason`, the first that
