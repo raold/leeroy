@@ -477,11 +477,14 @@ OZR = dict(ozr_shatters=2, ozr_shatter_hits=0, ozr_slams=4, ozr_slam_nontank_hit
 AZIL = dict(azil_grips=3, azil_grip_interrupts=2, azil_shards=4, azil_shard_hits=0, azil_wells=3,
             azil_well_streak_s_max=1, azil_land_ms=90000, azil_p3_melee_hits=12, summons_alive_5s_azil=0,
             reentries_azil=0)
+AZIL_LATER = dict(azil_followers_alive_max=12)  # the observer doesn't write it yet
 RUN_FIELDS = dict(done_mask=15, intro_order_ok=1, millhouse_gone_10s=1, last_group_party_kills=0, fol_engaged=60,
                   fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0, azil_evades=0)
 # The fields a boss's kill writes, na in a run without it (R9: each carries a written bit in the observer).
 KILL_FIELDS = {"corborus": tuple(CORB), "slabhide": tuple(SLAB), "ozruk": tuple(OZR), "azil": tuple(AZIL)}
-MECH = {**RUN_FIELDS, **CORB, **SLAB, **OZR, **AZIL}
+MECH = {**RUN_FIELDS, **CORB, **SLAB, **OZR, **AZIL, **AZIL_LATER}
+NOT_KILLED = {b: dict.fromkeys((*names, *(AZIL_LATER if b == "azil" else ())), "na")
+              for b, names in KILL_FIELDS.items()}
 # The counts that a bar passes on at 0, each above 0 once in the build (gate rule H): set B's last run
 SHOWN = dict(corb_charge_hits=1, slab_fissure_hits=1, slab_sandblast_nontank_hits=1, ozr_shatter_hits=1,
              ozr_slam_nontank_hits=1, azil_shard_hits=1, azil_well_streak_s_max=1, fol_deaths=1, azil_evades=1)
@@ -554,7 +557,7 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
     if mech is not False:
         fields = dict(MECH) | {"done_mask": sum(1 << i for i, b in enumerate(BOSSES) if b not in skip)}
         for boss in skip:
-            fields |= {k: "na" for k in KILL_FIELDS[boss]}
+            fields |= NOT_KILLED[boss]
         fields |= (mech or {})
     out = ["dojo_sc_open instance=7", *intros, *gones]
     for boss in wipes:
@@ -1104,11 +1107,30 @@ class SummonsGoneTest(unittest.TestCase):
                 self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={field: 1})})), "fail")
         self.assertEqual(verdict_of("C5"), "pass")
 
-    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites"}
+    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_alive_max"}
+
+    def test_a_line_without_the_count_of_followers_seen_alive_passes_nothing(self):
+        """PM, 2026-12-25: the observer doesn't write it yet. Until it does no pass of C5 stands, a fail does, and no
+        other bar asks for it."""
+        for value in (None, "na", "1.5"):
+            lost = dict(mech={"azil_followers_alive_max": value})
+            for over, runs in (({4: lost}, "run 5"), (dict.fromkeys(range(10), lost), "run 1, run 2, ")):
+                with self.subTest(value=value, runs=runs):
+                    got = judged(a=set_a(replace=over))
+                    self.assertEqual({name for name, bar in got.items() if bar.verdict not in ("pass", "report")},
+                                     {"C5"})
+                    self.assertEqual(got["C5"].verdict, "no data")
+                    self.assertIn("azil_followers_alive_max not read in azil's kill pull: " + runs, got["C5"].detail)
+                    left = {**over, 6: dict(mech={**lost["mech"], "summons_alive_5s_azil": 1})}
+                    self.assertEqual(verdict_of("C5", a=set_a(replace=left)), "fail")
+        # A run that never killed her has none to show, and one whose line has a reading of her kill did kill her.
+        for value, want in ((None, "pass"), ("na", "pass"), (0, "no data"), (12, "no data")):
+            skip = dict(skip=("azil",), mech={"azil_followers_alive_max": value})
+            self.assertEqual(verdict_of("C5", a=set_a(replace={4: skip})), want, value)
 
     def test_a_kill_that_saw_none_of_them_is_unread_and_named(self):
         """The audit's stonecore-4 (PM 2026-12-24): none alive afterwards says nothing of a kill that saw no Rock Borer
-        43917, or no stalactite trigger 43159. One is enough."""
+        43917, no stalactite trigger 43159, or no Devout Follower 42428 alive. One is enough."""
         for boss, floor in self.FLOORS.items():
             with self.subTest(boss=boss):
                 gate = judged(a=set_a(replace={2: dict(mech={floor: 0})}))["C5"]
@@ -1511,10 +1533,11 @@ class FloorsTest(unittest.TestCase):
         def lost(boss, mech):
             return dict(log=[x for x in run_lines(mech=mech, doors=()) if f"boss={boss}" not in x])
         for name, boss, denies in (("C8", "azil", 7), ("C3", "slabhide", 13)):
-            none = dict.fromkeys(KILL_FIELDS[boss], "na")
+            none = NOT_KILLED[boss]
             for mech in ({"done_mask": denies}, {"done_mask": denies, **none, "fol_engaged": "x"},
                          {"done_mask": denies | 16, **none}, {"done_mask": 0, **none},
-                         {"done_mask": denies, **none, KILL_FIELDS[boss][-1]: 0}):
+                         {"done_mask": denies, **none, KILL_FIELDS[boss][-1]: 0},
+                         {"done_mask": denies, **none, [*none][-1]: 0}):
                 with self.subTest(name=name, mech={k: v for k, v in mech.items() if v != "na"}):
                     gate = judged(a=set_a(replace={4: lost(boss, mech)}))[name]
                     self.assertEqual(gate.verdict, "no data", gate.detail)
@@ -1547,7 +1570,7 @@ class FloorsTest(unittest.TestCase):
     # The counts whose 0 in every line of the build still leaves a bar's pass, and why.
     SILENT = {"last_group_party_kills": "C1: by hand, the last group's deaths in one run (silent-lines.md, S4)",
               **dict.fromkeys((f"summons_alive_5s_{b}" for b in ("corborus", "slabhide", "azil")),
-                              "C5: nothing says yet that a sample saw one of them alive (silent-lines.md, S3)"),
+                              "C5: each kill's own count of them seen says that there were some (silent-lines.md, S3)"),
               "fol_wipe": "C4: five of the deaths that fol_deaths counts",
               **dict.fromkeys(("walls_closed_ms", "walls_open_after_ms"), "C3: its door lines decide (PM, #733)"),
               "azil_land_ms": "C10: at least one hit after it",

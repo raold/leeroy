@@ -290,7 +290,7 @@ class NothingSeenTest(unittest.TestCase):
                 with self.subTest(dungeon):
                     runs = judge.parsing(args)
                     self.assertEqual(judge.complaints(runs), [])
-                    left = {n for run, _, _ in runs for line in run.lines if set(fields(line)) == set(judge.module.MECH)
+                    left = {n for run, _, _ in runs for line in run.lines if set(fields(line)) >= set(judge.module.MECH)
                             for n, v in fields(line).items() if NUMBERS.fullmatch(v) and not nothing(v)}
                     self.assertLessEqual(left, {"done_mask"})
 
