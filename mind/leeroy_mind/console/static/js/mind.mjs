@@ -1,4 +1,4 @@
-import { $, api, arr, clear, el, emit, hhmm, obj, on, post, refused, setText, str } from "./core.mjs";
+import { $, api, arr, clear, el, emit, hhmm, obj, on, oneRead, post, refused, setText, str } from "./core.mjs";
 import { S } from "./state.mjs";
 import { newerStrip, voiceProcess } from "./resilience.mjs";
 import { gameWords, mindClass, setPill } from "./strip.mjs";
@@ -8,7 +8,7 @@ import { serverRows } from "./gameserver.mjs";
 // -- the mind tab ---------------------------------------------------------------------------------
 
 var HEALTH_MS = 5000;
-var healthTimer = null, healthBusy = false, lastHealth = null;
+var healthTimer = null, lastHealth = null;
 
 function bytes(n) {
   if (typeof n !== "number") { return "-"; }
@@ -116,14 +116,15 @@ function renderHealth(h) {
   renderMind();
 }
 function pollHealth() {
-  if (healthBusy || S.tab !== "mind") { return; }
-  healthBusy = true;
-  api("/api/health", { poll: true }).then(function (r) {
+  if (S.tab !== "mind") { return; }
+  readHealth();
+}
+var readHealth = oneRead(null, function () {
+  return api("/api/health", { poll: true }).then(function (r) {
     if (refused(r) || !r.ok) { return null; }
     return r.json();
-  }).then(function (h) { if (h) { renderHealth(h); } }, function () { /* the strip says it */ })
-    .then(function () { healthBusy = false; });
-}
+  }).then(function (h) { if (h) { renderHealth(h); } }, function () { /* the strip says it */ });
+});
 
 var pending = null, confirmReturn = null;
 function closeConfirm() {

@@ -177,6 +177,32 @@ add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
 target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
 target_compile_definitions(brc_escape_priority_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
+# Patch 0105: Corla's beam posts held in turns, the pure ledger on a simulated fight and the wiring around it.
+add_executable(brc_beam_turns_test BrcBeamTurns.cpp)
+target_include_directories(brc_beam_turns_test PRIVATE "${brc}")
+extract_method("${brc}/BRCTriggers.cpp" "bool FreeSpot(Player* bot, BrcRules::Point wanted, float z, Position& to)"
+    BrcBeamFreeSpot)
+extract_method("${brc}/BRCTriggers.cpp"
+    "bool FirstFreeSpot(Player* bot, std::vector<BrcRules::Point> const& spots, float z, Position& to)"
+    BrcBeamFirstFreeSpot)
+extract_method("${brc}/BRCTriggers.cpp" "int StacksOf(Unit* unit, uint32 spellId)" BrcBeamStacksOf)
+extract_method("${brc}/BRCTriggers.cpp" "std::vector<Beam> Beams(Creature* corla)" BrcBeamBeams)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::BeamLine LineOf(Beam const& beam)" BrcBeamLineOf)
+extract_method("${brc}/BRCTriggers.cpp"
+    "std::vector<BrcRules::BeamMember> PostMembers(Player* bot, Creature* corla)" BrcBeamPostMembers)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::BeamTurns& PostsNow(Player* bot, Creature* corla," BrcBeamPostsNow)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan BeamEscape(Player* bot," BrcBeamEscape)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan BeamLeavePlan(" BrcBeamLeavePlan)
+foreach(method BeamMove HoldsBeamPost WaitsOutEvolution HoldsBeamCasts)
+    extract_method("${brc}/BRCTriggers.cpp" "bool Brc${method}(Player* bot" Brc${method})
+endforeach()
+extract_method("${brc}/BRCTriggers.cpp" "void BrcCutBeamCasts(Unit* fed)" BrcCutBeamCasts)
+extract_method("${brc}/BRCMultipliers.cpp" "float BrcBeamCastMultiplier::GetValue("
+    BrcBeamCastMultiplier)
+extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : public AllSpellScript"
+    BrcEvolutionListener)
+add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
+target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -859,6 +885,8 @@ add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
 add_test(NAME brc_chain_burst_test COMMAND brc_chain_burst_test)
 add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
 add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
+add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
+add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)

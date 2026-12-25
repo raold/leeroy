@@ -282,6 +282,25 @@ std::set<uint32> PresentOf(Map* map)
     return present;
 }
 
+// The entries of C5's summons alive in the map.
+std::vector<uint32> AliveIn(Map* map, Tracked& t)
+{
+    std::vector<uint32> alive;
+    for (auto it = t.summons.begin(); it != t.summons.end();)
+    {
+        Creature* summon = map->GetCreature(*it);
+        if (!summon)
+        {
+            it = t.summons.erase(it);
+            continue;
+        }
+        if (summon->IsAlive())
+            alive.push_back(summon->GetEntry());
+        ++it;
+    }
+    return alive;
+}
+
 bool Attackable(Creature const* boss)
 {
     return boss && boss->IsAlive() && !boss->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && !boss->IsImmuneToPC();
@@ -334,20 +353,7 @@ void SampleNow(Map* map, Run& run, Tracked& t)
     });
     t.present = PresentOf(map);
     Write(run.Sample(t.present, members, now));
-    std::vector<uint32> alive;
-    for (auto it = t.summons.begin(); it != t.summons.end();)
-    {
-        Creature* summon = map->GetCreature(*it);
-        if (!summon)
-        {
-            it = t.summons.erase(it);
-            continue;
-        }
-        if (summon->IsAlive())
-            alive.push_back(summon->GetEntry());
-        ++it;
-    }
-    run.Summons(alive, now);
+    run.Summons(AliveIn(map, t), now);
 }
 
 void OpenRun(Map* map)
@@ -372,8 +378,9 @@ bool Close(uint32 instance, Map* leftBy = nullptr)
     if (it == runs.end())
         return false;
     Tracked& t = tracked[instance];
-    std::vector<std::string> const lines = leftBy ? it->second.Close(States(ScriptOf(leftBy)), PresentOf(leftBy), Now())
-                                                  : it->second.Close(t.states, t.present, Now());
+    std::vector<std::string> const lines =
+        leftBy ? it->second.Close(States(ScriptOf(leftBy)), PresentOf(leftBy), AliveIn(leftBy, t), Now())
+               : it->second.Close(t.states, t.present, std::nullopt, Now());
     runs.erase(it);
     Write(lines);
     return true;

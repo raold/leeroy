@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:49:38 -0500
+Subject: [PATCH] Don't stop at a door that has been despawned
+
+GameObject::DespawnOrUnsummon leaves the object in the map's store and sets GO_STATE_READY, the state of a shut door.
+IsDoorClosed read nothing else, so a tank stopped for good at a Leviathan Tentacle that Throne of the Tides' defense
+system had removed minutes before. A door that isn't spawned is now open: nobody sees it and nothing collides with it.
+---
+ .../Trigger/DungeonClearTriggers.cpp          |  6 +-
+ .../DungeonClear/Util/DcEngageGeometry.cpp    |  8 +++
+ .../DungeonClear/Util/DcEngageGeometry.h      | 13 ++--
+ t/TestDungeonClearUtil.cpp                    | 71 +++++++++++++++++++
+ 4 files changed, 88 insertions(+), 10 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index 58da182..4a1c00b 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -1068,9 +1068,9 @@ bool DungeonClearDoorReopenedTrigger::IsActive()
+         return false;
+ 
+     // Resume once the blocker is gone: the door now reads OPEN (a player opened
+-    // it), or it despawned / its grid unloaded (GetGameObject returns null). In
+-    // either case the corridor is no longer held — IsDoorClosed treats a null GO
+-    // as not-closed, so the single test covers both.
++    // it), it despawned, or its grid unloaded (GetGameObject returns null). In
++    // each case the corridor is no longer held — IsDoorClosed treats a despawned
++    // and a null GO as not-closed, so the single test covers all three.
+     GameObject* door = botAI->GetGameObject(doorGuid);
+     return !DcEngageGeometry::IsDoorClosed(door);
+ }
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
+index 20aca99..9d697af 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
+@@ -1205,6 +1205,14 @@ bool DcEngageGeometry::IsDoorClosed(GameObject const* go)
+ {
+     if (!go || !go->IsInWorld())
+         return false;
++    // Despawned, not gone: GameObject::DespawnOrUnsummon leaves the object in the
++    // map's store, sets GO_STATE_READY and starts its respawn timer. While that
++    // runs, players don't see it and nothing collides with it (GameObjectModel
++    // asks IsSpawned before it tests the mesh), so it is in nobody's way, though
++    // its state reads shut. A door whose spawn has no respawn time starts no
++    // timer: the core keeps it spawned and solid, and it stays shut here too.
++    if (!go->isSpawned())
++        return false;
+     GameObjectTemplate const* info = go->GetGOInfo();
+     if (!info || info->type != GAMEOBJECT_TYPE_DOOR)
+         return false;
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h
+index ff40767..599252a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h
+@@ -483,13 +483,12 @@ public:
+     static bool IsDisplayedDead(Unit const* u);
+ 
+     // True when `go` is a navigation-blocking door currently in its CLOSED
+-    // (corridor-blocking) visual state. Encapsulates the startOpen-inverted
+-    // GOState test shared by the blocking-door scan and the door-reopened
+-    // auto-resume trigger: the GOState->open/closed mapping is inverted by the
+-    // door.startOpen template flag, so "closed" is `GO_STATE_READY xor
+-    // startOpen` (mirrors the client). Non-door GOs, doors flagged
+-    // ignoredByPathing (authored always-passable), and null/out-of-world GOs
+-    // all read NOT closed.
++    // (corridor-blocking) state: spawned and in GO_STATE_READY, which is when
++    // the core gives it collision. door.startOpen plays no part (see the
++    // definition). Shared by the blocking-door scan and the door-reopened
++    // auto-resume trigger. Non-door GOs, doors flagged
++    // ignoredByPathing (authored always-passable), despawned doors, and
++    // null/out-of-world GOs all read NOT closed.
+     static bool IsDoorClosed(GameObject const* go);
+ 
+     // True only when a COMPLETE navmesh route (PATHFIND_NORMAL) exists from `bot`
+diff --git a/t/TestDungeonClearUtil.cpp b/t/TestDungeonClearUtil.cpp
+index 6723673..33c9a54 100644
+--- a/t/TestDungeonClearUtil.cpp
++++ b/t/TestDungeonClearUtil.cpp
+@@ -7,7 +7,9 @@
+ #include "DungeonClearUtil.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcDoorIndex.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcEncounterChests.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
++#include "GameObject.h"
+ #include "PlayerbotAIConfig.h"
+ #include "Player.h"
+ #include "Util/DcPlayerbotsConfig.h"
+@@ -650,6 +652,75 @@ TEST_F(DungeonClearStatusTest, StatusFightingTrash)
+ 
+ 
+ 
++// --- DcEngageGeometry::IsDoorClosed (on the core's own GameObject) --------
++
++namespace
++{
++// A spawned door as the map's store holds it, without a grid or a model. Its
++// state is set before it enters the world, so no update is queued on a map.
++class TestDoor : public GameObject
++{
++public:
++    TestDoor(GameObjectTemplate const& info, GOState state)
++    {
++        Object::_Create(1, info.entry, HighGuid::GameObject);
++        m_goInfo = &info;
++        SetByteValue(GAMEOBJECT_BYTES_1, 0, state);
++        SetRespawnDelay(7200);
++        Object::AddToWorld();
++    }
++
++    ~TestDoor() override { Object::RemoveFromWorld(); }
++};
++
++class DungeonClearDoorTest : public DungeonClearTestBase
++{
++protected:
++    void SetUp() override
++    {
++        DungeonClearTestBase::SetUp();
++        info.entry = 208302;  // Throne of the Tides' first Leviathan Tentacle
++        info.type = GAMEOBJECT_TYPE_DOOR;
++    }
++
++    GameObjectTemplate info{};
++};
++}
++
++TEST_F(DungeonClearDoorTest, ASpawnedDoorIsShutByItsStateAlone)
++{
++    TestDoor const ready(info, GO_STATE_READY);
++    TestDoor const active(info, GO_STATE_ACTIVE);
++    TestDoor const alternative(info, GO_STATE_ACTIVE_ALTERNATIVE);
++    ASSERT_TRUE(ready.isSpawned());
++    EXPECT_TRUE(DcEngageGeometry::IsDoorClosed(&ready));
++    EXPECT_FALSE(DcEngageGeometry::IsDoorClosed(&active));
++    EXPECT_FALSE(DcEngageGeometry::IsDoorClosed(&alternative));
++}
++
++// GameObject::DespawnOrUnsummon starts the respawn timer and sets the state to
++// GO_STATE_READY, but leaves the object in the map's store. Players see nothing
++// and walk through. Throne of the Tides' defense system removes its tentacles
++// that way, and the tank stopped at one of them minutes later.
++TEST_F(DungeonClearDoorTest, ADespawnedDoorIsNotInTheWay)
++{
++    TestDoor door(info, GO_STATE_READY);
++    door.SetRespawnTime(7200);
++    ASSERT_TRUE(door.IsInWorld());
++    ASSERT_FALSE(door.isSpawned());
++    EXPECT_FALSE(DcEngageGeometry::IsDoorClosed(&door));
++}
++
++// With no respawn time the core never counts an object as despawned: it stands
++// there still, and shut.
++TEST_F(DungeonClearDoorTest, ADoorWithoutARespawnTimeStaysShut)
++{
++    TestDoor door(info, GO_STATE_READY);
++    door.SetRespawnTime(0);
++    ASSERT_TRUE(door.isSpawned());
++    EXPECT_TRUE(DcEngageGeometry::IsDoorClosed(&door));
++}
++
+ // --- DcDoorIndex::NeedsRebuild (door-list cache policy) -------------------
+ 
+ TEST(DcDoorIndexTest, RebuildsWhenNeverBuilt)

@@ -36,7 +36,8 @@ the instance's own lines number 0-2. A member is its low GUID in every position 
         ert_edge_held: members' 86299 while Ertan holds 86310; ert_edge_avoidable: while he does not.
         asa_stars: 52019 summoned. trash_due_<boss>: of the group's dead at the done, those due back within a day, or
         with no saved respawn, 5 s after it. trash_dead_end, trash_due_end: the same two over every dead boss's group at
-        the run's close
+        the run's close, without a death less than 5 s old: the instance gives a late one its long respawn 3 s after it.
+        Both due counts also take in a creature dead at its boss's done that stands again or is missing by then
 
 dungeon-clear's line for a member TeleportParty moved, in DungeonClear.log:
 `VortexPinnacle <dash> hook <n> fallback: trigger=<count> guid=<count> reason=<word>`.
@@ -131,8 +132,9 @@ STAR_DUE_MS = 12000  # C5: Asaad's first Skyfall Star comes 10 s into his pull
 
 # G9: each boss's list, an entry of two being either one (P1, P2)
 PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "asaad": ((87474,),)}
-# The damage spells G7 counts: Storm's Edge, the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
-HIT_SPELLS = frozenset((86299, 86292, 88357, 88308, 87553))
+# The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
+# own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
+HIT_SPELLS = frozenset((86309, 86292, 88357, 88308, 87553))
 
 ROLES = ("tank", "healer", "dps")
 STEP = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -1001,9 +1003,10 @@ def _stood(a: list[_Parsed]):
     return [_reached(a, lambda p, i=island: p.walk and p.walk.seen[i], f"{island} stood on") for island in ("b", "c")]
 
 
-def _catches(runs: list[_Parsed]):
+def _catches(runs: list[_Parsed], stimuli: dict):
     """C2 over the sets: every catch on the spot of the island its member fell from, or A's while that leg is shut;
-    nobody past 5 s with no floor under them (P7)."""
+    nobody past 5 s with no floor under them (P7). Sets in which nobody fell show that on S10's placements alone, and
+    nothing without them."""
     def reading(p):
         fails, missing = [], []
         if p.walk is None:
@@ -1018,7 +1021,10 @@ def _catches(runs: list[_Parsed]):
             fails.append(f"{p.mech['void_ms_max']} ms over the void")
         return _three(fails, missing)
     n = sum(sum(p.walk.caught.values()) for p in runs if p.walk)
-    return [_every(runs, reading, f"all {n} catches on their spots, nobody past {VOID_MS // 1000} s over the void")]
+    placed = sum(1 for r in _stim(stimuli, "box")[0] or () if r["in_box"] == 1 and r["live"] == 1)
+    said = f"all {n} catches on their spots" if n else f"no catch in the sets, S10 has {placed}"
+    ok, detail = _every(runs, reading, f"{said}; nobody past {VOID_MS // 1000} s over the void")
+    return [(None if ok and not n and not placed else ok, detail)]
 
 
 def _gales(runs: list[_Parsed]) -> Gate:
@@ -1322,7 +1328,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G7": _mechanics(a),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
         "C1": _over_both("C1", a, b, _legs, _stood),
-        "C2": _both(_over_both("C2", a, b, _catches, lambda _: []), stim["C2"]),
+        "C2": _both(_over_both("C2", a, b, lambda runs: _catches(runs, stimuli), lambda _: []), stim["C2"]),
         "C3": _both(_gales(a), stim["C3"]), "C4": stim["C4"], "C5": _over_both("C5", a, b, _summons, _summons_read),
         "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, lambda runs: _trash(runs, stimuli), _killed),
         "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),

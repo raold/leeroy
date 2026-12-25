@@ -646,7 +646,7 @@ std::vector<std::string> Run::Sample(std::set<uint32_t> const& present, std::vec
 }
 
 std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, std::set<uint32_t> const& present,
-                                    uint64_t nowMs)
+                                    std::optional<std::vector<uint32_t>> const& aliveEntries, uint64_t nowMs)
 {
     if (closed)
         return {};
@@ -657,6 +657,8 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
             if (std::optional<std::string> line = End(static_cast<Boss>(i), false, ms))
                 lines.push_back(std::move(*line));
     gone.Sample(present, ms, true);
+    if (aliveEntries)
+        Summons(*aliveEntries, nowMs);
 
     Mech mech;
     uint32_t mask = 0;

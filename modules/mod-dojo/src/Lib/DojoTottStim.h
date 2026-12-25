@@ -89,15 +89,30 @@ enum class SappersCall : uint8_t
 };
 char const* SappersCallName(SappersCall call);  // wait, blight, fallback
 SappersCall SappersDue(bool ozumatBlight, uint64_t sinceAllUpMs);
+// How long after a sapper's, then Ozumat's, health is halved it is read again (FormatRegen): past the two seconds
+// between two heals of a creature out of combat, and early enough for Ozumat's kill to come in time.
+inline constexpr uint64_t RegenReadMs = 3000;
+static_assert(RegenReadMs + QuickSampleMs < QuickKillLimitMs, "Ozumat is read before his quick kill is late");
 
 // S1: from the wipe to Neptulon offering his gossip again. The wait runs past G8's 60 s, so a gossip that never comes
 // reads the whole wait (long, a fail), never under the bar.
 inline constexpr uint64_t GossipWaitMs = 90000;
 uint32_t GossipBackMs(uint64_t wipedMs, std::optional<uint64_t> backMs, uint64_t nowMs);
 bool GossipWaitOver(uint64_t wipedMs, uint64_t nowMs);
-// S1's case: the first attempt reached phase 2 and the fixture's death failed it, or there is no wipe to read after
-// (phase2_not_reached, no_wipe). The new attempt's phase 2 is the reading itself.
-std::string_view WipeFailure(bool phase2Reached, bool wiped);
+// S1's case: the first attempt reached phase 2, or there is nothing to wipe (phase2_not_reached). What follows the
+// fixture's death is the reading itself: a wipe the instance never fails waits GossipWaitMs out and reads long.
+std::string_view WipeFailure(bool phase2Reached);
+// The new attempt's phase 2: Ozumat first seen alive no sooner than PhaseTwoMinMs after its start (his phase 2 comes at
+// 96 s). One left over from the wiped attempt, one seen sooner and one never seen within PhaseTwoWaitMs are missed.
+inline constexpr uint64_t PhaseTwoMinMs = 96000;
+inline constexpr uint64_t PhaseTwoWaitMs = 110000;
+enum class PhaseTwo : uint8_t
+{
+    Wait,
+    Reached,
+    Missed
+};
+PhaseTwo PhaseTwoAgain(bool ozumatAlive, uint64_t sinceStartMs, bool leftOver);
 // A creature a stimulus loads (Map::LoadGrid) runs its JustRespawned, hence its Reset, at its first Update: in the
 // first full pass of its dungeon map after the load, near a player or not (WorldObject::AddToWorld lists it for the
 // next pass). A dungeon map gets a full pass only in MapMgr::Update's step 2, every third world tick. Neptulon's Reset
@@ -107,7 +122,8 @@ inline constexpr uint64_t GossipSettleMs = 2000;
 inline constexpr uint32_t GossipSettleTicks = 3;
 bool GossipSettled(uint64_t sinceLoadMs, uint32_t ticksSinceLoad);
 // From his start to the stimulus's own wipe or kill: his encounter out of IN_PROGRESS while the fixture lives
-// (neptulon_reset_after_start), a setup fault named at once with the state it fell to, never a phase 2 waited for.
+// (neptulon_reset_after_start), named at once with the state it fell to, never a phase 2 waited for. A setup fault,
+// except in S1's second attempt, where it is the reading: the line is written with no phase 2.
 std::string_view StartHeldFailure(bool inProgress, bool fixtureAlive);
 // The core's EncounterState (InstanceScript.h) by name: not_started, in_progress, fail, done, special,
 // to_be_decided; unknown past them.
@@ -230,9 +246,9 @@ private:
     std::vector<Member> members;
     std::optional<uint64_t> leaderUp;
 };
-// S6's case: a party to watch, and the fixture upstairs by the trigger's own handler (no_party,
-// fixture_not_teleported).
-std::string_view ElevatorFailure(uint32_t members, bool fixtureUp);
+// S6's case: a party to watch and the fixture inside the up trigger's box, outside which the handler drops the packet
+// unread (no_party, elevator_trigger_not_entered). A leader the trigger then leaves below is the reading: nobody up.
+std::string_view ElevatorFailure(uint32_t members, bool inTrigger);
 
 // S6's cleanup logs out whichever member is online, each tick. A login queued at the start (LoginRaidFixture) can land
 // up to PartyLoginMs later, so it is done once that window has passed with nobody online, and failed when someone is

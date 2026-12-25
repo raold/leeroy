@@ -2,8 +2,8 @@
 
 // The R8 capture's pure parts (DojoTottR8.h): its start command, its lines (the shared fixture
 // tests/fixtures/tott_diag_lines.jsonl, which dojo/tests/test_tott_diag.py parses back, Naz'jar's case's lines from
-// DojoTottNazjar.h among them), the hold's rule, the Enslave windows, each hold's clock and damage tally, the damage
-// hook's gate and the capture's end. Naz'jar's own parts are TestTottNazjar.cpp's.
+// DojoTottNazjar.h among them), the hold's rule, the Enslave windows, each hold's clock and damage tally, a freed
+// member's 15 s, the damage hook's gate and the capture's end. Naz'jar's own parts are TestTottNazjar.cpp's.
 
 #include "DojoTottNazjar.h"
 #include "DojoTottR8.h"
@@ -116,6 +116,10 @@ std::string DiagFormat(nlohmann::json const& c)
     if (kind == "damage")
         return DamageLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(), f.at("by").get<uint64_t>(),
             CharOf(f.at("role")), f.at("amount").get<uint64_t>(), f.at("hits").get<uint32_t>() });
+    if (kind == "after")
+        return AfterLine({ f.at("ms").get<uint64_t>(), f.at("enslaved").get<uint64_t>(),
+            f.at("after_ms").get<uint64_t>(), f.at("alive").get<int>() != 0, f.at("low_hp").get<double>(),
+            f.at("lost").get<uint64_t>(), f.at("party").get<uint64_t>() });
     BotSample s;
     s.ms = f.at("ms").get<uint64_t>();
     s.bot = f.at("bot").get<uint64_t>();
@@ -137,7 +141,7 @@ std::string DiagFormat(nlohmann::json const& c)
 DOJO_TEST(TottDiagLinesMatchTheGoldenFixture)
 {
     std::vector<nlohmann::json> const cases = LoadDiagCases();
-    CHECK(cases.size() >= 31u);
+    CHECK(cases.size() >= 33u);
     for (nlohmann::json const& c : cases)
         CHECK_EQ(DiagFormat(c), c.at("line").get<std::string>());
 }
@@ -185,12 +189,89 @@ DOJO_TEST(TottDiagRolesAndEngineStates)
     CHECK_EQ(EngineOf(4), '?');
 }
 
-DOJO_TEST(TottDiagHoldLeavesTheEnslavedAndTheDeadAlone)
+DOJO_TEST(TottDiagHoldLeavesTheEnslavedTheFreedAndTheDeadAlone)
 {
-    CHECK(HoldsWhole(true, false));
-    CHECK(!HoldsWhole(true, true));
-    CHECK(!HoldsWhole(false, false));
-    CHECK(!HoldsWhole(false, true));
+    CHECK(HoldsWhole(true, false, false));
+    CHECK(!HoldsWhole(true, true, false));
+    CHECK(!HoldsWhole(true, false, true));
+    CHECK(!HoldsWhole(true, true, true));
+    for (int mask = 0; mask < 4; ++mask)
+        CHECK(!HoldsWhole(false, mask & 1, mask & 2));
+}
+
+DOJO_TEST(TottDiagReadsAFreedMemberForFifteenSeconds)
+{
+    AfterWatch a;
+    CHECK(!a.Held(4103, 10000).has_value());
+    CHECK(!a.Watches(4103));  // still held
+    CHECK(!a.Open());
+    a.Hit(4103, true, 100, 500, 1000);  // 76207 just gone, its release not yet read: the party's hit counts already
+    a.Freed(4103, 22000);
+    CHECK(a.Watches(4103));
+    CHECK(!a.Watches(4101));
+    CHECK(a.Open());
+    CHECK(!a.See(4103, 22000, true, 40.0).has_value());
+    a.Hit(4103, false, 150, 400, 1000);  // Ghur'sha takes it to 25%, and it is healed before the next look
+    a.Hit(4103, true, 0, 250, 1000);     // absorbed
+    a.Hit(4101, true, 500, 1000, 1000);  // nobody Ghur'sha held
+    CHECK(!a.See(4103, 36999, true, 90.0).has_value());
+    std::optional<Aftermath> const line = a.See(4103, 37000, true, 100.0);
+    CHECK(line && line->ms == 37000 && line->enslaved == 4103 && line->afterMs == AfterMs && line->alive);
+    CHECK(line && line->lowPct == 25.0 && line->lost == 250 && line->party == 100);
+    CHECK(!a.Watches(4103));
+    CHECK(!a.Open());
+    CHECK(!a.See(4103, 37100, true, 100.0).has_value());
+    static_assert(AfterMs == 15000, "the capture's registered 15 s");
+}
+
+DOJO_TEST(TottDiagAFreedMembersDeathEndsItsReading)
+{
+    AfterWatch a;
+    a.Held(4103, 10000);
+    a.Freed(4103, 22000);
+    a.Held(4104, 25000);
+    a.Freed(4104, 26000);
+    a.See(4103, 26000, true, 45.0);
+    a.See(4104, 26000, true, 80.0);
+    a.Hit(4103, true, 9000, 450, 1000);  // an overkill takes no more than it had
+    a.Hit(4104, false, 300, 800, 1000);
+    std::optional<Aftermath> const died = a.See(4103, 26100, false, 0.0);
+    CHECK(died && died->afterMs == 4100 && !died->alive && died->lowPct == 0.0);
+    CHECK(died && died->lost == 450 && died->party == 450);
+    CHECK(!a.Watches(4103));
+    CHECK(a.Watches(4104));
+    std::optional<Aftermath> const other = a.See(4104, 41000, true, 100.0);
+    CHECK(other && other->afterMs == AfterMs && other->alive && other->lowPct == 50.0);
+    CHECK(other && other->lost == 300 && other->party == 0);
+
+    AfterWatch atOnce;  // dead on the very tick its release is read
+    atOnce.Held(4103, 10000);
+    atOnce.Hit(4103, true, 600, 500, 1000);
+    atOnce.Freed(4103, 22000);
+    std::optional<Aftermath> const now = atOnce.See(4103, 22000, false, 0.0);
+    CHECK(now && now->afterMs == 0 && !now->alive && now->lost == 500 && now->party == 500);
+}
+
+DOJO_TEST(TottDiagTheNextEnslaveOrTheEndCutsAReadingShort)
+{
+    AfterWatch a;
+    a.Held(4103, 10000);
+    a.Freed(4103, 30000);
+    a.See(4103, 30000, true, 60.0);
+    std::optional<Aftermath> const again = a.Held(4103, 40000);  // Ghur'sha takes the same member again
+    CHECK(again && again->ms == 40000 && again->afterMs == 10000 && again->alive && again->lowPct == 60.0);
+    CHECK(!a.Watches(4103));
+    CHECK(!a.Held(4103, 40100).has_value());
+    a.Freed(4103, 52000);
+    a.See(4103, 52000, true, 49.0);
+    a.Held(4104, 53000);  // held at the end: its own release line says so, and nothing follows it
+    std::vector<Aftermath> const cut = a.Cut(55000);
+    CHECK_EQ(cut.size(), std::size_t(1));
+    if (cut.size() == 1)
+        CHECK(cut[0].enslaved == 4103 && cut[0].afterMs == 3000 && cut[0].alive && cut[0].lowPct == 49.0 &&
+              cut[0].lost == 0);  // nothing left over from the reading before
+    CHECK(!a.Open());
+    CHECK(a.Cut(56000).empty());
 }
 
 DOJO_TEST(TottDiagWindowsOpenAndCloseOnTheEnslavedMember)
@@ -227,11 +308,20 @@ DOJO_TEST(TottDiagWindowsOpenAndCloseOnTheEnslavedMember)
 
 DOJO_TEST(TottDiagEndsAtTheKillTheResetThreeWindowsOrItsWatch)
 {
-    CHECK(EndOf(true, false, 0, 1000) == Ending::Killed);
-    CHECK(EndOf(false, false, 0, 1000) == Ending::Reset);
-    CHECK(EndOf(false, true, WindowsWanted, 1000) == Ending::Windows);
-    CHECK(EndOf(false, true, 1, WatchMs) == Ending::Deadline);
-    CHECK(EndOf(false, true, 2, WatchMs - 1) == Ending::None);
+    for (bool after : { false, true })  // nobody waits for a fight that is over
+    {
+        CHECK(EndOf(true, false, 0, 1000, after) == Ending::Killed);
+        CHECK(EndOf(false, false, 0, 1000, after) == Ending::Reset);
+        CHECK(EndOf(false, true, 2, WatchMs - 1, after) == Ending::None);
+    }
+    CHECK(EndOf(false, true, WindowsWanted, 1000, false) == Ending::Windows);
+    CHECK(EndOf(false, true, 1, WatchMs, false) == Ending::Deadline);
+    // A freed member's reading goes on: the third window and the deadline wait for it, at most AfterMs more.
+    CHECK(EndOf(false, true, WindowsWanted, 1000, true) == Ending::None);
+    CHECK(EndOf(false, true, 1, WatchMs, true) == Ending::None);
+    CHECK(EndOf(false, true, 1, WatchMs + AfterMs - 1, true) == Ending::None);
+    CHECK(EndOf(false, true, 1, WatchMs + AfterMs, true) == Ending::Deadline);
+    CHECK(EndOf(false, true, WindowsWanted, WatchMs + AfterMs, true) == Ending::Windows);
     CHECK_EQ(std::string(EndingName(Ending::Windows)), std::string("windows"));
     CHECK_EQ(std::string(EndingName(Ending::Deadline)), std::string("deadline"));
     static_assert(WindowsWanted == 3 && WatchMs == 120000 && SampleMs == 200, "the design's three windows in 120 s");

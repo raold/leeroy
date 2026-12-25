@@ -103,6 +103,15 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertIn("t.sinceSample < S::SampleMs", body)
         self.assertIn("SampleNow(map, *run, t);", body)
 
+    def test_the_close_reads_the_living_summons_as_a_sample_does(self):
+        """A sample can come late, so the last player's leave may be the first reading five seconds after a kill. A map
+        that unloads has nothing left to read."""
+        text = observer()
+        self.assertIn("run.Summons(AliveIn(map, t), now);", body_of(text, "SampleNow"))
+        close = " ".join(body_of(text, "Close").split())
+        self.assertIn("Close(States(ScriptOf(leftBy)), PresentOf(leftBy), AliveIn(leftBy, t), Now())", close)
+        self.assertIn("Close(t.states, t.present, std::nullopt, Now())", close)
+
     def test_a_sample_s_excess_carries_to_the_next(self):
         """r1 M-3: OnMapUpdate fires on whole world passes only, so a sample comes past SampleMs; the excess carries
         over (the run times each sample itself, for the deadband)."""
