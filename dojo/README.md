@@ -1744,11 +1744,15 @@ dojo_fell_watch instance= map= player= from_ms= to_ms= readings= gap_ms= blind_m
   known yet, or carried). Without this line nobody watched, and no `dojo_fell` line means nothing.
 
 The lines only report. No dungeon's judge reads them, and they change nothing in a run. `realm/falls.py` holds the falls
-bar and its limits for the gate that asks for zero falls.
+bar and its limits for the gate that asks for zero falls. It takes the number of runs the gate should have, and fewer are
+no data. A ledge is judged from one moment, so a person reads every ledge the bar names.
 
 **What stays unseen.** Members sink at walking speed, about 7 yd/s (calculated over every phase of the one-second clock):
-- a member that keeps sinking has its `dojo_under` line after 2.2 to 3.7 s. If a regroup, a raise, the way out of the
-  instance or the run's end comes first, there is no line;
+- a member that keeps sinking has its `dojo_under` line after 2.2 to 3.7 s where nothing lies under the floor, as under
+  Rom'ogg's room. If a regroup, a raise, the way out of the instance or the run's end comes first, there is no line;
+- where a second floor lies under the first, it stands on that one while it sinks past, and the count starts again. So
+  under Karsh, 24 yd over a real floor (z 72), it gets no line within 6 s, and 7.6 s at the latest. In the Throne of the
+  Tides a pool does the same 8 to 40 yd under about 440 yd2 of floor, out of 2.8 million;
 - a member that walks back up by itself within about 1.5 s is never seen, from 3 s on always;
 - one that stays or dies less than about 8 yd down (13 yd at worst, because a floor up to 5 yd away still counts as its
   floor) gets no line;
@@ -1756,6 +1760,8 @@ bar and its limits for the gate that asks for zero falls.
   9 tiles, all but the one of Rom'ogg's room, and so has the ground under the Throne of the Tides and the Temple of the
   Jade Serpent. A member put down there at once, instead of sinking past the marks, gets no line. Use the bar in another
   room or dungeon only with that in mind;
+- ground, steep ground and water count as a floor, slime and magma don't. A sheet of slime lies 25 yd under Rom'ogg's
+  room and hid falls over it for 6 to 8 s; at the Throne's entrance the navmesh has nothing but water;
 - water excuses nobody: the core knows of swimming only from a client's movement, and a bot has none. A bot that dives
   more than 8 yd under its last floor gets a line.
 
@@ -1771,8 +1777,12 @@ dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [
 lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
 killat status` says `state=idle|placing|done|failed` and why it failed.
 
-**The watch's control, once per build:** a bot killed under Rom'ogg's room (150.4 933.7 -489.1, where a wrong order once
-led) must get a `dojo_fell` line with `dead=1` (`falls.control`).
+**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
+priest. In Spirit of Redemption one isn't dead yet, and the control says no.
+- One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
+  `dojo_under` line whose `ground_z` is that ground.
+- One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
+  must not lie under its feet.
 
 ### A death beside a patrolling boss (`dojo patrolrez`)
 

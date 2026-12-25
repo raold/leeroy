@@ -5,7 +5,8 @@
 //
 // What a fall is (written down 2026-12-24, before any build carries it):
 //   - read once a second, for every member in a five-man dungeon;
-//   - it stands on the floor when the navmesh lies within FloorSideYd sideways and FloorHeightYd up or down of it;
+//   - it stands on the floor when the navmesh of ground or water, not of slime or magma, lies within FloorSideYd
+//     sideways and FloorHeightYd up or down of it;
 //   - it has fallen when it is off that floor and more than BelowYd under the place it last stood on it, in two
 //     readings in a row, or in one if it is dead;
 //   - it is under the floor by the same rule at UnderYd: a line of its own, which also names the ground the map data

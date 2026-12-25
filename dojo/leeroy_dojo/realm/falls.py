@@ -8,10 +8,11 @@ Registered 2026-12-24, before any build carries the watch (PM's rulings on #795'
 - the watch proves itself in every run. Each member of the run's party has a dojo_fell_watch line: read from the run's
   start (within START_MS) to its end (within END_MS), never GAP_MS without a reading, a member's time outside the
   instance included, and never BLIND_MS without one that could tell (no floor known yet, or carried);
-- it proves itself in every build: once a bot is killed under Rom'ogg's room (`dojo killat`), and the watch has to say
-  so (`control`).
+- it proves itself in every build, by two bots killed under Rom'ogg's room with `dojo killat` (`control`): one on the
+  ground far below, who needs both lines, and one 15 yd down where nothing is, whose dojo_under line has to count.
 
-A run or a build without its proof is no data, never zero falls. A fall that was seen fails the bar all the same.
+A run or a build without its proof is no data, never zero falls, and so is a gate with fewer runs than it should have. A
+fall that was seen fails the bar all the same. A named ledge is judged from one moment, so a person reads every one.
 
 What stays unseen even so: a member who leaves the floor within the last few seconds before a regroup, a raise, the way
 out of the instance or the run's end has no two readings under it yet (dojo/README.md has the times).
@@ -31,6 +32,7 @@ SUNK_YD = 1.0  # feet this far under the ground still stand on it (the watch loo
 GAP_MS, BLIND_MS = 3000, 5000
 START_MS, END_MS = 10000, 3000  # dungeon-clear's record starts up to 4 s before the party stands in the instance
 CONTROL_SPOT = (150.4, 933.7, -489.1)  # where a wrong order led in round 1, 680 yd under the room
+CONTROL_HIGH = (150.4, 933.7, 176.0)  # 15 yd under it, with nothing below but that ground
 CONTROL_YD = 10.0
 
 FELL, UNDER, WATCH, KILLAT = "dojo_fell", "dojo_under", "dojo_fell_watch", "dojo_killat"
@@ -152,21 +154,39 @@ def read(lines, record) -> Reading:
                    max((w["blind_ms"] for w in watched), default=0))
 
 
-def control(lines, instance: int) -> str | None:
-    """None when the watch proved itself in the control run: the bot killed under Rom'ogg's room has a dojo_fell line of
-    the dead there, after the kill. Else why not."""
-    lines = list(lines)
-    near = lambda at: math.dist(at, CONTROL_SPOT) <= CONTROL_YD
+def _killed(lines: list, instance: int, spot: tuple[float, float, float]) -> list[Fall] | None:
+    """The lines a bot killed at `spot` got there once it was dead; None if nobody was killed there."""
+    near = lambda at: math.dist(at, spot) <= CONTROL_YD
     for i, line in enumerate(lines):
         rows, _ = _lines([line], KILLAT, instance,
                          lambda fields: _typed(fields, {"player": "count1", "state": STATES, **SPOT}, KILLAT))
         if not rows or rows[0]["state"] != "strike" or not near((rows[0]["x"], rows[0]["y"], rows[0]["z"])):
             continue
-        fallen, _ = _lines(lines[i + 1:], FELL, instance, lambda fields: _fall(fields, FELL))
-        if any(f.player == rows[0]["player"] and f.dead and near(f.at) for f in fallen):
-            return None
-        return f"no {FELL} line of the killed member there"
-    return "no member was killed at the control's spot"
+        fallen = [f for tag in (FELL, UNDER)
+                  for f in _lines(lines[i + 1:], tag, instance, lambda fields, tag=tag: _fall(fields, tag))[0]]
+        return [f for f in fallen if f.player == rows[0]["player"] and f.dead and near(f.at)]
+    return None
+
+
+def control(lines, instance: int) -> str | None:
+    """None when the watch proved itself in the control run, by both of its marks: the bot killed on the ground under
+    Rom'ogg's room has a dojo_fell line there and a dojo_under line that names that ground, and the one killed 15 yd
+    under the room a dojo_under line that counts. Else all that is missing."""
+    lines = list(lines)
+    deep, high = _killed(lines, instance, CONTROL_SPOT), _killed(lines, instance, CONTROL_HIGH)
+    missing = []
+    if deep is None:
+        missing.append("no member was killed at the control's spot")
+    else:
+        if not any(f.tag == FELL for f in deep):
+            missing.append(f"no {FELL} line of the killed member there")
+        if not any(f.tag == UNDER and f.on_ground() for f in deep):
+            missing.append(f"no {UNDER} line of the killed member with the ground there")
+    if high is None:
+        missing.append("no member was killed 15 yd under the room")
+    elif not any(f.tag == UNDER and not f.on_ground() for f in high):
+        missing.append(f"no counted {UNDER} line of the member killed 15 yd under the room")
+    return "; ".join(missing) or None
 
 
 def _where(fall: Fall) -> str:
@@ -174,12 +194,14 @@ def _where(fall: Fall) -> str:
     return f"player {fall.player} at {x:.1f} {y:.1f} {z:.1f}"
 
 
-def bar(readings, unproven: str | None) -> gates.Gate:
-    """The bar over a gate's runs, in order; `unproven` is what `control` said of the build."""
+def bar(readings, size: int, unproven: str | None) -> gates.Gate:
+    """The bar over a gate's `size` runs, in order; `unproven` is what `control` said of the build."""
     fallen = [f"run {i}: {f.tag} {_where(f)}{' dead' if f.dead else ''}"
               for i, r in enumerate(readings, 1) for f in r.counted]
     ledges = [f"run {i}: ledge {_where(f)}, ground {f.ground:.1f}" for i, r in enumerate(readings, 1) for f in r.ledges]
     unread = [f"run {i}: {why}" for i, r in enumerate(readings, 1) for why in r.no_data]
+    if len(readings) != size:
+        unread.append(f"{len(readings)} of {size} runs")
     if unproven:
         unread.append(f"the build's control: {unproven}")
     count = f"{len(fallen)} falls in {len(readings)} runs, {sum(r.readings for r in readings)} readings"
