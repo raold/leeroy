@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 03:21:42 -0500
+Date: Fri, 25 Dec 2026 04:01:14 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -16,7 +16,8 @@ The question is a pure function of plain values, the time already waited
 first: left out, the group would stand there for good. A fight ends the
 wait, so the next pull starts with a clock of its own. An answer to go
 anyway holds while the party forms, so the two phases can't swing. The
-camp is kept while the tank waits for the same pack.
+camp is kept while the tank waits for the same pack, and searched for
+once more when the wait is over.
 
 In a room with such a boss a patrol no longer turns the forced drag into
 a walk-in. That goes for the trash patrols there too: the walk-in is
@@ -33,7 +34,7 @@ Switch: DungeonClear.RoomClearWaitForRound (1).
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   6 +
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |   3 +-
- .../DungeonClear/Util/DcBossRoundLive.cpp     |  87 ++-
+ .../DungeonClear/Util/DcBossRoundLive.cpp     |  84 ++-
  .../DungeonClear/Util/DcBossRoundLive.h       |  19 +-
  .../DungeonClear/Util/DcPullDecision.cpp      |   6 +-
  .../DungeonClear/Util/DcPullDecision.h        |   1 +
@@ -43,9 +44,9 @@ Switch: DungeonClear.RoomClearWaitForRound (1).
  .../DungeonClear/Util/DcStrandedDecision.h    |   8 +
  .../DungeonClear/Util/DcStrandedRecovery.cpp  |   6 +-
  .../Value/DungeonClearRoomTrashValue.cpp      |   6 +-
- t/TestRoundWait.cpp                           | 608 ++++++++++++++++++
+ t/TestRoundWait.cpp                           | 643 ++++++++++++++++++
  t/replay_pull.cpp                             |   1 +
- 18 files changed, 1212 insertions(+), 13 deletions(-)
+ 18 files changed, 1245 insertions(+), 12 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
  create mode 100644 t/TestRoundWait.cpp
 
@@ -254,7 +255,7 @@ index 64cec077..1fe00f3f 100755
  
      // Razorgore's egg run stands this rung down too, and it matters most here: a
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-index 005846b3..90073654 100644
+index 35ea08a3..1e8ee37d 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 @@ -23,8 +23,10 @@
@@ -292,15 +293,11 @@ index 005846b3..90073654 100644
      // What the group does while nobody fights, by the gates that hold the tank (DcStatusPublisher reads the same).
      DcRoundFight::From GroupDoes(Player* bot, AiObjectContext* ctx)
      {
-@@ -234,19 +253,23 @@ void DcBossRoundLive::Watch(Player* bot, AiObjectContext* ctx)
+@@ -234,17 +253,20 @@ void DcBossRoundLive::Watch(Player* bot, AiObjectContext* ctx)
          fight.Close();
      if (!room)
          return;
-+    uint32 const now = getMSTime();
-+    WhereIs(*room, pull, now);
-     if (TrashLeft(ctx))
--        fight.SeeClearing(getMSTime());
-+        fight.SeeClearing(now);
++    WhereIs(*room, pull, getMSTime());
      if (!fight.joined)
          fight.before = GroupDoes(bot, ctx);
  }
@@ -316,9 +313,9 @@ index 005846b3..90073654 100644
      SeeJoin(bot, ctx, *room);
 -    DcPullContext& pull = PullOf(ctx);
      DcRoundFight::Fight& fight = pull.roundFight;
-     uint32 const now = getMSTime();
-     if (TrashLeft(ctx))
-@@ -266,3 +289,63 @@ void DcBossRoundLive::WatchFight(Player* bot, AiObjectContext* ctx)
+     DcRoundFight::Step step;
+     step.bossFighting = room->boss->IsInCombat();
+@@ -261,3 +283,63 @@ void DcBossRoundLive::WatchFight(Player* bot, AiObjectContext* ctx)
      if (move.up)
          DcRun::Of(ctx).AddTestExtra(move.up);
  }
@@ -953,10 +950,10 @@ index d4e8d400..5c5167ea 100644
      if (DungeonClearMath::RoomClearGiveUpDue(clock, remaining, inRoom, busy, now, timeoutMs))
 diff --git a/t/TestRoundWait.cpp b/t/TestRoundWait.cpp
 new file mode 100644
-index 00000000..0d1c0a4a
+index 00000000..1da47e4a
 --- /dev/null
 +++ b/t/TestRoundWait.cpp
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,643 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1523,7 +1520,7 @@ index 00000000..0d1c0a4a
 +                                      "where.standing, now);"));
 +    std::string const watch =
 +        SourceText::Between(live, "void DcBossRoundLive::Watch(", "void DcBossRoundLive::WatchFight(");
-+    EXPECT_TRUE(SourceText::Has(watch, "WhereIs(*room, pull, now);"));
++    EXPECT_TRUE(SourceText::Has(watch, "WhereIs(*room, pull, getMSTime());"));
 +    EXPECT_TRUE(SourceText::Has(live, "DcRoundWait::WaitHere(DistanceTo(*room, bot->GetPosition()), room->notice, "
 +                                      "bot->GetExactDist2d(&PullOf(ctx).camp), "
 +                                      "DcSettings::GetFloat(bot, \"PartyMaxSpread\"));"));
@@ -1555,6 +1552,24 @@ index 00000000..0d1c0a4a
 +                                      "DcSetPullPhase(context, DcPullPhase::Idle); return true; }"));
 +}
 +
++// Reviews I2: the wait slept with the trash list as the camp did. A pull that begins with him far away is asked about
++// too.
++TEST(DcRoundWaitWiringTest, TheWaitAsksForHisRoomAsTheCampDoes)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    std::string const waits =
++        SourceText::Between(live, "bool DcBossRoundLive::HasToWait(", "bool DcBossRoundLive::CanWaitHere(");
++    std::string const here =
++        SourceText::Between(live, "bool DcBossRoundLive::CanWaitHere(", "bool DcBossRoundLive::OwnsWait(");
++    std::string const owns =
++        SourceText::Between(live, "bool DcBossRoundLive::OwnsWait(", "bool DcBossRoundLive::Waiting(");
++    EXPECT_TRUE(SourceText::Has(waits, "std::optional<RoomBoss> const room = Room(bot, ctx); "
++                                       "if (!room) return false;"));
++    EXPECT_TRUE(SourceText::Has(here, "std::optional<RoomBoss> const room = Room(bot, ctx); return !room || "));
++    EXPECT_TRUE(SourceText::Has(owns, "return DcSettings::GetBool(bot, \"RoomClearWaitForRound\") && "
++                                      "Room(bot, ctx).has_value();"));
++}
++
 +// Review M8: a path search on every step of a wait of up to 87s.
 +TEST(DcRoundWaitWiringTest, TheCampStaysWhileTheTankWaitsForItsPack)
 +{
@@ -1563,7 +1578,24 @@ index 00000000..0d1c0a4a
 +                                      "pull.roundWait.Waiting(now);"));
 +    EXPECT_TRUE(SourceText::Has(pull, "return false; pull.roundWaitPack = pack->GetGUID();"));
 +    EXPECT_TRUE(SourceText::Has(pull, "if (keepsCamp(trash)) pull.TouchCampOwnership(now); else if "));
-+    EXPECT_TRUE(SourceText::Has(pull, "else if (keepsCamp(trash)) { camped = pull.camp;"));
++    EXPECT_TRUE(SourceText::Has(pull, "bool keptCamp = !roomLane && keepsCamp(trash);"));
++    EXPECT_TRUE(SourceText::Has(pull, "else if (keptCamp) { camped = pull.camp;"));
++}
++
++// Review N3: by the end of the wait the camp is as old as the wait, and other packs have moved.
++TEST(DcRoundWaitWiringTest, TheKeptCampIsSearchedForOnceMoreBeforeTheForming)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    std::string const go = SourceText::Between(
++        pull, "if (!roomLane && waitForRound(trash, bot->GetPosition(), false)) return true;",
++        "DcSetPullPhase(context, DcPullPhase::Forming);");
++    EXPECT_TRUE(SourceText::Has(go, "if (keptCamp) if (std::optional<Position> const anew = "
++                                    "DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius, maxDrag, "
++                                    "newClearance, newDrag)) { pull.PublishCamp(*anew, now); "
++                                    "clearance = newClearance; drag = newDrag; keptCamp = false; }"));
++    // The plan line doesn't call an old camp clear.
++    EXPECT_TRUE(SourceText::Has(pull, "roomLane ? \" | straight room-clear lane\" "
++                                      ": keptCamp ? \" | camp kept, clearance unknown\" : \"\");"));
 +}
 diff --git a/t/replay_pull.cpp b/t/replay_pull.cpp
 index 1e4deb7a..bf0ab8cb 100644
