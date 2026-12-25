@@ -15,12 +15,15 @@
 // Caverns). Is a self-res beside him held, and is everybody raised from outside his way, or the party brought to the
 // entrance?
 // This part knows his round, the five cases and the order of the steps. The world side is Runtime/DojoPatrolRez.cpp.
-//   waiting    until his room is clear, he walks his round and nobody fights
-//   gathering  the run paused, the party set down at WaitAt, outside his disc
+//   waiting    until the run is on, all five are there and well, and nobody fights
+//   gathering  the run paused, the packs on the entrance's side taken away, the party set down at WaitAt, outside his
+//              disc. Left to clear his room, parties pulled him out of a pack's fight in four runs of ten.
 //   ready      until he is as far from the case's spot as the case wants
 //   striking   the run goes on, and the case's member is put down at the spot and killed there
 //   watching   a line for each member and one for him, once a second
-// It changes nothing about how the party raises. A case that can't be set up ends as failed, with the reason.
+// It changes nothing about how the party raises. Whoever is set down alive within 20 yd of him is noticed before the
+// blow, so H is struck while he still has a few seconds to go to the spot. A case that can't be set up ends as failed,
+// with the reason.
 namespace Dojo::Patrol
 {
 using Fell::Spot;
@@ -42,6 +45,9 @@ std::optional<double> SecondsAway(std::vector<Node> const& round, Spot const& at
 // The spot's distance from his closed round; none without one.
 std::optional<double> PathYd(std::vector<Node> const& round, Spot const& spot);
 
+// Spawned as one of the packs between the entrance and the far side of his room. One of them walks past WaitAt.
+bool IsPack(std::vector<Node> const& round, uint32_t entry, Spot const& spawn);
+
 struct Setup
 {
     char const* name;
@@ -55,7 +61,7 @@ struct Setup
 Setup const* Find(std::string_view name);
 bool InPlace(Setup const& setup, std::optional<double> away);
 
-inline constexpr uint64_t WaitMs = 1800000;
+inline constexpr uint64_t WaitMs = 180000;
 inline constexpr uint64_t GatherMs = 15000;
 inline constexpr uint64_t ReadyMs = 180000;  // two rounds
 inline constexpr uint64_t StrikeMs = 12000;  // killat's own limit is 10 s
@@ -64,7 +70,9 @@ inline constexpr uint64_t PullMs = 5000;     // read on after the next pull
 struct Now
 {
     uint64_t ms = 0;
-    bool party = false;  // five bots of one group, together in the instance the case began in
+    bool anybody = false;  // one of the five at least is in the case's instance
+    bool party = false;    // all five are
+    bool runOn = false;    // dungeon-clear's run, neither off nor paused
     bool allAlive = false;
     bool anyFighting = false;
     bool bossAlive = false;
@@ -79,7 +87,7 @@ struct Now
 enum class Order : uint8_t
 {
     None,
-    Gather,  // pause the run, set everybody down at WaitAt
+    Gather,  // pause the run, take the packs away, set everybody down at WaitAt
     Strike,  // let the run go on, kill the member at the spot
     End
 };
@@ -89,6 +97,7 @@ class Drive
 public:
     explicit Drive(Setup const& setup) : setup(&setup) { }
     Order See(Now const& now);
+    void Fail(char const* reason) { End("failed", reason); }  // the world side could not do what it was told
     char const* State() const { return state; }
     char const* Why() const { return why; }
 

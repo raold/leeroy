@@ -12,6 +12,8 @@ namespace Dojo::Patrol
 namespace
 {
 constexpr double StepYd = 0.05;
+constexpr double PackYd = 150.0;
+constexpr std::array<uint32_t, 5> Packs{ 39708, 39978, 39980, 39982, 39985 };
 
 // The three recorded bodies of B's failed gate and its controls, a place no cast from outside his disc reaches, and a
 // node of his round.
@@ -103,6 +105,12 @@ std::optional<double> PathYd(std::vector<Node> const& round, Spot const& spot)
     return nearest;
 }
 
+bool IsPack(std::vector<Node> const& round, uint32_t entry, Spot const& spawn)
+{
+    std::optional<double> const yards = PathYd(round, spawn);
+    return yards && *yards < PackYd && std::find(Packs.begin(), Packs.end(), entry) != Packs.end();
+}
+
 Setup const* Find(std::string_view name)
 {
     for (Setup const& setup : Setups)
@@ -140,7 +148,7 @@ Order Drive::See(Now const& now)
         return Order::None;
     if (in("watching"))
     {
-        if (!now.party)
+        if (!now.anybody)
             return End("done", "party_gone");
         if (setup->untilPull && now.bossFighting && !pulled)
             pulled = now.ms;
@@ -149,32 +157,35 @@ Order Drive::See(Now const& now)
     }
 
     // Up to the blow anything that isn't the case ends it.
-    if (!now.party)
-        return End("failed", "party_gone");
     if (!now.bossAlive)
         return End("failed", "boss_gone");
     if (now.bossFighting)
         return End("failed", "boss_pulled");
+    if (in("waiting"))
+    {
+        if (passed >= WaitMs)
+            return End("failed", "party_not_ready");
+        if (!now.party || !now.runOn || now.anyFighting || !now.allAlive)
+            return Order::None;
+        return now.member ? Enter("gathering", now.ms, Order::Gather) : End("failed", "no_member");
+    }
+    if (!now.party)
+        return End("failed", "party_gone");
     if (in("striking"))
     {
         if (now.killed)
             return Enter("watching", now.ms, Order::None);
         return passed >= StrikeMs ? End("failed", "no_death") : Order::None;
     }
-    if (in("waiting"))
-    {
-        if (passed >= WaitMs)
-            return End("failed", "room_not_clear");
-        if (!now.roomClear || now.anyFighting || !now.allAlive)
-            return Order::None;
-        return now.member ? Enter("gathering", now.ms, Order::Gather) : End("failed", "no_member");
-    }
     if (!now.allAlive)
         return End("failed", "member_dead");
     if (in("gathering"))
     {
-        if (!now.gathered)
-            return passed >= GatherMs ? End("failed", "not_gathered") : Order::None;
+        if (!now.gathered || !now.roomClear)
+        {
+            char const* reason = now.roomClear ? "not_gathered" : "room_not_clear";
+            return passed < GatherMs ? Order::None : End("failed", reason);
+        }
         Enter("ready", now.ms, Order::None);
     }
     else if (passed >= ReadyMs)
