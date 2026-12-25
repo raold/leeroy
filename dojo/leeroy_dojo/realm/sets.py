@@ -1147,7 +1147,7 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
                   sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
                   left=_left(table, state), paused=None, void_error=void_error, judged_by=judged_by,
-                  merges=basis.merges(build, judged_by))
+                  merges=basis.merges(build, judged_by), rows=state.get("rows"))
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     if report["left"]:
@@ -1302,7 +1302,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
                   preflight=checked.preflight, overlay=state["overlay"], mode=state["mode"], paused=None,
                   void_error=None, judged_by=source["judge"],
-                  merges=basis.merges(source["revisions"]["source"], source["judge"]))
+                  merges=basis.merges(source["revisions"]["source"], source["judge"]), rows=state["rows"])
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)
