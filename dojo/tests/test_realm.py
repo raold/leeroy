@@ -269,6 +269,23 @@ class RulesTest(unittest.TestCase):
                     wanted = {k: v for k, v in rules[name].training.items() if k == key}
                     self.assertEqual(conf.parse(conf.render(dist, wanted))[key], "0")
 
+    def test_every_training_world_writes_each_slow_tick_with_its_time_to_a_file_of_its_own(self):
+        """The core writes a tick over MinRecordUpdateTimeDiff (100 ms) at most once in RecordUpdateTimeDiffInterval
+        (stock 5 minutes), and Server.log has no times: a gate could neither count the slow ticks of a seed nor say
+        what else ran at that moment (PM ruling 2026-12-24). Server.log itself, which the judges read, gets no prefix."""
+        for overlay in (None, *json.loads(RULES.read_text(encoding="utf-8"))["overlays"]):
+            with self.subTest(overlay=overlay):
+                world = conf.load_rules(RULES, overlay)["worldserver.conf"].training
+                self.assertEqual(world.get("RecordUpdateTimeDiffInterval"), "1")
+                kind, level, flags, name, mode = world["Appender.Ticks"].split(",")
+                # AppenderFile: type 2; flag 1 is the time before each line; "a" keeps the earlier seeds over a restart.
+                self.assertEqual((kind, flags, name, mode), ("2", "1", "Ticks.log", "a"))
+                self.assertGreaterEqual(int(level), 4)  # UpdateTime.cpp writes at INFO
+                self.assertEqual(world["Logger.time.update"], "4,Ticks")
+                routed = [k for k, v in world.items() if k.startswith("Logger.") and "Ticks" in v]
+                self.assertEqual(routed, ["Logger.time.update"])
+                self.assertNotIn("Appender.Server", world)
+
     def overlay_rules(self, overlays) -> Path:
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -447,7 +464,7 @@ class LogProvisionTest(unittest.TestCase):
             rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
             rules = conf.load_rules(rules_file)["worldserver.conf"]
             logging_keys = {"Appender.DungeonClear", "Logger.playerbots.dungeonclear",
-                            "Appender.WormRoute", "Logger.playerbots.toc_worm"}
+                            "Appender.WormRoute", "Logger.playerbots.toc_worm", "Appender.Ticks"}
             values = {**dict.fromkeys(rules.isolation, ""), **rules.ordinary,
                       **{k: v for k, v in rules.training.items() if k not in logging_keys}}
             original = "".join(f'{key} = "{value}"\n' for key, value in values.items())
@@ -467,6 +484,7 @@ class LogProvisionTest(unittest.TestCase):
                     # AzerothCore LogCommon.h: ERROR=2, INFO=4, DEBUG=5.
                     self.assertEqual(actual["Appender.WormRoute"], "2,5,1,WormRoutes.log,w")
                     self.assertEqual(actual["Logger.playerbots.toc_worm"], "5,WormRoute")
+                    self.assertEqual(actual["Appender.Ticks"], "2,4,1,Ticks.log,a")
                     self.assertEqual(actual["Logger.playerbots"], "4,Console Playerbots")
                     self.assertEqual(conf.check(rules, actual, conf.parse(original)), [])
                     for key in logging_keys:
@@ -498,7 +516,7 @@ class LogProvisionTest(unittest.TestCase):
             rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
             rules = conf.load_rules(rules_file, "dungeon-gate-pulltrace")["worldserver.conf"]
             logging_keys = {"Appender.DungeonClear", "Logger.playerbots.dungeonclear", "Logger.playerbots.dungeonclear.pull",
-                            "Appender.WormRoute", "Logger.playerbots.toc_worm"}
+                            "Appender.WormRoute", "Logger.playerbots.toc_worm", "Appender.Ticks"}
             values = {**dict.fromkeys(rules.isolation, ""), **rules.ordinary,
                       **{k: v for k, v in rules.training.items() if k not in logging_keys}}
             original = "".join(f'{key} = "{value}"\n' for key, value in values.items())

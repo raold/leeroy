@@ -1726,6 +1726,67 @@ What the stimuli build on:
     `watcher` (whether the spot was chosen against it);
   - `engaged_refs` counts every combat reference, so a combat flag with nobody listed shows as such.
 
+### A fall through the floor, and a death at a chosen spot
+
+Every five-man run is watched for members that fall through the floor (`src/Runtime/DojoFellWatch.cpp`;
+`src/Lib/DojoFell.h` says what counts as a fall). A member is read once a second, and three lines come of it:
+
+```text
+dojo_fell       instance= map= player=<guid> x= y= z= from_x= from_y= from_z= off_ms= dead=0|1 move= move_off=
+dojo_under      the same fields, then ground_z=<height>|na
+dojo_fell_watch instance= map= player= from_ms= to_ms= readings= gap_ms= blind_ms=
+```
+
+- **`dojo_fell`:** off the navmesh and more than 30 yd under the place it last stood on it. `from_*` is that place,
+  `off_ms` the time since, `move` the last action it ran there and `move_off` the last one at the first reading off it.
+- **`dojo_under`:** the same at 8 yd, since a member that walks back up, or is brought back, often never gets to 30.
+  `ground_z` is the ground the map data shows about the spot: a ledge without a navmesh is no fall.
+- Both need two readings in a row, or one of a dead member, and come once until the member stands on a floor again.
+- **`dojo_fell_watch`:** one per member and stay, at the reading after it left the instance: from when to when (unix ms) it
+  was read, how often, the longest time between two readings, and the longest time without one that could tell (no floor
+  known yet, or carried). Without this line nobody watched, and no `dojo_fell` line means nothing.
+
+The lines only report. No dungeon's judge reads them, and they change nothing in a run. `realm/falls.py` holds the falls
+bar and its limits for the gate that asks for zero falls. It takes the number of runs the gate should have, and fewer are
+no data. A ledge is judged from one moment, so a person reads every ledge the bar names.
+
+**What stays unseen.** Members sink at walking speed, about 7 yd/s (calculated over every phase of the one-second clock):
+- a member that keeps sinking has its `dojo_under` line after 2.2 to 3.7 s where nothing lies under the floor, as under
+  Rom'ogg's room. If a regroup, a raise, the way out of the instance or the run's end comes first, there is no line;
+- where a second floor lies under the first, it stands on that one while it sinks past, and the count starts again. So
+  under Karsh, 24 yd over a real floor (z 72), it gets no line within 6 s, and 7.6 s at the latest. In the Throne of the
+  Tides a pool does the same 8 to 40 yd under about 440 yd2 of floor, out of 2.8 million;
+- a member that walks back up by itself within about 1.5 s is never seen, from 3 s on always;
+- one that stays or dies less than about 8 yd down (13 yd at worst, because a floor up to 5 yd away still counts as its
+  floor) gets no line;
+- a member that lands on a lower floor stands on it. The ground under Blackrock Caverns has a navmesh in 8 of its map's
+  9 tiles, all but the one of Rom'ogg's room, and so has the ground under the Throne of the Tides and the Temple of the
+  Jade Serpent. A member put down there at once, instead of sinking past the marks, gets no line. Use the bar in another
+  room or dungeon only with that in mind;
+- ground, steep ground and water count as a floor, slime and magma don't. A sheet of slime lies 25 yd under Rom'ogg's
+  room and hid falls over it for 6 to 8 s; at the Throne's entrance the navmesh has nothing but water;
+- water excuses nobody: the core knows of swimming only from a client's movement, and a bot has none. A bot that dives
+  more than 8 yd under its last floor gets a line.
+
+`dojo killat start <instance> <name> <x> <y> <z>` puts one bot down at a spot and, once it stands there, kills it without
+an attacker and without wear on its gear. It takes only a playerbot nobody plays, alive, of the party in the five-man
+instance the command names, and leaves the self-res it has. Each step is written before it happens:
+
+```text
+dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [dead= spirit= self_res=<spell>] [why=]
+```
+
+`struck` says what came of it; `spirit=1` is a priest in Spirit of Redemption, who isn't dead yet. A run with any of these
+lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
+killat status` says `state=idle|placing|done|failed` and why it failed.
+
+**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
+priest. In Spirit of Redemption one isn't dead yet, and the control says no.
+- One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
+  `dojo_under` line whose `ground_z` is that ground.
+- One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
+  must not lie under its feet.
+
 ### Throne of the Tides gate: the judge
 
 `realm/tott.py` judges the Throne of the Tides gate from its pre-registered bars, G1-G12 and the checklist C1-C7, the
@@ -2498,7 +2559,12 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
-lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
+lines: every gate reading lines is no data for it, and the report counts each reason. A run in which the harness killed a
+member (`dojo_killat` names its instance anywhere in the log, a failed try too) leaves its record out as well, so it is
+neither a clear nor a wipe nor a death for any gate, nor a lost run for the early stop, timed out or crashed or not; only
+a caller that asks for such runs (`killat_expected`) reads them. A torn `dojo_killat` line, or two in one, may be any
+run's, so it counts against every run of its session; and one in an instance no record names may be a crashed run's.
+The stimuli come from the newest `realm brc-stim` report of the same build that
 finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
 when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
 older report never stands in. S5's
@@ -2825,7 +2891,16 @@ cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). `Playerbots.Comma
 address, and worlds would share it; an instance provisioned before that rule
 fails the preflight until `provision --configs-only --only
 modules/playerbots.conf` rewrites its config), and `MaxCoreStuckTime = 0` keeps
-a suspended world from ending itself on resuming. Gameplay keys
+a suspended world from ending itself on resuming. Every world tick over 100 ms is
+written with its time to the instance's `logs/Ticks.log`, five lines each, and no
+longer to `Server.log`: the stock core writes one in 5 minutes at most, without a
+time (`RecordUpdateTimeDiffInterval = 1`, `Appender.Ticks`, `Logger.time.update`; an
+instance provisioned before that rule fails the preflight until `provision
+--configs-only --only worldserver.conf` rewrites its config, with the world stopped.
+That file belongs to a gate's build, so never do it between a gate's stimuli and its
+last set). A session's copy in the run's folder holds its own ticks only, and an empty one
+says that none was slow. A world that was suspended writes its whole pause as one tick when
+it goes on. Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
 other key must equal its `.dist` value and every `.dist` key must be present
 so no compiled-in default can differ unseen. The preflight enforces the rules
