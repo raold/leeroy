@@ -1345,7 +1345,7 @@ int main()
         expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
                            { return run.steps.empty() && run.moves.size() == 1; }),
                "to its searched spot, never by the old step-out, and once");
-        expect(outerAI.delay == 300 && outer.m_Events.events.empty(), "a bot outside the blast doesn't wait for a search");
+        expect(outerAI.delay == 300 && outer.m_Events.events.empty(), "one outside the blast doesn't wait for a search");
     }
     {
         // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in
