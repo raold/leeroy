@@ -394,6 +394,11 @@ exit "${FAIL_CONSOLE:-0}"
     def test_gitattributes_is_an_allowed_path(self):
         self.assertIn("allowed paths", self.run_release("--dry-run", self.attributes))
 
+    def test_the_picker_goes_in_a_mind_release(self):
+        commit = self.publish({"picker/leeroy_picker/text.py": "picker\n"})
+        self.assertIn("allowed paths", self.run_release("--dry-run", commit))
+        self.original()
+
     def test_merge_and_single_success(self):
         output = self.run_release(self.merge, self.single)
         self.assertEqual((self.root / "mind/feature.py").read_text(), "feature\n")
