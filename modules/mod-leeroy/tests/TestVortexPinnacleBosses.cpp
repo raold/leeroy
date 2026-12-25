@@ -502,8 +502,8 @@ LEEROY_TEST(VortexPinnacleBosses_StormsEdgeSurvivesAKickedBolt)
 }
 
 // A cast that starts leaves the other due events queued until it ends, as BossAI::UpdateAI does. Run on, and an event
-// due in the same tick is refused but spent: a breath would cost Altairus his next wind for 20 s or more.
-// Asaad's loop is not here: his one long cast, Chain Lightning, never falls due with another event.
+// due in the same tick is refused but spent: a breath would cost Altairus his next wind for 20 s or more, and after a
+// stalled tick Asaad's Chain Lightning would cost him a star.
 LEEROY_TEST(VortexPinnacleBosses_EventsWaitForACast)
 {
     struct Loop
@@ -515,6 +515,7 @@ LEEROY_TEST(VortexPinnacleBosses_EventsWaitForACast)
     Loop const loops[] = {
         { "Ertan.cpp", "struct boss_grand_vizier_ertan ", "while (uint32 eventId = events.ExecuteEvent())" },
         { "Altairus.cpp", "struct boss_altairus ", "while (uint32 eventId = events.ExecuteEvent())" },
+        { "Asaad.cpp", "struct boss_asaad ", "while (uint32 eventId = events.ExecuteEvent())" },
         { "Trash.cpp", "struct npc_vp_young_storm_dragon ", "while (uint32 eventId = _events.ExecuteEvent())" },
     };
     std::string const recheck = "if(me->HasUnitState(UNIT_STATE_CASTING))return;}";

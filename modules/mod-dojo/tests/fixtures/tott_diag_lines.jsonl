@@ -10,6 +10,8 @@
 {"kind": "release", "fields": {"ms": 119990, "enslaved": 4101, "held_ms": 3000, "hp": 100.0, "max": 31500, "alive": 1, "by": 0, "by_role": "-", "cut": 1}, "line": "dojo_tott_r8_release ms=119990 enslaved=4101 held_ms=3000 hp=100.00 max=31500 alive=1 by=0 by_role=- cut=1"}
 {"kind": "damage", "fields": {"ms": 22240, "enslaved": 4103, "by": 4104, "role": "d", "amount": 5120, "hits": 7}, "line": "dojo_tott_r8_damage ms=22240 enslaved=4103 by=4104 role=d amount=5120 hits=7"}
 {"kind": "damage", "fields": {"ms": 22240, "enslaved": 4103, "by": 17379391646331830563, "role": "x", "amount": 880, "hits": 2}, "line": "dojo_tott_r8_damage ms=22240 enslaved=4103 by=17379391646331830563 role=x amount=880 hits=2"}
+{"kind": "after", "fields": {"ms": 37240, "enslaved": 4103, "after_ms": 15000, "alive": 1, "low_hp": 31.25, "lost": 4200, "party": 1800}, "line": "dojo_tott_r8_after ms=37240 enslaved=4103 after_ms=15000 alive=1 low_hp=31.25 lost=4200 party=1800"}
+{"kind": "after", "fields": {"ms": 64100, "enslaved": 4104, "after_ms": 2100, "alive": 0, "low_hp": 0.0, "lost": 10956, "party": 10956}, "line": "dojo_tott_r8_after ms=64100 enslaved=4104 after_ms=2100 alive=0 low_hp=0.00 lost=10956 party=10956"}
 {"kind": "case", "fields": {"case": "nazjar", "held": 0}, "line": "dojo_tott_diag_case case=nazjar held=0"}
 {"kind": "case", "fields": {"case": "nazjar", "held": 1}, "line": "dojo_tott_diag_case case=nazjar held=1"}
 {"kind": "case", "fields": {"case": "ghursha", "held": 0}, "line": "dojo_tott_diag_case case=ghursha held=0"}

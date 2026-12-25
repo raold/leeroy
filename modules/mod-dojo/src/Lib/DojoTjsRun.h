@@ -83,6 +83,9 @@ inline constexpr uint64_t StreakGapMs = 1500;
 // C5's Mari windows (A20): Bubble Burst within 7 s of the fourth water, 106062 gone within 2 s of its cast's end.
 inline constexpr uint64_t BurstWindowMs = 7000;
 inline constexpr uint64_t BubbleGoneMs = 2000;
+// Bubble Burst's cast time, and the latest a recast starts after the first start: one cut in the 4 s, then 1 s.
+inline constexpr uint64_t BurstCastMs = 4000;
+inline constexpr uint64_t BurstRecastMs = 5000;
 // C2: Liu comes at the 17th courtyard kill (Minions of Doubt and Lesser Shas).
 inline constexpr uint32_t CourtyardKills = 17;
 
@@ -239,6 +242,7 @@ private:
         uint32_t waters = 0;
         std::optional<uint64_t> water4;
         std::optional<uint64_t> burstStart;
+        std::optional<uint64_t> burstLast;  // its latest start: a burst that is cut is cast again
         std::optional<uint64_t> burstEnd;
         std::optional<uint64_t> bubbleGone;
         bool bubble = false;

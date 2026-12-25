@@ -8,7 +8,9 @@
 //                  gossip back, taken again, and phase 2 again.
 //   quickkill      S3: one boss killed two seconds into its pull (Ghur'sha's: Erunak let go; Ozumat's: his phase 3,
 //                  killed by his beaten blow), with each of its PlayerAuras on the fixture at the kill, the fixture
-//                  then out of every live hazard, and the four bosses' auras he still has one second later.
+//                  then out of every live hazard, and the four bosses' auras he still has one second later. Ozumat's
+//                  also proves that he and his sappers don't heal themselves: a sapper's health is halved and read
+//                  3 s later, before the sappers die, and so is his, before his kill, which comes that second later.
 //   elevator       S6: four playerbots grouped under the fixture 30 yd behind it, the up trigger taken as a client
 //                  takes it, and each member's way up watched.
 //   restart-prep   S2: Naz'jar killed and the defense system used as a client uses it, then the fixture logged out
@@ -92,8 +94,8 @@ constexpr uint32 EnterMs = 30000;        // the far teleport into map 643
 constexpr uint32 SettleMs = 3000;        // at a spot, before a reading
 constexpr uint32 ForceAfterMs = 3000;    // a pull nobody answered by proximity is forced
 constexpr uint32 EngageWaitMs = 10000;   // the boss in its fight after the pull
-constexpr uint32 PhaseTwoMs = 110000;    // Neptulon's phase 2 comes 96 s after his start, Ozumat 3 s and the sappers
-                                         // 4.5 s into it
+constexpr uint32 PhaseTwoMs = S::PhaseTwoWaitMs;  // Neptulon's phase 2 comes 96 s after his start, Ozumat 3 s and the
+                                                  // sappers 4.5 s into it
 constexpr uint32 PhaseThreeMs = 30000;   // Ozumat attackable about 11 s after the third sapper died
 constexpr uint32 WipeMs = 5000;          // his encounter failed after the fixture's death (checked 100 ms on)
 constexpr uint32 UlthokReadyMs = 20000;  // his intro: summoned, home, a roar, ready about 8 s after the summon
@@ -199,6 +201,14 @@ uint32 UlthokTrigger()
     return 0;
 }
 
+// S3's proof for one unit: its health halved, then read S::RegenReadMs later.
+struct Regen
+{
+    ObjectGuid unit;
+    uint32 maxHealth = 0, half = 0, halvedAt = 0;
+    bool done = false;
+};
+
 // The creature of a spawn in this instance: the object stays when it dies or despawns with a respawn time.
 Creature* Spawned(Map* map, ObjectGuid::LowType spawnId)
 {
@@ -236,6 +246,12 @@ Creature* ByData(Map* map, uint32 type)
 }
 
 Creature* Neptulon(Map* map) { return Loaded(map, Table().neptulon.front()); }
+
+bool OzumatAlive(Map* map)
+{
+    Creature* ozumat = ByData(map, L::DATA_OZUMAT);
+    return ozumat && ozumat->IsInWorld() && ozumat->IsAlive();
+}
 
 // Door 4's wing: the sentries, the corruptions and the door, whose grids nothing else loads from where the fixture
 // stands.
@@ -457,8 +473,8 @@ struct Trial
     json facts = json::object();
     uint32 elapsed = 0, phaseMs = 0, instance = 0;
     bool active = false, cleanup = false, entered = false;
-    // S1
-    bool wiped = false;
+    // S1: the fixture's death is behind him, and Ozumat was still alive as the second attempt started
+    bool wiped = false, leftOver = false;
     uint64 wipedMs = 0;
     std::optional<uint64> gossipBackMs;
     // S1 and S3's Ozumat: Neptulon's settle, counted from the tick he was loaded or seen back, and his start
@@ -471,6 +487,7 @@ struct Trial
     bool forced = false, summoned = false;
     uint32 ulthokTrigger = 0;
     std::optional<uint64> sappersUpMs;
+    Regen sapperRegen, ozumatRegen;
     // S6
     std::vector<ObjectGuid> party;
     ObjectGuid partyGroup;
@@ -562,7 +579,8 @@ struct Trial
         failure.clear(); lines.clear(); notes.clear();
         facts = json::object();
         elapsed = instance = 0;
-        cleanup = wiped = forced = summoned = mgrAdded = false;
+        cleanup = wiped = leftOver = forced = summoned = mgrAdded = false;
+        sapperRegen = ozumatRegen = Regen();
         wipedMs = 0;
         gossipBackMs.reset();
         clock = S::QuickKill();
@@ -765,6 +783,26 @@ struct Trial
             neptulon->SetFullHealth();
     }
 
+    // S1's line, from whichever tick settles the second attempt.
+    void WipeLine(bool phase2)
+    {
+        Line(Dojo::Tott::FormatWipeStim(S::GossipBackMs(wipedMs, gossipBackMs, elapsed), phase2, leftOver));
+        Phase("cleanup");
+    }
+
+    // Neptulon's attempt did not start or did not last. Before S1's wipe, and in S3, nothing is tested yet: a setup
+    // fault. After it, a second attempt that works is what S1 tests, so its failing line is written.
+    void Undone(std::string_view why)
+    {
+        if (start.kind != S::Kind::Wipe || !wiped)
+        {
+            Fail(why);
+            return;
+        }
+        facts["second_attempt"] = why;
+        WipeLine(false);
+    }
+
     // From Neptulon's start to the stimulus's own wipe or kill his encounter stays IN_PROGRESS while the fixture
     // lives. Out of it, the start was undone: named at once with the state it fell to (S::StartHeldFailure).
     bool StartHeld(Player* player, Map* map)
@@ -778,17 +816,17 @@ struct Trial
         facts["ozumat_state_after_start"] = S::EncounterStateName(encounter);
         facts["start_undone_phase"] = state;
         facts["start_undone_ms"] = elapsed - startedMs;  // from his start, whichever phase saw it undone
-        Fail(why);
+        Undone(why);
         return false;
     }
 
     // S1 and S3's Ozumat: beside Neptulon, then his gossip as a client opens and picks it, once he has settled: his
     // first Update after his load (Loaded) or his return runs his Reset, which would set a start before it back
-    // (S::GossipSettled, from the tick he was loaded or seen back). The phase fails at once if he is not alive.
+    // (S::GossipSettled, from the tick he was loaded or seen back). The phase ends at once if he is not alive.
     void Gossip(Player* player, Map* map)
     {
         Creature* neptulon = Neptulon(map);
-        if (!neptulon || !neptulon->IsAlive()) { Fail("neptulon_missing"); return; }
+        if (!neptulon || !neptulon->IsAlive()) { Undone("neptulon_missing"); return; }
         if (First())
         {
             float x, y, z;
@@ -813,7 +851,8 @@ struct Trial
             if (item.Sender == GOSSIP_SENDER_MAIN && item.OptionType == NeptulonStart)
                 option = id;
         facts[tag + "_menu_items"] = menu.GetMenuItemCount();
-        if (!option) { Fail("neptulon_no_gossip"); return; }
+        if (!option) { Undone("neptulon_no_gossip"); return; }
+        leftOver = wiped && OzumatAlive(map);  // nobody has started the new attempt: he is the wiped one's
         WorldPacket select(CMSG_GOSSIP_SELECT_OPTION, 16);
         select << neptulon->GetGUID() << menu.GetMenuId() << *option;
         if (!Send(player, select, tag + "_select"))
@@ -821,7 +860,7 @@ struct Trial
         InstanceScript* script = ScriptOf(map);
         bool const started = script && script->GetBossState(L::DATA_OZUMAT) == IN_PROGRESS;
         facts[tag + "_started"] = started;
-        if (!started) { Fail("neptulon_not_started"); return; }
+        if (!started) { Undone("neptulon_not_started"); return; }
         startedMs = elapsed;
         Phase(start.kind == S::Kind::Wipe ? "phase2" : "sappers");
     }
@@ -832,32 +871,36 @@ struct Trial
         KeepWhole(player, map);
         if (!StartHeld(player, map))
             return;
-        Creature* ozumat = ByData(map, L::DATA_OZUMAT);
-        bool const reached = ozumat && ozumat->IsInWorld() && ozumat->IsAlive();
-        if (!reached && phaseMs < PhaseTwoMs)
-            return;
+        bool const alive = OzumatAlive(map);
         if (wiped)
         {
+            S::PhaseTwo const again = S::PhaseTwoAgain(alive, phaseMs, leftOver);
+            if (again == S::PhaseTwo::Wait)
+                return;
             facts["phase2_again_ms"] = phaseMs;
-            Line(Dojo::Tott::FormatWipeStim(S::GossipBackMs(wipedMs, gossipBackMs, elapsed), reached));
-            Phase("cleanup");
+            WipeLine(again == S::PhaseTwo::Reached);
             return;
         }
-        if (!reached) { Fail(S::WipeFailure(false, false)); return; }
+        if (!alive && phaseMs < PhaseTwoMs)
+            return;
+        if (std::string_view why = S::WipeFailure(alive); !why.empty()) { Fail(why); return; }
         facts["phase2_ms"] = phaseMs;
-        Unit::Kill(ozumat, player);  // the wipe: the instance fails the attempt with no player alive
+        Creature* ozumat = ByData(map, L::DATA_OZUMAT);
+        Unit::Kill(ozumat, player);  // the wipe: the instance fails the attempt with nobody alive
         wipedMs = elapsed;           // S1's clock starts at his death, not at the FAIL it causes
         Phase("wipe");
     }
 
+    // The attempt failed, or not in its time: S1 goes on either way, and a Neptulon who never offers his gossip again
+    // reads the whole wait.
     void Wipe(Player* player, Map* map)
     {
         InstanceScript* script = ScriptOf(map);
         bool const failed = script && script->GetBossState(L::DATA_OZUMAT) == FAIL;
         if (!failed && phaseMs < WipeMs)
             return;
-        if (!failed) { Fail(S::WipeFailure(true, false)); return; }
         wiped = true;
+        facts["wipe_failed"] = failed;
         facts["wipe_fail_ms"] = phaseMs;
         if (!player->IsAlive())
         {
@@ -878,13 +921,35 @@ struct Trial
             Phase("neptulon");
             return;
         }
-        if (!S::GossipWaitOver(wipedMs, elapsed))
-            return;
-        Line(Dojo::Tott::FormatWipeStim(S::GossipBackMs(wipedMs, std::nullopt, elapsed), false));
-        Phase("cleanup");
+        if (S::GossipWaitOver(wipedMs, elapsed))
+            WipeLine(false);
     }
 
-    // S3's Ozumat: his three sappers, killed once all are summoned and he carries his Blight (S::SappersDue).
+    // S3: the unit's health halved, no more done to it, and read S::RegenReadMs later; its line is written there and
+    // then. True once it is.
+    bool ReadRegen(Regen& regen, Creature* unit, Dojo::Tott::RegenUnit which)
+    {
+        if (regen.done)
+            return true;
+        if (!regen.unit)
+        {
+            regen.unit = unit->GetGUID();
+            regen.maxHealth = unit->GetMaxHealth();
+            regen.half = regen.maxHealth / 2;
+            regen.halvedAt = elapsed;
+            unit->SetHealth(regen.half);
+            return false;
+        }
+        uint32 const ms = elapsed - regen.halvedAt;
+        if (ms < S::RegenReadMs)
+            return false;
+        regen.done = true;
+        Line(Dojo::Tott::FormatRegen(which, regen.maxHealth, regen.half, unit->GetHealth(), ms));
+        return true;
+    }
+
+    // S3's Ozumat: his three sappers, killed once all are summoned, he carries his Blight (S::SappersDue) and one of
+    // them has shown that it doesn't heal itself.
     void Sappers(Player* player, Map* map)
     {
         KeepWhole(player, map);
@@ -898,6 +963,9 @@ struct Trial
         for (Creature* c : found)
             if (c->IsAlive())
                 sappers.push_back(c);
+        auto const halved = std::find_if(sappers.begin(), sappers.end(),
+                                         [this](Creature* c) { return c->GetGUID() == sapperRegen.unit; });
+        if (sapperRegen.unit && !sapperRegen.done && halved == sappers.end()) { Fail("regen_unit_lost"); return; }
         if (sappers.size() < 3)
         {
             if (phaseMs >= PhaseTwoMs)
@@ -908,8 +976,10 @@ struct Trial
             sappersUpMs = elapsed;
         Creature* ozumat = ByData(map, L::DATA_OZUMAT);
         bool const blight = ozumat && ozumat->HasAura(OzumatBlight);
+        bool const read = ReadRegen(sapperRegen, halved == sappers.end() ? sappers.front() : *halved,
+                                    Dojo::Tott::RegenUnit::Sapper);
         S::SappersCall const call = S::SappersDue(blight, elapsed - *sappersUpMs);
-        if (call == S::SappersCall::Wait)
+        if (call == S::SappersCall::Wait || !read)
             return;
         facts["sappers_due_by"] = S::SappersCallName(call);
         facts["sappers_wait_ms"] = elapsed - *sappersUpMs;
@@ -988,11 +1058,25 @@ struct Trial
         if (ready) { Phase("beside"); return; }
         if (start.kind == S::Kind::Restart)
         {
-            Line(Dojo::Tott::FormatRestartStim(summoned, false));
+            Line(Dojo::Tott::FormatRestartStim(summoned, false, false));
             Phase("cleanup");
             return;
         }
         Fail("ulthok_not_ready");
+    }
+
+    // The boss to pull is gone. S2 tests that Ulthok is there after the restart, so that is its failing line; S3 has
+    // nothing to kill, a setup fault.
+    void NoBoss()
+    {
+        if (start.kind != S::Kind::Restart)
+        {
+            Fail("boss_missing");
+            return;
+        }
+        facts["boss_gone_in"] = state;
+        Line(Dojo::Tott::FormatRestartStim(summoned, false, forced));
+        Phase("cleanup");
     }
 
     // The boss a pull is for: S3's, or S2's Ulthok.
@@ -1013,7 +1097,7 @@ struct Trial
     void Beside(Player* player, Map* map)
     {
         Creature* boss = Target(map);
-        if (!boss || !boss->IsAlive()) { Fail("boss_missing"); return; }
+        if (!boss || !boss->IsAlive()) { NoBoss(); return; }
         float x, y, z;
         boss->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, boss->GetOrientation());
         player->NearTeleportTo(x, y, z, boss->GetAngle(x, y) + Pi);
@@ -1025,7 +1109,7 @@ struct Trial
     void Engage(Player* player, Map* map)
     {
         Creature* boss = Target(map);
-        if (!boss || !boss->IsAlive()) { Fail("boss_missing"); return; }
+        if (!boss || !boss->IsAlive()) { NoBoss(); return; }
         player->SetFullHealth();
         bool const engaged = InFight(boss, map, Which());
         if (!engaged && phaseMs < EngageWaitMs)
@@ -1042,7 +1126,7 @@ struct Trial
         if (start.kind == S::Kind::Restart)
         {
             facts["pull_ms"] = phaseMs;
-            Line(Dojo::Tott::FormatRestartStim(summoned, engaged));
+            Line(Dojo::Tott::FormatRestartStim(summoned, engaged, forced));
             Phase("cleanup");
             return;
         }
@@ -1141,6 +1225,8 @@ struct Trial
         moment.bossInFight = InFight(boss, map, start.boss);
         if (!moment.bossInFight) { Fail(S::KillFailure(moment)); return; }
         player->SetFullHealth();
+        if (start.boss == Boss::Ozumat && !ReadRegen(ozumatRegen, boss, Dojo::Tott::RegenUnit::Ozumat))
+            return;
         if (!clock.KillDue(elapsed))
             return;
         std::vector<uint32> const& spells = L::PlayerAuras(BossIndex(start.boss));
@@ -1304,7 +1390,12 @@ struct Trial
         facts["door4_open_at_prep"] = open;
         facts["corruptions_alive_at_open"] = LivingCorruptions(map);
         if (killed != Table().sentries.size()) { Fail("sentries_missing"); return; }
-        if (!open) { Fail("door4_not_opened"); return; }
+        if (!open)  // what S4 tests: its failing line now, since the prep's failure keeps the restart from it
+        {
+            Line(Dojo::Tott::FormatSentriesStim(false, LivingCorruptions(map)));
+            Fail("door4_not_opened");
+            return;
+        }
         float x, y, z;
         door->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, door->GetOrientation());
         player->NearTeleportTo(x, y, z, player->GetOrientation());
@@ -1432,7 +1523,9 @@ struct Trial
                 at.push_back(json{ { "guid", party[i].GetCounter() }, { "yards", bot->GetDistance(player) },
                     { "in_box", bot->IsInAreaTriggerRadius(up) } });
         facts["party_at_trigger"] = at;
-        facts["fixture_in_box_at_trigger"] = player->IsInAreaTriggerRadius(up);
+        bool const inBox = player->IsInAreaTriggerRadius(up);
+        facts["fixture_in_box_at_trigger"] = inBox;
+        if (std::string_view why = S::ElevatorFailure(elevator.Members(), inBox); !why.empty()) { Fail(why); return; }
         TakeTeleports();
         watching.store(true, std::memory_order_release);
         WorldPacket packet(CMSG_AREATRIGGER, 4);
@@ -1443,7 +1536,8 @@ struct Trial
         Phase("watch");
     }
 
-    // Each member's last teleport before it is up, seen outside the box after the leader went up, and its arrival.
+    // Each member's last teleport before it is up, seen outside the box after the leader went up, and its arrival. A
+    // leader the trigger left below is a reading too: the elevator does not work, and nobody is up.
     void Watch(Player* player)
     {
         AreaTrigger const* up = sObjectMgr->GetAreaTrigger(ElevatorUp);
@@ -1452,13 +1546,9 @@ struct Trial
             if (t.map == L::MapId && std::find(party.begin(), party.end(), t.guid) != party.end())
                 elevator.Teleported(t.guid.GetRawValue(), S::Point{ t.x, t.y, t.z }, top, leader);
         bool const fixtureUp = S::Upstairs(player->GetPositionZ(), top.z);
+        bool const leaderLeft = !fixtureUp && phaseMs >= LeaderUpMs;
         if (fixtureUp)
             elevator.LeaderUp(elapsed);
-        else if (phaseMs >= LeaderUpMs)
-        {
-            Fail(S::ElevatorFailure(elevator.Members(), false));
-            return;
-        }
         for (std::size_t i = 0; i < party.size(); ++i)
         {
             Player* bot = Member(i);
@@ -1470,8 +1560,9 @@ struct Trial
             else if (fixtureUp && !bot->IsInAreaTriggerRadius(up))
                 elevator.Outside(guid);
         }
-        if (!fixtureUp || !elevator.Done(elapsed))
+        if (!leaderLeft && (!fixtureUp || !elevator.Done(elapsed)))
             return;
+        facts["leader_left_below"] = leaderLeft;
         watching.store(false, std::memory_order_release);
         json members = json::array();
         for (S::ElevatorWatch::Fact const& fact : elevator.Facts())

@@ -27,6 +27,10 @@ from .ra import RaError
 LEEROY = "modules/mod_leeroy.conf"
 ABORT_WAIT_S = 60
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
+CARRY, CARRY_MAX = re.compile(r"[0-9]+(?:,[0-9]+)*"), 500  # the characters a native's command may well take
+# What a native writes to Server.log under log_tags: once as each stimulus starts, and once on every way out of it, an
+# abort and a failed cleanup too, before its status reads the end.
+MARK = re.compile(r"(?:^|\s)dojo_stim_mark token=(\S+) at=(\S+)\s*$")
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,9 @@ class Dungeon:
     names_ends: bool = False  # the judge also takes endings_of(), and names in a verdict how a stimulus ended
     live_guards: bool = False  # the live realm read again between stimuli, fg_game's now() through each: either stops
     #                            the run, named, and the stimulus it caught is void, never judged
+    log_tags: tuple = ()  # the words the judge reads lines by: a stimulus's lines are then its span of its own boot's
+    #                       kept Server.log, the instance's lines among its own (log_span); () reads the native's alone
+    carry: bool = False  # the prep's facts.carry, numbers between commas, follows the instance in the restart's command
 
 
 def sql_path(layout, slug: str) -> Path:
@@ -192,16 +199,21 @@ def abort_past_deadline(client, label, token, case, d):
     raise world.WorldError(f"{label}: the stimulus ran past its deadline")
 
 
-def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None):
+def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None, carry=None):
     """One `dojo <key>` stimulus to its end, within `seconds` (the table's deadline when None). A refused start, a lost
     token, a deadline or an unproved cleanup raise: the fixture is then not known to be clean for the next one. A
     failure inside the stimulus (no line) does not. `guard`, read at each of its RA polls (design §2, r1 M-4), answers
-    why the run must stop: the stimulus is aborted, void."""
+    why the run must stop: the stimulus is aborted, void. `carry` is the prep's word, after the restart's instance."""
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
+    if d.log_tags:
+        case["log_lines"] = None  # unread until read_logs
+    if carry is not None:
+        case["carry"] = carry
     cases.append(case)
-    reply = client.command(f"dojo {d.key} start {name} {token}" + (f" {arg}" if arg is not None else ""))
+    reply = client.command(f"dojo {d.key} start {name} {token}" + "".join(f" {word}" for word in (arg, carry)
+                                                                          if word is not None))
     if f"dojo {d.key}: started" not in reply:
         case["refused"] = reply.strip()
         raise world.WorldError(f"{label}: the stimulus was refused: {reply.strip()}")
@@ -247,13 +259,68 @@ def prepared_instance(case):
     return instance
 
 
+def carried(case):
+    """The word a prep's facts hand to the restart, for a table that carries one."""
+    word = ((case.get("observation") or {}).get("facts") or {}).get("carry")
+    if type(word) is not str or len(word) > CARRY_MAX or not CARRY.fullmatch(word):
+        raise world.WorldError(f"{case['name']}: no sound word to carry over the restart")
+    return word
+
+
+def log_span(lines, token, tags, own):
+    """(one stimulus's lines in its boot's Server.log, None): those between its two marks with one of the tags, each
+    of its `own` among them, in order. Else (None, why): without them nothing says the span is whole."""
+    marks = [(i, m[2]) for i, m in enumerate(map(MARK.search, lines)) if m and m[1] == token]
+    if [at for _, at in marks] != ["start", "end"]:
+        return None, f"its marks in Server.log read {', '.join(at for _, at in marks) or 'none'}, not start, end"
+    span = lines[marks[0][0] + 1:marks[1][0]]
+    if any("dojo_stim_mark" in line for line in span):
+        return None, "another mark stands between its two in Server.log"
+    tag = re.compile(rf"(?:^|\s)(?:{'|'.join(map(re.escape, tags))})(?:\s|$)")
+    kept = [line for line in span if tag.search(line)]
+    rest = iter(kept)
+    if not all(any(f" {line}".endswith(f" {said}") for line in rest) for said in own):
+        return None, "Server.log lacks a line it reported"
+    return kept, None
+
+
+def unjudged(case):
+    """What a person reads of a stimulus whose log can't be used: why, and the lines its native reported."""
+    why = f"void: {case['void']}" if case.get("void") else "never read"
+    said = " | ".join((case.get("observation") or {}).get("lines") or [])
+    return f"{case['token']} {why}; it reported: {said or 'no line'}"
+
+
+def read_logs(out, begun, cases, tags):
+    """Each stimulus's lines from its own boot's kept Server.log, begun being each boot's directory and the number of
+    stimuli before it. One whose span can't be read is void; one void already or refused has none. Answers each void
+    with its reason and the lines its native reported: they aren't judged, for some of their fields may rest on the
+    log's, so a person reads them."""
+    voids = []
+    ends = [first for _, first in begun[1:]] + [len(cases)]
+    for (session, first), end in zip(begun, ends):
+        path = out / session / "Server.log"
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+        for case in cases[first:end]:
+            if case.get("void") or case.get("refused"):
+                continue
+            own = (case.get("observation") or {}).get("lines") or []
+            kept, why = log_span(lines, case["token"], tags, own)
+            case.update({"void": why} if why else {"log_lines": kept})
+            if why:
+                voids.append(unjudged(case))
+    return voids
+
+
 def stimuli_of(cases):
-    """Each stimulus's lines by name, as the judge reads them."""
+    """Each stimulus's lines by name, as the judge reads them. One whose log is still to be read has none yet: its
+    native's own lines alone would read as if the instance had written nothing."""
     out = {}
     for c in cases:
-        if c.get("void"):
+        if c.get("void") or c.get("log_lines", ()) is None:
             continue
-        out.setdefault(c["name"], []).extend((c.get("observation") or {}).get("lines") or [])
+        lines = c["log_lines"] if "log_lines" in c else (c.get("observation") or {}).get("lines") or []
+        out.setdefault(c["name"], []).extend(lines)
     return out
 
 
@@ -345,9 +412,11 @@ def run(layout, d, log=print):
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
                   native_logs={}, scope=d.scope)
     booted = []  # (session, boot time) of each boot whose native logs are not kept yet
+    begun = []  # (session, the stimuli before it) of every boot
 
     def boot(session):
         booted.append((session, time.time()))
+        begun.append((session, len(report["stimuli"])))
         if d.live_guards:
             world.start(layout, log=log, trace_ok=d.trace, ready=lambda: presence_again(layout, log, d))
         else:
@@ -365,9 +434,11 @@ def run(layout, d, log=print):
         report["fixture"] = prepared
         case = None
         for index, (session, stimuli) in enumerate(zip(d.session_names, d.sessions)):
-            instance = None
+            instance = carry = None
             if index:
-                instance = prepared_instance(case)
+                if any(arg == PREPARED for _, arg in stimuli):
+                    instance = prepared_instance(case)
+                    carry = carried(case) if d.carry else None
                 world.stop(layout, log=log)
                 keep_logs()
                 owner_offline(layout, log, d)
@@ -375,7 +446,8 @@ def run(layout, d, log=print):
             with world.ra(layout) as client:
                 for name, arg in stimuli:
                     case = run_stimulus(client, name, instance if arg == PREPARED else arg, out, report["stimuli"],
-                                        log, d, deadline_s(d, name, arg), guard=fg_game_busy if d.live_guards else None)
+                                        log, d, deadline_s(d, name, arg), guard=fg_game_busy if d.live_guards else None,
+                                        carry=carry if arg == PREPARED else None)
                     if d.live_guards and (why := guards_stop(layout, log, d)):
                         case["void"] = why
                         label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
@@ -395,6 +467,16 @@ def run(layout, d, log=print):
             except Exception as error:
                 report["logs_error"] = f"{type(error).__name__}: {error}"
         try:
+            voids = []
+            if d.log_tags:
+                try:
+                    voids = read_logs(out, begun, report["stimuli"], d.log_tags)
+                except Exception as error:  # the lines the natives reported are all there is of these
+                    voids = [f"{type(error).__name__}: {error}",
+                             *(unjudged(c) for c in report["stimuli"] if c.get("log_lines", ()) is None)]
+            if voids:
+                report["logs_error"] = "; ".join([*filter(None, [report.get("logs_error")]), *voids])
+                log(report["logs_error"])
             ends = (endings_of(report["stimuli"]),) if d.names_ends else ()
             judged = d.judge(stimuli_of(report["stimuli"]), *ends)
             report["gates"] = [asdict(g) for g in judged if g.name in d.gates]

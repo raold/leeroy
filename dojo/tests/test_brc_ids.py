@@ -12,6 +12,7 @@ from leeroy_dojo.realm import brc
 REPO = Path(__file__).resolve().parents[2]
 LIB = REPO / "modules" / "mod-dojo" / "src" / "Lib" / "DojoBrc.h"
 SCRIPTS = REPO / "modules" / "mod-leeroy" / "src" / "Dungeons" / "BlackrockCaverns"
+POLICY = REPO / "modules" / "mod-leeroy" / "src" / "Lib" / "LeeroyBrcPolicy.cpp"
 STRATEGY = REPO / "patches" / "mod-playerbots"
 
 # Each Id constant: the file it comes from and the name it has there.
@@ -44,6 +45,8 @@ SOURCES = {
     "CrepuscularVeil": ("Obsidius.cpp", "SPELL_CREPUSCULAR_VEIL"),
     "HeatWave": ("Karsh.cpp", "SPELL_HEAT_WAVE"),
     "Shadow": ("BlackrockCaverns.h", "NPC_SHADOW_OF_OBSIDIUS"),
+    "Cleave": ("Karsh.cpp", "SPELL_CLEAVE"),
+    "BeamSource": ("0092", "NPC_BRC_INVISIBLE_STALKER"),
 }
 BOSS_DATA = ("DATA_ROMOGG_BONECRUSHER", "DATA_CORLA_HERALD_OF_TWILIGHT", "DATA_KARSH_STEELBENDER", "DATA_BEAUTY",
              "DATA_ASCENDANT_LORD_OBSIDIUS")
@@ -112,6 +115,18 @@ class BrcIdsTest(unittest.TestCase):
         # 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs).
         found = re.findall(r"inline constexpr float BotDangerYards = (\d+)\.0f;", LIB.read_text(encoding="utf-8"))
         self.assertEqual([int(v) for v in found], [latest_value("SKULLCRACKER_SAFE")])
+
+    def test_a_post_stands_where_the_strategy_puts_it(self):
+        found = re.findall(r"inline constexpr float PostYards = (\d+)\.0f;", LIB.read_text(encoding="utf-8"))
+        self.assertEqual([int(v) for v in found], [latest_value("BEAM_POST_DISTANCE")])
+
+    def test_the_bosses_with_nothing_to_check_are_those_without_player_auras(self):
+        """Rule C (PM, 2026-12-24): G9 names a boss whose list is empty, whose quick kill's zero proves nothing."""
+        text = POLICY.read_text(encoding="utf-8")
+        block = text[text.index("PlayerAuras(std::uint32_t boss)"):]
+        rows = re.findall(r"^        \{([ \d,]*)\}", block[:block.index("return auras[")], re.MULTILINE)
+        self.assertEqual(len(rows), len(brc.BOSSES) + 1)  # the last for no such boss
+        self.assertEqual(brc.NOTHING_TO_CHECK, tuple(b for b, row in zip(brc.BOSSES, rows) if not row.strip()))
 
     def test_the_boss_order_is_the_judge_s_and_the_instance_s_encounter_numbers(self):
         self.assertEqual(lib_bosses(), brc.BOSSES)

@@ -119,6 +119,26 @@ export function refused(r) {
   return true;
 }
 
+// One read at a time. poll() does its own checks, then calls what this returns. That starts read(), which gives its
+// promise; with one still out it calls poll() again when that one ends, so the last answer drawn began after the last
+// ask. The flag is freed in finally: a failed read, or a throw while drawing, costs that read only. settled() runs
+// after a read that nothing was asked during. With no poll (null) an ask made while one is out is dropped, for a tab
+// whose own timer asks again within seconds.
+export function oneRead(poll, read, settled) {
+  var busy = false, again = false;
+  return function () {
+    if (busy) { again = true; return; }
+    var out = read();
+    busy = true;
+    again = false;
+    out.finally(function () {
+      busy = false;
+      if (again && poll) { poll(); }
+      else if (settled) { settled(); }
+    });
+  };
+}
+
 // A change: the answer's JSON with its status. An answer that is not JSON is the console's own
 // refusal (its gate: a 403 is the key's) or a failure, worded as such.
 export function post(path, body) {
