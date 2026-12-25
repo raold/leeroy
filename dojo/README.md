@@ -1414,8 +1414,9 @@ dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop end
 read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
 seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
 run in which that reading found a stall anywhere, so that it can find one at all. `dark_command_casts` (2026-12-25)
-counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of; it is
-`na` in a run without a kill of hers, and the judge doesn't read it either. `beam_on_player` counts Evolution
+counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of.
+`na` means that she wasn't killed, never that she cast none; whom the members fought in a lost pull is in its
+`dojo_brc_state` lines. The judge doesn't read it either. `beam_on_player` counts Evolution
 stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
@@ -1587,7 +1588,10 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
   own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the
   zealot did) or `over` (her fight). It is written once the beam is empty again, or at her pull's end; that is read up
-  to a second late, so a beam taken in the last two seconds reads `over`. It has no
+  to a second late, so a beam taken in the last two seconds reads `over`. That the line is there means over 15 s:
+  don't filter on `to_ms - from_ms`, since `from_ms` counts from the reading that saw her engage, up to a second late
+  (an opening stretch of 15.4 s can read 0 to 14900). A hitch of the server of a second or more also reads `taken`,
+  with nobody in the beam. It has no
   `boss=` field, for the same reason as the chain window's lines below.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is

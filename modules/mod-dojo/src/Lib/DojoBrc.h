@@ -501,7 +501,7 @@ struct MemberNow
     uint32_t target = 0;  // On::Trash: that mob's entry
     Spot at{};
 };
-// One of the two zealots Corla summons, kneeling or evolved. They are no trash: they have no spawn.
+// One of the zealots Corla summons (two, on heroic three), kneeling or evolved. They are no trash: they have no spawn.
 struct ZealotSeen
 {
     uint64_t guid;
