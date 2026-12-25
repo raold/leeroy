@@ -71,13 +71,21 @@ for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
 - **A cast in the way** is cut 3.9 s and 2.4 s before the end, only for a bot with something to use, and that bot
   decides at once.
 
-`Playerbots.BrcSkullcrackerDefenses = 0` turns all of it off. Three lines go to `Playerbots.log`:
+`Playerbots.BrcSkullcrackerDefenses = 0` turns all of it off. Three lines about it go to `Playerbots.log`, and a fourth,
+with the switch off too, tells how long a bot stood after its root dropped:
 
 | Line | When | Fields |
 |---|---|---|
 | `brc_defense_used` | something was used | `instance bot cast spell kind target left_ms yd rooted` (`yd` and `rooted` are the target's) |
 | `brc_defense_unused` | the blow comes and something ready was not used | `instance bot cast spell kind target why`: `gcd`, `casting`, `refused` (the game says no) or `turn` (the bot had none in time) |
 | `brc_defense_result` | the blow was dealt, one line per use | `instance bot cast spell kind target struck miss alive`: `miss` is the core's code (7 immune, 9 deflected), -1 when not in reach |
+| `brc_escape_start` | the blow comes, one line for each living bot | `instance bot cast freed_left_ms step_ms`: what the cast had left when the bot's root dropped in the blast, and the time from there to its first step |
+
+For example `brc_escape_start instance=77 bot=11 cast=2 freed_left_ms=5000 step_ms=100`. `freed_left_ms` is `na` for a
+bot that was not rooted in this cast, whose root dropped outside the zone, or that is still rooted. `step_ms` is `na`
+then too, and for one that never set off. A step is any way of leaving the spot, a leap included. Only the first root of
+a cast is timed, to the update of the world in which the bot set off. A blow without these lines means the log is
+broken, not that nobody was rooted.
 
 `kind` is `leap`, `deflect`, `immune`, `spirit` or `reduce`.
 
