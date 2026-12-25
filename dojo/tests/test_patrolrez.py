@@ -197,6 +197,36 @@ class JudgeTest(unittest.TestCase):
         self.assertFalse(self.judged("pass", Case()).ask)
         self.assertFalse(self.judged("no data", Case(skip=(30, 31, 32))).ask)
 
+    def test_a_world_that_ended_by_itself_goes_to_a_person_whatever_the_case_showed(self):
+        for name, rec in (("no record", None), ("a passed case's record", record())):
+            with self.subTest(name):
+                got = patrolrez.judge("R1", Case().lines, (), rec, world_gone=True)
+                self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", True, True), got.detail)
+                self.assertIn("the world ended by itself", got.detail)
+
+    def test_what_broke_before_the_crash_stays_broken(self):
+        got = patrolrez.judge("R1", Case().lines, (contact(5000),), record(), world_gone=True)
+        self.assertEqual((got.verdict, got.crashed, got.ask), ("fail", True, True), got.detail)
+        self.assertIn("contact", got.detail)
+        self.assertIn("the world ended by itself", got.detail)
+
+    def test_a_crash_before_the_watch_is_a_crash_too(self):
+        got = patrolrez.judge("R1", [step("waiting"), step("gathering", 9000)], (), None, world_gone=True)
+        self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", True, True), got.detail)
+
+    def test_only_our_own_word_makes_an_ended_world_ours(self):
+        for name, rec, gone in (("the world stopped", None, True), ("held, and the run went on", record(), False)):
+            with self.subTest(name):
+                got = patrolrez.judge("R1", Case().lines, (contact(5000),), rec, world_gone=gone,
+                                      ours="the guard held it: wow")
+                self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", False, False), got.detail)
+                self.assertIn("the guard held it: wow", got.detail)
+
+    def test_a_run_without_a_record_in_a_standing_world_is_nobodys(self):
+        got = patrolrez.judge("R1", Case().lines, (), None)
+        self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", False, True), got.detail)
+        self.assertIn("no record", got.detail)
+
     def test_the_wrong_party_or_record_is_no_data(self):
         self.judged("no data", Case(), rec=record(comp=[]))
         self.judged("no data", Case(), (), "case", name="R2")
