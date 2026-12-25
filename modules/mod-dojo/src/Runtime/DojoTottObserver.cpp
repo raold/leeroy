@@ -144,12 +144,13 @@ Sample SampleOf(Map* map, InstanceScript* script)
     return sample;
 }
 
-// The players alive in the instance as the core pays a kill, which pays the living only.
+// The players alive in the instance as the core pays a kill, which pays the living only. The list still holds a player
+// whose far teleport is not yet acknowledged; out of the world, they are paid nothing.
 std::set<uint64_t> Living(Map* map)
 {
     std::set<uint64_t> living;
     map->DoForAllPlayers([&](Player* player) {
-        if (player->IsAlive())
+        if (player->IsAlive() && player->IsInWorld())
             living.insert(player->GetGUID().GetRawValue());
     });
     return living;

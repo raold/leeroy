@@ -140,12 +140,13 @@ std::string FormatPuppyStim(bool beautyOut, uint32_t pulls)
     return "dojo_brc_stim name=puppy beauty_out=" + Bit(beautyOut) + " pulls=" + std::to_string(pulls);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, std::optional<uint32_t> gained5, uint32_t needed,
-                         uint32_t deadKills)
+std::string FormatXpStim(XpStimLine const& line)
 {
-    return "dojo_brc_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
-           " gained5=" + (gained5 ? std::to_string(*gained5) : "na") +
-           " needed=" + std::to_string(needed) + " dead_kills=" + std::to_string(deadKills);
+    return "dojo_brc_stim name=xp member=" + std::to_string(line.member) + " level=" + std::to_string(line.level) +
+           " gained=" + std::to_string(line.gained) +
+           " gained5=" + (line.gained5 ? std::to_string(*line.gained5) : "na") +
+           " needed=" + std::to_string(line.needed) + " dead_kills=" + std::to_string(line.deadKills) +
+           " paying_kills=" + std::to_string(line.payingKills);
 }
 
 std::string FormatRomogg(RomoggLine const& line)
@@ -1418,8 +1419,13 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
 
 void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
 {
-    if (!closed)
-        entrants.emplace(player, Entrant{ level, needed, cap, 0, 0 });
+    if (closed || entrants.count(player))
+        return;
+    bool const line = WritesXp(level, cap);
+    if (line)
+        ++xpMembers;
+    // What was paid before it came in, it got nothing of either.
+    entrants.emplace(player, Entrant{ level, needed, cap, 0, Paid(), line ? xpMembers : 0 });
 }
 
 void Run::KillRate(uint64_t player, double xpRate)
@@ -1477,14 +1483,14 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     }
     StopClocks(nowMs);
     for (auto const& [player, entrant] : entrants)
-        if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
+        if (WritesXp(entrant.level, entrant.cap))
         {
             std::optional<uint32_t> five;
             if (entrant.gained5)
                 five = static_cast<uint32_t>(std::min(std::round(*entrant.gained5), double(UINT32_MAX)));
-            lines.push_back(FormatXpStim(entrant.level,
-                                         static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)), five,
-                                         entrant.needed, entrant.deadKills));
+            lines.push_back(FormatXpStim({ entrant.member, entrant.level,
+                                           static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)), five,
+                                           entrant.needed, entrant.deadKills, Paid() }));
         }
     lines.push_back(FormatMech(instance, mech, plansShared));
     return lines;

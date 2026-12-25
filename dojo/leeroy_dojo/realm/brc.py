@@ -34,8 +34,8 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
                   dead_kills=<count> paying_kills=<count|na>
         gained5: its share of each kill as if five members were alive, for the core pays the living more while one is
         dead; na once a kill's rate was unread
-        dead_kills: the kills that paid the party and gave this member nothing. G10 judges gained5 of the members with
-        none; what each member was paid is printed, never judged
+        dead_kills: the kills that paid the party and gave this member nothing: it was dead, or not in the instance.
+        G10 judges gained5 of the members with none; what each member was paid is printed, never judged
         member: its number, from 1 in order of entry, and G10 needs a line for each of 1-5; paying_kills: the run's
         kills that paid the party
         a line from before 2026-12-24 has no member, gained5 or paying_kills. Missing or unreadable, each reads as na;
@@ -110,7 +110,8 @@ STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "co
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "quickkill": {"boss": "boss", "auras_left": "count"},
         "puppy": {"beauty_out": "flag", "pulls": "count"},
-        "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "dead_kills": "count"}}
+        "xp": {"member": "count|na", "level": "count", "gained": "count", "gained5": "count|na", "needed": "count1",
+               "dead_kills": "count", "paying_kills": "count|na"}}
 XP_LATER = ("member", "gained5", "paying_kills")  # the xp line's fields since 2026-12-24
 XP_MEMBERS = frozenset(range(1, 6))
 
@@ -352,9 +353,7 @@ def _xp(stimuli: dict) -> Gate:
     fails, and with nobody to judge the bar is no data. Lines from before the member's number name nobody to miss."""
     lines = stimuli.get("xp", ())
     numbered = any(name in ("member", "paying_kills") for line in lines for name, _ in FIELD.findall(line))
-    schema = STIM["xp"] | {"member": "count|na", "paying_kills": "count|na"}
-    rows, why = g.stim({"xp": [_xp_line(line) for line in lines]}, "xp", "dojo_brc_stim", {"xp": schema}, XP_LEVEL,
-                       BOSSES)
+    rows, why = _stim({**stimuli, "xp": [_xp_line(line) for line in lines]}, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
 

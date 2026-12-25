@@ -184,13 +184,13 @@ STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag
         "restart": {"ulthok_summoned": "flag", "engaged": "flag", "forced": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "count"},
         "sentries": {"door4_open": "flag", "corruptions": "count"},
-        "xp": {"level": "count", "gained": "count", "gained5": "count|na", "needed": "count1", "missed": "count",
-               "paying_kills": "count"},
+        "xp": {"member": "count1", "level": "count", "gained": "count", "gained5": "count|na", "needed": "count1",
+               "missed": "count", "paying_kills": "count"},
         "elevator": {"members": "count1", "reached": "count", "slowest_ms": "count"}}
 # Read each on its own (_apart): one that cannot be read takes a pass away, and never hides what the line's other
 # fields fail.
-APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "gained5",
-         "paying_kills")
+APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "member",
+         "gained5", "paying_kills")
 XP_MEMBERS = frozenset(range(1, 6))
 REGEN_TAG = "dojo_tott_regen"
 REGEN_UNITS = ("sapper", "ozumat")
