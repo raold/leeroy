@@ -17,6 +17,14 @@ HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnDestroyMap", "OnMapUpdate", 
          "ModifyPeriodicDamageAurasTick", "OnUnitEnterEvadeMode", "OnUnitEnterCombat", "OnUnitDeath", "OnSpellPrepare",
          "OnSpellCast", "OnSpellCastCancel", "OnCreatureAddWorld", "OnCreatureRemoveWorld", "OnGameObjectStateChanged",
          "OnPlayerRewardKillRewarder", "OnPlayerGiveXP", "OnPlayerJustDied", "OnPlayerResurrect")
+# The flags of those that have one, by script: the core never calls a hook whose flag is left out, and what it counts
+# then reads 0 for ever. DealDamage has none.
+FLAGS = {"ScMaps": "ON_DESTROY_MAP ON_MAP_UPDATE ON_PLAYER_ENTER_ALL ON_PLAYER_LEAVE_ALL",
+         "ScStates": "ON_BEFORE_SET_BOSS_STATE ON_AFTER_UPDATE_ENCOUNTER_STATE",
+         "ScUnits": "ON_DAMAGE MODIFY_SPELL_DAMAGE_TAKEN MODIFY_PERIODIC_DAMAGE_AURAS_TICK ON_UNIT_ENTER_EVADE_MODE "
+                    "ON_UNIT_ENTER_COMBAT ON_UNIT_DEATH",
+         "ScSpells": "ON_PREPARE ON_CAST ON_CAST_CANCEL",
+         "ScXp": "ON_REWARD_KILL_REWARDER ON_GIVE_EXP ON_PLAYER_JUST_DIED ON_PLAYER_RESURRECT"}
 # The run's ids, each pinned against mod-leeroy's Stonecore.h at compile time.
 PINNED = ("L::BOSS_CORBORUS) == S::CorborusEntry", "L::BOSS_SLABHIDE) == S::SlabhideEntry",
           "L::BOSS_OZRUK) == S::OzrukEntry", "L::BOSS_HIGH_PRIESTESS_AZIL) == S::AzilEntry",
@@ -79,6 +87,22 @@ class ObserverSourceTest(unittest.TestCase):
         for hook in HOOKS:
             with self.subTest(hook=hook):
                 self.assertTrue(body_of(text, hook), f"no {hook}")
+
+    def test_every_hook_with_a_flag_is_registered(self):
+        """The review's R8 (#824)."""
+        text = observer()
+        for name, flags in FLAGS.items():
+            with self.subTest(name=name):
+                found = re.search(rf"\b{name}\(\) : \w+\(\"\w+\", (?:true, )?\{{([^}}]*)\}}\)", text)
+                self.assertIsNotNone(found, "its list of hooks")
+                self.assertEqual(sorted(re.findall(r"HOOK_(\w+)", found.group(1))), sorted(flags.split()))
+
+    def test_it_samples_every_kind_of_summon_c5_counts(self):
+        """The review's R9 (#824): one left out of the list is never alive, so C5 passes on it unseen."""
+        counted = re.search(r"CountedSummons = \{([^}]*)\};", observer()).group(1)
+        self.assertEqual([word.strip() for word in counted.split(",")], [
+            "S::RockBorer", "S::ChargeStalker", "S::LavaFissure", "S::StalactiteTrigger", "43357", "S::DevoutFollower",
+            "S::GravityWell", "S::SeismicShard"])
 
     def test_every_hook_is_an_override(self):
         """r1 M-6: a misspelt hook without override compiles as a new method nobody calls, and CI never compiles the
@@ -169,6 +193,7 @@ class ObserverSourceTest(unittest.TestCase):
         text = observer()
         hook = body_of(text, "OnUnitEnterEvadeMode")
         self.assertHas(hook, r"run->AzilEvaded\(Living\(unit->FindMap\(\)\), Now\(\)\)")
+        self.assertHas(hook, r"\|\| unit->GetEntry\(\) != S::AzilEntry \|\|")  # hers alone (the review's R11, #824)
         living = body_of(text, "Living")
         self.assertIn("DoForAllPlayers", living)
         self.assertIn("IsAlive()", living)

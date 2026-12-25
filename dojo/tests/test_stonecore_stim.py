@@ -2,12 +2,14 @@
 digest of its span at core 020e207d that fails closed. Comments and spacing change nothing; a dropped or changed guard,
 a missing file or a missing span refuses the run before anything starts."""
 
+import io
 import json
 import math
 import os
 import re
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import call, patch
@@ -844,8 +846,13 @@ class NativeStimulusTest(unittest.TestCase):
                 self.assertIn("!why.empty()) { Died(why); return; }", self.method(name))
 
     def test_s8_and_s9_print_the_observer_s_own_evade_count(self):
-        """Gate rule H: S8's is expected 0 (a full party death is no evade), S9's 1."""
-        self.assertIn("w.evades = C::AzilEvadesSoFar(instance);", self.method("WipeLine"))
+        """Gate rule H: S8's is expected 0 (a full party death is no evade), S9's 1. S8 keeps the count at the end of
+        the watch after its wipe: its line comes after her second pull, and an evade in that one is not the wipe's."""
+        watch = self.method("AzilBack")
+        self.assertRegex(watch, r"if \(since < S::BackWatchMs\)\n\s+return;\n"
+                                r"\s+wipeEvades = C::AzilEvadesSoFar\(instance\);\n\s+if \(!backMs\)")
+        self.assertIn("w.evades = wipeEvades;", self.method("WipeLine"))
+        self.assertIn("wipeEvades.reset();", self.native())
         self.assertIn("e.evades = C::AzilEvadesSoFar(instance);", self.method("EvadeLine"))
         self.assertIn('#include "DojoStonecoreObserver.h"', self.native())
 
@@ -853,28 +860,50 @@ class NativeStimulusTest(unittest.TestCase):
         """The PM, 2026-12-24: the move to the entrance must not be what resets her. It keeps his combat; once he has
         arrived she must still be in her fight (AzilHeld, else a named failure and no line), and only then his combat
         ends, which leaves her nobody to fight."""
+        self.assertRegex(self.method("Engage"), r"case S::Step::AzilEvade:\n\s+Phase\(\"evade_hold\"\);\n\s+break;")
+        for state, name in (("evade_hold", "EvadeHold"), ("leave", "Leave"), ("entrance", "Entrance"),
+                            ("evade_back", "EvadeBack")):
+            with self.subTest(state=state):
+                self.assertIn(f'else if (state == "{state}") {name}(player, map);', self.native())
         hold = self.method("EvadeHold")
         order = [hold.index(word) for word in ("S::FixtureFailure(player->IsAlive())", "AzilHeld(player, map)",
                                                "clock.GivenUp(EvadeAfterMs)", 'Phase("leave");')]
         self.assertEqual(order, sorted(order))
         leave = self.method("Leave")
+        self.assertIn('Phase("entrance");', leave)
         order = [leave.index(word) for word in ("S::FixtureFailure(player->IsAlive())", "AzilHeld(player, map)",
-                                                "Away(player);", "player->RemoveAurasDueToSpell(spell);",
-                                                "player->CombatStop(true);", 'Phase("evade_back");')]
+                                                "Away(player);", 'Phase("entrance");')]
         self.assertEqual(order, sorted(order))
         self.assertRegex(leave, r"if \(First\(\)\)\n\s+\{\n\s+Away\(player\);\n\s+return;\n\s+\}")
-        for name in ("EvadeHold", "Leave", "EvadeBack"):
+        self.assertNotIn("CombatStop(", leave)
+        for name in ("EvadeHold", "Leave", "Entrance", "EvadeBack"):
             with self.subTest(name=name):
                 for act in ("EnterEvadeMode(", "DespawnO", "Unit::Kill(", "SetBossState(", "StandUp("):
                     self.assertNotIn(act, self.method(name))
 
+    def test_s9_ends_his_combat_only_after_she_was_updated_with_him_at_the_entrance(self):
+        """The review's M-1 (#824): his arrival, the look at her and the end of his combat came in one world tick, so
+        no look could show that the move had reset her. Ticks alone don't settle it: the core gives a dungeon's
+        creatures one tick in three at most, and waits for its map interval before it begins the three again."""
+        entrance = self.method("Entrance")
+        order = [entrance.index(word) for word in (
+            "S::FixtureFailure(player->IsAlive())", "AzilHeld(player, map)", "clock.Begin(elapsed);",
+            "clock.Tick(elapsed);", "clock.GivenUp(EntranceMs)", "player->RemoveAurasDueToSpell(spell);",
+            "player->CombatStop(true);", "leftMs = elapsed;", 'Phase("evade_back");')]
+        self.assertEqual(order, sorted(order))
+        self.assertRegex(entrance, r"if \(!clock\.GivenUp\(EntranceMs\)\)\n\s+return;")
+        self.assertEqual(self.native().count("leftMs = elapsed;"), 1)
+
     def test_s9_leaves_before_azil_put_anything_on_him(self):
         """Her first aura on a player is the curse, 6 s into her fight; a tick of it could take him back into it."""
-        after = int(re.search(r"constexpr uint64 EvadeAfterMs = (\d+);", self.native()).group(1))
+        waits = dict(re.findall(r"constexpr uint64 (EvadeAfterMs|EntranceMs) = (\d+);", self.native()))
+        self.assertEqual(set(waits), {"EvadeAfterMs", "EntranceMs"})
+        after = int(waits["EvadeAfterMs"])
+        self.assertGreaterEqual(int(waits["EntranceMs"]), 100)  # ten of the core's map intervals
         azil = (Path(__file__).resolve().parents[2] / "modules/mod-leeroy/src/Dungeons/Stonecore/Azil.cpp").read_text(
             encoding="utf-8")
         curse = int(re.search(r"ScheduleEvent\(EVENT_CURSE_OF_BLOOD, (\d+)s, 0, PHASE_ONE\)", azil).group(1))
-        self.assertLess(after, curse * 1000)
+        self.assertLess(after + int(waits["EntranceMs"]), curse * 1000)
         self.assertGreaterEqual(after, 3000)  # and she is well in her fight
 
     def test_s9_s_fixture_dead_on_the_way_says_so_and_fails(self):
@@ -882,12 +911,19 @@ class NativeStimulusTest(unittest.TestCase):
         died = self.method("Died")
         self.assertRegex(died, r"if \(Current\(\)\.step == S::Step::AzilEvade\)\n\s+EvadeLine\(false\);")
         self.assertLess(died.index("EvadeLine(false);"), died.index("Fail(why);"))
-        for name in ("EvadeHold", "Leave", "EvadeBack"):
+        for name in ("EvadeHold", "Leave", "Entrance", "EvadeBack"):
             with self.subTest(name=name):
                 body = self.method(name)
                 self.assertIn("!why.empty()) { Died(why); return; }", body)
                 self.assertLess(body.index("Died(why);"), body.index("player->SetFullHealth();"))
         self.assertIn("e.fixtureAlive = fixtureAlive;", self.method("EvadeLine"))
+
+    def test_a_boss_is_back_only_after_no_living_one_was_seen(self):
+        """The review's R19 (#824): otherwise the boss of the wiped pull reads as its own return, at once."""
+        self.assertRegex(self.method("Back"), r"if \(!boss \|\| !boss->IsInWorld\(\) \|\| !boss->IsAlive\(\)\)\n\s+\{\n"
+                                              r"\s+goneSeen = true;\n\s+return;\n\s+\}\n"
+                                              r"\s+if \(!goneSeen\)\n\s+return;\n\s+backMs = since;")
+        self.assertEqual(self.native().count("goneSeen = true;"), 1)
 
     def test_s9_reads_her_back_at_her_spot_in_full_health_and_kills_nobody(self):
         """She stays at home, unhurt. One that never came back writes its line too (the audit's rule B)."""
@@ -958,6 +994,45 @@ class NativeStimulusTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
+    def shown(self, stimuli):
+        """What `realm sc-stim` prints below its verdict for a report of these stimuli's lines."""
+        from leeroy_dojo import __main__ as entry
+        from test_realm import Synthetic
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        report = {"ok": True, "out": "x", "gates": [{"name": "C7", "verdict": "pass", "detail": "as designed"}],
+                  "stimuli": [{"name": name, "observation": {"lines": lines}} for name, lines in stimuli.items()]}
+        with patch.object(stonecore_stim, "run", return_value=report), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(entry.main(["realm", "--layout", str(synthetic.write()), "sc-stim"]), 0)
+        verdict, *below = [line.strip() for line in out.getvalue().splitlines()]
+        self.assertEqual(verdict, "Stonecore stimuli: passed (x)")
+        self.assertEqual(below[0], "C7: pass (as designed)")
+        return below[1:]
+
+    def test_what_no_gate_reads_is_printed_after_the_gates(self):
+        """The review's I-1 (#824): S9 shows that C9's count of evades can rise, and the stimuli pass whatever its
+        line says. So a person reads it before the sets, and S8's evades too: as written, beside what they should be."""
+        nine = "(expected evades=1 fixture_alive=1; no gate reads it)"
+        eight = "(expected evades=0; no gate reads it)"
+        wipe, step = judge_azil_wipe(), judge_step("azil-evade", "azil-evade", "timeout")
+        never = AZIL_EVADE.replace("evades=1", "evades=0")
+        for stimuli, s9, s8 in (
+                ({"azil-evade": [AZIL_EVADE], "azil-wipe": [wipe + " evades=0"]}, AZIL_EVADE, "evades=0"),
+                ({"azil-evade": [step, never], "azil-wipe": [wipe + " evades=1"]}, never, "evades=1"),
+                ({"azil-evade": [step], "azil-wipe": [wipe]}, "no line", "no evades"),
+                ({"azil-evade": [AZIL_EVADE, never], "azil-wipe": [wipe + " evades=x evades=0"]},
+                 f"{AZIL_EVADE}; {never}", "evades=x evades=0"),
+                ({}, "no line", "no line")):
+            with self.subTest(s9=s9, s8=s8):
+                self.assertEqual(self.shown(stimuli), [f"S9: {s9} {nine}", f"S8: {s8} {eight}"])
+
+    def test_the_command_s_help_and_the_report_s_scope_name_s9(self):
+        from leeroy_dojo import __main__ as entry
+        with redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            entry.main(["realm", "--help"])
+        self.assertIn("(S1-S4,S6-S9:G8,G9,G11,C2b,C5b,C7)", "".join(out.getvalue().split()))
+        self.assertIn("S9's line and S8's evades are printed after the gates", stonecore_stim.DUNGEON.scope)
+
     def test_realm_sc_stim_runs_the_stimuli_and_exits_on_their_verdict(self):
         from leeroy_dojo import __main__ as entry
         from leeroy_dojo.realm.layout import LayoutError

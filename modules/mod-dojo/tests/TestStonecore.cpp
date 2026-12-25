@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -213,7 +214,21 @@ DOJO_TEST(StonecoreNamesEachBossIntroAndHazard)
 DOJO_TEST(StonecoreMechNamesTheJudgesFieldsInOrder)
 {
     static_assert(MechNames.size() == std::size_t(MechId::Count), "a name for every mech field");
-    CHECK_EQ(MechNames.size(), std::size_t(41));
+    // Which they are, and in which order, is the golden mech line's to say: the judge's own test holds that line to its
+    // fields, so a field added on one side alone is named here.
+    std::string names, golden;
+    for (char const* name : MechNames)
+        names += std::string(name) + " ";
+    for (nlohmann::json const& c : LoadScCases())
+        if (golden.empty() && c.at("kind") == "mech")
+        {
+            std::istringstream words(c.at("line").get<std::string>());
+            std::string word;
+            words >> word >> word;  // past the tag and the instance
+            while (words >> word)
+                golden += word.substr(0, word.find('=')) + " ";
+        }
+    CHECK_EQ(names, golden);
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::DoneMask)]), std::string("done_mask"));
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::DeadbandS)]), std::string("deadband_s"));
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::ReentriesAzil)]), std::string("reentries_azil"));
