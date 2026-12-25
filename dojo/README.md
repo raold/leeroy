@@ -1580,8 +1580,8 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   without his encounter being done (all five despawn when they evade). Yards read `invalid` when no boss is there to
   measure from: on most wipes' `at=end` line, for every member. Since 2026-12-25 `xy` gives each member's place as x/y,
   in the order of `m`; it is a field of its own because a reader from before it wants eight parts in `m`. Corla's lines
-  also have `zealots`, the two she summoned, as guid/entry/health %/x/y/stacks (50284 kneels, 39987 has evolved; the
-  stacks are of its own Evolution). They leave with her, so her `at=end` line shows them as last read while she fought.
+  also have `zealots`, those she summoned (two, on heroic three), as guid/entry/health %/x/y/stacks (50284 kneels, 39987
+  has evolved; the stacks are of its own Evolution). They leave with her, so her `at=end` line shows them as last read while she fought.
 - `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
   `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
   own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the

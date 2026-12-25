@@ -288,7 +288,7 @@ std::pair<On, uint32_t> TargetOf(Player* player, Creature const* boss)
                                  target->GetEntry() });
 }
 
-// Corla's two zealots, kneeling or evolved: only those she summoned, for map 645 has evolved ones of its own on patrol.
+// Corla's zealots, kneeling or evolved: only those she summoned, for map 645 has evolved ones of its own on patrol.
 std::vector<ZealotSeen> ZealotsOf(Creature* corla)
 {
     std::vector<ZealotSeen> zealots;
