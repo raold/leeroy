@@ -35,7 +35,7 @@ GAVE_UP = [
     ("stalled_timeout", "stalled for over 120s: (no reason)"),
     ("no_progress", "no boss/objective progress for 600s"),
     ("overall_timeout", "exceeded the overall time limit (7200s)"),
-    ("paused_timeout", "paused for over 300s: a closed door is blocking the path"),
+    ("paused_timeout", "paused for over 60s: a closed door is blocking the path"),  # a real record's
     ("paused_timeout", "paused for over 300s: waiting at Rom'ogg Bonecrusher \u2014 resume when ready"),
 ]
 OURS = [
@@ -51,6 +51,7 @@ UNREAD = [
     ("disabled", "run disabled: Dungeon clear moved to Magea."),
     ("disabled", "run disabled: Medivh's shield hit 0 \u2014 the Dark Portal event failed"),
     ("paused_timeout", "paused for over 300s: (no reason)"),
+    ("paused_timeout", "paused for over 300s: a reason nobody has written yet"),
     ("success", ""),
     ("setup_failed", "tank vanished before start"),
     ("lab_done", ""),
@@ -279,7 +280,7 @@ class RegroupTest(unittest.TestCase):
     def test_the_regroup_comes_as_soon_as_a_raise_would_have_to(self):
         self.AT = 250
         late = self.case(pull=400, seconds=420)
-        self.judged("fail", late, "point 1", "249.5 s", dc_lines=[regrouped(249500), contact(400000)])
+        self.judged("fail", late, "point 1", "249.0 s", dc_lines=[regrouped(249500), contact(400000)])
         self.assertEqual(patrolrez.WATCH_MS["R4"], patrolrez.ALIVE_MS + patrolrez.WAIT_MS + patrolrez.PULL_MS + 10000)
 
     def test_who_ended_the_run_after_the_regroup(self):

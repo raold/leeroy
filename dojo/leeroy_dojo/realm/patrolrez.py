@@ -9,8 +9,10 @@ One case is one run. `judge` takes the module's lines, dungeon-clear's log and t
   R4          only a regroup can help there, so its six points (REGROUP below)
 
 A case that was not set up, a line that can't be read, and more than GAP_MS without a line of any member or of him
-before the answer are no data, never a pass and never a fail. So is a run that ended with everybody alive before the
-answer.
+before the answer are no data, never a pass and never a fail.
+A run that ended before the answer goes by who ended it (ENDS): dungeon-clear giving up is a fail, since that is how a
+fault in the way back shows itself; our own stop is no data, unless a point was broken before it; an end nobody knows is
+no data that a person looks at before the case runs again (`Result.ask`).
 Verdicts carry ids, counts, places and times only."""
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ GAP_MS, ALIVE_MS, HELD_MS = 3000, 240000, 5000
 THERE_MS, RAISED_MS, WAIT_MS, PULL_MS = 10000, 2000, 60000, 300000
 HALF_PCT = (45.0, 65.0)
 SECOND_MS = 1000  # dungeon-clear's log names the second alone
+# R4 is watched for a regroup as late as a raise may be, its wait and the way to the next pull (Lib/DojoPatrol.cpp).
+WATCH_MS = {"R4": ALIVE_MS + WAIT_MS + PULL_MS + 10000}
 CASES = {"H": "shaman", "R1": "tank", "R2": "tank", "R3": "tank", "R4": "tank"}  # who dies
 
 MEMBER, BOSS, STEP = "dojo_patrolrez", "dojo_patrolrez_boss", "dojo_patrolrez_step"
@@ -40,6 +44,22 @@ STATES = ("waiting", "gathering", "ready", "striking", "watching", "done", "fail
 CONTACT = re.compile(rf"\[DC:(\w+)\] first contact: .*\(entry {ROMOGG}\) at ")
 REGROUP = re.compile(r"\] regroup: the way to .*\(entry (\d+)\) -> the party starts again")
 SELF_RES = re.compile(r"\[DC:(\w+)\] self_res: (?:(used) |held reason=(\w+) )")
+# Who ends a run, by the record's result and failReason: every one dungeon-clear can write (DcTestRunVerdict.cpp, the
+# texts of DisableDungeonClear and of a pause, 2026-12-24). The pause of `dojo patrolrez` is over when the watch begins,
+# so a later one "at your request" is a person's, and one at a door or before a boss is dungeon-clear's own.
+GAVE_UP, OURS = "dungeon-clear gave up", "we ended it"
+ENDS = (
+    (GAVE_UP, "wipe", r""),
+    (GAVE_UP, "stalled_timeout", r""),
+    (GAVE_UP, "no_progress", r""),
+    (GAVE_UP, "overall_timeout", r""),
+    (GAVE_UP, "disabled", r"run disabled: (?:The party wiped|Left the dungeon|Couldn't get \S+ resurrected in time|"
+                          r"\S+ died(?: and no one left alive can resurrect)?)(?: \u2014 |$)"),
+    (GAVE_UP, "paused_timeout", r"paused for over \d+s: (?:a closed door is blocking the path$|waiting at )"),
+    (OURS, "paused_timeout", r"paused for over \d+s: paused at your request$"),
+    (OURS, "disabled", r"run disabled: Dungeon clear disabled\.$"),
+    (OURS, "aborted", r"(?:aborted by \.dc test stop|GM logged out mid-run)$"),
+)
 
 
 @dataclass(frozen=True)
@@ -47,10 +67,23 @@ class Result:
     case: str
     verdict: str  # pass, fail, no data
     detail: str
+    ask: bool = False  # a person looks at it before the case runs again
 
 
 class NoData(Exception):
-    pass
+    ask = False
+
+
+class Unread(NoData):
+    ask = True
+
+
+def ended_by(record: dict) -> str | None:
+    """GAVE_UP or OURS; None for an end this list doesn't know."""
+    result, reason = record.get("result"), record.get("failReason")
+    if not isinstance(reason, str):
+        return None
+    return next((who for who, name, text in ENDS if name == result and re.match(text, reason)), None)
 
 
 @dataclass(frozen=True)
@@ -105,7 +138,7 @@ class Story:
             raise NoData("no step line")
         if any(s["case"] != case for s in steps):
             raise NoData("another case's lines")
-        self.last = steps[-1]
+        self.last, self.record = steps[-1], record
         begun = [s["unix_ms"] for s in steps if s["state"] == "watching"]
         if len(begun) != 1:
             raise NoData(f"not set up: {self.last['state']} {self.last['why']}")
@@ -163,14 +196,19 @@ class Story:
         return next((ms for ms in sorted(self.readings) if start <= ms and (stop is None or ms <= stop)
                      and len(self.readings[ms]) == PARTY and all(ok(r) for r in self.readings[ms].values())), None)
 
-    def stopped(self, limit: int) -> None:
-        """No answer by the last line: raises unless the watch lasted its whole time."""
-        if self.end >= limit - GAP_MS:
-            return
+    def early(self, limit: int) -> str:
+        """Why there is no answer by the last line: the watch's end, or dungeon-clear's own. Raises for any other."""
+        after = f"after {self.end / 1000:.1f} s"
+        if self.end >= limit - GAP_MS or (self.last["state"], self.last["why"]) == ("done", "none"):
+            return f"the watch ended {after}"
         if self.last["state"] != "done":
-            raise NoData(f"the lines stop after {self.end / 1000:.1f} s: {self.last['state']} {self.last['why']}")
-        if all(r.alive for r in self.readings[self.end].values()):
-            raise NoData(f"the run ended after {self.end / 1000:.1f} s with everybody alive")
+            raise NoData(f"the lines stop {after}: {self.last['state']} {self.last['why']}")
+        who, result = ended_by(self.record), self.record.get("result")
+        if who is None:
+            raise Unread(f"the run ended {after}, {result}: nobody knows who ended it")
+        if who == OURS:
+            raise NoData(f"we ended the run {after}: {result}")
+        return f"dungeon-clear gave up {after}: {result}"
 
 
 def _raised(story: Story) -> tuple[list[str], str]:
@@ -182,10 +220,9 @@ def _raised(story: Story) -> tuple[list[str], str]:
         return [f"contact with him after {touched / 1000:.1f} s, before all stood alive outside"], ""
     if there is not None:
         return [], f"all alive outside after {there / 1000:.1f} s"
-    story.stopped(ALIVE_MS)
+    why = story.early(ALIVE_MS)
     dead = sum(not r.alive for r in story.readings[story.end].values())
-    how = "the run ended" if story.end < ALIVE_MS - GAP_MS else "the watch ended"
-    return [f"not alive outside within {ALIVE_MS // 1000} s: {how} after {story.end / 1000:.1f} s, {dead} dead"], ""
+    return [f"not alive outside within {ALIVE_MS // 1000} s: {why}, {dead} dead"], ""
 
 
 def _held(story: Story) -> list[str]:
@@ -216,16 +253,16 @@ def _regrouped(story: Story, record: dict) -> tuple[list[str], str]:
     contacts = story.contacts()
     pull = next((ms for ms in contacts if ms > waited), None)
     story.whole_until(min(ms for ms in (pull, waited + PULL_MS, story.end) if ms is not None))
-    if pull is None:
-        story.stopped(waited + PULL_MS)
 
     broke = []
     if [n.get("entry") for n in noted] != [ROMOGG] or len(logged) != 1:
         broke.append(f"point 1: {len(logged)} regroup lines for him, {len(noted)} in the record")
+    if line > ALIVE_MS + SECOND_MS:
+        broke.append(f"point 1: the regroup came after {line / 1000:.1f} s")
 
     there = next((ms for ms in sorted(story.readings) if ms >= line + THERE_MS), None)
     behind = [p for p, r in story.readings.get(there, {}).items() if not r.at_entrance()]
-    if there is None or behind:
+    if behind:
         broke.append(f"point 2: not alive at the entrance {THERE_MS // 1000} s later: {behind}")
 
     up = next((ms for ms in sorted(story.readings) if ms >= line and story.dying in story.readings[ms]
@@ -234,7 +271,8 @@ def _regrouped(story: Story, record: dict) -> tuple[list[str], str]:
     shown = "never seen alive" if row is None else (f"first seen after {(up - line) / 1000:.1f} s with health "
                                                     f"{row.hp:.1f} and mana {'na' if row.mana is None else row.mana}")
     half = row is not None and all(HALF_PCT[0] <= v <= HALF_PCT[1] for v in (row.hp, row.mana) if v is not None)
-    if not half or up > line + SECOND_MS + RAISED_MS:
+    in_time = (up if up is not None else story.end) <= line + SECOND_MS + RAISED_MS
+    if not in_time or (row is not None and not half):
         broke.append(f"point 3: the raised tank {shown}")
 
     wait = {ms: r for ms, r in story.readings.items() if line + SECOND_MS < ms <= waited}
@@ -247,8 +285,15 @@ def _regrouped(story: Story, record: dict) -> tuple[list[str], str]:
     if early:
         broke.append(f"point 5: contact with him after {early[0] / 1000:.1f} s, before the party's own pull")
 
-    if pull is None or pull > waited + PULL_MS:
-        broke.append(f"point 6: no pull within {PULL_MS // 1000} s of the wait's end")
+    if pull is None:
+        try:
+            broke.append(f"point 6: no pull within {PULL_MS // 1000} s of the wait's end: "
+                         f"{story.early(waited + PULL_MS)}")
+        except NoData:
+            if not broke:  # what broke before our stop stays broken
+                raise
+    elif pull > waited + PULL_MS:
+        broke.append(f"point 6: the pull came {(pull - waited) / 1000:.1f} s after the wait's end")
     else:
         tank = story.names[story.dying] in story.pulled_by(pull)
         before = max(ms for ms in story.readings if ms <= pull)
@@ -263,7 +308,7 @@ def _no_regroup(story: Story, noted: list) -> tuple[list[str], str]:
                and story.readings[ms][story.dying].alive), None)
     story.whole_until(up if up is not None else story.end)
     if up is None:
-        return [f"no regroup and no raise in {story.end / 1000:.1f} s ({len(noted)} regroups in the record)"], ""
+        return [f"no regroup and no raise: {story.early(WATCH_MS['R4'])} ({len(noted)} regroups in the record)"], ""
     place = story.readings[up][story.dying].path_yd
     if place < DISC_YD:
         return [f"a raise from inside his disc after {up / 1000:.1f} s, {place:.1f} yd from his path"], ""
@@ -278,5 +323,5 @@ def judge(case: str, lines, dc_lines, record) -> Result:
         if case == "H":
             broke = _held(story) + broke
     except (NoData, gates.Malformed) as why:
-        return Result(case, "no data", str(why))
+        return Result(case, "no data", str(why), getattr(why, "ask", False))
     return Result(case, "fail" if broke else "pass", "; ".join([*broke, *([shown] if shown else [])]))

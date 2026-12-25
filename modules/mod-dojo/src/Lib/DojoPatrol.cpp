@@ -22,7 +22,7 @@ constexpr std::array<Setup, 5> Setups{ {
     { "R1", { 212.1f, 921.2f, 191.0f }, false, 20.0, 1000.0, 240000, false },
     { "R2", { 206.0f, 951.0f, 190.9f }, false, 20.0, 1000.0, 240000, false },
     { "R3", { 191.06f, 918.82f, 191.41f }, false, 20.0, 1000.0, 240000, false },
-    { "R4", { 234.2f, 904.2f, 191.4f }, false, 20.0, 1000.0, 480000, true },
+    { "R4", { 234.2f, 904.2f, 191.4f }, false, 20.0, 1000.0, 610000, true },
 } };
 
 double Yards(Spot const& a, Spot const& b)
