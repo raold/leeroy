@@ -140,6 +140,16 @@ void PuppyWatch::SawBeauty(bool engaged)
         out = false;
 }
 
+PullMove NextPullMove(uint64_t, bool, bool)
+{
+    return PullMove::Wait;
+}
+
+std::string_view PullAnswer(bool, bool, bool)
+{
+    return {};
+}
+
 std::string_view PullFailure(Kind kind, bool wiped, bool engaged)
 {
     return kind == Kind::Wipe && !wiped && !engaged ? "first_pull_failed" : std::string_view();
