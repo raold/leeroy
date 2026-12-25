@@ -209,7 +209,9 @@ std::string FormatEnslave(EnslaveLine const& line);
 struct SurgeLine
 {
     uint32_t pull = 0;
+    uint32_t lacking = 0;  // how many lacked it at that reading, so that a lost line shows
     uint64_t player = 0;
+    bool spirit = false;  // Spirit of Redemption: has died, though the core still has the priest alive
     std::optional<uint64_t> diedMs;
     std::optional<uint64_t> raisedMs;
     std::optional<uint64_t> renewedMs;
@@ -271,6 +273,7 @@ struct Sample
     double ozumatReach = 0.0;
     bool surgeAll = false;          // Tidal Surge on every living member
     std::set<uint64_t> unsurged;    // the living members without it
+    std::set<uint64_t> spirits;     // the living members in Spirit of Redemption
     bool stalled = false;           // dungeon-clear's leader stalled
     bool stallRead = false;         // a bot running dungeon-clear was there and its stall reason was read
     std::set<uint64_t> corruptions;  // the Unstable Corruptions alive

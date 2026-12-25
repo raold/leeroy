@@ -105,6 +105,9 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertRegex(living.group(1), r"\n            if \(!player->HasAura\(Id::TidalSurge\)\)\n"
                                           r"\s*sample\.unsurged\.insert\(guid\);\n")
         self.assertIn("    sample.surgeAll = anyAlive && sample.unsurged.empty();\n", sample)
+        # A priest in Spirit of Redemption is alive for the core, so surge_all counts them; the line says so beside.
+        self.assertRegex(living.group(1), r"\n            if \(player->HasSpiritOfRedemptionAura\(\)\)\n"
+                                          r"\s*sample\.spirits\.insert\(guid\);\n")
 
     def test_a_raise_and_every_death_reach_the_run(self):
         self.assertRegex(self.text, r'PlayerScript\("DojoTottRaises",\s*\{ ?PLAYERHOOK_ON_PLAYER_RESURRECT ?\}\)')
@@ -113,6 +116,38 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertIn("run->Raised(player->GetGUID().GetRawValue(), Now());", body)
         self.assertRegex(self.text, r"\n    new TottRaises\(\);\n")
         self.assertIn("run->Died(WhoOf(unit), Now());", self.method("OnUnitDeath"))
+
+    def test_nothing_thins_what_feeds_the_surge_s_line(self):
+        """The review of #840, M2: with any of these hooks narrowed the line says `na`, or a wrong 0, for a death, a
+        raise, a return or a blow that was there, and the rule for a raised member would excuse the wrong kill."""
+        unit = ("        if (!unit || !Tott(unit->FindMap()))\n            return;\n"
+                "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+                "        if (Run* run = RunOf(unit->FindMap()))\n"
+                "            run->Died(WhoOf(unit), Now());\n")
+        aura = ("        if (!unit || !aura || !Tott(unit->FindMap()))\n            return;\n"
+                "        std::vector<int32> amounts;\n"
+                "        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)\n"
+                "            if (AuraEffect const* effect = aura->GetEffect(i))\n"
+                "                amounts.push_back(effect->GetAmount());\n"
+                "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+                "        if (Run* run = RunOf(unit->FindMap()))\n"
+                "            Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, "
+                "Now()));\n")
+        raised = ("        if (!player || !Tott(player->FindMap()))\n            return;\n"
+                  "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+                  "        if (Run* run = RunOf(player->FindMap()))\n"
+                  "            run->Raised(player->GetGUID().GetRawValue(), Now());\n")
+        hit = ("        if (!damage || !victim || !Tott(victim->FindMap()))\n            return;\n"
+               "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+               "        Run* run = RunOf(victim->FindMap());\n"
+               "        if (!run)\n            return;\n"
+               "        if (victim->IsPlayer() && ")
+        for name, start in (("OnUnitDeath", unit), ("OnAuraApply", aura), ("OnPlayerResurrect", raised),
+                            ("OnDamage", hit)):
+            with self.subTest(hook=name):
+                self.assertEqual(self.method(name)[:len(start)], start)
+        self.assertEqual(self.method("OnAuraApply"), aura)
+        self.assertEqual(self.method("OnPlayerResurrect"), raised)
 
     def test_every_hit_on_ozumat_is_told_with_his_health_before_it(self):
         """The hook comes after his script's cap and before the health goes, so the blow leaves him exactly 1. Whoever

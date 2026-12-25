@@ -97,7 +97,9 @@ std::string TottFormat(nlohmann::json const& c)
         };
         SurgeLine line;
         line.pull = f.at("pull").get<uint32_t>();
+        line.lacking = f.at("lacking").get<uint32_t>();
         line.player = f.at("player").get<uint64_t>();
+        line.spirit = f.at("spirit") == 1;
         line.diedMs = ms("died_ms");
         line.raisedMs = ms("raised_ms");
         line.renewedMs = ms("renewed_ms");
@@ -816,10 +818,37 @@ DOJO_TEST(TottRunNamesWhoLackedTheSurgeAtTheLastReadingBeforeTheBlow)
     run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 61000);
     std::vector<std::string> const lines = run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 63500);
     CHECK_EQ(SurgesOf(lines),
-             std::string("dojo_tott_surge pull=1 player=11 died_ms=na raised_ms=na renewed_ms=na blow_ms=420\n"
-                         "dojo_tott_surge pull=1 player=12 died_ms=30000 raised_ms=300 renewed_ms=150 blow_ms=420\n"));
+             std::string("dojo_tott_surge pull=1 lacking=2 player=11 spirit=0 died_ms=na raised_ms=na renewed_ms=na "
+                         "blow_ms=420\n"
+                         "dojo_tott_surge pull=1 lacking=2 player=12 spirit=0 died_ms=30000 raised_ms=300 "
+                         "renewed_ms=150 blow_ms=420\n"));
     CHECK(!lines.empty() && lines.back().rfind("dojo_tott_end ", 0) == 0);  // the end line stays the last
     CHECK_EQ(MechOf(run).at("surge_all"), std::string("0"));
+}
+
+// PM, 2026-12-25: a priest in that form has died, but the core keeps them alive for its time, with no raise to see.
+DOJO_TEST(TottRunTellsWhoLackedTheSurgeAsASpirit)
+{
+    Run run(TottInstance);
+    Sample sample;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
+    sample.unsurged = { A, C };
+    sample.spirits = { C };  // no longer by the last reading
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 59000);
+    run.Died(TottPlayer(B), 59800);
+    sample.unsurged = { B, C };
+    sample.spirits = { B, D };  // D has the surge: nobody asks
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 60000);
+    run.Struck(500, 499, 60420);
+    sample.spirits = { C };  // after the blow
+    sample.ozumatBeaten = true;
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 61000);
+    CHECK_EQ(SurgesOf(run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 63500)),
+             std::string("dojo_tott_surge pull=1 lacking=2 player=12 spirit=1 died_ms=200 raised_ms=na "
+                         "renewed_ms=na blow_ms=420\n"
+                         "dojo_tott_surge pull=1 lacking=2 player=13 spirit=0 died_ms=na raised_ms=na "
+                         "renewed_ms=na blow_ms=420\n"));
 }
 
 DOJO_TEST(TottRunCountsADeathAndARaiseOfThisPullBackFromTheReading)
@@ -850,15 +879,19 @@ DOJO_TEST(TottRunCountsADeathAndARaiseOfThisPullBackFromTheReading)
     sample.ozumatBeaten = true;
     run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 61000);
     CHECK_EQ(SurgesOf(run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 63500)),
-             std::string("dojo_tott_surge pull=2 player=11 died_ms=na raised_ms=na renewed_ms=na blow_ms=300\n"
-                         "dojo_tott_surge pull=2 player=12 died_ms=20000 raised_ms=1000 renewed_ms=na blow_ms=300\n"
-                         "dojo_tott_surge pull=2 player=13 died_ms=na raised_ms=49000 renewed_ms=na blow_ms=300\n"
-                         "dojo_tott_surge pull=2 player=14 died_ms=2000 raised_ms=na renewed_ms=na blow_ms=300\n"));
+             std::string("dojo_tott_surge pull=2 lacking=4 player=11 spirit=0 died_ms=na raised_ms=na renewed_ms=na "
+                         "blow_ms=300\n"
+                         "dojo_tott_surge pull=2 lacking=4 player=12 spirit=0 died_ms=20000 raised_ms=1000 "
+                         "renewed_ms=na blow_ms=300\n"
+                         "dojo_tott_surge pull=2 lacking=4 player=13 spirit=0 died_ms=na raised_ms=49000 "
+                         "renewed_ms=na blow_ms=300\n"
+                         "dojo_tott_surge pull=2 lacking=4 player=14 spirit=0 died_ms=2000 raised_ms=na "
+                         "renewed_ms=na blow_ms=300\n"));
 }
 
 DOJO_TEST(TottRunTimesTheSurgesReturnAndTheBlowFromTheReading)
 {
-    std::string const head = "dojo_tott_surge pull=1 player=11 died_ms=na raised_ms=na ";
+    std::string const head = "dojo_tott_surge pull=1 lacking=1 player=11 spirit=0 died_ms=na raised_ms=na ";
     CHECK_EQ(SurgeAfterTheReading([](Run&) { }), head + "renewed_ms=na blow_ms=na\n");  // neither seen: never 0
     CHECK_EQ(SurgeAfterTheReading([](Run& run) {
         run.Struck(500, 498, 10200);  // leaves him 2: not the blow
