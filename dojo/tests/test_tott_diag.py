@@ -531,7 +531,7 @@ class AfterReleaseTest(unittest.TestCase):
     def test_a_living_bot_never_read_after_a_release_leaves_no_verdict(self):
         short = ticks(TANK, HEALER) + ticks(ROGUE, times=1)
         for name, then, accepted, unread in (("one tick", short + look(), None, ["Dojodpsd"]),
-                                             ("no sample", ticks(*NAMES), None, []),
+                                             ("no sample", ticks(*NAMES), None, ["Dojodpsd", "Dojohealb", "Dojotank"]),
                                              ("dead", short + look() + look(dead=(ROGUE,)), True, [])):
             with self.subTest(name=name):
                 result = self.freed(then)
@@ -540,6 +540,40 @@ class AfterReleaseTest(unittest.TestCase):
                 self.assertEqual(result["target_missing"], int(accepted is None))
                 self.assertEqual("1 without every free bot's target read" in result["after"], accepted is None)
         self.assertIs(self.freed(short + look(bot=TANK, victim=MAGE))["accepted"], False)  # a known miss stays one
+
+    def without(self, bot, lines):
+        return [line for line in lines if f" bot={bot} " not in line]
+
+    def test_a_living_bot_the_samples_lose_after_a_release_leaves_no_verdict(self):
+        """It is due from the release on, not from its first sample after it (review of #801, I1)."""
+        gone = [look(dead=(ROGUE,))]  # its last sample before the hold: dead, and none since
+        for name, before, then, accepted, unread in (
+                ("one bot has no sample", [], self.without(ROGUE, ticks(*NAMES) + look()), None, ["Dojodpsd"]),
+                ("nor a tick", [], self.without(ROGUE, ticks(TANK, HEALER) + look()), None, ["Dojodpsd"]),
+                ("none after its second tick", [], ticks(TANK, HEALER) + ticks(ROGUE, times=1) + look() + ticks(ROGUE)
+                 + self.without(ROGUE, look()), None, ["Dojodpsd"]),
+                ("dead before, and gone", gone, self.without(ROGUE, ticks(*NAMES) + look()), True, []),
+                ("dead before, alive again", gone, ticks(TANK, HEALER) + ticks(ROGUE, times=1) + look(), None,
+                 ["Dojodpsd"]),
+                ("alive again and read", gone, ticks(*NAMES) + look(), True, []),
+                ("dies after it", [], self.without(ROGUE, ticks(*NAMES)) + look(dead=(ROGUE,)), True, [])):
+            with self.subTest(name=name):
+                held = self.one(True, then=then)
+                at = next(i for i, line in enumerate(held) if line.startswith("dojo_tott_r8_release "))
+                if before:
+                    held = self.without(ROGUE, held[:at]) + held[at:]
+                result = self.result(*before, held)
+                self.assertIs(result["accepted"], accepted)
+                self.assertEqual(result["windows"][0]["freed_target"]["unread"], unread)
+
+    def test_a_release_at_the_very_end_of_the_capture_leaves_no_verdict(self):
+        """Its own line may still come, or not: with no sample after it nobody's target was read."""
+        for name, last in {"no line": window(ROGUE, [96.0, 90.0], [], after=False, then=[]),
+                           "its line alone": window(ROGUE, [96.0, 90.0], [], then=[])}.items():
+            with self.subTest(name=name):
+                result = self.result(self.one(True), last)
+                self.assertIs(result["accepted"], None)
+                self.assertEqual(result["windows"][1]["freed_target"]["unread"], ["Dojodpsa", "Dojohealb", "Dojotank"])
 
     def test_each_reading_goes_to_its_own_member_s_release(self):
         """The next Enslave can come before the 15 s are over: the lines cross."""
