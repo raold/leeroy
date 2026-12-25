@@ -108,6 +108,8 @@ std::string FormatEnslave(EnslaveLine const& line)
            " looks=" + std::to_string(line.looks) + " on=" + std::to_string(line.on) + " of=" + std::to_string(line.of);
 }
 
+std::string FormatSurge(SurgeLine const& /*line*/) { return {}; }
+
 std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
                          uint32_t needed, uint32_t missed, uint32_t payingKills)
 {
@@ -518,6 +520,8 @@ void Run::Damage(uint64_t attacker, uint32_t victimEntry)
         Of(Boss::Ozumat).hitters.insert(attacker);
 }
 
+void Run::Struck(uint32_t /*health*/, uint32_t /*damage*/, uint64_t /*nowMs*/) { }
+
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks,
                                           std::vector<int32_t> const& amounts, uint64_t nowMs)
 {
@@ -583,6 +587,8 @@ void Run::Died(Who who, uint64_t nowMs)
     door4ShutBefore = started && !lastDoor4Open;
     mech.Flag(MechId::Sentry4Dead, true);
 }
+
+void Run::Raised(uint64_t /*player*/, uint64_t /*nowMs*/) { }
 
 void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
 {

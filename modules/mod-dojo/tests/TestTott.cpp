@@ -90,6 +90,20 @@ std::string TottFormat(nlohmann::json const& c)
         return FormatEnslave({ f.at("player").get<uint64_t>(), f.at("free_min").get<uint32_t>(),
                                f.at("looks").get<uint32_t>(), f.at("on").get<uint32_t>(),
                                f.at("of").get<uint32_t>() });
+    if (kind == "surge")
+    {
+        auto const ms = [&f](char const* name) {
+            return f.at(name).is_null() ? std::nullopt : std::optional<uint64_t>(f.at(name).get<uint64_t>());
+        };
+        SurgeLine line;
+        line.pull = f.at("pull").get<uint32_t>();
+        line.player = f.at("player").get<uint64_t>();
+        line.diedMs = ms("died_ms");
+        line.raisedMs = ms("raised_ms");
+        line.renewedMs = ms("renewed_ms");
+        line.blowMs = ms("blow_ms");
+        return FormatSurge(line);
+    }
     if (kind == "wipe")
         return FormatWipeStim(f.at("gossip_back_ms").get<uint32_t>(), f.at("phase2") == 1, f.at("left_over") == 1);
     if (kind == "restart")
@@ -119,7 +133,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(28));
+    CHECK_EQ(cases.size(), std::size_t(31));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
@@ -749,6 +763,146 @@ DOJO_TEST(TottRunReadsOzumatsEndFromTheSecondBeforeHisBeatenBlow)
     mech = MechOf(lost);
     CHECK_EQ(mech.at("neptulon_alive"), std::string("0"));
     CHECK_EQ(mech.at("surge_all"), std::string("0"));
+}
+
+namespace
+{
+// The lines that name who was without Tidal Surge, each with its newline.
+std::string SurgesOf(std::vector<std::string> const& lines)
+{
+    std::string out;
+    for (std::string const& line : lines)
+        if (line.rfind("dojo_tott_surge ", 0) == 0)
+            out += line + "\n";
+    return out;
+}
+
+// An Ozumat kill from its last reading before the blow, at 10000 with A alone lacking the surge, and what comes between
+// that reading and the next: its line about A.
+template <class Between>
+std::string SurgeAfterTheReading(Between const& between)
+{
+    Run run(TottInstance);
+    Sample sample;
+    run.Tick(Calm(), sample, 0);
+    run.AuraApplied(TottPlayer(A), Id::TidalSurge, 1, {}, 500);  // before the pull: neither is this pull's
+    run.Struck(500, 499, 500);
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
+    sample.unsurged = { A };
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 10000);
+    between(run);
+    sample.ozumatBeaten = true;
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 11000);
+    return SurgesOf(run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 14000));
+}
+}  // namespace
+
+DOJO_TEST(TottRunNamesWhoLackedTheSurgeAtTheLastReadingBeforeTheBlow)
+{
+    Run run(TottInstance);
+    Sample sample;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
+    run.Died(TottPlayer(B), 30000);
+    sample.unsurged = { C };
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 59000);  // C has it again by the last reading
+    run.Raised(B, 59700);
+    sample.unsurged = { A, B };
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 60000);  // the last one before the blow
+    run.AuraApplied(TottPlayer(B), Id::TidalSurge, 1, {}, 60150);
+    run.Struck(500, 499, 60420);
+    sample.unsurged = { A, B, C, D };  // the blow takes it off everyone
+    sample.ozumatBeaten = true;
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 61000);
+    std::vector<std::string> const lines = run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 63500);
+    CHECK_EQ(SurgesOf(lines),
+             std::string("dojo_tott_surge pull=1 player=11 died_ms=na raised_ms=na renewed_ms=na blow_ms=420\n"
+                         "dojo_tott_surge pull=1 player=12 died_ms=30000 raised_ms=300 renewed_ms=150 blow_ms=420\n"));
+    CHECK(!lines.empty() && lines.back().rfind("dojo_tott_end ", 0) == 0);  // the end line stays the last
+    CHECK_EQ(MechOf(run).at("surge_all"), std::string("0"));
+}
+
+DOJO_TEST(TottRunCountsADeathAndARaiseOfThisPullBackFromTheReading)
+{
+    Run run(TottInstance);
+    Sample sample;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
+    run.Died(TottPlayer(A), 2000);  // a lost pull's
+    run.Raised(A, 3000);
+    run.Tick(Only(Boss::Ozumat, Enc::Fail), sample, 5000);
+    run.Died(TottPlayer(C), 6000);  // between the pulls
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 10000);
+    run.Raised(C, 11000);
+    run.Died(TottPlayer(B), 20000);
+    run.Raised(B, 25000);
+    run.Died(TottPlayer(B), 40000);  // the last of two counts
+    run.Raised(B, 59000);
+    run.Died(TottPlayer(D), 30000);
+    run.Raised(D, 35000);
+    run.Died(TottPlayer(D), 58000);  // alive at the reading, but no raise seen since
+    run.Died(Mob(A, Id::Sapper), 59500);  // no player, whatever its number
+    sample.unsurged = { A, B, C, D };
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 60000);
+    run.Died(TottPlayer(B), 60100);  // after the reading: the line says how it stood then
+    run.Raised(B, 60200);
+    run.Struck(500, 499, 60300);
+    sample.ozumatBeaten = true;
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 61000);
+    CHECK_EQ(SurgesOf(run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 63500)),
+             std::string("dojo_tott_surge pull=2 player=11 died_ms=na raised_ms=na renewed_ms=na blow_ms=300\n"
+                         "dojo_tott_surge pull=2 player=12 died_ms=20000 raised_ms=1000 renewed_ms=na blow_ms=300\n"
+                         "dojo_tott_surge pull=2 player=13 died_ms=na raised_ms=49000 renewed_ms=na blow_ms=300\n"
+                         "dojo_tott_surge pull=2 player=14 died_ms=2000 raised_ms=na renewed_ms=na blow_ms=300\n"));
+}
+
+DOJO_TEST(TottRunTimesTheSurgesReturnAndTheBlowFromTheReading)
+{
+    std::string const head = "dojo_tott_surge pull=1 player=11 died_ms=na raised_ms=na ";
+    CHECK_EQ(SurgeAfterTheReading([](Run&) { }), head + "renewed_ms=na blow_ms=na\n");  // neither seen: never 0
+    CHECK_EQ(SurgeAfterTheReading([](Run& run) {
+        run.Struck(500, 498, 10200);  // leaves him 2: not the blow
+    }), head + "renewed_ms=na blow_ms=na\n");
+    CHECK_EQ(SurgeAfterTheReading([](Run& run) {  // both in the world update of the reading
+        run.AuraApplied(TottPlayer(A), Id::TidalSurge, 1, {}, 10000);
+        run.Struck(500, 499, 10000);
+    }), head + "renewed_ms=0 blow_ms=0\n");
+    CHECK_EQ(SurgeAfterTheReading([](Run& run) {
+        run.AuraApplied(TottPlayer(B), Id::TidalSurge, 1, {}, 10050);  // somebody else's
+        run.AuraApplied(TottPlayer(A), Id::Enslave, 1, {}, 10060);     // another aura
+        run.AuraApplied(TottPlayer(A), Id::TidalSurge, 1, {}, 10100);
+        run.AuraApplied(TottPlayer(A), Id::TidalSurge, 1, {}, 10200);  // the first return counts,
+        run.Struck(500, 499, 10300);
+        run.Struck(1, 0, 10400);  // and the first blow: he stays at 1
+    }), head + "renewed_ms=100 blow_ms=300\n");
+    CHECK_EQ(SurgeAfterTheReading([](Run& run) {
+        run.Struck(500, 499, 10300);
+        run.AuraApplied(TottPlayer(A), Id::TidalSurge, 1, {}, 10350);  // after the blow: no return
+    }), head + "renewed_ms=na blow_ms=300\n");
+    CHECK_EQ(SurgeAfterTheReading([](Run& run) {
+        run.AuraApplied(TottPlayer(A), Id::TidalSurge, 1, {}, 10100);
+        run.Struck(500, 499, 10200);
+        Sample again;  // not beaten after all, and A lacks it again: that reading is the last one now
+        again.unsurged = { A };
+        run.Tick(Only(Boss::Ozumat, Enc::InProgress), again, 10400);
+        run.Struck(500, 499, 10900);
+    }), head + "renewed_ms=na blow_ms=500\n");
+}
+
+DOJO_TEST(TottRunNamesNobodyWhenAllHadTheSurgeOrThePullWasLost)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.unsurged = { A };
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 1000);
+    CHECK_EQ(SurgesOf(run.Tick(Only(Boss::Ozumat, Enc::Fail), sample, 5000)), std::string());  // a wipe
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 10000);
+    sample.unsurged = {};
+    sample.surgeAll = true;
+    run.Tick(Only(Boss::Ozumat, Enc::InProgress), sample, 20000);
+    CHECK_EQ(SurgesOf(run.Tick(Only(Boss::Ozumat, Enc::Done), sample, 21000)), std::string());
+    CHECK_EQ(MechOf(run).at("surge_all"), std::string("1"));
 }
 
 DOJO_TEST(TottRunMeasuresPhaseThree)

@@ -89,6 +89,40 @@ class TottObserverWiringTest(unittest.TestCase):
                                r"\s*Now\(\)\);")
         self.assertEqual(self.text.count(".Baseline("), 1)
 
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number and no XP line; opened as the map is made, an instance
+        nobody enters would have a run."""
+        self.assertEqual(self.text.count("OpenRun("), 2)  # its own definition, and the one call
+        entry = self.method("OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
+    def test_a_sample_names_the_living_without_the_surge(self):
+        """Who surge_all=0 stands on. The list is the one the script renews the surge from, so nothing thins it here."""
+        sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
+        living = re.search(r"^        if \(player->IsAlive\(\)\)\n        \{\n(.*?)^        \}$", sample, re.M | re.S)
+        self.assertIsNotNone(living, "one block for the living")
+        self.assertRegex(living.group(1), r"\n            if \(!player->HasAura\(Id::TidalSurge\)\)\n"
+                                          r"\s*sample\.unsurged\.insert\(guid\);\n")
+        self.assertIn("    sample.surgeAll = anyAlive && sample.unsurged.empty();\n", sample)
+
+    def test_a_raise_and_every_death_reach_the_run(self):
+        self.assertRegex(self.text, r'PlayerScript\("DojoTottRaises",\s*\{ ?PLAYERHOOK_ON_PLAYER_RESURRECT ?\}\)')
+        body = self.method("OnPlayerResurrect")
+        self.assertIn("!Tott(player->FindMap())", body)
+        self.assertIn("run->Raised(player->GetGUID().GetRawValue(), Now());", body)
+        self.assertRegex(self.text, r"\n    new TottRaises\(\);\n")
+        self.assertIn("run->Died(WhoOf(unit), Now());", self.method("OnUnitDeath"))
+
+    def test_every_hit_on_ozumat_is_told_with_his_health_before_it(self):
+        """The hook comes after his script's cap and before the health goes, so the blow leaves him exactly 1. Whoever
+        dealt it: a hit nobody owns can be the blow, too."""
+        body = self.method("OnDamage")
+        self.assertRegex(body, r"else if \(!victim->IsPlayer\(\) && victim->GetEntry\(\) == Id::Ozumat\)\n"
+                               r"\s*\{\n\s*run->Struck\(victim->GetHealth\(\), damage, Now\(\)\);\n")
+        self.assertRegex(body, r"attacker \? attacker->GetCharmerOrOwnerPlayerOrPlayerItself\(\) : nullptr\)\n"
+                               r"\s*run->Damage\(player->GetGUID\(\)\.GetRawValue\(\), Id::Ozumat\);")
+
     def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
         """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""
         sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)

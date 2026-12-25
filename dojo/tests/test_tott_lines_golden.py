@@ -21,6 +21,9 @@ TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FI
         "end": ("dojo_tott_end", {"instance": "count", "pull": "count", "boss": "boss",
                                   "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count",
                                   "boss_pct": "rate|na", "alive": "count|na"}),
+        # A member without Tidal Surge at the last reading before Ozumat's blow. The judge does not read it yet.
+        "surge": ("dojo_tott_surge", {"pull": "count1", "player": "count", "died_ms": "count|na",
+                                      "raised_ms": "count|na", "renewed_ms": "count|na", "blow_ms": "count|na"}),
         # A mob's fight with the party, for reading a short try: no judge reads it either.
         "trash": ("dojo_tott_trash", {"instance": "count", "event": ("join", "died", "left"), "entry": "count",
                                       "spawn": "count", "ms": "count"})}
