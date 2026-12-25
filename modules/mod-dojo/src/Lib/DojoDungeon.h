@@ -92,10 +92,11 @@ private:
 
 // Each boss's encounter state as the instance reports it (the core's EncounterState: 0 not started, 1 in progress,
 // 2 fail, 3 done, 4 special, 5 to be decided), read on the map's update. The first reading is the starting point, not
-// an event: a boss in any other state then (a pull already under way) is ignored until it first reaches not started,
-// fail or done, so no pull starts mid-fight. In progress opens a pull; done after it is a kill, not started or fail a
-// wipe; a script's other states keep it open. A boss done without a pull the watch saw start is no event: no fight is
-// invented.
+// an event: a boss in progress or special then (a pull already under way) is ignored until it first reaches not started,
+// fail or done, so no pull starts mid-fight. One still to be decided has no creature loaded yet, so nobody has pulled
+// it: in progress at the next reading is its pull. In progress opens a pull; done after it is a kill, not started or
+// fail a wipe; a script's other states keep it open. A boss done without a pull the watch saw start is no event: no
+// fight is invented.
 // The core's EncounterState values the watch reads; named here, not in Observe, so no local hides a caller's own names.
 namespace Encounter
 {
@@ -103,20 +104,28 @@ inline constexpr uint8_t NotStarted = 0;
 inline constexpr uint8_t InProgress = 1;
 inline constexpr uint8_t Fail = 2;
 inline constexpr uint8_t Done = 3;
+inline constexpr uint8_t ToBeDecided = 5;
 }  // namespace Encounter
 
 template <typename Boss, std::size_t N>
 class BossWatch
 {
 public:
+    // The starting point, if the watch has none yet.
+    void Start(std::array<uint8_t, N> const& states)
+    {
+        if (started)
+            return;
+        started = true;
+        for (std::size_t i = 0; i < N; ++i)
+            ignoring[i] = !Settled(states[i]) && states[i] != Encounter::ToBeDecided;
+    }
     std::vector<std::pair<Boss, BossEvent>> Observe(std::array<uint8_t, N> const& states)
     {
         std::vector<std::pair<Boss, BossEvent>> events;
         if (!started)
         {
-            started = true;
-            for (std::size_t i = 0; i < N; ++i)
-                ignoring[i] = !Settled(states[i]);
+            Start(states);
             return events;
         }
         for (std::size_t i = 0; i < N; ++i)

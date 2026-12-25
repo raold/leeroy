@@ -112,6 +112,8 @@ enum class MechId : std::size_t
     BeamReturnOtherSMax,
     BeamPlans,
     KarshPlans,
+    RazNearSamples,
+    StallSamples,
     Count
 };
 
@@ -120,7 +122,7 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "karsh_stacks_max", "obsidius_69", "obsidius_34", "dark_command_interrupts", "raz_area2", "raz_stall_near",
     "wardens_dead_at_engage", "beam_left", "beam_return_s_max", "zealot_unbeamed_s_max", "flicker_max_10s",
     "beam_on_player", "tank_released", "post_turns", "beam_left_other", "beam_return_other_s_max", "beam_plans",
-    "karsh_plans"
+    "karsh_plans", "raz_near_samples", "stall_samples"
 };
 static_assert(
     [] {
@@ -702,12 +704,20 @@ public:
     explicit Run(uint32_t instance) : instance(instance) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses as the first player enters: where the watch starts, so a pull begun before the first tick is this
+    // run's. The rest of the party entering changes nothing. Without one, the first tick is the start.
+    void Baseline(std::array<uint8_t, BossCount> const& states) { watch.Start(states); }
     // Each second: the bosses' encounter states, where Raz is, and whether dungeon-clear's leader is stalled with Raz
     // within 15 yd. Each pull that ends gives its fight line. Obsidius' first engage takes Raz's area and the wardens
     // dead so far; an engage starts that boss's pull counters afresh and a kill keeps them; Corla's end stops every
     // beam clock.
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, uint32_t razArea, bool stallBesideRaz,
                                   uint64_t nowMs);
+    // A second in which a bot running dungeon-clear stood within 15 yd of a living Raz and its stall reason was read:
+    // what raz_stall_near counts from.
+    void BesideRaz() { mech.Add(MechId::RazNearSamples); }
+    // A second in which that reading found a stall, wherever the bot stood: that it can find one at all.
+    void Stalled() { mech.Add(MechId::StallSamples); }
     // Round 3's diagnosis. The first member's arrival decides, once, whether the run began at a later start: then its
     // stage line. A run from the entrance has no stage and nothing about it changes.
     std::vector<std::string> Arrived(std::vector<StageStart> const& starts, Spot const& arrival);

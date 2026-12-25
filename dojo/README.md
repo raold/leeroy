@@ -1380,7 +1380,10 @@ a far teleport leaves the player on the map's list until it is acknowledged, and
 one loop. The close reads the five encounter states once more (a boss dead in the second before is a kill), then writes
 the fight line of each pull still open (a wipe) and the mech line. A run still open when its map unloads is closed then,
 with a plain `module.dojo` warning, since that means its leave was missed. A party back in a closed instance opens a
-second span for the same instance, which the runner calls no data rather than merging. Each second on the instance's own map update it
+second span for the same instance, which the runner calls no data rather than merging. The boss watch starts from the
+encounter states as the first player enters, so a pull begun before the first tick counts; a boss already in his fight
+then does not, until that fight ends. A pull's engage is still read at a tick, so it comes up to a second late and its
+`ms` up to a second short. Each second on the instance's own map update it
 reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
 and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
 once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
@@ -1407,7 +1410,10 @@ school is locked out: an interrupt locks the cast's school before it cancels the
 only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
 respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
-read). `beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who
+read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
+seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
+run in which that reading found a stall anywhere, so that it can find one at all. `beam_on_player` counts Evolution
+stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
 at the player's next stack, Corla's end or the party leaving, never at a death (dying is not back), and
@@ -1846,7 +1852,9 @@ back through the judge's parsers, with the mech fields in `MECH_FIELDS` order. `
 mod-leeroy's) writes them to `Server.log` under `module.dojo`. As the Blackrock Caverns observer does, it opens a run
 for each map 643 instance on the first player entering, with `dojo_tott_open instance=<id>`, and closes it with the
 mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
-back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
+back in a closed instance opens another run, with another open line under the same instance id. As there, the boss watch
+starts from the states at that entry, here with the event progress (past the defense system's use at the entry, that use
+is not this run's), and a pull's engage is read up to a second late. The two lines bound a
 run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
 (open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below, under ToT's table
 `sets.TOTT`). An instance whose spans are each whole (the party left the map and came back: a full-party release, a
@@ -1904,7 +1912,12 @@ death (opened only if it was seen shut at the sample before), the corruptions re
 after door 4 opened (`corruptions_read` once both are taken), the players charmed at the last second before each of
 Ghur'sha's ends (`charmed_at_end`), and the longest a player stayed charmed after his kill or wipe, read long: from his
 death (a wipe: the second before it was seen) to the first second the player is seen free, or to the run's close if
-never.
+never. Three more say what a 0 among these rests on, and the judge has no floor on them yet:
+`before_ulthok_samples`, the seconds between the defense system's use and Ulthok in which a bot running dungeon-clear
+had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the seconds of the whole run in which that
+reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
+alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
+them all just before the fourth sentry falls).
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
@@ -2589,6 +2602,116 @@ not to look like one. `report.json` keeps ids and counts: the `--sql-out` files'
 crashed, manual, fault and not-booted counts, and the boots; only `failed_setups` holds dungeon-clear's own words.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
+
+### The Blackrock Caverns diagnosis
+
+`realm --layout <layout> diag` plays a few tries at each Blackrock Caverns boss and writes down what happened. It is a
+diagnosis and never a gate: both reports say so on their first line, and no judge reads its folder. It runs on a
+stopped realm behind the sets' own checks (`dungeon-gate`, mod-leeroy off, the same `--sql-out` files), every party at
+level 82, ilvl 245, one at a time. `--at-once` takes only 1: the bots' plan reports name no instance, so with two
+parties nobody could tell whose they are. Code: `realm/brc_diag.py`.
+
+In order, and by the names `--only` takes (repeat it for several):
+
+- `romogg`: the ordinary run from the entrance, stopped at Rom'ogg's first `dojo_brc_end` line.
+- `follow`: one `brc-karsh` run outside the tries. The dojo sets a follower down above the landing once the tank is past
+  it, and the follower has to walk back to the tank. The run's first path to Karsh must be complete, and dungeon-clear
+  must have opened the landing since the world started, with no failure to open it before the run ended. The spot,
+  `493.33 821.60 116.45` once the tank is past x `450`, was registered before any run; `--follow X Y Z PAST_X` tries
+  another one, and the report says which it was. If the run ends with the check still waiting, the runner stops the
+  check, and starts a new world only when that fails. A "no" to one of the three questions is a fail, whatever else is
+  wrong with the run. A check that reads "no data" may run once more in the same folder, by `diag --resume <dir>
+  --follow-again` and never by itself; the report lists both. A pass or a fail is final, and a second "no data" stays
+  open for a person. Two lost lines can't be noticed: one that says the landing stayed shut, when the log also says that
+  it was opened, and one that says the first path was not complete, when a later path was.
+- `corla`, `karsh`, `beauty`, `obsidius`: dungeon-clear's later starts `brc-corla`, `brc-karsh`, `brc-beauty` and
+  `brc-obsidius`, which only a build that has them can run.
+
+A boss gets seeds 1-5, then 6-10 in order until he has 3 kills or 3 lost pulls; if the seeds run out first he is
+undecided. His first pull that ends decides a try, and later ones are only listed. A try is settled when he died or he
+wiped the party in that pull, shown by the run's own lines and its own record, with nothing else found. Everything else
+is "to look at", whatever its name, and counts neither way until a person rules on it; it still spends its seed. That
+holds for a reset too.
+
+A try is disturbed when a mob that the design names for its start (`NAMED` in the code, by spawn) was in that pull, from
+its beginning or later, or when the party died before it. Such a loss counts as neither a kill nor a lost pull, without
+a ruling; a kill stays a kill; a party that died on its way stays "no pull", to look at. The report names each mob with
+its entry, its spawn and the time. A patrol killed before the pull, one that joins a later pull, and the same mob at
+another start change nothing. Once a line names such a mob, nothing else that can't be read about the trash changes
+that. A lost pull without one whose `dojo_brc_trash` lines can't all be read is to look at, never taken for undisturbed:
+a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines account for,
+or a named kind hurt a member and never joined. In a kill the report only says that nobody can tell. A mob whose joining
+line is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its
+kind.
+
+Two more can't be noticed with every line whole, since a mob that fought somebody else before the party writes no
+joining line:
+
+- It turned on the party after the last state line. With a state line after that, it reads as a lost line.
+- Another mob of its kind did write one and has left the fight since, so the count in the state lines looks right. Of
+  the named kinds, 39708, 39987 and 40084 have such mobs.
+
+Rom'ogg's run and Obsidius' start have no named mobs, so their trash lines decide nothing.
+
+A boss stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
+of his tries were disturbed, won or lost and at any seed: then he goes to the PM. No ruling lifts an early stop, and
+`--resume` starts nothing more for him.
+
+The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server went
+down, or a script logged an error). For the rest it gives the evidence: a boss who left the fight with members alive, a
+kill with nobody left alive or where nobody read who was, a pull that its run's record contradicts (it counts no kill,
+or one that no line shows, or blames him for a wipe), a pull whose run has no record, a mechanic that never came, more
+than 15 s without a state line. A lost fight alone is never a fault. A harness fault says nothing about the dungeon: a
+setup that failed, a run that was cut off, aborted or stopped at the runner's own limit before a pull, a pull at
+Obsidius without Raz, no stage line at a later start, or lines and a record that don't show what the run was. A stage
+line in a run from the entrance stops the whole session. Any other mob that fought already as a pull began is named by
+entry and spawn, and changes nothing in what the try counts as; a group that was dead by then leaves no line.
+
+The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
+lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
+each boss has one try for each registered seed, settled or ruled on, and no early stop; the follower check passed at the
+registered spot without a mark; no fault is left to fix, the guard's file can be used, and the last session ended
+without an error or a pause. Whatever is not shown to be settled is listed as open, also where no ruling could change
+the answer.
+
+While a try is "to look at", the report gives the range ("kills 1 to 3 of 5"). Put the rulings in `rulings.json` in the
+run's folder, with the plan and seed the report names, and run `realm --layout <layout> diag --report <dir>`. It starts
+nothing and asks no realm; `--resume` reads the rulings too.
+`ruling` is `kill`, `lost`, `disturbed` (neither, and one of the two that stop a boss) or `none` (neither), and an entry
+that fits no open try is refused. Only a kill that the lines show can be ruled a kill, and only without a fault of any
+kind, and a try with a named mob in the pull, or whose party died on its way, can't be ruled `lost` or `none`, also
+beside a harness fault. A win beside a harness fault with a named mob can therefore only be ruled `disturbed`, and is
+lost as a win. Once two of a boss's tries were disturbed, no ruling takes the stop back, even where the harness was the
+real cause: he then needs a new folder. A harness fault that a person ruled `none` counts as neither a kill nor a loss,
+the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as ruled,
+with the reason, and a fault 1 or 5 stays to be fixed:
+
+```json
+[{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
+```
+
+The machine's guard may pause the world under a try. It writes `guard-void.json` in the run's folder first, which is read
+as for the sets (above), and such a try is void: no kill, no loss, no fault. The report lists it with its reason, and
+its seed runs again; after three paused tries of one seed the session stops for a person. If the file can't be used, or
+only an older guard's notes tell of a pause, nothing is decided and no plan starts until it is mended.
+
+For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
+how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
+evolved, no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The
+hand-off counts are the whole run's: where one of two pulls went wrong, neither pull's answer is known. That last line
+says "not known", never 0, while the leaves or the length of a fight that matters are not known, or its try is still to
+look at. The runner decides nothing from it. A build without the line reads "not reported", and a line that can't be
+read is named.
+
+"No data" means that nothing read the value; it is never 0. A Chains of Woe channel with `cut_by=none` ran out or was
+cut by something no hook could see, and the report says that rather than choosing.
+
+The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
+`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Only three things
+run twice: a plan that never launched, a try the guard paused, and a follower check that read "no data", by
+`--follow-again`. Ctrl+C stops the world and writes the report. A runner that is killed leaves its world running:
+`realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing
+went wrong.
 
 ### Build with the harness
 

@@ -272,6 +272,22 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
     return lines;
 }
 
+void Run::Baseline(std::array<uint8_t, BossCount> const& states, uint32_t progress, uint64_t nowMs)
+{
+    if (lastRead)
+        return;
+    watch.Start(states);
+    lastStates = states;
+    StartAt(progress);
+    lastRead = nowMs;
+}
+
+void Run::StartAt(uint32_t progress)
+{
+    defenseBefore = progress >= Id::DefenseSystemUsed;
+    ulthokBefore = progress >= Id::UlthokArrived;
+}
+
 std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs)
 {
     std::vector<std::string> lines;
@@ -296,14 +312,10 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
 
 void Run::Read(Sample const& sample, uint64_t nowMs)
 {
-    bool const first = !started;
     bool useSeen = false;
     started = true;
-    if (first)
-    {
-        defenseBefore = sample.progress >= Id::DefenseSystemUsed;
-        ulthokBefore = sample.progress >= Id::UlthokArrived;
-    }
+    if (!lastRead)
+        StartAt(sample.progress);
     else
     {
         if (!defenseBefore && !defenseAt && sample.progress >= Id::DefenseSystemUsed)
@@ -322,6 +334,10 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     if (defenseAt && !ulthokSeen && sample.stalled && (!wasStalled || useSeen))  // a stall already on counts too
         mech.Add(MechId::StallsBeforeUlthok);
     wasStalled = sample.stalled;
+    if (sample.stalled)
+        mech.Add(MechId::StallSamples);
+    if (defenseAt && !ulthokSeen && sample.stallRead)
+        mech.Add(MechId::BeforeUlthokSamples);
 
     if (sample.progress >= Id::FirstInvaders && (!ulthokEngaged || ulthokDone))
     {
@@ -355,6 +371,8 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
         mech.Set(MechId::Door4AfterMs, Ms(Since(*fourthSentryAt, nowMs)));
         lastCorruptions = sample.corruptions;
     }
+    else if (!sample.door4Open)
+        mech.Raise(MechId::CorruptionsBeforeMax, static_cast<uint32_t>(sample.corruptions.size()));
     lastDoor4Open = sample.door4Open;
 
     if (charmFrom)

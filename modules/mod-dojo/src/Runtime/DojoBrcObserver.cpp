@@ -386,22 +386,6 @@ std::vector<std::string> PoolLines(Map* map)
     return lines;
 }
 
-void Open(Map* map)
-{
-    uint32 const instance = map->GetInstanceId();
-    if (runs.count(instance))
-        return;
-    std::vector<std::string> const lines = PoolLines(map);
-    runs.emplace(instance, Run(instance));
-    // The bots' plans name no instance: from here on neither run's can be told apart.
-    if (runs.size() > 1)
-        for (auto& open : runs)
-            open.second.PlansShared();
-    sinceTick[instance] = 0;
-    BrcPlanHook::Plans().Clear();
-    Write(lines);
-}
-
 // The five encounter states and Raz's area, as the instance has them now.
 std::array<uint8_t, BossCount> States(InstanceScript* script)
 {
@@ -415,6 +399,22 @@ InstanceScript* ScriptOf(Map* map)
 {
     InstanceMap* instanceMap = map->ToInstanceMap();
     return instanceMap ? instanceMap->GetInstanceScript() : nullptr;
+}
+
+void Open(Map* map)
+{
+    uint32 const instance = map->GetInstanceId();
+    if (runs.count(instance))
+        return;
+    std::vector<std::string> const lines = PoolLines(map);
+    runs.emplace(instance, Run(instance)).first->second.Baseline(States(ScriptOf(map)));
+    // The bots' plans name no instance: from here on neither run's can be told apart.
+    if (runs.size() > 1)
+        for (auto& open : runs)
+            open.second.PlansShared();
+    sinceTick[instance] = 0;
+    BrcPlanHook::Plans().Clear();
+    Write(lines);
 }
 
 // The run, if it was still open. The last player leaving reads the bosses a last time (a kill in the second before is
@@ -599,14 +599,19 @@ void Tick(Map* map, uint32 diff)
     std::array<uint8_t, BossCount> const states = States(script);
     uint32 const razArea = script ? script->GetData(Id::RazArea) : 0;
     Creature* raz = script ? script->GetCreature(Id::RazData) : nullptr;
+    bool stallAnywhere = false;
+    bool besideRaz = false;
     bool stallBesideRaz = false;
     map->DoForAllPlayers([&](Player* player) {
         PlayerbotAI* ai = GET_PLAYERBOT_AI(player);
-        if (!ai || !DcRun::Of(ai).enabled || !raz || !raz->IsAlive())
+        if (!ai || !DcRun::Of(ai).enabled)
             return;
         bool const stalled = !ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty();
-        if (stalled && player->GetExactDist(raz) <= RazNearYards)
-            stallBesideRaz = true;
+        stallAnywhere = stallAnywhere || stalled;
+        if (!raz || !raz->IsAlive() || player->GetExactDist(raz) > RazNearYards)
+            return;
+        besideRaz = true;
+        stallBesideRaz = stallBesideRaz || stalled;
     });
     uint64 const now = Now();
     if (script)
@@ -618,6 +623,10 @@ void Tick(Map* map, uint32 diff)
     run->TrashStanding(standing);
     std::array<bool, BossCount> seen{};
     SeeFights(*run, map, script, seen, now);
+    if (stallAnywhere)
+        run->Stalled();
+    if (besideRaz)
+        run->BesideRaz();
     Write(run->Tick(states, razArea, stallBesideRaz, now));
     SeeFights(*run, map, script, seen, now);
 }

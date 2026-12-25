@@ -243,7 +243,7 @@ DOJO_TEST(BrcBossWatchNeverStartsAPullMidFight)
 DOJO_TEST(BrcBossWatchIgnoresAPullUnderWayAtItsFirstReadingUntilItEnds)
 {
     BossWatch watch;
-    watch.Observe(States{ InProgress, Special, ToBeDecided, NotStarted, NotStarted });
+    watch.Observe(States{ InProgress, Special, Special, NotStarted, NotStarted });
     // However a pull already under way moves between its states, and however it ends, it is no event.
     CHECK(watch.Observe(States{ InProgress, InProgress, Special, NotStarted, NotStarted }).empty());
     CHECK(watch.Observe(States{ Done, Fail, InProgress, NotStarted, NotStarted }).empty());
@@ -256,6 +256,54 @@ DOJO_TEST(BrcBossWatchIgnoresAPullUnderWayAtItsFirstReadingUntilItEnds)
     CHECK(got == want);
     got = watch.Observe(States{ Done, Done, NotStarted, NotStarted, NotStarted });
     CHECK(got == One(Boss::Karsh, BossEvent::Wipe));
+}
+
+// An encounter is to be decided until a creature of its loads, and nobody can have pulled one that has not: in progress
+// at the next reading, it was pulled between the two.
+DOJO_TEST(BrcBossWatchSeesThePullOfABossNotLoadedAtItsFirstReading)
+{
+    BossWatch watch;
+    CHECK(watch.Observe(States{ ToBeDecided, ToBeDecided, ToBeDecided, Done, ToBeDecided }).empty());
+    Events got = watch.Observe(States{ InProgress, NotStarted, ToBeDecided, Done, Done });
+    CHECK(got == One(Boss::Romogg, BossEvent::Engage));
+    got = watch.Observe(States{ Done, InProgress, ToBeDecided, Done, Done });
+    Events want = One(Boss::Romogg, BossEvent::Kill);
+    want.emplace_back(Boss::Corla, BossEvent::Engage);
+    CHECK(got == want);
+}
+
+// The shared watch's start, whichever way it gets it: each state a boss can have then, and the next one read.
+DOJO_TEST(DungeonBossWatchStartsAlikeFromAnEntryAndFromAReading)
+{
+    enum class Seat { First };
+    using Watch = Dojo::Dungeon::BossWatch<Seat, 1>;
+    struct Case
+    {
+        uint8_t start;
+        uint8_t next;
+        bool engages;
+    };
+    for (Case const& c : { Case{ ToBeDecided, InProgress, true }, Case{ ToBeDecided, Done, false },
+                           Case{ ToBeDecided, NotStarted, false }, Case{ ToBeDecided, ToBeDecided, false },
+                           Case{ NotStarted, InProgress, true }, Case{ Fail, InProgress, true },
+                           Case{ InProgress, InProgress, false }, Case{ InProgress, Special, false },
+                           Case{ Special, InProgress, false }, Case{ Special, Special, false } })
+        for (bool entry : { true, false })
+        {
+            Watch watch;
+            if (entry)
+                watch.Start({ c.start });
+            else
+                CHECK(watch.Observe({ c.start }).empty());
+            watch.Start({ Done });  // it has its start: a later one changes nothing
+            auto const got = watch.Observe({ c.next });
+            CHECK_EQ(got.size(), std::size_t(c.engages ? 1 : 0));
+            CHECK(!c.engages || (!got.empty() && got[0].second == BossEvent::Engage));
+            if (c.engages)
+                continue;
+            CHECK(watch.Observe({ NotStarted }).empty());  // no fight it saw begin, so no end; the next one counts
+            CHECK_EQ(watch.Observe({ InProgress }).size(), std::size_t(1));
+        }
 }
 
 DOJO_TEST(BrcBossWatchTurnsStatesIntoPulls)
@@ -466,6 +514,76 @@ DOJO_TEST(BrcRunReadsTheBossesOnceMoreAsThePartyLeaves)
         std::vector<std::string> const lines = run.Close(With(Boss::Corla, InProgress), 0, 30500);
         CHECK(!lines.empty() && Fields(lines[0]).at("result") == "wipe");
     }
+}
+
+namespace
+{
+// A fresh instance as its first player enters: no boss has loaded.
+States Fresh() { return States{ ToBeDecided, ToBeDecided, ToBeDecided, ToBeDecided, ToBeDecided }; }
+}  // namespace
+
+DOJO_TEST(BrcRunCountsAPullBegunBeforeItsFirstTick)
+{
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        Boss const boss = static_cast<Boss>(i);
+        for (States const& entry : { Fresh(), Quiet() })
+        {
+            Run run(Instance);
+            run.Baseline(entry);
+            CHECK(LineOf(run.Tick(With(boss, InProgress), 0, false, 1000), "dojo_brc_fight").empty());
+            run.TankDamage(50, 1000, 1000);  // 5% of the tank's health, in the pull
+            CHECK_EQ(LineOf(run.Tick(With(boss, Done), 0, false, 3000), "dojo_brc_fight"),
+                     std::string("dojo_brc_fight boss=") + BossName(boss) +
+                         " pull=1 result=kill ms=2000 tank_loss_pct_s=2.50");
+        }
+    }
+}
+
+DOJO_TEST(BrcRunHasNoLineForABossDoneAsItOpened)
+{
+    Run run(Instance);
+    run.Baseline(With(Boss::Romogg, Done));  // a saved instance
+    CHECK(run.Tick(With(Boss::Romogg, Done), 0, false, 1000).empty());
+    States next = With(Boss::Romogg, Done);
+    next[std::size_t(Boss::Corla)] = InProgress;
+    CHECK(run.Tick(next, 0, false, 2000).empty());
+    next[std::size_t(Boss::Corla)] = Done;
+    std::vector<std::string> const lines = run.Tick(next, 0, false, 5000);
+    CHECK_EQ(LineOf(lines, "dojo_brc_fight"),
+             std::string("dojo_brc_fight boss=corla pull=1 result=kill ms=3000 tank_loss_pct_s=0.00"));
+    CHECK(LineOf(lines, "dojo_brc_romogg").empty());
+    CHECK_EQ(run.Close(6000).size(), std::size_t(1));
+}
+
+DOJO_TEST(BrcRunKeepsItsBaselineAsTheRestOfThePartyEnters)
+{
+    Run run(Instance);
+    run.Baseline(Fresh());
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    run.Baseline(Quiet());  // neither his end nor a new start
+    run.Baseline(With(Boss::Karsh, Done));
+    CHECK_EQ(LineOf(run.Tick(With(Boss::Karsh, Done), 0, false, 5000), "dojo_brc_fight"),
+             std::string("dojo_brc_fight boss=karsh pull=1 result=kill ms=4000 tank_loss_pct_s=0.00"));
+}
+
+// Everybody out of the instance and in again: the first run closes with the pull it saw, and the second, opened on a
+// boss still in his fight, neither writes that pull again nor misses the next.
+DOJO_TEST(BrcRunOpenedAgainWritesEachPullOnce)
+{
+    Run first(Instance);
+    first.Baseline(Fresh());
+    first.Tick(With(Boss::Beauty, InProgress), 0, false, 1000);
+    CHECK_EQ(LineOf(first.Close(With(Boss::Beauty, InProgress), 0, 4000), "dojo_brc_fight"),
+             std::string("dojo_brc_fight boss=beauty pull=1 result=wipe ms=3000 tank_loss_pct_s=0.00"));
+
+    Run second(Instance);
+    second.Baseline(With(Boss::Beauty, InProgress));
+    CHECK(second.Tick(With(Boss::Beauty, InProgress), 0, false, 6000).empty());
+    CHECK(second.Tick(Quiet(), 0, false, 7000).empty());
+    CHECK(second.Tick(With(Boss::Beauty, InProgress), 0, false, 8000).empty());
+    CHECK_EQ(LineOf(second.Tick(With(Boss::Beauty, Done), 0, false, 10000), "dojo_brc_fight"),
+             std::string("dojo_brc_fight boss=beauty pull=1 result=kill ms=2000 tank_loss_pct_s=0.00"));
 }
 
 DOJO_TEST(BrcRunTakesTheChainFlagsFromRomoggsKillPull)
@@ -773,6 +891,41 @@ DOJO_TEST(BrcRunCountsStalledSecondsBesideRaz)
     run.Tick(Quiet(), 0, false, 1000);
     run.Tick(Quiet(), 0, true, 2000);
     CHECK_EQ(Closed(run).at("raz_stall_near"), std::string("2"));
+}
+
+// Rule H: raz_stall_near may be 0, so the line says in how many seconds a stall beside Raz could have been seen.
+DOJO_TEST(BrcRunCountsTheSecondsABotWasReadBesideRaz)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);  // nobody beside him
+    run.BesideRaz();
+    run.Tick(Quiet(), 0, false, 1000);
+    run.BesideRaz();
+    run.Tick(Quiet(), 0, true, 2000);
+    run.BesideRaz();
+    run.Tick(Quiet(), 0, false, 3000);
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("raz_near_samples"), std::string("3"));
+    CHECK_EQ(mech.at("raz_stall_near"), std::string("1"));
+
+    Run never(Instance);
+    never.Tick(Quiet(), 0, false, 0);
+    CHECK_EQ(Closed(never).at("raz_near_samples"), std::string("0"));
+}
+
+// Rule H, its other half: that the reading finds a stall at all, wherever dungeon-clear had one.
+DOJO_TEST(BrcRunCountsEveryStalledSecondOfTheRun)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Stalled();
+    run.Tick(Quiet(), 0, false, 1000);
+    run.Stalled();
+    run.Tick(Quiet(), 0, false, 2000);
+    std::map<std::string, std::string> const mech = Closed(run);
+    CHECK_EQ(mech.at("stall_samples"), std::string("2"));
+    CHECK_EQ(mech.at("raz_stall_near"), std::string("0"));
+    CHECK_EQ(mech.at("raz_near_samples"), std::string("0"));
 }
 
 DOJO_TEST(BrcRunTakesBeamHitsFromCorlasKillPull)
@@ -1886,6 +2039,23 @@ DOJO_TEST(BrcRunDecidesItsStageOnceByTheFirstArrival)
         CHECK(run.Arrived(Starts(), Starts()[1].at).empty());  // a later arrival never stages a run under way
         CHECK(!run.StageOf().has_value());
     }
+}
+
+// A staged start sets the bosses before its own done at its first tick, after the baseline: no fight, and every count
+// as in a run that never had them.
+DOJO_TEST(BrcRunCountsNothingForABossItsStageSetsDone)
+{
+    States staged = Fresh();
+    staged[std::size_t(Boss::Romogg)] = Done;
+    staged[std::size_t(Boss::Corla)] = Done;
+    Run run(Instance);
+    run.Baseline(Fresh());
+    CHECK(!run.Arrived(Starts(), { 481.0f, 851.0f, 127.0f }).empty());
+    CHECK(run.Tick(staged, 0, false, 1000).empty());
+    Run plain(Instance);
+    plain.Baseline(Fresh());
+    CHECK(plain.Tick(Fresh(), 0, false, 1000).empty());
+    CHECK(run.Close(2000) == plain.Close(2000));
 }
 
 DOJO_TEST(BrcEndLineTellsAWipeFromAResetAndALostPull)

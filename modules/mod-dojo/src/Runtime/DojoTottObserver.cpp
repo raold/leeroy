@@ -142,9 +142,12 @@ Sample SampleOf(Map* map, InstanceScript* script)
             if (!player->IsCharmed() && !PlayerbotAI::IsHeal(player))
                 sample.nonHealers[guid] = player->GetVictim() ? player->GetVictim()->GetGUID().GetRawValue() : 0;
         }
-        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player); ai && DcRun::Of(ai).enabled &&
-            !ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty())
-            sample.stalled = true;
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player); ai && DcRun::Of(ai).enabled)
+        {
+            if (!ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty())
+                sample.stalled = true;
+            sample.stallRead = true;
+        }
     });
     sample.surgeAll = anyAlive && allSurged;
     // The corruptions are spawns the instance script despawns and respawns under the same spawn id.
@@ -200,7 +203,9 @@ void OpenRun(Map* map)
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance));
+    InstanceScript* script = ScriptOf(map);
+    runs.emplace(instance, Run(instance)).first->second.Baseline(States(script),
+        script ? script->GetData(Id::ProgressData) : 0, Now());
     trash.emplace(instance, TrashWatch(instance, Now()));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance) });
