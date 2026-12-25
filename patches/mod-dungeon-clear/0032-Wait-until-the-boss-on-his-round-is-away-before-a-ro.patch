@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:04:22 -0500
+Date: Fri, 25 Dec 2026 02:20:23 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -759,7 +759,7 @@ index 00000000..1a185bd3
 +
 +#endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
-index 988382d6..03d7d4e4 100644
+index 988382d6..eea6057d 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcStrandedDecision.h
 @@ -108,6 +108,14 @@ namespace DcStrandedDecision
@@ -769,9 +769,9 @@ index 988382d6..03d7d4e4 100644
 +    // Does the no-progress clock start afresh this tick? On progress, and while the
 +    // tank lets a room's boss walk by before its pull (DcRoundWait): the party stands
 +    // at the camp meanwhile, one of his rounds at most, and is not stranded there.
-+    inline bool SignOfLife(bool progressed, bool /*waitsForRound*/)
++    inline bool SignOfLife(bool progressed, bool waitsForRound)
 +    {
-+        return progressed;
++        return progressed || waitsForRound;
 +    }
 +
      // One member's stranded test, shared by Decide and the glue's Recover so the
