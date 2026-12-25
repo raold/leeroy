@@ -272,6 +272,7 @@ public:
     // being the players alive there. Counted for the run: the core ends her pull before the evade's hook. A full
     // party death is no evade, and a member who died and came back is not one of the living.
     void AzilEvaded(std::vector<uint64_t> const& living, uint64_t nowMs);
+    uint32_t AzilEvades() const;  // so far, for the stimuli S8 and S9
     void AzilLanded(uint64_t nowMs);   // her Earth Fury landing's end: azil_land_ms from her pull's engage, the first
     void MeleeOnAzil(uint64_t nowMs);  // a melee hit on her after that landing: azil_p3_melee_hits
     // Party damage to a creature: M1's line for the first on each of C1's 14 within 10 s after Corborus's intro was
@@ -302,7 +303,9 @@ public:
     // followers and never the pack's). A killed boss's first sample SummonsSampleMs after its done counts its own
     // (Corborus: Rock Borers 43917 and charge stalkers 43743; Slabhide: Lava Fissures 43242 and stalactite triggers
     // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355). The close counts them too when no sample
-    // has; a kill the run closes sooner than that leaves summons_alive_5s na.
+    // has; a kill the run closes sooner than that leaves summons_alive_5s na. In Azil's pull each sample also keeps
+    // the most followers and wells alive at once: azil_followers_max and azil_wells_max, lower bounds, since one that
+    // came and went between two samples is in none. A kill pull without a sample leaves both na.
     void Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs);
     // C5's floors: a summon entering the world. corb_borers counts the Rock Borers 43917 of Corborus's kill pull,
     // slab_stalactites the stalactite triggers 43159 of Slabhide's.
@@ -323,6 +326,7 @@ private:
         WellStreak wells;
         std::optional<uint32_t> landMs;
         std::optional<uint32_t> summonsAlive;
+        bool summonsRead = false;  // Azil's: a sample of the summons in the pull
     };
     void Count(MechId field);
     uint64_t Since(uint64_t nowMs) const;

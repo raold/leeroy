@@ -189,6 +189,7 @@ DOJO_TEST(StonecoreStimKindNamesAreTheRunnersWords)
     CHECK_EQ(std::string(KindName(Kind::QuickKill)), std::string("quickkill"));
     CHECK_EQ(std::string(KindName(Kind::Wipe)), std::string("wipe"));
     CHECK_EQ(std::string(KindName(Kind::AzilWipe)), std::string("azil-wipe"));
+    CHECK_EQ(std::string(KindName(Kind::AzilEvade)), std::string("azil-evade"));
     CHECK_EQ(std::string(KindName(Kind::Softlock)), std::string("softlock"));
     CHECK_EQ(std::string(KindName(Kind::RestartPrep)), std::string("restart-prep"));
     CHECK_EQ(std::string(KindName(Kind::Restart)), std::string("restart"));
@@ -213,7 +214,9 @@ DOJO_TEST(StonecoreStimParsesEachStartAndItsArgument)
     std::optional<Start> const teleport = ParseStart("teleport sc-teleport-0").start;
     std::optional<Start> const corborus = ParseStart("wipe sc-wipe-corborus-0 corborus").start;
     std::optional<Start> const first = ParseStart("restart-prep sc-restart-prep-corborus-0 corborus").start;
+    std::optional<Start> const evade = ParseStart("azil-evade sc-azil-evade-0").start;
     CHECK(azil && azil->kind == Kind::AzilWipe);
+    CHECK(evade && evade->kind == Kind::AzilEvade);
     CHECK(softlock && softlock->kind == Kind::Softlock);
     CHECK(teleport && teleport->kind == Kind::Teleport);
     CHECK(corborus && corborus->boss == Boss::Corborus);
@@ -233,6 +236,7 @@ DOJO_TEST(StonecoreStimRefusesEachBadStartByName)
         { "wipe", "invalid_token" },
         { "wipe SC-WIPE corborus", "invalid_token" },
         { "softlock sc-softlock-0 extra", "invalid_arguments" },
+        { "azil-evade sc-azil-evade-0 azil", "invalid_arguments" },
         { "quickkill sc-quickkill-0", "invalid_arguments" },
         { "restart sc-restart-0", "invalid_arguments" },
         { "quickkill sc-quickkill-0 millhouse", "unknown_boss" },
@@ -254,7 +258,8 @@ DOJO_TEST(StonecoreStimDeadlinesByKind)
 {
     CHECK_EQ(DeadlineMs(Kind::Softlock), SoftlockMs);
     CHECK_EQ(DeadlineMs(Kind::AzilWipe), AzilWipeMs);
-    for (Kind kind : { Kind::QuickKill, Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::Teleport })
+    for (Kind kind : { Kind::QuickKill, Kind::Wipe, Kind::AzilEvade, Kind::RestartPrep, Kind::Restart,
+                       Kind::Teleport })
         CHECK_EQ(DeadlineMs(kind), TrialMs);
     CHECK(TrialMs < AzilWipeMs && AzilWipeMs < SoftlockMs);
 }
@@ -286,6 +291,7 @@ DOJO_TEST(StonecoreStimPlansEachStimulusInTheDesignsOrder)
     CHECK_EQ(PlanWords("wipe sc-wipe-slabhide-0 slabhide"),
              S("corborus-intro clear-corborus slabhide-intro wipe-slabhide"));
     CHECK_EQ(PlanWords("azil-wipe sc-azil-wipe-0"), S("azil-wipe"));
+    CHECK_EQ(PlanWords("azil-evade sc-azil-evade-0"), S("azil-evade"));
     // S7: into 6070's box first (its trigger and the hold), then Corborus's intro and the clear in the instance's
     // order.
     CHECK_EQ(PlanWords("softlock sc-softlock-0"),
@@ -305,7 +311,8 @@ DOJO_TEST(StonecoreStimStepWordsAreTheJudgesStepWords)
 {
     // stonecore.py's STEP: [a-z0-9][a-z0-9_-]*
     for (char const* args : { "quickkill sc-q-0 slabhide", "wipe sc-w-0 slabhide", "azil-wipe sc-a-0",
-                              "softlock sc-s-0", "restart-prep sc-p-0 slabhide", "restart sc-r-0 1",
+                              "azil-evade sc-e-0", "softlock sc-s-0", "restart-prep sc-p-0 slabhide",
+                              "restart sc-r-0 1",
                               "teleport sc-t-0" })
     {
         Parsed const parsed = ParseStart(args);
