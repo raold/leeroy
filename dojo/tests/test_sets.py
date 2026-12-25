@@ -1051,21 +1051,22 @@ class SetsTest(unittest.TestCase):
 
     def test_every_way_a_launched_run_ends_is_told_apart(self):
         """The table of #815's review (I2): the hook's end had no name, and without a record it read as a crash."""
-        def ends(until=lambda plan, run: None, **modes):
-            self.dc = FakeDc(self, **{key: modes[key] for key in ("crash", "hang") if key in modes})
-            self.dc.slow_stop = modes.get("slow_stop", set())
-            got = self.one(until)
-            return (got["ended"], got["record"] is not None, got["manual"], got["crashed"], got["world_gone"])
-        hook = lambda plan, run: "seen enough"  # noqa: E731
-        for name, got, want in (
-                ("a normal end", ends(), (None, True, False, False, False)),
-                ("the hook, with a record", ends(hook, hang={1}), ("seen enough", True, False, False, False)),
-                ("the hook, without one", ends(hook, hang={1}, slow_stop={"tp-1"}),
-                 ("seen enough", False, False, True, False)),
-                ("the cap", ends(hang={1}), (None, True, True, False, False)),
-                ("a crash", ends(crash={1}), (None, False, False, True, True))):
+        self.dc.hang, self.dc.slow_stop, self.dc.crash = {"tp-2", "tp-3", "tp-4"}, {"tp-3"}, {"tp-5"}
+        hook = dict(until=lambda plan, run: "seen enough")
+        for name, on, want in (("a normal end", {}, (None, True, False, False, False)),
+                               ("the hook, with a record", hook, ("seen enough", True, False, False, False)),
+                               ("the hook, without one", hook, ("seen enough", False, False, True, False)),
+                               ("the cap", {}, (None, True, True, False, False)),
+                               ("a crash", {}, (None, False, False, True, True))):
             with self.subTest(name):
-                self.assertEqual(got, want)
+                got = self.one(**on)
+                self.assertEqual((got.get("ended"), got["record"] is not None, got["manual"], got["crashed"],
+                                  got["world_gone"]), want)
+
+    def test_a_set_s_run_keeps_the_fields_it_had(self):
+        report = self.run_sets()
+        [first, *_] = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))["runs"]
+        self.assertEqual(set(first), {"set", "seed", "session", "plan", "run", "record", "manual", "crashed"})
 
     def test_the_caller_knows_the_hook_s_reason_before_the_stop(self):
         self.dc.hang, told = {1}, []

@@ -208,10 +208,14 @@ def _run(layout, out: Path, state: dict, sessions, name: str, until, log) -> tup
         state["runs"].append(entry)
         sets._save(out, state)
 
+    def ending(plan, why):
+        entry["ended"] = why
+        sets._save(out, state)
+
     record = fault = None
     try:
         record = sets.run_one(lambda: world.ra(layout), layout, TABLE, sets.SetSpec(name, LEVEL, ILVL, SEED, 1), SEED,
-                              log, on_start=started, on_launch=launched, until=until)["record"]
+                              log, on_start=started, on_launch=launched, until=until, on_end=ending)["record"]
     except sets.PreLaunch as error:
         fault = str(error)
     except (RaError, OSError):  # a world that goes down under one of the runner's own commands
