@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:40:22 -0500
+Date: Fri, 25 Dec 2026 03:23:47 -0500
 Subject: [PATCH] Clear the floor before Corla ahead of her pull
 
 A room-aggro row for Corla, Herald of Twilight: the six Twilight Zealots
@@ -11,19 +11,23 @@ Two new things a row can say. A spawn box takes a member by the place it
 spawned at, wherever it walks now, and leaves the pack of five beside the
 patrol's far end alone. A pick ring lets a member count at any distance,
 so the boss gate waits for the patrol, while the tank pulls it only 40 to
-80yd from her. RoomClearTimeout bounds the wait and logs the give-up. The
-row forces no drag, so nothing about her own fight changes.
+80yd from her. The row forces no drag, so nothing about her own fight
+changes.
+
+RoomClearTimeout bounds the wait. A room given up now shows in the run's
+record as well as in the log, for every room row: roomClearGaveUp counts
+them, roomClearLeft<boss entry> says how many were left.
 ---
  .../DungeonClear/Data/RoomAggroRegistry.cpp   | 48 ++++++++++
  .../DungeonClear/Data/RoomAggroRegistry.h     | 29 ++++++
- src/Ai/Dungeon/DungeonClear/DcRunState.h      |  5 +
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  9 ++
  .../Trigger/DungeonClearTriggers.cpp          |  2 +-
  .../Dungeon/DungeonClear/Util/DcTargeting.cpp | 36 ++++++-
  .../Dungeon/DungeonClear/Util/DcTargeting.h   |  5 +
  .../Value/DungeonClearRoomTrashValue.cpp      | 23 ++++-
  t/TestBlackrockCavernsRoom.cpp                | 94 ++++++++++++++++++-
  t/TestTestRunRecord.cpp                       | 24 +++++
- 9 files changed, 257 insertions(+), 9 deletions(-)
+ 9 files changed, 261 insertions(+), 9 deletions(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 index f20b537c..0ffc270a 100644
@@ -139,23 +143,27 @@ index c39f6d5a..d6202075 100644
      // out of DungeonClearRoomTrashValue so it can be tested without a live map.
      // True when the candidate (entry `entry`, `distToBoss` yards from the live
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index e964e8a2..7a19cfa1 100644
+index e964e8a2..4d0bb80c 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-@@ -673,6 +673,11 @@ struct DcRunState
+@@ -673,6 +673,15 @@ struct DcRunState
          SetTestExtraNum(key, current + delta);
      }
  
 +    // The no-progress valve gave a room up: `bossEntry` is pulled with `left` of his
 +    // room alive. Without this in the record a try that waited RoomClearTimeout out
 +    // looks like a slow one.
-+    void NoteRoomClearGaveUp(uint32 /*bossEntry*/, uint32 /*left*/) {}
++    void NoteRoomClearGaveUp(uint32 bossEntry, uint32 left)
++    {
++        AddTestExtra("roomClearGaveUp");
++        SetTestExtraNum("roomClearLeft" + std::to_string(bossEntry), left);
++    }
 +
      void ClearTestTelemetry()
      {
          eventProgressSeq = 0;
 diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-index 1c7ba98d..d17c8f61 100755
+index 1fe00f3f..59e14f95 100755
 --- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 @@ -679,7 +679,7 @@ bool DungeonClearBlockingTrashTrigger::IsActive()
