@@ -7,7 +7,7 @@
         SERIES  the folder of the dojo's own playerbots patches, applied in CORE
 
 The build workflow's normal build leaves the switches off, so the preprocessor drops nearly all of that code. The files
-come from three rules (`choose`). The check fails on any error, and whenever it can't show that it read the training
+come from four rules (`choose`). The check fails on any error, and whenever it can't show that it read the training
 code (`problems`, `blind`), or compiled fewer files than it chose. Warnings are counted, never failed on.
 
 It doesn't see Windows macros, what only MSVC refuses, linker errors, a block whose condition names no DOJO_ switch, a
@@ -27,7 +27,8 @@ import tempfile
 SWITCHES = ("DOJO_TRAINING_BUILD", "DOJO_RAID_ACCEPTANCE", "DOJO_OFFLINE_ACCEPTANCE")
 # The fewest files each rule may find: those of 2026-12-24. A rule that finds fewer has lost its files. Lower a number
 # only in a pull request that says which file went and why.
-FLOORS = {"a DOJO_ switch": 30, "the dojo's playerbots series": 3, "ollama-chat or transmog left out": 2}
+FLOORS = {"a DOJO_ switch in Runtime/": 28, "a DOJO_ switch outside Runtime/": 2, "the dojo's playerbots series": 3,
+          "ollama-chat or transmog left out": 2}
 CONTROL = f"#if {' && '.join(SWITCHES)}\n#error the control file\n#endif\n"
 CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(?:el)?if(?:n?def)?\b(.*)$", re.M)
 MESSAGE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):\d+: (?P<kind>fatal error|error|warning): (?P<text>.*)$", re.M)
@@ -43,8 +44,11 @@ def series_files(series: Path) -> list[str]:
 def choose(core: Path, entries: dict[Path, dict], series: Path) -> dict[str, list[Path]]:
     """The files that only a dojo build compiles, or compiles differently, by the rule that finds them."""
     playerbots, leeroy = core / "modules" / "mod-playerbots", core / "modules" / "mod-leeroy"
+    runtime = core / "modules" / "mod-dojo" / "src" / "Runtime"
+    switched = sorted(path for path in entries if "-DDOJO_" in entries[path]["command"])
     return dict(zip(FLOORS, (
-        sorted(path for path in entries if "-DDOJO_" in entries[path]["command"]),
+        [path for path in switched if runtime in path.parents],
+        [path for path in switched if runtime not in path.parents],
         [playerbots / name for name in series_files(series)],
         sorted(path for path in entries if leeroy in path.parents and re.search(
             r"\bLEEROY_HAS_(OLLAMA_FILTER|TRANSMOG)\b", path.read_text(encoding="utf-8"))))))
@@ -111,7 +115,8 @@ def problems(core: Path, entries: dict[Path, dict], chosen: dict[str, list[Path]
         for reader in [path, *(header for header in headers if header.name in names)]:
             for name in re.findall(r'__has_include[ \t]*\([ \t]*["<]([^">]+)', "\n".join(conditionals(reader))):
                 if not any((place / name).is_file() for place in [reader.parent, *places]):
-                    out.append(f"{reader.name}: {name} is not in its include folders")
+                    out.append(f"{reader.name}: {name} is not in its include folders, so its block goes unread: "
+                               "the patch that brings it goes to main first, or into the same pull request")
     return list(dict.fromkeys(out))
 
 
@@ -156,7 +161,7 @@ def main(argv: list[str]) -> int:
     if found := problems(core, entries, chosen):
         print(*(f"::error::the check would not read the training code: {why}" for why in found), sep="\n")
         return 1
-    with_all = next((p for p in chosen["a DOJO_ switch"]
+    with_all = next((p for p in chosen["a DOJO_ switch in Runtime/"]
                      if all(f"-D{s}=1" in shlex.split(entries[p]["command"]) for s in SWITCHES)), None)
     if with_all is None or blind(entries[with_all]):
         print("::error::this check sees nothing:", "no file gets all three switches" if with_all is None else
