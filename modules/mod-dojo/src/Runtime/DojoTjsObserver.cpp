@@ -238,7 +238,7 @@ void OpenRun(Map* map)
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance, Now()));
+    runs.emplace(instance, Run(instance, Now())).first->second.Baseline(States(ScriptOf(map)));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance, setup.ForcedOf(instance).value_or(Variant::None)) });
 }
