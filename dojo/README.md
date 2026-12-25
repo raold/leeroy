@@ -2614,11 +2614,20 @@ A try is disturbed when a mob that the design names for its start (`NAMED` in th
 its beginning or later, or when the party died before it. Such a loss counts as neither a kill nor a lost pull, without
 a ruling; a kill stays a kill; a party that died on its way stays "no pull", to look at. The report names each mob with
 its entry, its spawn and the time. A patrol killed before the pull, one that joins a later pull, and the same mob at
-another start change nothing. A lost pull whose `dojo_brc_trash` lines can't all be read is to look at, never taken for
-undisturbed: a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines
-account for, or a named kind hurt a member and never joined. A mob that fought somebody else before the party writes no
-joining line, so it reads as a lost one. In a kill the report only says that nobody can tell. A mob whose joining line
-is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its kind.
+another start change nothing. Once a line names such a mob, nothing else that can't be read about the trash changes
+that. A lost pull without one whose `dojo_brc_trash` lines can't all be read is to look at, never taken for undisturbed:
+a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines account for,
+or a named kind hurt a member and never joined. In a kill the report only says that nobody can tell. A mob whose joining
+line is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its
+kind.
+
+Two more can't be noticed with every line whole, since a mob that fought somebody else before the party writes no
+joining line:
+
+- It turned on the party after the last state line. With a state line after that, it reads as a lost line.
+- Another mob of its kind did write one and has left the fight since, so the count in the state lines looks right. Of
+  the named kinds, 39708, 39987 and 40084 have such mobs.
+
 Rom'ogg's run and Obsidius' start have no named mobs, so their trash lines decide nothing.
 
 A boss stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
@@ -2647,9 +2656,10 @@ run's folder, with the plan and seed the report names, and run `realm --layout <
 nothing and asks no realm; `--resume` reads the rulings too.
 `ruling` is `kill`, `lost`, `disturbed` (neither, and one of the two that stop a boss) or `none` (neither), and an entry
 that fits no open try is refused. Only a kill that the lines show can be ruled a kill, and only without a fault of any
-kind, and a disturbed try can't be ruled lost. A harness fault that a person ruled `none` counts as neither a kill nor a
-loss, the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as
-ruled, with the reason, and a fault 1 or 5 stays to be fixed:
+kind, and a try with a named mob in the pull, or whose party died on its way, can't be ruled `lost` or `none`, also
+beside a harness fault. A harness fault that a person ruled `none` counts as neither a kill nor a loss, the next seed
+runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as ruled, with the
+reason, and a fault 1 or 5 stays to be fixed:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
