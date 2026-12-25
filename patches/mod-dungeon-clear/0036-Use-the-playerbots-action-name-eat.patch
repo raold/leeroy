@@ -1,0 +1,162 @@
+From 72bc3a0eb34201d2475e8dd4984cf3c11e51f40a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:12:13 -0500
+Subject: [PATCH] Use the playerbots action name "eat"
+
+Only the test: every action dungeon-clear asks for or compares against by
+name must be registered in mod-playerbots or in dungeon-clear.
+---
+ mod-dungeon-clear.cmake |   3 +
+ t/TestActionNames.cpp   | 122 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 125 insertions(+)
+ create mode 100644 t/TestActionNames.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index e47ce0e..500b413 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -78,6 +78,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestCombatRegroup.cpp"
+             "${MOD_PATH}/t/TestEscapeLeap.cpp"
+             "${MOD_PATH}/t/TestSmartRest.cpp"
++            "${MOD_PATH}/t/TestActionNames.cpp"
+             "${MOD_PATH}/t/TestLeaderElection.cpp"
+             "${MOD_PATH}/t/TestPostCombatRez.cpp"
+             "${MOD_PATH}/t/TestStrandedRecovery.cpp"
+@@ -202,6 +203,8 @@ if (BUILD_TESTING)
+         target_compile_definitions(dungeon_clear_tests PRIVATE
+             DC_FIXTURE_DIR="${MOD_PATH}/t/fixtures"
+             DC_MAPDATA_DIR="${MOD_PATH}/t/fixtures/mapdata"
++            DC_SOURCE_DIR="${MOD_PATH}/src"
++            DC_PLAYERBOTS_SOURCE_DIR="${CMAKE_SOURCE_DIR}/modules/mod-playerbots/src"
+             ${DC_CORE_COMPAT_DEFS}
+         )
+ 
+diff --git a/t/TestActionNames.cpp b/t/TestActionNames.cpp
+new file mode 100644
+index 0000000..cbd4124
+--- /dev/null
++++ b/t/TestActionNames.cpp
+@@ -0,0 +1,122 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++// Every action dungeon-clear asks for by name, and every action its multipliers pick out by name, is one that
++// mod-playerbots or dungeon-clear itself registers. The engine passes over a name nobody registers without an error:
++// mod-playerbots#2982 renamed "food" to "eat", and from then on no bot ate up to DungeonClear.RestHealthPct. Read from
++// both modules' source, so the next renaming fails here.
++
++#include "gtest/gtest.h"
++
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <regex>
++#include <set>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace
++{
++    namespace fs = std::filesystem;
++
++    struct Source
++    {
++        fs::path path;
++        std::string text;  // without its line comments
++    };
++
++    std::string WithoutLineComments(std::istream& in)
++    {
++        std::string text;
++        for (std::string line; std::getline(in, line);)
++            text += line.substr(0, line.find("//")) + "\n";
++        return text;
++    }
++
++    std::vector<Source> SourcesIn(fs::path const& folder)
++    {
++        std::vector<Source> sources;
++        for (fs::directory_entry const& entry : fs::recursive_directory_iterator(folder))
++        {
++            std::string const ext = entry.path().extension().string();
++            if (!entry.is_regular_file() || (ext != ".h" && ext != ".cpp"))
++                continue;
++            std::ifstream in(entry.path());
++            sources.push_back({ entry.path(), WithoutLineComments(in) });
++        }
++        return sources;
++    }
++
++    // `creators["name"] = &Context::...` where Context is a NamedObjectContext<Action>: a trigger, a value or a
++    // strategy of the same name does not count (the strategy is still called "food").
++    void AddRegistered(std::vector<Source> const& sources, std::set<std::string>& names)
++    {
++        std::regex const context(R"(class\s+(\w+)\s*:\s*public\s+NamedObjectContext<Action>)");
++        std::regex const creator(R"re(creators\["([^"]+)"\]\s*=\s*&(\w+)::)re");
++        std::sregex_iterator const end;
++        for (Source const& source : sources)
++        {
++            std::set<std::string> contexts;
++            for (std::sregex_iterator it(source.text.begin(), source.text.end(), context); it != end; ++it)
++                contexts.insert((*it)[1].str());
++            if (contexts.empty())
++                continue;
++            for (std::sregex_iterator it(source.text.begin(), source.text.end(), creator); it != end; ++it)
++                if (contexts.count((*it)[2].str()))
++                    names.insert((*it)[1].str());
++        }
++    }
++
++    std::set<std::string> const& Registered()
++    {
++        static std::set<std::string> const names = []
++        {
++            std::set<std::string> found;
++            AddRegistered(SourcesIn(DC_PLAYERBOTS_SOURCE_DIR), found);
++            AddRegistered(SourcesIn(DC_SOURCE_DIR), found);
++            return found;
++        }();
++        return names;
++    }
++
++    // Each name the pattern finds in dungeon-clear's source, with a file that uses it.
++    std::map<std::string, std::string> Used(std::string const& pattern, bool (*in)(fs::path const&))
++    {
++        std::regex const use(pattern);
++        std::sregex_iterator const end;
++        std::map<std::string, std::string> names;
++        for (Source const& source : SourcesIn(DC_SOURCE_DIR))
++            if (in(source.path))
++                for (std::sregex_iterator it(source.text.begin(), source.text.end(), use); it != end; ++it)
++                    names.emplace((*it)[1].str(), source.path.filename().string());
++        return names;
++    }
++
++    void ExpectRegistered(std::map<std::string, std::string> const& used)
++    {
++        // Both lists really were read: "drink" is on each of them.
++        ASSERT_TRUE(Registered().count("drink"));
++        ASSERT_TRUE(used.count("drink"));
++        for (auto const& [name, file] : used)
++            EXPECT_TRUE(Registered().count(name)) << "no action is called \"" << name << "\" (" << file << ")";
++    }
++}  // namespace
++
++TEST(ActionNamesTest, EveryActionAskedForExists)
++{
++    ExpectRegistered(Used(R"re((?:NextAction|DoSpecificAction)\(\s*"([^"]+)")re", [](fs::path const&) { return true; }));
++}
++
++TEST(ActionNamesTest, EveryActionAMultiplierNamesExists)
++{
++    ExpectRegistered(Used(R"re((?:name|getName\(\))\s*[!=]=\s*"([^"]+)")re",
++                          [](fs::path const& path)
++                          {
++                              std::string const file = path.filename().string();
++                              return file.find("Multiplier") != std::string::npos || file == "DcBossStandDown.h";
++                          }));
++}
