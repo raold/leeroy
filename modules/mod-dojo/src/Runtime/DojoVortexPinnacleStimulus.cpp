@@ -38,6 +38,7 @@
 #include "CommandScript.h"
 #include "Creature.h"
 #include "GameTime.h"
+#include "GlobalScript.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "InstanceMapScript.h"
@@ -123,7 +124,7 @@ constexpr uint64 GatherWaitMs = 15000;        // S7: the four back at the slipst
 constexpr uint64 FollowWaitMs = 60000;        // S7: all four on B, past the judge's 30 s
 constexpr float NearYards = 4.0f;
 constexpr float FieldYards = 60.0f;           // from Asaad to his Grounding Field, and from Ertan to a vortex
-constexpr float FieldClearYards = 16;         // S3: from the field's middle, outside every triangle's corners
+constexpr float FieldClearYards = 16;         // S3: from the field's middle, outside the chosen trio's triangle
 constexpr float FloorYards = 10.0f;           // no floor within this many below: over the void, as the observer reads
 constexpr float SpotYards = 1.0f;             // a teleport this close to a point goes to it
 constexpr float BehindYards = 30.0f;          // S7: the four this far along the way to the slipstream
@@ -402,6 +403,9 @@ std::vector<Called> called;
 std::vector<Gust> gusts;
 std::atomic<bool> ours{ false };  // the stimulus's own teleport is running
 std::atomic<uint32> supremacyHits{ 0 };
+// When each boss's fight began, by the instance's own state; 0 while he isn't in one. The fixture stands beside him
+// through the settle, so a fight can begin before the engage phase first looks.
+std::array<std::atomic<uint64>, V::BossCount> foughtFrom{};
 // R10's watch, armed by a wipe from the fixture's death to the watch's end: the boss's entry, and at each of its
 // add-to-world the most copies already alive.
 std::atomic<uint32> watchEntry{ 0 };
@@ -515,6 +519,22 @@ public:
     }
 };
 
+// S1-S4: a boss's fight as the instance has it, from its first moment, for kill_ms, into_ms and the Supremacy's hits.
+// The core calls this before it looks whether the state changes at all.
+class Fights : public GlobalScript
+{
+public:
+    Fights() : GlobalScript("DojoVpStimulusFights", { GLOBALHOOK_ON_BEFORE_SET_BOSS_STATE }) { }
+    void OnBeforeSetBossState(uint32 id, EncounterState newState, EncounterState oldState, Map* map) override
+    {
+        if (id >= V::BossCount || newState == oldState || !InStimulus(map, seenIn.load(std::memory_order_acquire)))
+            return;
+        if (newState == IN_PROGRESS)
+            supremacyHits.store(0, std::memory_order_release);
+        foughtFrom[id].store(newState == IN_PROGRESS ? Now() : 0, std::memory_order_release);
+    }
+};
+
 void Disarm()
 {
     watchEntry.store(0, std::memory_order_release);
@@ -542,7 +562,6 @@ struct Trial
     bool placing = false;  // a near teleport sent and not yet acknowledged
     // The step's pull
     bool pulled = false, forced = false, forcedPull = false;
-    uint64 engagedMs = 0;
     ObjectGuid fieldGuid;  // the Grounding Field the fixture was last placed for
     // S1-S3
     S::ReturnWatch watch;
@@ -583,6 +602,10 @@ struct Trial
     }
     static bool Down(Player* player) { return !player->IsAlive(); }
     S::PlanStep Current() const { return index < plan.size() ? plan[index] : S::PlanStep{}; }
+    // The current boss's fight: 0 while the instance has him in none.
+    uint64 FoughtFrom() const { return foughtFrom[std::size_t(Current().boss)].load(std::memory_order_acquire); }
+    uint64 FightMs() const { return Now() - FoughtFrom(); }
+    bool Fighting(Creature* boss) const { return FoughtFrom() && InFight(boss); }
     // The first tick of a phase, once.
     bool First()
     {
@@ -674,6 +697,10 @@ struct Trial
         Disarm();
         seenIn.store(0, std::memory_order_release);
         supremacyHits.store(0, std::memory_order_release);
+        aliveBeforeMax.store(0, std::memory_order_release);
+        summonsSeen.store(0, std::memory_order_release);
+        for (std::atomic<uint64>& from : foughtFrom)
+            from.store(0, std::memory_order_release);
         active = true;
         Mark("start");
         for (ObjectGuid guid : party)
@@ -1041,9 +1068,7 @@ struct Trial
     // Standing beside the boss pulls him; one nobody answered is forced after ForceAfterMs.
     bool Pulled(Player* player, Creature* boss)
     {
-        InstanceScript* script = ScriptOf(boss->GetMap());
-        bool const engaged = boss->IsEngaged() ||
-            (script && script->GetBossState(uint32(Current().boss)) == IN_PROGRESS);
+        bool const engaged = FoughtFrom() != 0;
         if (!engaged && !forced && clock.Ms() >= ForceAfterMs)
         {
             forced = true;
@@ -1063,10 +1088,7 @@ struct Trial
         Creature* boss = BossOf(map, Current().boss);
         if (!boss || !boss->IsAlive()) { Lost("boss_missing"); return; }
         if (First())
-        {
             clock.Begin(elapsed);
-            supremacyHits.store(0, std::memory_order_release);
-        }
         else
             clock.Tick(elapsed);
         if (!Pulled(player, boss))
@@ -1075,7 +1097,6 @@ struct Trial
                 Lost("boss_no_engage");
             return;
         }
-        engagedMs = elapsed;
         pulled = true;
         fieldGuid.Clear();
         Fact("engaged_ms", clock.Ms());
@@ -1093,7 +1114,7 @@ struct Trial
         if (Down(player)) { Lost("fixture_died"); return; }
         player->SetFullHealth();
         Creature* boss = BossOf(map, Current().boss);
-        if (!InFight(boss)) { Lost("boss_left_before_blow"); return; }
+        if (!Fighting(boss)) { Lost("boss_left_before_blow"); return; }
         Unit::Kill(player, boss);
         InstanceScript* script = ScriptOf(map);
         bool const done = script && script->GetBossState(uint32(Current().boss)) == DONE;
@@ -1115,12 +1136,12 @@ struct Trial
         if (Down(player)) { Lost("fixture_died"); return; }
         player->SetFullHealth();
         Creature* boss = BossOf(map, Current().boss);
-        if (!InFight(boss)) { Lost("boss_left_before_blow"); return; }
+        if (!Fighting(boss)) { Lost("boss_left_before_blow"); return; }
         std::vector<uint32> held;
         for (uint32 spell : S::ListedAuras(Current().boss))
             if (player->HasAura(spell))
                 held.push_back(spell);
-        uint64 const into = elapsed - engagedMs;
+        uint64 const into = FightMs();
         if (!S::QuickKillDue(Current().boss, held, into))
         {
             if (Current().boss == Boss::Asaad)
@@ -1210,8 +1231,8 @@ struct Trial
         strikes = supremacyHits.load(std::memory_order_acquire);
         if (!fell)
         {
-            intoMs = uint32(elapsed - engagedMs);
-            if (!InFight(boss)) { Lost("boss_left_before_wipe"); return; }
+            if (!Fighting(boss)) { Lost("boss_left_before_wipe"); return; }
+            intoMs = uint32(FightMs());
             player->SetFullHealth();
             inSupremacy = asaad && boss->FindCurrentSpellBySpellId(SupremacyChannel) != nullptr;
             if (asaad)
@@ -1285,6 +1306,7 @@ struct Trial
         w.inSupremacy = inSupremacy;
         w.supremacyHits = strikes;
         watch.ReadInto(w);
+        w.summonsSeen = summonsSeen.load(std::memory_order_acquire);
         w.forced = forcedReturn;
         w.killed = killed;
         Line(V::FormatWipeStim(w));
@@ -2059,6 +2081,7 @@ void AddSC_dojo_vp_stimulus()
     new Triggers();
     new Gusts();
     new Strikes();
+    new Fights();
     new Commands();
     new Ticks();
 }

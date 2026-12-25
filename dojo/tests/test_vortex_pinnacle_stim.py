@@ -600,8 +600,7 @@ class NativeStimulusTest(unittest.TestCase):
         settle = self.method("Settle")
         self.ordered(settle, "if (First())", "Beside(player, boss);", "clock.Begin(elapsed);", "return;",
                      "clock.Tick(elapsed);", "clock.Settled()", 'Phase("engage")')
-        self.ordered(self.method("Engage"), "Pulled(player, boss)", "clock.GivenUp(EngageWaitMs)",
-                     "engagedMs = elapsed;")
+        self.ordered(self.method("Engage"), "Pulled(player, boss)", "clock.GivenUp(EngageWaitMs)", "pulled = true;")
 
     def test_whatever_ends_a_stimulus_after_its_setup_writes_its_line(self):
         """Rule B: na for what never happened, and that na fails. Before the setup is over it is the stimulus's own
@@ -737,7 +736,7 @@ class NativeStimulusTest(unittest.TestCase):
                 self.ordered(self.method(name), "seenIn.load(", "lock_guard", f"{kept}.push_back(")
         scripts = re.findall(r"^class (\w+) (?:final )?: public \w+Script$", self.text, re.M)
         self.assertEqual(re.findall(r"^    new (\w+)\(\);", self.text, re.M), scripts)
-        self.assertEqual(len(scripts), 7)
+        self.assertEqual(len(scripts), 8)
 
     def test_cleanup_leaves_nobody_inside_dead_or_bound(self):
         cleanup = self.method("Cleanup")

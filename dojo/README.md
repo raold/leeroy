@@ -2291,14 +2291,18 @@ Each goes through the native `dojo vp start <stimulus> <token> [<boss> | <instan
 `dojo-vp {json}` line). The way in is the portal room's own area trigger 6612. A stimulus has 480 s. Each walks its plan
 (`DojoVortexPinnacleStim.h`'s `PlanOf`), one `dojo_vp_step` line a step, with the bosses before the one it reads killed
 first. A fault before the reading's setup is over is the stimulus's own: a named failure and no reading. After it every
-way out writes the reading's `dojo_vp_stim` line, `na` for what never happened.
+way out writes the reading's `dojo_vp_stim` line, `na` for what never happened. The way home has one try of 30 s: a
+fixture who isn't back on map 0 by then ends the stimulus with `home_unfinished`, and may still be bound to its
+instance.
 
-- S1-S3: the fixture dies 20 s into the pull, at Asaad only inside a Supremacy of the Storm that has hit him, outside
+- S1-S3: the fixture dies 20 s into the fight, at Asaad only inside a Supremacy of the Storm that has hit him, outside
   the Grounding Field's triangle. A boss who is faster has made the wipe himself. For 60 s the stimulus reads the
-  boss's return against his row and his living copies, then kills him.
+  boss's return against his row and his living copies, then kills him. `summons_seen` is how many copies of him entered
+  the world in that time; the judge has no bar on it yet.
 - S4: the fixture goes where the boss's auras reach (one of Ertan's vortices, beside Altairus, under Asaad's Grounding
   Field), and the blow falls on the first tick he holds the whole list, or after a minute. `auras_left` is read 1 s
-  later.
+  later. Here and in S1-S3 a fight begins when the instance has the boss in progress, also when that is while the fixture
+  still settles beside him.
 - S5: the prep kills one of the boss's trash before him and one after him, then logs the fixture out inside, after
   Ertan on C, whose leg is still shut. The group's dead travel to the next boot by spawn id (`carry`). The restart reads
   whether the instance moved the fixture to the arrival and how many of those dead stand again, then takes the leg's
