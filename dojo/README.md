@@ -1776,12 +1776,12 @@ dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [
 lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
 killat status` says `state=idle|placing|done|failed` and why it failed.
 
-**The watch's control, once per build** (`falls.control`), two bots killed under Rom'ogg's room, neither a holy priest: in
-Spirit of Redemption one isn't dead yet, and the control says no.
+**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
+priest. In Spirit of Redemption one isn't dead yet, and the control says no.
 - One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
   `dojo_under` line whose `ground_z` is that ground.
-- One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z` must
-  not lie under its feet.
+- One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
+  must not lie under its feet.
 
 ### Throne of the Tides gate: the judge
 
