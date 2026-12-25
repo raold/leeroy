@@ -43,6 +43,7 @@ import contextlib
 import http.client
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -155,6 +156,19 @@ class HttpOllamaAdmin:
 
     async def loaded_models(self) -> list[str]:
         return [m["name"] for m in await self.loaded()]
+
+    async def digest(self, model: str) -> str | None:
+        """The digest of a model's weights as GET /api/tags lists it, None for one that is not there.
+        Loads nothing."""
+        raw = await asyncio.to_thread(self._request, "/api/tags", None, self._timeout)
+        try:
+            found = {m["name"]: str(m["digest"]).removeprefix("sha256:") for m in json.loads(raw)["models"]}
+        except (ValueError, KeyError, TypeError) as e:
+            raise LLMError("/api/tags: no list of models") from e
+        digest = found.get(model) or found.get(f"{model}:latest")
+        if digest is not None and not re.fullmatch("[0-9a-f]{64}", digest):
+            raise LLMError("/api/tags: no digest")
+        return digest
 
     async def unload(self, model: str) -> None:
         """What `ollama stop` does: keep_alive 0."""
