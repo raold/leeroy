@@ -103,16 +103,16 @@ A bar on a fight or a door that a run may not reach reads the runs that reached 
 system) and C3 (those whose fourth sentry died). It needs REACHED_NEED of set A's ten, each of which has to meet the
 bar, and names the others for C2 and C3; with fewer it is no data. C1 reads every run: door 1's samples begin before the
 first boss. A run that got there without its reading is unread, never left out: one whose lines tell of that point or of
-anything behind it (COURSE, TOLD; tests/test_judge_traces.py holds every line) although the reading says it never came
-so far, one closed before the corruptions' 120 s reading after door 4 opened, or one whose mask names an Ozumat kill
-without his lines. A crashed run has no line at all and is unread. A run whose lines a bar needs are unusable is unread
-the same way: G7 and G12 need the fight lines, since every kill-pull reading is written with its kill line. An unread
-run makes the bar no data, never a pass. A known fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread
-runs could not rescue, a read run failing an every-run bar, at any count of runs, or one part of a bar failing while
-another has no data, fails it; a median bar (G4-G6) cannot know that and stays no data. The APART fields and the Enslave
-lines are read on their own: one that cannot be read takes a pass away, and never hides a fail. A run's done_mask must
-name exactly the bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts
-only."""
+anything behind it (COURSE, TOLD; tests/test_judge_traces.py holds every line), or whose count of a later boss cannot be
+read, although the reading says it never came so far, one closed before the corruptions' 120 s reading after door 4
+opened, or one whose mask names an Ozumat kill without his lines. A crashed run has no line at all and is unread. A run
+whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines, since every kill-pull
+reading is written with its kill line. An unread run makes the bar no data, never a pass. A known fail beats no data
+(PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an every-run bar, at any
+count of runs, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
+and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
+away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight
+line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -592,6 +592,8 @@ def _past(p: _Parsed, key: str) -> str:
     for step in COURSE[COURSE.index(key):]:
         if step in BOSSES and _fought(p, step):
             return f"{step} was fought"
+        if any(_m(p, k) is None for k in COUNTED.get(step, ())):
+            return f"a count of {step}'s cannot be read"
         if step not in BOSSES and _m(p, step):
             return f"its {step} reads {_m(p, step)}"
         for line, proves in TOLD:

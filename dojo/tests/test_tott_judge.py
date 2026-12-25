@@ -494,7 +494,7 @@ class MechanicsTest(unittest.TestCase):
                     self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
 
     def test_a_later_boss_s_count_that_cannot_be_read_never_says_that_a_run_ended_before_him(self):
-        """Four of the mech line's counts are read each on its own, so the rest of the line still stands without them."""
+        """Four of the mech line's counts are read each on its own, so the rest of it still stands without them."""
         for count, bars in (("fissure_casts", ("C2",)), ("absorb_casts", ("C2",)), ("charmed_at_end", ("C2",)),
                             ("geyser_casts", ())):  # Naz'jar's, before the first step of either bar
             for value in ("1.5", None):
