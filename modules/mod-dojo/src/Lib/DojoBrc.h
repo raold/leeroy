@@ -564,6 +564,14 @@ enum class CastOn : uint8_t
     Trash
 };
 CastOn ReadCast(std::optional<TargetNow> const& target, bool self);
+// One of a member's spell slots as it stands. Under way: the cast is still being made, or the channel still runs; a
+// bolt in flight keeps its slot, and isn't.
+struct SlotNow
+{
+    uint32_t spell;
+    bool underWay;
+};
+uint32_t ReadCasting(std::optional<SlotNow> const& cast, std::optional<SlotNow> const& channel);  // 0: neither
 struct CastSeen
 {
     uint32_t spell;
@@ -579,6 +587,7 @@ struct WindowMember
     bool rooted;
     bool moving;
     uint32_t motion;               // the core's MovementGeneratorType
+    uint32_t casting;              // the spell it is casting or channelling right now, 0 for none
     std::optional<CastSeen> cast;  // its last that was no trigger of another; the run knows it. None: none seen
 };
 struct WindowNow
@@ -597,15 +606,19 @@ struct WindowLine
 };
 std::string FormatWindow(WindowLine const& line);
 
-// Damage into Rom'ogg from one source: whose (a pet's its owner's role), and by what. Kind none: no hook named it
-// (a damage shield, a split hit).
+// Damage into Rom'ogg from one source: which member's, with which creature of its own (a pet, a guardian, a totem; 0
+// for the member itself), and by what. Kind none: no hook named it (a damage shield, a split hit). Early: what of it
+// fell into the chain's first SpillEarlyMs, in which hardly anyone can have turned yet.
+inline constexpr uint64_t SpillEarlyMs = 2000;
 struct Spill
 {
+    uint64_t guid;
     Role role;
-    bool pet;
+    uint32_t entry;
     BlowKind kind;
     uint32_t spell;
     uint64_t damage;
+    uint64_t early;
 };
 struct SpillLine
 {
@@ -838,7 +851,8 @@ public:
     // did to Rom'ogg, counted for every chain up, by the hook that came first (PreHit, as for a member's own hits).
     // WindowDue: a chain is up or a Skullcracker comes, and the last reading is WindowMs old; Window writes the next.
     void MemberCast(uint64_t player, uint32_t spell, CastOn on, uint64_t nowMs);
-    void Spilled(uint64_t romoggGuid, uint64_t attacker, Role role, bool pet, uint32_t damage, uint64_t nowMs);
+    void Spilled(uint64_t romoggGuid, uint64_t attacker, uint64_t member, Role role, uint32_t entry, uint32_t damage,
+                 uint64_t nowMs);
     bool WindowDue(uint64_t nowMs) const;
     std::vector<std::string> Window(WindowNow now, uint64_t nowMs);
     // Round 0. Call for Help comes as he engages, before the tick sees the engage, so what it does is kept for the pull
@@ -977,7 +991,8 @@ private:
         uint64_t dmgPets = 0;
         CutBy cutBy = CutBy::None;
         uint32_t cutSpell = 0;
-        std::map<std::tuple<Role, bool, BlowKind, uint32_t>, uint64_t> spilled;  // into him while it was up, by source
+        // Into him while it was up, by source: in all, and early.
+        std::map<std::tuple<uint64_t, Role, uint32_t, BlowKind, uint32_t>, std::pair<uint64_t, uint64_t>> spilled;
         bool Up() const { return !diedMs && !channelEndMs; }
     };
     struct Victim

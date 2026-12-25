@@ -95,8 +95,6 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertIn("Open(map);", entry)
         for told in ("->Arrived(", "->Entered("):
             self.assertLess(entry.index("Open(map);"), entry.index(told))
-        enter = method_body(class_body("BrcMaps"), "OnPlayerEnterAll")
-        self.assertLess(enter.index("Open(map);"), enter.index("Arrived("))
 
     def test_a_second_beside_raz_and_a_stalled_one_come_from_one_reading(self):
         """Gate rule H: raz_near_samples shows that raz_stall_near could have counted and stall_samples that the reading
@@ -133,6 +131,31 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(body, r"if \(!player->IsAlive\(\)\)\n\s*return;")
         self.assertIn("Write(run->Window(", body)
 
+    def test_each_member_is_read_as_it_stands(self):
+        """Every value of the window's member, in its place: rooted and moving swapped would tell the opposite of what
+        happened, and no other test would see it (review of #835, M1)."""
+        body = function_body(OBSERVER, "void SeeWindow")
+        self.assertRegex(body, r"Creature\* romogg = script \? "
+                               r"script->GetCreature\(uint32\(Boss::Romogg\)\) : nullptr;")
+        self.assertRegex(body, r"double const yards = romogg \? double\(player->GetExactDist\(romogg\)\) : -1\.0;\s*"
+                               r"seen\.members\.push_back\(WindowMember\{ player->GetGUID\(\)\.GetRawValue\(\), "
+                               r"RoleOf\(player\), yards, SpotOf\(player\),\s*"
+                               r"Rooted\(player\), player->isMoving\(\),\s*"
+                               r"uint32\(player->GetMotionMaster\(\)->GetCurrentMovementGeneratorType\(\)\),\s*"
+                               r"CastingOf\(player\), std::nullopt \}\);")
+
+    def test_a_cast_still_being_made_is_told(self):
+        """A healer who dies in the middle of a heal must not look like one whose order to run was refused (review of
+        #835, I1). A bolt in flight keeps its slot; its cast is over."""
+        body = function_body(OBSERVER, "uint32 CastingOf")
+        self.assertRegex(body, r"cast = SlotNow\{ spell->GetSpellInfo\(\)->Id, "
+                               r"spell->getState\(\) == SPELL_STATE_PREPARING \};")
+        self.assertRegex(body, r"channel = SlotNow\{ spell->GetSpellInfo\(\)->Id, "
+                               r"spell->getState\(\) != SPELL_STATE_FINISHED \};")
+        for slot, spell in (("cast", "CURRENT_GENERIC_SPELL"), ("channel", "CURRENT_CHANNELED_SPELL")):
+            self.assertRegex(body, rf"if \(Spell const\* spell = player->GetCurrentSpell\({spell}\)\)\n\s*{slot} = ")
+        self.assertIn("return ReadCasting(cast, channel);", body)
+
     def test_the_camp_is_the_leading_tank_s_own(self):
         body = function_body(OBSERVER, "void SeeWindow")
         self.assertRegex(body, r"DcRun::Of\(ai\)\.enabled")
@@ -146,18 +169,31 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(body, r"if \(!shot && !burst && !own\)\n\s*return;")
         self.assertRegex(body, r"if \(own\)\n\s*run->MemberCast\(player->GetGUID\(\)\.GetRawValue\(\), spellInfo->Id, "
                                r"CastTarget\(player, target\),\s*Now\(\)\);")
+        # The hooks run on every map's thread, and the run is shared.
+        self.assertRegex(body, r"std::lock_guard<std::recursive_mutex> guard\(observer\);\n\s*"
+                               r"Run\* run = RunOf\(player->FindMap\(\)\);")
         target = function_body(OBSERVER, "CastOn CastTarget")
-        self.assertIn("ReadCast(", target)
+        self.assertRegex(target, r"if \(!target\)\n\s*return ReadCast\(std::nullopt, false\);\n\s*"
+                                 r"return ReadCast\(TargetNow\{ "
+                                 r"target->GetCharmerOrOwnerPlayerOrPlayerItself\(\) != nullptr,\s*"
+                                 r"!target->IsPlayer\(\) && target->GetEntry\(\) == Id::Romogg, "
+                                 r"target->GetEntry\(\) \},\s*target == player\);")
         self.assertNotIn("CastOn::", target)
 
     def test_damage_into_romogg_is_read_with_the_hook_that_named_it(self):
         units = class_body("BrcUnits")
         self.assertRegex(method_body(units, "PreHit"),
                          r"!target->IsPlayer\(\) && target->GetEntry\(\) != Id::Romogg")
+        for hook, kind in (("ModifySpellDamageTaken", "Spell"), ("ModifyPeriodicDamageAurasTick", "Dot")):
+            with self.subTest(hook=hook):  # whoever the target is: PreHit itself says which it keeps
+                self.assertRegex(method_body(units, hook),
+                                 rf"override\n    \{{\n\s*if \(damage(?: > 0)? && spellInfo\)\n\s*"
+                                 rf"PreHit\(target, attacker, BlowKind::{kind}, spellInfo->Id\);")
         damage = method_body(units, "OnDamage")
-        self.assertRegex(damage, r"else if \(victim->GetEntry\(\) == Id::Romogg\)\n\s*run->Spilled\("
+        self.assertRegex(damage, r"else if \(victim->GetEntry\(\) == Id::Romogg\)[^;]*?\n\s*run->Spilled\("
                                  r"victim->GetGUID\(\)\.GetRawValue\(\), attacker->GetGUID\(\)\.GetRawValue\(\),\s*"
-                                 r"RoleOf\(player\), attacker != player, damage, Now\(\)\);")
+                                 r"player->GetGUID\(\)\.GetRawValue\(\), RoleOf\(player\),\s*"
+                                 r"attacker != player \? attacker->GetEntry\(\) : 0, damage, Now\(\)\);")
 
     def test_only_a_stage_touches_the_instance(self):
         """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The

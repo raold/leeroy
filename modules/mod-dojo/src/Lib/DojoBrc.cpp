@@ -347,6 +347,11 @@ CastOn ReadCast(std::optional<TargetNow> const& target, bool self)
     return target->boss ? CastOn::Boss : target->entry == Id::Chain ? CastOn::Chain : CastOn::Trash;
 }
 
+uint32_t ReadCasting(std::optional<SlotNow> const& /*cast*/, std::optional<SlotNow> const& /*channel*/)
+{
+    return 0;
+}
+
 std::string FormatWindow(WindowLine const& line)
 {
     static constexpr std::array<char const*, 6> Targets = { "none", "self", "member", "boss", "chain", "trash" };
@@ -376,8 +381,8 @@ std::string FormatSpill(SpillLine const& line)
     for (Spill const& source : sources)
     {
         total += source.damage;
-        pets += source.pet ? source.damage : 0;
-        by += (by.empty() ? "" : ",") + std::string(RoleText(source.role)) + "/" + Bit(source.pet) + "/" +
+        pets += source.entry ? source.damage : 0;
+        by += (by.empty() ? "" : ",") + std::string(RoleText(source.role)) + "/" + Bit(source.entry != 0) + "/" +
               BlowText(source.kind, source.spell) + "/" + std::to_string(source.damage);
     }
     return "dojo_brc_spill instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
@@ -1169,12 +1174,13 @@ void Run::MemberCast(uint64_t player, uint32_t spell, CastOn on, uint64_t nowMs)
     casts[player] = { spell, on, nowMs };
 }
 
-void Run::Spilled(uint64_t romoggGuid, uint64_t attacker, Role role, bool pet, uint32_t damage, uint64_t nowMs)
+void Run::Spilled(uint64_t romoggGuid, uint64_t attacker, uint64_t /*member*/, Role role, uint32_t entry,
+                  uint32_t damage, uint64_t nowMs)
 {
     Tag const tag = TagOf(romoggGuid, attacker, nowMs);
-    for (auto& entry : romogg.chains)
-        if (entry.second.Up())
-            entry.second.spilled[{ role, pet, tag.kind, tag.spell }] += damage;
+    for (auto& chain : romogg.chains)
+        if (chain.second.Up())
+            chain.second.spilled[{ 0, role, entry, tag.kind, tag.spell }].first += damage;
 }
 
 uint32_t Run::ChainsUp() const
@@ -1311,7 +1317,7 @@ std::vector<std::string> Run::RomoggEnded(FightLine const& line, uint64_t nowMs)
         SpillLine spill{ instance, line.pull, chain->number, endAt - chain->upMs, {} };
         for (auto const& [source, damage] : chain->spilled)
             spill.by.push_back({ std::get<0>(source), std::get<1>(source), std::get<2>(source), std::get<3>(source),
-                                 damage });
+                                 std::get<4>(source), damage.first, damage.second });
         spills.push_back(FormatSpill(spill));
     }
     uint32_t const fighting = static_cast<uint32_t>(std::count_if(
