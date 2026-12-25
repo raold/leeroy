@@ -464,8 +464,9 @@ class PreflightTest(unittest.TestCase):
         if not (self.tmp / "dc").exists():
             make_repo(self.tmp / "dc", {"README.md": "dungeon-clear\n"})
         with self.ignored(**files):
-            code, report, output = self.run_preflight(
-                self.changed(roots__dungeonclear=(self.tmp / "dc").as_posix()))
+            code, report, output = self.run_preflight(self.changed(  # a layout's fourth checkout counts with its module
+                modules=["mod-playerbots", "mod-dojo", "mod-dungeon-clear"],
+                roots__dungeonclear=(self.tmp / "dc").as_posix()))
         self.assertEqual(code, 1, output)
         for name, paths in files.items():
             with self.subTest(root=name):
