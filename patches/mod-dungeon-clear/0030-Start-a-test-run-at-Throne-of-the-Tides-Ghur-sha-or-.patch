@@ -1,17 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 19:06:26 -0500
+Date: Thu, 24 Dec 2026 19:39:14 -0500
 Subject: [PATCH] Start a test run at Throne of the Tides' Ghur'sha or Ozumat
 
 No party has beaten Erunak and Ghur'sha in the dojo, and none has met Ozumat, so a full run says little about either. Two
 scenario rows of "tott" now start a party in front of one of them and skip every other boss.
 
 A scenario only skips: the defense system stays unused and the sentries live, so the tentacles across both halls and door
-4 stay shut. Ghur'sha's start is past the south tentacle, Ozumat's behind door 4, on his platform.
+4 stay shut. Ghur'sha's start is past the south tentacle and his hall's last trash, so a run from it is his fight alone;
+Ozumat's is behind door 4, on his platform. The first pull's camp is the start itself, so each start is also clear of
+every spawn by the camp's own safe radius.
 ---
- src/TestRun/DcTestDungeonRegistry.cpp | 15 ++++++++++
- t/TestTestDungeonRegistry.cpp         | 41 +++++++++++++++++++++++++++
- 2 files changed, 56 insertions(+)
+ src/TestRun/DcTestDungeonRegistry.cpp | 15 +++++++
+ t/TestTestDungeonRegistry.cpp         | 57 +++++++++++++++++++++++++++
+ 2 files changed, 72 insertions(+)
 
 diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
 index fe56068..e187b0a 100644
@@ -40,7 +42,7 @@ index fe56068..e187b0a 100644
          return rows;
      }
 diff --git a/t/TestTestDungeonRegistry.cpp b/t/TestTestDungeonRegistry.cpp
-index 97dea79..8c09cfd 100644
+index 97dea79..eea50a6 100644
 --- a/t/TestTestDungeonRegistry.cpp
 +++ b/t/TestTestDungeonRegistry.cpp
 @@ -11,6 +11,8 @@
@@ -52,18 +54,26 @@ index 97dea79..8c09cfd 100644
  #include "TestRun/DcTestDungeonRegistry.h"
  #include "TestRun/DcTestGearTiers.h"
  
-@@ -442,3 +444,42 @@ TEST(DcTestDungeonRegistryTest, BlackrockCavernsHasAStartBeforeEachLaterBoss)
+@@ -442,3 +444,58 @@ TEST(DcTestDungeonRegistryTest, BlackrockCavernsHasAStartBeforeEachLaterBoss)
          placed.push_back(row);
      }
  }
 +
 +// Throne of the Tides' later starts. Doors shut off the way to both bosses until the defense system is used and the four
 +// sentries are dead. A run that starts here does neither, so each start is past them, by more than dc's door band.
++// A start must also be clear of its first pull's camp, not only of the spawns' notice: before the tank has walked
++// PullSetback, ComputeSafeCamp goes back as far as the way goes, which is the start itself. So no spawn may stand
++// within the camp's safe radius of it.
 +TEST(DcTestDungeonRegistryTest, ThroneOfTheTidesHasAStartAtGhurshaAndAtOzumatPastTheShutDoors)
 +{
 +    using namespace DcThroneOfTheTides;
 +    constexpr float SOUTH_TENTACLE_Y = 685.567f;    // 208302, across the hall to Ghur'sha
 +    constexpr float DOOR_FOUR_X = -211.609f;        // 204341, before Neptulon's platform
++    constexpr float CAMP_CLEAR = 25.0f;             // DungeonClear.PullCampSafeRadius
++    using Spot = std::pair<float, float>;
++    Spot const erunak = { -164.455f, 636.033f };
++    std::vector<Spot> const watchers = { { -224.863f, 642.969f }, { -224.618f, 634.016f } };  // 40936, the hall's last
++    std::vector<Spot> const sentries = { { -228.295f, 977.413f }, { -228.248f, 985.95f } };   // 40925, behind door 4
 +
 +    Row const* const tott = Find("tott");
 +    ASSERT_NE(tott, nullptr);
@@ -90,8 +100,16 @@ index 97dea79..8c09cfd 100644
 +
 +    Row const* const ghursha = placed[1];
 +    EXPECT_LT(ghursha->y, SOUTH_TENTACLE_Y - DC_DOOR_BAND);
++    EXPECT_GT(std::hypot(ghursha->x - erunak.first, ghursha->y - erunak.second), CAMP_CLEAR);
++    for (Spot const& spot : watchers)
++    {
++        EXPECT_GT(ghursha->x, spot.first);  // past them: the try is the boss fight alone
++        EXPECT_GT(std::hypot(ghursha->x - spot.first, ghursha->y - spot.second), CAMP_CLEAR);
++    }
 +    Row const* const ozumat = placed[2];
 +    EXPECT_GT(ozumat->x, DOOR_FOUR_X + DC_DOOR_BAND);
++    for (Spot const& spot : sentries)
++        EXPECT_GT(std::hypot(ozumat->x - spot.first, ozumat->y - spot.second), CAMP_CLEAR);
 +    // Neptulon's gossip is due from the start on.
 +    EXPECT_LT(std::hypot(ozumat->x - NEPTULON_X, ozumat->y - NEPTULON_Y), NEPTULON_DUE_RANGE);
 +}
