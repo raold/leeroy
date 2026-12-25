@@ -1537,7 +1537,9 @@ class FloorsTest(unittest.TestCase):
             for mech in ({"done_mask": denies}, {"done_mask": denies, **none, "fol_engaged": "x"},
                          {"done_mask": denies | 16, **none}, {"done_mask": 0, **none},
                          {"done_mask": denies, **none, KILL_FIELDS[boss][-1]: 0},
-                         {"done_mask": denies, **none, [*none][-1]: 0}):
+                         {"done_mask": denies, **none, [*none][-1]: 0},
+                         {"done_mask": denies, **none, "azil_followers_max": "x"},
+                         {"done_mask": denies, **none, "azil_followers_max": ""}):
                 with self.subTest(name=name, mech={k: v for k, v in mech.items() if v != "na"}):
                     gate = judged(a=set_a(replace={4: lost(boss, mech)}))[name]
                     self.assertEqual(gate.verdict, "no data", gate.detail)
