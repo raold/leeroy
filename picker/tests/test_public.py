@@ -337,6 +337,22 @@ def test_replies_without_a_setup_are_nobodys(fake_ollama, tmp_path, raw):
     assert len(fake_ollama.requests) == 6
 
 
+def test_a_run_killed_while_it_wrote_the_setup_goes_on(fake_ollama, tmp_path, monkeypatch):
+    """Half a setup would pass for another preset's, though no reply was asked for yet."""
+    with monkeypatch.context() as killed:
+        for name in ("write_text", "write_bytes"):
+            def half(self, what, *args, real=getattr(Path, name), **kw):
+                real(self, what[:20], *args, **kw)
+                raise KeyboardInterrupt
+            killed.setattr(Path, name, half)
+        with pytest.raises(KeyboardInterrupt):
+            run_generate(fake_ollama, tmp_path)
+    assert fake_ollama.requests == []
+    run_generate(fake_ollama, tmp_path)
+    assert len(replies(tmp_path)) == 6
+    assert sorted(p.name for p in (tmp_path / "replies" / DIGEST).iterdir()) == ["replies.jsonl", "setup.json"]
+
+
 def test_generate_keeps_its_slots_busy_and_asks_each_context_once(fake_ollama, tmp_path):
     fake_ollama.delay = lambda body: 0.05
     run_generate(fake_ollama, tmp_path, ctx=contexts(25), slots=4)
