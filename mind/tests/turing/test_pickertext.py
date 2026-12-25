@@ -1,11 +1,14 @@
 """The picker's text rules: the golden cases picker/ shares, context lines and masking, on
 invented data only (owner guid 1, members 101-103)."""
 import json
+import random
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from leeroy_mind.protocol import Chat
+from leeroy_mind.turing.pickerpanel import Reader
 from leeroy_mind.turing.pickertext import (CHANNEL_TAGS, CONTEXT_LINES, MASKS, Masker, channel_tag,
                                            context_for, context_hash, normalize, prepared)
 
@@ -125,6 +128,31 @@ def test_context_of_a_discord_line(store):
     discord(store, T0 + 5, "general", 1, "two")
     ref = discord(store, T0 + 6, "general", 102, "three")
     assert context_for(store.conn, f"d:{ref}", human=1) == ["one", "two"]
+
+
+def test_the_gates_reader_gives_a_line_the_context_the_export_does(store, data):
+    """Two ways to it: the export asks the database for each line, the judges' reader (the gate, the nightly
+    panel) reads the corpus once. On invented talk in every kind of channel, many lines in the same second."""
+    rng, ts, sessions = random.Random(4), T0, [store.start_session(T0), store.start_session(T0 + 1)]
+    for i in range(400):
+        ts += rng.choice((0, 0, 1, 40, 4000))
+        who, text = rng.choice((1, 101, 102)), f"line {i}"
+        channel = rng.choice(("whisper", "guild", "officer", "party", "raid", "say", "dm:101", "gdm:7", "general"))
+        if channel == "whisper":
+            chat(store, ts, channel, who, text, to=rng.choice((101, 102)) if who == 1 else 1)
+        elif channel in ("dm:101", "gdm:7", "general"):
+            discord(store, ts, channel, 101 if channel == "dm:101" and who == 102 else who, text)
+        else:
+            chat(store, ts, channel, who, text, session=rng.choice((*sessions, None)),
+                 audience=[who] if channel in ("party", "raid") and who != 1 else None)
+    reader = Reader(store.conn, human=1, cut=0.0, data_dir=data)
+    seen, full = Counter(), 0
+    for ref, (line, _) in reader.place.items():
+        said = reader.said(ref)
+        assert list(said.context) == prepared(context_for(store.conn, ref, human=1), reader.masker), ref
+        seen[said.channel] += 1
+        full += len(said.context) == CONTEXT_LINES
+    assert set(seen) == set(CHANNEL_TAGS) and min(seen.values()) > 10 and full > 200
 
 
 def test_masker_masks_cast_his_names_places_and_guilds(db, data):
