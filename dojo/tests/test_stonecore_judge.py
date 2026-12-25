@@ -1398,9 +1398,8 @@ class FloorsTest(unittest.TestCase):
                     if where == "stimuli":
                         kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], mech_line({**MECH, count: 1})]}
                     else:
-                        level = {"a": 84, "b": 82, "c": 83}[where]
-                        kw[where][0] = set_run(level=level, xp=[xp_line(m) for m in range(1, 6)] if where == "c" else (),
-                                               mech={count: 1})
+                        kw[where][0] = (clear_83(mech={count: 1})[0] if where == "c" else
+                                        set_run(level={"a": 84, "b": 82}[where], mech={count: 1}))
                     want = "fail" if (count, where) == ("azil_evades", "a") else "pass"
                     self.assertEqual(verdict_of(name, **kw), want)
 
@@ -1460,12 +1459,11 @@ class FloorsTest(unittest.TestCase):
         for spell, count in self.SPELLS.items():
             with self.subTest(spell=spell):
                 over = dict(mech={count: 0}, hits=(hit(spell),))
-                gate = g7(every_index(over, (0, 1, 2)))
+                gate = g7({0: over})
                 self.assertEqual(gate.verdict, "no data", gate.detail)
                 self.assertIn(f"run 1: a hit by {spell} that {count} lacks", gate.detail)
-                self.assertEqual(g7(every_index(over, (0, 1))).verdict, "pass")  # eight others were clean
                 broken = every_index(dict(mech={count: 3}), (3, 4, 5))
-                self.assertEqual(g7(every_index(over, (0,)) | broken).verdict, "fail")
+                self.assertEqual(g7({0: over} | broken).verdict, "fail")
                 boss = next(b for b, fields in KILL_FIELDS.items() if count in fields)
                 self.assertEqual(g7(every_index(over | dict(wipes=(boss,)), (0, 1, 2))).verdict, "pass")
         for spell in (80807, 78903):
@@ -1537,7 +1535,7 @@ class FloorsTest(unittest.TestCase):
                 gate = judged(a=set_a(replace={0: dict(log=log)}))["G5"]
                 self.assertEqual(gate.verdict, "no data", gate.detail)
                 self.assertRegex(gate.detail, "run 1: azil (wiped|engaged) ")
-                self.assertEqual(verdict_of("G5", a=set_a(log=log, deaths=3)), "fail")
+                self.assertEqual(verdict_of("G5", a=set_a(replace={0: dict(log=log)}, deaths=3)), "fail")
 
     def test_members_missing_at_a_kill_have_to_be_among_its_deaths(self):
         for deaths, alive, want in ((0, 5, "pass"), (1, 4, "pass"), (0, 4, "no data"), (1, 3, "no data")):
