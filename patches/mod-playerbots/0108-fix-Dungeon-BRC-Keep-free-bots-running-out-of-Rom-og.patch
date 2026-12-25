@@ -1,6 +1,6 @@
-From 4e979bcefd23f0f8500289bf3db3d6e7dc7dffda Mon Sep 17 00:00:00 2001
+From 1c6d2518cc61a5ae23b49d5250672f0bc6e881f5 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:22:30 -0500
+Date: Fri, 25 Dec 2026 02:02:56 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep free bots running out of Rom'ogg's
  blast
 
@@ -28,16 +28,17 @@ distance, whether it moved, and the hard cast or channel it began since
 the last one; brc_charge_held each held spell once a cast.
 Playerbots.BrcSkullcrackerKeepRunning = 0 turns both off.
 ---
- conf/playerbots.conf.dist             |  5 ++
- src/Ai/Dungeon/BRC/BRCActions.cpp     | 28 +++++---
- src/Ai/Dungeon/BRC/BRCMultipliers.cpp |  4 ++
- src/Ai/Dungeon/BRC/BRCMultipliers.h   |  3 +-
- src/Ai/Dungeon/BRC/BRCRules.h         | 96 +++++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp    | 47 +++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.h      |  9 +++
- src/PlayerbotAIConfig.cpp             |  1 +
- src/PlayerbotAIConfig.h               |  1 +
- 9 files changed, 185 insertions(+), 9 deletions(-)
+ conf/playerbots.conf.dist             |   5 ++
+ src/Ai/Dungeon/BRC/BRCActions.cpp     |  28 +++++--
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp |   4 +
+ src/Ai/Dungeon/BRC/BRCMultipliers.h   |   3 +-
+ src/Ai/Dungeon/BRC/BRCRules.h         | 108 ++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp     |   4 +-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp    |  66 ++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h      |  11 +++
+ src/PlayerbotAIConfig.cpp             |   1 +
+ src/PlayerbotAIConfig.h               |   1 +
+ 10 files changed, 220 insertions(+), 11 deletions(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
 index b040e2e0..5f1c741b 100644
@@ -133,7 +134,7 @@ index 5dadac1c..f7de8094 100644
  {
  public:
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index b027db89..0d5eec51 100644
+index b027db89..7f07bd6d 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -13,6 +13,7 @@
@@ -144,7 +145,33 @@ index b027db89..0d5eec51 100644
  #include <string>
  #include <unordered_set>
  #include <vector>
-@@ -479,6 +480,101 @@ private:
+@@ -421,6 +422,9 @@ struct Caster
+     }
+ };
+ 
++// Patch 0108: how many paths one update of his map may try before the next bot's search waits for the next update.
++constexpr int SEARCH_PATHS = 32;
++
+ // Each Rom'ogg's casts are counted, and each bot's escape is searched once per cast, on the cast's start or the bot's
+ // root dropping, then kept for the cast: never per tick. Bots on different maps update on different threads, so it
+ // locks; a search runs outside the lock, on the bot's own map thread.
+@@ -455,6 +459,15 @@ public:
+         return escape;
+     }
+ 
++    // Patch 0108. Whether the bot's search may run in this update of his map.
++    bool MaySearch(std::uint64_t /*bot*/, Caster /*romogg*/, std::uint32_t /*cast*/, std::int64_t /*update*/)
++    {
++        return true;
++    }
++
++    // Patch 0108. A search in this update tried so many paths.
++    void Tried(Caster /*romogg*/, std::int64_t /*update*/, int /*paths*/) {}
++
+     // Whether the bot's escape from this cast was searched, and what it found.
+     bool Known(std::uint64_t bot, Caster romogg, std::uint32_t cast, Escape& escape)
+     {
+@@ -479,6 +492,101 @@ private:
      std::map<std::uint64_t, Kept> escapes;
  };
  
@@ -246,11 +273,66 @@ index b027db89..0d5eec51 100644
  inline EscapeCache& Escapes()
  {
      static EscapeCache cache;
+diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+index f37d0011..6cf4407f 100644
+--- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
++++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+@@ -70,8 +70,8 @@ public:
+             return;
+         Player* bot = unit->ToPlayer();
+         Creature* romogg = bot ? BrcEngagedBoss(bot, NPC_ROMOGG_BONECRUSHER) : nullptr;
+-        if (romogg && BrcSkullcrackerEscapeNow(bot, romogg))
+-            GET_PLAYERBOT_AI(bot)->RequestSpellInterrupt();
++        if (romogg)
++            BrcSkullcrackerWake(bot, romogg, false);
+     }
+ };
+ 
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index a8233561..befe603b 100644
+index a8233561..5bc7296f 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -620,3 +620,50 @@ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position
+@@ -10,6 +10,7 @@
+ #include <chrono>
+ #include <cmath>
+ #include <list>
++#include <optional>
+ #include <vector>
+ 
+ #include "BRCBeamTurns.h"
+@@ -565,6 +566,18 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+              romogg->GetInstanceId(), bot->GetGUID().GetCounter(), cast, choice.tried, choice.valid, ms);
+     return escape;
+ }
++
++// Whether the blow comes for the bot, and it is free to leave.
++[[maybe_unused]] bool FreeInBlast(Player* /*bot*/, Creature* /*romogg*/)
++{
++    return false;
++}
++
++// The cast or channel of the bot's that its engine waits for.
++[[maybe_unused]] std::optional<CurrentSpellTypes> CastOf(Player* /*bot*/)
++{
++    return std::nullopt;
++}
+ }  // namespace
+ 
+ void BrcSkullcrackerCastStarts(Creature* romogg)
+@@ -608,6 +621,12 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg)
+     return !escape.found || !BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() });
+ }
+ 
++void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool /*cuts*/)
++{
++    if (BrcSkullcrackerEscapeNow(bot, romogg))
++        GET_PLAYERBOT_AI(bot)->RequestSpellInterrupt();
++}
++
+ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to)
+ {
+     BrcRules::Caster const caster = CasterOf(romogg);
+@@ -620,3 +639,50 @@ BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position
      return BrcRules::Reaches(escape.to, { bot->GetPositionX(), bot->GetPositionY() }) ? BrcRules::MovePlan::Stay
                                                                                       : BrcRules::MovePlan::Go;
  }
@@ -302,10 +384,16 @@ index a8233561..befe603b 100644
 +                 moving ? 1 : 0, casting);
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 3fcd921a..4e0ab028 100644
+index 3fcd921a..590a5065 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
-@@ -76,6 +76,15 @@ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
+@@ -72,10 +72,21 @@ void BrcSkullcrackerCastStarts(Creature* romogg);
+ // searched once for the cast. Whether it will move, so its current cast or channel is to be cut short and the escape
+ // runs on its next tick.
+ bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
++// Patch 0108. The bot's root dropped while The Skullcracker comes.
++void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts);
+ // Where the bot escapes to from Rom'ogg's current cast. Go: to a path-checked spot (to); Stay: within a yard of it
  // already; NoPath: its search found no checked way out; Unsearched: it was never searched in this cast. In both of
  // those the old step-out runs.
  BrcRules::MovePlan BrcSkullcrackerEscape(Player* bot, Creature* romogg, Position& to);
