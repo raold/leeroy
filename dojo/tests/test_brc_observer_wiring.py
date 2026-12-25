@@ -114,6 +114,42 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertLess(body.index("SeeFights("), body.index("run->Tick("))
         self.assertLess(body.index("TrashStanding("), body.index("run->Tick("))
 
+    def test_the_chain_window_is_read_each_map_update_and_the_lib_says_when(self):
+        """A half second is finer than the 1 s tick, so the window is asked for at every update, before the tick that
+        may end the pull."""
+        update = method_body(class_body("BrcMaps"), "OnMapUpdate")
+        self.assertRegex(update, r"SeeWindow\(map\);\n\s*Tick\(map, diff\);")
+        body = function_body(OBSERVER, "void SeeWindow")
+        self.assertRegex(body, r"uint64 const now = Now\(\);\n\s*if \(!run \|\| !run->WindowDue\(now\)\)\n\s*return;")
+        self.assertRegex(body, r"if \(!player->IsAlive\(\)\)\n\s*return;")
+        self.assertIn("Write(run->Window(", body)
+
+    def test_the_camp_is_the_leading_tank_s_own(self):
+        body = function_body(OBSERVER, "void SeeWindow")
+        self.assertRegex(body, r"DcRun::Of\(ai\)\.enabled")
+        self.assertRegex(body, r"GetValue<DcPullContext&>\(DcKey::PullContext\)->Get\(\)")
+        self.assertRegex(body, r"if \(pull\.HasCamp\(\)\)\n\s*seen\.campYards = player->GetExactDist\(pull\.camp\);")
+
+    def test_a_member_s_last_cast_is_no_trigger_of_another(self):
+        """A proc after a charge would hide the charge."""
+        body = function_body(OBSERVER, "void PlayerCast")
+        self.assertRegex(body, r"bool const own = !spell->IsTriggered\(\);")
+        self.assertRegex(body, r"if \(!shot && !burst && !own\)\n\s*return;")
+        self.assertRegex(body, r"if \(own\)\n\s*run->MemberCast\(player->GetGUID\(\)\.GetRawValue\(\), spellInfo->Id, "
+                               r"CastTarget\(player, target\),\s*Now\(\)\);")
+        target = function_body(OBSERVER, "CastOn CastTarget")
+        self.assertIn("ReadCast(", target)
+        self.assertNotIn("CastOn::", target)
+
+    def test_damage_into_romogg_is_read_with_the_hook_that_named_it(self):
+        units = class_body("BrcUnits")
+        self.assertRegex(method_body(units, "PreHit"),
+                         r"!target->IsPlayer\(\) && target->GetEntry\(\) != Id::Romogg")
+        damage = method_body(units, "OnDamage")
+        self.assertRegex(damage, r"else if \(victim->GetEntry\(\) == Id::Romogg\)\n\s*run->Spilled\("
+                                 r"victim->GetGUID\(\)\.GetRawValue\(\), attacker->GetGUID\(\)\.GetRawValue\(\),\s*"
+                                 r"RoleOf\(player\), attacker != player, damage, Now\(\)\);")
+
     def test_only_a_stage_touches_the_instance(self):
         """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
         observer reads; only the stage writes to the instance, and only once a run has one."""

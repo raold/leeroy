@@ -544,6 +544,78 @@ struct StateLine
 std::string FormatState(StateLine const& line);
 inline constexpr uint64_t StateMs = 5000;
 
+// The chain window (PM, 2026-12-25, before any build with it): what the party does while a chain is up or The
+// Skullcracker comes. No judge reads these lines, and they name no boss= field, so that brc_diag.py's own reading of
+// "the lines that tell of a fight with him" stays as it was.
+//   dojo_brc_window  each WindowMs of a chain up or a Skullcracker being cast: the living members
+//   dojo_brc_spill   one per chain at his pull end, in the order they came, after the romogg line: the damage that
+//                    went into Rom'ogg while it was up
+inline constexpr uint64_t WindowMs = 500;
+
+// What a member's cast went at; none: no unit (a spot on the ground, or nothing).
+enum class CastOn : uint8_t
+{
+    None,
+    Self,
+    Member,  // or something a player controls
+    Boss,
+    Chain,
+    Trash
+};
+CastOn ReadCast(std::optional<TargetNow> const& target, bool self);
+struct CastSeen
+{
+    uint32_t spell;
+    CastOn on;
+    uint64_t agoMs;
+};
+struct WindowMember
+{
+    uint64_t guid;
+    Role role;
+    double yards;  // from Rom'ogg, 3D
+    Spot at;
+    bool rooted;
+    bool moving;
+    uint32_t motion;               // the core's MovementGeneratorType
+    std::optional<CastSeen> cast;  // its last that was no trigger of another; the run knows it. None: none seen
+};
+struct WindowNow
+{
+    std::vector<WindowMember> members;  // the living
+    std::optional<double> campYards;    // dungeon-clear's tank from the camp it set last, 3D; none: dead, or no camp
+};
+struct WindowLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint64_t ms;        // from his engage, as his other lines
+    uint32_t chainsUp;
+    bool casting;       // a Skullcracker
+    WindowNow now;
+};
+std::string FormatWindow(WindowLine const& line);
+
+// Damage into Rom'ogg from one source: whose (a pet's its owner's role), and by what. Kind none: no hook named it
+// (a damage shield, a split hit).
+struct Spill
+{
+    Role role;
+    bool pet;
+    BlowKind kind;
+    uint32_t spell;
+    uint64_t damage;
+};
+struct SpillLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint32_t chain;  // the chain line's number
+    uint64_t ms;     // how long that chain was up
+    std::vector<Spill> by;
+};
+std::string FormatSpill(SpillLine const& line);  // most first
+
 enum class PullResult : uint8_t
 {
     Kill,
@@ -761,6 +833,13 @@ public:
     void ChainShot(uint64_t chain, uint64_t player);
     // A player cast a held boost or a trinket: counted for every chain up.
     void BurstCast(uint64_t player);
+    // The chain window. A member's cast gone off, no trigger of another; its last stands. Damage a member, or its pet,
+    // did to Rom'ogg, counted for every chain up, by the hook that came first (PreHit, as for a member's own hits).
+    // WindowDue: a chain is up or a Skullcracker comes, and the last reading is WindowMs old; Window writes the next.
+    void MemberCast(uint64_t player, uint32_t spell, CastOn on, uint64_t nowMs);
+    void Spilled(uint64_t romoggGuid, uint64_t attacker, Role role, bool pet, uint32_t damage, uint64_t nowMs);
+    bool WindowDue(uint64_t nowMs) const;
+    std::vector<std::string> Window(WindowNow now, uint64_t nowMs);
     // Round 0. Call for Help comes as he engages, before the tick sees the engage, so what it does is kept for the pull
     // that ends next, and its cast begun starts that pull's clock. A Skullcracker begun gives its dojo_brc_skull line,
     // one gone off its dojo_brc_skull_landed line.

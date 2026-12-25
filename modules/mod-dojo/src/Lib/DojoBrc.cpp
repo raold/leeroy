@@ -336,6 +336,12 @@ std::string FormatState(StateLine const& line)
            " m=" + (members.empty() ? std::string("none") : members);
 }
 
+CastOn ReadCast(std::optional<TargetNow> const& /*target*/, bool /*self*/) { return CastOn::None; }
+
+std::string FormatWindow(WindowLine const& /*line*/) { return {}; }
+
+std::string FormatSpill(SpillLine const& /*line*/) { return {}; }
+
 std::string FormatEnd(EndLine const& line)
 {
     static constexpr std::array<char const*, 5> Results = { "kill", "wipe", "reset", "lost", "unknown" };
@@ -1113,6 +1119,17 @@ void Run::BurstCast(uint64_t player)
         if (entry.second.Up())
             entry.second.bursters.insert(player);
 }
+
+void Run::MemberCast(uint64_t /*player*/, uint32_t /*spell*/, CastOn /*on*/, uint64_t /*nowMs*/) { }
+
+void Run::Spilled(uint64_t /*romoggGuid*/, uint64_t /*attacker*/, Role /*role*/, bool /*pet*/, uint32_t /*damage*/,
+                  uint64_t /*nowMs*/)
+{
+}
+
+bool Run::WindowDue(uint64_t /*nowMs*/) const { return false; }
+
+std::vector<std::string> Run::Window(WindowNow /*now*/, uint64_t /*nowMs*/) { return {}; }
 
 void Run::CallForHelpBegins(std::vector<uint64_t> const& fightingNear, uint64_t nowMs)
 {

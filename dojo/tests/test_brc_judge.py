@@ -717,6 +717,25 @@ def with_round_zero(log):
     return out
 
 
+# The chain window's lines (PM, 2026-12-25), as modules/mod-dojo/tests/TestBrc.cpp has them.
+WINDOW = ["dojo_brc_window instance=1 pull=1 ms=33500 chains=1 casting=1 camp_yd=27.13 "
+          "m=12/d/14.40/230.50/912.25/190.00/0/1/8/54785/boss/250;98/h/3.46/228.00/905.00/190.50/1/0/0/0/none/-1",
+          "dojo_brc_window instance=1 pull=1 ms=0 chains=0 casting=0 camp_yd=na m=none",
+          "dojo_brc_spill instance=1 pull=1 chain=2 ms=8400 total=8400 pets=1400 "
+          "by=d/0/dot:47843/5200,d/1/spell:47468/1400,t/0/melee/900,h/0/none/900",
+          "dojo_brc_spill instance=1 pull=1 chain=1 ms=0 total=0 pets=0 by=none"]
+
+
+class ChainWindowLinesTest(unittest.TestCase):
+    def test_no_verdict_changes_with_the_window_and_spill_lines(self):
+        for label, kw in (("passing", {}), ("failing", {"killed": 0, "result": "wipe"})):
+            with self.subTest(sets=label):
+                plain = gates(set_82=[run(**kw) for _ in range(10)], set_80=[run(level=80, **kw) for _ in range(5)])
+                more = gates(set_82=[run(extra=WINDOW, **kw) for _ in range(10)],
+                             set_80=[run(level=80, extra=WINDOW, **kw) for _ in range(5)])
+                self.assertEqual(more, plain)
+
+
 class RoundZeroLinesTest(unittest.TestCase):
     def test_no_verdict_changes_with_the_romogg_lines(self):
         for label, kw in (("passing", {}), ("failing", {"killed": 0, "result": "wipe"})):

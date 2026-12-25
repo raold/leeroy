@@ -1276,7 +1276,7 @@ DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
     lines = run.SkullcrackerBegins(1, 2, 2, 2, 2, 68600);  // cut short by the wipe: it never lands
     CHECK(!lines.empty() && Fields(lines[0]).at("cast") == "2");
     lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 76000);
-    CHECK_EQ(lines.size(), std::size_t(5));
+    CHECK_EQ(lines.size(), std::size_t(7));  // each chain's spill line after his own
     CHECK(!lines.empty() && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=32000 end_ms=40000 killed=1 end=death "
@@ -1313,19 +1313,21 @@ DOJO_TEST(BrcRunWritesTheRomoggLinesOfAPullLostAtCloseBeforeTheMechLine)
     run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
     run.ChainUp(C1, 31000);
     std::vector<std::string> const lines = run.Close(40000);
-    CHECK_EQ(lines.size(), std::size_t(5));
-    CHECK(lines.size() == 5 && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
-    CHECK_EQ(lines.size() == 5 ? lines[1] : std::string(),
+    CHECK_EQ(lines.size(), std::size_t(6));
+    CHECK(lines.size() == 6 && lines[0].rfind("dojo_brc_fight boss=romogg pull=1 result=wipe ", 0) == 0);
+    CHECK_EQ(lines.size() == 6 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=39000 killed=0 end=pull "
                          "anchor=scan dps_alive=0 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
                          "end_cause=other first_d_ms=-1 first_t_ms=-1 first_h_ms=-1 on_chain=-1 melee_far=-1 "
                          "no_los=-1 heal_breaks=0 ranged_on_chain=0 burst_on_chain=0 "
                          "pet_dmg=0 channel_end_ms=-1 cut_by=none"));
-    CHECK_EQ(lines.size() == 5 ? lines[2] : std::string(),
+    CHECK_EQ(lines.size() == 6 ? lines[2] : std::string(),
              std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=39000 clock=tick helpers=0 helpers_fighting=0 "
                          "chains=1 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
                          "stuck_bots=0"));
-    CHECK(lines.size() == 5 && lines[4].rfind("dojo_brc_mech instance=77 ", 0) == 0);
+    CHECK_EQ(lines.size() == 6 ? lines[3] : std::string(),
+             std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=9000 total=0 pets=0 by=none"));
+    CHECK(lines.size() == 6 && lines[5].rfind("dojo_brc_mech instance=77 ", 0) == 0);
 }
 
 // Round 2 (registered 2026-12-23, before its run): when and where a victim free at the hit was last freed of its root
@@ -1394,7 +1396,7 @@ DOJO_TEST(BrcRunAnchorsEachChainAndEndsItAtItsDeathItsChannelOrItsPull)
     run.Died(Creature(C3, Id::Chain), 111000);  // one death a chain
     run.ChainDamaged(C4, P1, Role::Healer, 50, 115000);  // first known by its damage
     std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 120000);
-    CHECK_EQ(lines.size(), std::size_t(7));
+    CHECK_EQ(lines.size(), std::size_t(11));  // four chains, a line and a spill line each
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30400 end_ms=30400 killed=1 end=death "
                          "anchor=late dps_alive=-1 dps_hit=0 tank_hit=0 heal_hit=0 dmg_d=0 dmg_t=0 dmg_h=0 "
@@ -1475,7 +1477,7 @@ DOJO_TEST(BrcRunWritesEachChainsRound1Diagnostics)
     run.BurstCast(P2);
     run.PlanChanged(H, PlanChain, Plan::Go, Plan::Stay, 161000, Role::Healer);
     std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 170000);
-    CHECK_EQ(lines.size(), std::size_t(8));
+    CHECK_EQ(lines.size(), std::size_t(13));  // five chains, a line and a spill line each
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
              std::string("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 killed=0 end=channel "
                          "anchor=aura dps_alive=3 dps_hit=1 tank_hit=1 heal_hit=0 dmg_d=1800 dmg_t=400 dmg_h=0 "
@@ -2586,6 +2588,138 @@ DOJO_TEST(BrcChainLineTellsThePetsDamageAndTheChannelsOwnEnd)
     CHECK(first["channel_end_ms"] == "35000" && first["cut_by"] == "stun:853");
     std::map<std::string, std::string> second = Fields(lines.size() > 2 ? lines[2] : std::string());
     CHECK(second["pet_dmg"] == "0" && second["channel_end_ms"] == "65000" && second["cut_by"] == "lockout");
+}
+
+// The chain window (PM, 2026-12-25): what the party does while a chain is up or The Skullcracker comes.
+DOJO_TEST(BrcReadCastTellsWhatASpellWentAt)
+{
+    CHECK(ReadCast(std::nullopt, false) == CastOn::None);                            // a spot on the ground
+    CHECK(ReadCast(TargetNow{ true, false, 0 }, true) == CastOn::Self);
+    CHECK(ReadCast(TargetNow{ true, false, 0 }, false) == CastOn::Member);
+    CHECK(ReadCast(TargetNow{ true, false, Id::Chain }, false) == CastOn::Member);   // whatever a player controls
+    CHECK(ReadCast(TargetNow{ false, true, Id::Romogg }, false) == CastOn::Boss);
+    CHECK(ReadCast(TargetNow{ false, false, Id::Chain }, false) == CastOn::Chain);
+    CHECK(ReadCast(TargetNow{ false, false, 39982 }, false) == CastOn::Trash);
+}
+
+DOJO_TEST(BrcChainWindowLinesFormat)
+{
+    WindowNow const now{ { { 12, Role::Dps, 14.4, { 230.5f, 912.25f, 190.0f }, false, true, 8,
+                             CastSeen{ 54785, CastOn::Boss, 250 } },
+                           { 98, Role::Healer, 3.456, { 228.0f, 905.0f, 190.5f }, true, false, 0, std::nullopt } },
+                         27.125 };
+    CHECK_EQ(FormatWindow({ 77, 2, 33500, 1, true, now }),
+             std::string("dojo_brc_window instance=77 pull=2 ms=33500 chains=1 casting=1 camp_yd=27.13 "
+                         "m=12/d/14.40/230.50/912.25/190.00/0/1/8/54785/boss/250;"
+                         "98/h/3.46/228.00/905.00/190.50/1/0/0/0/none/-1"));
+    CHECK_EQ(FormatWindow({ 77, 1, 0, 0, false, { {}, std::nullopt } }),
+             std::string("dojo_brc_window instance=77 pull=1 ms=0 chains=0 casting=0 camp_yd=na m=none"));
+    std::string targets;
+    for (CastOn on : { CastOn::None, CastOn::Self, CastOn::Member, CastOn::Boss, CastOn::Chain, CastOn::Trash })
+    {
+        WindowMember const member{ 12, Role::Tank, 1.0, {}, false, false, 0, CastSeen{ 7, on, 1 } };
+        std::string const line = FormatWindow({ 77, 1, 0, 0, false, { { member }, std::nullopt } });
+        std::size_t const at = line.find("/7/");
+        targets += at == std::string::npos ? std::string("?") : line.substr(at + 3);
+    }
+    CHECK_EQ(targets, std::string("none/1self/1member/1boss/1chain/1trash/1"));
+
+    CHECK_EQ(FormatSpill({ 77, 1, 2, 8400, { { Role::Tank, false, BlowKind::Melee, 0, 900 },
+                                              { Role::Dps, false, BlowKind::Dot, 47843, 5200 },
+                                              { Role::Dps, true, BlowKind::Spell, 47468, 1400 },
+                                              { Role::Healer, false, BlowKind::None, 0, 900 } } }),
+             std::string("dojo_brc_spill instance=77 pull=1 chain=2 ms=8400 total=8400 pets=1400 "
+                         "by=d/0/dot:47843/5200,d/1/spell:47468/1400,t/0/melee/900,h/0/none/900"));
+    CHECK_EQ(FormatSpill({ 77, 1, 1, 0, {} }),
+             std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=0 total=0 pets=0 by=none"));
+}
+
+DOJO_TEST(BrcRunReadsTheWindowOnlyWhileAChainIsUpOrASkullcrackerComes)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    CHECK(!run.WindowDue(20000));  // his fight alone is not enough
+    CHECK(run.Window({}, 20000).empty());
+    run.ChainUp(C1, 31000, 3, true);
+    CHECK(run.WindowDue(31000));  // at once
+    CHECK_EQ(LineOf(run.Window({}, 31000), "dojo_brc_window"),
+             std::string("dojo_brc_window instance=77 pull=1 ms=30000 chains=1 casting=0 camp_yd=na m=none"));
+    CHECK(!run.WindowDue(31499));
+    CHECK(run.Window({}, 31499).empty());
+    CHECK(run.WindowDue(31500));
+    run.SkullcrackerBegins(1, 5, 4, 3, 5, 32000);
+    run.Died(Creature(C1, Id::Chain), 40000);
+    CHECK(run.WindowDue(40000));  // the chain is dead, the blow still to come
+    CHECK_EQ(LineOf(run.Window({}, 40000), "dojo_brc_window"),
+             std::string("dojo_brc_window instance=77 pull=1 ms=39000 chains=0 casting=1 camp_yd=na m=none"));
+    run.SkullcrackerLanded({}, 12.0, 44000);
+    CHECK(!run.WindowDue(45000));
+    run.ChainUp(C2, 66000, 3, true);
+    CHECK(run.WindowDue(66000));
+    run.ChainChannelEnded(C2, 70000);
+    CHECK(!run.WindowDue(71000));  // it holds nobody any more
+    run.ChainUp(2103, 101000, 3, true);
+    run.SkullcrackerBegins(1, 5, 4, 3, 5, 102000);
+    run.Tick(With(Boss::Romogg, Fail), 0, false, 103000);
+    CHECK(!run.WindowDue(104000));  // his pull is over, whatever was up
+}
+
+DOJO_TEST(BrcWindowTellsEachMembersLastCast)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.MemberCast(P1, 47843, CastOn::Boss, 20000);
+    run.MemberCast(P1, 54785, CastOn::Chain, 30500);  // the later one stands
+    run.MemberCast(P2, 48071, CastOn::Member, 30900);
+    run.ChainUp(C1, 31000, 3, true);
+    WindowMember member{ P1, Role::Dps, 5.0, { 1.0f, 2.0f, 3.0f }, true, false, 0, std::nullopt };
+    WindowNow now{ { member, member, member }, std::nullopt };
+    now.members[1].guid = P2;
+    now.members[2].guid = Bot;  // it has cast nothing
+    CHECK_EQ(LineOf(run.Window(now, 31000), "dojo_brc_window"),
+             std::string("dojo_brc_window instance=77 pull=1 ms=30000 chains=1 casting=0 camp_yd=na "
+                         "m=1001/d/5.00/1.00/2.00/3.00/1/0/0/54785/chain/500;"
+                         "1002/d/5.00/1.00/2.00/3.00/1/0/0/48071/member/100;" +
+                         std::to_string(Bot) + "/d/5.00/1.00/2.00/3.00/1/0/0/0/none/-1"));
+}
+
+DOJO_TEST(BrcRunSumsWhatWentIntoRomoggWhileEachChainWasUp)
+{
+    constexpr uint64_t Pet = 3001;
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Romogg, InProgress), 0, false, 1000);
+    run.PreHit(RomoggGuid, P1, BlowKind::Dot, 47843, 30000);
+    run.Spilled(RomoggGuid, P1, Role::Dps, false, 9999, 30000);  // no chain up yet
+    run.ChainUp(C1, 31000, 3, true);
+    run.PreHit(RomoggGuid, P1, BlowKind::Dot, 47843, 32000);
+    run.Spilled(RomoggGuid, P1, Role::Dps, false, 1000, 32000);
+    run.PreHit(RomoggGuid, P1, BlowKind::Dot, 47843, 35000);
+    run.Spilled(RomoggGuid, P1, Role::Dps, false, 700, 35000);   // the same source again
+    run.PreHit(RomoggGuid, Pet, BlowKind::Melee, 0, 35000);
+    run.Spilled(RomoggGuid, Pet, Role::Dps, true, 400, 35000);   // that member's pet: apart
+    run.Spilled(RomoggGuid, P2, Role::Tank, false, 30, 35000);   // no hook of its own came: none
+    run.PreHit(RomoggGuid, P2, BlowKind::Melee, 0, 35500);
+    run.Spilled(RomoggGuid, P2, Role::Tank, false, 60, 36000);   // a hook of an earlier ms: a swing that missed
+    run.ChainUp(C2, 37000, 3, true);
+    run.PreHit(RomoggGuid, P1, BlowKind::Spell, 47809, 38000);
+    run.Spilled(RomoggGuid, P1, Role::Dps, false, 5000, 38000);  // both chains were up
+    run.Died(Creature(C1, Id::Chain), 40000);
+    run.PreHit(RomoggGuid, P1, BlowKind::Spell, 47809, 41000);
+    run.Spilled(RomoggGuid, P1, Role::Dps, false, 800, 41000);   // the second chain's alone
+    std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Fail), 0, false, 45000);
+    std::vector<std::string> spills;
+    for (std::string const& line : lines)
+        if (line.rfind("dojo_brc_spill ", 0) == 0)
+            spills.push_back(line);
+    CHECK_EQ(spills.size(), std::size_t(2));
+    CHECK_EQ(spills.size() > 0 ? spills[0] : std::string(),
+             std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=9000 total=7190 pets=400 "
+                         "by=d/0/spell:47809/5000,d/0/dot:47843/1700,d/1/melee/400,t/0/none/90"));
+    CHECK_EQ(spills.size() > 1 ? spills[1] : std::string(),
+             std::string("dojo_brc_spill instance=77 pull=1 chain=2 ms=8000 total=5800 pets=0 by=d/0/spell:47809/5800"));
 }
 
 DOJO_TEST(BrcFollowWatchPassesAWalkToTheTankPastTheLanding)
