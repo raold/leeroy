@@ -2443,7 +2443,9 @@ runner holds the realm between runs:
     came after it, and the release refuses.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
-    attempts, the void stimulus run, or the failing stimulus lines it lacks, by name.
+    attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
+    line's run is asked afresh each time: if the report took it for held and that file has been put right since, the line
+    is among them.
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
 - **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
