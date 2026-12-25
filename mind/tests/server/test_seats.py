@@ -133,7 +133,7 @@ def test_fresh_seats_recover_after_a_crashed_voice_session(store):
     assert read_seats(store.conn,1001,human=1)==fresh
 
 
-def test_refresh_costs_the_same_with_60000_messages_as_with_none(store,monkeypatch):
+def test_refresh_costs_the_same_with_60000_messages_as_with_none_and_holds_the_loop_under_50ms(store,monkeypatch):
     import time
     from leeroy_mind.server.seats import refresh_seats
     app=seat_app(store)
@@ -157,9 +157,12 @@ def test_refresh_costs_the_same_with_60000_messages_as_with_none(store,monkeypat
     queries=[]
     store.conn.set_trace_callback(queries.append)
     try:
-        full,took_ms=refresh()
+        full=[refresh() for _ in range(5)]
     finally:
         store.conn.set_trace_callback(None)
-    print(f'SEAT_REFRESH_60000 steps={full} without_messages={empty} took_ms={took_ms:.3f}')
-    assert 0<empty==full
+    best_ms=min(ms for _,ms in full)
+    print(f'SEAT_REFRESH_60000 steps={[n for n,_ in full]} without_messages={empty} best_ms={best_ms:.3f}')
+    assert empty>0 and [n for n,_ in full]==[empty]*5
+    # A slow tick is slow every time, a pause of the machine is not: so the best of the five.
+    assert best_ms<50
     assert not any('discord_message' in query for query in queries)
