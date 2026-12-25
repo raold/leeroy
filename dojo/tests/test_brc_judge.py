@@ -430,8 +430,9 @@ class LateFightTest(unittest.TestCase):
             for count, want in ((1, "pass"), (2, "no data")):
                 with self.subTest(name=name, boss=boss, count=count):
                     got = gates(set_82=mixed(self.missed(boss), count))[name]
+                    if boss and name != "C3":
+                        self.assertIn(f"{boss} killed in {10 - count}/10 runs (needs 9)", got.detail)
                     if boss == "romogg" and count == 2:  # two runs without a kill also fail G7's "9 of 10" row
-                        self.assertIn("romogg killed in 8/10 runs (needs 9)", got.detail)
                         want = "fail"
                     self.assertEqual(got.verdict, want, got.detail)
 
@@ -519,10 +520,12 @@ class LateFightTest(unittest.TestCase):
                         self.assertEqual(got.verdict, want, got.detail)
 
     def test_a_fight_line_alone_still_names_a_kill(self):
-        """Also when the record counts no more kills than the torn lines do."""
+        """Also when the record counts no more kills than the torn lines do, and in a run that ended behind him."""
         for boss, name in (("corla", "C9"), ("karsh", "G7")):
-            log = [line for line in lines() if not ("brc_encounter" in line and f"boss={boss}" in line)]
-            for record in (dict(killed=4), dict(record=None)):
+            after = ended(brc.BOSSES[brc.BOSSES.index(boss) + 1])
+            log = [line for line in lines(skip=after["skip"], mech=after["mech"])
+                   if not ("brc_encounter" in line and f"boss={boss}" in line)]
+            for record in (dict(killed=after["killed"] - 1), dict(record=None), dict(record=None, crashed=True)):
                 got = gates(set_82=[run(log=log, **record)] + [run() for _ in range(9)])[name]
                 self.assertEqual(got.verdict, "no data", (record, got.detail))
 
