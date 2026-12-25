@@ -12,6 +12,7 @@ MODULE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo"
 RUNTIME = MODULE / "src" / "Runtime"
 
 DIED = 1798148300000  # the watch's first moment, on the wall clock
+RAN = "TESTRUN tr-tp-1 running: instance 12 with 5 bosses/objectives"
 TANK, PRIEST, MAGE, SHAMAN, KNIGHT = 123, 178, 201, 202, 203
 NAMES = {TANK: "Tanka", PRIEST: "Priesta", MAGE: "Magea", SHAMAN: "Shamana", KNIGHT: "Knighta"}
 WAIT = (222.2, 982.2, 191.4, 32.9)
@@ -63,7 +64,7 @@ UNREAD = [
 def record(**changed):
     comp = [{"guid": g, "name": n, "role": "tank" if g == TANK else "dps",
              "class": "shaman" if g == SHAMAN else "mage"} for g, n in NAMES.items()]
-    return dict(schema=15, instanceId=12, startedAtMs=DIED - 60000, endedAtMs=DIED + 500000, comp=comp,
+    return dict(schema=15, runId="tr-tp-1", instanceId=12, startedAtMs=DIED - 60000, endedAtMs=DIED + 500000, comp=comp,
                 result="aborted", failReason=STOPPED, regroups=[]) | changed
 
 
@@ -78,9 +79,16 @@ def member(player, ms, at=WAIT, alive=1, hp=100.0, mana=100.0, fighting=0, case=
             f"hp={hp:.2f} mana={mana:.2f} x={x:.2f} y={y:.2f} z={z:.2f} path_yd={yd:.2f} fighting={fighting}")
 
 
-def boss(ms, victim=0, case="R1", instance=12):
-    return (f"dojo_patrolrez_boss instance={instance} case={case} ms={ms} alive=1 x=214.85 y=949.08 z=191.13 node=1 "
-            f"victim={victim}")
+def boss(ms, victim=0, case="R1", instance=12, alive=1, x=None):
+    """He is on his way: another place each second."""
+    x = 214.85 + ms // 1000 % 40 if x is None else x
+    return (f"dojo_patrolrez_boss instance={instance} case={case} ms={ms} alive={alive} x={x:.2f} y=949.08 z=191.13 "
+            f"node=1 victim={victim}")
+
+
+def struck(player=TANK, self_res=21169, instance=12):
+    return (f"dojo_killat instance={instance} map=645 player={player} state=struck x=212.10 y=921.20 z=191.00 dead=1 "
+            f"spirit=0 self_res={self_res}")
 
 
 def dc(ms, text):
@@ -97,13 +105,18 @@ def regrouped(ms):
                   "the party starts again at the entrance")
 
 
+def judge(name, lines, dc_lines=(), rec=None, running=True, **more):
+    """The judge on a log that names the run's instance, as dungeon-clear's does."""
+    return patrolrez.judge(name, lines, [*([dc(-60000, RAN)] if running else []), *dc_lines], rec, **more)
+
+
 class Case:
     """A case second by second: one member dead from the start, raised at `up` seconds, `more(player, second)` changing
-    any reading."""
+    any reading and `his(second)` any of Rom'ogg's."""
 
     def __init__(self, name="R1", dead=TANK, up=60, seconds=240, more=lambda player, s: {}, end=("done", "none"),
-                 victim=lambda s: 0, skip=()):
-        self.lines = [step("waiting", -20000, case=name), step("watching", case=name)]
+                 victim=lambda s: 0, skip=(), his=lambda s: {}, self_res=21169):
+        self.lines = [step("waiting", -20000, case=name), struck(dead, self_res), step("watching", case=name)]
         for s in range(seconds + 1):
             if s in skip:
                 continue
@@ -111,14 +124,14 @@ class Case:
                 down = player == dead and (up is None or s < up)
                 now = dict(at=BODY, alive=0, hp=0.0, mana=0.0) if down else {}
                 self.lines.append(member(player, s * 1000, case=name, **(now | more(player, s))))
-            self.lines.append(boss(s * 1000, victim(s), case=name))
+            self.lines.append(boss(s * 1000, victim(s), case=name, **his(s)))
         if end:
             self.lines.append(step(end[0], seconds * 1000, end[1], case=name))
 
 
 class JudgeTest(unittest.TestCase):
-    def judged(self, verdict, case, dc_lines=(), *words, name="R1", rec=None):
-        got = patrolrez.judge(name, case.lines, dc_lines, rec or record())
+    def judged(self, verdict, case, dc_lines=(), *words, name="R1", rec=None, **more):
+        got = judge(name, case.lines, dc_lines, rec or record(), **more)
         self.assertEqual(got.verdict, verdict, got.detail)
         for word in words:
             self.assertIn(word, got.detail)
@@ -134,6 +147,30 @@ class JudgeTest(unittest.TestCase):
         case = Case(more=lambda p, s: dict(at=BODY) if p == PRIEST and s < 90 else {})
         self.judged("pass", case, (), "after 90.0 s")
         self.judged("fail", Case(more=lambda p, s: dict(at=BODY) if p == PRIEST else {}))
+
+    def test_the_first_contact_must_be_the_tanks_own_pull_with_all_five_alive(self):
+        """Review I-1: he walks into the priest two seconds after all stood outside."""
+        self.judged("pass", Case(), [contact(80000)])
+        self.judged("pass", Case(), [contact(80000), contact(80000, "Magea")])  # the log's order
+        self.judged("fail", Case(), [contact(80000, "Magea"), contact(80000)], "contact with him after 80.0 s")
+        self.judged("fail", Case(), [contact(62000, "Priesta"), contact(80000)], "contact with him after 62.0 s")
+        self.judged("fail", Case(victim=lambda s: PRIEST if s == 62 else 0), (), "contact with him after 62.0 s")
+        self.judged("pass", Case(victim=lambda s: PRIEST if s >= 81 else 0), [contact(80000)])
+        dead = Case(more=lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 70 else {})
+        self.judged("fail", dead, [contact(80000)], "1 dead")
+
+    def test_the_first_contact_counts_up_to_the_last_second(self):
+        self.judged("fail", Case(), [contact(240000, "Magea")])
+        self.judged("pass", Case(seconds=245), [contact(241000, "Magea")])
+        self.judged("fail", Case(), [contact(60000)], "contact with him after 60.0 s")  # as the last one stands outside
+        self.judged("pass", Case(), [contact(61000)])
+
+    def test_dungeon_clear_giving_up_before_its_own_pull_is_a_fail_although_all_stood_outside(self):
+        for (result, reason), wanted, at in ((GAVE_UP[1], "fail", ()), (GAVE_UP[0], "pass", (80000,)),
+                                             (OURS[0], "no data", ()), (OURS[0], "pass", (80000,))):
+            with self.subTest(result=result, contacts=at):
+                case = Case(seconds=100, end=("done", "party_gone"))
+                self.judged(wanted, case, [contact(ms) for ms in at], rec=record(result=result, failReason=reason))
 
     def test_a_contact_before_it_fails_and_one_after_it_does_not(self):
         self.judged("fail", Case(), [contact(40000)], "contact with him after 40")
@@ -155,8 +192,66 @@ class JudgeTest(unittest.TestCase):
         case.lines = [line for line in case.lines if f"player={MAGE} " not in line or " ms=3" not in line]
         self.judged("no data", case, (), f"player {MAGE}")
 
-    def test_lines_after_the_answer_need_no_care(self):
-        self.judged("pass", Case(skip=range(100, 120)))
+    def test_the_lines_are_whole_up_to_the_partys_pull_or_for_240_seconds(self):
+        self.judged("no data", Case(skip=range(100, 120)), (), "21000 ms")
+        self.judged("pass", Case(skip=range(100, 120)), [contact(80000)])
+        self.judged("no data", Case(skip=range(76, 90)), [contact(80000)])
+
+    def test_the_limits_of_a_gap(self):
+        self.judged("pass", Case(skip=(0, 1, 2)))
+        self.judged("no data", Case(skip=(0, 1, 2, 3)))
+        late = Case(skip=(30, 31))
+        late.lines = [line.replace(" ms=32000 ", " ms=32100 ") for line in late.lines]
+        self.judged("no data", late, (), "3100 ms")
+
+    def test_a_gap_in_his_own_lines_is_no_data(self):
+        case = Case()
+        case.lines = [line for line in case.lines if "_boss " not in line or not re.search(r" ms=3[0-2]000 ", line)]
+        self.judged("no data", case, (), "Rom'ogg", "4000 ms")
+
+    def test_the_limits_of_place_life_and_time(self):
+        near = lambda yd: (222.2, 982.2, 191.4, yd)
+        for yd, wanted in ((23.0, "pass"), (22.99, "fail")):
+            self.judged(wanted, Case(more=lambda p, s: dict(at=near(yd)) if p == PRIEST else {}))
+        self.judged("fail", Case(more=lambda p, s: dict(alive=0) if p == MAGE else {}), (), "1 dead")
+        self.judged("pass", Case(up=240))
+        self.judged("fail", Case(up=241, seconds=245), (), "not alive outside within 240 s")
+
+    def test_a_member_who_was_not_dead_at_the_start_is_no_data(self):
+        self.judged("no data", Case(up=0), (), "wasn't dead")
+
+    def test_a_line_that_is_there_twice_is_no_data(self):
+        """Review minor 4: the second of two lines of his took the first one's victim away."""
+        for tag in ("dojo_patrolrez ", "dojo_patrolrez_boss "):
+            case = Case()
+            [twice] = [line for line in case.lines if line.startswith(tag) and " ms=90000 " in line
+                       and ("_boss" in tag or f"player={MAGE} " in line)]
+            case.lines.insert(case.lines.index(twice), twice)
+            self.judged("no data", case, (), "twice")
+        case = Case(victim=lambda s: PRIEST if s == 62 else 0)
+        case.lines.append(boss(62000))
+        self.judged("fail", case, (), "contact with him after 62.0 s")
+
+    def test_dungeon_clears_log_must_be_this_runs(self):
+        """Review minor 5: an empty one has no contact either."""
+        self.judged("no data", Case(), (), "instance", running=False)
+        self.judged("no data", Case(), [dc(-60000, RAN.replace("instance 12", "instance 13"))], "instance",
+                    running=False)
+
+    def test_he_lives_and_walks_until_all_stand_outside(self):
+        """Review I-7. His longest stop is 25 s: from outside, a boss who never moves looks like a way kept clear."""
+        self.judged("no data", Case(his=lambda s: dict(alive=0) if s == 30 else {}), (), "Rom'ogg", "alive")
+        self.judged("pass", Case(his=lambda s: dict(x=1.0) if 10 <= s <= 36 else {}))
+        self.judged("no data", Case(his=lambda s: dict(x=1.0) if 10 <= s <= 37 else {}), (), "27 s")
+        self.judged("pass", Case(his=lambda s: dict(x=1.0) if s > 61 else {}))  # nobody near: the core lets him stand
+        self.judged("no data", Case(up=None, his=lambda s: dict(x=1.0)), (), "240 s")
+
+    def test_the_reader_sees_where_he_was_and_where_the_raise_landed(self):
+        got = self.judged("pass", Case())
+        self.assertIn("Rom'ogg 28.0 yd from the body at the blow", got.detail)
+        self.assertIn("raised 32.9 yd from his path", got.detail)
+        walked = Case(more=lambda p, s: dict(at=(212.1, 921.2, 191.0, 4.0)) if p == TANK and 60 <= s < 70 else {})
+        self.assertIn("raised 4.0 yd from his path", self.judged("pass", walked).detail)
 
     def test_another_instances_lines_are_not_read(self):
         case = Case()
@@ -172,7 +267,7 @@ class JudgeTest(unittest.TestCase):
         """A run that was over after 100 s, before all stood alive outside: the tank dead, or a member in his disc."""
         more = {} if up is None else dict(more=lambda p, s: dict(at=BODY) if p == PRIEST else {})
         case = Case(up=up, seconds=100, end=("done", "party_gone"), **more)
-        return patrolrez.judge("R1", case.lines, (), record(result=result, failReason=reason))
+        return judge("R1", case.lines, (), record(result=result, failReason=reason))
 
     def test_who_ended_the_run_early_decides(self):
         """PM 2026-12-24: dungeon-clear giving up is how a fault in the way back would show itself."""
@@ -200,30 +295,59 @@ class JudgeTest(unittest.TestCase):
     def test_a_world_that_ended_by_itself_goes_to_a_person_whatever_the_case_showed(self):
         for name, rec in (("no record", None), ("a passed case's record", record())):
             with self.subTest(name):
-                got = patrolrez.judge("R1", Case().lines, (), rec, world_gone=True)
+                got = judge("R1", Case().lines, (), rec, world_gone=True)
                 self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", True, True), got.detail)
                 self.assertIn("the world ended by itself", got.detail)
 
     def test_what_broke_before_the_crash_stays_broken(self):
-        got = patrolrez.judge("R1", Case().lines, (contact(5000),), record(), world_gone=True)
+        got = judge("R1", Case().lines, (contact(5000),), record(), world_gone=True)
         self.assertEqual((got.verdict, got.crashed, got.ask), ("fail", True, True), got.detail)
         self.assertIn("contact", got.detail)
         self.assertIn("the world ended by itself", got.detail)
 
     def test_a_crash_before_the_watch_is_a_crash_too(self):
-        got = patrolrez.judge("R1", [step("waiting"), step("gathering", 9000)], (), None, world_gone=True)
+        got = judge("R1", [step("waiting"), step("gathering", 9000)], (), None, world_gone=True)
         self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", True, True), got.detail)
 
     def test_only_our_own_word_makes_an_ended_world_ours(self):
         for name, rec, gone in (("the world stopped", None, True), ("held, and the run went on", record(), False)):
             with self.subTest(name):
-                got = patrolrez.judge("R1", Case().lines, (contact(5000),), rec, world_gone=gone,
-                                      ours="the guard held it: wow")
+                got = judge("R1", Case().lines, (), rec, world_gone=gone, ours="the guard held it: wow", since=DIED)
                 self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", False, False), got.detail)
                 self.assertIn("the guard held it: wow", got.detail)
 
+    def test_what_an_intact_line_shows_broken_stays_broken(self):
+        """PM on review I-2: a gap hides things, it doesn't undo them; nor does a later failure or our own stop."""
+        priest = [contact(62000, "Priesta")]
+        torn = Case()
+        torn.lines[-3] = torn.lines[-3].replace("alive=1", "alive=yes")
+        cut = Case(seconds=100, end=("done", "party_gone"))
+        for name, case, said in (("a gap", Case(skip=range(100, 120)), priest), ("our stop", cut, priest),
+                                 ("a line nobody can read", torn, priest),
+                                 ("a failure after it", Case(seconds=100, end=("failed", "stopped")), priest),
+                                 ("a gap before it", Case(skip=range(20, 30)), priest),
+                                 ("the tank lay dead", Case(skip=range(100, 120)), [contact(40000)])):
+            with self.subTest(name):
+                self.judged("fail", case, said, "contact with him after")
+
+    def test_an_end_nobody_knows_still_goes_to_a_person_when_something_broke(self):
+        got = self.judged("fail", Case(seconds=100, end=("done", "party_gone")), [contact(62000, "Priesta")],
+                          rec=record(result=UNREAD[0][0], failReason=UNREAD[0][1]))
+        self.assertTrue(got.ask)
+
+    def test_of_a_held_attempt_only_what_broke_before_the_hold_counts(self):
+        for since, wanted in ((DIED + 6000, "fail"), (DIED + 5000, "no data"), (DIED + 4000, "no data"),
+                              (None, "no data")):
+            with self.subTest(since=since):
+                got = judge("R1", Case().lines, (contact(5000),), record(), ours="the guard held it: wow", since=since)
+                self.assertEqual((got.verdict, got.crashed, got.ask), (wanted, False, False), got.detail)
+                for word in ("the guard held it: wow", "contact with him after 5.0 s"):
+                    self.assertIn(word, got.detail)
+        late = judge("R1", Case(up=None).lines, (), record(), ours="the guard held it: wow", since=DIED + 100000)
+        self.assertEqual(late.verdict, "no data", late.detail)  # the four minutes were not over
+
     def test_a_run_without_a_record_in_a_standing_world_is_nobodys(self):
-        got = patrolrez.judge("R1", Case().lines, (), None)
+        got = judge("R1", Case().lines, (), None)
         self.assertEqual((got.verdict, got.crashed, got.ask), ("no data", False, True), got.detail)
         self.assertIn("no record", got.detail)
 
@@ -244,6 +368,35 @@ class JudgeTest(unittest.TestCase):
         used = dc(59000, "[DC:Shamana] self_res: used discs=3 respawn=0 margin=4.0 evading=0 inCombat=0 engaged=0 "
                          "latched=0")
         self.judged("fail", case, [held, used], "used", "3.0 yd", name="H")
+        for ms, wanted in ((5000, "pass"), (6000, "fail")):
+            self.judged(wanted, case, [dc(ms, held[20:])], name="H")
+        # Review I-2: used beside his path, and then our own stop or a gap.
+        soon = [held, dc(20000, used[20:])]
+        self.judged("fail", Case("H", dead=SHAMAN, up=None, seconds=90, end=("done", "party_gone")), soon, "3.0 yd",
+                    name="H")
+        self.judged("fail", Case("H", dead=SHAMAN, skip=range(100, 120)), soon, "3.0 yd", name="H")
+
+    HELD = dc(1000, "[DC:Shamana] self_res: held reason=disc discs=3 respawn=0 margin=-9.1 evading=0")
+
+    def test_a_shaman_who_stands_up_inside_goes_to_a_person_if_no_line_says_how(self):
+        """Review I-6: the zero of "never used inside" rests on where he is first seen alive, in every run."""
+        def stands(yd, seconds):
+            return Case("H", dead=SHAMAN, up=10, more=lambda p, s: dict(at=(218.4, 911.1, 191.0, yd))
+                        if p == SHAMAN and 10 <= s < 10 + seconds else {})
+        for yd, seconds, wanted, ask in ((0.0, 30, "no data", True), (22.99, 2, "no data", True), (23.0, 2, "pass", False),
+                                         (0.0, 1, "pass", False)):  # one reading: the teleport's acknowledgement
+            with self.subTest(yd=yd, seconds=seconds):
+                got = self.judged(wanted, stands(yd, seconds), [self.HELD], name="H")
+                self.assertEqual(got.ask, ask, got.detail)
+        self.assertIn("one reading 0.0 yd from his path", self.judged("pass", stands(0.0, 1), [self.HELD], name="H").detail)
+
+    def test_a_shaman_without_a_self_res_is_no_data(self):
+        """Review I-8: the text names it as a case that can't be set up."""
+        self.judged("no data", Case("H", dead=SHAMAN, self_res=0), (), "self-res", name="H")
+        case = Case("H", dead=SHAMAN)
+        case.lines = [line for line in case.lines if "dojo_killat" not in line]
+        self.judged("no data", case, [self.HELD], "self-res", name="H")
+        self.judged("fail", Case("H", dead=SHAMAN, self_res=0), [contact(5000, "Priesta")], "contact", name="H")
 
 
 class RegroupTest(unittest.TestCase):
@@ -263,10 +416,11 @@ class RegroupTest(unittest.TestCase):
     def judged(self, verdict, case, *words, dc_lines=None, rec=None):
         dc_lines = [regrouped(self.AT * 1000 - 500), contact(200000)] if dc_lines is None else dc_lines
         rec = rec or record(regroups=[dict(t=100, entry=39665, name="Rom'ogg Bonecrusher")])
-        got = patrolrez.judge("R4", case.lines, dc_lines, rec)
+        got = judge("R4", case.lines, dc_lines, rec)
         self.assertEqual(got.verdict, verdict, got.detail)
         for word in words:
             self.assertIn(word, got.detail)
+        return got
 
     def test_all_six(self):
         self.judged("pass", self.case(), "health 50.0", "mana 50.0")
@@ -276,17 +430,28 @@ class RegroupTest(unittest.TestCase):
         self.judged("fail", self.case(), "point 1", rec=record(regroups=[once, once]))
         self.judged("fail", self.case(), "point 1", rec=record(regroups=[once | dict(entry=1)]))
         self.judged("fail", self.case(), "point 1", rec=record(regroups=[]))
+        self.judged("fail", self.case(), "point 1", "2 regroup lines",
+                    dc_lines=[regrouped(39500), regrouped(39900), contact(200000)])
         self.judged("no data", self.case(), "regroups", rec={k: v for k, v in record().items() if k != "regroups"})
 
     def test_nobody_is_left_behind(self):
         self.judged("fail", self.case(lambda p, s: dict(at=WAIT) if p == MAGE else {}), "point 2", str(MAGE))
-        self.judged("pass", self.case(lambda p, s: dict(at=WAIT) if p == MAGE and s < 45 else {}))
+        self.judged("pass", self.case(lambda p, s: dict(at=WAIT) if p == MAGE and s < 49 else {}))  # the log says second 39
+        self.judged("fail", self.case(lambda p, s: dict(at=WAIT) if p == MAGE and s < 50 else {}), "point 2")
+        self.judged("fail", self.case(lambda p, s: dict(alive=0) if p == MAGE and s == 49 else {}), "point 2")
+        for y, wanted in ((1103.0, "pass"), (1102.9, "fail")):  # 30 yd from the entrance
+            self.judged(wanted, self.case(lambda p, s: dict(at=(209.9, y, 205.6, 150.0)) if p == MAGE and s > 45 else {}))
 
     def test_the_raised_tank_comes_back_with_half(self):
         self.judged("fail", self.case(lambda p, s: dict(hp=100.0) if p == TANK and s >= self.AT else {}), "point 3")
         self.judged("fail", self.case(lambda p, s: dict(mana=20.0) if p == TANK and s >= self.AT else {}), "point 3")
+        for health, wanted in ((45.0, "pass"), (44.9, "fail"), (65.0, "pass"), (65.1, "fail")):
+            for name in ("hp", "mana"):
+                with self.subTest(name, value=health):
+                    self.judged(wanted, self.case(lambda p, s: {name: health} if p == TANK and s >= self.AT else {}))
         dead = dict(at=BODY, alive=0, hp=0.0, mana=0.0)
-        self.judged("fail", self.case(lambda p, s: dead if p == TANK and s < self.AT + 5 else {}), "point 3")
+        for up, wanted in ((42, "pass"), (43, "fail")):  # second 39, however late in it, and the 2 s
+            self.judged(wanted, self.case(lambda p, s: dead if p == TANK and s < up else {}))
 
     def test_a_minutes_wait_at_the_entrance(self):
         self.judged("fail", self.case(lambda p, s: dict(fighting=1) if s == 70 else {}), "point 4")
@@ -304,6 +469,13 @@ class RegroupTest(unittest.TestCase):
         self.judged("fail", self.case(pull=999, seconds=610), "point 6", dc_lines=[regrouped(39500)])
         self.judged("fail", self.case(), "point 6",
                     dc_lines=[regrouped(39500), contact(200000, "Magea")])  # not its tank
+        # Review I-5: the first line in the log's order, not whoever has one within the second.
+        for names, wanted in ((("Magea", "Tanka"), "fail"), (("Tanka", "Magea"), "pass")):
+            self.judged(wanted, self.case(), dc_lines=[regrouped(39500), *(contact(200000, name) for name in names)])
+        self.judged("fail", self.case(), "point 6",
+                    dc_lines=[regrouped(39500), contact(200000, "Magea"), contact(201000)])
+        for at, wanted in ((399, "pass"), (400, "fail")):  # the wait is over at second 99
+            self.judged(wanted, self.case(pull=at, seconds=at + 5), dc_lines=[regrouped(39500), contact(at * 1000)])
         dead = dict(alive=0, hp=0.0)
         self.judged("fail", self.case(lambda p, s: dead if p == MAGE and s > 190 else {}), "point 6")
 
@@ -318,7 +490,7 @@ class RegroupTest(unittest.TestCase):
         once = [dict(t=100, entry=39665, name="Rom'ogg Bonecrusher")]
         def ended(result, reason, seconds=150, **more):
             case = self.case(pull=999, seconds=seconds, end=("done", "party_gone"), **more)
-            return patrolrez.judge("R4", case.lines, [regrouped(39500)],
+            return judge("R4", case.lines, [regrouped(39500)],
                                    record(regroups=once, result=result, failReason=reason))
         for wanted, ask, ends in (("fail", False, GAVE_UP), ("no data", False, OURS), ("no data", True, UNREAD)):
             for result, reason in ends:
@@ -330,6 +502,22 @@ class RegroupTest(unittest.TestCase):
         broken = ended(*OURS[0], more=lambda p, s: dict(at=WAIT) if p == MAGE else {})
         self.assertEqual(broken.verdict, "fail", broken.detail)
         self.assertIn("point 2", broken.detail)
+
+    def test_a_contact_in_the_wait_stays_broken_whatever_comes_after(self):
+        """Review I-2: no regroup and our own stop, a raise from outside, or a gap."""
+        soon = contact(20000)
+        ours = dict(result=OURS[0][0], failReason=OURS[0][1])
+        self.judged("fail", Case("R4", up=None, seconds=100, end=("done", "party_gone")), "contact with him",
+                    dc_lines=[soon], rec=record(**ours))
+        self.judged("fail", Case("R4", seconds=610), "contact with him", dc_lines=[soon], rec=record())
+        self.judged("fail", self.case(skip=range(60, 70)), "point 5",
+                    dc_lines=[regrouped(39500), soon, contact(200000)])
+        self.judged("no data", self.case(skip=range(60, 70)))
+
+    def test_he_may_stand_still_once_the_party_is_at_the_entrance(self):
+        """The core moves nobody that far from every player."""
+        self.judged("pass", self.case(his=lambda s: dict(x=1.0) if s > 41 else {}))
+        self.judged("no data", self.case(his=lambda s: dict(x=1.0)), "stood")
 
     def test_who_ended_the_run_before_any_regroup(self):
         for wanted, (result, reason) in (("fail", GAVE_UP[4]), ("no data", OURS[0]), ("no data", UNREAD[0])):
@@ -345,6 +533,14 @@ class RegroupTest(unittest.TestCase):
 
     def test_neither(self):
         self.judged("fail", Case("R4", up=None, seconds=610), "no regroup", dc_lines=(), rec=record())
+
+
+class HisRoundTest(unittest.TestCase):
+    def test_the_longest_stop_is_the_installed_one(self):
+        """`waypoint_data` path 54000080 of blackrock-caverns-creatures.sql, 5119e42f: 10 s at point 8, 25 s at 16."""
+        text = (MODULE / "tests" / "TestPatrol.cpp").read_text(encoding="utf-8")
+        stops = re.findall(r"\{ \{ [\d.f, ]+ \}, (\d+) \}", text[text.index("Round{"):text.index("constexpr double Speed")])
+        self.assertEqual((len(stops), max(map(int, stops))), (16, getattr(patrolrez, "STOP_MS", None)))
 
 
 class WorldSideTest(unittest.TestCase):
@@ -380,6 +576,20 @@ class WorldSideTest(unittest.TestCase):
     def test_a_failed_or_stopped_case_lets_the_run_go_on(self):
         self.assertRegex(self.body("Step"), r'if \(step == "failed"\)\s*Pause\(false\);')
         self.assertIn('patrol.drive->Fail("stopped");', self.source)
+
+    def test_what_the_lines_and_the_blow_rest_on(self):
+        """Review r1: six places a wrong word could change without any test noticing."""
+        for name, line in (
+                ("Lines", "now.alive = player->IsAlive();"),
+                ("Lines", "FormatBoss(instance, setup->name, watchedMs, boss->IsAlive(), SpotOf(boss),"),
+                ("Lines", "now.pathYd = PathYd(round, now.at);"),
+                ("Gather", "creature->DespawnOrUnsummon(0ms, PacksAway);")):
+            self.assertIn(line, self.body(name))
+        for line in ("constexpr Seconds PacksAway = 24h;", "boss->GetSpeed(MOVE_WALK)",
+                     "IsPack(round, creature->GetEntry(), { data->posX, data->posY, data->posZ })",
+                     "now.killed = one && !one->IsAlive() && Yards(one, setup->spot) <= Dojo::Fell::PutDownYd;",
+                     "now.runOn = run.enabled && !run.paused;"):
+            self.assertEqual(self.source.count(line), 1, line)
 
     def test_only_bots_are_taken(self):
         self.assertIn("one = one && GET_PLAYERBOT_AI(player) && player->GetGroup()", self.body("FindParty"))
