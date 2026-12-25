@@ -2719,11 +2719,11 @@ read is named.
 cut by something no hook could see, and the report says that rather than choosing.
 
 The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
-`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build and rows, from the same commit. Only three things
-run twice: a plan that never launched, a try the guard paused, and a follower check that read "no data", by
-`--follow-again`. Ctrl+C stops the world and writes the report. A runner that is killed leaves its world running:
-`realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing
-went wrong.
+`diag-report.txt` and `diag-report.json` (there `rows` has each table's checksum). `diag --resume <dir>` goes on with it
+on the same build and rows, from the same commit. Only three things run twice: a plan that never launched, a try the
+guard paused, and a follower check that read "no data", by `--follow-again`. Ctrl+C stops the world and writes the
+report. A runner that is killed leaves its world running: `realm world-stop` ends it, then `--resume` goes on. The
+command returns 0 when nothing asked for is left and nothing went wrong.
 
 ### Build with the harness
 
