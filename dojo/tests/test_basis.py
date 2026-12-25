@@ -146,10 +146,9 @@ class CommitsTest(unittest.TestCase):
     READ, WRITTEN = "dojo/leeroy_dojo/realm/a.py", "modules/mod-dojo/a.cpp"
 
     def merged(self, number, title, *names, squashed=False, says=None):
-        """A pull request on main: the files it changes in a commit of its own, merged as GitHub does it."""
+        """A pull request on main: one commit with the files it changes, merged as GitHub does it."""
         self.git("checkout", "-q", "-B", "side", "main")
-        for name in names:
-            self.commit(name, text=title)
+        self.commit(*names, text=title)
         self.git("checkout", "-q", "main")
         if squashed:
             self.git("merge", "-q", "--squash", "side")
