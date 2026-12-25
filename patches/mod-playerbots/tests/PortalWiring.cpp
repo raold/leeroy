@@ -79,7 +79,7 @@ struct Player
 {
     uint32 map = Outside;
     float distance = 20.0f;  // from the trigger
-    bool inside = false, nearby = false, moving = false, sitting = false, fighting = false, alive = true;
+    bool inside = false, moving = false, sitting = false, fighting = false, alive = true;
     bool teleporting = false, inWorld = true;
     float slack = 0.0f;  // what the core's check was asked with
     WorldSession session{this};
@@ -150,7 +150,6 @@ bool IsFullMana(Player*) { return false; }
 
 struct LastMovement
 {
-    uint32 lastAreaTrigger = 0;
     PendingPortal portal;
 };
 struct AiObjectContext
@@ -184,14 +183,7 @@ struct AreaTriggerAction : PortalAction { bool Execute(Event event); };
 struct UseItemAction : Action { bool WalksToPortal(); };
 struct DrinkAction : UseItemAction { bool isUseful(); };
 struct EatAction : UseItemAction { bool isUseful(); };
-struct WithinAreaTrigger : Action
-{
-    bool IsActive();
-    bool IsPointInAreaTriggerZone(AreaTrigger const*, uint32, float, float, float, float)  // the module's old own check
-    {
-        return bot->inside || bot->nearby;
-    }
-};
+struct WithinAreaTrigger : Action { bool IsActive(); };
 
 #include "PortalWalkTo.inc"
 #include "PortalReach.inc"
@@ -237,7 +229,6 @@ void TheEdgeIsTheCoresOwn()
     check(world.ai.waits == 1, "it says so once");
     check(world.ai.delay >= 2900 && world.ai.delay <= 3100, "it thinks again when it should be there");
     world.master.map = Dungeon;
-    world.bot.nearby = true;  // half a yard before the box: the core would refuse
     world.bot.slack = 1.0f;
     check(world.Think(3000), "nothing turns a walking bot round");
     check(world.bot.session.used == 0, "no use before the core lets it");

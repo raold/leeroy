@@ -1,50 +1,176 @@
-From ed2e87fe2c3480ae3fe6d1c1d3a03b748dff134d Mon Sep 17 00:00:00 2001
+From 3e9158374fca9f33cd2ff84b1cb0f041219ca8e2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 22:02:40 -0500
+Date: Thu, 24 Dec 2026 22:06:19 -0500
 Subject: [PATCH] fix(Portals): Walk on to the portal the master went through
 
-Stubs and tests only: PendingPortal answers nothing yet.
+A bot walked to its master's portal once and used it once. Its own box
+check had half a yard of slack that the core's has not, so a bot used the
+portal before the edge and was refused; and one that something stopped on
+the way, a drink for example, never went on. Three of twelve bots got into
+the Temple of the Jade Serpent in three dojo runs.
+
+The portal is now remembered in PendingPortal.h until the bot is through:
+- The core's own check says whether the bot stands in the trigger, asked
+  as HandleAreaTriggerOpcode asks. The module's own copy is gone.
+- A walk that stopped is sent again, at most once a second and not in
+  combat. While the bot walks there, following doesn't turn it round.
+- A refused bot tries again after 5 s, three times in all.
+- It ends when the bot is through, after the third refusal, when the
+  master comes back to the bot's map, or 30 s after the bot should have
+  arrived, 3 minutes after the start at the latest. The reason is logged
+  at debug level.
+- Meanwhile a bot out of combat neither eats nor drinks. That check reads
+  the time itself, so no bot is left unable to drink.
+- The bot greets once it is through, not when it tries.
+
+The "teleport" command takes the remembered portal as before, and so no
+longer one from more than three minutes ago.
 ---
- src/Ai/Base/Actions/AreaTriggerAction.cpp |   5 +
- src/Ai/Base/Actions/AreaTriggerAction.h   |  20 +-
- src/Ai/Base/Actions/FoodActions.cpp       |   5 +
+ src/Ai/Base/Actions/AreaTriggerAction.cpp |  86 ++++---
+ src/Ai/Base/Actions/AreaTriggerAction.h   |  22 +-
+ src/Ai/Base/Actions/FoodActions.cpp       |  13 +
+ src/Ai/Base/Actions/TeleportAction.cpp    |   8 +-
  src/Ai/Base/Actions/UseItemAction.h       |   2 +
- src/Ai/Base/Util/PendingPortal.h          |  70 ++++++
- src/Ai/Base/Value/LastMovementValue.h     |   2 +
- tests/pending_portal_test.cpp             | 258 ++++++++++++++++++++++
- 7 files changed, 358 insertions(+), 4 deletions(-)
+ src/Ai/Base/Trigger/WithinAreaTrigger.cpp |  61 +----
+ src/Ai/Base/Trigger/WithinAreaTrigger.h   |   5 -
+ src/Ai/Base/Util/PendingPortal.h          | 134 +++++++++++
+ src/Ai/Base/Value/LastMovementValue.cpp   |   4 +-
+ src/Ai/Base/Value/LastMovementValue.h     |   5 +-
+ tests/pending_portal_test.cpp             | 279 ++++++++++++++++++++++
+ 11 files changed, 516 insertions(+), 103 deletions(-)
  create mode 100644 src/Ai/Base/Util/PendingPortal.h
  create mode 100644 tests/pending_portal_test.cpp
 
 diff --git a/src/Ai/Base/Actions/AreaTriggerAction.cpp b/src/Ai/Base/Actions/AreaTriggerAction.cpp
-index 668f1ff0..01b8fe23 100644
+index 668f1ff0..f3bae1a3 100644
 --- a/src/Ai/Base/Actions/AreaTriggerAction.cpp
 +++ b/src/Ai/Base/Actions/AreaTriggerAction.cpp
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,29 @@
  #include "Playerbots.h"
  #include "Transport.h"
  
-+uint32 PortalAction::WalkTo(AreaTrigger const* /*at*/)
++#include <algorithm>
++
++uint32 PortalAction::WalkTo(AreaTrigger const* at)
 +{
-+    return 0;
++    if (bot->IsSitState())
++        bot->SetStandState(UNIT_STAND_STATE_STAND);
++
++    bot->GetMotionMaster()->MovePoint(
++        /*id*/ at->map,
++        /*coords*/ at->x, at->y, at->z,
++        /*forcedMovement*/ FORCED_MOVEMENT_NONE,
++        /*speed*/ 0.0f,             // default speed (not handled here)
++        /*orientation*/ 0.0f,       // keep current orientation of bot
++        /*generatePath*/ true,      // true => terrain path (2d mmap); false => straight spline (3d vmap)
++        /*forceDestination*/ false);
++
++    // In this order the longest is also taken for the NaN of no distance at no speed.
++    float const travelMs = std::min(float(PendingPortal::LongestMs),
++        IN_MILLISECONDS * bot->GetDistance(at->x, at->y, at->z) / bot->GetSpeed(MOVE_RUN));
++    botAI->SetNextCheckDelay(uint32(travelMs) + sPlayerbotAIConfig.ReactDelay);
++    return uint32(travelMs);
 +}
 +
  bool ReachAreaTriggerAction::Execute(Event event)
  {
      if (IsSelfBot(bot))  // SelfBots reach their own area triggers through the client.
+@@ -42,45 +65,54 @@ bool ReachAreaTriggerAction::Execute(Event event)
+         return true;
+     }
+ 
+-    bot->GetMotionMaster()->MovePoint(
+-        /*id*/ at->map,
+-        /*coords*/ at->x, at->y, at->z,
+-        /*forcedMovement*/ FORCED_MOVEMENT_NONE,
+-        /*speed*/ 0.0f,             // default speed (not handled here)
+-        /*orientation*/ 0.0f,       // keep current orientation of bot
+-        /*generatePath*/ true,      // true => terrain path (2d mmap); false => straight spline (3d vmap)
+-        /*forceDestination*/ false);
+-
+-    float distance = bot->GetDistance(at->x, at->y, at->z);
+-    float delay = IN_MILLISECONDS * distance / bot->GetSpeed(MOVE_RUN) + sPlayerbotAIConfig.ReactDelay;
++    uint32 const travelMs = WalkTo(at);
++    context->GetValue<LastMovement&>("last area trigger")->Get().portal.Start(triggerId, getMSTime(), travelMs);
+     botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+         "area_trigger_wait_for_me", "Wait for me", {}));
+-    botAI->SetNextCheckDelay(delay);
+-    context->GetValue<LastMovement&>("last area trigger")->Get().lastAreaTrigger = triggerId;
+ 
+     return true;
+ }
+ 
+ bool AreaTriggerAction::Execute(Event /*event*/)
+ {
+-    LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
+-
+-    uint32 triggerId = movement.lastAreaTrigger;
+-    movement.lastAreaTrigger = 0;
+-
+-    if (!sObjectMgr->GetAreaTrigger(triggerId))
++    PendingPortal& portal = context->GetValue<LastMovement&>("last area trigger")->Get().portal;
++    uint32 const triggerId = portal.Trigger();
++    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(triggerId);
++    if (!at)
++    {
++        portal.Clear();
+         return false;
++    }
+ 
+-    if (!sObjectMgr->GetAreaTriggerTeleport(triggerId))
+-        return true;
++    PendingPortal::View view;
++    view.inside = bot->IsInAreaTriggerRadius(at, 0.0f);  // as HandleAreaTriggerOpcode asks: any slack is a refusal
++    view.moving = bot->isMoving();
++    view.canWalk = !bot->IsInCombat() && IsMovingAllowed();
++    Player* master = botAI->GetMaster();
++    if (master && master->IsInWorld() && !master->IsBeingTeleported())
++        view.master = master->GetMap() == bot->GetMap() ? PendingPortal::Master::Here : PendingPortal::Master::Away;
++
++    PendingPortal::Step const step = portal.Next(view, getMSTime());
++    bool through = false;
++    if (step == PendingPortal::Step::Use)
++    {
++        WorldPacket p(CMSG_AREATRIGGER);
++        p << triggerId;
++        p.rpos(0);
++        bot->GetSession()->HandleAreaTriggerOpcode(p);
++        through = bot->IsBeingTeleported();
++        portal.Used(through, getMSTime());
++    }
++    else if (step == PendingPortal::Step::Walk)
++        WalkTo(at);
+ 
+-    WorldPacket p(CMSG_AREATRIGGER);
+-    p << triggerId;
+-    p.rpos(0);
+-    bot->GetSession()->HandleAreaTriggerOpcode(p);
++    if (portal.Ended() != PendingPortal::End::None)
++        LOG_DEBUG("playerbots", "Bot {} is done with portal {}: {}", bot->GetGUID().GetCounter(), triggerId,
++            portal.Reason());
+ 
+     // Pinned bots speak through the module that pinned them; no canned greeting.
+-    if (!sRandomPlayerbotMgr.IsPinned(bot->GetGUID().GetCounter()))
++    if (through && !sRandomPlayerbotMgr.IsPinned(bot->GetGUID().GetCounter()))
+         botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("hello", "Hello", {}));
+-    return true;
++
++    return step != PendingPortal::Step::None && step != PendingPortal::Step::Forget;
+ }
 diff --git a/src/Ai/Base/Actions/AreaTriggerAction.h b/src/Ai/Base/Actions/AreaTriggerAction.h
-index ec50cb39..cd8a4bac 100644
+index ec50cb39..404456f9 100644
 --- a/src/Ai/Base/Actions/AreaTriggerAction.h
 +++ b/src/Ai/Base/Actions/AreaTriggerAction.h
-@@ -11,18 +11,30 @@
+@@ -11,18 +11,32 @@
  
  class PlayerbotAI;
  
 -class ReachAreaTriggerAction : public MovementAction
++struct AreaTrigger;
++
 +class PortalAction : public MovementAction
- {
- public:
--    ReachAreaTriggerAction(PlayerbotAI* botAI) : MovementAction(botAI, "reach area trigger") {}
++{
++public:
 +    PortalAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
 +
 +protected:
@@ -54,8 +180,9 @@ index ec50cb39..cd8a4bac 100644
 +};
 +
 +class ReachAreaTriggerAction : public PortalAction
-+{
-+public:
+ {
+ public:
+-    ReachAreaTriggerAction(PlayerbotAI* botAI) : MovementAction(botAI, "reach area trigger") {}
 +    ReachAreaTriggerAction(PlayerbotAI* botAI) : PortalAction(botAI, "reach area trigger") {}
  
      bool Execute(Event event) override;
@@ -72,21 +199,74 @@ index ec50cb39..cd8a4bac 100644
      bool Execute(Event event) override;
  };
 diff --git a/src/Ai/Base/Actions/FoodActions.cpp b/src/Ai/Base/Actions/FoodActions.cpp
-index 85620878..e05a65b7 100644
+index 85620878..d2dcbbfa 100644
 --- a/src/Ai/Base/Actions/FoodActions.cpp
 +++ b/src/Ai/Base/Actions/FoodActions.cpp
-@@ -81,6 +81,11 @@ bool IsDisallowedFoodState(Player* bot)
+@@ -6,6 +6,7 @@
+ 
+ #include "FoodActions.h"
+ #include "Event.h"
++#include "LastMovementValue.h"
+ #include "Playerbots.h"
+ #include <algorithm>
+ 
+@@ -81,6 +82,12 @@ bool IsDisallowedFoodState(Player* bot)
  }
  } // end anonymous namespace
  
 +bool UseItemAction::WalksToPortal()
 +{
-+    return false;
++    return !bot->IsInCombat() &&
++        context->GetValue<LastMovement&>("last area trigger")->Get().portal.Pending(getMSTime());
 +}
 +
  bool DrinkAction::Execute(Event event)
  {
      if (IsDisallowedFoodState(bot))
+@@ -97,6 +104,9 @@ bool DrinkAction::Execute(Event event)
+ 
+ bool DrinkAction::isUseful()
+ {
++    if (WalksToPortal())
++        return false;
++
+     if (!bot->GetMaxPower(POWER_MANA)) // no mana pool to refill
+         return false;
+ 
+@@ -133,6 +143,9 @@ bool EatAction::Execute(Event event)
+ 
+ bool EatAction::isUseful()
+ {
++    if (WalksToPortal())
++        return false;
++
+     return !bot->IsFullHealth() || (botAI->HasCheat(BotCheatMask::food) && !IsFullMana(bot));
+ }
+ 
+diff --git a/src/Ai/Base/Actions/TeleportAction.cpp b/src/Ai/Base/Actions/TeleportAction.cpp
+index c1efb7f1..6f043543 100644
+--- a/src/Ai/Base/Actions/TeleportAction.cpp
++++ b/src/Ai/Base/Actions/TeleportAction.cpp
+@@ -96,15 +96,15 @@ bool TeleportAction::Execute(Event /*event*/)
+     }
+ 
+     // If no game objects were found, try using the last area trigger
+-    LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
+-    if (movement.lastAreaTrigger)
++    PendingPortal& portal = context->GetValue<LastMovement&>("last area trigger")->Get().portal;
++    if (portal.Trigger())
+     {
+         WorldPacket p(CMSG_AREATRIGGER);
+-        p << movement.lastAreaTrigger;
++        p << portal.Trigger();
+         p.rpos(0);
+ 
+         bot->GetSession()->HandleAreaTriggerOpcode(p);
+-        movement.lastAreaTrigger = 0;
++        portal.Clear();
+         return true;
+     }
+ 
 diff --git a/src/Ai/Base/Actions/UseItemAction.h b/src/Ai/Base/Actions/UseItemAction.h
 index a3d7de94..e9ab78a1 100644
 --- a/src/Ai/Base/Actions/UseItemAction.h
@@ -100,12 +280,104 @@ index a3d7de94..e9ab78a1 100644
  
  private:
      bool selfOnly;
+diff --git a/src/Ai/Base/Trigger/WithinAreaTrigger.cpp b/src/Ai/Base/Trigger/WithinAreaTrigger.cpp
+index 41d91c2c..494ae718 100644
+--- a/src/Ai/Base/Trigger/WithinAreaTrigger.cpp
++++ b/src/Ai/Base/Trigger/WithinAreaTrigger.cpp
+@@ -10,63 +10,6 @@
+ 
+ bool WithinAreaTrigger::IsActive()
+ {
+-    LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
+-    if (!movement.lastAreaTrigger)
+-        return false;
+-
+-    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(movement.lastAreaTrigger);
+-    if (!at)
+-        return false;
+-
+-    if (!sObjectMgr->GetAreaTriggerTeleport(movement.lastAreaTrigger))
+-        return false;
+-
+-    return IsPointInAreaTriggerZone(at, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+-                                    0.5f);
+-}
+-
+-bool WithinAreaTrigger::IsPointInAreaTriggerZone(AreaTrigger const* atEntry, uint32 mapid, float x, float y, float z,
+-                                                 float delta)
+-{
+-    if (mapid != atEntry->map)
+-        return false;
+-
+-    if (atEntry->radius > 0)
+-    {
+-        // if we have radius check it
+-        float dist2 = (x - atEntry->x) * (x - atEntry->x) + (y - atEntry->y) * (y - atEntry->y) +
+-                      (z - atEntry->z) * (z - atEntry->z);
+-        if (dist2 > (atEntry->radius + delta) * (atEntry->radius + delta))
+-            return false;
+-    }
+-    else
+-    {
+-        // we have only extent
+-
+-        // rotate the players position instead of rotating the whole cube, that way we can make a simplified
+-        // is-in-cube check and we have to calculate only one point instead of 4
+-
+-        // 2PI = 360, keep in mind that ingame orientation is counter-clockwise
+-        double rotation = 2 * M_PI - atEntry->orientation;
+-        double sinVal = sin(rotation);
+-        double cosVal = cos(rotation);
+-
+-        float playerBoxDistX = x - atEntry->x;
+-        float playerBoxDistY = y - atEntry->y;
+-
+-        float rotPlayerX = float(atEntry->x + playerBoxDistX * cosVal - playerBoxDistY * sinVal);
+-        float rotPlayerY = float(atEntry->y + playerBoxDistY * cosVal + playerBoxDistX * sinVal);
+-
+-        // box edges are parallel to coordiante axis, so we can treat every dimension independently :D
+-        float dz = z - atEntry->z;
+-        float dx = rotPlayerX - atEntry->x;
+-        float dy = rotPlayerY - atEntry->y;
+-        if ((fabs(dx) > atEntry->length / 2 + delta) || (fabs(dy) > atEntry->width / 2 + delta) ||
+-            (fabs(dz) > atEntry->height / 2 + delta))
+-        {
+-            return false;
+-        }
+-    }
+-
+-    return true;
++    // Not only within it: the action also walks the bot on and forgets the portal in time.
++    return context->GetValue<LastMovement&>("last area trigger")->Get().portal.Trigger() != 0;
+ }
+diff --git a/src/Ai/Base/Trigger/WithinAreaTrigger.h b/src/Ai/Base/Trigger/WithinAreaTrigger.h
+index 1b03564c..e0d03324 100644
+--- a/src/Ai/Base/Trigger/WithinAreaTrigger.h
++++ b/src/Ai/Base/Trigger/WithinAreaTrigger.h
+@@ -11,17 +11,12 @@
+ 
+ class PlayerbotAI;
+ 
+-struct AreaTrigger;
+-
+ class WithinAreaTrigger : public Trigger
+ {
+ public:
+     WithinAreaTrigger(PlayerbotAI* botAI) : Trigger(botAI, "within area trigger") {}
+ 
+     bool IsActive() override;
+-
+-private:
+-    bool IsPointInAreaTriggerZone(AreaTrigger const* atEntry, uint32 mapid, float x, float y, float z, float delta);
+ };
+ 
+ #endif
 diff --git a/src/Ai/Base/Util/PendingPortal.h b/src/Ai/Base/Util/PendingPortal.h
 new file mode 100644
-index 00000000..84421ac9
+index 00000000..8735c09b
 --- /dev/null
 +++ b/src/Ai/Base/Util/PendingPortal.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,134 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -160,24 +432,110 @@ index 00000000..84421ac9
 +    static constexpr std::uint32_t Uses = 3;
 +
 +    // The bot is on its way: a newer portal replaces an older one.
-+    void Start(std::uint32_t /*triggerId*/, std::uint32_t /*now*/, std::uint32_t /*travelMs*/) {}
-+    void Clear() {}
++    void Start(std::uint32_t triggerId, std::uint32_t now, std::uint32_t travelMs)
++    {
++        Clear();
++        trigger = triggerId;
++        started = lastWalk = now;
++        allowed = travelMs < LongestMs - AfterArrivalMs ? travelMs + AfterArrivalMs : LongestMs;
++    }
++    void Clear() { *this = PendingPortal(); }
 +    std::uint32_t Trigger() const { return trigger; }
 +    // Whether the bot is still to go through: nothing that would stop its walk is useful meanwhile.
-+    bool Pending(std::uint32_t /*now*/) const { return false; }
-+    Step Next(View const& /*view*/, std::uint32_t /*now*/) { return Step::None; }
++    bool Pending(std::uint32_t now) const { return trigger && now - started < allowed; }
++    Step Next(View const& view, std::uint32_t now)
++    {
++        if (!trigger)
++            return Step::None;
++        if (!Pending(now))
++            return Finish(End::Deadline);
++        if (view.master == Master::Away)
++            masterLeft = true;
++        else if (view.master == Master::Here && masterLeft)
++            return Finish(End::MasterBack);
++
++        if (view.inside)
++            return uses && now - lastUse < UseEveryMs ? Step::None : Step::Use;
++        if (!view.canWalk)
++            return Step::None;
++        if (view.moving)
++            return Step::Hold;
++        if (now - lastWalk < WalkEveryMs)
++            return Step::None;
++        lastWalk = now;
++        return Step::Walk;
++    }
 +    // The trigger was used, and a teleport started or not.
-+    void Used(bool /*teleporting*/, std::uint32_t /*now*/) {}
++    void Used(bool teleporting, std::uint32_t now)
++    {
++        lastUse = now;
++        if (teleporting)
++            Finish(End::Entered);
++        else if (++uses >= Uses)
++            Finish(End::Refused);
++    }
 +    End Ended() const { return end; }
++    char const* Reason() const
++    {
++        switch (end)
++        {
++            case End::Entered:
++                return "entered";
++            case End::Deadline:
++                return "deadline";
++            case End::Refused:
++                return "refused";
++            case End::MasterBack:
++                return "master back";
++            case End::None:
++                break;
++        }
++        return "";
++    }
 +
 +private:
++    Step Finish(End why)
++    {
++        Clear();
++        end = why;
++        return Step::Forget;
++    }
++
 +    std::uint32_t trigger = 0;
++    std::uint32_t started = 0;
++    std::uint32_t allowed = 0;
++    std::uint32_t lastWalk = 0;
++    std::uint32_t lastUse = 0;
++    std::uint32_t uses = 0;
++    bool masterLeft = false;
 +    End end = End::None;
 +};
 +
 +#endif
+diff --git a/src/Ai/Base/Value/LastMovementValue.cpp b/src/Ai/Base/Value/LastMovementValue.cpp
+index 3181444e..1f739e2d 100644
+--- a/src/Ai/Base/Value/LastMovementValue.cpp
++++ b/src/Ai/Base/Value/LastMovementValue.cpp
+@@ -13,7 +13,7 @@ LastMovement::LastMovement(LastMovement& other)
+     : taxiNodes(other.taxiNodes),
+       taxiMaster(other.taxiMaster),
+       lastFollow(other.lastFollow),
+-      lastAreaTrigger(other.lastAreaTrigger),
++      portal(other.portal),
+       lastFlee(other.lastFlee),
+       lastMoveToX(other.lastMoveToX),
+       lastMoveToY(other.lastMoveToY),
+@@ -36,7 +36,7 @@ void LastMovement::clear()
+     lastMoveToZ = 0;
+     lastMoveToOri = 0;
+     lastFollow = nullptr;
+-    lastAreaTrigger = 0;
++    portal.Clear();
+     lastFlee = 0;
+     nextTeleport = 0;
+     msTime = 0;
 diff --git a/src/Ai/Base/Value/LastMovementValue.h b/src/Ai/Base/Value/LastMovementValue.h
-index bd659625..3bc22c1c 100644
+index bd659625..765fc7b6 100644
 --- a/src/Ai/Base/Value/LastMovementValue.h
 +++ b/src/Ai/Base/Value/LastMovementValue.h
 @@ -8,6 +8,7 @@
@@ -188,20 +546,30 @@ index bd659625..3bc22c1c 100644
  #include "TravelNode.h"
  #include "Value.h"
  
-@@ -55,6 +56,7 @@ public:
+@@ -35,7 +36,7 @@ public:
+         taxiNodes = other.taxiNodes;
+         taxiMaster = other.taxiMaster;
+         lastFollow = other.lastFollow;
+-        lastAreaTrigger = other.lastAreaTrigger;
++        portal = other.portal;
+         lastMoveShort = other.lastMoveShort;
+         lastPath = other.lastPath;
+         nextTeleport = other.nextTeleport;
+@@ -54,7 +55,7 @@ public:
+     std::vector<uint32> taxiNodes;
      ObjectGuid taxiMaster;
      Unit* lastFollow;
-     uint32 lastAreaTrigger;
-+    PendingPortal portal;
+-    uint32 lastAreaTrigger;
++    PendingPortal portal;  // the one the bot follows its master through
      time_t lastFlee;
      uint32 lastMoveToMapId;
      float lastMoveToX;
 diff --git a/tests/pending_portal_test.cpp b/tests/pending_portal_test.cpp
 new file mode 100644
-index 00000000..515a8dee
+index 00000000..84fa784e
 --- /dev/null
 +++ b/tests/pending_portal_test.cpp
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,279 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -209,6 +577,7 @@ index 00000000..515a8dee
 + */
 +#include <cstdint>
 +#include <iostream>
++#include <string>
 +
 +#include "../src/Ai/Base/Util/PendingPortal.h"
 +
@@ -430,6 +799,25 @@ index 00000000..515a8dee
 +    CHECK(!portal.Pending(T0 + PendingPortal::AfterArrivalMs));
 +}
 +
++void EveryEndHasItsName()
++{
++    PendingPortal portal = Started();
++    CHECK(std::string(portal.Reason()).empty());
++    portal.Used(true, T0);
++    CHECK(std::string(portal.Reason()) == "entered");
++    portal = Started();
++    portal.Next(Outside(true), T0 + Deadline);
++    CHECK(std::string(portal.Reason()) == "deadline");
++    portal = Started();
++    for (std::uint32_t use = 0; use < PendingPortal::Uses; ++use)
++        portal.Used(false, T0);
++    CHECK(std::string(portal.Reason()) == "refused");
++    portal = Started();
++    portal.Next(Outside(true, Master::Away), T0);
++    portal.Next(Outside(true, Master::Here), T0);
++    CHECK(std::string(portal.Reason()) == "master back");
++}
++
 +void TheClockMayWrap()
 +{
 +    std::uint32_t const late = 0xFFFFFFFFu - 1000;
@@ -456,6 +844,7 @@ index 00000000..515a8dee
 +    TheNewerOfTwoPortalsWins();
 +    AfterTheDeadlineNothingIsHeldBack();
 +    NoPortalIsPendingLongerThanThreeMinutes();
++    EveryEndHasItsName();
 +    TheClockMayWrap();
 +    std::cout << checks - failures << " of " << checks << " checks passed\n";
 +    return failures ? 1 : 0;
