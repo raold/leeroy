@@ -1119,34 +1119,40 @@ DOJO_TEST(TottRunReadsTheCorruptionsAfterDoorFour)
     CHECK_EQ(mech.at("corruptions_120s"), std::string("0"));
 }
 
-// Rule H: the readings after door 4 may be 0, so the line says how many the last look before its opening saw.
-DOJO_TEST(TottRunCountsTheCorruptionsAliveBeforeDoorFour)
+// Rule H: the readings after door 4 may be 0, so the line says how many the looks before its opening ever saw at once:
+// the most, since the party can kill them shortly before the fourth sentry falls.
+DOJO_TEST(TottRunCountsTheMostCorruptionsBeforeDoorFour)
 {
     Run run(TottInstance);
     Sample sample;
-    sample.corruptions = { Mob1, Mob2, Mob3 };
-    run.Tick(Calm(), sample, 0);
-    for (uint64_t guid : { 41, 42, 43, 44 })
-        run.Died(Mob(guid, Id::Sentry), 500);
     sample.corruptions = { Mob1, Mob2 };
-    run.Tick(Calm(), sample, 1000);  // the door still shut: the last look before it
-    sample.door4Open = true;
-    sample.corruptions = { Mob1 };
-    run.Tick(Calm(), sample, 2000);  // opened
+    run.Tick(Calm(), sample, 0);
+    sample.corruptions = { Mob1, Mob2, Mob3 };
+    run.Tick(Calm(), sample, 1000);
+    for (uint64_t guid : { 41, 42, 43, 44 })
+        run.Died(Mob(guid, Id::Sentry), 1500);
     sample.corruptions = {};
-    run.Tick(Calm(), sample, 3000);
+    run.Tick(Calm(), sample, 2000);  // the door still shut, and the party killed them
+    sample.door4Open = true;
+    sample.corruptions = { Mob1, Mob2, Mob3, Mob4 };
+    run.Tick(Calm(), sample, 3000);  // opened: no look before it
+    run.Tick(Calm(), sample, 4000);
     std::map<std::string, std::string> mech = MechOf(run);
     CHECK_EQ(mech.at("door4_opened"), std::string("1"));
-    CHECK_EQ(mech.at("corruptions_before"), std::string("2"));
+    CHECK_EQ(mech.at("corruptions_before_max"), std::string("3"));
 
-    Run shut(TottInstance);  // the door never opened: nothing was before its opening
+    Run shut(TottInstance);  // the door never opened: the looks saw them all the same
     sample.door4Open = false;
     sample.corruptions = { Mob1 };
     shut.Tick(Calm(), sample, 0);
-    shut.Tick(Calm(), sample, 1000);
     mech = MechOf(shut);
     CHECK_EQ(mech.at("door4_opened"), std::string("0"));
-    CHECK_EQ(mech.at("corruptions_before"), std::string("0"));
+    CHECK_EQ(mech.at("corruptions_before_max"), std::string("1"));
+
+    Run restarted(TottInstance);  // open at the first look: none came before it
+    sample.door4Open = true;
+    restarted.Tick(Calm(), sample, 0);
+    CHECK_EQ(MechOf(restarted).at("corruptions_before_max"), std::string("0"));
 }
 
 namespace
