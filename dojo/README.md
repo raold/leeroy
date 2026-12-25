@@ -1872,7 +1872,8 @@ into their own:
   another with the four sentries dead;
 - `sentries-restart/`: `sentries <instance>`, door 4 and the corruptions after the restart (S4), then `elevator` (S6),
   last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs no other
-  stimulus.
+  stimulus. Its report says what each member was doing at the trigger (`party_at_trigger`) and once the leader is up
+  (`party_leader_up`): health, mana, sitting, a bot AI that waits 5 s or longer, and its last action. No bar reads it.
 
 Each goes through the native `dojo tott start <stimulus> <token> [boss | instance]` and `dojo tott status` (one
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
@@ -1984,9 +1985,13 @@ decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Pl
 line is an error and fails the run, never a reading. What became of the freed members changes no reading; it is the
 capture's own verdict (`accepted`). A member who died within 15 s of its release with any damage by the party in that
 time, or was already dead as its release was read with any by the party in the hold (printed as its own case: it was not
-freed at all), means the capture is not accepted. There is no verdict while a whole release lacks its line, or when none
-was read for its 15 s or to a death. A capture runs clean only when it is accepted: one without a verdict, because a
-line is missing, no release was read that far or it has none at all, does not. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+freed at all), means the capture is not accepted. So does a free bot, the healer included, whose current target or
+victim is the freed member in any sample after the bot's second AI tick since the release, up to that member's own line.
+There is no verdict while a whole release lacks its line, when none was read for its 15 s or to a death, or when a
+living free bot was never read after its second tick. Every free bot is due from the release on unless its last sample
+was dead, so one the samples lose leaves no verdict either. A capture runs clean only when it is accepted: one without a
+verdict, for any of these reasons or because it has no release line at all, does not. Reports and `readings.json` go
+under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 
