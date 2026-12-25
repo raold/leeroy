@@ -15,6 +15,12 @@ GOOD_MECH = dict(done_mask=15, nazjar_shields=2, geyser_casts=12, geyser_hits=0,
                  ulthok_summoned=1, ulthok_after_defense_ms=20000, stalls_before_ulthok=0, sentry4_dead=1,
                  door4_opened=1, door4_after_ms=0, corruptions_read=1, corruptions_65s=0, corruptions_120s=0,
                  corruptions_new=0, charmed_at_end=1, charm_after_ms_max=0)
+# What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
+COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
+           "ghursha": ("erunak_release_pct", "erunak_friendly", "absorb_casts", "absorb_heal_pct", "enslave_ms_max",
+                       "agony_interrupts", "charmed_at_end", "charm_after_ms_max"),
+           "ozumat": ("neptulon_alive", "sappers_killed", "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit",
+                      "ozumat_reach")}
 KICK = "tott_agony_interrupted spell=1766"
 FLATS = ["dojo_tott_flat spell=76155 amount=2000", "dojo_tott_flat spell=76155 amount=500"]
 
@@ -374,9 +380,9 @@ class MechanicsTest(unittest.TestCase):
     BEFORE_DOOR_1 = {"skip": ("ulthok", "ghursha", "ozumat"),
                      "mech": {"done_mask": 1, "door1_samples": 0, "defense_used": 0, "ulthok_summoned": 0,
                               "ulthok_after_defense_ms": 0, "sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0,
-                              "charmed_at_end": 0}}
+                              **{k: 0 for boss in ("ulthok", "ghursha", "ozumat") for k in COUNTED[boss]}}}
     BEFORE_SENTRY_4 = {"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0,
-                                                     "corruptions_read": 0}}
+                                                     "corruptions_read": 0, **{k: 0 for k in COUNTED["ozumat"]}}}
     LATE = (("C1", BEFORE_DOOR_1, "no door 1 sample", {"door1_shut": 1}),
             ("C2", BEFORE_DOOR_1, "the defense system never used", {"ulthok_after_defense_ms": 60001}),
             ("C3", BEFORE_SENTRY_4, "the fourth sentry never died", {"door4_after_ms": 2001}))
@@ -415,7 +421,8 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": False}, 1)), "no data")
                 got = gates(mixed({"mech": mech}, 1))[name]
                 self.assertEqual(got.verdict, "no data")
-                self.assertRegex(got.detail, "no reading in run 1 .*, though (ulthok|ozumat) was fought")
+                self.assertRegex(got.detail, r"no reading in run 1 .*, though (its defense_used reads 1|"
+                                             r"its ulthok_summoned|ulthok was fought|ozumat was fought)")
 
     def test_a_wipe_or_a_fight_line_alone_says_that_the_run_got_there(self):
         """The later boss's engage lines are lost, with or without its fight lines, or all of its encounter lines."""
@@ -428,6 +435,37 @@ class MechanicsTest(unittest.TestCase):
                     got = gates([run(log=log)] + [run() for _ in range(9)])[name]
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn(f"though {boss} was fought", got.detail)
+
+    def test_a_run_that_got_past_the_start_of_c1_to_c3_is_not_one_that_never_got_there(self):
+        """Whatever lies behind it says so: the event's next steps, any later boss's line, whole or cut, or a count of
+        his. Nothing else of the run is lost or damaged."""
+        opened = ("door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s",
+                  "corruptions_new")
+        summoned = ("ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead", *opened)
+        behind = {"C1": (("defense_used", *summoned), ("ulthok", "ghursha", "ozumat")),
+                  "C2": (summoned, ("ulthok", "ghursha", "ozumat")), "C3": (opened, ("ozumat",))}
+        for name, lost, why, _ in self.LATE:
+            steps, bosses = behind[name]
+            past = [(step, {**lost, "mech": {**lost["mech"], step: 1}})
+                    for step in (*steps, *(k for boss in bosses for k in COUNTED[boss] if k != "agony_interrupts"))]
+            past += [(line, {**lost, "extra": (line,)}) for boss in bosses for line in (
+                f"dojo_tott_end instance=7 pull=1 boss={boss} result=reset ms=21500 boss_pct=99.50 alive=5",
+                f"dojo_tott_end instance=7 pull=1 boss={boss}", f"dojo_tott_fight boss={boss}")]
+            for trace, over in past:
+                with self.subTest(gate=name, trace=trace):
+                    got = gates(mixed(over, 1))[name]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
+
+    def test_a_crashed_run_whose_ozumat_lines_are_lost_did_get_there(self):
+        """C4: such a run has no mask. It ended at him if his pull is in its lines, and is unread if only a trace is."""
+        gone = {**self.BEFORE_SENTRY_4, "mech": False, "record": None, "crashed": True}
+        end = "dojo_tott_end instance=7 pull=1 boss=ozumat result=kill ms=150000 boss_pct=0.00 alive=5"
+        for over, want in ((gone, "pass"), ({**gone, "wipes": ("ozumat",)}, "pass"),
+                           ({**gone, "extra": (end,)}, "no data")):
+            with self.subTest(over=over):
+                got = gates(mixed(over, 1))["C4"]
+                self.assertEqual(got.verdict, want, got.detail)
 
     def test_a_run_closed_before_the_120_s_reading_has_none_unless_it_already_failed(self):
         """It did reach door 4, so it isn't left out; what it shows by then can still break the bar."""

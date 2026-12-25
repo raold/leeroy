@@ -645,6 +645,12 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
     return out
 
 
+def only_the_mask_names_ertan():
+    """A run that killed Ertan and wiped on Altairus, with Ertan's lines lost."""
+    log = run_lines(skip=("altairus", "asaad"), wipes=("altairus",))
+    return [line for line in log if "boss=ertan" not in line]
+
+
 def set_run(killed=3, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=("[DC:Tank] queued",), bots=(), no_lines=None, **log_kw):
     rec = record if record is not True else {
@@ -1124,6 +1130,10 @@ class SummonsTest(GateCase):
         runs = every_index(dict(skip=("asaad",)), (0, 1)) | {2: dict(mech={"summons_alive_5s_asaad": 1})}
         self.assertEqual(verdict_of("C5", a=set_a(runs)), "fail")
 
+    def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
+        """Rule E: the run killed Ertan and wiped on Altairus. Only the mask still names the kill."""
+        self.check("no data", log=only_the_mask_names_ertan())
+
 
 class LootTest(GateCase):
     """C6, every kill of A and B: one item from Ertan's and Altairus's lists, two from Asaad's."""
@@ -1200,6 +1210,19 @@ class LootTest(GateCase):
         crashed = dict(skip=("asaad",), mech=False, crashed=True, record=None)
         self.assertEqual(verdict_of("C6", a=set_a({4: crashed})), "pass")
 
+    def test_a_crashed_run_did_get_to_whatever_its_other_lines_name(self):
+        """It has no mask and ended at the last boss that its lines name. A boss before that one is unread without his
+        done line, and so is that one if his own encounter lines are lost."""
+        crash = dict(crashed=True, record=None)
+        for boss in BOSSES[:2]:
+            with self.subTest(boss=boss):
+                self.check("no data", log=[x for x in run_lines(mech=False) if f"boss={boss}" not in x], **crash)
+        for line in ("dojo_vp_end boss=asaad", "dojo_vp_fight boss=asaad pull=1", "dojo_vp_loot boss=asaad",
+                     "dojo_vp_back boss=asaad guid=1 ms=5"):
+            with self.subTest(line=line):
+                self.check("no data", skip=("asaad",), mech=False, at={"end": [line]}, **crash)
+        self.check("pass", skip=("asaad",), wipes=("asaad",), mech=False, **crash)
+
     def test_a_wrong_drop_fails_beside_a_kill_whose_lines_are_lost(self):
         log = [line for line in run_lines(loot={"ertan": "1"}) if "boss=asaad" not in line]
         self.check("fail", log=log)
@@ -1228,6 +1251,11 @@ class TrashTest(GateCase):
             self.check("no data", mech={f"trash_dead_{boss}": 0})
             self.check("fail", mech={f"trash_dead_{boss}": 0}, at={"end": [back(boss)]})
             self.check("pass", mech={f"trash_dead_{boss}": 1})
+
+    def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
+        """Rule E, as in C5. A creature of his group that came back still fails."""
+        self.check("no data", log=only_the_mask_names_ertan())
+        self.check("fail", log=only_the_mask_names_ertan() + [back("ertan")])
 
     def test_the_dead_must_not_be_due_back(self):
         """Rule A: a respawn takes 2 hours and a run 50 minutes, so the timer is read, not only the guids."""
@@ -1329,6 +1357,16 @@ class CurrentsTest(GateCase):
         self.check("pass", skip=("altairus", "asaad"))
         self.check("no data", 2, skip=("altairus", "asaad"))
         self.check("pass", 2, skip=("asaad",))  # Altairus's kill only
+        self.check("pass", skip=("altairus",))  # past him, but the mask says that he was never killed
+
+    def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
+        """Rule E: the mask still names his kill, or there is no mask to tell, or a crashed run fought the next boss."""
+        lost = [x for x in run_lines() if "boss=altairus" not in x and not x.startswith("dojo_vp_currents")]
+        self.check("no data", log=lost)
+        self.check("no data", skip=("altairus", "asaad"), mech=False)
+        crash = dict(crashed=True, record=None)
+        self.check("no data", log=[x for x in lost if not x.startswith("dojo_vp_mech")], **crash)
+        self.check("pass", skip=("altairus", "asaad"), mech=False, **crash)
 
     def test_the_floor_is_a_wind(self):
         self.check("no data", mech=dict(alt_winds=0))

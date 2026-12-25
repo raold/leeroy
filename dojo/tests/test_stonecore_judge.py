@@ -1286,6 +1286,7 @@ class LateFightFloorTest(unittest.TestCase):
             ("C9", "azil", dict(mech={"azil_evades": 1})), ("C10", "azil", dict(mech={"azil_p3_melee_hits": 0})))
 
     def test_nine_kills_that_meet_the_bar_pass(self):
+        """The tenth run's mask says that he was never killed: it has no kill to read, even if it went on past him."""
         for name, boss, _ in self.BARS:
             with self.subTest(name=name, boss=boss):
                 self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), "pass")
@@ -1336,6 +1337,34 @@ class LateFightFloorTest(unittest.TestCase):
                     self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(mech=mech)})), "pass")
             crashed = dict(skip=skip, mech=False, crashed=True, record=None)
             self.assertEqual(verdict_of(name, a=set_a(replace={4: crashed})), "pass")
+
+    def test_a_crashed_run_did_get_to_whatever_its_other_lines_name(self):
+        """It has no mask and ended at the last boss that its lines name. A boss before that one is unread without his
+        done line, and so is that one if his own encounter lines are lost."""
+        crash = dict(crashed=True, record=None)
+
+        def lost(boss, *extra, **kw):
+            return dict(log=[line for line in run_lines(mech=False, **kw) if f"boss={boss}" not in line
+                             and not (boss == "slabhide" and line.startswith("dojo_sc_door"))] + list(extra), **crash)
+        rest = dict(skip=BOSSES[1:], intros=INTROS[:3])
+        fight = "dojo_sc_fight boss={} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00"
+        cases = [("C3", "slabhide", lost("slabhide")), ("C3", "slabhide", lost("slabhide", skip=BOSSES[1:],
+                                                                             wipes=("ozruk",))),
+                 ("C3", "slabhide", lost("slabhide", door(next(iter(WALLS)), "closed", 4000), skip=BOSSES[1:])),
+                 ("C8", "corborus", lost("corborus", skip=BOSSES, wipes=("slabhide",))),
+                 ("C8", "slabhide", lost("slabhide", skip=BOSSES[1:], wipes=("azil",)))]
+        cases += [("C8", boss, lost(boss)) for boss in BOSSES[:3]]
+        cases += [("C8", "azil", dict(skip=("azil",), mech=False, extra=(line,), **crash)) for line in
+                  ("dojo_sc_loot boss=azil", "dojo_sc_reentry boss=azil")]
+        for name, boss, over in cases:
+            with self.subTest(name=name, boss=boss, over=over):
+                gate = judged(a=set_a(replace={4: over}))[name]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+        for name, over in (("C3", dict(rest, wipes=("slabhide",), extra=(fight.format("slabhide")[:28],))),
+                           ("C8", dict(skip=("azil",), wipes=("azil",))), ("C3", rest), ("C8", rest)):
+            with self.subTest(name=name, over=over):
+                gate = judged(a=set_a(replace={4: dict(over, mech=False, **crash)}))[name]
+                self.assertEqual(gate.verdict, "pass", gate.detail)
 
     def test_set_b_has_no_floor(self):
         """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""

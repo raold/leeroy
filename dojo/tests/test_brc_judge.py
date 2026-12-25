@@ -15,6 +15,15 @@ GOOD_MECH = dict(chain_up=1, chain_first=1, skull_casts=2, skull_hits=0, zealots
                  beam_left_other=0, beam_return_other_s_max=0, beam_plans=3, karsh_plans=2)
 POOLS = ["dojo_brc_pool pool=900 spawned=1 limit=1 entries=39978", "dojo_brc_pool pool=901 spawned=2 limit=2 entries=39985,39986",
          *(f"dojo_brc_pool pool={pool} spawned=1 limit=1 entries=39978" for pool in range(902, 918))]
+# What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
+COUNTED = {
+    "romogg": ("chain_up", "chain_first", "skull_casts", "skull_hits"),
+    "corla": ("zealots_evolved", "mind_controlled", "dark_command_interrupts", "beam_left", "beam_return_s_max",
+              "zealot_unbeamed_s_max", "beam_on_player", "post_turns", "beam_left_other", "beam_return_other_s_max"),
+    "karsh": ("karsh_armour", "karsh_stacks_max"),
+    "beauty": (),
+    "obsidius": ("obsidius_69", "obsidius_34", "raz_area2", "wardens_dead_at_engage"),
+}
 SET_BARS = ("G4", "G5", "G6", "G7", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C9")
 
 
@@ -54,6 +63,14 @@ def run(result="success", killed=5, duration=1800, deaths=0, level=82, record=Tr
 
 def mixed(bad: dict, count: int, **good):
     return [run(**bad) for _ in range(count)] + [run(**good) for _ in range(10 - count)]
+
+
+def ended(before, **mech):
+    """A run that ended before this boss, as the observer writes it. Before the first one it would have no encounter
+    line, which is unread, so that run wiped on him."""
+    rest = brc.BOSSES[brc.BOSSES.index(before):]
+    return {"killed": len(brc.BOSSES) - len(rest), "skip": rest, "wipes": brc.BOSSES[:1] if len(rest) == 5 else (),
+            "mech": {k: 0 for boss in rest for k in COUNTED[boss]} | mech}
 
 
 STIMULI = {
@@ -263,8 +280,8 @@ class ChecklistTest(unittest.TestCase):
             self.assertEqual(verdict("C3", set_82=mixed({"mech": {"wardens_dead_at_engage": wardens}}, 1)), want)
 
     def test_c3_reads_the_runs_that_engaged_obsidius_and_names_the_others(self):
-        """Rule E (owner, 2026-12-24): one run may have ended before him, whatever its counter reads."""
-        missed = {"skip": ("obsidius",), "killed": 4, "mech": {"wardens_dead_at_engage": 0}}
+        """Rule E (owner, 2026-12-24): one run may have ended before him."""
+        missed = ended("obsidius")
         got = gates(set_82=mixed(missed, 1))["C3"]
         self.assertEqual(got.verdict, "pass")
         self.assertIn("Obsidius reached in 9/10 runs (needs 9), not run 1", got.detail)
@@ -405,15 +422,18 @@ class LateFightTest(unittest.TestCase):
             ("G7", "romogg", {"chain_first": 0}), ("C1", None, {"raz_area2": 0}), ("C1", None, {"raz_stall_near": 1}))
 
     def missed(self, boss):
-        """A run without the boss; Obsidius's counter is written at his engage only."""
-        return {"killed": 4, "skip": (boss,) if boss else (),
-                "mech": {"wardens_dead_at_engage": 0} if boss == "obsidius" else {}}
+        """A run that ended before the boss, or for C1 one that is no clear."""
+        return ended(boss) if boss else {"killed": 4}
 
     def test_nine_clean_runs_and_one_that_never_got_there_pass_and_eight_are_no_data(self):
         for name, boss, _ in self.BARS:
             for count, want in ((1, "pass"), (2, "no data")):
                 with self.subTest(name=name, boss=boss, count=count):
-                    self.assertEqual(verdict(name, set_82=mixed(self.missed(boss), count)), want)
+                    got = gates(set_82=mixed(self.missed(boss), count))[name]
+                    if boss == "romogg" and count == 2:  # two runs without a kill also fail G7's "9 of 10" row
+                        self.assertIn("romogg killed in 8/10 runs (needs 9)", got.detail)
+                        want = "fail"
+                    self.assertEqual(got.verdict, want, got.detail)
 
     def test_a_breach_fails_at_any_count_and_beside_an_unread_run(self):
         for name, boss, bad in self.BARS:
@@ -451,6 +471,52 @@ class LateFightTest(unittest.TestCase):
                 self.assertIn("run 1: Obsidius's engage line is lost", got.detail)
                 early = torn(gone, **kw, mech={"wardens_dead_at_engage": 6})
                 self.assertEqual(verdict("C3", set_82=[early] + [run() for _ in range(9)]), "fail")
+
+    # Each names a pull of the boss: the observer's other lines, whole or cut after the name.
+    LINES = ("dojo_brc_fight boss={} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00", "dojo_brc_fight boss={}",
+             "dojo_brc_end instance=7 pull=1 boss={} result=reset ms=21500 boss_pct=99.50 alive=5 raz=2",
+             "dojo_brc_end instance=7 pull=1 boss={}",
+             "dojo_brc_state instance=7 pull=1 boss={} ms=0 at=engage boss_pct=100.00 trash=none m=none",
+             "dojo_brc_trash instance=7 pull=1 boss={} ms=900 event=join entry=39994 spawn=1 reason=assist")
+
+    def test_whatever_tells_of_obsidius_says_that_the_run_got_to_him(self):
+        """C3 with his encounter lines lost. The wardens' count is read at his engage, so its 0 is a breach."""
+        for line in self.LINES:
+            for wardens, want in ((0, "fail"), (7, "no data")):
+                with self.subTest(line=line, wardens=wardens):
+                    late = ended("obsidius", wardens_dead_at_engage=wardens) | {"extra": [line.format("obsidius")]}
+                    got = gates(set_82=mixed(late, 1))["C3"]
+                    self.assertEqual(got.verdict, want, got.detail)
+                    self.assertIn("run 1: Obsidius's engage line is lost", got.detail)
+        for count in ("raz_area2", "obsidius_69", "obsidius_34"):
+            with self.subTest(count=count):
+                got = gates(set_82=mixed(ended("obsidius", **{count: 1}), 1))["C3"]
+                self.assertEqual(got.verdict, "fail", got.detail)
+
+    def test_a_run_that_got_past_a_boss_is_not_one_that_never_got_there(self):
+        """No kill of his in its lines and as many in its record, but a boss behind him was fought: this map has no
+        mask to say that he was never killed, so the run is unread."""
+        for name, boss, _ in self.BARS:
+            for later in brc.BOSSES[brc.BOSSES.index(boss) + 1:] if boss else ():
+                past = [ended(boss) | {"wipes": (later,)}, {"skip": (boss,), "killed": 4},
+                        *(ended(boss) | {"extra": [line.format(later)]} for line in self.LINES[1:]),
+                        *(ended(boss, **{count: 1}) for count in COUNTED[later])]
+                for over in past:
+                    for record in ({}, {"record": None, "crashed": True}):
+                        with self.subTest(name=name, boss=boss, over=over, record=record):
+                            got = gates(set_82=mixed(over | record, 1))[name]
+                            self.assertEqual(got.verdict, "no data", got.detail)
+
+    def test_an_end_line_alone_names_a_kill_but_not_a_lost_pull_s(self):
+        """A run that ended at the boss has no kill to read; one whose end line says kill lost its lines."""
+        end = "dojo_brc_end instance=7 pull=1 boss={} result={} ms=21500 boss_pct=0.00 alive=5 raz=1"
+        for name, boss, _ in self.BARS:
+            if boss and name != "C3":
+                for result, want in (("kill", "no data"), ("reset", "pass")):
+                    with self.subTest(name=name, boss=boss, result=result):
+                        over = ended(boss) | {"extra": [end.format(boss, result)]}
+                        got = gates(set_82=mixed(over, 1))[name]
+                        self.assertEqual(got.verdict, want, got.detail)
 
     def test_a_fight_line_alone_still_names_a_kill(self):
         """Also when the record counts no more kills than the torn lines do."""
