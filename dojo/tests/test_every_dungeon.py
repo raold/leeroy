@@ -381,6 +381,8 @@ LOOPS_ALLOWED = {
         "each of his casts is scheduled by the event before it, for after that event's own cast",
     "ThroneOfTheTides/Ozumat.cpp npc_ozumat_unyielding_behemoth":
         "one Shadow Blast, and Blight Spray only after he has landed from it",
+    "VortexPinnacle/Asaad.cpp npc_asaad_unstable_grounding_field":
+        "each beam ends the one before it itself, and its last cast is a CastSpell, which no running beam refuses",
 }
 # Creatures that draw an event outside a while loop, each with why no cast can be lost there.
 SINGLE_DRAWS = {
@@ -390,6 +392,7 @@ SINGLE_DRAWS = {
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_haunting_sha": "its one event, after a look at the cast in progress",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_strife_peril": "its one event, after a look at the cast in progress",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_sun": "its one event, and Sunfire Rays is triggered",
+    "VortexPinnacle/Trash.cpp npc_skyfall_star": "its one event only moves it; its one cast is at its engage",
 }
 # Loops that do lose casts on main, by file and creature, with the date they were found and what is lost. This is no
 # allow-list: an entry goes with the fix of its loop, and the test fails until it does.
