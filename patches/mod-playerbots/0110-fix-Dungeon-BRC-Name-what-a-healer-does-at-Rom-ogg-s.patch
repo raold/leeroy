@@ -1,0 +1,189 @@
+From beb950f8df54e091c99a9deffde7487e88b29b21 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:32:29 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Name what a healer does at Rom'ogg's chain
+
+Stubs only: the names patch 0110's tests are written against, with stock's
+answer. Nothing asks them yet.
+---
+ src/Ai/Dungeon/BRC/BRCChainHealer.cpp    | 65 ++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCChainHealer.h      | 27 ++++++++++
+ src/Ai/Dungeon/BRC/BRCChainHealerRules.h | 63 +++++++++++++++++++++++
+ 3 files changed, 155 insertions(+)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.cpp
+ create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealerRules.h
+
+diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.cpp b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
+new file mode 100644
+index 00000000..fc4d4707
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
+@@ -0,0 +1,65 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "BRCChainHealer.h"
++
++#include "AllSpellScript.h"
++#include "BRCChainHealerRules.h"
++#include "BRCTriggers.h"
++#include "Playerbots.h"
++#include "Spell.h"
++#include "UnitScript.h"
++
++namespace
++{
++struct ChainHealerView
++{
++    BrcRules::ChainHealer does;
++    int lowest;
++    int mana;
++};
++
++ChainHealerView ViewOf(Player* /*healer*/, Unit* /*chain*/)
++{
++    return { BrcRules::ChainHealer::SavesMana, 100, 0 };
++}
++
++void CutChainHealers(Player* /*hurt*/)
++{
++}
++
++void ChainHealerCast(Player* /*healer*/, Spell* /*spell*/)
++{
++}
++
++void LogChainHealers(Creature* /*romogg*/)
++{
++}
++
++class BrcChainHealerSpellListenerScript : public AllSpellScript
++{
++public:
++    BrcChainHealerSpellListenerScript()
++        : AllSpellScript("BrcChainHealerSpellListenerScript", { ALLSPELLHOOK_ON_CAST }) {}
++};
++
++class BrcChainHealerDamageListenerScript : public UnitScript
++{
++public:
++    BrcChainHealerDamageListenerScript()
++        : UnitScript("BrcChainHealerDamageListenerScript", true, { UNITHOOK_ON_DAMAGE }) {}
++};
++}  // namespace
++
++bool BrcChainHealerTrigger::IsActive()
++{
++    return false;
++}
++
++bool BrcChainHealerAction::Execute(Event /*event*/)
++{
++    return false;
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.h b/src/Ai/Dungeon/BRC/BRCChainHealer.h
+new file mode 100644
+index 00000000..26355c9d
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCChainHealer.h
+@@ -0,0 +1,27 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCCHAINHEALER_H
++#define PLAYERBOTS_BRCCHAINHEALER_H
++
++#include "Action.h"
++#include "Trigger.h"
++
++class BrcChainHealerTrigger : public Trigger
++{
++public:
++    BrcChainHealerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc chain healer") {}
++    bool IsActive() override;
++};
++
++class BrcChainHealerAction : public Action
++{
++public:
++    BrcChainHealerAction(PlayerbotAI* botAI) : Action(botAI, "brc chain healer") {}
++    bool Execute(Event event) override;
++};
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCChainHealerRules.h b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
+new file mode 100644
+index 00000000..9ccef5b1
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
+@@ -0,0 +1,63 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCCHAINHEALERRULES_H
++#define PLAYERBOTS_BRCCHAINHEALERRULES_H
++
++#include <cstdint>
++#include <vector>
++
++#include "BRCRules.h"
++
++namespace BrcRules
++{
++constexpr int CHAIN_HEALER_HEALTH = 85;
++constexpr int CHAIN_HEALER_MANA = 40;
++
++enum class ChainHealer : std::uint8_t
++{
++    Hits,
++    Attacked,
++    HealsFirst,
++    SavesMana,
++    StaysInTree
++};
++
++inline ChainHealer ChainHealerDoes(bool /*attacked*/, int /*lowestPct*/, int /*manaPct*/, bool /*inTree*/,
++                                   int /*chainPct*/)
++{
++    return ChainHealer::SavesMana;
++}
++
++inline std::vector<char const*> ChainHealerShots(std::uint8_t /*playerClass*/) { return {}; }
++
++struct ChainHealerRecord
++{
++    int looks = 0;
++    int attacked = 0;
++    int healsFirst = 0;
++    int savesMana = 0;
++    int inTree = 0;
++    int own = 0;
++    int cut = 0;
++    int hits = 0;
++    int manaFirst = -1;
++    int manaLast = -1;
++    int lowest = -1;
++};
++
++class ChainHealerLog
++{
++public:
++    void Look(std::uint64_t, std::uint64_t, ChainHealer, int, int) {}
++    void Cast(std::uint64_t) {}
++    bool Cuts(std::uint64_t) { return false; }
++    void Hit(std::uint64_t, std::uint64_t) {}
++    ChainHealerRecord Take(std::uint64_t) { return {}; }
++};
++}  // namespace BrcRules
++
++#endif

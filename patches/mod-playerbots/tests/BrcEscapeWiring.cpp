@@ -2,17 +2,22 @@
 // searched once per bot per cast, on the cast's start or the bot's root dropping. The real functions (BRCTriggers.cpp,
 // BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as 0098's chain wiring test does. The fake
 // path generator refuses a path built on the last one's corridor, as the core's splices it (review I1 on #724).
+// Patch 0108: a free bot keeps running, and one whose root drops decides at once. The checks that refuse a repeated
+// order are playerbots' own, extracted too.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -163,12 +168,170 @@ void Log(char const* filter, std::string const& format, Args const&... args)
 }
 #define LOG_INFO(filter, ...) Log(filter, __VA_ARGS__)
 
+enum SpellEffects : uint32
+{
+    SPELL_EFFECT_SCHOOL_DAMAGE = 2,
+    SPELL_EFFECT_APPLY_AURA = 6,
+    SPELL_EFFECT_LEAP = 29,
+    SPELL_EFFECT_TRIGGER_SPELL = 64,
+    SPELL_EFFECT_CHARGE = 96,
+    SPELL_EFFECT_LEAP_BACK = 138,
+    SPELL_EFFECT_CHARGE_DEST = 149
+};
 struct SpellInfo
 {
     uint32 Id = 0;
     bool root = false;
+    std::set<uint32> effects = {};
     bool HasAura(AuraType type) const { return type == SPELL_AURA_MOD_ROOT && root; }
+    bool HasEffect(SpellEffects effect) const { return effects.count(effect) > 0; }
+    uint32 castTime = 0;
+    bool channeled = false;
+    bool IsChanneled() const { return channeled; }
+    template <typename Caster>
+    uint32 CalcCastTime(Caster* /*caster*/) const
+    {
+        return castTime;
+    }
 };
+// The spells' data, with the effects the client's Spell.dbc gives each (read on 2026-12-25).
+struct SpellMgr
+{
+    std::map<uint32, SpellInfo> spells;
+    SpellInfo const* GetSpellInfo(uint32 id) const
+    {
+        auto const it = spells.find(id);
+        return it == spells.end() ? nullptr : &it->second;
+    }
+};
+SpellMgr spellMgr;
+#define sSpellMgr (&spellMgr)
+
+struct Config
+{
+    uint32 MaxWaitForMove = 5000;  // the default: a repeated order is refused this long
+    bool BrcSkullcrackerKeepRunning = true;
+    bool BrcSkullcrackerQuickestWay = true;
+};
+Config sPlayerbotAIConfig;
+uint32 now = 1000000;
+int paths = 0;  // every path asked for
+// The real clock runs on while a search does, a millisecond a path here; the world's own, below, stands still.
+uint32 getMSTime() { return now + paths; }
+using namespace std::chrono_literals;
+// The core's: the same all through one update of the world.
+namespace GameTime
+{
+std::chrono::milliseconds GetGameTimeMS() { return std::chrono::milliseconds(now); }
+}  // namespace GameTime
+// A unit's events, as the core's EventProcessor runs them: at each of its updates every one whose time has come, one
+// added meanwhile for the same time included, so one that adds itself again with no offset would never end.
+struct EventProcessor
+{
+    uint64 time = 0;
+    std::multimap<uint64, std::function<void()>> events;
+    template <typename Event>
+    void AddEventAtOffset(Event&& event, std::chrono::milliseconds offset)
+    {
+        events.emplace(time + offset.count(), std::forward<Event>(event));
+    }
+    void Update(uint32 ms)
+    {
+        time += ms;
+        for (int ran = 0; !events.empty() && events.begin()->first <= time; ++ran)
+        {
+            check(ran < 100, "an event that comes again and again in one update");
+            std::function<void()> const event = events.begin()->second;
+            events.erase(events.begin());
+            event();
+        }
+    }
+};
+
+// What playerbots keeps of a bot's last move order, as far as its two refusals read it.
+struct WorldPosition
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float GetExactDist(float toX, float toY, float toZ) const
+    {
+        return std::sqrt((x - toX) * (x - toX) + (y - toY) * (y - toY) + (z - toZ) * (z - toZ));
+    }
+};
+struct LastMovement
+{
+    WorldPosition lastMoveShort;
+    uint32 msTime = 0;
+    float lastdelayTime = 0.0f;
+    MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;
+};
+struct LastMovementValue
+{
+    LastMovement held;
+    LastMovement& Get() { return held; }
+    operator LastMovement&() { return held; }
+};
+// The last spell the bot began, and when, in seconds: playerbots sets it once the cast has started.
+struct LastSpellCast
+{
+    uint32 id = 0;
+    std::time_t timer = 0;
+};
+struct LastSpellCastValue
+{
+    LastSpellCast held;
+    LastSpellCast& Get() { return held; }
+};
+struct SpellIdValue
+{
+    uint32 id = 0;
+    uint32 Get() const { return id; }
+};
+struct Unit;
+struct TargetValue
+{
+    Unit* unit = nullptr;
+    Unit* Get() const { return unit; }
+};
+struct AiObjectContext
+{
+    TargetValue target;
+    LastMovementValue lastMovement;
+    LastSpellCastValue lastSpell;
+    SpellIdValue spellId;
+    std::map<std::string, uint32> spells;  // the bot's own, by name
+
+    template <typename T>
+    auto* GetValue(std::string const& name)
+    {
+        if constexpr (std::is_same_v<T, LastSpellCast&>)
+        {
+            check(name == "last spell cast", "the bot's last spell by its own name");
+            return &lastSpell;
+        }
+        else if constexpr (std::is_same_v<T, Unit*>)
+        {
+            check(name == "current target", "the only unit the hold reads");
+            return &target;
+        }
+        else
+        {
+            check(name == "last movement", "the only other value without a parameter that the run reads");
+            return &lastMovement;
+        }
+    }
+    template <typename T>
+    SpellIdValue* GetValue(std::string const& name, std::string const& param)
+    {
+        check(name == "spell id", "the only value with a parameter that the hold reads");
+        auto const it = spells.find(param);
+        spellId.id = it == spells.end() ? 0 : it->second;
+        return &spellId;
+    }
+};
+#define AI_VALUE(type, name) context->GetValue<type>(name)->Get()
+#define AI_VALUE2(type, name, param) context->GetValue<type>(name, param)->Get()
 struct Spell
 {
     SpellInfo info;
@@ -276,6 +439,7 @@ struct Unit
     uint32 mapId = BRC_MAP_ID;
     Spell* current[CURRENT_MAX_SPELL] = {};
     std::vector<CurrentSpellTypes> cut;  // the casts cut here, at once
+    EventProcessor m_Events;
     bool inWorld = true;
     bool teleporting = false;
     bool removing = false;
@@ -317,6 +481,9 @@ struct Unit
         return nullptr;
     }
     float GetExactDist2d(Unit const* other) const { return std::hypot(x - other->x, y - other->y); }
+    float GetExactDist2d(Position const* to) const { return std::hypot(x - to->x, y - to->y); }
+    bool moving = false;
+    bool isMoving() const { return moving; }
     Creature* FindNearestCreature(uint32 wanted, float range) const;
     virtual Player* ToPlayer() { return nullptr; }
     virtual Creature* ToCreature() { return nullptr; }
@@ -342,10 +509,23 @@ public:
     {
         return state == BOT_STATE_COMBAT && strategies.count(name) > 0;
     }
-    void RequestSpellInterrupt() { ++interrupts; }
+    void RequestSpellInterrupt()
+    {
+        ++interrupts;
+        requested = true;
+    }
+    // PlayerbotAIBase's: the bot decides nothing until its delay has run down, and each update of its AI sets a new
+    // one.
+    void SetNextCheckDelay(uint32 ms) { delay = ms; }
+    uint32 GetReactDelay() const { return 500; }
+    void YieldThread(Player* /*bot*/, uint32 ms) { delay = std::max(delay, ms); }
+    AiObjectContext* GetAiObjectContext() { return &context; }
 
     std::set<std::string> strategies{ "cata-brc" };
     int interrupts = 0;
+    bool requested = false;
+    uint32 delay = 0;
+    AiObjectContext context;
 };
 #define GET_PLAYERBOT_AI(object) ((object)->ai)
 
@@ -376,7 +556,6 @@ struct Way
     float length = 0.0f;
 };
 std::function<std::optional<Way>(Player const* from, G3D::Vector3 to)> navmesh;
-int paths = 0;
 
 class PathGenerator
 {
@@ -447,6 +626,7 @@ struct Event
 
 bool BrcSkullcrackerEscapeNow(Player* bot, Creature* romogg);
 void BrcSkullcrackerCastStarts(Creature* romogg);
+void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts);
 
 namespace
 {
@@ -454,6 +634,9 @@ namespace
 #include "BrcInLavaOrSlime.inc"
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
+#include "BrcActsNow.inc"
+#include "BrcFreeInBlast.inc"
+#include "BrcCastOf.inc"
 }  // namespace
 
 #include "BrcEngagedBoss.inc"
@@ -461,7 +644,23 @@ namespace
 #include "BrcSkullcrackerDanger.inc"
 #include "BrcSkullcrackerCastStarts.inc"
 #include "BrcSkullcrackerEscapeNow.inc"
+#include "BrcSkullcrackerWake.inc"
 #include "BrcSkullcrackerEscape.inc"
+#include "BrcHoldsCharge.inc"
+#include "BrcSkullcrackerRunAgain.inc"
+#include "BrcSkullcrackerRunOrdered.inc"
+
+class MovementAction
+{
+public:
+    explicit MovementAction(AiObjectContext* values) : context(values) {}
+    bool IsDuplicateMove(float x, float y, float z);
+    bool IsWaitingForLastMove(MovementPriority priority);
+
+    AiObjectContext* context;
+};
+#include "BrcIsDuplicateMove.inc"
+#include "BrcIsWaitingForLastMove.inc"
 
 // The run action, with its moves recorded.
 struct Move
@@ -471,25 +670,48 @@ struct Move
     float z;
     MovementPriority priority;
 };
-class BrcSkullcrackerRunAction
+class BrcSkullcrackerRunAction : public MovementAction
 {
 public:
-    explicit BrcSkullcrackerRunAction(Player* player) : bot(player) {}
+    explicit BrcSkullcrackerRunAction(Player* player) : MovementAction(player->ai->GetAiObjectContext()), bot(player) {}
     bool Execute(Event event);
+
+    // As MovementAction::MoveTo: refused while playerbots' own checks say the last order still runs; else the bot sets
+    // off, and the order is kept with the time its walk should take.
+    bool Order(float x, float y, float z, MovementPriority priority)
+    {
+        if (IsDuplicateMove(x, y, z) || IsWaitingForLastMove(priority))
+            return false;
+        LastMovement& last = context->lastMovement.held;
+        last.lastMoveShort = { x, y, z };
+        last.msTime = getMSTime();
+        last.lastdelayTime = 1000.0f * std::hypot(x - bot->x, y - bot->y) / 7.0f;
+        last.priority = priority;
+        bot->moving = true;
+        return true;
+    }
 
     bool MoveTo(uint32 /*mapId*/, float x, float y, float z, bool /*idle*/, bool /*react*/, bool /*normalOnly*/,
                 bool /*exactWaypoint*/, MovementPriority priority)
     {
+        if (!Order(x, y, z, priority))
+            return false;
         moves.push_back({ x, y, z, priority });
         return true;
     }
-    bool StepOutOf(Position const& /*center*/, float radius)
+    // Straight out on the bot's side, an ordinary combat move as MoveToSpot's.
+    bool StepOutOf(Position const& center, float radius)
     {
+        if (!Order(center.x + (bot->x < center.x ? -radius : radius), bot->y, bot->z,
+                   MovementPriority::MOVEMENT_COMBAT))
+            return false;
         steps.push_back(radius);
         return true;
     }
     bool MoveAway(Unit* /*target*/, float distance)
     {
+        if (IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
+            return false;
         aways.push_back(distance);
         return true;
     }
@@ -563,6 +785,18 @@ int main()
     Seat(instance, { &runner, &held, &outside, &stray });
     BrcRules::Caster const him{ romogg.instanceId, romogg.guid };
     Position to;
+    // Up to patch 0108's cases its switch is off, which is the behaviour before it.
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+
+    // Patch 0109's cases are all read before the program fails, the ones its 13 yd zone changed among them.
+    int failed0109 = 0;
+    auto const quick = [&failed0109](bool pass, char const* what)
+    {
+        if (pass)
+            return;
+        std::cerr << "brc escape wiring regression (0109): " << what << "\n";
+        ++failed0109;
+    };
 
     // Inert: no other spell, caster or map starts anything, and with no cast nothing escapes.
     castListener.OnSpellPrepare(&other, &romogg, &other.info);
@@ -588,7 +822,7 @@ int main()
     romogg.inCombat = true;
     romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
 
-    // The cast starts: each free bot in its reach (17 yd) gets its escape searched and its cast cut, nobody else. The
+    // The cast starts: each free bot in its zone (13 yd) gets its escape searched and its cast cut, nobody else. The
     // listener runs in Rom'ogg's cast on his map's thread, which updates the bot and its AI as well, so it cuts the
     // cast itself (review M9 on #724): its engine runs on its next tick, not the one after.
     Spell heal{ { 2061, false } };
@@ -612,7 +846,7 @@ int main()
           "its escape: 17 yd straight out on its side, on the floor there");
 
     // The trigger fires and the run goes there at once, ahead of every move, and never searches again in the cast.
-    check(BrcSkullcrackerDanger(&runner), "in danger: free, within 17 yd, the cast coming");
+    check(BrcSkullcrackerDanger(&runner), "in danger: free, within 13 yd, the cast coming");
     check(runnerRun.Execute(Event()) && runnerRun.moves.size() == 1 && same(runnerRun.moves[0].x, 117.0f) &&
               same(runnerRun.moves[0].y, 200.0f) && same(runnerRun.moves[0].z, GROUND) &&
               runnerRun.moves[0].priority == MovementPriority::MOVEMENT_FORCED,
@@ -633,7 +867,7 @@ int main()
     BrcSkullcrackerRunAction outsideRun(&outside);
     check(!BrcSkullcrackerDanger(&outside) && !outsideRun.Execute(Event()) && outsideRun.moves.empty() &&
               outsideRun.steps.empty(),
-          "a bot 17 yd or more out does not move");
+          "a bot out of the zone does not move");
 
     // The rooted bot's root drops mid-cast, while it casts: it is searched for and its cast cut, so the trigger fires
     // on its next tick. Not while it leaves the world, teleports or logs out (review M2), and through its AI: this
@@ -668,26 +902,26 @@ int main()
 
     // One that comes into its reach later in the cast, with no root dropping, was never searched: its plan says so
     // (review M5), apart from a search that found nothing, and the old step-out runs.
-    outside.x = 116.0f;
+    outside.x = 112.0f;
     check(BrcSkullcrackerDanger(&outside) &&
               BrcSkullcrackerEscape(&outside, &romogg, to) == BrcRules::MovePlan::Unsearched,
           "a bot never searched in the cast: unsearched");
-    check(outsideRun.Execute(Event()) && outsideRun.moves.empty() && outsideRun.steps.size() == 1 &&
-              same(outsideRun.steps[0], 18.0f),
+    check(outsideRun.Execute(Event()) && outsideRun.moves.empty() && outsideRun.steps.size() == 1,
           "and it takes the old step-out");
+    quick(same(outsideRun.steps[0], 14.0f), "which goes to 14 yd, a yard past the zone");
     check(paths == 16, "with no search");
 
-    // A new cast searches again. One 16.5 yd out still goes; within a yard of its spot it stays, and its cast is kept;
-    // a channel is cut as a cast is.
-    outside.x = 116.5f;
+    // A new cast searches again. One 13 yd out, as near as a close spot puts it, is out of it (0109): no search, and
+    // its cast is kept. A channel is cut as a cast is.
+    outside.x = 113.0f;
     outside.current[CURRENT_GENERIC_SPELL] = &heal;
     Spell channel{ { 15407, false } };
     runner.current[CURRENT_CHANNELED_SPELL] = &channel;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(BrcRules::Escapes().Current(him) == 2 && paths == 40, "a new cast: every bot in its reach searched again");
-    check(BrcSkullcrackerEscape(&outside, &romogg, to) == BrcRules::MovePlan::Stay &&
-              outside.current[CURRENT_GENERIC_SPELL] == &heal && outside.cut.empty(),
-          "one 16.5 yd out is in its reach, but stays put, so its cast is kept (review M3)");
+    check(BrcRules::Escapes().Current(him) == 2, "a new cast");
+    quick(paths == 32, "every bot in its zone is searched again, and one 13 yd out isn't");
+    quick(!BrcSkullcrackerDanger(&outside) && outside.current[CURRENT_GENERIC_SPELL] == &heal && outside.cut.empty(),
+          "it stays put, and its cast is kept");
     check(runner.cut.size() == 2 && runner.cut[1] == CURRENT_CHANNELED_SPELL &&
               !runner.current[CURRENT_CHANNELED_SPELL],
           "a channel is cut at once");
@@ -700,7 +934,7 @@ int main()
     {
         castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
         check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::Go &&
-                  std::hypot(to.x - romogg.x, to.y - romogg.y) >= SKULLCRACKER_SAFE - 0.01f &&
+                  std::hypot(to.x - romogg.x, to.y - romogg.y) >= 16.99f &&
                   !(same(to.x, 117.0f) && same(to.y, 200.0f)),
               what);
     };
@@ -767,18 +1001,19 @@ int main()
           "a path above lava is no hazard");
     lava.clear();
 
-    // No way out: the search tries all 48, and the old step-out runs.
+    // No way out: the search tries all 64, and the old step-out runs. His next cast comes 35 s later.
+    now += 35000;
     navmesh = [](Player const*, G3D::Vector3 spot) -> std::optional<Way>
     { return Way{ PATHFIND_NOPATH, spot, {}, 0.0f }; };
     int const before = paths;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
-    check(paths - before == 96, "both bots in its reach try all 48");
-    check(LastLog().find(" tried=48 valid=0 ") != std::string::npos, "the search logs no valid path");
+    quick(paths - before == 128, "both bots in its zone try all 64");
+    quick(LastLog().find(" tried=64 valid=0 ") != std::string::npos, "the search logs no valid path");
     check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::NoPath,
           "searched with no path: the plan says so");
     BrcSkullcrackerRunAction lost(&runner);
-    check(lost.Execute(Event()) && lost.moves.empty() && lost.steps.size() == 1 && same(lost.steps[0], 18.0f),
-          "and the old step-out runs, a yard past the zone");
+    check(lost.Execute(Event()) && lost.moves.empty() && lost.steps.size() == 1, "and the old step-out runs");
+    quick(same(lost.steps[0], 14.0f), "a yard past the zone");
     navmesh = nullptr;
 
     // A rooted bot never gets the escape; nor a dead one, one without the strategy, or one off the map.
@@ -811,6 +1046,540 @@ int main()
         check(!refused.normal && !refused.level, "then one the core refuses is neither whole nor on the bot's level");
         floors = nullptr;
     }
+
+    // Patch 0108: a free bot keeps running. playerbots refuses an order again for the time the walk should take, and the
+    // same spot for 5 s, whether the bot still moves or not. Every case below is read before the program fails.
+    int failed = 0;
+    auto const expect = [&failed](bool pass, char const* what)
+    {
+        if (pass)
+            return;
+        std::cerr << "brc escape wiring regression (0108): " << what << "\n";
+        ++failed;
+    };
+    auto const lines = [](std::string const& start)
+    {
+        return std::count_if(logged.begin(), logged.end(),
+                             [&start](std::string const& line) { return line.rfind(start, 0) == 0; });
+    };
+    now += 35000;
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+    romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+    PlayerbotAI chargerAI;
+    Player charger = Bot(instance, chargerAI, 21, 105.0f);
+    Seat(instance, { &charger });
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    std::string const cast = std::to_string(BrcRules::Escapes().Current(him));
+    std::string const again = "playerbots: brc_escape_again instance=7 bot=21 cast=" + cast;
+    {
+        BrcSkullcrackerRunAction run(&charger);
+        // One of its updates: how long after the last, where it is by then, and whether it moves.
+        auto const update = [&](uint32 ms, float x, bool moves)
+        {
+            now += ms;
+            charger.x = x;
+            charger.moving = moves;
+            return run.Execute(Event());
+        };
+        expect(run.Execute(Event()) && run.moves.size() == 1, "the first order goes");
+        expect(!update(100, 105.7f, true) && !update(100, 106.4f, true) && run.moves.size() == 1,
+               "a bot on its way is left alone");
+        expect(update(800, 108.0f, false) && run.moves.size() == 2 && same(run.moves.back().x, 117.0f),
+               "one that stands still in his reach is ordered again at once, though its walk's time isn't up");
+        expect(LastLog() == again + " order=2 yd=8.00 moving=0 casting=0",
+               "logged with the order's number and its distance");
+        expect(!update(100, 108.7f, true) && !update(100, 108.7f, true) && update(100, 108.7f, true),
+               "one that moves but gets nowhere is ordered again at the second such update");
+        expect(LastLog() == again + " order=3 yd=8.70 moving=1 casting=0", "and logged so");
+        expect(!update(100, 108.7f, true), "but never at every update");
+        expect(!update(100, 109.4f, true) && !update(100, 110.1f, true), "on its way again: left alone");
+        std::size_t const moved = run.moves.size();
+        expect(update(3000, 111.0f, false) && run.moves.size() == moved + 1,
+               "its walk's time is up, but the same spot is refused for 5 s: ordered again too");
+        // What held it up: its engine doesn't run while it makes a hard cast, so by the next order that cast is over.
+        spellMgr.spells = { { 2061, { 2061 } }, { 139, { 139 } }, { 64843, { 64843 } } };
+        spellMgr.spells[2061].castTime = 1500;
+        spellMgr.spells[64843].channeled = true;
+        LastSpellCast& began = chargerAI.context.lastSpell.held;
+        began = { 2061, 500 };
+        expect(update(1500, 111.0f, false) && LastLog().find(" moving=0 casting=2061") != std::string::npos,
+               "one that made a hard cast since its last order is logged as casting, not as standing");
+        expect(update(100, 111.0f, false) && LastLog().find(" moving=0 casting=0") != std::string::npos,
+               "the same cast isn't told twice");
+        began = { 2061, 502 };
+        expect(update(1500, 111.0f, false) && LastLog().find(" casting=2061") != std::string::npos,
+               "the same spell begun again is");
+        began = { 139, 503 };
+        expect(update(100, 111.0f, false) && LastLog().find(" casting=0") != std::string::npos,
+               "an instant holds nobody up");
+        began = { 64843, 504 };
+        expect(update(100, 111.0f, false) && LastLog().find(" casting=64843") != std::string::npos, "a channel does");
+        std::size_t const moved2 = run.moves.size();
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        expect(!update(1000, 111.0f, false) && !update(1000, 111.0f, false) && run.moves.size() == moved2,
+               "switched off, it stands there until the 5 s are over, as before");
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+        charger.x = 116.5f;
+        std::size_t const all = run.moves.size();
+        expect(!run.Execute(Event()) && run.moves.size() == all, "within a yard of its spot it still stays");
+    }
+    {
+        // Never searched in this cast, so the old step-out: the same, with no spot to get nearer to.
+        PlayerbotAI lateAI;
+        Player late = Bot(instance, lateAI, 22, 110.0f);
+        BrcSkullcrackerRunAction run(&late);
+        expect(run.Execute(Event()) && run.steps.size() == 1, "the step-out goes");
+        now += 300;
+        late.x = 111.0f;
+        expect(!run.Execute(Event()) && run.steps.size() == 1 && run.aways.empty(), "and is left alone on its way");
+        now += 100;
+        late.moving = false;
+        expect(run.Execute(Event()) && run.steps.size() == 2, "it stands still: it steps out again");
+        expect(LastLog() == "playerbots: brc_escape_again instance=7 bot=22 cast=" + cast +
+                                " order=2 yd=11.00 moving=0 casting=0",
+               "logged the same way");
+    }
+    {
+        // Only a spot across him is free: the way there leads past him, and is a way all the same.
+        PlayerbotAI acrossAI;
+        Player across = Bot(instance, acrossAI, 23, 105.0f);
+        Seat(instance, { &across });
+        navmesh = [](Player const*, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (same(spot.x, 83.0f) && same(spot.y, 200.0f))
+                return std::nullopt;
+            return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+        };
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        navmesh = nullptr;
+        BrcSkullcrackerRunAction run(&across);
+        expect(run.Execute(Event()) && run.moves.size() == 1 && same(run.moves[0].x, 83.0f), "it goes across him");
+        for (float x : { 104.3f, 103.6f, 102.9f, 102.2f, 101.5f })
+        {
+            now += 100;
+            across.x = x;
+            run.Execute(Event());
+        }
+        expect(run.moves.size() == 1, "nearer to him, but nearer its spot too: its walk is never started anew");
+        Seat(instance, { &charger });
+    }
+
+    // ... and a free bot casts nothing that takes it to its target while the blow comes: a charge effect (96 or 149) in
+    // the spell's data, or Killing Spree, whose jumps are its script's.
+    spellMgr.spells = {
+        { 54785, { 54785, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_TRIGGER_SPELL } } },
+        { 25275, { 25275, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_TRIGGER_SPELL } } },
+        { 16979, { 16979, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_TRIGGER_SPELL } } },
+        { 3411, { 3411, false, { SPELL_EFFECT_CHARGE, SPELL_EFFECT_APPLY_AURA } } },
+        { 99001, { 99001, false, { SPELL_EFFECT_CHARGE_DEST } } },  // made up: no class spell of a bot's has it
+        { 51690, { 51690, false, { SPELL_EFFECT_APPLY_AURA } } },
+        { 1953, { 1953, false, { SPELL_EFFECT_LEAP, SPELL_EFFECT_APPLY_AURA } } },
+        { 781, { 781, false, { SPELL_EFFECT_LEAP_BACK } } },
+        { 47809, { 47809, false, { SPELL_EFFECT_SCHOOL_DAMAGE } } },
+    };
+    chargerAI.context.spells = { { "demon charge", 54785 },  { "intercept", 25275 },    { "feral charge - bear", 16979 },
+                                 { "intervene", 3411 },      { "charge to a place", 99001 }, { "killing spree", 51690 },
+                                 { "blink", 1953 },          { "disengage", 781 },      { "shadow bolt", 47809 } };
+    charger.x = 105.0f;
+    std::string const heldNow =
+        "playerbots: brc_charge_held instance=7 bot=21 cast=" + std::to_string(BrcRules::Escapes().Current(him)) +
+        " spell=";
+    for (char const* name :
+         { "demon charge", "intercept", "feral charge - bear", "intervene", "charge to a place", "killing spree" })
+        expect(BrcHoldsCharge(&charger, name), (std::string("held: ") + name).c_str());
+    // Blink and Disengage leap away from the bot's target: out of the blast when that is him, perhaps into it when not.
+    chargerAI.context.target.unit = &romogg;
+    for (char const* name : { "blink", "disengage", "shadow bolt", "a spell it doesn't have" })
+        expect(!BrcHoldsCharge(&charger, name), (std::string("not held: ") + name).c_str());
+    expect(BrcHoldsCharge(&charger, "demon charge"), "a charge at him is held: he stands in the middle of the blast");
+    expect(lines(heldNow + "54785") == 1 && lines(heldNow + "51690") == 1 && lines(heldNow) == 6,
+           "each held spell is logged once a cast, however often it is asked for");
+    Creature add;
+    add.map = &instance;
+    chargerAI.context.target.unit = &add;
+    expect(BrcHoldsCharge(&charger, "blink") && BrcHoldsCharge(&charger, "disengage"),
+           "a leap away from anyone else is held");
+    expect(lines(heldNow + "1953") == 1 && lines(heldNow + "781") == 1, "and logged as the others are");
+    expect(!BrcHoldsCharge(&charger, "shadow bolt"), "a spell that moves nobody isn't, whatever the target");
+    chargerAI.context.target.unit = nullptr;
+    expect(BrcHoldsCharge(&charger, "blink"), "with no target there is no telling where a leap goes: held");
+    charger.x = 130.0f;
+    expect(BrcHoldsCharge(&charger, "demon charge"), "a bot out of the blast isn't taken back into it either");
+    charger.rooted = true;
+    expect(!BrcHoldsCharge(&charger, "demon charge"), "a rooted bot isn't free: nothing of its own is held");
+    charger.rooted = false;
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+    expect(!BrcHoldsCharge(&charger, "demon charge"), "switched off, nothing is held");
+    sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+    romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
+    expect(!BrcHoldsCharge(&charger, "demon charge"), "nor with no Skullcracker coming");
+    romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    std::size_t const before0108 = logged.size();
+    expect(BrcHoldsCharge(&charger, "demon charge") && logged.size() == before0108 + 1, "a new cast logs it again");
+
+    // Patch 0108: a bot whose root drops in the blast decides at once. Its own time for it would be up to 0.7 s off,
+    // and with a cast to cut first, twice that.
+    //
+    // One update of a bot, in the core's order: its events, its auras (what drops then), its AI. The AI is as
+    // PlayerbotAI::UpdateAI: it waits for its delay, then cuts a cast it was asked to cut or waits for one, else it
+    // decides, which here is the run alone; and each of these ends in a new delay.
+    auto const updateBot = [](BrcSkullcrackerRunAction& run, uint32 ms, std::function<void()> const& auras)
+    {
+        Player& bot = *run.bot;
+        PlayerbotAI& ai = *bot.ai;
+        bot.m_Events.Update(ms);
+        if (auras)
+            auras();
+        ai.delay = ai.delay > ms ? ai.delay - ms : 0;
+        if (ai.delay)
+            return;
+        Spell const* spell = bot.current[CURRENT_GENERIC_SPELL];
+        bool const prepares = spell && spell->state == SPELL_STATE_PREPARING;
+        if (prepares || (ai.requested && bot.current[CURRENT_CHANNELED_SPELL]))
+        {
+            if (ai.requested)
+                bot.InterruptSpell(prepares ? CURRENT_GENERIC_SPELL : CURRENT_CHANNELED_SPELL);
+        }
+        else
+            run.Execute(Event());
+        ai.requested = false;
+        ai.YieldThread(&bot, ai.GetReactDelay());
+    };
+    auto const drop = [&](Player& bot)
+    {
+        bot.rooted = false;
+        rootListener.OnAuraRemove(&bot, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    };
+    // A new cast of his, with these bots in his blast and rooted.
+    auto const newCast = [&](std::vector<Player*> const& bots)
+    {
+        now += 35000;
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        Seat(instance, bots);
+        for (Player* bot : bots)
+            bot->rooted = true;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    };
+    {
+        // After how many updates of 50 ms the order goes out: 0 is the one in which the root drops, when that is the
+        // bot's own. Else it drops between two of them, as the chain dies. -2: something else happened, too.
+        auto const ordered = [&](Spell* cast, CurrentSpellTypes type, bool ownUpdate, bool isCut)
+        {
+            PlayerbotAI ai;
+            Player bot = Bot(instance, ai, 31, 105.0f);
+            newCast({ &bot });
+            bot.current[type] = cast;
+            ai.delay = 600;
+            BrcSkullcrackerRunAction run(&bot);
+            if (!ownUpdate)
+                drop(bot);
+            for (int update = ownUpdate ? 0 : 1; update < 40; ++update)
+            {
+                now += 50;
+                updateBot(run, 50, update == 0 ? std::function<void()>([&]() { drop(bot); }) : nullptr);
+                if (run.moves.empty() && run.steps.empty())
+                    continue;
+                std::vector<CurrentSpellTypes> const expected(isCut ? 1 : 0, type);
+                return run.steps.empty() && bot.cut == expected ? update : -2;
+            }
+            return -1;
+        };
+        Spell cast{ { 2061, false } };
+        Spell flying{ { 47809, false } };
+        flying.state = SPELL_STATE_DELAYED;
+        expect(ordered(nullptr, CURRENT_GENERIC_SPELL, true, false) == 0,
+               "its root drops in its own update: it runs in the same one");
+        expect(ordered(nullptr, CURRENT_GENERIC_SPELL, false, false) == 1,
+               "it drops between two of its updates: it runs in the next");
+        expect(ordered(&cast, CURRENT_GENERIC_SPELL, true, true) == 1,
+               "in the middle of a cast: that is cut and the bot runs, both in the next update");
+        expect(ordered(&cast, CURRENT_GENERIC_SPELL, false, true) == 1, "the same when it drops between two");
+        expect(ordered(&cast, CURRENT_CHANNELED_SPELL, true, true) == 1, "a channel as a cast");
+        expect(ordered(&cast, CURRENT_CHANNELED_SPELL, false, true) == 1, "between two updates as well");
+        expect(ordered(&flying, CURRENT_GENERIC_SPELL, false, false) == 1, "a bolt in flight holds nobody up: not cut");
+    }
+    {
+        // All five roots drop in one update, and each bot's ten nearest spots are refused: 18 paths each. They are
+        // spread over three updates, and nobody runs before its search, though each would have decided by itself now.
+        std::vector<PlayerbotAI> ais(5);
+        std::vector<Player> bots;
+        std::vector<Player*> all;
+        for (std::size_t i = 0; i < ais.size(); ++i)
+            bots.push_back(Bot(instance, ais[i], 32 + i, 105.0f));
+        std::vector<BrcSkullcrackerRunAction> runs;
+        for (Player& bot : bots)
+        {
+            all.push_back(&bot);
+            runs.emplace_back(&bot);
+            bot.ai->delay = 50;
+        }
+        // A sixth stands outside the blast. Its root drops after the others', with no search left in that update.
+        PlayerbotAI outerAI;
+        Player outer = Bot(instance, outerAI, 38, 118.0f);
+        outerAI.delay = 300;
+        all.push_back(&outer);
+        newCast(all);
+        std::map<uint64, int> asked;
+        navmesh = [&asked](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (asked[from->guid]++ < 10)
+                return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+            return std::nullopt;
+        };
+        std::vector<int> tried;
+        std::vector<std::ptrdiff_t> running;
+        for (int update = 0; update < 4; ++update)
+        {
+            now += 50;
+            int const before = paths;
+            for (BrcSkullcrackerRunAction& run : runs)
+                updateBot(run, 50, update == 0 ? std::function<void()>([&]() { drop(*run.bot); }) : nullptr);
+            if (update == 0)
+                drop(outer);
+            tried.push_back(paths - before);
+            running.push_back(std::count_if(runs.begin(), runs.end(),
+                                            [](BrcSkullcrackerRunAction const& run) { return !run.moves.empty(); }));
+        }
+        navmesh = nullptr;
+        expect(tried == std::vector<int>{ 36, 36, 18, 0 }, "five searches at once: two in each update, no more");
+        expect(running == std::vector<std::ptrdiff_t>{ 2, 4, 5, 5 }, "each bot runs in the update of its search");
+        expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
+                           { return run.steps.empty() && run.moves.size() == 1; }),
+               "to its searched spot, never by the old step-out, and once");
+        expect(outerAI.delay == 300 && outer.m_Events.events.empty(), "one outside the blast waits for no search");
+    }
+    {
+        // The same limit as the cast starts, with all five free and their ten nearest spots refused again. Two are
+        // searched at once. The others' casts go on and they decide nothing, until their own search one or two updates
+        // later. In the update of the start itself, where the bots come after him, nobody else is searched.
+        std::vector<PlayerbotAI> ais(5);
+        std::vector<Player> bots;
+        std::vector<Player*> all;
+        Spell cast{ { 2061, false } };
+        for (std::size_t i = 0; i < ais.size(); ++i)
+            bots.push_back(Bot(instance, ais[i], 51 + i, 105.0f));
+        std::vector<BrcSkullcrackerRunAction> runs;
+        for (std::size_t i = 0; i < bots.size(); ++i)
+        {
+            all.push_back(&bots[i]);
+            runs.emplace_back(&bots[i]);
+            bots[i].ai->delay = 50;
+            if (i % 2 == 0)
+                bots[i].current[CURRENT_GENERIC_SPELL] = &cast;
+        }
+        PlayerbotAI tiedAI;
+        Player tied = Bot(instance, tiedAI, 56, 105.0f);
+        tied.rooted = true;
+        PlayerbotAI outerAI;
+        Player outer = Bot(instance, outerAI, 57, 118.0f);
+        for (Player* bot : { &tied, &outer })
+        {
+            bot->ai->delay = 300;
+            bot->current[CURRENT_GENERIC_SPELL] = &cast;
+            all.push_back(bot);
+        }
+        std::map<uint64, int> asked;
+        navmesh = [&asked](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (asked[from->guid]++ < 10)
+                return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+            return std::nullopt;
+        };
+        now += 35000;
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        Seat(instance, all);
+        int before = paths;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        std::vector<int> tried{ paths - before };
+        expect(bots[0].cut.size() == 1 && bots[2].cut.empty() && bots[4].cut.empty(),
+               "the start cuts the cast of one it searched, and lets the others' go on");
+        std::vector<std::ptrdiff_t> running;
+        for (int update = 0; update < 4; ++update)
+        {
+            before = paths;
+            for (BrcSkullcrackerRunAction& run : runs)
+                updateBot(run, 50, nullptr);
+            tried.push_back(paths - before);
+            running.push_back(std::count_if(runs.begin(), runs.end(),
+                                            [](BrcSkullcrackerRunAction const& run) { return !run.moves.empty(); }));
+            now += 50;
+        }
+        expect(tried == std::vector<int>{ 36, 0, 36, 18, 0 }, "five free at the start: two in each update");
+        expect(running == std::vector<std::ptrdiff_t>{ 2, 4, 5, 5 }, "each runs once it was searched, none before");
+        expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
+                           { return run.steps.empty() && run.moves.size() == 1; }),
+               "at the start too: to its searched spot, never by the old step-out, and once");
+        std::vector<CurrentSpellTypes> const once{ CURRENT_GENERIC_SPELL };
+        expect(bots[0].cut == once && bots[2].cut == once && bots[4].cut == once && bots[1].cut.empty() &&
+                   bots[3].cut.empty(),
+               "each cast in the way is cut, once");
+        for (Player* bot : { &tied, &outer })
+            expect(bot->ai->delay == 300 && bot->cut.empty() && bot->m_Events.events.empty(),
+                   "past the limit, a rooted bot and one outside the blast are still left alone");
+        // Switched off: all at once, as before patch 0108, and the last one's cast is cut there too.
+        asked.clear();
+        bots[4].current[CURRENT_GENERIC_SPELL] = &cast;
+        now += 35000;
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        before = paths;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+        navmesh = nullptr;
+        expect(paths - before == 90 && bots[4].m_Events.events.empty() && bots[4].cut.size() == 2 &&
+                   ais[4].interrupts == 0,
+               "switched off: the start searches all five and cuts their casts itself");
+    }
+    {
+        // The blow reaches 12 yd, and a bot has to be 13 yd out. Between the two it is in his blast as well.
+        PlayerbotAI ai;
+        Player edge = Bot(instance, ai, 58, 112.5f);
+        Seat(instance, { &edge });
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        BrcRules::Escape found;
+        expect(BrcRules::Escapes().Known(edge.guid, him, BrcRules::Escapes().Current(him), found) && found.found,
+               "12.5 yd out as the cast starts: its escape is searched");
+        newCast({ &edge });
+        ai.delay = 600;
+        drop(edge);
+        expect(ai.delay == 0, "its root drops 12.5 yd out: it decides at once");
+    }
+    {
+        // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in
+        // his blast while it comes.
+        struct Case
+        {
+            char const* what;
+            std::function<void(Player&, PlayerbotAI&)> set;
+        };
+        Spell cast{ { 2061, false } };
+        for (Case const& one : std::vector<Case>{
+                 { "with no Skullcracker coming", [&](Player&, PlayerbotAI&)
+                   { romogg.current[CURRENT_GENERIC_SPELL] = nullptr; } },
+                 { "with another spell of his coming", [&](Player&, PlayerbotAI&)
+                   { romogg.current[CURRENT_GENERIC_SPELL] = &other; } },
+                 { "with Rom'ogg not fighting", [&](Player&, PlayerbotAI&) { romogg.inCombat = false; } },
+                 { "outside the blast", [](Player& bot, PlayerbotAI&) { bot.x = 118.0f; } },
+                 { "as near as a close spot puts it", [](Player& bot, PlayerbotAI&) { bot.x = 113.0f; } },
+                 { "still rooted by something else", [](Player& bot, PlayerbotAI&) { bot.rooted = true; } },
+                 { "in another dungeon", [](Player& bot, PlayerbotAI&) { bot.mapId = 0; } },
+                 { "in another instance", [&](Player& bot, PlayerbotAI&) { bot.map = &elsewhere; } },
+                 { "dead", [](Player& bot, PlayerbotAI&) { bot.alive = false; } },
+                 { "without the dungeon's strategy", [](Player&, PlayerbotAI& ai) { ai.strategies.clear(); } },
+                 { "leaving the world", [](Player& bot, PlayerbotAI&) { bot.removing = true; } },
+                 { "out of the world", [](Player& bot, PlayerbotAI&) { bot.inWorld = false; } },
+                 { "in a teleport", [](Player& bot, PlayerbotAI&) { bot.teleporting = true; } },
+                 { "logging out", [](Player& bot, PlayerbotAI&) { bot.session.loggingOut = true; } } })
+        {
+            PlayerbotAI ai;
+            Player bot = Bot(instance, ai, 41, 105.0f);
+            newCast({ &bot });
+            bot.rooted = false;
+            bot.current[CURRENT_GENERIC_SPELL] = &cast;
+            ai.delay = 300;
+            one.set(bot, ai);
+            rootListener.OnAuraRemove(&bot, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+            bool const waiting = !bot.m_Events.events.empty();
+            now += 50;
+            bot.m_Events.Update(50);
+            expect(!waiting && ai.delay == 300 && ai.interrupts == 0 && bot.cut.empty(),
+                   (std::string("left alone: ") + one.what).c_str());
+            romogg.inCombat = true;
+        }
+        PlayerbotAI ai;
+        Player bot = Bot(instance, ai, 42, 105.0f);
+        newCast({ &bot });
+        bot.rooted = false;
+        ai.delay = 300;
+        rootListener.OnAuraRemove(&bot, &slowGone, AURA_REMOVE_BY_DEFAULT);
+        expect(ai.delay == 300 && bot.m_Events.events.empty(), "left alone: an aura that roots nobody drops");
+        Player person = Bot(instance, ai, 43, 105.0f);
+        person.ai = nullptr;
+        rootListener.OnAuraRemove(&person, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+        expect(person.m_Events.events.empty(), "left alone: a real player");
+        // The blow lands, or he dies, before the bot's next update: its cast goes on.
+        bot.current[CURRENT_GENERIC_SPELL] = &cast;
+        drop(bot);
+        romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
+        now += 50;
+        bot.m_Events.Update(50);
+        expect(bot.cut.empty() && ai.delay > 0 && !ai.requested, "the blow has landed by then: nothing is cut");
+        // Switched off: its AI is asked to cut the cast, in its own time, as before.
+        newCast({ &bot });
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        ai.delay = 300;
+        ai.interrupts = 0;
+        drop(bot);
+        expect(ai.interrupts == 1 && ai.delay == 300 && bot.cut.empty() && bot.m_Events.events.empty(),
+               "switched off: its AI is asked to cut the cast, and nothing is woken");
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+    }
+    check(failed == 0, "patch 0108's cases above");
+
+    // Patch 0109: the way with the least time in the blast. A healer 9.61 yd from him, as in seed 5: every spot on its
+    // side at 17 yd and more is refused, and the valid ones lead back past him.
+    PlayerbotAI healerAI;
+    Player healer = Bot(instance, healerAI, 31, 109.61f);
+    Seat(instance, { &healer });
+    navmesh = [&](Player const*, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (std::hypot(spot.x - romogg.x, spot.y - romogg.y) > 16.0f && spot.x > 101.0f)
+            return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+        return std::nullopt;
+    };
+    int from = paths;
+    now += 35000;
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
+              same(to.y, 200.0f) && same(to.z, GROUND),
+          "the close spot on its own side, on the floor there");
+    quick(paths - from == 30, "after 8 valid ways that all take longer, the close ring, up to one as quick as can be");
+    quick(LastLog().find(" tried=30 valid=9 ms=") != std::string::npos &&
+              LastLog().find(" no_path=21 lava=0 level=0 short=0 from_yd=9.61 to=114.00,200.00 to_yd=14.00 way_yd=4.39 "
+                             "blast_yd=2.39 changed=1 shortest_blast_yd=13.33") != std::string::npos,
+          "logged with the reasons, the spot, and what the shortest way would have cost");
+    healer.x = 113.1f;
+    quick(!BrcSkullcrackerDanger(&healer), "within a yard of it, it is out of the zone, and never sent on");
+    healer.x = 109.61f;
+    // Every farther way first goes round something: 3.40 yd in the blast where straight out is 2.39. That is no quick
+    // way, by the blow's 12 yd; by the zone's 13 it would be one.
+    navmesh = [&](Player const* bot, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (std::hypot(spot.x - romogg.x, spot.y - romogg.y) < 16.0f)
+            return std::nullopt;
+        G3D::Vector3 const round{ 112.68f, 203.95f, bot->z };
+        return Way{ PATHFIND_NORMAL, spot, { { bot->x, bot->y, bot->z }, round, spot },
+                    std::hypot(round.x - bot->x, round.y - bot->y) + std::hypot(spot.x - round.x, spot.y - round.y) };
+    };
+    now += 35000;
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
+              LastLog().find(" shortest_blast_yd=3.40") != std::string::npos,
+          "a yard more in the blast than straight out isn't quick: the close spot");
+    navmesh = [&](Player const*, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (std::hypot(spot.x - romogg.x, spot.y - romogg.y) > 16.0f && spot.x > 101.0f)
+            return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+        return std::nullopt;
+    };
+    sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = false;
+    from = paths;
+    now += 35000;
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 100.0f) &&
+              paths - from < 48,
+          "switched off: the shortest of the first 8 valid ways, as before");
+    quick(LastLog().find(" way_yd=19.53 blast_yd=13.33 changed=0 ") != std::string::npos, "logged the same way");
+    sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = true;
+    navmesh = nullptr;
+    now += 35000;
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
+              LastLog().find(" tried=8 valid=8 ") != std::string::npos &&
+              LastLog().find(" changed=0 ") != std::string::npos,
+          "nothing refused: 17 yd straight out, not 14, after 8 ways");
+    check(failed0109 == 0, "patch 0109's cases above");
 
     std::cout << "brc escape wiring: ok\n";
     return 0;

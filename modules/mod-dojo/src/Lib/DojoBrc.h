@@ -204,9 +204,10 @@ inline constexpr uint8_t PlanChain = 2;
 inline constexpr uint8_t PlanSkull = 3;
 
 // The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE, which test_brc_ids.py keeps
-// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs). The blow itself
-// reaches 12 yd, 3D.
-inline constexpr float BotDangerYards = 17.0f;
+// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs), 0109 to 13 (PM ruling
+// 2026-12-25, before any run with it). The lines that count by it carry it as danger_yd. The blow itself reaches 12 yd,
+// 3D.
+inline constexpr float BotDangerYards = 13.0f;
 
 // A player's role as playerbots reads it (PlayerbotAI::IsTank, IsHeal), written t, h or d.
 enum class Role : uint8_t
@@ -334,7 +335,7 @@ struct SkullLine
     uint32_t alive;          // players alive
     uint32_t inReach;        // ...within the blow's reach (3D, centre to centre, as the core's area check)
     uint32_t rootedInReach;  // ...of which rooted
-    uint32_t inDanger;       // ...within the bots' 16 yd danger zone (2D, playerbots' SKULLCRACKER_SAFE)
+    uint32_t inDanger;       // ...within the bots' danger zone (BotDangerYards, 2D)
 };
 std::string FormatSkull(SkullLine const& line);
 

@@ -1,12 +1,18 @@
-// Patch 0100: The Skullcracker's escape comes ahead of every other action. Every priority any strategy registers
+// Patch 0100: The Skullcracker's escape comes ahead of every other action. Since patch 0111 one comes ahead of it: what
+// a bot uses when it cannot run out in time. Every priority any strategy registers
 // (`NextAction("name", priority)` anywhere in the applied module's source, a superset of what a Blackrock Caverns bot
 // carries) is evaluated, and the escape's must be the highest. An expression it cannot evaluate fails the test, so an
 // upstream change is read before it can outrank the escape.
+//
+// Patch 0110: a healer's hit on Rom'ogg's chain stands between two kinds of heals, in each healer's own strategy: above
+// those for a member that is almost whole, below the first for one that isn't. So a real heal goes first, whatever the
+// hit's own rule says.
 //
 // What the walk does not see (review M6 on #724): a priority not written with a literal action name, such as
 // PassThroughStrategy's `NextAction(i->c_str(), relevance)` (its default relevance, 100, is compared on its own below)
 // and CustomStrategy's priorities parsed from text; and mod-dungeon-clear's own priorities (its DcRelevance.h), which
 // live outside this module, at most 100 today. All are below the escape's ACTION_EMERGENCY + 20 (110) today.
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -135,6 +141,10 @@ int main()
     std::regex const nextAction(R"re(NextAction\(\s*"([^"]+)"\s*,\s*([^()]*?)\s*\))re");
     float escape = -1.0f;
     int escapes = 0;
+    float defense = -1.0f;
+    int defenses = 0;
+    float chainHealer = -1.0f;
+    int chainHealers = 0;
     float highest = -1.0f;
     std::string highestName;
     int read = 0;
@@ -159,6 +169,16 @@ int main()
                 escape = value;
                 ++escapes;
             }
+            else if (name == "brc skullcracker defense")
+            {
+                defense = value;
+                ++defenses;
+            }
+            else if (name == "brc chain healer")
+            {
+                chainHealer = value;
+                ++chainHealers;
+            }
             else if (value > highest)
             {
                 highest = value;
@@ -173,6 +193,51 @@ int main()
     check(escape > highest, "The Skullcracker's escape (" + std::to_string(escape) +
                                 ") outranks every other action; \"" + highestName + "\" is at " +
                                 std::to_string(highest));
+    check(defenses == 1 && defense > escape,
+          "patch 0111: what a bot uses when it cannot run out in time is registered once, ahead of the escape");
+
+    // Patch 0110. `TriggerNode("party member medium health", { NextAction(...), ... })`, read node by node.
+    check(chainHealers == 1, "a healer's hit on the chain is registered once");
+    std::regex const node(R"re(TriggerNode\(\s*"party member (almost full|medium|low|critical) health"\s*,([^;]*);)re");
+    int strategies = 0;
+    for (char const* file : { "Druid/Strategy/RestoDruidStrategy.cpp", "Paladin/Strategy/HealPaladinStrategy.cpp",
+                              "Priest/Strategy/DiscPriestStrategy.cpp", "Priest/Strategy/HolyPriestStrategy.cpp",
+                              "Shaman/Strategy/RestoShamanStrategy.cpp" })
+    {
+        std::string const text = Uncommented(Read(source / "Ai/Class" / file));
+        std::map<std::string, float> first;  // the best heal for a member in each state
+        for (std::sregex_iterator it(text.begin(), text.end(), node), end; it != end; ++it)
+        {
+            std::string const state = (*it)[1];
+            std::string const heals = (*it)[2];
+            for (std::sregex_iterator heal(heals.begin(), heals.end(), nextAction), last; heal != last; ++heal)
+            {
+                float value = 0.0f;
+                check(Evaluate((*heal)[2], global, value), std::string("a heal's priority evaluates in ") + file);
+                first[state] = first.count(state) ? std::max(first[state], value) : value;
+            }
+        }
+        check(first.count("almost full") && first.count("medium") && first.count("low") && first.count("critical"),
+              std::string("the heals are read in ") + file);
+        check(chainHealer > first["almost full"],
+              std::string("the hit comes before topping somebody up in ") + file);
+        for (char const* state : { "medium", "low", "critical" })
+            check(chainHealer < first[state],
+                  std::string("a heal for a member at ") + state + " health comes before the hit in " + file);
+        ++strategies;
+        // A druid left its tree for the hit, and its next real heal takes it back in: first in each of those lists.
+        if (std::string(file).rfind("Druid", 0) != 0)
+            continue;
+        for (std::sregex_iterator it(text.begin(), text.end(), node), end; it != end; ++it)
+        {
+            std::string const heals = (*it)[2];
+            std::smatch heal;
+            if ((*it)[1] != "almost full" && heals.find("on party") != std::string::npos)
+                check(std::regex_search(heals, heal, nextAction) && heal[1] == "tree form",
+                      "a druid goes back into its tree for a member at " + std::string((*it)[1]) + " health");
+        }
+    }
+    check(strategies == 5, "every healer's strategy is read");
 
     std::cout << "brc escape priority: ok (" << read << " priorities, the escape at " << escape << ", next \""
               << highestName << "\" at " << highest << ")\n";

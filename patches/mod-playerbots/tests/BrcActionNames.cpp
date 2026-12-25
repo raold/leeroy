@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "BRCChainHealerRules.h"
 #include "BRCRules.h"
 
 namespace
@@ -158,6 +159,7 @@ int main()
     };
     std::set<std::string> everyClass = base;
     std::size_t shots = 0;
+    std::size_t healerShots = 0;
     for (auto const& [playerClass, folder] : folders)
     {
         std::set<std::string> const own = ActionsIn(ai / "Class" / folder, true);
@@ -168,7 +170,15 @@ int main()
             check(own.count(name) || base.count(name), folder + " has no action \"" + name + "\"");
             ++shots;
         }
+        // Patch 0110: what a healer hits it with is an attack of its own class, and a druid can leave its tree.
+        for (char const* name : BrcRules::ChainHealerShots(std::uint8_t(playerClass)))
+        {
+            check(own.count(name), folder + " has no action \"" + name + "\"");
+            ++healerShots;
+        }
+        check(playerClass != ClassId::Druid || own.count("cancel tree form"), "a druid has no way out of its tree");
     }
+    check(healerShots >= 8, "four classes heal, and each has something to hit the chain with");
     // Death knight, shaman, paladin, warrior and rogue each shoot with something, so an emptied list fails here too.
     check(shots >= 5, "the chain shot lists are not empty");
 
@@ -220,6 +230,12 @@ int main()
                            R"re(\s*ACTION_RAID \+ 1\))re");
     check(std::regex_search(strategy, burst), "the strategy fires \"brc chain burst\" just below the chain's attack");
 
+    // Patch 0110: the strategy asks the healer, at the priority the escape priority test reads.
+    check(triggers.count("brc chain healer") && actions.count("brc chain healer") &&
+              strategy.find("new TriggerNode(\"brc chain healer\", { NextAction(\"brc chain healer\", ") !=
+                  std::string::npos,
+          "the strategy names \"brc chain healer\", and the dungeon's contexts build both");
+
     // Patch 0105: both ends of the beam's cast rule are registered: the listener that cuts one, and the multiplier that
     // holds the next.
     std::ifstream scriptsFile(brc / "BRCScripts.cpp");
@@ -229,6 +245,16 @@ int main()
                               R"(\bnew BrcEvolutionSpellListenerScript\(\);)");
     std::string const scripts = scriptsText.str();
     check(std::regex_search(scripts, listener), "the listener that cuts casts in Corla's beams is registered");
+    // Patch 0110: its two listeners, by its own file's one entry.
+    std::ifstream healerFile(brc / "BRCChainHealer.cpp");
+    std::stringstream healerText;
+    healerText << healerFile.rdbuf();
+    std::regex const healerScripts(R"(void AddBrcChainHealerScripts\(\)\s*\{)"
+                                   R"(\s*new BrcChainHealerSpellListenerScript\(\);)"
+                                   R"(\s*new BrcChainHealerDamageListenerScript\(\);\s*\})");
+    std::regex const added(R"(void AddSC_BlackrockCavernsBotScripts\(\)\s*\{[^}]*\bAddBrcChainHealerScripts\(\);)");
+    check(std::regex_search(healerText.str(), healerScripts) && std::regex_search(scripts, added),
+          "the listeners that cut, count and log for the chain's healer are registered");
     check(strategy.find("multipliers.push_back(new BrcBeamCastMultiplier(botAI));") != std::string::npos,
           "the strategy holds the casts of a relief on its way");
 
