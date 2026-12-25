@@ -2,6 +2,8 @@
 
 #include "DojoBrc.h"
 
+#include "DojoTjs.h"
+
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -138,10 +140,13 @@ std::string FormatPuppyStim(bool beautyOut, uint32_t pulls)
     return "dojo_brc_stim name=puppy beauty_out=" + Bit(beautyOut) + " pulls=" + std::to_string(pulls);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed, uint32_t deadKills)
+std::string FormatXpStim(XpStimLine const& line)
 {
-    return "dojo_brc_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
-           " needed=" + std::to_string(needed) + " dead_kills=" + std::to_string(deadKills);
+    return "dojo_brc_stim name=xp member=" + std::to_string(line.member) + " level=" + std::to_string(line.level) +
+           " gained=" + std::to_string(line.gained) +
+           " gained5=" + (line.gained5 ? std::to_string(*line.gained5) : "na") +
+           " needed=" + std::to_string(line.needed) + " dead_kills=" + std::to_string(line.deadKills) +
+           " paying_kills=" + std::to_string(line.payingKills);
 }
 
 std::string FormatRomogg(RomoggLine const& line)
@@ -340,6 +345,15 @@ std::string FormatEnd(EndLine const& line)
            " raz=" + std::to_string(line.razArea);
 }
 
+std::string FormatBeam(BeamLine const& line)
+{
+    return "dojo_brc_beam instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " member=" + std::to_string(line.member) + " post=" + Bit(line.post) +
+           " stacks=" + std::to_string(line.stacks) + " left_ms=" + std::to_string(line.leftMs) +
+           " back_ms=" + (line.backMs ? std::to_string(*line.backMs) : "-1") +
+           " ended=" + (line.backMs ? "back" : "over") + " died=" + Bit(line.died) + " feared=" + Bit(line.feared);
+}
+
 std::string FormatTrash(TrashLine const& line)
 {
     static constexpr std::array<char const*, 4> Reasons = { "fighting", "call_for_help", "hit", "unknown" };
@@ -522,6 +536,11 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
                                       : !reading.last          ? PullResult::Unknown
                                       : anyAlive               ? PullResult::Reset
                                                                : PullResult::Wipe;
+            if (boss == Boss::Corla)
+            {
+                std::vector<std::string> const open = OpenLeaves();
+                lines.insert(lines.end(), open.begin(), open.end());
+            }
             std::vector<std::string> const endLines = EndLines(boss, *line, result, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
         }
@@ -586,6 +605,15 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
         return {};
     reading.linedMs = nowMs;
     return { FormatState({ instance, pullsSeen[static_cast<std::size_t>(boss)], boss, PullMs(boss, nowMs), at, now }) };
+}
+
+std::vector<std::string> Run::OpenLeaves()
+{
+    std::vector<std::string> lines;
+    for (auto const& entry : leaves)
+        lines.push_back(FormatBeam(entry.second.line));
+    leaves.clear();
+    return lines;
 }
 
 std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs)
@@ -1225,6 +1253,8 @@ void Run::Died(Who who, uint64_t nowMs)
             romogg.castDeaths.insert(who.guid);
         if (auto const turn = beamTurns.find(who.guid); turn != beamTurns.end())
             turn->second.over = true;
+        if (auto const left = leaves.find(who.guid); left != leaves.end())
+            left->second.line.died = true;
         return;
     }
     switch (who.entry)
@@ -1261,6 +1291,12 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
         {
             ++beamHits;
             StopClock(who.guid, nowMs);  // back in a beam
+            if (auto const left = leaves.find(who.guid); left != leaves.end())
+            {
+                left->second.line.backMs = nowMs >= left->second.sinceMs ? nowMs - left->second.sinceMs : 0;
+                lines.push_back(FormatBeam(left->second.line));
+                leaves.erase(left);
+            }
             // The stacks never fall while the aura lasts, so fewer than before is a new turn.
             auto const [it, fresh] = beamTurns.try_emplace(who.guid, BeamTurn{ stacks, nowMs, atPost, false });
             if (!fresh)
@@ -1284,6 +1320,15 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
             mech.Add(MechId::MindControlled);
         if (auto const turn = beamTurns.find(who.guid); who.IsPlayer() && turn != beamTurns.end())
             turn->second.over = true;
+    }
+    else if (spell == Id::DarkCommand)
+    {
+        if (who.IsPlayer())
+        {
+            feared.insert(who.guid);
+            if (auto const left = leaves.find(who.guid); left != leaves.end())
+                left->second.line.feared = true;
+        }
     }
     else if (spell == Id::SuperheatedArmour)
     {
@@ -1319,10 +1364,18 @@ void Run::AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, ui
         return;
     if (spell == Id::TwilightEvolution)
         controlled.erase(who.guid);
-    else if (spell == Id::Evolution && expired && stacks >= Id::BeamLeaveStacks)
+    else if (spell == Id::DarkCommand)
+        feared.erase(who.guid);
+    else if (spell == Id::Evolution && expired)
     {
         auto const turn = beamTurns.find(who.guid);
         bool const held = turn != beamTurns.end() && turn->second.atPost;
+        if (corlaFighting && turn != beamTurns.end() && (held || stacks >= Id::BeamLeaveStacks))
+            leaves[who.guid] = { nowMs, { instance, pullsSeen[static_cast<std::size_t>(Boss::Corla)], who.guid, held, stacks,
+                                          PullMs(Boss::Corla, turn->second.lastMs), std::nullopt, false,
+                                          feared.count(who.guid) > 0 } };
+        if (stacks < Id::BeamLeaveStacks)
+            return;
         mech.Add(held ? MechId::BeamLeft : MechId::BeamLeftOther);
         clocks[who.guid] = { nowMs, held };
     }
@@ -1366,15 +1419,34 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
 
 void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
 {
-    if (!closed)
-        entrants.emplace(player, Entrant{ level, needed, cap, 0, 0 });
+    if (closed || entrants.count(player))
+        return;
+    bool const line = WritesXp(level, cap);
+    if (line)
+        ++xpMembers;
+    // What was paid before it came in, it got nothing of either.
+    entrants.emplace(player, Entrant{ level, needed, cap, 0, Paid(), line ? xpMembers : 0 });
+}
+
+void Run::KillRate(uint64_t player, double xpRate)
+{
+    if (auto const it = entrants.find(player); it != entrants.end())
+        it->second.rate = xpRate;
 }
 
 void Run::XpGained(uint64_t player, uint32_t amount)
 {
     auto const it = entrants.find(player);
-    if (!closed && it != entrants.end())
-        it->second.gained += amount;
+    if (closed || it == entrants.end())
+        return;
+    Entrant& entrant = it->second;
+    entrant.gained += amount;
+    std::optional<double> const five = entrant.rate ? Tjs::Gained5(amount, *entrant.rate) : std::nullopt;
+    entrant.rate.reset();  // one kill's rate pays its one amount
+    if (!five)
+        entrant.gained5.reset();
+    else if (entrant.gained5)
+        *entrant.gained5 += *five;
 }
 
 std::vector<std::string> Run::Close(uint64_t nowMs)
@@ -1400,16 +1472,26 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
                 std::vector<std::string> const laterLines = LaterLines(static_cast<Boss>(i), line->pull);
                 lines.insert(lines.end(), laterLines.begin(), laterLines.end());
             }
+            if (static_cast<Boss>(i) == Boss::Corla)
+            {
+                std::vector<std::string> const open = OpenLeaves();
+                lines.insert(lines.end(), open.begin(), open.end());
+            }
             std::vector<std::string> const endLines = EndLines(static_cast<Boss>(i), *line, PullResult::Lost, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
         }
     }
     StopClocks(nowMs);
     for (auto const& [player, entrant] : entrants)
-        if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
-            lines.push_back(FormatXpStim(entrant.level,
-                                         static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)),
-                                         entrant.needed, entrant.deadKills));
+        if (WritesXp(entrant.level, entrant.cap))
+        {
+            std::optional<uint32_t> five;
+            if (entrant.gained5)
+                five = static_cast<uint32_t>(std::min(std::round(*entrant.gained5), double(UINT32_MAX)));
+            lines.push_back(FormatXpStim({ entrant.member, entrant.level,
+                                           static_cast<uint32_t>(std::min<uint64_t>(entrant.gained, UINT32_MAX)), five,
+                                           entrant.needed, entrant.deadKills, Paid() }));
+        }
     lines.push_back(FormatMech(instance, mech, plansShared));
     return lines;
 }
