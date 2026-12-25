@@ -1499,7 +1499,7 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
   `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
   `stuck`, `no_path`, `unsearched`, or `none` when none was ever heard, which means its trigger never ran or no run was
-  open to take it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast).
+  open to take it; a victim is inside the bots' 13 yd zone, so `stay` means its trigger did not run during that cast).
   Round 2 (the dojo's patch 0007 on playerbots 0100): `no_path`, the bot was free to run but its escape search found no
   checked way out; `unsearched`, it was free to run but never searched in the cast (it came into reach later, with no
   root dropping); in both the old step-out ran. A bot within a yard of its escape spot reads `go`. Round 2's go-hits
@@ -1589,15 +1589,19 @@ A run recorded before these lines and fields existed judges differently today, n
 runs, some bars that passed or failed then give `no data` now, for want of fields they never wrote.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
-bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;
-`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so
-`run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
-`stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
+bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 13 yd 2D since 0109 (`Dojo::Brc::BotDangerYards`, which
+`test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so `run_bots` and `stuck_bots` compare with
+`in_danger`, not with `in_reach`. It has moved twice, so the three counts of two runs compare only at the same zone. The
+`dojo_brc_skull` and `dojo_brc_romogg` lines carry it as `danger_yd=13`; without that field they counted to 17 yd (round
+2 on, PM ruling 2026-12-23) or to 16 (rounds 0 and 1). Both moves were registered before any run with them.
 Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
-`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`. Its `ms=` is read before any live
-release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's total (the lines
-sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in first (a release
-check, not a gate bar).
+`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`, and since 0109 why the others were
+refused (`no_path`, `lava`, `level`, `short`), how far from him the bot stood (`from_yd`), the spot it chose (`to`,
+`to_yd` from him), the way there and its part in the blast (`way_yd`, `blast_yd`; -1 with no way), whether that is
+another way than the shortest (`changed`) and what the shortest would have cost (`shortest_blast_yd`). Its `ms=` is
+read before any live release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's
+total (the lines sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in
+first (a release check, not a gate bar).
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 

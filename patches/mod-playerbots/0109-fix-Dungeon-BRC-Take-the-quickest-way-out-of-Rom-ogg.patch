@@ -1,52 +1,164 @@
-From b1594d859c8f32935830264cb7cafe45f4193b8b Mon Sep 17 00:00:00 2001
+From 044625240f3125c1e7f0e3f8b64a38bbc4486f49 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:18:41 -0500
+Date: Fri, 25 Dec 2026 01:20:20 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Take the quickest way out of Rom'ogg's
  blast
 
-Stub: the names patch 0109's tests use, with today's behaviour.
 ---
- src/Ai/Dungeon/BRC/BRCRules.h | 34 +++++++++++++++++++++++++++++-----
- src/PlayerbotAIConfig.cpp     |  1 +
- src/PlayerbotAIConfig.h       |  1 +
- 3 files changed, 31 insertions(+), 5 deletions(-)
+ conf/playerbots.conf.dist          |   4 +
+ src/Ai/Dungeon/BRC/BRCActions.cpp  |   2 +-
+ src/Ai/Dungeon/BRC/BRCRules.h      | 169 ++++++++++++++++++++++++-----
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp |  42 +++++--
+ src/PlayerbotAIConfig.cpp          |   1 +
+ src/PlayerbotAIConfig.h            |   1 +
+ 6 files changed, 180 insertions(+), 39 deletions(-)
 
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index 5f1c741b..a1e631fb 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -536,6 +536,10 @@ Playerbots.TocWormSupport = 1
+ # stands still or gets nowhere. 0 turns both off. Default: 1.
+ Playerbots.BrcSkullcrackerKeepRunning = 1
+ 
++# Blackrock Caverns, The Skullcracker: a free bot takes the way out with the least time in the blast (12 yd), and may
++# stop at 14 yd when its way to 17 yd and more takes longer. 0 takes the shortest way to 17 yd or more.
++Playerbots.BrcSkullcrackerQuickestWay = 1
++
+ # Opt-in Malygos drake positioning/rotation and human-led Flame Leviathan vehicles.
+ # Uses normal boarding and spell costs; never moves the human or skips a boss.
+ Playerbots.RaidVehicleSupport = 0
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index ac36243a..47d2acf7 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -22,7 +22,7 @@ using namespace EncounterHelpers;
+ 
+ namespace
+ {
+-float const SKULLCRACKER_RUN = BrcRules::SKULLCRACKER_RUN;  // a yard past the 17 the trigger asks for
++float const SKULLCRACKER_RUN = BrcRules::SKULLCRACKER_RUN;  // a yard past the zone the trigger asks for
+ float const LAVA_RUN = 8.0f;
+ float const BEAUTY_SPREAD = 8.0f;
+ float const SHADOW_RUN = 12.0f;
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 0d5eec51..6134d3a9 100644
+index 0d5eec51..4dad3f0f 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
-@@ -157,6 +157,7 @@ inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && pl
- // yard past that.
- constexpr float SKULLCRACKER_SAFE = 17.0f;
- constexpr float SKULLCRACKER_RUN = SKULLCRACKER_SAFE + 1.0f;
+@@ -11,11 +11,13 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
++#include <limits>
+ #include <map>
+ #include <mutex>
+ #include <set>
+ #include <string>
+ #include <unordered_set>
++#include <utility>
+ #include <vector>
+ 
+ // Blackrock Caverns' decisions that need no game objects, so a plain C++ test can check them.
+@@ -153,9 +155,10 @@ inline bool Reaches(Point wanted, Point got) { return Distance(wanted, got) <= S
+ inline bool HoldsKarsh(bool tanksKarsh, MovePlan plan) { return tanksKarsh && plan != MovePlan::Stuck; }
+ 
+ // Rom'ogg's Chains of Woe: a chain roots everyone near it, and The Skullcracker lands on whoever is still in reach.
+-// A free bot within SKULLCRACKER_SAFE of him while he casts it runs: the blow reaches 12 yd. The old step-out goes a
+-// yard past that.
+-constexpr float SKULLCRACKER_SAFE = 17.0f;
++// The blow reaches 12 yd, centre to centre: the core adds a target's size only for a player's side. A free bot within
++// SKULLCRACKER_SAFE of him while he casts it runs. The old step-out goes a yard past that.
 +constexpr float SKULLCRACKER_REACH = 12.0f;
++constexpr float SKULLCRACKER_SAFE = 13.0f;
+ constexpr float SKULLCRACKER_RUN = SKULLCRACKER_SAFE + 1.0f;
  // The game's class ids (SharedDefines' Classes); BRCTriggers.cpp asserts them against the real enum.
  enum class ClassId : std::uint8_t
- {
-@@ -348,6 +349,13 @@ inline std::vector<Point> EscapeCandidates(Point romogg, Point bot)
-     return candidates;
+@@ -331,21 +334,60 @@ inline HealerGuard& HealerGuards()
+     return guards;
  }
  
+-// The Skullcracker's escape. A free bot in its reach goes to the nearest navmesh-reachable spot on rings of 17, 19 and
+-// 21 yd around Rom'ogg, every 22.5 degrees: 48 candidates, tried nearest the bot first, each on a path of its own. The
+-// search stops after ESCAPE_ENOUGH valid paths, or once all 48 are tried, and the shortest valid path wins.
++// The Skullcracker's escape. A free bot in its zone goes to a navmesh-reachable spot on rings of 17, 19 and 21 yd
++// around Rom'ogg, every 22.5 degrees: 48 candidates, tried nearest the bot first, each on a path of its own. Which one
++// it takes: ChooseQuickEscape, or ChooseEscape with patch 0109 switched off.
++constexpr float ESCAPE_RING = 17.0f;
+ constexpr int ESCAPE_BEARINGS = 16;
+ constexpr int ESCAPE_ENOUGH = 8;
++// Patch 0109: 16 more spots on a close ring, for a bot whose way to the others takes longer. A bot is there within
++// SPOT_SLACK, so it stands out of the zone. Ways that differ by ESCAPE_TIE or less take the same time in the blast.
 +constexpr float ESCAPE_CLOSE_RING = 14.0f;
 +constexpr float ESCAPE_TIE = 0.5f;
-+
-+inline std::vector<Point> EscapeCloseCandidates(Point /*romogg*/, Point /*bot*/) { return {}; }
-+
-+inline float YardsInBlast(Point /*romogg*/, std::vector<Point> const& /*way*/) { return 0.0f; }
-+
- // What the navmesh says of the way to a candidate.
- struct EscapePath
+ 
+-inline std::vector<Point> EscapeCandidates(Point romogg, Point bot)
++inline std::vector<Point> SpotsOnRings(Point romogg, Point bot, std::vector<float> const& rings)
  {
-@@ -357,6 +365,7 @@ struct EscapePath
+-    std::vector<Point> candidates;
+-    for (float ring : { SKULLCRACKER_SAFE, SKULLCRACKER_SAFE + 2.0f, SKULLCRACKER_SAFE + 4.0f })
++    std::vector<Point> spots;
++    for (float ring : rings)
+         for (int bearing = 0; bearing < ESCAPE_BEARINGS; ++bearing)
+-            candidates.push_back(Around(romogg, HALF_TURN * 2 * bearing / ESCAPE_BEARINGS, ring));
+-    std::stable_sort(candidates.begin(), candidates.end(),
++            spots.push_back(Around(romogg, HALF_TURN * 2 * bearing / ESCAPE_BEARINGS, ring));
++    std::stable_sort(spots.begin(), spots.end(),
+                      [bot](Point a, Point b) { return Distance(bot, a) < Distance(bot, b); });
+-    return candidates;
++    return spots;
++}
++
++inline std::vector<Point> EscapeCandidates(Point romogg, Point bot)
++{
++    return SpotsOnRings(romogg, bot, { ESCAPE_RING, ESCAPE_RING + 2.0f, ESCAPE_RING + 4.0f });
++}
++
++inline std::vector<Point> EscapeCloseCandidates(Point romogg, Point bot)
++{
++    return SpotsOnRings(romogg, bot, { ESCAPE_CLOSE_RING });
++}
++
++// The yards of a way until it is out of the blast for good: up to the last point where it leaves the blow's reach, all
++// of them when it ends inside, none when it never enters.
++inline float YardsInBlast(Point romogg, std::vector<Point> const& way)
++{
++    float walked = 0.0f;
++    float inside = 0.0f;
++    for (std::size_t i = 1; i < way.size(); ++i)
++    {
++        float const length = Distance(way[i - 1], way[i]);
++        if (length <= 0.0f)
++            continue;
++        // Where the line through both points leaves the reach, in yards from the first.
++        float const x = way[i - 1].x - romogg.x;
++        float const y = way[i - 1].y - romogg.y;
++        float const along = (x * (way[i].x - way[i - 1].x) + y * (way[i].y - way[i - 1].y)) / length;
++        float const root = along * along - (x * x + y * y - SKULLCRACKER_REACH * SKULLCRACKER_REACH);
++        float const leaves = root > 0.0f ? std::sqrt(root) - along : 0.0f;
++        if (leaves > 0.0f)
++            inside = walked + (std::min)(leaves, length);
++        walked += length;
++    }
++    return inside;
+ }
+ 
+ // What the navmesh says of the way to a candidate.
+@@ -357,6 +399,7 @@ struct EscapePath
      float length;
      bool level;   // the candidate is on the bot's level, and the path ends on its floor (Level)
      float floor;  // the floor's height at the candidate
-+    float blast = 0.0f;
++    float blast = 0.0f;  // patch 0109: its yards in the blast (YardsInBlast)
  };
  
  // The floor at a candidate is read from ESCAPE_CLIMB above the bot's own height, so one up a ramp is found. It is on
-@@ -374,16 +383,24 @@ inline bool Level(float from, float floor, float endZ)
- // were valid.
+@@ -370,35 +413,101 @@ inline bool Level(float from, float floor, float endZ)
+     return std::fabs(floor - from) <= ESCAPE_CLIMB && std::fabs(endZ - floor) <= ESCAPE_END_HEIGHT;
+ }
+ 
+-// The candidate chosen (an index, or -1 when no path was valid) and its floor, with how many were tried and how many
+-// were valid.
++// The candidate chosen (an index, or -1 when no path was valid), its floor and its way's yards, with how many were
++// tried, how many were valid, and why the others were refused: each under its first reason.
  struct EscapeChoice
  {
 -    int index;
@@ -63,32 +175,173 @@ index 0d5eec51..6134d3a9 100644
 +    int cutShort = 0;
 +    float blast = -1.0f;
 +    float length = -1.0f;
-+    int shortest = -1;
++    int shortest = -1;  // the shortest of the first ESCAPE_ENOUGH valid ways, which 0109 may pass over
 +    float shortestBlast = -1.0f;
  };
  
++// Tries a candidate and counts it. Whether its way is valid.
++template <typename PathTo>
++inline bool TryEscape(EscapeChoice& choice, Point candidate, PathTo& pathTo, EscapePath& path)
++{
++    path = pathTo(candidate);
++    ++choice.tried;
++    int* const refused = !path.normal                        ? &choice.noPath
++                         : path.hazard                       ? &choice.lava
++                         : !path.level                       ? &choice.offLevel
++                         : !Reaches(candidate, path.end)     ? &choice.cutShort
++                                                             : nullptr;
++    ++(refused ? *refused : choice.valid);
++    return !refused;
++}
++
++inline void Take(EscapeChoice& choice, int index, EscapePath const& path)
++{
++    choice.index = index;
++    choice.floor = path.floor;
++    choice.blast = path.blast;
++    choice.length = path.length;
++}
++
++// Before patch 0109, and with it switched off: the shortest of the first ESCAPE_ENOUGH valid ways.
  template <typename PathTo>
  inline EscapeChoice ChooseEscape(std::vector<Point> const& candidates, PathTo pathTo)
  {
 -    EscapeChoice choice{ -1, 0, 0, 0.0f };
+-    float shortest = 0.0f;
 +    EscapeChoice choice;
-     float shortest = 0.0f;
++    EscapePath path{};
      for (std::size_t i = 0; i < candidates.size() && choice.valid < ESCAPE_ENOUGH; ++i)
++        if (TryEscape(choice, candidates[i], pathTo, path) && (choice.index < 0 || path.length < choice.length))
++            Take(choice, static_cast<int>(i), path);
++    choice.shortest = choice.index;
++    choice.shortestBlast = choice.blast;
++    return choice;
++}
++
++// Patch 0109: the way with the least time in the blast, whether or not that is quick enough. The first `usual`
++// candidates lie farther out than the rest, the close ones. A way is as quick as can be within ESCAPE_TIE of
++// `straight`, the yards straight out; the search stops there, among the usual ones after ESCAPE_ENOUGH valid ways as
++// before. The close ones are tried only when no usual way is that quick, and one wins only by more than ESCAPE_TIE.
++// Among ways that take the same time, the shortest.
++template <typename PathTo>
++inline EscapeChoice ChooseQuickEscape(std::vector<Point> const& candidates, std::size_t usual, float straight,
++                                      PathTo pathTo)
++{
++    float const quick = (std::max)(straight, 0.0f) + ESCAPE_TIE;
++    EscapeChoice choice;
++    std::vector<std::pair<int, EscapePath>> valid[2];  // the usual ones, the close ones
++    float least[2] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
++    EscapePath path{};
++    auto const tryOne = [&](std::size_t i, int ring)
++    {
++        if (!TryEscape(choice, candidates[i], pathTo, path))
++            return;
++        valid[ring].push_back({ static_cast<int>(i), path });
++        least[ring] = (std::min)(least[ring], path.blast);
++    };
++    float shortest = 0.0f;
++    for (std::size_t i = 0; i < usual && (choice.valid < ESCAPE_ENOUGH || least[0] > quick); ++i)
      {
-@@ -402,6 +419,13 @@ inline EscapeChoice ChooseEscape(std::vector<Point> const& candidates, PathTo pa
+-        EscapePath const path = pathTo(candidates[i]);
+-        ++choice.tried;
+-        if (!path.normal || path.hazard || !path.level || !Reaches(candidates[i], path.end))
++        int const before = choice.valid;
++        tryOne(i, 0);
++        if (choice.valid == before || choice.valid > ESCAPE_ENOUGH ||
++            (choice.shortest >= 0 && path.length >= shortest))
+             continue;
+-        ++choice.valid;
+-        if (choice.index < 0 || path.length < shortest)
+-        {
+-            choice.index = static_cast<int>(i);
+-            choice.floor = path.floor;
+-            shortest = path.length;
+-        }
++        choice.shortest = static_cast<int>(i);
++        choice.shortestBlast = path.blast;
++        shortest = path.length;
+     }
++    if (least[0] > quick)
++        for (std::size_t i = usual; i < candidates.size() && least[1] > quick; ++i)
++            tryOne(i, 1);
++    int const ring = !valid[1].empty() && (valid[0].empty() || least[1] < least[0] - ESCAPE_TIE) ? 1 : 0;
++    for (auto const& [index, way] : valid[ring])
++        if (way.blast <= least[ring] + ESCAPE_TIE && (choice.index < 0 || way.length < choice.length))
++            Take(choice, index, way);
      return choice;
  }
  
-+template <typename PathTo>
-+inline EscapeChoice ChooseQuickEscape(std::vector<Point> const& candidates, std::size_t /*usual*/, float /*straight*/,
-+                                      PathTo pathTo)
-+{
-+    return ChooseEscape(candidates, pathTo);
-+}
-+
- // A bot's escape from one cast: where it goes, on the ground there, or nowhere checked.
- struct Escape
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index befe603b..283b959c 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -29,7 +29,7 @@ namespace
+ float const BOSS_RANGE = 100.0f;
+ float const CHAIN_RANGE = 40.0f;
+ float const CHAIN_NEAR_ROMOGG = 60.0f;  // where his Chains of Woe raises one, in front of him
+-float const SKULLCRACKER_SAFE = BrcRules::SKULLCRACKER_SAFE;  // 17 yd: the blow reaches 12
++float const SKULLCRACKER_SAFE = BrcRules::SKULLCRACKER_SAFE;  // 13 yd: the blow reaches 12
+ float const ZEALOT_RANGE = 60.0f;
+ float const STALKER_RANGE = 100.0f;     // as mod-leeroy's Corla picks a beam's source
+ float const POST_REACHED = 1.0f;
+@@ -544,15 +544,35 @@ BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point sp
+     return way;
+ }
+ 
+-// One search: the candidates nearest first, at most 48 paths, logged with its time (ids and ms only).
++// One search: the candidates nearest first, at most 64 paths (48 with patch 0109 off), logged with its time, the
++// refusals by reason, the spot it chose, and what the shortest way would have cost.
+ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
  {
+     auto const started = std::chrono::steady_clock::now();
+-    std::vector<BrcRules::Point> const candidates = BrcRules::EscapeCandidates(
+-        { romogg->GetPositionX(), romogg->GetPositionY() }, { bot->GetPositionX(), bot->GetPositionY() });
++    BrcRules::Point const him{ romogg->GetPositionX(), romogg->GetPositionY() };
++    BrcRules::Point const from{ bot->GetPositionX(), bot->GetPositionY() };
++    std::vector<BrcRules::Point> candidates = BrcRules::EscapeCandidates(him, from);
++    std::size_t const usual = candidates.size();
+     PathGenerator path(bot);
+-    BrcRules::EscapeChoice const choice =
+-        BrcRules::ChooseEscape(candidates, [bot, &path](BrcRules::Point spot) { return PathTo(bot, path, spot); });
++    auto const wayTo = [bot, &path, him](BrcRules::Point spot)
++    {
++        BrcRules::EscapePath way = PathTo(bot, path, spot);
++        std::vector<BrcRules::Point> points;
++        for (G3D::Vector3 const& point : path.GetPath())
++            points.push_back({ point.x, point.y });
++        way.blast = BrcRules::YardsInBlast(him, points);
++        return way;
++    };
++    float const distance = BrcRules::Distance(him, from);
++    BrcRules::EscapeChoice choice;
++    if (sPlayerbotAIConfig.BrcSkullcrackerQuickestWay)
++    {
++        std::vector<BrcRules::Point> const close = BrcRules::EscapeCloseCandidates(him, from);
++        candidates.insert(candidates.end(), close.begin(), close.end());
++        choice = BrcRules::ChooseQuickEscape(candidates, usual, BrcRules::SKULLCRACKER_REACH - distance, wayTo);
++    }
++    else
++        choice = BrcRules::ChooseEscape(candidates, wayTo);
+     BrcRules::Escape escape;
+     if (choice.index >= 0)
+     {
+@@ -561,8 +581,14 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+         escape.z = choice.floor;
+     }
+     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+-    LOG_INFO("playerbots", "brc_escape_search instance={} bot={} cast={} tried={} valid={} ms={:.2f}",
+-             romogg->GetInstanceId(), bot->GetGUID().GetCounter(), cast, choice.tried, choice.valid, ms);
++    LOG_INFO("playerbots",
++             "brc_escape_search instance={} bot={} cast={} tried={} valid={} ms={:.2f} no_path={} lava={} level={} "
++             "short={} from_yd={:.2f} to={:.2f},{:.2f} to_yd={:.2f} way_yd={:.2f} blast_yd={:.2f} changed={} "
++             "shortest_blast_yd={:.2f}",
++             romogg->GetInstanceId(), bot->GetGUID().GetCounter(), cast, choice.tried, choice.valid, ms, choice.noPath,
++             choice.lava, choice.offLevel, choice.cutShort, distance, escape.to.x, escape.to.y,
++             escape.found ? BrcRules::Distance(him, escape.to) : -1.0f, choice.length, choice.blast,
++             choice.index != choice.shortest ? 1 : 0, choice.shortestBlast);
+     return escape;
+ }
+ }  // namespace
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
 index ee782b30..50c145c4 100644
 --- a/src/PlayerbotAIConfig.cpp

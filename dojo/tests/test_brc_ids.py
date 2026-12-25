@@ -112,7 +112,8 @@ class BrcIdsTest(unittest.TestCase):
         self.assertEqual([int(v) for v in found], [brc.XP_LEVEL])
 
     def test_the_bots_danger_zone_is_the_strategy_s(self):
-        # 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs).
+        # 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs), 0109 to 13 (PM ruling
+        # 2026-12-25, before any run with it).
         found = re.findall(r"inline constexpr float BotDangerYards = (\d+)\.0f;", LIB.read_text(encoding="utf-8"))
         self.assertEqual([int(v) for v in found], [latest_value("SKULLCRACKER_SAFE")])
 
