@@ -273,6 +273,10 @@ DOJO_TEST(TottRunHasNoLineForABossDoneAsItOpened)
     CHECK_EQ(TottFight(run.Tick(next, {}, 5000)),
              std::string("dojo_tott_fight boss=ulthok pull=1 result=kill ms=3000 tank_loss_pct_s=0.00"));
     CHECK_EQ(MechOf(run, 6000).at("done_mask"), std::string("3"));
+
+    Run unread(TottInstance);  // its map unloads before a tick: the entry is all it read
+    unread.Baseline(Only(Boss::Nazjar, Enc::Done), 0, 0);
+    CHECK_EQ(MechOf(unread, 500).at("done_mask"), std::string("1"));
 }
 
 // A boss a stimulus or a stage sets done before the first tick, without a fight: no line, and no count but the mask's.
