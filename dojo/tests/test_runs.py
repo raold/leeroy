@@ -175,6 +175,23 @@ class HarnessKillTest(unittest.TestCase):
                 for run, instance in zip(self.paired([*tott_span(7), line, *tott_span(8)]), (7, 8)):
                     self.assert_struck(run, instance)
 
+    def test_a_torn_or_glued_harness_line_may_be_any_run_s(self):
+        """Cut inside its number, instance 78 reads as 7 (#808's review, M-2). Only a line that is whole up to a known
+        state is taken at its word."""
+        whole = killat(78)
+        cut = whole.index("instance=78") + len("instance=7")
+        for name, line in {"cut inside the number": whole[:cut], "cut after the number": whole[:cut + 1],
+                           "cut inside the state": whole[:whole.index("strike") + 3],
+                           "an unknown state": killat(78, "sleeping"), "glued to a line's end": "pool=900" + whole,
+                           "a line glued to it": whole.replace("dojo_killat ", "dojo_killatdojo_brc_pool "),
+                           "two of them": whole + " " + killat(7), "nothing but the word": "x_dojo_killat"}.items():
+            with self.subTest(name):
+                for run, instance in zip(self.paired([*tott_span(7), line, *tott_span(8)]), (7, 8)):
+                    self.assert_struck(run, instance)
+        struck, other = self.paired([*tott_span(7), "2026-12-24 20:00:00 " + killat(7), *tott_span(8)])
+        self.assert_struck(struck, 7)
+        self.assert_whole(other, 8)
+
     def test_a_record_that_names_no_instance_may_be_the_struck_one(self):
         nameless, = runs.pair(runs.spans([*tott_span(7), killat(7)], TOTT), [{"runId": "r1"}])
         self.assertEqual((nameless.record, nameless.no_lines), (None, "record: no instance, the harness killed a member"))
