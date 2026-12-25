@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 19:03:24 -0500
+Subject: [PATCH] Start a test run at Throne of the Tides' Ghur'sha or Ozumat
+
+No party has beaten Erunak and Ghur'sha in the dojo, and none has met Ozumat, so a full run says little about either. Two
+scenario rows of "tott" now start a party in front of one of them and skip every other boss.
+
+A scenario only skips: the defense system stays unused and the sentries live, so the tentacles across both halls and door
+4 stay shut. Ghur'sha's start is past the south tentacle, Ozumat's behind door 4, on his platform.
+---
+ t/TestTestDungeonRegistry.cpp | 41 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/t/TestTestDungeonRegistry.cpp b/t/TestTestDungeonRegistry.cpp
+index 97dea79..8c09cfd 100644
+--- a/t/TestTestDungeonRegistry.cpp
++++ b/t/TestTestDungeonRegistry.cpp
+@@ -11,6 +11,8 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
+ #include "TestRun/DcTestDungeonRegistry.h"
+ #include "TestRun/DcTestGearTiers.h"
+ 
+@@ -442,3 +444,42 @@ TEST(DcTestDungeonRegistryTest, BlackrockCavernsHasAStartBeforeEachLaterBoss)
+         placed.push_back(row);
+     }
+ }
++
++// Throne of the Tides' later starts. Doors shut off the way to both bosses until the defense system is used and the four
++// sentries are dead. A run that starts here does neither, so each start is past them, by more than dc's door band.
++TEST(DcTestDungeonRegistryTest, ThroneOfTheTidesHasAStartAtGhurshaAndAtOzumatPastTheShutDoors)
++{
++    using namespace DcThroneOfTheTides;
++    constexpr float SOUTH_TENTACLE_Y = 685.567f;    // 208302, across the hall to Ghur'sha
++    constexpr float DOOR_FOUR_X = -211.609f;        // 204341, before Neptulon's platform
++
++    Row const* const tott = Find("tott");
++    ASSERT_NE(tott, nullptr);
++    EXPECT_EQ(Find("643"), tott);
++    std::vector<Row const*> placed = { tott };
++    std::vector<std::pair<char const*, std::uint32_t>> const starts = { { "tott-ghursha", NPC_GHURSHA },
++        { "tott-ozumat", NPC_OZUMAT } };
++    for (auto const& [token, boss] : starts)
++    {
++        Row const* const row = Find(token);
++        ASSERT_NE(row, nullptr) << token;
++        EXPECT_TRUE(IsScenario(*row)) << token;
++        EXPECT_STREQ(row->scenarioOf, "tott") << token;
++        EXPECT_EQ(row->mapId, 643u) << token;
++        EXPECT_EQ(row->recommendedLevel, tott->recommendedLevel) << token;
++        EXPECT_EQ(row->focusEntries, std::vector<std::uint32_t>{ boss }) << token;
++        EXPECT_FALSE(row->success.IsSet()) << token;  // the boss's own done ends it
++        EXPECT_EQ(row->overallTimeoutS, 1800u) << token;
++        EXPECT_EQ(row->noProgressS, 600u) << token;
++        for (Row const* const other : placed)
++            EXPECT_GT(std::hypot(row->x - other->x, row->y - other->y), 50.0f) << token << " and " << other->token;
++        placed.push_back(row);
++    }
++
++    Row const* const ghursha = placed[1];
++    EXPECT_LT(ghursha->y, SOUTH_TENTACLE_Y - DC_DOOR_BAND);
++    Row const* const ozumat = placed[2];
++    EXPECT_GT(ozumat->x, DOOR_FOUR_X + DC_DOOR_BAND);
++    // Neptulon's gossip is due from the start on.
++    EXPECT_LT(std::hypot(ozumat->x - NEPTULON_X, ozumat->y - NEPTULON_Y), NEPTULON_DUE_RANGE);
++}
