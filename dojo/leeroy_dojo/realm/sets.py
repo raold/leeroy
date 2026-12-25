@@ -69,7 +69,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs, tjs, tott, trace, world
+from . import basis, brc, gates, ids, mysql, offline, presence, provision, runs, tjs, tott, trace, world
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -82,6 +82,7 @@ START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
+BUILD = ("revisions", "worldserver_sha256")  # of a run's source: what makes it a run of this build
 FAULTS_IN_ROW = 2  # plans in a row that never set up a run stop the sets: a systematic fault burns no seeds
 SETUP_FAILED = "setup_failed"  # dungeon-clear's result for a run that ended before its party stood ready (FailSetup)
 # Its stages (DcTestRunJob::StageName), and whether a setup that fails there is a setup fault (PM 2026-12-24): only
@@ -787,6 +788,39 @@ def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
     return None
 
 
+def _unlike_stimuli(layout, table: Sets, checked) -> str | None:
+    """Why no set may start on what is there now: the build's stimuli ran on something else. A later commit's sets
+    (basis.py) need stimuli from that commit, and every stimulus run of the build on the same configs, layout and rows,
+    since only the Python may have changed. The build's own need the last ones on the same rows."""
+    source, changed = checked.source, ""
+    later = source["judge"] != source["revisions"]["source"]
+
+    def of_build(report):
+        its = report["source"]
+        if report["kind"] != table.stim_kind or any(its[key] != source[key] for key in BUILD):
+            return None
+        configs = [name for name in sorted(its["configs"].keys() | source["configs"].keys())
+                   if its["configs"].get(name) != source["configs"].get(name)]
+        layouts = ["the layout"] * (its["layout_sha256"] != source["layout_sha256"])
+        names = basis.moved(report.get("rows", checked.rows), checked.rows)
+        return dict(rows=[f"rows of {names}"] if names else [], others=configs + layouts)
+
+    for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-stim-*"), key=lambda p: p.name):
+        said = _said(folder, "report.json", of_build)
+        if said is None or "unread" in said:
+            continue
+        names = ", ".join((said["others"] if later else []) + said["rows"])
+        changed = f"{names} changed since {folder.name}" if names else ""
+        if later and changed:
+            return (f"{changed}: the Python of a later commit, {source['judge'][:8]}, judges a build only as it was; "
+                    "that takes a new build")
+    if stim_report(layout, table, source) is not None:
+        return None
+    if later:
+        return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
+    return changed and f"{changed}: its passes don't count, and all stimuli run again before a set starts"
+
+
 def _said(folder: Path, file: str, take) -> dict | None:
     """What `take` finds in a folder's JSON file, or why it cannot be read: a list for the reader costs no verdict."""
     try:
@@ -1110,7 +1144,8 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
         void_error = str(error)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
                   sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
-                  left=_left(table, state), paused=None, void_error=void_error)
+                  left=_left(table, state), paused=None, void_error=void_error,
+                  judged_by=basis.named(state["source"]["revisions"]["source"]))
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     if report["left"]:
@@ -1135,6 +1170,7 @@ class Checked:
     source: object
     sql: dict
     cap: int
+    rows: dict  # each table's checksum (basis.read)
 
 
 def check(layout, table: Sets) -> Checked:
@@ -1150,14 +1186,14 @@ def check(layout, table: Sets) -> Checked:
         raise LayoutError(str(error)) from None
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
-    source = raids.provenance(layout)
+    source, rows = basis.read(layout)
     if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
     if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} layers: " + ", ".join(absent)
                           + "; sql-load them first")
-    return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout))
+    return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout), rows)
 
 
 class Sessions:
@@ -1181,6 +1217,7 @@ class Sessions:
 
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
+        basis.hold(self.layout, self.state["rows"])
         if stopped := presence.owner_offline(self.layout, self.log, label=self.label):
             return stopped
         provision.ensure_accounts(self.layout, provision.DRIVER_ACCOUNT, log=self.log)
@@ -1215,8 +1252,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
     if resume:
         out = Path(resume)
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        if state.get("kind") == f"dojo-{table.key}-sets" and (
+                names := basis.moved(state.get("rows", checked.rows), checked.rows)):
+            raise LayoutError(f"rows of {names} changed since the run began; start a new one")
         if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
-            raise LayoutError("the run to resume was another dungeon's or another build's; start a new one")
+            raise LayoutError("the run to resume was another dungeon's, another build's or another commit's; start a "
+                              "new one")
         _refuse_other_seeds(table, state)
         if seeds is not None and partial != state.get("partial"):
             raise LayoutError(f"the run began with --seeds {state.get('partial') or 'none (every seed)'}; resume it "
@@ -1245,12 +1286,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         _settle(layout, out, state, table)
         _save(out, state)
     else:
-        if why := _wait_for_stimuli(layout, table, dict(source=source)):
+        if why := _wait_for_stimuli(layout, table, dict(source=source)) or _unlike_stimuli(layout, table, checked):
             raise LayoutError(why)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
-        state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
+        state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap, rows=checked.rows,
                      overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table), sessions=[],
                      runs=[], faults=[], inflight=None)
         if partial is not None:
@@ -1258,7 +1299,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
                   preflight=checked.preflight, overlay=state["overlay"], mode=state["mode"], paused=None,
-                  void_error=None)
+                  void_error=None, judged_by=source["judge"])
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)

@@ -663,7 +663,7 @@ class RunHarness(unittest.TestCase):
             preflight=patch.object(stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(stim.mysql, "verify_identity"),
             client=patch.object(stim.mysql, "Client"),
-            source=patch.object(basis, "source", return_value=dict(revisions={})),
+            source=patch.object(basis, "read", return_value=(dict(revisions={}), {})),
             rows=patch.object(basis, "rows", return_value={}),
             accounts=patch.object(stim.offline, "_fixture_accounts"),
             fixture=patch.object(stim.offline, "prepare_fixture", side_effect=self.prepare),

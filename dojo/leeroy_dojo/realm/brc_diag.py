@@ -1400,7 +1400,8 @@ def _state(out: Path) -> dict:
 def _resumed(layout, out: Path, checked: sets.Checked) -> dict:
     state = _state(out)
     if state.get("source") != checked.source:
-        raise LayoutError("the diagnosis to resume is another build's; start a new one (--report still reads it)")
+        raise LayoutError("the diagnosis to resume is another build's or another commit's, or its rows changed; start "
+                          "a new one (--report still reads it)")
     now = dict(sql=checked.sql, cap=checked.cap, overlay=layout.rules_overlay)
     if changed := [name for name, value in now.items() if state.get(name) != value]:
         raise LayoutError(f"the realm's {', '.join(changed)} changed since the run began; start a new one")
@@ -1487,7 +1488,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         state = _resumed(layout, out, checked)
     else:
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-brc-diag-" + uuid.uuid4().hex[:8])
-        state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap,
+        state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap, rows=checked.rows,
                      overlay=layout.rules_overlay, sessions=[], runs=[], faults=[], inflight=None)
     _follow_at(state, follow)
     rulings = read_rulings(out)

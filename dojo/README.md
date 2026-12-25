@@ -2530,8 +2530,8 @@ runner holds the realm between runs:
   them, `--resume` keeps them before its first boot, but only if that session's boot log still heads `Server.log`
   (otherwise they are another world's, and the session records them as lost).
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
-  `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
-  `MaxPlayerLevel`. `--only A`
+  `--resume <run dir>` goes on with what is left, refused under another build, another commit's Python, changed rows,
+  other `--sql-out` files or another `MaxPlayerLevel`. `--only A`
   (or B, S5; repeatable; a set the table lacks is refused) runs some sets now and leaves the rest for a resume.
 - **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
   named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for
@@ -2570,6 +2570,28 @@ kept before the judge runs, so one that raises can't lead to another. Every judg
 `attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
 keys, and every other set folder with its runs, faults, stop and gates, each with its voids. A folder that can't be
 read is named as such.
+Rows and a later commit's Python (PM, 2026-12-24; `basis.py`). A run's `source` names, beside its build and configs,
+the commit of the Python that runs it (`judge`) and one hash over the rows of the dojo world (`rows_sha256`; `rows` has
+each table's checksum), so a pass counts only on the same ones. The rows are read before every boot of the stimuli, the
+sets and the diagnosis; a run whose rows changed stops there and names the tables. No set starts on other rows than the
+build's last stimuli ran on: all stimuli run again. Two tables are left out by name, since the server writes them itself
+(`SERVER_WRITES`): `version`, at every boot, and `updates`, the updater's list; what an update changed shows in the
+other tables. New updates that a build's first boot applies are changed rows too, so let that boot be the provisioning's
+(`schema-build`), not the stimuli's.
+The judges aren't in the binary, so a merged change to them needs no new build, and a native merge after the build holds
+up nothing. A judge's checkout is the build commit's tree with only `dojo/` from a commit of main:
+```bash
+git worktree add --detach <dir> <build commit> && cd <dir>
+git rm -rq dojo && git checkout <main commit> -- dojo && git commit -qm "Judge: <main commit>"
+```
+Run every command from there; the layout's `source` stays where it was built. The realm refuses it unless that commit is
+on `origin/main` as last fetched and follows the build's, `dojo/` is that commit's, everything else is the build's and
+nothing is uncommitted. All stimuli run again from it, and its sets start only on the configs, the layout (with its
+overlay) and the rows that every stimulus run of the build had; anything else takes a new build. The report names both
+commits in its `source`, and `judged_by` is the commit that judged it, by `--judge` later too (there with `-dirty` after
+a checkout's own commit if it held changes). What the build's scripts and the layout give is read from the layout's
+`source`; what the Python expects of the binary's lines isn't checked, so a person reads the merges between the two
+commits that touch both `dojo/leeroy_dojo` and `modules/`, `patches/` or `scripts/dojo`.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
@@ -2672,7 +2694,7 @@ read is named.
 cut by something no hook could see, and the report says that rather than choosing.
 
 The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
-`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Only three things
+`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build and rows, from the same commit. Only three things
 run twice: a plan that never launched, a try the guard paused, and a follower check that read "no data", by
 `--follow-again`. Ctrl+C stops the world and writes the report. A runner that is killed leaves its world running:
 `realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing

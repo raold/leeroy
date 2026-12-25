@@ -19,8 +19,10 @@ class CommitsTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)
         self.tree = Path(temp.name)
-        self.git("init", "-q")
-        self.build = self.commit("modules/a.cpp", "patches/0001.patch", "scripts/dojo/rules.json", "dojo/judge.py")
+        self.git("init", "-q", "-b", "main")
+        self.build = self.commit("modules/a.cpp", "patches/0001.patch", "scripts/dojo/rules.json", "scripts/other.sh",
+                                 "dojo/judge.py", "dojo/old.py")
+        self.git("update-ref", "refs/remotes/origin/main", self.build)
         where = patch.object(basis, "TREE", self.tree)
         where.start()
         self.addCleanup(where.stop)
@@ -40,51 +42,103 @@ class CommitsTest(unittest.TestCase):
     def judge(self, build=None):
         """The build's source as a run keeps it, from this checkout's Python."""
         found = dict(revisions=dict(source=build or self.build, core="k"), worldserver_sha256="w")
-        with patch.object(basis.raids, "provenance", return_value=dict(found)):
-            got = basis.source("layout")
+        with patch.object(basis.raids, "provenance", return_value=dict(found)), \
+                patch.object(basis, "rows", return_value=dict(creature="1")):
+            got, tables = basis.read("layout")
         self.assertEqual({key: got[key] for key in found}, found)  # nothing of the build's own changes
-        self.assertEqual(set(got) - set(found), {"judge"})
+        self.assertEqual((set(got) - set(found), tables), ({"judge", "rows_sha256"}, dict(creature="1")))
         return got["judge"]
+
+    def main(self, *names, **kw):
+        """A commit on main after the build's, native changes and all."""
+        self.git("checkout", "-q", "main")
+        made = self.commit(*names, **kw)
+        self.git("update-ref", "refs/remotes/origin/main", made)
+        return made
+
+    def judges(self, main, *also, says=None, build=None):
+        """The judge's checkout as dojo/README.md makes it: the build's tree with dojo/ from `main`."""
+        self.git("checkout", "-q", "--detach", build or self.build)
+        self.git("rm", "-rq", "dojo")
+        self.git("checkout", main, "--", "dojo")
+        for name in also:
+            (self.tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.tree / name).write_text("also", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", f"Judge: {main}" if says is None else says)
+
+    def refused(self, why, **kw):
+        with self.assertRaisesRegex(LayoutError, why):
+            self.judge(**kw)
 
     def test_the_builds_own_commit_judges_it(self):
         self.assertEqual(self.judge(), self.build)
 
-    def test_a_later_commit_that_changed_only_the_python_is_named_beside_the_builds(self):
-        later = self.commit("dojo/judge.py", "scripts/ac-server.sh", "docs/modules/a.md", text="y")
+    def test_the_builds_tree_with_a_later_mains_dojo_is_named_by_that_commit(self):
+        """Native merges in between don't matter: the checkout has the build's modules and patches."""
+        self.main("modules/a.cpp", "patches/0002.patch", "scripts/dojo/rules.json", text="native")
+        self.git("rm", "-q", "dojo/old.py")
+        later = self.main("dojo/judge.py", "dojo/new.py", text="later")
+        self.judges(later)
+        self.assertFalse((self.tree / "dojo/old.py").exists())
+        self.assertEqual(self.judge(), later)
+        self.main("dojo/judge.py", text="newer still")
+        self.judges(later)
         self.assertEqual(self.judge(), later)
 
-    def test_a_later_commit_that_changed_what_the_build_was_made_from_is_refused(self):
-        for name in ("modules/a.cpp", "modules/new/b.h", "patches/0002.patch", "scripts/dojo/rules.json"):
-            with self.subTest(name):
-                self.git("checkout", "-q", "--detach", self.build)
-                self.commit(name, text="y")
-                self.commit("dojo/judge.py", text="z")
-                with self.assertRaisesRegex(LayoutError, f"1 file .*{name}.*new build"):
-                    self.judge()
+    def test_a_later_main_as_a_whole_does_not_judge(self):
+        self.main("dojo/judge.py", text="later")
+        self.refused("neither the build's .* nor its tree with")
 
-    def test_a_file_moved_out_of_the_modules_is_a_change(self):
-        self.git("mv", "modules/a.cpp", "dojo/a.cpp")
-        self.commit()
-        with self.assertRaisesRegex(LayoutError, "modules/a.cpp"):
-            self.judge()
+    def test_a_tree_that_is_not_the_builds_with_that_dojo_is_refused_by_the_folder(self):
+        later = self.main("dojo/judge.py", "modules/a.cpp", text="later")
+        for also, folder in (("modules/a.cpp", "modules"), ("patches/0009.patch", "patches"),
+                             ("scripts/dojo/rules.json", "scripts"), ("new/file", "new"), ("dojo/judge.py", "dojo"),
+                             ("dojo/extra.py", "dojo")):
+            with self.subTest(also):
+                self.judges(later, also)
+                self.refused(f": {folder} differ")
 
-    def test_a_change_taken_back_is_none(self):
-        self.commit("modules/a.cpp", text="y")
-        later = self.commit("modules/a.cpp")
-        self.assertEqual(self.judge(), later)
+    def test_a_folder_gone_from_the_builds_tree_is_refused(self):
+        later = self.main("dojo/judge.py", text="later")
+        self.judges(later)
+        self.git("rm", "-rq", "patches")
+        self.git("commit", "-q", "-m", f"Judge: {later}")
+        self.refused(": patches differ")
 
-    def test_a_commit_that_does_not_follow_the_builds_is_refused(self):
-        beside = self.commit("dojo/judge.py", text="beside")
-        self.git("checkout", "-q", "--detach", self.build)
-        with self.assertRaisesRegex(LayoutError, "does not follow"):
-            self.judge(build=beside)
-        self.commit("dojo/judge.py", text="another")
-        with self.assertRaisesRegex(LayoutError, "does not follow"):
-            self.judge(build=beside)
+    def test_a_judge_that_is_not_on_main_is_refused(self):
+        self.git("checkout", "-q", "-b", "side", self.build)
+        side = self.commit("dojo/judge.py", text="not merged")
+        self.judges(side)
+        self.refused("is not on origin/main")
 
-    def test_a_build_commit_this_checkout_does_not_hold_is_refused(self):
-        with self.assertRaisesRegex(LayoutError, "does not hold"):
-            self.judge(build="1" * 40)
+    def test_a_judge_that_does_not_follow_the_build_is_refused(self):
+        before, self.build = self.build, self.main("dojo/judge.py", text="the build's")
+        self.main("dojo/judge.py", text="after")
+        self.judges(before)
+        self.refused("does not follow the build's")
+
+    def test_a_judge_or_a_build_this_checkout_does_not_hold_is_refused(self):
+        later = self.main("dojo/judge.py", text="later")
+        self.judges(later, says=f"Judge: {'1' * 40}")
+        self.refused("does not hold 11111111")
+        self.judges(later)
+        self.refused("does not hold 22222222", build="2" * 40)
+
+    def test_only_a_line_of_its_own_names_the_judge(self):
+        later = self.main("dojo/judge.py", text="later")
+        for says in (f"Not a Judge: {later}", f"Judge: {later[:12]}", f"Judge: {later} or so"):
+            with self.subTest(says[:14]):
+                self.judges(later, says=says)
+                self.refused("neither the build's .* nor its tree with")
+
+    def test_who_judged_is_named_even_if_it_may_not_run_the_build(self):
+        later = self.main("dojo/judge.py", text="later")
+        self.assertEqual(basis.named(self.build), later)  # `--judge` from main itself: a report's reading, no run
+        self.judges(later)
+        self.assertEqual(basis.named(self.build), later)
+        (self.tree / "dojo/judge.py").write_text("not committed", encoding="utf-8")
+        self.assertEqual(basis.named(self.build), self.git("rev-parse", "HEAD") + "-dirty")
 
     def test_changes_nobody_committed_are_refused_whatever_the_commit(self):
         for name in ("dojo/judge.py", "dojo/new.py"):
@@ -115,11 +169,13 @@ class RowsTest(unittest.TestCase):
             return [[name] for name in tables] if "information_schema" in sql else sums
 
         layout = SimpleNamespace(server=SimpleNamespace(root_cnf="x"), schemas=dict(world="dojo_world"))
-        with patch.object(basis.mysql, "Client", lambda *_: SimpleNamespace(query=lambda *a, **k: query(None, *a, **k))):
+        client = SimpleNamespace(query=lambda *a, **k: query(None, *a, **k))
+        with patch.object(basis.mysql, "Client", return_value=client):
             return basis.rows(layout), asked
 
     def test_every_base_table_of_the_world_has_its_checksum(self):
-        got, asked = self.read(["creature", "spell_dbc"], [["dojo_world.creature", "12"], ["dojo_world.spell_dbc", "0"]])
+        got, asked = self.read(["creature", "spell_dbc"],
+                               [["dojo_world.creature", "12"], ["dojo_world.spell_dbc", "0"]])
         self.assertEqual(got, dict(creature="12", spell_dbc="0"))
         self.assertIn("BASE TABLE", asked[0][0])
         self.assertIn("CHECKSUM TABLE `creature`, `spell_dbc`", asked[1][0])
@@ -131,10 +187,30 @@ class RowsTest(unittest.TestCase):
             with self.subTest(tables=tables, sums=sums), self.assertRaisesRegex(LayoutError, "checksum"):
                 self.read(tables, sums)
 
-    def test_what_changed_is_named_by_table(self):
+    def test_the_tables_the_server_writes_itself_are_left_out_by_name(self):
+        got, asked = self.read(["creature", "updates", "updates_include", "version"],
+                               [["dojo_world.creature", "1"], ["dojo_world.updates_include", "2"]])
+        self.assertEqual(set(got), {"creature", "updates_include"})
+        self.assertNotIn("`version`", asked[1][0])
+        self.assertEqual(set(basis.SERVER_WRITES), {"updates", "version"})
+        self.assertTrue(all(basis.SERVER_WRITES.values()))
+
+    def test_one_hash_stands_for_every_tables(self):
+        def hashed(tables):
+            with patch.object(basis.raids, "provenance", return_value=dict(revisions=dict(source="b"))), \
+                    patch.object(basis, "judge", return_value="c"), patch.object(basis, "rows", return_value=tables):
+                return basis.read("layout")[0]["rows_sha256"]
+        first = hashed(dict(a="1", b="2"))
+        self.assertEqual(hashed(dict(b="2", a="1")), first)
+        self.assertEqual(len({first, hashed(dict(a="2", b="1")), hashed(dict(a="1")), hashed(dict(a="1", c="2"))}), 4)
+
+    def test_a_boot_on_other_rows_is_refused_by_the_tables_names(self):
         before = dict(creature="1", gone="2", same="3")
-        self.assertEqual(basis.moved(before, dict(creature="9", new="4", same="3")), ["creature", "gone", "new"])
-        self.assertEqual(basis.moved(before, dict(before)), [])
+        with patch.object(basis, "rows", return_value=dict(creature="9", new="4", same="3")):
+            with self.assertRaisesRegex(LayoutError, "changed since the run began: creature, gone, new$"):
+                basis.hold("layout", before)
+        with patch.object(basis, "rows", return_value=dict(before)):
+            basis.hold("layout", before)
 
 
 if __name__ == "__main__":
