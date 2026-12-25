@@ -61,6 +61,19 @@
 /selfie/**/*.jpeg
 /selfie/**/*.png
 /selfie/**/*.webp
+!/picker/
+/picker/.venv/
+/picker/venv/
+/picker/.pytest_cache/
+/picker/*.egg-info/
+/picker/build/
+/picker/**/*.onnx
+/picker/**/*.safetensors
+/picker/**/*.bin
+/picker/**/*.pt
+/picker/**/spm.model
+/picker/**/*.jsonl
+!/picker/tests/fixtures/*.jsonl
 # The dojo: source only. Environments, recordings, checkpoints, models, local
 # manifests and runtime configuration stay on this machine (dojo-runtime/ and
 # dojo-data/ live next to the install root, outside this allowance).
