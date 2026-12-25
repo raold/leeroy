@@ -13,6 +13,7 @@ fixture or a boot, where it would otherwise fail at the first stimulus."""
 import contextlib
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
@@ -271,10 +272,11 @@ def named_ahead(layout, d):
 
 
 def undated(name):
-    """Why a stimulus folder of this name can't be the last, unless it begins with a date; None if it does."""
+    """Why no new run can come after a folder of this name, which sorts after the clock, if it begins with no date;
+    None if it does. Its lines count for the build as long as it is there, so it is never to be taken away."""
     if DATED.match(name):
         return None
-    return f"{name} begins with no date, so every new run would come before it by its name: take it out of runs/"
+    return f"{name} begins with no date, so every new run would come before it by its name: give it back its old name"
 
 
 def save_progress(out, report):
@@ -285,6 +287,8 @@ def save_progress(out, report):
     with contextlib.suppress(OSError):  # a file another process holds open costs no run
         written.write_text(json.dumps({key: report[key] for key in ("kind", "source", "stimuli")}, indent=2) + "\n",
                            encoding="utf-8")
+        with written.open("rb+") as kept:  # on the disk first, so that a power loss leaves one of the two whole
+            os.fsync(kept.fileno())
         written.replace(out / "progress.json")
 
 
@@ -497,11 +501,11 @@ def run(layout, d, log=print):
                                         log, d, deadline_s(d, name, arg), guard=fg_game_busy if d.live_guards else None,
                                         carry=carry if arg == PREPARED else None,
                                         began=lambda: save_progress(out, report))
+                    save_progress(out, report)  # before the guard, which may wait long for the live realm
                     if d.live_guards and (why := guards_stop(layout, log, d)):
                         guard_voids(case, why)
                         label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
                         raise world.WorldError(f"{label}: void, {why}")
-                    save_progress(out, report)
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:

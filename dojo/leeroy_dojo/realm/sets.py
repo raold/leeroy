@@ -805,7 +805,8 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
     held it or may have (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing` has
     each gate with a failing line in it; a run killed before its report still has what it kept as it went
     (stim.save_progress). `unread_lines` and `guarded_lines` are those no judge reads (_unjudged_lines), and `clearing`
-    what a person said of the unread ones, None without any or if the machine's guard held the run."""
+    what a person said of the unread ones, None without any or if the machine's guard held the run. What a run kept as
+    it went counts as unread lines too if it is there but can't be read."""
     def named(report):
         if not report["kind"] or not report["source"]:
             raise KeyError("no build")  # unreadable, as if cut short
@@ -837,6 +838,8 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
         unread_lines, guarded_lines = _unjudged_lines(report)
+        if "unread" in report and (folder / "progress.json").exists():
+            unread_lines = ["its progress.json can't be read, so nobody knows its build or what its stimuli reported"]
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
                           ours="unread" in report or report["source"] == source,
                           failing=_failing_gates(table, report.get("stimuli")), unread_lines=unread_lines,
@@ -920,11 +923,12 @@ def stim_report(layout, table: Sets, source) -> dict | None:
 
 
 def _stim_held(why: str, newest: str, latest: str, written: float) -> StimHeld:
-    """The refusal over the stimulus runs: StimUndated if the last name has no date, and StimAhead while the one named
-    last, or the one written last, is ahead of the clock, since every new run would come before it."""
-    if no_date := undated(newest):
-        return StimUndated(f"{why}; {no_date}")
+    """The refusal over the stimulus runs: StimUndated if the last name sorts after the clock and has no date, and
+    StimAhead while the one named last, or the one written last, is ahead of the clock, since every new run would come
+    before it."""
     now, dated = time.strftime(STAMP), f"{datetime.fromtimestamp(written):{STAMP}}"
+    if newest[:len(now)] > now and (no_date := undated(newest)):
+        return StimUndated(f"{why}; {no_date}")
     ahead = [f"{folder} is {how} ahead of this PC's clock ({now})"
              for folder, at, how in ((newest, newest[:len(now)], "named"), (latest, dated, f"dated {dated},"))
              if at > now]

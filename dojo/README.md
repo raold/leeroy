@@ -2555,8 +2555,8 @@ runner holds the realm between runs:
     named ahead of the PC's clock stays the last until the clock has passed that name, and one whose files are dated
     ahead leaves the last unknown until then. So a new run doesn't help, and the refusal names the folder and the clock
     instead. Nor does a stimulus run start while a folder of its dungeon is named ahead: the sets would go on with the
-    older run, however the new one ended. The clock never passes a name without a date in front (`backup-...`), so
-    there the refusals ask for the folder to be taken out of `runs/`.
+    older run, however the new one ended. The clock never passes a name such as `backup-...`, which has no date in
+    front and sorts after every date, so there the refusals ask for the folder's old name back.
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
     neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
@@ -2568,14 +2568,16 @@ runner holds the realm between runs:
     commits under another binary or configuration with `other_config`.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
-  - **A stimulus nobody could judge holds the sets too.** This concerns only a dungeon with `log_tags`: the log made the
-    stimulus void, its logs couldn't be read, or its run was killed before they were. The line it reported may be a
-    failing one, and one that began and reported nothing may have left a line in the log that nobody saw. A stimulus
-    refused at its start holds nothing, and neither does a run the guard held.
+  - **A stimulus nobody could judge holds the sets too.** In a dungeon with `log_tags` that is one the log made void,
+    one whose logs couldn't be read, or one of a run killed before they were. In a dungeon with `live_guards` it is one
+    that the runner's own guard stopped without an answer, and in any dungeon all those of a run whose `progress.json`
+    can't be read. The line it reported may be a failing one, and one that began and reported nothing may have left a
+    line in the log that nobody saw. A stimulus refused at its start holds nothing, and neither does a run the guard
+    held.
     - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
       stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
-      with or without `log_tags`, and they hold nothing. If it had no answer, nobody knows whether anything disturbed
-      the stimulus, so that one holds the sets of either dungeon.
+      with or without `log_tags`, and they hold nothing. A game is only what the check names: it says "busy" too when it
+      can't read the process list. If the guard had no answer, nobody knows whether anything disturbed the stimulus.
     - The refusal and the report's `attempts` (`unread_lines`) list what each of them reported. No set starts, and no
       report judged from then on is `ok`. One from before keeps what it says until it is judged again; a refused
       `--judge` names the runs that came since.
@@ -2590,7 +2592,9 @@ runner holds the realm between runs:
       clears a line that was judged, and it doesn't make the run sound: the stimuli still have to run again.
   - A stimulus run writes what it has to `progress.json` as each stimulus begins and ends, so one killed before its
     report still tells its failing lines and the stimulus it was in. `report.json` comes at the end only, since the
-    machine's guard takes it for the end of the run.
+    machine's guard takes it for the end of the run. If `progress.json` is there but can't be read, and no report tells
+    more, nobody knows the run's build either, so it holds the sets of every build until a person clears the run. A run
+    from before 2026-12-24 has none and holds nothing by that.
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs

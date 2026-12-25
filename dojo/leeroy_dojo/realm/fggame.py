@@ -3,17 +3,20 @@
 start a runner holds on `fg_game.py watch CAP_S` until free, and through every run it reads `fg_game.py now`: a busy
 reading stops the run, named fg_game. Unknown counts as busy: no path, a missing script, an error, a timeout or an
 answer other than the check's own. Its stdout is "0" or "1" alone (the decision goes to its stderr), and watch exits 0
-when free and 2 at its cap."""
+when free and 2 at its cap. It answers "1" as well when it can't read the process list, so only a "1" whose stderr
+names a process is a game (BUSY)."""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 ENV = "LEEROY_DOJO_FG_GAME"
 BUSY = "fg_game: busy"  # a game runs; any other reason is an answer it did not give
+NAMED = re.compile(r" busy: (?:game|library|unknown) \S")  # the check's stderr with a process it found: kind and name
 NOW_TIMEOUT_S = 60
 WATCH_SLACK_S = 60  # past the check's own cap before a watch is taken for dead
 
@@ -57,5 +60,5 @@ def now(script: Path | None, run=subprocess.run) -> str | None:
     if done.returncode == 0 and reading == "0":
         return None
     if done.returncode == 0 and reading == "1":
-        return BUSY
+        return BUSY if NAMED.search(done.stderr or "") else "fg_game: no reading (busy, but it names no process)"
     return f"fg_game: no reading (exit {done.returncode})"
