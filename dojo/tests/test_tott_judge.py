@@ -124,6 +124,23 @@ class EveryGateTest(unittest.TestCase):
         want = {name: "report" if name in ("C6", "C7") else "pass" for name in tott.ORDER}
         self.assertEqual({g.name: g.verdict for g in got}, want, shared.summary(got))
 
+    def test_the_mobs_fights_change_no_verdict(self):
+        """PM, 2026-12-24: `dojo_tott_trash` is for reading a short try. Whole or broken, no bar reads it, in a set
+        run, a stimulus or the boot."""
+        trash = [f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
+                 for event in ("join", "died", "left")] + ["dojo_tott_trash instance=7 event=join entry=x spawn="]
+        lost = dict(wipes=("ghursha",), boss_deaths={"ghursha": 5}, skip=("ozumat",))
+        for name, runs in (("won", {}), ("lost", lost)):
+            for where in ("sets", "stimuli", "boot"):
+                with self.subTest(runs=name, where=where):
+                    extra = trash if where == "sets" else ()
+                    got = gates(set_82=[run(extra=extra, **runs) for _ in range(10)],
+                                set_80=[run(level=80, extra=extra, **runs) for _ in range(5)],
+                                stimuli={k: v + trash for k, v in STIMULI.items()} if where == "stimuli" else None,
+                                boot=tott.Boot(lines=(*trash, *BOOT.lines), errors=()) if where == "boot" else BOOT)
+                    self.assertEqual(got, gates(set_82=[run(**runs) for _ in range(10)],
+                                                set_80=[run(level=80, **runs) for _ in range(5)]))
+
     def test_the_shared_judge_picks_the_dungeon(self):
         got = shared.judge("tott", [run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS,
                            COUNTS)

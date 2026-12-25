@@ -130,6 +130,8 @@ def read_record(run: Run) -> tuple[int, int, int] | None:
     rec = run.record
     if rec is None and run.crashed:
         return None
+    if rec is None and run.no_lines is not None:  # the runner took it (runs.pair) and says why
+        raise Malformed(run.no_lines)
     if not isinstance(rec, dict):
         raise Malformed("record: missing")
     killed, duration, died = rec.get("bossesKilled"), rec.get("durationS"), rec.get("deaths")
