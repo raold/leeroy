@@ -19,7 +19,8 @@ and counts only; `reason_counts` counts them without their ids.
 
 A run that `dojo killat` touched (a dojo_killat line naming its instance anywhere in the log, a failed one too: it moved
 the member) is the harness's doing, not the bots'. It gets neither its lines nor its record, so nothing in it can count,
-unless the caller says that it expects such a line. One without a usable instance may be any run's.
+unless the caller says that it expects such a line. One that isn't whole up to a known state may be torn or glued to
+another line, and its instance cut short, so it may be any run's.
 
 A crashed run has no record; the caller adds it (`Run(record=None, lines=[], crashed=True)`)."""
 
@@ -34,6 +35,7 @@ from .gates import raw as _raw
 
 SPLIT = "split: the party left the map and came back"
 KILLAT = "dojo_killat"
+KILLAT_STATES = ("placing", "strike", "struck", "failed")
 KILLED = "the harness killed a member"
 ANY = 0  # no instance has this id
 
@@ -72,13 +74,17 @@ def _boundary(line: str, tags: tuple[str, str]) -> tuple[str, int | None] | None
 
 
 def _killed(lines) -> set[int]:
-    """The instances the log's dojo_killat lines name, ANY for a line without a usable one."""
+    """The instances the log's dojo_killat lines name, ANY for a line that isn't whole: every line with the word in it
+    counts."""
     out: set[int] = set()
     for line in lines:
+        if KILLAT not in line:
+            continue
         try:
-            out.update(_usable(fields) or ANY for fields in _raw([line], KILLAT))
+            fields = next(iter(_raw([line], KILLAT)), {})
         except Malformed:
-            out.add(ANY)
+            fields = {}
+        out.add(_usable(fields) or ANY if fields.get("state") in KILLAT_STATES else ANY)
     return out
 
 
