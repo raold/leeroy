@@ -62,6 +62,11 @@ std::string Format(nlohmann::json const& c)
                             f.at("entries").get<std::vector<uint32_t>>() });
     if (kind == "flat")
         return FormatFlat(f.at("spell").get<uint32_t>(), f.at("amount").get<int32_t>());
+    if (kind == "beam")
+        return FormatBeam({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), f.at("member").get<uint64_t>(),
+                            f.at("post") == 1, f.at("stacks").get<uint32_t>(), f.at("left_ms").get<uint64_t>(),
+                            f.at("ended") == "back" ? std::optional<uint64_t>(f.at("back_ms").get<uint64_t>()) : std::nullopt,
+                            f.at("died") == 1, f.at("feared") == 1 });
     if (kind == "wipe" || kind == "restart")
         return FormatWipeStim(kind == "restart", f.at("obsidius_attackable") == 1, f.at("engaged") == 1,
                               f.at("forced").get<uint32_t>());
@@ -70,8 +75,10 @@ std::string Format(nlohmann::json const& c)
     if (kind == "puppy")
         return FormatPuppyStim(f.at("beauty_out") == 1, f.at("pulls").get<uint32_t>());
     if (kind == "xp")
-        return FormatXpStim(f.at("level").get<uint32_t>(), f.at("gained").get<uint32_t>(), f.at("needed").get<uint32_t>(),
-                            f.at("dead_kills").get<uint32_t>());
+        return FormatXpStim({ f.at("member").get<uint32_t>(), f.at("level").get<uint32_t>(), f.at("gained").get<uint32_t>(),
+                              f.at("gained5").is_null() ? std::nullopt : std::optional<uint32_t>(f.at("gained5").get<uint32_t>()),
+                              f.at("needed").get<uint32_t>(), f.at("dead_kills").get<uint32_t>(),
+                              f.at("paying_kills").get<uint32_t>() });
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -79,7 +86,7 @@ std::string Format(nlohmann::json const& c)
 DOJO_TEST(BrcLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadCases();
-    CHECK_EQ(cases.size(), std::size_t(15));
+    CHECK_EQ(cases.size(), std::size_t(18));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(Format(c), c.at("line").get<std::string>());
 }
@@ -918,6 +925,16 @@ DOJO_TEST(BrcRunCountsFlickerAndReleasedTanks)
     CHECK_EQ(mech.at("tank_released"), std::string("2"));
 }
 
+namespace
+{
+// One kill's XP for one player, as the core gives it: its rate first, then the amount.
+void Pay(Run& run, uint64_t player, uint32_t amount, double rate = 0.28)
+{
+    run.KillRate(player, rate);
+    run.XpGained(player, amount);
+}
+}  // namespace
+
 DOJO_TEST(BrcRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
 {
     static_assert(XpStimLevel == 81, "the judge's XP_LEVEL");
@@ -929,21 +946,21 @@ DOJO_TEST(BrcRunWritesAnXpLineForEachPlayerWhoEnteredAtTheXpLevel)
     run.Entered(C, 82, Needed82, 90);  // set A's level: no line
     run.Entered(D, 81, Needed81, 90);  // gains nothing: a line saying so, never silence
     run.Entered(E, 81, Needed81, 81);  // at the cap no XP can come: no line, so no data rather than a fail
-    run.XpGained(A, 200000);
-    run.XpGained(A, 300000);
-    run.XpGained(B, 450000);
-    run.XpGained(C, 999);
-    run.XpGained(E, 5);
-    run.XpGained(99, 7);               // never entered: nobody's
+    Pay(run, A, 200000);
+    Pay(run, A, 300000);
+    Pay(run, B, 450000, 0.325);        // four alive: 1.3 / 4 of a kill each, not 1.4 / 5
+    Pay(run, C, 999);
+    Pay(run, E, 5);
+    Pay(run, 99, 7);                   // never entered: nobody's
     run.Entered(A, 82, Needed82, 90);  // back in after a level: the first entry stands
-    run.XpGained(A, 10);
+    Pay(run, A, 10);
     std::vector<std::string> const lines = run.Close(60000);
     CHECK_EQ(lines.size(), std::size_t(4));
-    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=500010 needed=1523800 dead_kills=0"));
-    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=450000 needed=1523800 dead_kills=0"));
-    CHECK_EQ(lines.size() > 2 ? lines[2] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=0 needed=1523800 dead_kills=0"));
+    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp member=2 level=81 gained=500010 gained5=500010 needed=1523800 dead_kills=0 paying_kills=0"));
+    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(), std::string("dojo_brc_stim name=xp member=1 level=81 gained=450000 gained5=387692 needed=1523800 dead_kills=0 paying_kills=0"));
+    CHECK_EQ(lines.size() > 2 ? lines[2] : std::string(), std::string("dojo_brc_stim name=xp member=3 level=81 gained=0 gained5=0 needed=1523800 dead_kills=0 paying_kills=0"));
     CHECK(lines.size() > 3 && lines[3].rfind("dojo_brc_mech instance=77 ", 0) == 0);  // inside the span: before the mech line
-    run.XpGained(A, 1);
+    Pay(run, A, 1);
     CHECK(run.Close(70000).empty());
 }
 
@@ -951,10 +968,27 @@ DOJO_TEST(BrcRunCapsAnXpTallyAtTheLargestCount)
 {
     Run run(Instance);
     run.Entered(1, 81, 1000, 90);
-    run.XpGained(1, 4000000000u);
-    run.XpGained(1, 4000000000u);
+    Pay(run, 1, 4000000000u);
+    Pay(run, 1, 4000000000u);
     std::vector<std::string> const lines = run.Close(0);
-    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp level=81 gained=4294967295 needed=1000 dead_kills=0"));
+    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp member=1 level=81 gained=4294967295 gained5=4294967295 needed=1000 dead_kills=0 paying_kills=0"));
+}
+
+// PM, 2026-12-24: a kill whose rate the core didn't show can't be scaled, so that player's share of five is unread.
+DOJO_TEST(BrcRunHasNoShareOfFiveOnceAKillsRateIsUnread)
+{
+    Run run(Instance);
+    for (uint64_t player = 1; player <= 3; ++player)
+        run.Entered(player, 81, 1000, 90);
+    Pay(run, 1, 100);
+    run.XpGained(1, 100);  // the last kill's rate pays that kill alone
+    Pay(run, 1, 100);
+    Pay(run, 2, 100, 0.0);
+    Pay(run, 3, 100, 0.56);
+    std::vector<std::string> const lines = run.Close(0);
+    CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(), std::string("dojo_brc_stim name=xp member=1 level=81 gained=300 gained5=na needed=1000 dead_kills=0 paying_kills=0"));
+    CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(), std::string("dojo_brc_stim name=xp member=2 level=81 gained=100 gained5=na needed=1000 dead_kills=0 paying_kills=0"));
+    CHECK_EQ(lines.size() > 2 ? lines[2] : std::string(), std::string("dojo_brc_stim name=xp member=3 level=81 gained=100 gained5=50 needed=1000 dead_kills=0 paying_kills=0"));
 }
 
 DOJO_TEST(BrcRomoggLinesFormat)
@@ -2235,6 +2269,98 @@ DOJO_TEST(BrcRunJudgesAHolderByItsLastStack)
     CHECK(mech["beam_left"] == "0" && mech["beam_left_other"] == "1");
 }
 
+// PM and two, 2026-12-24, before round 3's runs: each leave of a beam in Corla's fight and the way back. No gate reads them.
+namespace
+{
+std::vector<std::string> BeamLines(std::vector<std::string> const& lines)
+{
+    std::vector<std::string> beams;
+    for (std::string const& line : lines)
+        if (line.rfind("dojo_brc_beam ", 0) == 0)
+            beams.push_back(line);
+    return beams;
+}
+
+// `player` leaves its beam with these stacks at `lastMs`, and its Evolution runs out 15 s later.
+void Leave(Run& run, uint64_t player, uint32_t stacks, uint64_t lastMs, bool atPost)
+{
+    Beam(run, player, stacks, stacks, lastMs, atPost);
+    run.AuraRemoved(Player(player), Id::Evolution, stacks, true, lastMs + 15000);
+}
+}  // namespace
+
+DOJO_TEST(BrcRunWritesALineForEachLeaveOfABeamAndTheWayBack)
+{
+    Run run = Corla();
+    Leave(run, P1, 38, 19000, true);  // a post's short first turn
+    std::vector<std::string> lines = run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 36500);
+    CHECK_EQ(lines.size(), std::size_t(1));
+    CHECK_EQ(lines.empty() ? std::string() : lines[0],
+             "dojo_brc_beam instance=77 pull=1 member=" + std::to_string(P1) +
+                 " post=1 stacks=38 left_ms=18000 back_ms=2500 ended=back died=0 feared=0");
+    CHECK(run.AuraApplied(Player(P1), Id::Evolution, 2, {}, 36900).empty());  // said once
+    Leave(run, P2, 70, 40000, false);  // no post, but at the bar's 70
+    lines = run.AuraApplied(Player(P2), Id::Evolution, 1, {}, 60000);
+    CHECK(lines.size() == 1 && lines[0].find(" post=0 stacks=70 left_ms=39000 back_ms=5000 ") != std::string::npos);
+    Leave(run, Bot, 69, 40000, false);  // it only crossed a beam
+    CHECK(run.AuraApplied(Player(Bot), Id::Evolution, 1, {}, 60000).empty());
+}
+
+DOJO_TEST(BrcRunNamesTheSecondPullInALeavesLine)
+{
+    Run run = Corla();
+    run.Tick(With(Boss::Corla, Fail), 0, false, 30000);
+    run.Tick(With(Boss::Corla, InProgress), 0, false, 100000);
+    Leave(run, P1, 82, 140000, true);
+    std::vector<std::string> const lines = run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 160000);
+    CHECK(lines.size() == 1 &&
+          lines[0].find(" pull=2 member=" + std::to_string(P1) + " post=1 stacks=82 left_ms=40000 back_ms=5000 ") !=
+              std::string::npos);
+}
+
+DOJO_TEST(BrcRunEndsAnOpenLeaveWithCorlasFightBeforeItsEndLine)
+{
+    Run run = Corla();
+    Leave(run, P1, 82, 40000, true);
+    run.Died(Player(P1), 56000);
+    std::vector<std::string> const lines = run.Tick(With(Boss::Corla, Done), 0, false, 80000);
+    std::vector<std::string> const beams = BeamLines(lines);
+    CHECK_EQ(beams.size(), std::size_t(1));
+    CHECK(beams.size() == 1 &&
+          beams[0].find(" stacks=82 left_ms=39000 back_ms=-1 ended=over died=1 feared=0") != std::string::npos);
+    auto const at = [&lines](char const* tag) {
+        return std::find_if(lines.begin(), lines.end(), [tag](std::string const& line) { return line.rfind(tag, 0) == 0; });
+    };
+    CHECK(at("dojo_brc_end ") != lines.end() && at("dojo_brc_beam ") < at("dojo_brc_end "));
+    CHECK(run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 90000).empty());  // the next pull's
+    CHECK(BeamLines(run.Close(100000)).empty());
+
+    Run left = Corla();  // or with the party leaving
+    Leave(left, P1, 82, 40000, true);
+    CHECK_EQ(BeamLines(left.Close(60000)).size(), std::size_t(1));
+}
+
+DOJO_TEST(BrcRunTellsWhetherAMemberWasFearedOnItsWayBack)
+{
+    auto const feared = [](std::optional<uint64_t> on, std::optional<uint64_t> off) {
+        Run run = Corla();
+        if (on && *on < 55000)
+            run.AuraApplied(Player(P1), Id::DarkCommand, 1, {}, *on);
+        if (off && *off < 55000)
+            run.AuraRemoved(Player(P1), Id::DarkCommand, 1, true, *off);
+        Leave(run, P1, 82, 40000, true);  // the aura's end, and so the clock's start, is 55000
+        if (on && *on >= 55000)
+            run.AuraApplied(Player(P1), Id::DarkCommand, 1, {}, *on);
+        run.AuraApplied(Player(P2), Id::DarkCommand, 1, {}, 56000);  // somebody else's fear
+        std::vector<std::string> const lines = run.AuraApplied(Player(P1), Id::Evolution, 1, {}, 60000);
+        return lines.size() == 1 && lines[0].find(" feared=1") != std::string::npos;
+    };
+    CHECK(!feared(std::nullopt, std::nullopt));
+    CHECK(feared(57000, std::nullopt));
+    CHECK(feared(54000, std::nullopt));  // already on as the clock starts
+    CHECK(!feared(30000, 33000));        // over before it
+}
+
 // Rule D (PM, 2026-12-24).
 DOJO_TEST(BrcRunCountsThePaidKillsAMemberWasDeadAt)
 {
@@ -2245,12 +2371,30 @@ DOJO_TEST(BrcRunCountsThePaidKillsAMemberWasDeadAt)
     run.PaidKill(W2, { 1 });
     run.PaidKill(W2, { 1 });  // one kill pays each member in turn
     run.PaidKill(W3, { 1 });
-    run.XpGained(1, 10);
+    Pay(run, 1, 10);
     std::vector<std::string> const lines = run.Close(1000);
     CHECK_EQ(lines.size() > 0 ? lines[0] : std::string(),
-             std::string("dojo_brc_stim name=xp level=81 gained=10 needed=1000 dead_kills=0"));
+             std::string("dojo_brc_stim name=xp member=1 level=81 gained=10 gained5=10 needed=1000 dead_kills=0 paying_kills=3"));
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
-             std::string("dojo_brc_stim name=xp level=81 gained=0 needed=1000 dead_kills=2"));
+             std::string("dojo_brc_stim name=xp member=2 level=81 gained=0 gained5=0 needed=1000 dead_kills=2 paying_kills=3"));
+}
+
+// PM, 2026-12-24 (#790's review, M3): the kills paid before a member came in are kills it missed, or it reads as there
+// at every paid kill with too little XP.
+DOJO_TEST(BrcRunCountsThePaidKillsBeforeAMemberCameIn)
+{
+    Run run(Instance);
+    run.Entered(1, 81, 1000, 90);
+    run.PaidKill(W1, { 1 });
+    run.PaidKill(W2, { 1 });
+    run.Entered(2, 81, 1000, 90);
+    run.Entered(1, 81, 1000, 90);  // back in: its first entry stands
+    run.PaidKill(W3, { 1, 2 });
+    std::vector<std::string> const lines = run.Close(1000);
+    CHECK(lines.size() > 0 && lines[0].find(" member=1 ") != std::string::npos &&
+          lines[0].find(" dead_kills=0 paying_kills=3") != std::string::npos);
+    CHECK(lines.size() > 1 && lines[1].find(" member=2 ") != std::string::npos &&
+          lines[1].find(" dead_kills=2 paying_kills=3") != std::string::npos);
 }
 
 // PM ruling 2026-12-24 (the chain study), before round 3's runs: what pets did to a chain, and its channel's own end.
