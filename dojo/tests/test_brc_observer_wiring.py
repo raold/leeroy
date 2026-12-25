@@ -10,6 +10,16 @@ REPO = Path(__file__).resolve().parents[2]
 RUNTIME = REPO / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = (RUNTIME / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
 STIMULUS = (RUNTIME / "DojoBrcStimulus.cpp").read_text(encoding="utf-8")
+LIB = REPO / "modules" / "mod-dojo" / "src" / "Lib"
+
+# Each script class of the observer, its overrides and the hook that makes the core call each of them.
+HOOKS = dict(
+    BrcMaps=dict(OnDestroyMap="ALLMAPHOOK_ON_DESTROY_MAP", OnMapUpdate="ALLMAPHOOK_ON_MAP_UPDATE",
+                 OnPlayerEnterAll="ALLMAPHOOK_ON_PLAYER_ENTER_ALL", OnPlayerLeaveAll="ALLMAPHOOK_ON_PLAYER_LEAVE_ALL"),
+    BrcSpells=dict(OnSpellCast="ALLSPELLHOOK_ON_CAST", OnSpellCastCancel="ALLSPELLHOOK_ON_CAST_CANCEL",
+                   OnSpellPrepare="ALLSPELLHOOK_ON_PREPARE"),
+    BrcXp=dict(OnPlayerGiveXP="PLAYERHOOK_ON_GIVE_EXP",
+               OnPlayerRewardKillRewarder="PLAYERHOOK_ON_REWARD_KILL_REWARDER"))
 
 
 def class_body(name: str) -> str:
@@ -29,6 +39,11 @@ def function_body(text: str, signature: str) -> str:
     return re.sub(r"//[^\n]*", "", text[start:text.index("\n}\n", start)])
 
 
+def words(text: str) -> str:
+    """The code without its comments and line breaks, to compare it word for word."""
+    return " ".join(re.sub(r"//[^\n]*", "", text).split())
+
+
 def hook_name(method: str) -> str:
     return "UNITHOOK_" + re.sub(r"(?<!^)(?=[A-Z])", "_", method).upper()
 
@@ -42,6 +57,14 @@ class BrcObserverWiringTest(unittest.TestCase):
         for method in overridden:
             with self.subTest(method=method):
                 self.assertIn(hook_name(method), hooks)
+
+    def test_every_other_hook_is_in_its_own_class_s_list_too(self):
+        """Without its hook the core never calls the method: `dark_command_casts` would read 0, a believable value."""
+        for name, hooks in HOOKS.items():
+            body = class_body(name)
+            with self.subTest(name=name):
+                self.assertEqual(set(re.findall(r"void (\w+)\([^)]*\) override", body)), set(hooks))
+                self.assertEqual(set(re.findall(r"\b[A-Z]+HOOK_\w+", body[:body.index("{ }")])), set(hooks.values()))
 
     def test_a_heal_drops_its_pairs_tag_whatever_it_gave(self):
         """Review I1 on #722: OnHeal comes on every heal path in the same order, a full overheal with gain 0, so the
@@ -229,6 +252,104 @@ class BrcObserverWiringTest(unittest.TestCase):
         """The two posts are told apart by where their zealots kneel."""
         apply = method_body(class_body("BrcUnits"), "OnAuraApply")
         self.assertRegex(apply, r"aura->GetSpellInfo\(\)->StackAmount, atPost, SpotOf\(unit\)\)\);")
+
+    # What a pull's lines say, word for word: every break of these leaves a line that looks right and is false, such as
+    # no zealots or a member at 0.00/0.00 (review of #842, M3).
+
+    def test_a_member_s_target_is_its_victim_and_else_what_it_has_selected(self):
+        self.assertEqual(words(function_body(OBSERVER, "std::pair<On, uint32_t> TargetOf")), words("""
+            std::pair<On, uint32_t> TargetOf(Player* player, Creature const* boss)
+            {
+                Unit* target = player->GetVictim();
+                if (!target)
+                    target = ObjectAccessor::GetUnit(*player, player->GetTarget());
+                if (!target)
+                    return ReadTarget(std::nullopt);
+                return ReadTarget(TargetNow{ target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr, target == boss,
+                                             target->GetEntry() });"""))
+
+    def test_all_her_zealots_are_read_kneeling_evolved_or_dead(self):
+        self.assertEqual(words(function_body(OBSERVER, "std::vector<ZealotSeen> ZealotsOf")), words("""
+            std::vector<ZealotSeen> ZealotsOf(Creature* corla)
+            {
+                std::vector<ZealotSeen> zealots;
+                for (uint32 entry : { Id::Zealot, Id::EvolvedZealot })
+                {
+                    std::list<Creature*> found;
+                    corla->GetCreatureListWithEntryInGrid(found, entry, SearchYards);
+                    for (Creature* zealot : found)
+                    {
+                        TempSummon const* summon = zealot->ToTempSummon();
+                        if (!summon || summon->GetSummonerGUID() != corla->GetGUID())
+                            continue;
+                        zealots.push_back(ZealotSeen{ zealot->GetGUID().GetRawValue(), entry,
+                                                      zealot->IsAlive() ? double(zealot->GetHealthPct()) : 0.0,
+                                                      SpotOf(zealot), zealot->GetAuraCount(Id::Evolution) });
+                    }
+                }
+                return zealots;"""))
+        self.assertRegex(OBSERVER, r"SearchYards = 100\.0f;")
+
+    def test_a_pull_is_handed_on_as_it_was_read(self):
+        """A value set after its member is stored is lost, and so is what is cleared again."""
+        self.assertEqual(words(function_body(OBSERVER, "PullNow PullOf")), words("""
+            PullNow PullOf(Map* map, InstanceScript* script, Boss which)
+            {
+                Creature* boss = script ? script->GetCreature(uint32(which)) : nullptr;
+                std::optional<BossNow> seen;
+                if (boss)
+                    seen = BossNow{ boss->GetHealthPct(), boss->IsAlive(), boss->IsInCombat(), boss->IsInEvadeMode(),
+                                    boss->FindCurrentSpellBySpellId(Id::Skullcracker) != nullptr,
+                                    script->GetBossState(uint32(which)) == DONE };
+                PullNow now = ReadBoss(seen);
+                for (auto const& mob : TrashFighting(map, script))
+                    now.trash.push_back(mob.second);
+                if (boss && which == Boss::Corla)
+                    now.zealots = ZealotsOf(boss);
+                map->DoForAllPlayers([&](Player* player) {
+                    MemberNow member{};
+                    member.guid = player->GetGUID().GetRawValue();
+                    member.role = RoleOf(player);
+                    member.alive = player->IsAlive();
+                    member.healthPct = player->GetHealthPct();
+                    if (player->GetMaxPower(POWER_MANA) > 0)
+                        member.manaPct = player->GetPowerPct(POWER_MANA);
+                    member.yards = boss ? double(player->GetExactDist(boss)) : -1.0;
+                    member.z = player->GetPositionZ();
+                    member.rooted = Rooted(player);
+                    std::tie(member.on, member.target) = TargetOf(player, boss);
+                    member.at = SpotOf(player);
+                    now.members.push_back(member);
+                });
+                return now;"""))
+
+    def test_an_empty_beam_s_line_reaches_the_log(self):
+        """The Lib gives the lines back at a zealot's own stack and at her end; one that isn't written is lost."""
+        apply = words(method_body(class_body("BrcUnits"), "OnAuraApply"))
+        self.assertIn(words("""
+            Player* member = unit->ToPlayer();
+            bool const atPost = member && aura->GetId() == Id::Evolution && HoldsPost(member);
+            Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, Now(),
+                                   aura->GetSpellInfo()->StackAmount, atPost, SpotOf(unit)));"""), apply)
+        self.assertEqual(OBSERVER.count("->AuraApplied("), 1)
+        self.assertIn("\n    Write(run->Tick(states, razArea, stallBesideRaz, now));\n",
+                      function_body(OBSERVER, "void Tick"))
+        self.assertEqual(OBSERVER.count("run->Tick("), 1)
+
+    def test_every_death_in_the_instance_is_handed_on(self):
+        """A zealot's too: its empty beam ends as `died`."""
+        death = method_body(class_body("BrcUnits"), "OnUnitDeath")
+        self.assertRegex(death, r"\n            run->Died\(WhoOf\(unit\), Now\(\)\);\n        \}\n    \}\s*$")
+        self.assertRegex(words(death), r"\{ if \(!unit \|\| !Brc\(unit->FindMap\(\)\)\) return; "
+                                       r"std::lock_guard<std::recursive_mutex> guard\(observer\); "
+                                       r"if \(Run\* run = RunOf\(unit->FindMap\(\)\)\) \{ ")
+        self.assertEqual(death.count("return;"), 1)
+
+    def test_an_empty_beam_is_told_past_the_judge_s_own_15_s(self):
+        judge = (REPO / "dojo" / "leeroy_dojo" / "realm" / "brc.py").read_text(encoding="utf-8")
+        [limit] = re.findall(r'"zealot_unbeamed_s_max"\) > (\d+)\)', judge)
+        [told] = re.findall(r"uint64_t UnbeamedMs = (\d+);", (LIB / "DojoBrc.h").read_text(encoding="utf-8"))
+        self.assertEqual(int(told), int(limit) * 1000)
 
     def test_only_a_stage_touches_the_instance(self):
         """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The
