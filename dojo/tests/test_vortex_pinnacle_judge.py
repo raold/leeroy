@@ -1656,5 +1656,63 @@ class WatchTest(unittest.TestCase):
         self.assertEqual({n: g.verdict for n, g in got.items() if n != "W"}, {n: "pass" for n in vp.ORDER[:-1]})
 
 
+class SoundMaskTest(unittest.TestCase):
+    """Review r1 of #820, M8: the done mask leaves a run out of a boss's bars, so it is believed only in a whole mech
+    line that agrees with itself and names every boss with a done line."""
+    BARS = {"ertan": ("C5", "C6", "C7"), "altairus": ("C5", "C6", "C7", "C8"), "asaad": ("C5", "C6", "C7")}
+
+    @staticmethod
+    def lost(boss, mech):
+        """A run that killed all three, with every line of this one lost."""
+        return dict(log=[x for x in run_lines(mech=mech, currents_lines=() if boss == "altairus" else None)
+                         if f"boss={boss}" not in x])
+
+    def test_a_done_mask_that_cannot_be_true_tells_nothing(self):
+        for boss, names in self.BARS.items():
+            denies, none = 7 - (1 << BOSSES.index(boss)), dict.fromkeys(KILL[boss], "na")
+            whole = {"done_mask": denies, **none, "trash_dead_end": 91 - KILL[boss][f"trash_dead_{boss}"]}
+            for torn in ({k: v for k, v in whole.items() if k not in none}, whole | {"gale_hits": "x"},
+                         whole | {"done_mask": denies | 8}, whole | {"done_mask": 0},
+                         whole | {f"trash_due_{boss}": 0}):
+                got = judged(a=set_a({4: self.lost(boss, torn)}))
+                for name in names:
+                    with self.subTest(boss=boss, name=name, mech={k: v for k, v in torn.items() if v != "na"}):
+                        self.assertEqual(got[name].verdict, "no data", got[name].detail)
+                        self.assertIn(f"no done mask tells whether {boss} was killed", got[name].detail)
+            got = judged(a=set_a({4: self.lost(boss, whole)}))
+            self.assertEqual({got[name].verdict for name in names}, {"pass"}, boss)
+
+    def test_it_never_hides_a_fail(self):
+        torn = self.lost("ertan", {"done_mask": 6})
+        self.assertEqual(verdict_of("C6", a=set_a({4: torn, 5: dict(loot={"asaad": "55842"})})), "fail")
+        self.assertEqual(verdict_of("C7", a=set_a({4: torn, 5: dict(at={"end": [back("asaad")]})})), "fail")
+        self.assertEqual(verdict_of("C5", a=set_a({4: torn, 5: dict(mech={"summons_alive_5s_asaad": 1})})), "fail")
+        self.assertEqual(verdict_of("C8", a=set_a({4: self.lost("altairus", {"done_mask": 5}),
+                                                   5: dict(currents_lines=[currents(carrying=1)])})), "fail")
+        self.assertEqual(verdict_of("G2", a=set_a(every_index(self.lost("asaad", {"done_mask": 3}), (4, 5)))), "fail")
+
+
+class LooseEndsTest(unittest.TestCase):
+    """Gate rule H for G5: a wipe or a death that no line tells of would pass, so each run's lines have to agree."""
+
+    def test_a_wipe_line_and_the_fight_line_s_wipe_have_to_agree(self):
+        over = dict(skip=("asaad",), wipes=("asaad",))
+        self.assertEqual(verdict_of("G5", a=set_a({0: over})), "pass")
+        for gone in (("event=wipe",), ("result=wipe",), ("event=wipe", "result=wipe")):
+            with self.subTest(gone=gone):
+                log = [x for x in run_lines(**over) if not any(g in x for g in gone)]
+                gate = judged(a=set_a({0: dict(log=log)}))["G5"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertRegex(gate.detail, "run 1: asaad (wiped|engaged) ")
+                self.assertEqual(verdict_of("G5", a=set_a({0: dict(log=log)}, deaths=3)), "fail")
+
+    def test_members_missing_at_a_kill_have_to_be_among_its_deaths(self):
+        for deaths, alive, want in ((0, 5, "pass"), (1, 4, "pass"), (0, 4, "no data"), (1, 3, "no data")):
+            with self.subTest(deaths=deaths, alive=alive):
+                log = [enc("asaad", "done", KILL_MS["asaad"], alive, deaths) if "boss=asaad event=done" in x else x
+                       for x in run_lines()]
+                self.assertEqual(verdict_of("G5", a=set_a({0: dict(log=log)})), want)
+
+
 if __name__ == "__main__":
     unittest.main()
