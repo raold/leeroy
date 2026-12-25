@@ -157,6 +157,19 @@ class ObserverSourceTest(unittest.TestCase):
                              r"\.Baseline\(States\(ScriptOf\(map\)\)\);")
         self.assertEqual(observer().count(".Baseline("), 1)
 
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number, XP line or hits; opened as the map is made, an instance
+        nobody enters would have a run."""
+        self.assertEqual(observer().count("OpenRun("), 2)  # its own definition, and the one call
+        entry = body_of(observer(), "OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
+    def test_a_member_on_a_far_teleport_still_counts_as_living(self):
+        """The script makes a Bounds' figments from the same list, so nothing else may thin it here."""
+        self.assertHas(body_of(observer(), "Living"),
+                       r"if \(player->IsAlive\(\) && !player->IsGameMaster\(\)\)\n\s*\+\+living;")
+
     def test_it_feeds_the_run_from_every_designed_hook(self):
         text = observer()
         for hook in HOOKS:
