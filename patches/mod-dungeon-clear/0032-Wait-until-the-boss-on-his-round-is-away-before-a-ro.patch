@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:04:10 -0500
+Date: Fri, 25 Dec 2026 02:04:22 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -832,7 +832,7 @@ index d4e8d400..5c5167ea 100644
      if (DungeonClearMath::RoomClearGiveUpDue(clock, remaining, inRoom, busy, now, timeoutMs))
 diff --git a/t/TestRoundWait.cpp b/t/TestRoundWait.cpp
 new file mode 100644
-index 00000000..9457542d
+index 00000000..675b61b5
 --- /dev/null
 +++ b/t/TestRoundWait.cpp
 @@ -0,0 +1,349 @@
@@ -1136,7 +1136,7 @@ index 00000000..9457542d
 +    EXPECT_FALSE(DcRoundWait::WaitHere(50.0f, 20.0f, 25.1f, 25.0f));
 +}
 +
-+// The party stands at the camp while the tank waits: past 60 s the rescue would teleport it to him. Someone who is still
++// The party stands at the camp while the tank waits: past 60 s the rescue would teleport it to the tank. A member still
 +// away 60 s after the wait is stranded as ever.
 +TEST(DcRoundWaitTest, TheRescueCountsFromTheEndOfTheWait)
 +{
