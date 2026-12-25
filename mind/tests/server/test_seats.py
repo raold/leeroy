@@ -133,29 +133,36 @@ def test_fresh_seats_recover_after_a_crashed_voice_session(store):
     assert read_seats(store.conn,1001,human=1)==fresh
 
 
-def test_refresh_with_60000_messages_keeps_loop_block_under_50ms(store,monkeypatch):
-    import asyncio
-    from conftest import run
+def test_refresh_costs_the_same_with_60000_messages_as_with_none_and_holds_the_loop_under_50ms(store,monkeypatch):
+    import time
     from leeroy_mind.server.seats import refresh_seats
     app=seat_app(store)
     monkeypatch.setattr('leeroy_mind.server.seats.VOICE_SHARE',1)
+    def refresh():
+        # Every step of SQLite's own machine: the same number on any computer, however busy it is.
+        steps=[]
+        store.conn.set_progress_handler(lambda:steps.append(1),1)
+        started=time.perf_counter()
+        try:
+            refresh_seats(app,app.clock.now())
+        finally:
+            store.conn.set_progress_handler(None,0)
+        return len(steps),(time.perf_counter()-started)*1000
+    refresh()  # the first one inserts the snapshot's row, the later ones update it
+    empty,_=refresh()
     with store.transaction():
         store.conn.executemany('INSERT INTO discord_message(channel,author,origin,text,ts) '
             "VALUES('general',?,'mind',?,?)",
             ((101+i%4,'Invented harbor note @Test105',app.clock.now()-i) for i in range(60000)))
     queries=[]
     store.conn.set_trace_callback(queries.append)
-    async def go():
-        loop=asyncio.get_running_loop()
-        resumed=loop.create_future()
-        started=loop.time()
-        loop.call_soon(lambda:resumed.set_result(loop.time()-started))
-        refresh_seats(app,app.clock.now())
-        stalled=await resumed
-        print(f'SEAT_REFRESH_60000 loop_block_ms={stalled*1000:.3f}')
-        assert stalled<.050
     try:
-        run(go())
+        full=[refresh() for _ in range(5)]
     finally:
         store.conn.set_trace_callback(None)
+    best_ms=min(ms for _,ms in full)
+    print(f'SEAT_REFRESH_60000 steps={[n for n,_ in full]} without_messages={empty} best_ms={best_ms:.3f}')
+    assert empty>0 and [n for n,_ in full]==[empty]*5
+    # A slow tick is slow every time, a pause of the machine is not: so the best of the five.
+    assert best_ms<50
     assert not any('discord_message' in query for query in queries)
