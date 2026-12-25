@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 03:39:48 -0500
+Date: Fri, 25 Dec 2026 03:53:39 -0500
 Subject: [PATCH] Ask for a room-aggro row with the map's difficulty
 
 A row of RoomAggroRegistry can now say on which difficulties it counts, in
@@ -14,13 +14,13 @@ difficulty of the map they ask about.
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcEngageActions.cpp   |   2 +-
  .../Action/DungeonClearChatActions.cpp        |   4 +-
- .../DungeonClear/Data/RoomAggroRegistry.cpp   |  21 ++-
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   |  23 ++-
  .../DungeonClear/Data/RoomAggroRegistry.h     |  31 ++--
  .../Trigger/DungeonClearTriggers.cpp          |   2 +-
  .../DungeonClear/Util/DcBossRoundLive.cpp     |   3 +-
- .../DungeonClear/Util/DcEngageGeometry.cpp    |   8 +-
+ .../DungeonClear/Util/DcEngageGeometry.cpp    |   9 +-
  .../DungeonClear/Util/DcPullPlanner.cpp       |   2 +-
- .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  14 +-
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  16 ++-
  .../Value/DungeonClearRoomTrashValue.cpp      |   4 +-
  t/TestBlackrockCavernsRoom.cpp                |  26 ++--
  t/TestBlackrockSpireEvents.cpp                |   2 +-
@@ -28,7 +28,7 @@ difficulty of the map they ask about.
  t/TestRoomAggro.cpp                           |  66 ++++-----
  t/TestRoomDifficulty.cpp                      | 134 ++++++++++++++++++
  t/TestUtgardePinnacle.cpp                     |   2 +-
- 17 files changed, 244 insertions(+), 82 deletions(-)
+ 17 files changed, 248 insertions(+), 83 deletions(-)
  create mode 100644 t/TestRoomDifficulty.cpp
 
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
@@ -44,7 +44,7 @@ index 89612970..4c0bc9bc 100644
              "${MOD_PATH}/t/TestRoundWait.cpp"
              "${MOD_PATH}/t/TestRoundFight.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
-index 775cccc5..b9e97592 100644
+index 775cccc5..b91ebe18 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
 @@ -547,7 +547,7 @@ std::optional<Position> DungeonClearEngageActionBase::RoomAggroSkirtPoint(Unit*
@@ -52,12 +52,12 @@ index 775cccc5..b9e97592 100644
      if (!next.has_value())
          return std::nullopt;
 -    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry))
-+    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}))
++    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())))
          return std::nullopt;
      if (AI_VALUE(GuidVector, DcKey::RoomTrashRemaining).empty())
          return std::nullopt;
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
-index e270b637..8eb24f1e 100755
+index e270b637..871e66f9 100755
 --- a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
 @@ -689,7 +689,7 @@ bool DcBossesAction::Execute(Event event)
@@ -65,7 +65,7 @@ index e270b637..8eb24f1e 100755
          if (info.kind != DungeonAnchorKind::Boss)
              continue;
 -        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry))
-+        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry, DcDiffKey{}))
++        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry, DcDifficulty::Of(bot->GetMap())))
              continue;
          if (!haveRoomAggroBoss || BossOrderKey(info) < roomAggroBossKey)
          {
@@ -74,12 +74,12 @@ index e270b637..8eb24f1e 100755
          if (info.kind != DungeonAnchorKind::Boss)
              continue;
 -        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry))
-+        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry, DcDiffKey{}))
++        if (!RoomAggroRegistry::Find(bot->GetMapId(), info.entry, DcDifficulty::Of(bot->GetMap())))
              continue;
          if (!haveRoomAggroIndex || BossOrderKey(info) < roomAggroBossIndex)
          {
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index 0ffc270a..3e2aa527 100644
+index 0ffc270a..6bc8df48 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 @@ -25,7 +25,7 @@ namespace
@@ -99,28 +99,29 @@ index 0ffc270a..3e2aa527 100644
 +std::vector<RoomAggroBoss> const& RoomAggroRegistry::Rows()
  {
 -    for (RoomAggroBoss const& b : kRoomAggroBosses)
+-        if (b.mapId == mapId && b.bossEntry == bossEntry)
 +    return kRoomAggroBosses;
 +}
 +
-+RoomAggroBoss const* RoomAggroRegistry::Find(uint32 mapId, uint32 bossEntry, DcDiffKey /*difficulty*/)
++RoomAggroBoss const* RoomAggroRegistry::Find(uint32 mapId, uint32 bossEntry, DcDiffKey difficulty)
 +{
-+    return FindIn(Rows(), mapId, bossEntry, DcDiffKey{});
++    return FindIn(Rows(), mapId, bossEntry, difficulty);
 +}
 +
 +RoomAggroBoss const* RoomAggroRegistry::FindIn(std::vector<RoomAggroBoss> const& rows, uint32 mapId, uint32 bossEntry,
-+                                               DcDiffKey /*difficulty*/)
++                                               DcDiffKey difficulty)
 +{
 +    for (RoomAggroBoss const& b : rows)
-         if (b.mapId == mapId && b.bossEntry == bossEntry)
++        if (b.mapId == mapId && b.bossEntry == bossEntry && DcGateMatches(b.gate, difficulty))
              return &b;
      return nullptr;
  }
  
 -float RoomAggroRegistry::SkirtOverride(uint32 mapId, uint32 bossEntry)
-+float RoomAggroRegistry::SkirtOverride(uint32 mapId, uint32 bossEntry, DcDiffKey /*difficulty*/)
++float RoomAggroRegistry::SkirtOverride(uint32 mapId, uint32 bossEntry, DcDiffKey difficulty)
  {
 -    RoomAggroBoss const* b = Find(mapId, bossEntry);
-+    RoomAggroBoss const* b = Find(mapId, bossEntry, DcDiffKey{});
++    RoomAggroBoss const* b = Find(mapId, bossEntry, difficulty);
      return b ? b->skirtRadius : 0.0f;
  }
  
@@ -179,7 +180,7 @@ index d6202075..82be19f6 100644
      // True when `entry` participates in the boss's room pull: either the boss
      // has no whitelist (any hostile counts) or `entry` is on the whitelist.
 diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-index 59e14f95..7a6f1038 100755
+index 59e14f95..cb30a1c5 100755
 --- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 @@ -290,7 +290,7 @@ bool DungeonClearAtBossTrigger::IsActive()
@@ -187,12 +188,12 @@ index 59e14f95..7a6f1038 100755
      // clears it first; the gate reopens the instant the room is clear (or the
      // RoomClearTimeout valve fires inside the value). Cheap cached read.
 -    if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry) &&
-+    if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}) &&
++    if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())) &&
          !AI_VALUE(GuidVector, DcKey::RoomTrashRemaining).empty())
          return false;
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-index 90073654..5265aab4 100644
+index 90073654..1ec849e3 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 @@ -178,7 +178,8 @@ std::optional<DcBossRoundLive::RoomBoss> DcBossRoundLive::Room(Player* bot, AiOb
@@ -201,12 +202,12 @@ index 90073654..5265aab4 100644
          ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
 -    RoomAggroBoss const* const row = next ? RoomAggroRegistry::Find(bot->GetMapId(), next->entry) : nullptr;
 +    RoomAggroBoss const* const row =
-+        next ? RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}) : nullptr;
++        next ? RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())) : nullptr;
      if (!row || row->pullOutRadius <= 0.0f)
          return std::nullopt;
      Creature* const boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
-index 9d697af7..47da63ce 100644
+index 9d697af7..c744a0be 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.cpp
 @@ -164,7 +164,7 @@ float DcEngageGeometry::BossEngageRange(Player* bot, AiObjectContext* ctx,
@@ -214,39 +215,40 @@ index 9d697af7..47da63ce 100644
      // remaining), so this changes only WHERE the tank stands to clear, not when it
      // pulls.
 -    if (RoomAggroRegistry::Find(bot->GetMapId(), boss.entry))
-+    if (RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDiffKey{}))
++    if (RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDifficulty::Of(bot->GetMap())))
      {
          // The single-source sphere (same value the room-trash exclusion and the
          // skirt avoid-ring use). The standoff sits a fixed buffer OUTSIDE it; the
-@@ -189,7 +189,7 @@ float DcEngageGeometry::RoomAggroSphereRadius(Player* bot, Creature* boss)
+@@ -189,7 +189,8 @@ float DcEngageGeometry::RoomAggroSphereRadius(Player* bot, Creature* boss)
      // that WIDENS this avoid sphere when the raw aggro range under-states how far the
      // fight must stay away — a wide CallForHelp, summoned roamers that must not be
      // fought on top of the boss (Sepethrea). Never SHRINKS below the computed sphere.
 -    float const skirt = RoomAggroRegistry::SkirtOverride(boss->GetMapId(), boss->GetEntry());
-+    float const skirt = RoomAggroRegistry::SkirtOverride(boss->GetMapId(), boss->GetEntry(), DcDiffKey{});
++    float const skirt =
++        RoomAggroRegistry::SkirtOverride(boss->GetMapId(), boss->GetEntry(), DcDifficulty::Of(boss->GetMap()));
      return skirt > computed ? skirt : computed;
  }
  float DcEngageGeometry::PullCommitRange(Player* bot, Unit* target, float staticRange)
-@@ -1031,7 +1031,7 @@ bool DcEngageGeometry::WithinRoomClearWindow(Player* bot, AiObjectContext* ctx,
+@@ -1031,7 +1032,7 @@ bool DcEngageGeometry::WithinRoomClearWindow(Player* bot, AiObjectContext* ctx,
      if (!bot || !ctx)
          return false;
  
 -    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry);
-+    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDiffKey{});
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDifficulty::Of(bot->GetMap()));
      if (!room)
          return false;   // not a room-aggro boss — no room-clear window
  
-@@ -1063,7 +1063,7 @@ bool DcEngageGeometry::TankReachedRoomByPath(Player* bot, AiObjectContext* ctx,
+@@ -1063,7 +1064,7 @@ bool DcEngageGeometry::TankReachedRoomByPath(Player* bot, AiObjectContext* ctx,
      if (!bot || !ctx)
          return false;
  
 -    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry);
-+    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDiffKey{});
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), boss.entry, DcDifficulty::Of(bot->GetMap()));
      if (!room)
          return false;   // not a room-aggro boss — no room-clear envelope
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
-index 423ea14f..34515588 100644
+index 423ea14f..af11e762 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
 @@ -1073,7 +1073,7 @@ std::optional<Position> DcPullPlanner::SearchSafeCamp(
@@ -254,79 +256,81 @@ index 423ea14f..34515588 100644
      if (std::optional<DungeonBossInfo> const next =
              ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get())
 -        if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry) &&
-+        if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}) &&
++        if (RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())) &&
              DcTargeting::IsRoomClearActive(bot, ctx))
              if (Creature* const boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry))
                  if (!boss->IsInCombat())
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-index 3babb7dc..36d70a90 100644
+index 3babb7dc..420ec334 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-@@ -649,7 +649,7 @@ Unit* DcTargeting::FindEnRouteAggroPack(Player* bot, AiObjectContext* ctx,
+@@ -649,7 +649,8 @@ Unit* DcTargeting::FindEnRouteAggroPack(Player* bot, AiObjectContext* ctx,
                                       if (IsDungeonBossEntry(ctx, u->GetEntry()) ||
                                           IsBossSummon(u))
                                           return true;
 -                                     return RoomAggroRegistry::Find(mapId, u->GetEntry()) != nullptr;
-+                                     return RoomAggroRegistry::Find(mapId, u->GetEntry(), DcDiffKey{}) != nullptr;
++                                     return RoomAggroRegistry::Find(mapId, u->GetEntry(),
++                                                                    DcDifficulty::Of(bot->GetMap())) != nullptr;
                                   }),
                    spheres.end());
      if (spheres.empty())
-@@ -1261,7 +1261,7 @@ bool DcTargeting::IsRoomClearActive(Player* bot, AiObjectContext* ctx)
+@@ -1261,7 +1262,7 @@ bool DcTargeting::IsRoomClearActive(Player* bot, AiObjectContext* ctx)
          ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
      if (!next.has_value())
          return false;
 -    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry))
-+    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}))
++    if (!RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())))
          return false;
  
      // Cheap cached read first; the envelope probe (level-reachability) runs only
-@@ -1312,7 +1312,7 @@ bool DcTargeting::RoomClearForcesAdvanced(Player* bot, AiObjectContext* ctx)
+@@ -1312,7 +1313,7 @@ bool DcTargeting::RoomClearForcesAdvanced(Player* bot, AiObjectContext* ctx)
          ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
      if (!next.has_value())
          return false;
 -    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry);
-+    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{});
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap()));
      if (!room || room->pullOutRadius <= 0.0f)
          return false;
  
-@@ -1330,7 +1330,7 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
+@@ -1330,7 +1331,7 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
          ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
      if (!next.has_value())
          return 0.0f;
 -    float const skirt = RoomAggroRegistry::SkirtOverride(bot->GetMapId(), next->entry);
-+    float const skirt = RoomAggroRegistry::SkirtOverride(bot->GetMapId(), next->entry, DcDiffKey{});
++    float const skirt = RoomAggroRegistry::SkirtOverride(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap()));
      if (skirt <= 0.0f)
          return 0.0f;
  
-@@ -1346,7 +1346,7 @@ RoomAggroBoss const* DcTargeting::ActiveRoomCampBox(Player* bot, AiObjectContext
+@@ -1346,7 +1347,7 @@ RoomAggroBoss const* DcTargeting::ActiveRoomCampBox(Player* bot, AiObjectContext
          ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
      if (!next.has_value())
          return nullptr;
 -    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry);
-+    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{});
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap()));
      if (!room || !room->hasCampBox)
          return nullptr;
  
-@@ -1417,7 +1417,7 @@ namespace
+@@ -1417,7 +1418,8 @@ namespace
          RoomPickOrder order;
          if (std::optional<DungeonBossInfo> const next =
                  ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get())
 -            if (RoomAggroBoss const* const room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry))
-+            if (RoomAggroBoss const* const room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{}))
++            if (RoomAggroBoss const* const room =
++                    RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())))
              {
                  order.offLevelLast = room->detourReachable;
                  order.bossSideLast = room->bossSideLastRadius;
-@@ -1587,7 +1587,7 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
+@@ -1587,7 +1589,7 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
          // area trash — those belong to the dedicated boss/at-boss paths.
          if (IsDungeonBossEntry(ctx, u->GetEntry()) || IsBossSummon(u))
              continue;
 -        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry()))
-+        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry(), DcDiffKey{}))
++        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry(), DcDifficulty::Of(bot->GetMap())))
              continue;
  
          if (zBand > 0.0f && std::fabs(u->GetPositionZ() - pz) > zBand)
 diff --git a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
-index 2d55242e..aedc7fdd 100644
+index 2d55242e..d3148afb 100644
 --- a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
 @@ -62,7 +62,7 @@ GuidVector DungeonClearRoomTrashValue::Calculate()
@@ -334,7 +338,7 @@ index 2d55242e..aedc7fdd 100644
  
      RoomAggroBoss const* room =
 -        RoomAggroRegistry::Find(bot->GetMapId(), next->entry);
-+        RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDiffKey{});
++        RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap()));
      if (!room)
      {
          trackedBoss = 0;
@@ -343,7 +347,7 @@ index 2d55242e..aedc7fdd 100644
          // Mograine trying to reach Whitemane, who stands inside his aggro, and woke
          // the room). The registry lists both partners, so skip any of them.
 -        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry()))
-+        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry(), DcDiffKey{}))
++        if (RoomAggroRegistry::Find(bot->GetMapId(), u->GetEntry(), DcDifficulty::Of(bot->GetMap())))
          {
              ++exRoomPartner;
              continue;
