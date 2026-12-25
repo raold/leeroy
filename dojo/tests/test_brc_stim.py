@@ -116,8 +116,9 @@ class RunHarness(unittest.TestCase):
             preflight=patch.object(brc_stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(brc_stim.mysql, "verify_identity"),
             client=patch.object(brc_stim.mysql, "Client"),
-            source=patch.object(stim.basis, "read", side_effect=lambda _: (dict(revisions={}, judge="c" * 40),
-                                                                           dict(self.world_rows))),
+            source=patch.object(stim.basis, "read", side_effect=lambda _: (
+                dict(revisions=dict(source="b" * 40), judge="c" * 40), dict(self.world_rows))),
+            merges=patch.object(stim.basis, "merges", side_effect=lambda build, judge: [f"{build[0]}..{judge[0]}"]),
             rows=patch.object(stim.basis, "rows", side_effect=self.rows),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
@@ -205,6 +206,7 @@ class RunTest(RunHarness):
     def test_the_report_names_the_judge_and_the_rows_read_before_each_boot(self):
         report = self.report()
         self.assertEqual((report["source"]["judge"], report["rows"]), ("c" * 40, self.world_rows))
+        self.assertEqual(report["merges"], ["b..c"])
         self.assertEqual((self.rows_read, self.calls.count(("start",))), ([(False, 0), (False, 1)], 2))
 
     def test_no_world_boots_on_rows_that_changed_under_the_stimuli(self):

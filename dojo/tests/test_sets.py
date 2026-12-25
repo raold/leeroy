@@ -431,6 +431,7 @@ class SetsTest(unittest.TestCase):
                 dict(self.source, rows_sha256=sets.basis.digest(self.rows)), dict(self.rows))),
             rows=patch.object(sets.basis, "rows", side_effect=self.read_rows),
             judge=patch.object(sets.basis, "named", side_effect=lambda build: self.source["judge"]),
+            merges=patch.object(sets.basis, "merges", side_effect=lambda build, judge: [f"{build[0]}..{judge[0]}"]),
             logs=patch.object(sets.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(sets.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(sets.world, "start", side_effect=self.start),
@@ -1417,6 +1418,20 @@ class SetsTest(unittest.TestCase):
         with patch.object(sets.basis, "named", side_effect=lambda build: build.replace("b", "d")):
             again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual((again["judged_by"], again["source"]["judge"]), ("d" * 40, "b" * 40))
+        self.assertEqual((report["merges"], again["merges"]), (["b..b"], ["b..d"]))
+
+    def test_a_builds_own_sets_with_other_configs_since_its_stimuli_run_without_them_as_before(self):
+        self.stim_of("20261222_100000", "ran", configs={"modules/a.conf": "0"}, layout_sha256="k")
+        self.assertEqual(self.run_sets()["left"], {})
+
+    def test_a_report_of_another_kind_in_a_stimulus_folder_says_nothing(self):
+        self.source = built("abc", judge="c")
+        self.stim_of("20261222_090000", "other", configs={"modules/a.conf": "0"})
+        path = self.root / "data/runs/20261222_090000-brc-stim-other/report.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), kind="dojo-tott-stim")),
+                        encoding="utf-8")
+        self.stim_of("20261222_100000", "again", "c")
+        self.assertEqual(self.run_sets()["left"], {})
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim

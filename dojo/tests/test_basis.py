@@ -45,7 +45,8 @@ class CommitsTest(unittest.TestCase):
         with patch.object(basis.raids, "provenance", return_value=dict(found)), \
                 patch.object(basis, "rows", return_value=dict(creature="1")):
             got, tables = basis.read("layout")
-        self.assertEqual({key: got[key] for key in found}, found)  # nothing of the build's own changes
+        self.assertEqual({key: got[key] for key in found},  # nothing of the build's own changes
+                         dict(revisions=dict(source=build or self.build, core="k"), worldserver_sha256="w"))
         self.assertEqual((set(got) - set(found), tables), ({"judge", "rows_sha256"}, dict(creature="1")))
         return got["judge"]
 
@@ -139,6 +140,66 @@ class CommitsTest(unittest.TestCase):
         self.assertEqual(basis.named(self.build), later)
         (self.tree / "dojo/judge.py").write_text("not committed", encoding="utf-8")
         self.assertEqual(basis.named(self.build), self.git("rev-parse", "HEAD") + "-dirty")
+
+    # What main merged between the build and the judge (PM, 2026-12-24)
+
+    READ, WRITTEN = "dojo/leeroy_dojo/realm/a.py", "modules/mod-dojo/a.cpp"
+
+    def merged(self, number, title, *names, squashed=False, says=None):
+        """A pull request on main: the files it changes in a commit of its own, merged as GitHub does it."""
+        self.git("checkout", "-q", "-B", "side", "main")
+        for name in names:
+            self.commit(name, text=title)
+        self.git("checkout", "-q", "main")
+        if squashed:
+            self.git("merge", "-q", "--squash", "side")
+            self.git("commit", "-q", "-m", f"{title} (#{number})", "-m", "Merge pull request #1 from here")
+        else:
+            self.git("merge", "-q", "--no-ff", "side", "-m", says or f"Merge pull request #{number} from me/side",
+                     "-m", title, "-m", "more of it (#2)")
+        head = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        return head
+
+    def test_the_merges_that_changed_both_the_python_and_the_binarys_side_are_listed(self):
+        self.merged(1, "before the build", self.READ, self.WRITTEN)
+        build = self.git("rev-parse", "main")
+        first = self.merged(11, "The first (of two)", self.READ, self.WRITTEN)
+        self.merged(12, "Python alone", self.READ, "dojo/README.md")
+        self.merged(13, "native alone", self.WRITTEN, "dojo/tests/test_a.py", "dojo/leeroy_dojo.md", "patches.md")
+        second = self.merged(14, "A patch", self.READ, "patches/dojo/0001.patch", squashed=True)
+        third = self.merged(15, "The rules", self.READ, "scripts/dojo/training-rules.json")
+        self.merged(16, "Another script", self.READ, "scripts/ac-release.sh")
+        judge = self.git("rev-parse", "main")
+        self.merged(17, "after the judge", self.READ, self.WRITTEN)
+        want = [dict(number=11, commit=first, title="The first (of two)"),
+                dict(number=14, commit=second, title="A patch"), dict(number=15, commit=third, title="The rules")]
+        self.assertEqual(basis.merges(build, judge), want)
+        self.assertEqual(basis.merges(build, judge + basis.DIRTY), want)
+        self.assertEqual(basis.merges(build, build), [])
+
+    def test_a_commit_that_no_pull_request_brought_is_listed_too(self):
+        made = self.main(self.READ, self.WRITTEN, text="by hand")
+        other = self.merged(0, "By hand", self.READ, self.WRITTEN, says="Merge branch 'side'")
+        self.assertEqual(basis.merges(self.build, other), [
+            dict(number=None, commit=made, title="c"), dict(number=None, commit=other, title="Merge branch 'side'")])
+
+    def test_a_file_moved_or_deleted_or_named_in_another_script_counts(self):
+        self.main(self.READ, "modules/a.cpp", text="long enough to be found again " * 9)
+        start = self.git("rev-parse", "main")
+        self.git("mv", "modules/a.cpp", "dojo/a.txt")
+        moved = self.main(self.READ, text="moved")
+        self.git("rm", "-q", "patches/0001.patch")
+        deleted = self.main(self.READ, text="deleted")
+        accent = self.main(self.READ, "modules/\u00e9.cpp", text="accent")
+        self.assertEqual([m["commit"] for m in basis.merges(start, accent)], [moved, deleted, accent])
+
+    def test_no_list_is_not_an_empty_one(self):
+        """Nobody can tell what lies between two commits this checkout does not hold, or that do not follow."""
+        later = self.main(self.READ, self.WRITTEN, text="later")
+        for build, judge in (("1" * 40, later), (self.build, "1" * 40), (later, self.build)):
+            with self.subTest(build=build, judge=judge):
+                self.assertIsNone(basis.merges(build, judge))
 
     def test_changes_nobody_committed_are_refused_whatever_the_commit(self):
         for name in ("dojo/judge.py", "dojo/new.py"):
