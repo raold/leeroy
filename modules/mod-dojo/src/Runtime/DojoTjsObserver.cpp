@@ -464,10 +464,9 @@ public:
     {
         if (!unit || !aura || !Tjs(unit->FindMap()))
             return;
-        uint32 const living = Living(unit->FindMap());
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
-            run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), living, Now());
+            run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), Now());
     }
     void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
     {

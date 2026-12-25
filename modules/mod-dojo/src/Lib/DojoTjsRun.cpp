@@ -12,6 +12,9 @@ namespace
 {
 namespace Enc = Dungeon::Encounter;
 
+// A Bounds without its aura this long after its cast isn't on its way any more: the aura follows in his next update.
+constexpr uint64_t LostBoundsMs = 2000;
+
 std::size_t Index(Boss boss)
 {
     return static_cast<std::size_t>(boss);
@@ -299,7 +302,12 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
             for (PullCounts::Wave const& wave : c.waves)
             {
                 if (!wave.up)
+                {
+                    // Cut by his own death: no Bounds. He fought on without it: one was lost, and its figments say so.
+                    if (closeMs > wave.at + LostBoundsMs)
+                        made += wave.made;
                     continue;
+                }
                 expected += wave.living;
                 made += wave.made;
                 if (wave.made != wave.living)
@@ -427,7 +435,7 @@ void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_
 {
     if (casterEntry == Id::Sha && spell == Id::Bounds && Open(Boss::Sha))
     {
-        Of(Boss::Sha).waves.push_back({ living, 0, false });
+        Of(Boss::Sha).waves.push_back({ nowMs, living, 0, false });
         return;
     }
     if (casterEntry != Id::Mari || spell != Id::BubbleBurst || !Open(Boss::Mari))
@@ -535,7 +543,7 @@ void Run::Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint6
         Of(Boss::Lorewalker).shasHit.insert(victim.guid);
 }
 
-void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t /*living*/, uint64_t)
+void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint64_t)
 {
     if (spell == Id::Touch && who.IsPlayer())
     {

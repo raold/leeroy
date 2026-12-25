@@ -194,7 +194,7 @@ public:
     // A cast's start, with the living players then. Bounds of Reality opens its wave here: it is channeled, so the core
     // prepares it inside the script's CastSpell and casts it in his next update, and the figments the script makes
     // in between are its own. Only its aura makes it a Bounds. A spell cast at once is prepared after its effects.
-    void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living = 0);
+    void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);      // a cast that went off (a player: entry 0)
     // A watched spell's landed hit: counted in its boss's open pull when anything landed (Q4, even absorbed to 0). A
     // HIT_SPELLS hit on a member is kept for the damage that follows it.
@@ -205,8 +205,8 @@ public:
     void Heal(uint32_t targetEntry, uint32_t healerEntry, uint32_t spell);  // either may be the Sha (the core's order)
     // Damage dealt, at least one point to count: on Mari while 106062 held, on a Haunting Sha by a melee dealer.
     void Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint64_t nowMs);
-    // An aura applied or stacked (stacks: after it); living: the members living at it.
-    void AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t nowMs);
+    // An aura applied or stacked (stacks: after it).
+    void AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint64_t nowMs);
     void AuraRemoved(Who who, uint32_t spell, AuraEnd end, uint64_t nowMs);
     void Created(Who who, uint64_t nowMs);  // a creature added to the world
     void Died(Who who, Death const& death, uint64_t nowMs);
@@ -300,6 +300,7 @@ private:
         uint32_t touchDispels = 0;
         struct Wave  // one Bounds of Reality, from its cast's start
         {
+            uint64_t at = 0;
             uint32_t living = 0;
             uint32_t made = 0;
             bool up = false;

@@ -835,10 +835,10 @@ DOJO_TEST(TjsRunCountsLorewalkersSunsTrialAndShas)
     run.Damage(Player(P1), true, Npc(601, Id::HauntingSha), 100, 30000);   // a melee dealer
     run.Damage(Player(P2), false, Npc(602, Id::HauntingSha), 100, 30000);  // not one
     run.Damage(Player(P1), true, Npc(602, Id::HauntingSha), 0, 30000);     // no damage
-    run.AuraApplied(Npc(700, Id::Zao), Id::ShaCorruption, 1, 5, 50000);
-    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 6, 5, 51000);
-    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 10, 5, 52000);
-    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 3, 5, 53000);
+    run.AuraApplied(Npc(700, Id::Zao), Id::ShaCorruption, 1, 50000);
+    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 6, 51000);
+    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 10, 52000);
+    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 3, 53000);
     run.Cast(Id::Strife, Id::UltimatePower, 54000);
     run.Cast(Id::Peril, Id::UltimatePower, 55000);
     run.Died(Npc(701, Id::Strife), Loot(false), 60000);  // the trial's first foe: its list emptied
@@ -1058,17 +1058,17 @@ DOJO_TEST(TjsRunCountsTheShasBoundsFigmentsAndDoubt)
     run.Prepared(Id::Sha, Id::Bounds, 10000, 5);  // five living
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1100 + i, Id::Figment), 10000);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 10060);
+    run.AuraApplied(sha, Id::Bounds, 1, 10060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);  // ended by its figments
     run.Prepared(Id::Sha, Id::Bounds, 40000, 4);                  // four living, five made: wrong
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1200 + i, Id::Figment), 40000);
-    run.AuraApplied(sha, Id::Bounds, 1, 4, 40060);
+    run.AuraApplied(sha, Id::Bounds, 1, 40060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Expired, 70000);
     run.Prepared(Id::Sha, Id::Bounds, 80000, 3);  // three living, three made
     for (uint64_t i = 0; i < 3; ++i)
         run.Created(Npc(1300 + i, Id::Figment), 80000);
-    run.AuraApplied(sha, Id::Bounds, 1, 3, 80060);
+    run.AuraApplied(sha, Id::Bounds, 1, 80060);
     Sample doubt;
     doubt.figmentDoubt = true;
     Hold(run, Boss::Sha, 81000, doubt);
@@ -1103,12 +1103,12 @@ DOJO_TEST(TjsRunCountsFigmentsByTheCastThatMadeThem)
     run.Prepared(Id::Sha, Id::Bounds, 10000, 5);
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1100 + i, Id::Figment), 10000);
-    run.AuraApplied(sha, Id::Bounds, 1, 4, 13000);  // one died in between: five figments are right
+    run.AuraApplied(sha, Id::Bounds, 1, 13000);  // one died in between: five figments are right
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);
     run.Prepared(Id::Sha, Id::Bounds, 70000, 5);  // five living, one figment short
     for (uint64_t i = 0; i < 4; ++i)
         run.Created(Npc(1200 + i, Id::Figment), 70000);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 70060);
+    run.AuraApplied(sha, Id::Bounds, 1, 70060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
     run.Died(sha, Plain(), 90000);
     Kill(run, Boss::Sha, 91000);
@@ -1132,7 +1132,7 @@ DOJO_TEST(TjsRunCountsNoBoundsWithoutTheirAura)
     run.Prepared(Id::Sha, Id::Bounds, 70000, 5);  // the next one goes up
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1200 + i, Id::Figment), 70000);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 70060);
+    run.AuraApplied(sha, Id::Bounds, 1, 70060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
     run.Prepared(Id::Sha, Id::Bounds, 90000, 5);  // he dies before this one does
     for (uint64_t i = 0; i < 5; ++i)
@@ -1159,7 +1159,7 @@ DOJO_TEST(TjsRunCountsNoBoundsWithoutTheirAura)
     stray.Created(Npc(1100, Id::Figment), 5000);  // before any Bounds
     stray.Prepared(Id::Sha, Id::Bounds, 10000, 1);
     stray.Created(Npc(1101, Id::Figment), 10000);
-    stray.AuraApplied(sha, Id::Bounds, 1, 1, 10060);
+    stray.AuraApplied(sha, Id::Bounds, 1, 10060);
     stray.Prepared(Id::Lorewalker, Id::Bounds, 12000, 5);  // not his cast
     stray.Prepared(Id::Sha, Id::Touch, 12500, 5);          // not this spell
     stray.Created(Npc(1102, Id::Figment), 13000);          // so this is one too many of his Bounds
@@ -1175,19 +1175,19 @@ DOJO_TEST(TjsRunCountsTouchAndNothingnessOverEveryShaPull)
 {
     Run run = Opened();
     Engage(run, Boss::Sha, 1000);
-    run.AuraApplied(Player(P1), Id::Touch, 1, 5, 2000);  // one holder
+    run.AuraApplied(Player(P1), Id::Touch, 1, 2000);  // one holder
     run.Cast(0, Id::Nothingness, 3000);                   // a pulse, whatever its caster (Q10)
     run.SpellHit(Player(P2), Id::Nothingness, Landed(400, 0, FloorBand::Dry, Player(P1)), 3000);
     run.SpellHit(Player(P3), Id::Nothingness, Landed(400, 0, FloorBand::Dry, Player(P1)), 3000);
     run.SpellHit(Player(P4), Id::Nothingness, Landed(0, 0, FloorBand::Dry, Player(P1)), 3000);  // nothing landed
-    run.AuraApplied(Player(P2), Id::Touch, 1, 5, 4000);  // two holders at once
+    run.AuraApplied(Player(P2), Id::Touch, 1, 4000);  // two holders at once
     run.AuraRemoved(Player(P1), Id::Touch, AuraEnd::Death, 5000);
     run.AuraRemoved(Player(P2), Id::Touch, AuraEnd::Dispelled, 6000);  // a dispel in a lost pull
     Wipe(run, Boss::Sha, 7000);
-    run.AuraApplied(Player(P3), Id::Touch, 1, 5, 8000);  // no Sha pull: not counted
+    run.AuraApplied(Player(P3), Id::Touch, 1, 8000);  // no Sha pull: not counted
     run.Cast(Id::Sha, Id::Nothingness, 8000);
     Engage(run, Boss::Sha, 10000);
-    run.AuraApplied(Player(P3), Id::Touch, 1, 5, 11000);  // its holder again: still one
+    run.AuraApplied(Player(P3), Id::Touch, 1, 11000);  // its holder again: still one
     run.Cast(Id::Sha, Id::Nothingness, 12000);
     Kill(run, Boss::Sha, 20000);
     std::map<std::string, std::string> const mech = MechOf(run);
