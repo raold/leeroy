@@ -1,14 +1,59 @@
-From 3830ce4c430cc87c5e6f802493e35f9434246bcd Mon Sep 17 00:00:00 2001
+From f4274bb1ada3d10f13f2ef53c01209567e0068c2 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 03:16:07 -0500
 Subject: [PATCH] Write a run's rest settings into its record
 
-Only the field and its tests; nothing writes it yet.
----
- src/TestRun/DcTestRunRecord.h | 14 ++++++++++++++
- t/TestTestRunRecord.cpp       | 16 ++++++++++++++++
- 2 files changed, 30 insertions(+)
+A test run's record named the gear, level and seed it was asked for, but
+nothing showed how the party rested: no line, no field, no command. The
+config file is only the request; the world may have been started before
+it changed.
 
+`settings` holds DungeonClear.RestManaPct, RestHealthPct and SmartRest as
+the run's tank had them when the run began, read through DcSettings. It
+is null for a run that never began, as 0 is a real value. The pause grace
+a run used is in `watchdog` already. The schema number stays at 14: the
+numbers are upstream's to give, and a record without the key is from
+before it.
+---
+ src/TestRun/DcTestRunJob.cpp    |  2 ++
+ src/TestRun/DcTestRunRecord.cpp |  9 ++++++++-
+ src/TestRun/DcTestRunRecord.h   | 14 ++++++++++++++
+ t/TestTestRunRecord.cpp         | 16 ++++++++++++++++
+ 4 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
+index acdcb4e..fe38b1c 100644
+--- a/src/TestRun/DcTestRunJob.cpp
++++ b/src/TestRun/DcTestRunJob.cpp
+@@ -1641,6 +1641,8 @@ void DcTestRunJob::TickStarting()
+             _lastMask = inst->GetCompletedEncounterMask();
+         _lastAnchors =
+             ctx->GetValue<std::unordered_set<uint32>&>(DcKey::ClearedAnchors)->Get().size();
++        _record.settings = { DcSettings::GetUInt(tank, "RestManaPct"), DcSettings::GetUInt(tank, "RestHealthPct"),
++                             DcSettings::GetBool(tank, "SmartRest") };
+         LOG_INFO("playerbots.dungeonclear",
+                  "TESTRUN {} running: instance {} with {} bosses/objectives",
+                  _record.runId, _record.instanceId, _record.bossesTotal);
+diff --git a/src/TestRun/DcTestRunRecord.cpp b/src/TestRun/DcTestRunRecord.cpp
+index f937076..c3fa22e 100644
+--- a/src/TestRun/DcTestRunRecord.cpp
++++ b/src/TestRun/DcTestRunRecord.cpp
+@@ -263,7 +263,14 @@ namespace DcTestRunRecord
+           << ",\"stallGraceS\":" << rec.stallGraceS
+           << ",\"noProgressS\":" << rec.noProgressS
+           << ",\"overallS\":" << rec.overallS
+-          << "},\"setupStage\":";
++          << "},\"settings\":";
++        if (rec.settings)
++            s << "{\"restManaPct\":" << rec.settings->restManaPct
++              << ",\"restHealthPct\":" << rec.settings->restHealthPct
++              << ",\"smartRest\":" << (rec.settings->smartRest ? "true" : "false") << '}';
++        else
++            s << "null";
++        s << ",\"setupStage\":";
+         AppendEscaped(s, rec.setupStage);
+         s << ",\"stallAtEnd\":";
+         AppendEscaped(s, rec.stallAtEnd);
 diff --git a/src/TestRun/DcTestRunRecord.h b/src/TestRun/DcTestRunRecord.h
 index 971e98f..c0211e1 100644
 --- a/src/TestRun/DcTestRunRecord.h

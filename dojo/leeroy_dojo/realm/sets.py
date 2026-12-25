@@ -529,6 +529,12 @@ def dressed(layout, spec: SetSpec, record: dict) -> tuple[dict | None, str | Non
     return gear.checked(layout, record, spec.ilvl, spec.worn or spec.ilvl)
 
 
+def rested(table: Sets, record: dict) -> str | None:
+    """Why the run's rest settings make it a harness fault, or None (`rest`). A failed setup never began, so its record
+    holds none."""
+    return None if setup_failure(record) else rest.fault(record, table.rest)
+
+
 def _answer(reply: str, key: str) -> str:
     """A force's answer as the report keeps it: the observer's code or word, never the console's own text."""
     if found := re.fullmatch(rf"dojo {key} force: refused (\w+)", reply):
@@ -597,7 +603,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
         if record is not None and (why := setup_fault(record)):
             raise PreLaunch(f"{label}: plan {plan}: {why}", record)
         worn, why = (None, None) if record is None else dressed(layout, spec, record)
-        if why:
+        if why := why or (record and rested(table, record)):
             raise world.WorldError(f"{label}: plan {plan} counts for nothing: {why}")
         return dict(plan=plan, record=record, gear=worn, manual=manual, crashed=record is None, world_gone=gone)
 
@@ -669,6 +675,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             if not why:
                 entry["gear"], why = dressed(layout, spec, entry["record"])
                 ruled_out = dict(gear=entry["gear"], result=entry["record"].get("result"))
+                if not why and (why := rested(table, entry["record"])):
+                    ruled_out = dict(settings=rest.measured(entry["record"]), result=entry["record"].get("result"))
             if why:
                 state["runs"].remove(entry)
                 state["faults"].append(dict(set=entry["set"], seed=entry["seed"], session=entry["session"],
@@ -1053,11 +1061,12 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
 
 def _failed_setups(state: dict) -> list[dict]:
     """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed;
-    the stage and the reason are dungeon-clear's. A run its group's gear ruled out names its result. One the guard held
-    counts as neither: it is void, with the hold's reason."""
+    the stage and the reason are dungeon-clear's. A run its group's gear or rest ruled out names its result. One the
+    guard held counts as neither: it is void, with the hold's reason."""
     keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
     return [dict({k: fault[k] for k in keep if k in fault},
-                 counted="void" if "void" in fault else "gear fault" if "gear" in fault else "setup fault")
+                 counted="void" if "void" in fault else "gear fault" if "gear" in fault else
+                 "settings fault" if "settings" in fault else "setup fault")
             for fault in state.get("faults", [])] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
@@ -1072,6 +1081,7 @@ def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
     report["failed_setups"] = _failed_setups(state)
     report["gear"] = [dict(set=r["set"], seed=r["seed"], **{k: v for k, v in r["gear"].items() if k != "members"})
                       for r in state["runs"] if r.get("gear")]
+    report["settings"] = state.get("settings", "not measured")  # every counted run had them, or it would not count
     report["voids"] = _void_list(table, out, state)
     if capped := _capped(state):
         report["void_cap"] = "; ".join(capped.values())
@@ -1244,7 +1254,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
             raise LayoutError("the run to resume was another dungeon's or another build's; start a new one")
         _refuse_other_seeds(table, state)
-        if why := gear.refuse_older(state):
+        if why := gear.refuse_older(state) or rest.refuse_older(state, table.rest):
             raise LayoutError(f"the run can't be resumed: {why}")
         if seeds is not None and partial != state.get("partial"):
             raise LayoutError(f"the run began with --seeds {state.get('partial') or 'none (every seed)'}; resume it "
@@ -1280,7 +1290,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         out.mkdir(parents=True, exist_ok=False)
         state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
                      overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table),
-                     quality=gear.QUALITY, sessions=[], runs=[], faults=[], inflight=None)
+                     quality=gear.QUALITY, settings=dict(table.rest), sessions=[], runs=[], faults=[], inflight=None)
         if partial is not None:
             state["partial"] = partial
         _save(out, state)

@@ -2483,6 +2483,16 @@ included, and the runner holds the realm between runs:
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
   was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
   same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
+- **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone has 65 %
+  mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group up. The
+  gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's record what
+  applied to its tank: `settings` (`restManaPct`, `restHealthPct`, `smartRest`), beside `watchdog.pauseGraceS`. A value
+  other than registered (65, 0, off, 60 s), or one the record doesn't name, is a harness fault as for the gear: the run
+  counts for nothing, whatever its result, the sets stop, and `failed_setups` lists it as `settings fault`. So the sets
+  need a build with 0037. A run folder from before takes no new run; it is judged as it was, and its report says
+  `settings: not measured`. The two never count together. The diagnosis goes by the same values. Beside
+  `mod_leeroy.conf`, `mod_dungeon_clear.conf` is the only file outside the rules that an overlay may set, and of it only
+  this one key; `conf.py` and `preflight.ps1` each hold that list.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.

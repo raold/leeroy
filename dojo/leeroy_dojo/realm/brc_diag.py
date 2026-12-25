@@ -53,7 +53,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import brc, gates, gear, mysql, presence, sets, world
+from . import brc, gates, gear, mysql, presence, rest, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -651,6 +651,8 @@ def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine:
         return [f"its record is not the seed's run: {entry['mismatch']}"]
     if entry.get("gear_fault"):
         return [entry["gear_fault"]]
+    if entry.get("rest_fault"):
+        return [entry["rest_fault"]]
     if entry.get("gone"):
         return []
     if record.get("result") == sets.SETUP_FAILED:  # at any stage: nobody pulled, whoever died there
@@ -1393,6 +1395,8 @@ def _settle(layout, out: Path, state: dict) -> None:
                     entry["gear"], why = sets.dressed(layout, spec, record)
                     if why:
                         entry["gear_fault"] = why
+                    elif why := sets.rested(TABLE, record):
+                        entry["rest_fault"] = why
 
 
 def _spec(name: str) -> sets.SetSpec:
@@ -1416,7 +1420,7 @@ def _resumed(layout, out: Path, checked: sets.Checked) -> dict:
     now = dict(sql=checked.sql, cap=checked.cap, overlay=layout.rules_overlay)
     if changed := [name for name, value in now.items() if state.get(name) != value]:
         raise LayoutError(f"the realm's {', '.join(changed)} changed since the run began; start a new one")
-    if why := gear.refuse_older(state):
+    if why := gear.refuse_older(state) or rest.refuse_older(state, TABLE.rest):
         raise LayoutError(f"the diagnosis can't be resumed: {why}")
     died = [session for session in state["sessions"][-1:] if "native_logs" not in session]
     sets._recover_logs(layout, out, state)
@@ -1502,8 +1506,8 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     else:
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-brc-diag-" + uuid.uuid4().hex[:8])
         state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap,
-                     overlay=layout.rules_overlay, quality=gear.QUALITY, sessions=[], runs=[], faults=[],
-                     inflight=None)
+                     overlay=layout.rules_overlay, quality=gear.QUALITY, settings=dict(TABLE.rest), sessions=[],
+                     runs=[], faults=[], inflight=None)
     _follow_at(state, follow)
     rulings = read_rulings(out)
     found = _read(out, state, rulings)  # a ruling that fits no try is refused before anything starts

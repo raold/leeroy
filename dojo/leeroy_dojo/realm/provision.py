@@ -264,12 +264,14 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
         if not (configure.is_file() and json.loads(configure.read_text(encoding="utf-8")).get("offline_acceptance")):
             raise LayoutError(f"overlay {layout.rules_overlay!r} sets {name}, which needs the OfflineAcceptance build "
                               "and its ports.leeroy bridge")
-        identity = fixture_identity(layout)
-        refuse_live_identity(layout, identity)
+        identity = {}
+        if any(isinstance(v, conf.Fill) for v in entries.values()):  # a gate's realm has no synthetic guild
+            identity = fixture_identity(layout)
+            refuse_live_identity(layout, identity)
         values = {key: identity[v.marker] if isinstance(v, conf.Fill) else v for key, v in entries.items()}
         target = layout.configs / name
         text = conf.render(target.read_text(encoding="utf-8"), values)
-        refusal = bridge_refusal(layout, conf.parse(text))
+        refusal = bridge_refusal(layout, conf.parse(text)) if name == "modules/mod_leeroy.conf" else None
         if refusal:
             raise LayoutError(f"{name}: {refusal}")
         tmp = target.with_suffix(".tmp")

@@ -635,11 +635,17 @@ if ($rulesPath -and (Test-Path -LiteralPath $rulesPath -PathType Leaf)) {
 # A layout may opt into one named overlay: reviewed exceptions to the rules, each key a value and a reason.
 # An overlay may also set a file the rules do not render (conf.EXTRA_FILES): never its isolation keys, and its identity
 # keys only as a fill marker, which provisioning resolves from the dojo's own database. Turning mod-leeroy on fills both.
+# A file with allowed keys takes no other.
 $DojoOverlayExtraFiles = @{
     'modules/mod_leeroy.conf' = @{
         isolation = @('Leeroy.Bridge.Host', 'Leeroy.Bridge.Port')
         fills = @{ 'Leeroy.HumanGuid' = 'fixture-owner'; 'Leeroy.GuildId' = 'fixture-guild' }
         switch = 'Leeroy.Enable'
+    }
+    'modules/mod_dungeon_clear.conf' = @{
+        allowed = @('DungeonClear.RestManaPct')
+        isolation = @()
+        fills = @{}
     }
 }
 $overlayValues = @{}
@@ -683,6 +689,8 @@ if ($null -ne $overlayName) {
                         $overlayWhy = if ($overlayEntry -is [System.Collections.IDictionary]) { [string] (Get-DojoValue $overlayEntry 'why') } else { '' }
                         if ($key -in $fileIsolation) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file is an isolation key, checked apart")
+                        } elseif ($null -ne $extraSpec -and $extraSpec.ContainsKey('allowed') -and $key -cnotin $extraSpec.allowed) {
+                            $overlayProblems.Add("overlay '$overlayName': $key in $file is no key an overlay may set")
                         } elseif ($overlayEntry -isnot [System.Collections.IDictionary] -or [string]::IsNullOrWhiteSpace($overlayWhy)) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file needs a value and a reason")
                         } elseif ($fileFills.ContainsKey($key)) {
@@ -699,7 +707,7 @@ if ($null -ne $overlayName) {
                             $fileValues[$key] = [string] $overlayEntry.value
                         }
                     }
-                    if ($null -ne $extraSpec -and $fileValues.ContainsKey($extraSpec.switch) -and $fileValues[$extraSpec.switch] -ne '0') {
+                    if ($null -ne $extraSpec -and $extraSpec.ContainsKey('switch') -and $fileValues.ContainsKey($extraSpec.switch) -and $fileValues[$extraSpec.switch] -ne '0') {
                         foreach ($fillKey in $fileFills.Keys) {
                             if (-not $overlayEntries.Contains($fillKey)) {
                                 $overlayProblems.Add("overlay '$overlayName': $($extraSpec.switch) on in $file needs both $(@($fileFills.Keys | Sort-Object) -join ' and ') filled")
@@ -789,6 +797,25 @@ if ($rules -isnot [System.Collections.IDictionary] -or (Get-DojoValue $rules 'ki
         } else {
             foreach ($p in ($problems | Select-Object -First 20)) { Add-DojoCheck 'FAIL' "rules $file" $p }
             if ($problems.Count -gt 20) { Add-DojoCheck 'FAIL' "rules $file" "and $($problems.Count - 20) more" }
+        }
+    }
+
+    # An overlay's allowed keys in a file the rules do not render: the realm's file holds the overlay's values.
+    foreach ($file in $overlayExtras.Keys) {
+        if (-not $DojoOverlayExtraFiles[$file].ContainsKey('allowed')) { continue }
+        $confPath = "$configs/$file"
+        if (-not (Test-Path -LiteralPath $confPath -PathType Leaf)) {
+            Add-DojoCheck 'note' "overlay $file" "$confPath not provisioned yet"
+            continue
+        }
+        $conf = Read-DojoConf $confPath
+        foreach ($key in $overlayExtras[$file].Keys) {
+            $want = $overlayExtras[$file][$key]
+            if ($conf[$key] -cne $want) {
+                Add-DojoCheck 'FAIL' "overlay $file" "$key is '$($conf[$key])', not the overlay's '$want'"
+            } else {
+                Add-DojoCheck 'ok' "overlay $file" "$key is '$want'"
+            }
         }
     }
 
