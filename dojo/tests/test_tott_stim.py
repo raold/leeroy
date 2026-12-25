@@ -481,7 +481,7 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, text)
 
     def method(self, name):
-        found = re.search(rf"^    (?:void|bool) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        found = re.search(rf"^    (?:void|bool|json) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTottStimulus.cpp")
         return found.group(1)
 
@@ -683,6 +683,20 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, body)
         self.assertIn("sPlayerbotAIConfig.FollowDistance <= S::TargetYards", self.native())
         self.assertIn('"follow_distance_within_target"', self.native())
+
+    def test_s6_s_receipt_says_what_each_member_was_doing(self):
+        """One member needs about 28 s for the elevator. Read at the trigger and again once the leader is up: a bot
+        that drinks sits, and its AI waits as long as the drink takes. For the report only; no line carries it."""
+        doing = self.method("Doing")
+        for word in ('"health_pct"', "GetHealthPct()", '"mana_pct"', "GetPowerPct(POWER_MANA)", '"sitting"',
+                     "IsSitState()", '"long_wait"', "!ai->IsActive()", '"last_action"',
+                     "LastExecuted(engine->GetLastAction())"):
+            self.assertIn(word, doing)
+        self.assertIn("GetMaxPower(POWER_MANA) ?", doing)
+        fire, watch = self.method("Fire"), self.method("Watch")
+        self.assertLess(fire.index("Doing(bot)"), fire.index('facts["party_at_trigger"]'))
+        self.assertLess(fire.index('facts["party_at_trigger"]'), fire.index("Send("))
+        self.assertLess(watch.index('!facts.contains("party_leader_up")'), watch.index("elevator.LeaderUp(elapsed)"))
 
     def test_s6_s_receipt_names_what_the_replay_changed(self):
         """The socketless fixture gets the PlayerbotMgr a socketed login gets (Playerbots.cpp:159), only under a
