@@ -73,6 +73,16 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertEqual(sample.count("sample.stallRead"), 1)
         self.assertEqual(self.text.count("run->Tick(States(script), SampleOf(map, script), Now())"), 1)
 
+    def test_a_run_reads_the_bosses_and_the_progress_as_its_first_player_enters(self):
+        """A pull or the defense used in the first second, before the first tick, is this run's."""
+        body = self.function("void OpenRun")
+        self.assertRegex(body, r"if \(runs\.count\(instance\)\)\n\s*return;")
+        self.assertIn("InstanceScript* script = ScriptOf(map);", body)
+        self.assertRegex(body, r"runs\.emplace\(instance, Run\(instance\)\)\.first->second"
+                               r"\.Baseline\(States\(script\),\s*script \? script->GetData\(Id::ProgressData\) : 0,"
+                               r"\s*Now\(\)\);")
+        self.assertEqual(self.text.count(".Baseline("), 1)
+
     def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
         """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""
         sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)

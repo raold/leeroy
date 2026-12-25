@@ -296,6 +296,7 @@ public:
     explicit Run(uint32_t instance) : instance(instance) { }
     uint32_t Instance() const { return instance; }
 
+    void Baseline(std::array<uint8_t, BossCount> const& /*states*/, uint32_t /*progress*/, uint64_t /*nowMs*/) { }
     // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
     // pull then its Neptulon line, and its end line last. The bosses' events come first, then the sample is read: the
     // second of a boss's done is not one of its pull's samples, since his done can despawn what the pull is judged by.

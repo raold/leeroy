@@ -72,6 +72,17 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertRegex(body, r"runs\.size\(\) > 1\)\s*for \(auto& \w+ : runs\)\s*\w+\.second\.PlansShared\(\);")
         self.assertLess(body.index("runs.emplace("), body.index("PlansShared("))
 
+    def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
+        """A pull in the first second, before the first tick, is this run's: the watch starts from the states at the
+        entry, before the stage or a tick reads or sets any."""
+        body = function_body(OBSERVER, "void Open")
+        self.assertRegex(body, r"if \(runs\.count\(instance\)\)\s*return;")
+        self.assertRegex(body, r"runs\.emplace\(instance, Run\(instance\)\)\.first->second"
+                               r"\.Baseline\(States\(ScriptOf\(map\)\)\);")
+        self.assertEqual(OBSERVER.count(".Baseline("), 1)
+        enter = method_body(class_body("BrcMaps"), "OnPlayerEnterAll")
+        self.assertLess(enter.index("Open(map);"), enter.index("Arrived("))
+
     def test_a_second_beside_raz_and_a_stalled_one_come_from_one_reading(self):
         """Gate rule H: raz_near_samples shows that raz_stall_near could have counted and stall_samples that the reading
         finds a stall at all, so all three come from one reading of the stall reason: anywhere for the last, then beside

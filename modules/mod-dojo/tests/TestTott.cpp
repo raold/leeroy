@@ -229,6 +229,125 @@ DOJO_TEST(TottRunReadsTheBossesOnceMoreAsThePartyLeaves)
     CHECK(!left.empty() && TottFields(left.back()).at("done_mask") == "0");
 }
 
+namespace
+{
+// A fresh instance as its first player enters: no boss has loaded, so each encounter is to be decided (the core's 5).
+TottStates Fresh() { return TottStates{ 5, 5, 5, 5 }; }
+
+std::string TottFight(std::vector<std::string> const& lines)
+{
+    for (std::string const& line : lines)
+        if (line.rfind("dojo_tott_fight ", 0) == 0)
+            return line;
+    return {};
+}
+}  // namespace
+
+DOJO_TEST(TottRunCountsAPullBegunBeforeItsFirstTick)
+{
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        Boss const boss = static_cast<Boss>(i);
+        for (TottStates const& entry : { Fresh(), Calm() })
+        {
+            Run run(TottInstance);
+            run.Baseline(entry, 0, 0);
+            CHECK(run.Tick(Only(boss, Enc::InProgress), {}, 1000).empty());
+            run.TankDamage(50, 1000, 1000);  // 5% of the tank's health, in the pull
+            CHECK_EQ(TottFight(run.Tick(Only(boss, Enc::Done), {}, 3000)),
+                     std::string("dojo_tott_fight boss=") + BossName(boss) +
+                         " pull=1 result=kill ms=2000 tank_loss_pct_s=2.50");
+        }
+    }
+}
+
+DOJO_TEST(TottRunHasNoLineForABossDoneAsItOpened)
+{
+    Run run(TottInstance);
+    run.Baseline(Only(Boss::Nazjar, Enc::Done), 0, 0);  // a saved instance
+    CHECK(run.Tick(Only(Boss::Nazjar, Enc::Done), {}, 1000).empty());
+    TottStates next = Only(Boss::Nazjar, Enc::Done);
+    next[std::size_t(Boss::Ulthok)] = Enc::InProgress;
+    CHECK(run.Tick(next, {}, 2000).empty());
+    next[std::size_t(Boss::Ulthok)] = Enc::Done;
+    CHECK_EQ(TottFight(run.Tick(next, {}, 5000)),
+             std::string("dojo_tott_fight boss=ulthok pull=1 result=kill ms=3000 tank_loss_pct_s=0.00"));
+    CHECK_EQ(MechOf(run, 6000).at("done_mask"), std::string("3"));
+}
+
+// A boss a stimulus or a stage sets done before the first tick, without a fight: no line, and no count but the mask's.
+DOJO_TEST(TottRunCountsNothingForABossSetDoneBeforeItsFirstTick)
+{
+    Run run(TottInstance);
+    run.Baseline(Fresh(), 0, 0);
+    CHECK(run.Tick(Only(Boss::Ghursha, Enc::Done), {}, 1000).empty());
+    std::map<std::string, std::string> mech = MechOf(run, 2000);
+    CHECK_EQ(mech.at("done_mask"), std::string("4"));
+    Run plain(TottInstance);
+    plain.Baseline(Fresh(), 0, 0);
+    CHECK(plain.Tick(Calm(), {}, 1000).empty());
+    std::map<std::string, std::string> const none = MechOf(plain, 2000);
+    mech["done_mask"] = none.at("done_mask");
+    CHECK(mech == none);
+}
+
+DOJO_TEST(TottRunKeepsItsBaselineAsTheRestOfThePartyEnters)
+{
+    Run run(TottInstance);
+    run.Baseline(Fresh(), 0, 0);
+    run.Tick(Only(Boss::Ulthok, Enc::InProgress), {}, 1000);
+    run.Baseline(Calm(), Id::UlthokArrived, 1500);  // neither his end nor a new start, nor past the defense
+    run.Baseline(Only(Boss::Ulthok, Enc::Done), Id::UlthokArrived, 1600);
+    Sample used;
+    used.progress = Id::DefenseSystemUsed;
+    CHECK_EQ(TottFight(run.Tick(Only(Boss::Ulthok, Enc::Done), used, 5000)),
+             std::string("dojo_tott_fight boss=ulthok pull=1 result=kill ms=4000 tank_loss_pct_s=0.00"));
+    CHECK_EQ(MechOf(run, 6000).at("defense_used"), std::string("1"));
+}
+
+// Everybody out of the instance and in again: the first run closes with the pull it saw, and the second, opened on a
+// boss still in its fight, neither writes that pull again nor misses the next.
+DOJO_TEST(TottRunOpenedAgainWritesEachPullOnce)
+{
+    Run first(TottInstance);
+    first.Baseline(Fresh(), 0, 0);
+    first.Tick(Only(Boss::Nazjar, Enc::InProgress), {}, 1000);
+    CHECK_EQ(TottFight(first.Close(Only(Boss::Nazjar, Enc::InProgress), {}, 4000)),
+             std::string("dojo_tott_fight boss=nazjar pull=1 result=wipe ms=3000 tank_loss_pct_s=0.00"));
+
+    Run second(TottInstance);
+    second.Baseline(Only(Boss::Nazjar, Enc::InProgress), 0, 5000);
+    CHECK(second.Tick(Only(Boss::Nazjar, Enc::InProgress), {}, 6000).empty());
+    CHECK(second.Tick(Calm(), {}, 7000).empty());
+    CHECK(second.Tick(Only(Boss::Nazjar, Enc::InProgress), {}, 8000).empty());
+    CHECK_EQ(TottFight(second.Tick(Only(Boss::Nazjar, Enc::Done), {}, 10000)),
+             std::string("dojo_tott_fight boss=nazjar pull=1 result=kill ms=2000 tank_loss_pct_s=0.00"));
+}
+
+// The defense system used before the first tick, as the restart stimulus' first half does: this run's, timed from the
+// entry (C2 errs long). Past it as the party enters, it is not.
+DOJO_TEST(TottRunSeesTheDefenseUsedBeforeItsFirstTick)
+{
+    Sample sample;
+    sample.progress = Id::DefenseSystemUsed;
+    Run run(TottInstance);
+    run.Baseline(Fresh(), 0, 500);
+    run.Tick(Only(Boss::Nazjar, Enc::Done), sample, 1500);
+    sample.progress = Id::UlthokArrived;
+    run.Tick(Only(Boss::Nazjar, Enc::Done), sample, 4500);
+    std::map<std::string, std::string> const mech = MechOf(run, 5000);
+    CHECK_EQ(mech.at("defense_used"), std::string("1"));
+    CHECK_EQ(mech.at("ulthok_summoned"), std::string("1"));
+    CHECK_EQ(mech.at("ulthok_after_defense_ms"), std::string("4000"));
+
+    Run later(TottInstance);
+    later.Baseline(Only(Boss::Nazjar, Enc::Done), Id::DefenseSystemUsed, 500);
+    later.Tick(Only(Boss::Nazjar, Enc::Done), sample, 1500);
+    std::map<std::string, std::string> const after = MechOf(later, 5000);
+    CHECK_EQ(after.at("defense_used"), std::string("0"));
+    CHECK_EQ(after.at("ulthok_summoned"), std::string("0"));
+}
+
 DOJO_TEST(TottRunWritesANeptulonLineAfterEachOzumatFightLine)
 {
     Run run(TottInstance);
