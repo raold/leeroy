@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import test_brc_judge
 import test_sets
+import test_tott_judge
 from leeroy_dojo.realm import brc, cli, gates, sets
 from leeroy_dojo.realm.layout import LayoutError
 
@@ -19,6 +20,14 @@ G8_FAIL = dict(wipe=["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 fo
 C8_FAIL = dict(puppy=["dojo_brc_stim name=puppy beauty_out=0 pulls=2"])
 ENDINGS = ("whole", "error", "killed", "cut short")
 SOUND = "20261222_100000-brc-stim-sound"
+G9_FAIL = "dojo_brc_stim name=quickkill boss=corla auras_left=2"
+
+
+def built(overlay="dungeon-gate", commit="c1", binary="b1"):
+    """A build's `source` as raids.provenance gives it: the layout and the configs are hashed beside the build."""
+    return dict(revisions=dict(source=commit, core="c0"), worldserver_sha256=binary, layout_sha256=overlay,
+                configs={"worldserver.conf": overlay})
+
 
 # SetsTest's realm, runner and helpers without its tests, which a subclass would run again.
 Fixture = type("Fixture", (unittest.TestCase,), {name: value for name, value in vars(test_sets.SetsTest).items()
@@ -37,10 +46,10 @@ class StimFailsTest(Fixture):
 
     def put(self, at, name, ending="whole", lines=None, void=False, unreadable=False, **extra):
         """A stimulus run of `at` o'clock, whose files say so too: finished, ended with an error, killed before its
-        report, or killed as it wrote it. Its lines are good ones but for `lines`."""
+        report, or killed as it wrote it. Its lines are good ones but for `lines`; a stimulus of None never ran."""
         folder = self.root / "data/runs" / f"20261222_{at:02}0000-brc-stim-{name}"
         cases = [dict(name=stimulus, observation=dict(lines=said))
-                 for stimulus, said in {**GOOD, **(lines or {})}.items()]
+                 for stimulus, said in {**GOOD, **(lines or {})}.items() if said is not None]
         self.stim(f"20261222_{at:02}0000", name, stimuli=cases, **extra,
                   **(dict(error="RA timed out") if ending == "error" else {}))
         report = folder / "report.json"
@@ -89,6 +98,92 @@ class StimFailsTest(Fixture):
                             self.assertRegex(report["stimuli_report"], f"^none found: .*{bad}")
                         self.put(12, "later")  # a later sound run clears nothing
                         self.assertEqual(list(self.failed(self.rejudged(out))), ["G8"])
+
+    def test_a_failing_line_counts_though_its_run_never_came_to_the_stimuli_after_it(self):
+        """Review of #807, I1: Blackrock's G8 and G9 read a failing line as no data when another stimulus or boss had
+        none, so that a later sound run passed them."""
+        good, later = GOOD["quickkill"], dict(puppy=None, restart=None)
+        for ending in ENDINGS:
+            for gate, lines in (("G8", {**G8_FAIL, **later, "quickkill": None}),  # the wipe failed, no restart after it
+                                ("G9", {**later, "quickkill": [good[0], G9_FAIL]}),  # an aura left, three bosses to go
+                                ("G9", dict(quickkill=[good[0], G9_FAIL, *good[3:]]))):  # one boss without a line
+                with self.subTest(ending=ending, gate=gate, lines=lines):
+                    self.setUp()
+                    out = self.run_sets()["out"]
+                    bad = self.put(9, "bad", ending, lines)
+                    self.put(10, "sound")
+                    with self.assertRaisesRegex(LayoutError, f"{bad}: {gate} .*only a new build"):
+                        self.run_sets()
+                    report = self.rejudged(out)
+                    self.assertEqual(list(self.failed(report)), [gate])
+                    self.assertEqual(list(report["attempts"][0]["failing"]), [gate])
+
+    def test_another_configuration_of_the_same_build_clears_no_failing_line(self):
+        """Review of #807, I2 (PM, 2026-12-24): a failing line stands for the commits and the binary, whatever overlay,
+        layout or config the runs had. For the passes the whole source counts, so a run under another is none."""
+        traced = built("dungeon-gate-pulltrace")
+        for ending in ENDINGS:
+            with self.subTest(ending=ending):
+                self.setUp()
+                sets.raids.provenance.return_value = traced
+                self.put(10, "sound", source=traced)
+                out = self.run_sets()["out"]
+                bad = self.put(9, "bad", ending, G8_FAIL, source=built())
+                with self.assertRaisesRegex(LayoutError, f"{bad}: G8 .*only a new build"):
+                    self.run_sets()
+                report = self.rejudged(out)
+                self.assertEqual((list(self.failed(report)), report["stimuli_report"]), (["G8"], SOUND))
+                [listed, sound] = report["attempts"]
+                self.assertEqual((listed["folder"], list(listed["failing"])), (bad, ["G8"]))
+                self.assertTrue(listed["other_config"])
+                self.assertNotIn("other_config", sound)
+                for new in (built(commit="c2"), built(binary="b2")):
+                    sets.raids.provenance.return_value = new
+                    self.put(11, f"new-{new['worldserver_sha256']}", source=new)
+                    self.assertTrue(self.run_sets()["ok"])
+
+    def test_a_run_under_another_configuration_gives_no_pass_and_holds_nothing(self):
+        for ending in ENDINGS:
+            with self.subTest(ending=ending):
+                self.setUp()
+                sets.raids.provenance.return_value = built()
+                other = self.put(11, "other", ending, source=built("dungeon-gate-pulltrace"))
+                report = self.run_sets()
+                self.assertRegex(report["stimuli_report"], "^none found: no dojo-brc-stim report")
+                self.put(10, "sound", source=built())
+                report = self.run_sets()
+                self.assertEqual((report["ok"], report["stimuli_report"]), (True, SOUND))
+                self.assertEqual([a["folder"] for a in report["attempts"] if a.get("other_config")], [other])
+
+    def test_a_failing_line_beside_a_damaged_one_is_found(self):
+        """Review of #807, m2: one line that can't be read makes its whole stimulus unread for the judge."""
+        cut = "dojo_brc_stim name=wipe obsidius_attackable=1"
+        for ending in ENDINGS:
+            for gate, lines in (("G8", dict(wipe=[*G8_FAIL["wipe"], cut])), ("G8", dict(wipe=[cut, *G8_FAIL["wipe"]])),
+                                ("G9", dict(quickkill=[*GOOD["quickkill"], G9_FAIL, "dojo_brc_stim name=quickkill"])),
+                                ("G8", dict(wipe=[*G8_FAIL["wipe"], 4]))):
+                with self.subTest(ending=ending, gate=gate, lines=lines):
+                    self.setUp()
+                    out = self.run_sets()["out"]
+                    bad = self.put(9, "bad", ending, lines)
+                    self.put(10, "sound")
+                    failed = self.failed(self.rejudged(out))
+                    self.assertEqual(list(failed), [gate])
+                    self.assertEqual(failed[gate].count(bad), 1)
+                    with self.assertRaisesRegex(LayoutError, f"{bad}: {gate} .*only a new build"):
+                        self.run_sets()
+        self.setUp()  # a damaged line alone fails nothing, and in the run the judge reads it is no data
+        self.put(9, "damaged", lines=dict(wipe=[*GOOD["wipe"], cut]))
+        self.put(10, "sound")
+        self.assertTrue(self.run_sets()["ok"])
+
+    def test_a_failing_line_beside_a_damaged_one_is_found_in_the_throne_too(self):
+        kills = test_tott_judge.STIMULI["quickkill"]
+        aura = kills[0].replace("auras_left=0", "auras_left=1")
+        for lines, want in (([aura, *kills[1:], "dojo_tott_stim name=quickkill boss="], ["G9"]),
+                            ([*kills, "dojo_tott_stim name=quickkill boss="], [])):
+            found = sets._failing_gates(sets.TABLES["tott"], [dict(name="quickkill", observation=dict(lines=lines))])
+            self.assertEqual(list(found), want)
 
     def test_every_failed_run_counts_however_many_there_are(self):
         out = self.run_sets()["out"]
@@ -188,6 +283,46 @@ class StimFailsTest(Fixture):
         last = self.put(11, "last")
         os.utime(self.root / "data/runs" / killed / "progress.json", (1.7e9 + 12, 1.7e9 + 12))
         self.assertRegex(self.rejudged(out)["stimuli_report"], f"^none found: .*{killed} was written after {last}")
+
+    def test_every_run_before_the_last_is_compared_by_its_time_and_not_only_the_one_before(self):
+        out = self.run_sets()["out"]
+        first = self.put(8, "first", "killed")
+        self.put(10, "middle")
+        last = self.put(11, "last")
+        os.utime(self.root / "data/runs" / first / "progress.json", (1.7e9 + 12, 1.7e9 + 12))
+        self.assertRegex(self.rejudged(out)["stimuli_report"], f"^none found: .*{first} was written after {last}")
+
+    def test_a_last_run_named_ahead_of_the_clock_is_told_as_such(self):
+        """Review of #807, m4: the clock was ahead when it ran. No new run is later by its name until the clock has
+        passed it, so running the stimuli again would not help, and the refusal says so."""
+        for ending in ("error", "killed", "nothing", "whole"):  # a whole one is sound, but another was written after it
+            with self.subTest(ending=ending):
+                self.setUp()
+                ahead = self.put(13, "ahead", ending)  # the runner's clock reads 12:00
+                if ending == "nothing":
+                    (self.root / "data/runs" / ahead / "report.json").unlink()
+                since = self.put(11, "since")
+                os.utime(self.root / "data/runs" / since / "report.json", (1.7e9 + 14, 1.7e9 + 14))
+                with self.assertRaises(LayoutError) as refused:
+                    self.run_sets()
+                self.assertRegex(str(refused.exception), f"{ahead} is named ahead of this PC's clock .20261222_120000.")
+                self.assertNotIn("have run again", str(refused.exception))
+                with patch.object(self.clock, "strftime", lambda fmt, *args: "20261222_140000"):
+                    with self.assertRaisesRegex(LayoutError, f"{ahead}.*have run again"):
+                        self.run_sets()
+
+    def test_a_report_with_an_empty_build_or_kind_stops_nothing_but_itself(self):
+        """Review of #807, m1: it raised, so that no set of any build started and none was judged."""
+        for ending in ("whole", "killed"):
+            for empty in (dict(source={}), dict(kind="")):
+                with self.subTest(ending=ending, **empty):
+                    self.setUp()
+                    bad = self.put(9, "bad", ending, **empty)
+                    self.put(10, "sound")
+                    report = self.run_sets()
+                    self.assertEqual((report["ok"], report["stimuli_report"]), (True, SOUND))
+                    self.assertEqual(report["attempts"][0], dict(folder=bad, unread=(
+                        "no report.json" if ending == "killed" else "report.json unreadable")))
 
     def test_a_run_that_only_lacks_a_line_is_read_as_it_is_and_cleared_by_a_later_one(self):
         self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)

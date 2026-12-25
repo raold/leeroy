@@ -418,6 +418,12 @@ class StimuliTest(unittest.TestCase):
         self.assertEqual(verdict("G8", stimuli=self.stim(restart=STIMULI["restart"] + [bad])), "fail")
         self.assertEqual(verdict("G8", stimuli=self.stim(restart=[bad] + STIMULI["restart"])), "fail")
         self.assertEqual(verdict("G8", stimuli=self.stim(wipe=[])), "no data")
+        short, wiped = "dojo_brc_stim name=wipe obsidius_attackable=1", bad.replace("restart", "wipe")  # one cut off
+        for lost in ([], [short]):  # a line that fails does so whatever the other stimulus lacks (review of #807, I1)
+            self.assertEqual(verdict("G8", stimuli=self.stim(wipe=lost, restart=[bad])), "fail")
+            self.assertEqual(verdict("G8", stimuli=self.stim(restart=lost, wipe=[wiped])), "fail")
+        self.assertEqual(gates(stimuli=self.stim(wipe=[], restart=[]))["G8"].detail,
+                         "no wipe stimulus; no restart stimulus")
         for odd in ("obsidius_attackable=yes engaged=1 forced=0", "obsidius_attackable=1 engaged=1",
                     "obsidius_attackable=1 engaged=1 forced=x"):
             wipe = [f"dojo_brc_stim name=wipe {odd}"]
@@ -442,6 +448,11 @@ class StimuliTest(unittest.TestCase):
         left = STIMULI["quickkill"][:4] + ["dojo_brc_stim name=quickkill boss=obsidius auras_left=1"]
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=left)), "fail")
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=STIMULI["quickkill"][:4])), "no data")
+        early = STIMULI["quickkill"][:1] + ["dojo_brc_stim name=quickkill boss=corla auras_left=2"]
+        got = gates(stimuli=self.stim(quickkill=early))["G9"]  # an aura left fails whatever boss is missing
+        self.assertEqual(got.verdict, "fail")
+        self.assertIn("corla=2", got.detail)
+        self.assertIn("no quick kill of karsh, beauty, obsidius", got.detail)
         again = STIMULI["quickkill"] + ["dojo_brc_stim name=quickkill boss=karsh auras_left=2"]
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=again)), "fail")
         odd = STIMULI["quickkill"] + ["dojo_brc_stim name=quickkill boss=nobody auras_left=0"]
