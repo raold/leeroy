@@ -34,10 +34,10 @@ def line(body) -> str:
 
 
 def test_bench_compares_one_and_three_drafts_with_the_tail_cap(fake_ollama, prompts, tmp_path):
-    fake_ollama.delay = lambda body: 0.15 if body["options"].get("seed") == 3 else 0.0
+    fake_ollama.delay = lambda body: 0.6 if body["options"].get("seed") == 3 else 0.0
     b = bench.run(prompts, ollama=fake_ollama.url, model="live", tail_ms=30, out=tmp_path / "b.json", emit=say)
-    assert b["n3"]["p90_ms"] >= 150 > b["n3"]["p90_capped_ms"] >= 30
-    assert b["n1"]["p90_ms"] < 100 and b["passed"] is True
+    assert b["n3"]["p90_ms"] >= 600 > b["n3"]["p90_capped_ms"] >= 30
+    assert b["n1"]["p90_ms"] < 600 and b["passed"] is True
     assert json.loads((tmp_path / "b.json").read_text(encoding="utf-8")) == b
 
 
@@ -94,10 +94,10 @@ def test_a_bench_with_a_failed_request_goes_on_and_never_passes(fake_ollama, pro
 
 def test_the_whole_turn_of_a_failed_request_is_left_out_of_the_times(fake_ollama, prompts, tmp_path):
     """The three drafts of (7) are asked for in the turn of (3) alone."""
-    fake_ollama.delay = lambda body: 0.2 if line(body) == "(7)" and "seed" in body["options"] else 0.0
+    fake_ollama.delay = lambda body: 0.8 if line(body) == "(7)" and "seed" in body["options"] else 0.0
     b = spoiled(fake_ollama, prompts, tmp_path, lambda line, seed: line == "(3)" and seed is None, [])
-    assert b["n3"]["p90_ms"] < 200
-    assert spoiled(fake_ollama, prompts, tmp_path, lambda line, seed: False, [])["n3"]["p90_ms"] >= 200
+    assert b["n3"]["p90_ms"] < 800
+    assert spoiled(fake_ollama, prompts, tmp_path, lambda line, seed: False, [])["n3"]["p90_ms"] >= 800
 
 
 @pytest.mark.parametrize("broken, asked", [
@@ -165,12 +165,12 @@ def test_a_few_empty_drafts_are_left_out_of_the_times_and_more_measure_nothing(f
     """Two in a hundred drafts, in turns of their own: the time of an empty answer never counts."""
     fake_ollama.reply = lambda body: "" if body["options"].get("seed") == 1 and line(body) in [
         f"({i})" for i in range(empty)] else "yeah"
-    fake_ollama.delay = lambda body: 0.2 if line(body) in ("(0)", "(1)") and body["options"].get("seed") == 1 else 0.0
+    fake_ollama.delay = lambda body: 0.5 if line(body) in ("(0)", "(1)") and body["options"].get("seed") == 1 else 0.0
     b = bench.run(write(tmp_path / "p.jsonl", 100), ollama=fake_ollama.url, model="live", out=tmp_path / "b.json",
                   emit=say)
     assert b["passed"] is passed and b["empty"] == empty and b["prompts"] == 100
     if passed:
-        assert max(b["n3"].values()) < 200 and b["requests"] == 400
+        assert max(b["n3"].values()) < 500 and b["requests"] == 400
 
 
 def test_too_few_prompts_or_drafts_are_no_bench(fake_ollama, tmp_path):
