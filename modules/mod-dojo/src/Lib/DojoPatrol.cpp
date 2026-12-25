@@ -171,6 +171,8 @@ Order Drive::See(Now const& now)
     }
     if (!now.party)
         return End("failed", "party_gone");
+    if (now.anyFighting && !now.killed)
+        return End("failed", "party_fighting");
     if (in("striking"))
     {
         if (now.killed)
