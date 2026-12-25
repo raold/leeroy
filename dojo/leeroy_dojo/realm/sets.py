@@ -427,19 +427,23 @@ def _ended_text(end: dict) -> str:
     return f"the world ended by itself {end['when']}; its last log: {end['log']}"
 
 
-def _held_after_all(state: dict) -> None:
-    """The guard held the world whose end was noted last, the only one that can still lack a reason."""
-    state["world_ended"].pop()
-    if not state["world_ended"]:
-        del state["world_ended"]
+def _guard_held(state: dict, end: dict, void: dict) -> None:
+    """The guard held the attempt the world ended under: that is the end's reason, and no person has to write one (PM,
+    2026-12-25). Nor does the count of faults go on over a resume: these sets did not stop."""
+    end["reason"] = f"held by the guard ({void['void']})"
+    state.pop("faults_in_row", None)
+
+
+def _no_reason_yet(state: dict) -> dict | None:
+    """The end of a world, by itself, that nothing explains yet; there is never more than one."""
+    return next((end for end in state.get("world_ended", []) if "reason" not in end), None)
 
 
 def _unexplained(out: Path, state: dict) -> dict | None:
-    """The run's world that ended by itself with no reason written yet. One whose attempt the guard's file names by now
-    was held, and is dropped."""
-    end = next((end for end in state.get("world_ended", []) if "reason" not in end), None)
-    if end is not None and end["plan"] in voids(out):
-        _held_after_all(state)
+    """That end, unless the guard's file names its attempt by now."""
+    end = _no_reason_yet(state)
+    if end is not None and (void := voids(out).get(end["plan"])):
+        _guard_held(state, end, void)
         return None
     return end
 
@@ -1327,22 +1331,37 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         if why := _void_stop(state, new):
             raise world.WorldError(why)
 
+    def note_end(when: str, **known) -> dict:
+        """Keep the end of the session's world, once, with the seed it was at. Between two runs it has no plan: that
+        attempt is over, and no hold of it excuses the end."""
+        name, ends = sessions.live["name"], state.setdefault("world_ended", [])
+        if not ends or ends[-1]["session"] != name:
+            ends.append(dict(when=when.format(f"set {spec.name} seed {seed}"), set=spec.name, seed=seed,
+                             plan=plan if attempt else None, session=name, log=str(out / name / "Server.log"), **known))
+        _save(out, state)
+        return ends[-1]
+
     def by_itself(when: str) -> None:
-        """The world is gone, and the runner did not stop it. If the guard names the attempt, maybe a moment after, the
-        sets go on in a new world; with no plan known, any attempt it had not named before. Else they stop here (PM,
-        2026-12-24). It is kept before the guard's file is read: a file nobody can read, or a runner killed in the wait,
-        leaves it to be explained."""
-        name = sessions.live["name"]
-        end = dict(when=when.format(f"set {spec.name} seed {seed}"), set=spec.name, seed=seed, plan=plan, session=name,
-                   log=str(out / name / "Server.log"))
-        state.setdefault("world_ended", []).append(end)
-        _save(out, state)
-        time.sleep(GUARD_WAIT_S)
-        held = voids(out)
-        if plan not in held and (plan or held.keys() <= {void["plan"] for void in _voided(state)}):
-            raise WorldEnded(_ended_text(end))
-        _held_after_all(state)
-        _save(out, state)
+        """The world is gone, and the runner did not stop it. If the guard names the attempt it was under, maybe a
+        moment after, the sets go on in a new world; with no plan known, an attempt whose name the run never had. Else
+        they stop here (PM, 2026-12-24), as they do once the attempt is over: the guard ends the runner before it shuts
+        a world down (PM, 2026-12-25). The end is kept before the guard's file is read: a file nobody can read, or a
+        runner killed in the wait, leaves it to be explained."""
+        if 0 < faults_in_row < FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
+            state["faults_in_row"] = faults_in_row
+        end = note_end(when)
+        if "reason" not in end:
+            time.sleep(GUARD_WAIT_S)
+            held = voids(out)
+            if attempt and plan is None:
+                known = {entry.get("plan") for entry in [*state["runs"], *state.get("voids", []), *state["faults"]]}
+                void = next((void for name, void in held.items() if name not in known), None)
+            else:
+                void = held.get(end["plan"])
+            if void is None:
+                raise WorldEnded(_ended_text(end))
+            _guard_held(state, end, void)
+            _save(out, state)
         sessions.end()
 
     def planned(spec, seed) -> dict:
@@ -1365,8 +1384,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             _save(out, state)
             log(f"{label}: cleared the pending force")
 
-    faults_in_row = 0
+    faults_in_row = state.get("faults_in_row", 0)
     spec = seed = plan = None  # the last attempt; its plan once the runner knows it
+    attempt = False  # it is not over yet
     try:
         while True:
             take_voids()
@@ -1375,16 +1395,16 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 by_itself("after {}")
             if (at := next_seed()) is None:
                 break
-            (spec, seed), plan = at, None
             if sessions.last_plan is not None:
                 _drain(layout, sessions.last_plan)
             _stop_early(table, out, state,
                         {sessions.live["name"]: Path(layout.logs) / "Server.log"} if sessions.live else None)
-            if spec.name in _held(table, state):
+            if at[0].name in _held(table, state):
                 _save(out, state)
                 log(f"{table.label} sets: " + ", ".join(f"set {name} {_stop_text(stop)}" for name, stop
                                                         in state["stopped_early"].items()) + "; no more runs start")
                 break
+            (spec, seed), plan, attempt = at, None, True
             # A resume has kept the last session's logs by now, before the new stimulus run overwrites them.
             if sessions.live is None and (stopped := _wait_for_stimuli(layout, table, state) or sessions.boot()):
                 report["paused"] = stopped
@@ -1402,6 +1422,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 entry.update(state["inflight"], run=run, record=None, manual=False, crashed=False, pending=True)
                 state["inflight"] = None
                 state["runs"].append(entry)
+                state.pop("faults_in_row", None)
                 _save(out, state)
 
             def stopping(plan, entry=entry):
@@ -1426,6 +1447,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                     faults_in_row += 1
                 log(f"{fault}; a setup fault, the seed runs again")
                 if faults_in_row >= FAULTS_IN_ROW:
+                    if state.pop("faults_in_row", None):  # a person's to lift, and the count begins again
+                        _save(out, state)
                     raise world.WorldError(f"{faults_in_row} plans in a row never launched a run, or never set it up; "
                                            f"the last: {fault}")
                 sessions.last_plan = cut["plan"]
@@ -1436,6 +1459,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                         _save(out, state)
                     by_itself("before {} launched")
                     continue
+                attempt = False
                 if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                     report["paused"] = stopped
                     break
@@ -1450,6 +1474,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 log(f"{table.label} set {spec.name} seed {seed}: the world went down under the run")
                 by_itself("under {}")
                 continue
+            attempt = False
             if setup_failure(entry["record"]):  # lost, and its record can't show whether an instance took the force
                 clear_force(spec, seed, entry)
             if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
@@ -1459,13 +1484,17 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             by_itself("after {}")
     except VoidsUnread as error:  # nothing more starts, and no gate gives a verdict
         report["void_error"] = str(error)
+        if sessions.up and not world.running(layout):  # the file says nothing of that
+            note_end("at {}" if attempt else "after {}")
     except WorldEnded as error:
         report.update(error=str(error), paused=None)  # a plain resume would be refused
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
+        if isinstance(error, world.StartExited):  # no run was in it
+            note_end("while it started for {}", reason="it never came up; no reason asked")
         if sessions.up and not world.running(layout):  # it died under one of the runner's commands
             try:
-                by_itself("at {}")
+                by_itself("at {}" if attempt else "after {}")
             except WorldEnded as ended:
                 report["error"] = f"{ended} ({report['error']})"
             except VoidsUnread as unread:
@@ -1492,7 +1521,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             report["paused"] = None  # nothing left to pause: the sets are done
         report["sessions"] = len(state["sessions"])
         _counts(table, out, state, report)
-        if not report["left"] and "error" not in report:
+        if not report["left"] and "error" not in report and _no_reason_yet(state) is None:
             try:
                 judge(layout, table, out, state, checked.load_ids, report)
                 _save(out, state)
