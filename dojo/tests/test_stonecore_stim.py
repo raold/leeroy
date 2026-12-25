@@ -929,8 +929,10 @@ class NativeStimulusTest(unittest.TestCase):
         """She stays at home, unhurt. One that never came back writes its line too (the audit's rule B)."""
         self.assertIn("backFull = boss->IsFullHealth();", self.method("Back"))
         back = self.method("EvadeBack")
-        self.assertRegex(back, r"\n\s+Back\(map, since\);\n\s+if \(since < S::BackWatchMs\)\n\s+return;\n"
-                               r"\s+if \(!backMs\)")  # nothing is written before the whole watch
+        # Nothing is written before the whole watch, counted once from his combat's end.
+        self.assertRegex(back, r"\n        uint64 const since = elapsed - leftMs;\n        Back\(map, since\);\n"
+                               r"        if \(since < S::BackWatchMs\)\n            return;\n        if \(!backMs\)")
+        self.assertEqual(back.count("EvadeLine("), 2)  # the two below; Died writes its own
         self.assertRegex(back, r'Note\("azil_never_back"\);\n\s+Step\(false\);\n\s+EvadeLine\(true\);\n'
                                r'\s+Phase\("cleanup"\);')
         self.assertRegex(back, r"\n        EvadeLine\(true\);\n\s+StepDone\(\);\n$")
