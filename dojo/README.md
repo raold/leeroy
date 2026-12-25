@@ -1407,7 +1407,10 @@ school is locked out: an interrupt locks the cast's school before it cancels the
 only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
 respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
-read). `beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who
+read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
+seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
+run in which that reading found a stall anywhere, so that it can find one at all. `beam_on_player` counts Evolution
+stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
 at the player's next stack, Corla's end or the party leaving, never at a death (dying is not back), and
@@ -1904,7 +1907,12 @@ death (opened only if it was seen shut at the sample before), the corruptions re
 after door 4 opened (`corruptions_read` once both are taken), the players charmed at the last second before each of
 Ghur'sha's ends (`charmed_at_end`), and the longest a player stayed charmed after his kill or wipe, read long: from his
 death (a wipe: the second before it was seen) to the first second the player is seen free, or to the run's close if
-never.
+never. Three more say what a 0 among these rests on, and the judge has no floor on them yet:
+`before_ulthok_samples`, the seconds between the defense system's use and Ulthok in which a bot running dungeon-clear
+had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the seconds of the whole run in which that
+reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
+alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
+them all just before the fourth sentry falls).
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
