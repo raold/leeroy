@@ -69,7 +69,13 @@ enum BotState
 enum AuraType
 {
     SPELL_AURA_NONE = 0,
-    SPELL_AURA_MOD_ROOT = 26
+    SPELL_AURA_MOD_ROOT = 26,
+    SPELL_AURA_SCHOOL_IMMUNITY = 39,
+    SPELL_AURA_DAMAGE_IMMUNITY = 40
+};
+enum SpellSchoolMask
+{
+    SPELL_SCHOOL_MASK_NORMAL = 1
 };
 enum AuraRemoveMode
 {
@@ -336,7 +342,9 @@ struct Spell
 {
     SpellInfo info;
     uint32 state = SPELL_STATE_PREPARING;
+    int left = 0;
     uint32 getState() const { return state; }
+    int GetCastTimeRemaining() const { return left; }
 };
 struct Aura
 {
@@ -534,9 +542,29 @@ struct WorldSession
     bool loggingOut = false;
     bool IsLoggingOut() const { return loggingOut; }
 };
+// What an immunity on a player says of itself: against which schools, and how long it still lasts.
+struct HeldAura
+{
+    int duration = 0;
+    int GetDuration() const { return duration; }
+};
+struct AuraEffect
+{
+    int misc = 0;
+    HeldAura* base = nullptr;
+    int GetMiscValue() const { return misc; }
+    HeldAura* GetBase() const { return base; }
+};
 struct Player : Unit
 {
     bool rooted = false;
+    std::map<uint32, std::vector<AuraEffect*>> effects;
+    std::vector<AuraEffect*> const& GetAuraEffectsByType(AuraType type) const
+    {
+        static std::vector<AuraEffect*> const none;
+        auto const it = effects.find(type);
+        return it == effects.end() ? none : it->second;
+    }
     PlayerbotAI* ai = nullptr;
     WorldSession session;
     WorldSession* GetSession() { return &session; }
@@ -635,6 +663,7 @@ namespace
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
 #include "BrcActsNow.inc"
+#include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
 #include "BrcCastOf.inc"
 }  // namespace
@@ -890,6 +919,16 @@ int main()
     held.removing = false;
     check(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
           "out of the world, teleporting, logging out or being removed: no search and no cut");
+    // Patch 0111: Hand of Protection takes the root off, and the blow does nothing to who is under it: its heal goes
+    // on.
+    HeldAura hand{ 2001 };
+    AuraEffect shield{ 1, &hand };
+    held.effects[SPELL_AURA_SCHOOL_IMMUNITY] = { &shield };
+    skullcracker.left = 2000;
+    rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    quick(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
+          "immune until the blow has landed: no search, and its cast is kept");
+    hand.duration = 2000;  // from here on it is over as the blow lands, so it must run
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
     check(rootedAI.interrupts == 1 && held.cut.empty() && paths == 16,
           "its root dropping: one search, and its cast cut by its AI, heals included");

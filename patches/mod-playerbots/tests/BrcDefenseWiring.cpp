@@ -47,10 +47,12 @@ enum BlackrockCavernsIds : uint32
 {
     BRC_MAP_ID = 645,
     NPC_ROMOGG_BONECRUSHER = 39665,
+    NPC_CHAINS_OF_WOE = 40447,
     SPELL_SKULLCRACKER_BLOW = 75428,
     SPELL_THE_SKULLCRACKER = 75543
 };
 float const BOSS_RANGE = 100.0f;
+float const CHAIN_NEAR_ROMOGG = 60.0f;
 float const SKULLCRACKER_SAFE = BrcRules::SKULLCRACKER_SAFE;
 
 enum CurrentSpellTypes
@@ -105,6 +107,24 @@ enum SpellMissInfo
 enum SpellEffIndex : uint8
 {
     EFFECT_0 = 0
+};
+enum TriggerCastFlags : uint32
+{
+    TRIGGERED_NONE = 0,
+    TRIGGERED_IGNORE_GCD = 1,
+    TRIGGERED_IGNORE_POWER_AND_REAGENT_COST = 4
+};
+enum SpellCastResult
+{
+    SPELL_FAILED_NOT_READY = 0,
+    SPELL_FAILED_ONLY_SHAPESHIFT = 1,
+    SPELL_FAILED_TARGET_AURASTATE = 2,
+    SPELL_CAST_OK = 255
+};
+enum Powers : uint32
+{
+    POWER_MANA = 0,
+    MAX_POWERS = 7
 };
 enum UnitMoveType
 {
@@ -164,7 +184,7 @@ struct SpellEffectInfo
     TargetOf TargetA;
     int32 DieSides = 1;
     bool IsEffect(SpellEffects effect) const { return Effect == effect; }
-    int32 CalcValue() const { return BasePoints + DieSides; }
+    int32 CalcValue(Player const* caster = nullptr) const;  // with the caster's glyphs, if it is given
     float CalcRadius(Player* /*caster*/) const { return 20.0f; }
 };
 struct SpellInfo
@@ -178,6 +198,8 @@ struct SpellInfo
     bool channeled = false;
     bool passive = false;
     uint32 next = 0;  // the next rank
+    uint32 PowerType = POWER_MANA;
+    int32 cost = 0;
     bool HasAura(AuraType type) const
     {
         return std::any_of(Effects.begin(), Effects.end(),
@@ -190,6 +212,8 @@ struct SpellInfo
     int32 GetMaxDuration() const { return duration; }
     float GetMaxRange(bool /*positive*/ = false) const { return range; }
     SpellInfo const* GetNextRankSpell() const;
+    SpellSchoolMask GetSchoolMask() const { return SPELL_SCHOOL_MASK_NORMAL; }
+    int32 CalcPowerCost(Player const* /*caster*/, SpellSchoolMask /*school*/) const { return cost; }
 };
 struct SpellMgr
 {
@@ -223,21 +247,48 @@ struct TargetInfo
     SpellMissInfo missCondition = SPELL_MISS_NONE;
 };
 struct WorldObject;
+struct Unit;
+struct SpellCastTargets
+{
+    Unit* unit = nullptr;
+    void SetUnitTarget(Unit* to) { unit = to; }
+};
 struct Spell
 {
+    Spell() = default;
+    Spell(Player* bot, SpellInfo const* spell, TriggerCastFlags flags);
+    // As the core's: the caster's cooldown, stance and shield, the global cooldown unless told not to ask, and what the
+    // spell's scripts say, but those only once they are loaded, which a cast does and playerbots' own check doesn't.
+    SpellCastResult CheckCast(bool strict) const;
+    void LoadScripts() { scripts = true; }
+
     SpellInfo info;
     int32 left = 0;
     uint32 state = SPELL_STATE_PREPARING;
     WorldObject* caster = nullptr;
     std::list<TargetInfo> targets;
+    SpellCastTargets m_targets;
+    TriggerCastFlags flags = TRIGGERED_NONE;
+    bool scripts = false;
     uint32 getState() const { return state; }
     int32 GetCastTimeRemaining() const { return left; }
     SpellInfo const* GetSpellInfo() const { return &info; }
     WorldObject* GetCaster() const { return caster; }
     std::list<TargetInfo>* GetUniqueTargetInfo() { return &targets; }
 };
-class SpellCastTargets;
-class AuraEffect;
+struct HeldAura
+{
+    uint32 spell = 0;
+    int32 duration = 0;
+    int32 GetDuration() const { return duration; }
+};
+struct AuraEffect
+{
+    int32 misc = 0;
+    HeldAura* base = nullptr;
+    int32 GetMiscValue() const { return misc; }
+    HeldAura* GetBase() const { return base; }
+};
 struct DroppedAura
 {
     SpellInfo info;
@@ -361,12 +412,13 @@ Creature* Unit::FindNearestCreature(uint32 wanted, float range) const
     return nullptr;
 }
 
+std::set<uint32> const OFF_GLOBAL{ 498, 871, 19263, 47788 };  // the spells without a global cooldown
 struct SpellHistory
 {
     std::set<uint32> cooling;
     bool global = false;
     bool HasCooldown(uint32 id) const { return cooling.count(id) > 0; }
-    bool HasGlobalCooldown(SpellInfo const* /*spell*/) const { return global; }
+    bool HasGlobalCooldown(SpellInfo const* spell) const { return global && !OFF_GLOBAL.count(spell->Id); }
 };
 struct WorldSession
 {
@@ -408,6 +460,8 @@ enum Role
     ROLE_TANK,
     ROLE_HEALER
 };
+// Told as a player's root goes because an immunity took it off, with the immunity already on, as the core does.
+std::function<void(Player&)> rootGone;
 struct Player : Unit
 {
     bool rooted = false;
@@ -417,9 +471,13 @@ struct Player : Unit
     uint32 health = 25000;
     float armor = 1.0f;   // what its armour lets through
     float takes = 1.0f;   // what its auras let through
-    std::set<uint32> immune;
-    std::set<uint32> auras;
-    std::set<uint32> auraTypes;
+    std::set<uint32> misfits;   // the spells its stance, or a missing shield, keeps it from
+    bool forbearance = false;   // a paladin's three are refused on it, by their script
+    uint32 power = 10000;
+    int32 glyph = 0;            // what its glyphs add to its spells' values
+    std::list<HeldAura> held;
+    std::list<AuraEffect> parts;
+    std::map<uint32, std::vector<AuraEffect*>> effects;
     std::map<uint32, std::unique_ptr<PlayerSpell>> known;
     std::unordered_map<uint32, PlayerSpell*> spells;
     SpellHistory history;
@@ -447,9 +505,48 @@ struct Player : Unit
         return it != spells.end() && it->second->Active;
     }
     SpellHistory* GetSpellHistory() { return &history; }
-    bool HasAura(uint32 id) const { return auras.count(id) > 0; }
-    bool HasAuraType(AuraType type) const { return auraTypes.count(type) > 0; }
-    bool IsImmunedToDamage(Unit const* /*caster*/, SpellInfo const* spell) const { return immune.count(spell->Id) > 0; }
+    // The spell's auras land on it, for their whole time unless a test says otherwise.
+    void Hold(uint32 id, std::optional<int32> lasts = std::nullopt)
+    {
+        SpellInfo const& spell = spellMgr.spells.at(id);
+        held.push_back({ id, lasts.value_or(spell.duration) });
+        bool immune = false;
+        for (SpellEffectInfo const& effect : spell.Effects)
+        {
+            if (!effect.IsEffect(SPELL_EFFECT_APPLY_AURA))
+                continue;
+            parts.push_back({ effect.MiscValue, &held.back() });
+            effects[effect.ApplyAuraName].push_back(&parts.back());
+            immune = immune || (effect.ApplyAuraName == SPELL_AURA_SCHOOL_IMMUNITY &&
+                                (effect.MiscValue & SPELL_SCHOOL_MASK_NORMAL));
+        }
+        if (!immune || !rooted)
+            return;
+        rooted = false;
+        if (rootGone)
+            rootGone(*this);
+    }
+    void RemoveAurasDueToSpell(uint32 id)
+    {
+        for (auto& [type, some] : effects)
+            some.erase(std::remove_if(some.begin(), some.end(),
+                                      [id](AuraEffect const* effect) { return effect->base->spell == id; }),
+                       some.end());
+        parts.remove_if([id](AuraEffect const& effect) { return effect.base->spell == id; });
+        held.remove_if([id](HeldAura const& aura) { return aura.spell == id; });
+    }
+    bool HasAura(uint32 id) const
+    {
+        return std::any_of(held.begin(), held.end(), [id](HeldAura const& aura) { return aura.spell == id; });
+    }
+    std::vector<AuraEffect*> const& GetAuraEffectsByType(AuraType type) const
+    {
+        static std::vector<AuraEffect*> const none;
+        auto const it = effects.find(type);
+        return it == effects.end() ? none : it->second;
+    }
+    bool HasAuraType(AuraType type) const { return !GetAuraEffectsByType(type).empty(); }
+    uint32 GetPower(Powers /*type*/) const { return power; }
     float GetTotalAuraMultiplierByMiscMask(AuraType type, uint32 mask) const
     {
         check(type == SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN && mask == SPELL_SCHOOL_MASK_NORMAL,
@@ -473,6 +570,25 @@ uint32 Unit::CalcArmorReducedDamage(Unit const* /*attacker*/, Unit const* victim
     check(spell && spell->Id == SPELL_SKULLCRACKER_BLOW, "the armour is asked about the blow itself");
     return uint32(static_cast<float>(damage) * static_cast<Player const*>(victim)->armor);
 }
+int32 SpellEffectInfo::CalcValue(Player const* caster) const
+{
+    return BasePoints + DieSides + (caster ? caster->glyph : 0);
+}
+Spell::Spell(Player* bot, SpellInfo const* spell, TriggerCastFlags flags) : info(*spell), caster(bot), flags(flags) {}
+SpellCastResult Spell::CheckCast(bool strict) const
+{
+    static std::set<uint32> const PALADINS{ 498, 642, 1022, 5599, 10278 };
+    Player const* bot = static_cast<Player const*>(caster);
+    Player const* target = static_cast<Player const*>(m_targets.unit);
+    if (bot->history.HasCooldown(info.Id) ||
+        (strict && !(flags & TRIGGERED_IGNORE_GCD) && bot->history.HasGlobalCooldown(&info)))
+        return SPELL_FAILED_NOT_READY;
+    if (strict && bot->misfits.count(info.Id))
+        return SPELL_FAILED_ONLY_SHAPESHIFT;
+    if (scripts && PALADINS.count(info.Id) && target && target->forbearance)
+        return SPELL_FAILED_TARGET_AURASTATE;
+    return SPELL_CAST_OK;
+}
 // 0092's Rooted reads the root state and the root aura; a one-liner, so it is faked rather than extracted.
 bool Rooted(Player* bot) { return bot->rooted; }
 
@@ -492,21 +608,34 @@ public:
     }
     static bool IsTank(Player* player) { return player->role == ROLE_TANK; }
     static bool IsHeal(Player* player) { return player->role == ROLE_HEALER; }
-    // As playerbots': refused in a channel, on cooldown, on the global cooldown, and by what the core's check says.
+    // As playerbots': refused in a channel, while stunned or feared, and by what the core's check says. It leaves the
+    // power out, and the spell's scripts unloaded, so it knows nothing of Forbearance.
     bool CanCastSpell(uint32 id, Unit* target)
     {
-        return !bot->current[CURRENT_CHANNELED_SPELL] && !bot->history.HasCooldown(id) &&
-               !(bot->history.global && !withoutGlobal.count(id)) && !refused.count({ id, target });
+        Spell spell(bot, spellMgr.GetSpellInfo(id), TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
+        spell.m_targets.SetUnitTarget(target);
+        return !lostControl && !bot->current[CURRENT_CHANNELED_SPELL] && spell.CheckCast(true) == SPELL_CAST_OK;
     }
-    // A cast that starts puts the spell on cooldown, and the bot on the global one.
+    // The game asks everything. A cast that starts puts the spell on cooldown and the bot on the global one; its auras
+    // land, and a leap takes the bot where it faces.
     bool CastSpell(uint32 id, Unit* target)
     {
-        if (fails)
+        SpellInfo const* info = spellMgr.GetSpellInfo(id);
+        Spell spell(bot, info, TRIGGERED_NONE);
+        spell.LoadScripts();
+        spell.m_targets.SetUnitTarget(target);
+        if (fails || spell.CheckCast(true) != SPELL_CAST_OK || int32(bot->power) < info->cost)
             return false;
         casts.push_back({ id, target, bot->facing });
         bot->history.cooling.insert(id);
-        if (!withoutGlobal.count(id))
+        if (!OFF_GLOBAL.count(id))
             bot->history.global = true;
+        static_cast<Player*>(target)->Hold(id);
+        if (info->Effects.front().IsEffect(SPELL_EFFECT_LEAP))
+        {
+            bot->x += 20.0f * std::cos(bot->facing);
+            bot->y += 20.0f * std::sin(bot->facing);
+        }
         return true;
     }
     void SetNextCheckDelay(uint32 to) { delay = to; }
@@ -514,9 +643,8 @@ public:
     Player* bot;
     uint32 delay = 600;
     std::set<std::string> strategies{ "cata-brc" };
-    std::set<uint32> withoutGlobal{ 498, 871, 19263, 47788 };
-    std::set<std::pair<uint32, Unit*>> refused;
     std::vector<Cast> casts;
+    bool lostControl = false;
     bool fails = false;
 };
 #define GET_PLAYERBOT_AI(object) ((object)->ai)
@@ -548,8 +676,16 @@ struct BrcDefensePlan
     BrcRules::DefenseKind kind = BrcRules::DefenseKind::None;
     Player* target = nullptr;
     float facing = 0.0f;
+    float yd = 0.0f;
+    bool rooted = false;
 };
-BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, bool usable);
+enum class BrcDefenseCheck
+{
+    Known,
+    Allowed,
+    Now
+};
+BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, BrcDefenseCheck check);
 bool BrcDeflectsBlow(Player* bot, Creature* romogg, int leftMs);
 void BrcDefenseUsed(Player* bot, Creature* romogg, BrcDefensePlan const& plan, int leftMs);
 void BrcCutCastsForDefense(Creature* romogg);
@@ -558,13 +694,16 @@ void BrcBlowLanded(Creature* romogg, Spell* blow);
 void BrcRootEnded(Player* bot, Creature* romogg);
 void BrcWatchFirstStep(Player* bot);
 void BrcLogFirstSteps(Creature* romogg);
+void BrcChainDied(Unit* chain);
 
 namespace
 {
 #include "BrcCasterOf.inc"
 #include "BrcCastOf.inc"
 #include "BrcActsNow.inc"
+#include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
+#include "BrcGameAllows.inc"
 #include "BrcDefenseOf.inc"
 #include "BrcReadyDefenses.inc"
 #include "BrcBlowScene.inc"
@@ -582,6 +721,7 @@ namespace
 #include "BrcRootEnded.inc"
 #include "BrcWatchFirstStep.inc"
 #include "BrcLogFirstSteps.inc"
+#include "BrcChainDied.inc"
 
 class BrcSkullcrackerDefenseTrigger
 {
@@ -605,8 +745,9 @@ public:
 class AllSpellScript
 {
 public:
-    AllSpellScript(char const* /*name*/, std::vector<uint16> /*hooks*/) {}
+    AllSpellScript(char const* /*name*/, std::vector<uint16> hooks) : hooks(hooks.begin(), hooks.end()) {}
     virtual ~AllSpellScript() = default;
+    std::set<uint16> const hooks;  // the core calls a script for these alone
     virtual void OnSpellPrepare(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/) {}
     virtual bool CanPrepare(Spell* /*spell*/, SpellCastTargets const* /*targets*/, AuraEffect const* /*triggered*/)
     {
@@ -625,13 +766,19 @@ enum AllSpellHook : uint16
 class UnitScript
 {
 public:
-    UnitScript(char const* /*name*/, bool /*addToScripts*/, std::vector<uint16> /*hooks*/) {}
+    UnitScript(char const* /*name*/, bool /*addToScripts*/, std::vector<uint16> hooks)
+        : hooks(hooks.begin(), hooks.end())
+    {
+    }
     virtual ~UnitScript() = default;
+    std::set<uint16> const hooks;
+    virtual void OnUnitDeath(Unit* /*unit*/, Unit* /*killer*/) {}
     virtual void OnAuraRemove(Unit* /*unit*/, AuraApplication* /*aurApp*/, AuraRemoveMode /*mode*/) {}
 };
 enum UnitHook : uint16
 {
-    UNITHOOK_ON_AURA_REMOVE = 1
+    UNITHOOK_ON_AURA_REMOVE = 1,
+    UNITHOOK_ON_UNIT_DEATH = 2
 };
 #include "BrcFirstStepListener.inc"
 ;
@@ -662,6 +809,7 @@ void TeachTheClient()
     add(SPELL_SKULLCRACKER_BLOW, { { SPELL_EFFECT_SCHOOL_DAMAGE, 0, 0, 56999, { 22 }, 6001 } }, 0, 0, 0.0f);
     add(BLINK, { { SPELL_EFFECT_LEAP, 0, 0, 0, { TARGET_UNIT_CASTER }, 1 }, Aura(77, 12, 1), Aura(77, 7, 1) }, 15000,
         1000, 0.0f);
+    spellMgr.spells[BLINK].cost = 800;
     add(ICE_BLOCK, { Aura(12, 0, 0), Aura(39, 1, 0), Aura(39, 126, 1) }, 300000, 10000, 0.0f);
     add(DIVINE_SHIELD, { Aura(79, 127, -50), Aura(39, 127, 0), Aura(39, 126, 1) }, 300000, 12000, 0.0f);
     add(1022, { Aura(39, 1, 0, raid), Aura(25, 0, 0, raid) }, 300000, 6000, 30.0f);
@@ -744,6 +892,8 @@ void Begin(std::vector<Actor*> const& actors)
     room.players.clear();
     room.ground = nullptr;
     lava.clear();
+    world = { &romogg };
+    rootGone = nullptr;
     std::vector<Player*> players;
     for (Actor* actor : actors)
     {
@@ -874,7 +1024,6 @@ int main()
         check(hunter.Turn(2300) && hunter.Cast(DETERRENCE, &hunter.player) &&
                   same(std::fabs(hunter.player.facing), toHim),
               "Deterrence, faced to him");
-        hunter.player.auraTypes.insert(SPELL_AURA_DEFLECT_SPELLS);
         hunter.player.facing = 0.0f;
         check(hunter.Turn(1700) && same(std::fabs(hunter.player.facing), toHim) && hunter.ai.casts.size() == 1,
               "turned to the chain since: back to him, and nothing else that turn");
@@ -932,7 +1081,6 @@ int main()
         check(Logs("brc_defense_used instance=7 bot=14 cast=" + CastNumber() +
                    " spell=10278 kind=immune target=15 left_ms=3900 yd=5.00 rooted=1"),
               "logged with whom it saved");
-        druid.player.immune.insert(SPELL_SKULLCRACKER_BLOW);
         check(!paladin.Turn(3300), "its global cooldown runs");
         paladin.player.history.global = false;
         check(!paladin.Turn(2600), "one left to save, itself: 2.5 s");
@@ -942,9 +1090,74 @@ int main()
         Actor druid(15, ROLE_HEALER, { BARKSKIN });
         Actor paladin(14, ROLE_DAMAGE, { DIVINE_SHIELD, PROTECTION });
         Begin({ &paladin, &druid });
-        paladin.ai.refused.insert({ PROTECTION, &druid.player });
+        druid.player.forbearance = true;
         check(paladin.Turn(2000) && paladin.Cast(DIVINE_SHIELD, &paladin.player),
               "the healer cannot have it (Forbearance): the paladin saves itself");
+    }
+
+    // Something of its own counts only if the game would let the member use it: else nobody sees to it, and it is
+    // refused at each of its turns.
+    {
+        Actor fury(25, ROLE_DAMAGE, { 871 });
+        fury.player.armor = 0.7f;
+        Actor tank(13, ROLE_TANK, { PROTECTION });
+        Begin({ &tank, &fury });
+        check(!tank.Turn(2000), "a warrior that can use its Shield Wall needs nobody");
+        fury.player.misfits.insert(871);
+        check(tank.Turn(2000) && tank.Cast(PROTECTION, &fury.player),
+              "one with no shield, or in another stance, gets Hand of Protection");
+    }
+    {
+        Actor paladin(14, ROLE_DAMAGE, { DIVINE_SHIELD, DIVINE_PROTECTION });
+        paladin.player.armor = 0.6f;
+        Actor priest(16, ROLE_HEALER, { 47788 }, 120.0f);
+        priest.player.rooted = false;
+        Begin({ &priest, &paladin });
+        check(!priest.Turn(2000), "a paladin with its shields ready needs nobody");
+        paladin.player.forbearance = true;
+        check(priest.Turn(2000) && priest.Cast(47788, &paladin.player), "one with Forbearance gets Guardian Spirit");
+    }
+    {
+        Actor mage(11, ROLE_DAMAGE, { BLINK });
+        Actor paladin(14, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        paladin.player.rooted = false;
+        Begin({ &paladin, &mage });
+        mage.player.history.global = true;
+        check(!paladin.Turn(2000), "a mage's global cooldown runs out in time: its Blink is its own means");
+        mage.player.power = 799;
+        check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &mage.player), "without the mana for it, it is none");
+    }
+    {
+        Actor mage(11, ROLE_DAMAGE, { BLINK, ICE_BLOCK });
+        mage.player.power = 799;
+        Begin({ &mage });
+        check(mage.Turn(2000) && mage.Cast(ICE_BLOCK, &mage.player), "without the mana for Blink: Ice Block");
+    }
+    {
+        Actor druid(15, ROLE_HEALER, {});
+        Actor paladin(14, ROLE_DAMAGE, { DIVINE_SHIELD, PROTECTION });
+        paladin.player.forbearance = true;
+        Begin({ &paladin, &druid });
+        check(!paladin.Turn(3900) && paladin.ai.casts.empty(),
+              "two to save, but only one spell the game allows: not a global cooldown earlier");
+        check(paladin.Turn(2300) && paladin.Cast(PROTECTION, &druid.player), "at 2.5 s, on the healer");
+    }
+
+    // A tank's own glyph counts: Shield Wall takes off 40% with it, not 60%.
+    {
+        Actor tank(13, ROLE_TANK, { 871 });
+        tank.player.armor = 0.6f;
+        tank.player.health = 20000;
+        Begin({ &tank });
+        tank.player.glyph = 20;
+        check(!tank.Turn(2000), "Shield Wall with its glyph is not enough here: kept");
+        Actor priest(16, ROLE_HEALER, { 47788 }, 120.0f);
+        priest.player.rooted = false;
+        Begin({ &tank, &priest });
+        check(priest.Turn(2000) && priest.Cast(47788, &tank.player), "so the tank gets Guardian Spirit");
+        tank.player.RemoveAurasDueToSpell(47788);
+        tank.player.glyph = 0;
+        check(tank.Turn(2000) && tank.Cast(871, &tank.player), "without the glyph it is enough");
     }
     {
         Actor priest(16, ROLE_HEALER, { 47788 });
@@ -952,7 +1165,6 @@ int main()
         Begin({ &paladin, &priest });
         check(!paladin.Turn(2600), "a healer with Guardian Spirit ready needs nobody");
         check(priest.Turn(2300) && priest.Cast(47788, &priest.player), "it uses it on itself");
-        priest.player.auras.insert(47788);
         check(paladin.Turn(2300) && paladin.Cast(DIVINE_SHIELD, &paladin.player), "and the paladin saves itself");
         check(!priest.Turn(1500) && priest.ai.casts.size() == 1, "with it up it needs nothing more");
     }
@@ -993,9 +1205,37 @@ int main()
     }
     {
         Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
-        mage.player.immune.insert(SPELL_SKULLCRACKER_BLOW);
         Begin({ &mage });
+        mage.player.Hold(PROTECTION);
+        mage.player.rooted = true;
         check(!mage.Turn(2000) && mage.ai.casts.empty(), "one immune to the blow already uses nothing more");
+    }
+    {
+        auto const uses = [](uint32 spell, int32 lasts)
+        {
+            Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
+            Begin({ &mage });
+            mage.player.Hold(spell, lasts);
+            mage.player.rooted = true;
+            return mage.Turn(2000);
+        };
+        check(!uses(PROTECTION, 2001) && !uses(PROTECTION, -1), "an immunity that lasts until the blow, or for good");
+        check(uses(PROTECTION, 2000) && uses(PROTECTION, 500), "one that is over by then helps nobody");
+        check(uses(48707, 5000), "nor does one against magic only");
+    }
+
+    // One with Deterrence up comes after those with nothing, and whoever saves another runs on.
+    {
+        Actor hunter(12, ROLE_DAMAGE, {});
+        hunter.player.Hold(DETERRENCE);
+        Actor rogue(26, ROLE_DAMAGE, {});
+        Actor paladin(14, ROLE_DAMAGE, { PROTECTION }, 110.0f);
+        paladin.player.rooted = false;
+        paladin.player.moving = true;
+        Begin({ &paladin, &hunter, &rogue });
+        check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &rogue.player),
+              "Hand of Protection goes to one with nothing before a hunter with Deterrence up");
+        check(paladin.player.stops == 0 && paladin.player.moving, "and the paladin's own run out goes on");
     }
     {
         Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
@@ -1009,7 +1249,8 @@ int main()
         using Kind = BrcRules::DefenseKind;
         auto const is = [](uint32 id, Kind kind, bool onOthers, int percent)
         {
-            BrcRules::Defense const got = DefenseOf(spellMgr.GetSpellInfo(id));
+            Player anyone;
+            BrcRules::Defense const got = DefenseOf(spellMgr.GetSpellInfo(id), &anyone);
             check(got.kind == kind && (kind == Kind::None || (got.spell == id && got.onOthers == onOthers &&
                                                                (kind != Kind::Reduce || got.percent == percent))),
                   "spell " + std::to_string(id) + " is what its data says");
@@ -1063,7 +1304,9 @@ int main()
         Actor plain(20, ROLE_DAMAGE, { ICE_BLOCK });
         plain.ai.strategies.clear();
         Actor flying(21, ROLE_DAMAGE, { ICE_BLOCK });
-        std::vector<Actor*> const all{ &two, &druid, &mage, &priest, &runner, &plain, &flying };
+        Actor barred(27, ROLE_HEALER, { DIVINE_SHIELD });
+        barred.player.forbearance = true;
+        std::vector<Actor*> const all{ &two, &druid, &mage, &priest, &runner, &plain, &flying, &barred };
         Begin(all);
         Spell casting;
         Spell bolt;
@@ -1095,8 +1338,10 @@ int main()
                   "then everyone with something to use, a channel too");
             check(two.ai.delay == 0 && mage.ai.delay == 0 && priest.ai.delay == 0,
                   "and it decides at once, not up to 0.7 s later");
-            check(druid.ai.delay == 700 && runner.ai.delay == 700 && plain.ai.delay == 700 && flying.ai.delay == 700,
+            check(druid.ai.delay == 700 && runner.ai.delay == 700 && plain.ai.delay == 700 && flying.ai.delay == 700 &&
+                      barred.ai.delay == 700,
                   "nobody else is woken");
+            check(barred.player.cut.empty(), "a holy paladin's heal goes on when the game refuses its Divine Shield");
             check(druid.player.cut.empty(), "not one with nothing to use: its heal goes on");
             check(runner.player.cut.empty(), "nor a free one with time to run");
             check(plain.player.cut.empty(), "nor one without the dungeon's strategy");
@@ -1129,10 +1374,12 @@ int main()
         casts.player.current[CURRENT_GENERIC_SPELL] = &casting;
         Actor late(14, ROLE_DAMAGE, { DIVINE_SHIELD });
         Actor barred(22, ROLE_DAMAGE, { DIVINE_SHIELD });
-        barred.ai.refused.insert({ DIVINE_SHIELD, &barred.player });
+        barred.player.forbearance = true;
+        Actor stunned(28, ROLE_DAMAGE, { DIVINE_SHIELD });
+        stunned.ai.lostControl = true;
         Actor none(23, ROLE_DAMAGE, {});
         Actor out(24, ROLE_DAMAGE, { ICE_BLOCK }, 113.5f);
-        Begin({ &waits, &casts, &late, &barred, &none, &out });
+        Begin({ &waits, &casts, &late, &barred, &stunned, &none, &out });
         check(listener.CanPrepare(&blow, nullptr, nullptr), "the blow is never held up");
         std::string const start = "brc_defense_unused instance=7 bot=";
         std::string const cast = " cast=" + CastNumber();
@@ -1140,10 +1387,26 @@ int main()
         check(Logs(start + "16" + cast + " spell=47585 kind=reduce target=16 why=casting"), "a cast of its own");
         check(Logs(start + "14" + cast + " spell=642 kind=immune target=14 why=turn"), "its turn never came");
         check(Logs(start + "22" + cast + " spell=642 kind=immune target=22 why=refused"), "the game refuses it");
-        check(Count("brc_defense_") == 4, "nothing for one with nothing ready, nor for one out of his reach");
+        check(Logs(start + "28" + cast + " spell=642 kind=immune target=28 why=refused"), "stunned: its AI refuses it");
+        check(Count("brc_defense_") == 5, "nothing for one with nothing ready, nor for one out of his reach");
         logged.clear();
         listener.CanPrepare(&skullcracker, nullptr, nullptr);
         check(logged.empty(), "no other spell is the blow");
+    }
+    {
+        Actor fury(25, ROLE_DAMAGE, { 871 });
+        fury.player.armor = 0.7f;
+        fury.player.misfits.insert(871);
+        Actor paladin(14, ROLE_DAMAGE, { DIVINE_SHIELD, PROTECTION }, 110.0f);
+        paladin.player.forbearance = true;
+        Begin({ &paladin, &fury });
+        listener.CanPrepare(&blow, nullptr, nullptr);
+        std::string const cast = " cast=" + CastNumber();
+        check(Logs("brc_defense_unused instance=7 bot=14" + cast + " spell=10278 kind=immune target=25 why=turn"),
+              "what the game would have allowed comes before what it refuses");
+        check(Logs("brc_defense_unused instance=7 bot=25" + cast + " spell=871 kind=reduce target=25 why=refused"),
+              "and a warrior's Shield Wall reads as refused");
+        check(Count("brc_defense_") == 2, "one line for each");
     }
 
     // After it: what became of everyone something was used on, so a means that does not hold shows in the first build.
@@ -1172,6 +1435,29 @@ int main()
         check(logged.size() == 3, "one line for each use");
         listener.OnSpellCast(&blow, &romogg, &blow.info, false);
         check(logged.size() == 3, "once");
+    }
+
+    // An immunity's work is done with the blow: who is still under it could do nothing, or hit nothing, for seconds.
+    {
+        Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
+        Actor person(17, ROLE_HEALER, {});
+        person.player.ai = nullptr;
+        Actor rogue(26, ROLE_DAMAGE, {});
+        Actor priest(16, ROLE_DAMAGE, { 47585 });
+        Actor first(14, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        Actor second(29, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        Begin({ &mage, &person, &rogue, &priest, &first, &second });
+        for (Actor* actor : { &mage, &first, &second, &priest })
+            actor->Turn(2000);
+        check(mage.player.HasAura(ICE_BLOCK) && person.player.HasAura(PROTECTION) && rogue.player.HasAura(PROTECTION) &&
+                  priest.player.HasAura(47585),
+              "each has its own before the blow");
+        blow.targets.clear();
+        listener.OnSpellCast(&blow, &romogg, &blow.info, false);
+        check(!mage.player.HasAura(ICE_BLOCK) && !rogue.player.HasAura(PROTECTION),
+              "after it Ice Block ends, and a Hand of Protection on another bot");
+        check(person.player.HasAura(PROTECTION), "a person ends theirs");
+        check(priest.player.HasAura(47585), "and less damage is left on");
     }
 
     // How long a bot stood after its root dropped in his cast: one line for each bot at each blow, so that a missing
@@ -1223,7 +1509,10 @@ int main()
         check(logged.empty(), "not at another spell of his");
         listener.CanPrepare(&blow, nullptr, nullptr);
         auto const line = [](std::string const& bot, std::string const& times)
-        { return Logs("brc_escape_start instance=7 bot=" + bot + " cast=" + CastNumber() + " " + times); };
+        {
+            return Logs("brc_escape_start instance=7 bot=" + bot + " cast=" + CastNumber() + " " + times +
+                        " chain_left_ms=na");
+        };
         check(line("11", "freed_left_ms=5000 step_ms=100"), "freed with 5 s left, and off 0.1 s later");
         check(line("12", "freed_left_ms=5000 step_ms=0"), "off in the update its root dropped in");
         check(line("13", "freed_left_ms=5000 step_ms=na"), "freed, and it never took a step");
@@ -1233,6 +1522,71 @@ int main()
         check(line("17", "freed_left_ms=na step_ms=na"), "nor a root that dropped out of his blast");
         check(Count("brc_escape_start") == 7, "no line for the dead, for a person, or without the dungeon's strategy");
     }
+    // An immunity takes the root off by itself. That is no way out of the chain, so nothing is timed from there, and
+    // what was logged as it was used says that the bot was rooted.
+    {
+        DroppedAura chains{ { 82192, { Aura(SPELL_AURA_MOD_ROOT, 0, 0) } } };
+        AuraApplication gone{ &chains };
+        Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
+        Begin({ &mage });
+        rootGone = [&gone](Player& player) { stepListener.OnAuraRemove(&player, &gone, AURA_REMOVE_BY_DEFAULT); };
+        check(mage.Turn(2000) && !mage.player.rooted, "Ice Block takes the root off");
+        check(Logs("brc_defense_used instance=7 bot=11 cast=" + CastNumber() +
+                   " spell=45438 kind=immune target=11 left_ms=2000 yd=5.00 rooted=1"),
+              "it was rooted when it used it");
+        check(mage.player.m_Events.events.empty(), "and is not timed from there");
+        listener.CanPrepare(&blow, nullptr, nullptr);
+        check(Logs("brc_escape_start instance=7 bot=11 cast=" + CastNumber() +
+                   " freed_left_ms=na step_ms=na chain_left_ms=na"),
+              "its line says so");
+    }
+    // What his cast had left when the last chain died, on each of these lines: whether a root would have ended in time.
+    {
+        Actor mage(11, ROLE_DAMAGE, {});
+        Creature chain;
+        chain.entry = NPC_CHAINS_OF_WOE;
+        chain.map = &room;
+        chain.x = 106.0f;
+        chain.y = 200.0f;
+        Creature other = chain;
+        auto const shows = [](std::string const& left)
+        {
+            logged.clear();
+            listener.CanPrepare(&blow, nullptr, nullptr);
+            return Logs("brc_escape_start instance=7 bot=11 cast=" + CastNumber() +
+                        " freed_left_ms=na step_ms=na chain_left_ms=" + left);
+        };
+        auto const dies = [](Creature& creature, int left)
+        {
+            skullcracker.left = left;
+            creature.alive = false;
+            stepListener.OnUnitDeath(&creature, nullptr);
+        };
+        Begin({ &mage });
+        world = { &romogg, &chain, &other };
+        dies(chain, 6100);
+        check(shows("up"), "one died, another still stands");
+        dies(other, 3200);
+        check(shows("3200"), "the last one's death counts");
+        Begin({ &mage });
+        check(shows("na"), "none died in the next cast");
+        world = { &romogg, &chain };
+        romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
+        dies(chain, 5000);
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        check(shows("na"), "nor does one count that died before he began it");
+        Creature guard = chain;
+        guard.entry = 1;
+        dies(guard, 4000);
+        check(shows("na"), "nor any other creature's death");
+        chain.mapId = 0;
+        dies(chain, 4000);
+        check(shows("na"), "nor one in another dungeon");
+    }
+    check(listener.hooks == std::set<uint16>{ ALLSPELLHOOK_CAN_PREPARE, ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_PREPARE },
+          "the core calls the listener for all three it reads");
+    check(stepListener.hooks == std::set<uint16>{ UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH },
+          "and the other for a root's end and for a death");
     {
         Actor mage(11, ROLE_DAMAGE, {});
         Begin({ &mage });

@@ -1,6 +1,6 @@
-From b110dbb9e7c879daa700514cbc79569b5b50b299 Mon Sep 17 00:00:00 2001
+From 94b00ac0dbaecd37e3b6c49fe206b7b5ee3a7bc0 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:45:57 -0500
+Date: Fri, 25 Dec 2026 04:00:14 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Save who cannot get out of Rom'ogg's blast
 
 A member still rooted when The Skullcracker lands takes 57,000 to 63,000
@@ -43,15 +43,15 @@ bot does, so it has no switch.
  src/Ai/Dungeon/BRC/BRCActionContext.h  |   2 +
  src/Ai/Dungeon/BRC/BRCActions.cpp      |  27 ++
  src/Ai/Dungeon/BRC/BRCActions.h        |   8 +
- src/Ai/Dungeon/BRC/BRCDefenses.h       | 329 +++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCScripts.cpp      |  73 ++++++
+ src/Ai/Dungeon/BRC/BRCDefenses.h       | 333 ++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp      |  73 +++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp     |   7 +-
  src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 345 ++++++++++++++++++++++++-
- src/Ai/Dungeon/BRC/BRCTriggers.h       |  39 +++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 364 ++++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.h       |  48 ++++
  src/PlayerbotAIConfig.cpp              |   1 +
  src/PlayerbotAIConfig.h                |   1 +
- 12 files changed, 830 insertions(+), 9 deletions(-)
+ 12 files changed, 862 insertions(+), 9 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCDefenses.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -91,7 +91,7 @@ index 946ef683..d125b2a4 100644
      static Action* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankAction(botAI); }
      static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 47d2acf7..05e642fd 100644
+index 47d2acf7..d9fb1bf8 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
 @@ -14,6 +14,7 @@
@@ -114,7 +114,7 @@ index 47d2acf7..05e642fd 100644
 +        return false;
 +    int const left = cast->GetCastTimeRemaining();
 +    bool const deflects = BrcDeflectsBlow(bot, romogg, left);
-+    BrcDefensePlan const plan = deflects ? BrcDefensePlan() : BrcPlanDefense(bot, romogg, left, true);
++    BrcDefensePlan const plan = deflects ? BrcDefensePlan() : BrcPlanDefense(bot, romogg, left, BrcDefenseCheck::Now);
 +    if (!deflects && !plan.spell)
 +        return false;
 +    // A run that goes on would turn it again, and take it out of a leap's direction. One that saves another runs on.
@@ -156,10 +156,10 @@ index 5d2dbfc6..12101c46 100644
  public:
 diff --git a/src/Ai/Dungeon/BRC/BRCDefenses.h b/src/Ai/Dungeon/BRC/BRCDefenses.h
 new file mode 100644
-index 00000000..8537afec
+index 00000000..6c45c962
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCDefenses.h
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,333 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -279,7 +279,8 @@ index 00000000..8537afec
 +}
 +
 +// Whether the member can see to itself, so nobody else spends theirs on it.
-+inline bool HasOwnDefense(std::vector<Defense> const& ready, DefenseMember const& member)
++template <typename Allowed>
++bool HasOwnDefense(std::vector<Defense> const& ready, DefenseMember const& member, Allowed /*allowed*/)
 +{
 +    DefenseMember itself = member;
 +    itself.self = true;
@@ -454,6 +455,9 @@ index 00000000..8537afec
 +        return now - kept.freed < kept.step.freedLeftMs;
 +    }
 +
++    void ChainDied(Caster /*romogg*/, std::uint32_t /*cast*/, int /*leftMs*/) {}
++    int ChainLeft(Caster /*romogg*/, std::uint32_t /*cast*/) { return -1; }
++
 +    FirstStep Of(std::uint64_t bot, Caster romogg, std::uint32_t cast)
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
@@ -618,10 +622,18 @@ index e274372f..9b9ca4c4 100644
      static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
      static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 85d2b529..195200e3 100644
+index 85d2b529..ebdb11e0 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -595,16 +595,21 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+@@ -22,6 +22,7 @@
+ #include "PathGenerator.h"
+ #include "Playerbots.h"
+ #include "Spell.h"
++#include "SpellAuraEffects.h"
+ #include "SpellInfo.h"
+ #include "SpellMgr.h"
+ #include "Timer.h"
+@@ -595,16 +596,29 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
      return escape;
  }
  
@@ -641,6 +653,14 @@ index 85d2b529..195200e3 100644
 +    return bot->IsAlive() && botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT);
 +}
 +
++bool ImmuneToBlow(Player* player, int /*leftMs*/)
++{
++    for (AuraEffect const* effect : player->GetAuraEffectsByType(SPELL_AURA_SCHOOL_IMMUNITY))
++        if (effect->GetMiscValue() & SPELL_SCHOOL_MASK_NORMAL)
++            return true;
++    return false;
++}
++
 +// Whether the blow comes for the bot, and it is free to leave.
 +bool FreeInBlast(Player* bot, Creature* romogg)
 +{
@@ -648,7 +668,7 @@ index 85d2b529..195200e3 100644
             bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
  }
  
-@@ -623,12 +628,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
+@@ -623,12 +637,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
  
  void BrcSkullcrackerCastStarts(Creature* romogg)
  {
@@ -674,7 +694,7 @@ index 85d2b529..195200e3 100644
              continue;
          // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
          // Cut here, a tick sooner than its AI would: this runs in Rom'ogg's cast, on his map's thread, which updates
-@@ -757,3 +773,318 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
+@@ -757,3 +782,328 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
                   caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
                   moving ? 1 : 0, casting);
  }
@@ -683,7 +703,7 @@ index 85d2b529..195200e3 100644
 +{
 +// What a spell does against the blow, one hit of physical damage, by its data. Only what is instant, ends by itself,
 +// has a cooldown, and goes on the caster or an ally.
-+BrcRules::Defense DefenseOf(SpellInfo const* spell)
++BrcRules::Defense DefenseOf(SpellInfo const* spell, Player* /*member*/)
 +{
 +    using Kind = BrcRules::DefenseKind;
 +    BrcRules::Defense defense;
@@ -733,7 +753,7 @@ index 85d2b529..195200e3 100644
 +        if (!member->HasActiveSpell(known.first))
 +            continue;
 +        SpellInfo const* spell = sSpellMgr->GetSpellInfo(known.first);
-+        BrcRules::Defense const defense = DefenseOf(spell);
++        BrcRules::Defense const defense = DefenseOf(spell, member);
 +        if (defense.kind == BrcRules::DefenseKind::None || member->GetSpellHistory()->HasCooldown(spell->Id))
 +            continue;
 +        SpellInfo const* next = spell->GetNextRankSpell();
@@ -743,6 +763,11 @@ index 85d2b529..195200e3 100644
 +    std::sort(ready.begin(), ready.end(),
 +              [](BrcRules::Defense const& a, BrcRules::Defense const& b) { return a.spell < b.spell; });
 +    return ready;
++}
++
++bool GameAllows(Player* /*member*/, uint32 /*spellId*/, Player* /*target*/)
++{
++    return true;
 +}
 +
 +// Everyone of the bot's group the blow will land on, the bot first.
@@ -785,12 +810,13 @@ index 85d2b529..195200e3 100644
 +                      player->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN,
 +                                                               SPELL_SCHOOL_MASK_NORMAL);
 +        member.health = static_cast<float>(player->GetHealth());
-+        member.safe = player->IsImmunedToDamage(romogg, blow) || player->HasAura(BrcRules::GUARDIAN_SPIRIT) ||
++        member.safe = ImmuneToBlow(player, leftMs) || player->HasAura(BrcRules::GUARDIAN_SPIRIT) ||
 +                      BrcRules::Outlives(member.blow, member.health);
 +        member.deflects = player->HasAuraType(SPELL_AURA_DEFLECT_SPELLS);
 +        // Only a bot's own counts: whether a person presses theirs is not for a bot to say.
 +        member.ownDefense =
-+            !member.self && ActsNow(player, romogg) && BrcRules::HasOwnDefense(ReadyDefenses(player), member);
++            !member.self && ActsNow(player, romogg) && BrcRules::HasOwnDefense(ReadyDefenses(player), member, [player](BrcRules::Defense const& defense)
++                                                          { return GameAllows(player, defense.spell, player); });
 +        scene.players.push_back(player);
 +        scene.members.push_back(member);
 +    }
@@ -819,7 +845,7 @@ index 85d2b529..195200e3 100644
 +}
 +}  // namespace
 +
-+BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, bool usable)
++BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, BrcDefenseCheck how)
 +{
 +    BrcDefensePlan plan;
 +    if (!sPlayerbotAIConfig.BrcSkullcrackerDefenses || !ActsNow(bot, romogg))
@@ -837,7 +863,7 @@ index 85d2b529..195200e3 100644
 +            SpellInfo const* spell = sSpellMgr->GetSpellInfo(defense.spell);
 +            if (target != bot && bot->GetExactDist2d(target) > spell->GetMaxRange(true))
 +                return false;
-+            if (usable && !GET_PLAYERBOT_AI(bot)->CanCastSpell(defense.spell, target))
++            if (how == BrcDefenseCheck::Now && !GET_PLAYERBOT_AI(bot)->CanCastSpell(defense.spell, target))
 +                return false;
 +            if (defense.kind != BrcRules::DefenseKind::Leap)
 +                return true;
@@ -888,7 +914,7 @@ index 85d2b529..195200e3 100644
 +        if (!player || !ActsNow(player, romogg))
 +            continue;
 +        std::optional<CurrentSpellTypes> const cast = CastOf(player);
-+        if (!cast || !BrcPlanDefense(player, romogg, skullcracker->GetCastTimeRemaining(), false).spell)
++        if (!cast || !BrcPlanDefense(player, romogg, skullcracker->GetCastTimeRemaining(), BrcDefenseCheck::Allowed).spell)
 +            continue;
 +        player->InterruptSpell(*cast);
 +        // Its next decision could be up to 0.7 s off.
@@ -905,7 +931,7 @@ index 85d2b529..195200e3 100644
 +        Player* player = it->GetSource();
 +        if (!player || !ActsNow(player, romogg))
 +            continue;
-+        BrcDefensePlan const plan = BrcPlanDefense(player, romogg, 1, false);
++        BrcDefensePlan const plan = BrcPlanDefense(player, romogg, 1, BrcDefenseCheck::Allowed);
 +        if (!plan.spell)
 +            continue;
 +        char const* why = "turn";
@@ -977,6 +1003,10 @@ index 85d2b529..195200e3 100644
 +        1ms);
 +}
 +
++void BrcChainDied(Unit* /*chain*/)
++{
++}
++
 +void BrcLogFirstSteps(Creature* romogg)
 +{
 +    BrcRules::Caster const caster = CasterOf(romogg);
@@ -994,7 +1024,7 @@ index 85d2b529..195200e3 100644
 +    }
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index f701607c..aa2d7bdc 100644
+index f701607c..65e00dcf 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -7,12 +7,14 @@
@@ -1020,7 +1050,7 @@ index f701607c..aa2d7bdc 100644
  
      NPC_CORLA_HERALD_OF_TWILIGHT        = 39679,
      NPC_TWILIGHT_ZEALOT                 = 50284,
-@@ -90,6 +93,35 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
+@@ -90,6 +93,44 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
  // Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
  // moved when it was given.
  void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
@@ -1031,10 +1061,18 @@ index f701607c..aa2d7bdc 100644
 +    BrcRules::DefenseKind kind = BrcRules::DefenseKind::None;
 +    Player* target = nullptr;
 +    float facing = 0.0f;
++    float yd = 0.0f;
++    bool rooted = false;
++};
++enum class BrcDefenseCheck
++{
++    Known,
++    Allowed,
++    Now
 +};
 +// The bot's own part, with this much of his cast left. usable: only what it can cast this very moment; else whatever it
 +// has ready, even while a cast or the global cooldown still holds it up.
-+BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, bool usable);
++BrcDefensePlan BrcPlanDefense(Player* bot, Creature* romogg, int leftMs, BrcDefenseCheck how);
 +// The blow is about to land on the bot and its Deterrence is up: that turns it aside only from the front, so it faces
 +// him and does nothing else.
 +bool BrcDeflectsBlow(Player* bot, Creature* romogg, int leftMs);
@@ -1053,10 +1091,11 @@ index f701607c..aa2d7bdc 100644
 +// The blow is about to be dealt: logs for each bot what the cast had left when its root dropped, and how long it then
 +// stood. Both switches off or on, so that the two can be compared.
 +void BrcLogFirstSteps(Creature* romogg);
++void BrcChainDied(Unit* chain);
  // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
  bool BrcBeamMove(Player* bot, Position& to);
  // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
-@@ -127,6 +159,13 @@ public:
+@@ -127,6 +168,13 @@ public:
      bool IsActive() override;
  };
  

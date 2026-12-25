@@ -52,6 +52,13 @@ DefenseMember Hit(ChainRole role, bool self = false)
     return member;
 }
 
+// Whether it has something itself, when the game would let it use all of these but the refused.
+bool Has(std::vector<Defense> const& ready, DefenseMember const& member, std::set<std::uint32_t> const& refused = {})
+{
+    return HasOwnDefense(ready, member,
+                         [&refused](Defense const& defense) { return refused.count(defense.spell) == 0; });
+}
+
 DefenseChoice Choose(std::vector<Defense> const& ready, std::vector<DefenseMember> const& members, int leftMs,
                      std::set<std::uint32_t> const& refused = {})
 {
@@ -181,7 +188,7 @@ int main()
     // as safety.
     check(Choose({ DETERRENCE }, mage, 2000).spell == 19263 && Choose({ DETERRENCE }, mage, 2000).member == 0,
           "a hunter uses Deterrence");
-    check(!HasOwnDefense({ DETERRENCE }, damage), "having it does not count as its own means");
+    check(!Has({ DETERRENCE }, damage), "having it does not count as its own means");
     DefenseMember hunter = damage;
     hunter.deflects = true;
     choice = Choose({ PROTECTION }, { hunter, damage }, 2000);
@@ -192,11 +199,17 @@ int main()
     check(choice.member == 2, "the healer still before both");
 
     // Whether a member has something itself, by the same rules.
-    check(HasOwnDefense({ ICE_BLOCK }, damage) && HasOwnDefense({ BLINK }, damage) && HasOwnDefense({ SPIRIT }, healer),
+    check(Has({ ICE_BLOCK }, damage) && Has({ BLINK }, damage) && Has({ SPIRIT }, healer),
           "an immunity, a leap, Guardian Spirit");
-    check(HasOwnDefense({ DIVINE_PROTECTION }, tank) && !HasOwnDefense({ DIVINE_SHIELD, PROTECTION }, tank),
+    check(Has({ DIVINE_PROTECTION }, tank) && !Has({ DIVINE_SHIELD, PROTECTION }, tank),
           "a tank's Divine Protection, not its Divine Shield");
-    check(!HasOwnDefense({ BARKSKIN }, healer) && !HasOwnDefense({}, healer), "nothing, or not enough: none");
+    check(!Has({ BARKSKIN }, healer) && !Has({}, healer), "nothing, or not enough: none");
+    check(!Has({ DIVINE_SHIELD }, damage, { 642 }) && !Has({ DIVINE_SHIELD, PROTECTION }, damage, { 642, 10278 }),
+          "ready, but the game refuses it: none");
+    check(Has({ DIVINE_SHIELD, ICE_BLOCK }, damage, { 642 }), "one that is refused does not hide another");
+    int asked = 0;
+    HasOwnDefense({ BARKSKIN, DETERRENCE }, damage, [&asked](Defense const&) { return ++asked > 0; });
+    check(asked == 0, "the game is asked only about what would save it");
 
     // The leap's bearings: straight away from him first, then ever further round, all as far as the spell goes.
     Point const him{ 100.0f, 200.0f };
@@ -270,6 +283,17 @@ int main()
               "it stood until the cast was over: no step, and no other look");
         check(steps.Freed(11, first, 4, 36000, 3000, at) && is(11, first, 4, 3000, -1), "the next cast starts anew");
         check(Shown(0) == "0" && Shown(150) == "150" && Shown(-1) == "na", "na where there is none");
+
+        // What the cast had left when the last of his chains died in it.
+        check(steps.ChainLeft(first, 4) == -1, "no chain died");
+        steps.ChainDied(first, 4, 6100);
+        check(steps.ChainLeft(first, 4) == 6100, "one did");
+        steps.ChainDied(first, 4, 3200);
+        check(steps.ChainLeft(first, 4) == 3200, "the last one counts");
+        check(steps.ChainLeft(first, 5) == -1 && steps.ChainLeft(second, 4) == -1,
+              "for this cast and this Rom'ogg only");
+        steps.ChainDied(second, 4, 900);
+        check(steps.ChainLeft(first, 4) == 3200 && steps.ChainLeft(second, 4) == 900, "each Rom'ogg has its own");
     }
 
     // One counter per kind: the names the log gives them.
