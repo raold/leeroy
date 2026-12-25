@@ -2546,11 +2546,19 @@ included, and the runner holds the realm between runs:
     rare and never a wrong pass.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
-  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
-  and the next boot goes on at the next seed. A world found down between runs is booted again at the next seed. A
+  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A
   session's native logs are kept when its world stops, even when the stop fails. If the runner died before keeping
   them, `--resume` keeps them before its first boot, but only if that session's boot log still heads `Server.log`
   (otherwise they are another world's, and the session records them as lost).
+- **A world that ends by itself stops the sets** (PM, 2026-12-24), whether under a run, before a launch, between two
+  runs or under one of the runner's commands. The `error` says `the world ended by itself`, with the seed and the path of
+  its last `Server.log`; the report lists it in `world_ended`, and nothing is judged. A crashed run stays lost and a seed
+  that never launched runs again, so no bar gets looser. Only `--resume <run dir> --reason "<why it ended>"` goes on, and
+  every later report keeps the reason; without one, `--resume` and `--judge` refuse. The runner's own stops (proof's, a
+  session's end, Ctrl+C) are none of these, nor is a world that never came up. A hold of the guard's isn't one either:
+  its file is read again 10 s after the world is gone (`GUARD_WAIT_S`), and if it names the attempt by then, the next
+  boot goes on. A file that cannot be read is a `void_error`, and the end stays to be explained unless the mended file
+  names the attempt.
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
   `MaxPlayerLevel`. `--only A`
