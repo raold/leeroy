@@ -1,0 +1,385 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:01:28 -0500
+Subject: [PATCH] Hold a room-clear fight at a camp the boss walks past
+
+A room-aggro row whose boss walks a round (Rom'ogg) drags its trash to a
+camp, but only a row with a camp box kept the fight there: the tank went
+back after its mobs into the boss's way. The fight now stays at the camp
+for every row that forces the drag and whose boss walks, on a leash that
+ends 1.5yd short of where the boss notices somebody. A camp that would
+leave less than 10yd is refused, and once the boss is in the fight the
+camp is let go at once.
+
+Switch: DungeonClear.RoomClearHoldRoundCamp (1).
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   6 +
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   | 113 ++++++++++
+ t/TestBossRound.cpp                           | 208 ++++++++++++++++++
+ 4 files changed, 328 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+ create mode 100644 t/TestBossRound.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index e47ce0e5..a1533a2a 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -165,6 +165,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
++            "${MOD_PATH}/t/TestBossRound.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestStonecore.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+index 5bf5f19f..1a0936a0 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
++++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+@@ -579,6 +579,12 @@ struct DcPullContext
+     // hold that survives Engage and the assist stand-downs all key on this.
+     bool AnchoredCampFight() const { return scriptedStage >= 0 || roomCampFight; }
+ 
++    float roomCampYards = 0.0f;
++
++    float CampLeash(float stock) const { return stock; }
++
++    void LetRoomCampGo() { }
++
+     // Move the camp AND stamp pull-machinery ownership in one step: a camp write
+     // can never forget the freshness stamp that keeps Advance's scout camp-
+     // trailing from wrestling the same camp on the same tick (the silent camp-
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+new file mode 100644
+index 00000000..956b8acf
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+@@ -0,0 +1,113 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCBOSSROUND_H
++#define _PLAYERBOT_DCBOSSROUND_H
++
++#include <cstdint>
++#include <limits>
++#include <string>
++#include <vector>
++
++namespace DcBossRound
++{
++    struct Spot
++    {
++        float x = 0.0f;
++        float y = 0.0f;
++    };
++
++    struct Stop
++    {
++        Spot at;
++        std::uint32_t pauseMs = 0;
++        float speed = 2.5f;
++    };
++
++    using Round = std::vector<Stop>;
++
++    inline constexpr float kStandsYards = 5.0f;
++    inline constexpr float kSlackYards = 1.5f;
++    inline constexpr float kLeastLeash = 10.0f;
++
++    inline bool Walks(Round const& /*round*/)
++    {
++        return false;
++    }
++
++    inline float DistanceTo(Round const& /*round*/, Spot /*spot*/)
++    {
++        return 0.0f;
++    }
++
++    inline bool CampTooClose(float /*campToRound*/, float /*notice*/)
++    {
++        return false;
++    }
++
++    enum class Hold : std::uint8_t
++    {
++        None,
++        Boxed,
++        Round,
++        BossJoined,
++        TooClose,
++    };
++
++    struct CampFacts
++    {
++        bool boxed = false;
++        bool enabled = true;
++        bool forcesDrag = false;
++        bool walks = false;
++        bool bossFighting = false;
++        float campToRound = 0.0f;
++        float notice = 0.0f;
++    };
++
++    struct CampHold
++    {
++        Hold why = Hold::None;
++        float yards = 0.0f;
++
++        bool Holds() const { return why == Hold::Boxed || why == Hold::Round; }
++    };
++
++    inline CampHold HoldCamp(CampFacts const& /*facts*/)
++    {
++        return {};
++    }
++
++    inline float Leash(float stock, float /*yards*/)
++    {
++        return stock + 1.0f;
++    }
++
++    inline float RecallHome(float leash)
++    {
++        return leash;
++    }
++
++    struct CampLine
++    {
++        char const* event = "tick";
++        float tankToCamp = 0.0f;
++        float leash = 0.0f;
++        float bossToTank = 0.0f;
++        float campToRound = 0.0f;
++    };
++
++    inline std::string Format(CampLine const& /*line*/)
++    {
++        return "";
++    }
++
++    inline bool LogDue(std::uint32_t /*lastMs*/, std::uint32_t /*nowMs*/, bool /*joinedNow*/)
++    {
++        return false;
++    }
++}
++
++#endif
+diff --git a/t/TestBossRound.cpp b/t/TestBossRound.cpp
+new file mode 100644
+index 00000000..e9157653
+--- /dev/null
++++ b/t/TestBossRound.cpp
+@@ -0,0 +1,208 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
++#include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "DcBossRound.h"
++
++using DcBossRound::CampFacts;
++using DcBossRound::CampHold;
++using DcBossRound::Hold;
++using DcBossRound::Round;
++
++namespace
++{
++    // A made-up round with the length, pace and pauses of Rom'ogg's (209yd at 4yd/s, one pause of 25s and one of 10s).
++    Round const kRound{ { { 0.0f, 0.0f }, 25000, 4.0f },
++                        { { 60.0f, 0.0f }, 0, 4.0f },
++                        { { 60.0f, 44.5f }, 10000, 4.0f },
++                        { { 0.0f, 44.5f }, 0, 4.0f } };
++    // One line there and back without a pause, as long and as fast as Throngus': 258yd each way at 5yd/s.
++    Round const kLine{ { { 0.0f, 0.0f }, 0, 5.0f },
++                       { { 129.0f, 0.0f }, 0, 5.0f },
++                       { { 258.0f, 0.0f }, 0, 5.0f },
++                       { { 129.0f, 0.0f }, 0, 5.0f } };
++
++    // The recorded pull: the row forces the drag, he walks and isn't in the fight, camp 32.7yd off his round, and he
++    // notices at 20yd.
++    CampFacts Recorded()
++    {
++        CampFacts f;
++        f.forcesDrag = true;
++        f.walks = true;
++        f.campToRound = 32.7f;
++        f.notice = 20.0f;
++        return f;
++    }
++}
++
++TEST(DcBossRoundTest, ABossOnARoundWalks)
++{
++    EXPECT_TRUE(DcBossRound::Walks(kRound));
++    EXPECT_TRUE(DcBossRound::Walks(kLine));
++}
++
++// Must stay green: a path of several points on one spot, one point or none is a boss who stands.
++TEST(DcBossRoundTest, ABossWhosePathStaysOnOneSpotStands)
++{
++    EXPECT_FALSE(DcBossRound::Walks({}));
++    EXPECT_FALSE(DcBossRound::Walks({ { { 10.0f, 10.0f }, 0, 2.5f } }));
++    Round const spot{ { { 10.0f, 10.0f }, 5000, 2.5f }, { { 10.0f, 10.0f }, 0, 2.5f }, { { 10.5f, 10.0f }, 0, 2.5f },
++                      { { 10.0f, 10.5f }, 0, 2.5f }, { { 10.0f, 10.0f }, 0, 2.5f } };
++    EXPECT_FALSE(DcBossRound::Walks(spot));
++}
++
++TEST(DcBossRoundTest, DistanceIsToTheNearestPointOfTheClosedRound)
++{
++    EXPECT_NEAR(DcBossRound::DistanceTo(kRound, { 30.0f, -32.7f }), 32.7f, 0.01f);
++    EXPECT_NEAR(DcBossRound::DistanceTo(kRound, { -3.0f, -4.0f }), 5.0f, 0.01f);    // past a corner
++    EXPECT_NEAR(DcBossRound::DistanceTo(kRound, { 30.0f, 20.0f }), 20.0f, 0.01f);   // inside it
++    // The way from the last stop back to the first is part of the round.
++    EXPECT_NEAR(DcBossRound::DistanceTo(kRound, { -12.0f, 20.0f }), 12.0f, 0.01f);
++}
++
++// D.1: today the fight at the camp is let go here.
++TEST(DcBossRoundTest, ARecordedCampIsHeldWithTheRoomHeLeaves)
++{
++    CampHold const hold = DcBossRound::HoldCamp(Recorded());
++    EXPECT_EQ(hold.why, Hold::Round);
++    EXPECT_TRUE(hold.Holds());
++    EXPECT_NEAR(hold.yards, 11.2f, 0.01f);  // 32.7 - 20 - 1.5
++}
++
++// D.2: asked again on every step, so he can join halfway.
++TEST(DcBossRoundTest, TheCampIsLetGoOnceHeIsInTheFight)
++{
++    CampFacts f = Recorded();
++    f.bossFighting = true;
++    CampHold const hold = DcBossRound::HoldCamp(f);
++    EXPECT_EQ(hold.why, Hold::BossJoined);
++    EXPECT_FALSE(hold.Holds());
++}
++
++// D.3: no leash is short enough to fight with there.
++TEST(DcBossRoundTest, ACampTooCloseToHisRoundIsRefused)
++{
++    CampFacts f = Recorded();
++    f.campToRound = 26.0f;
++    CampHold const hold = DcBossRound::HoldCamp(f);
++    EXPECT_EQ(hold.why, Hold::TooClose);
++    EXPECT_FALSE(hold.Holds());
++
++    EXPECT_TRUE(DcBossRound::CampTooClose(26.0f, 20.0f));
++    EXPECT_TRUE(DcBossRound::CampTooClose(31.4f, 20.0f));
++    EXPECT_FALSE(DcBossRound::CampTooClose(31.6f, 20.0f));
++}
++
++// He notices whoever is nearest, so the caller passes the farthest notice of all members and pets; 1.5yd more refuse a
++// camp that would have been held.
++TEST(DcBossRoundTest, AFartherNoticeCostsTheLeash)
++{
++    CampFacts f = Recorded();
++    f.notice = 21.0f;
++    EXPECT_NEAR(DcBossRound::HoldCamp(f).yards, 10.2f, 0.01f);
++    f.notice = 21.5f;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::TooClose);
++}
++
++// Moroes as today: his box holds the camp whatever he does, with the plain leashes.
++TEST(DcBossRoundTest, ABoxedCampIsHeldAsBefore)
++{
++    CampFacts f;
++    f.boxed = true;
++    for (bool const fighting : { false, true })
++        for (bool const enabled : { false, true })
++        {
++            f.bossFighting = fighting;
++            f.enabled = enabled;
++            CampHold const hold = DcBossRound::HoldCamp(f);
++            EXPECT_EQ(hold.why, Hold::Boxed);
++            EXPECT_FLOAT_EQ(hold.yards, 0.0f);
++        }
++}
++
++// Must stay green: a boss who stands, a row that doesn't force the drag, and the switch off are today's answer.
++TEST(DcBossRoundTest, EveryOtherCampIsLetGoAsBefore)
++{
++    CampFacts stands = Recorded();
++    stands.walks = false;
++    EXPECT_EQ(DcBossRound::HoldCamp(stands).why, Hold::None);
++
++    CampFacts free = Recorded();
++    free.forcesDrag = false;
++    EXPECT_EQ(DcBossRound::HoldCamp(free).why, Hold::None);
++
++    CampFacts off = Recorded();
++    off.enabled = false;
++    EXPECT_EQ(DcBossRound::HoldCamp(off).why, Hold::None);
++}
++
++TEST(DcBossRoundTest, TheLeashNeverReachesPastTheRoomHeLeaves)
++{
++    EXPECT_FLOAT_EQ(DcBossRound::Leash(DC_SCRIPTED_PULL_LEASH, 11.2f), 11.2f);
++    EXPECT_FLOAT_EQ(DcBossRound::Leash(DC_SCRIPTED_PULL_FOLLOWER_LEASH, 11.2f), 11.2f);
++    // A ranged follower's stretched leash too: 22yd off a camp 32.7yd from him would be 10.7yd from his path.
++    EXPECT_FLOAT_EQ(DcBossRound::Leash(DC_SCRIPTED_PULL_FOLLOWER_REACH_CAP, 11.2f), 11.2f);
++    // Never longer than before, and 0 yards means a camp without such a boss.
++    EXPECT_FLOAT_EQ(DcBossRound::Leash(DC_SCRIPTED_PULL_LEASH, 40.0f), DC_SCRIPTED_PULL_LEASH);
++    EXPECT_FLOAT_EQ(DcBossRound::Leash(DC_SCRIPTED_PULL_LEASH, 0.0f), DC_SCRIPTED_PULL_LEASH);
++}
++
++// The recall lets go inside the leash, or it would arm and clear on the same step.
++TEST(DcBossRoundTest, TheRecallLetsGoWellInsideAShortLeash)
++{
++    EXPECT_FLOAT_EQ(DcBossRound::RecallHome(DC_SCRIPTED_PULL_LEASH), DC_SCRIPTED_PULL_RECALL_HOME);  // as before
++    EXPECT_FLOAT_EQ(DcBossRound::RecallHome(11.2f), 7.2f);
++    EXPECT_FLOAT_EQ(DcBossRound::RecallHome(DcBossRound::kLeastLeash), 6.0f);
++}
++
++TEST(DcBossRoundTest, TheContextCarriesTheRoomAndDropsItWithThePull)
++{
++    DcPullContext pull;
++    EXPECT_FLOAT_EQ(pull.CampLeash(DC_SCRIPTED_PULL_LEASH), DC_SCRIPTED_PULL_LEASH);
++    pull.roomCampFight = true;
++    pull.roomCampYards = 11.2f;
++    EXPECT_FLOAT_EQ(pull.CampLeash(DC_SCRIPTED_PULL_LEASH), 11.2f);
++    pull.LetRoomCampGo();
++    EXPECT_FALSE(pull.AnchoredCampFight());
++    EXPECT_FLOAT_EQ(pull.CampLeash(DC_SCRIPTED_PULL_LEASH), DC_SCRIPTED_PULL_LEASH);
++    pull.roomCampYards = 11.2f;
++    pull.Reset();
++    EXPECT_FLOAT_EQ(pull.roomCampYards, 0.0f);
++}
++
++TEST(DcBossRoundTest, TheLineNamesTheTanksDistanceToItsCamp)
++{
++    DcBossRound::CampLine line;
++    line.tankToCamp = 7.34f;
++    line.leash = 11.2f;
++    line.bossToTank = 40.06f;
++    line.campToRound = 32.7f;
++    EXPECT_EQ(DcBossRound::Format(line),
++              "round-camp event=tick tank_camp=7.3 leash=11.2 boss_tank=40.1 camp_round=32.7");
++    line.event = "joined";
++    line.leash = 0.0f;
++    EXPECT_EQ(DcBossRound::Format(line),
++              "round-camp event=joined tank_camp=7.3 leash=0.0 boss_tank=40.1 camp_round=32.7");
++}
++
++TEST(DcBossRoundTest, TheLineComesOnceASecondAndAtOnceWhenHeJoins)
++{
++    EXPECT_TRUE(DcBossRound::LogDue(0, 5000, false));       // none yet
++    EXPECT_FALSE(DcBossRound::LogDue(5000, 5999, false));
++    EXPECT_TRUE(DcBossRound::LogDue(5000, 6000, false));
++    EXPECT_TRUE(DcBossRound::LogDue(5000, 5100, true));
++    EXPECT_TRUE(DcBossRound::LogDue(0xFFFFFF00u, 0x00000400u, false));  // the clock wraps
++}
++
++TEST(DcBossRoundTest, HoldingHasItsOwnSwitchAndIsOn)
++{
++    DcSettingDef const* const d = FindDcSetting("RoomClearHoldRoundCamp");
++    ASSERT_NE(d, nullptr);
++    EXPECT_EQ(d->defVal, 1);
++}

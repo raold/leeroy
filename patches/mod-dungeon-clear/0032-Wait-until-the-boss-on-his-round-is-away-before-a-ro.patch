@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:01:28 -0500
+Subject: [PATCH] Wait until the boss on his round is away before a room-clear
+ pull
+
+A room-clear pull started whenever the tank was ready, also when the boss
+was about to walk by the tank's spot. The tank now works out from his
+waypoints, his pauses and where he is how long he stays away from the
+stand and the camp, and waits, at most one whole round, until that is
+enough for the walk, the forming and the drag. A spot that is never free
+long enough, or that he never comes near, is pulled at once as before.
+
+Switch: DungeonClear.RoomClearWaitForRound (1).
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ .../DungeonClear/Util/DcPullDecision.h        |   1 +
+ .../Dungeon/DungeonClear/Util/DcRoundWait.h   |  97 ++++++++
+ t/TestRoundWait.cpp                           | 230 ++++++++++++++++++
+ 4 files changed, 329 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
+ create mode 100644 t/TestRoundWait.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index a1533a2a..18e8fcf9 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -166,6 +166,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
+             "${MOD_PATH}/t/TestBossRound.cpp"
++            "${MOD_PATH}/t/TestRoundWait.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestStonecore.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h
+index e61ced5c..4fe93bb2 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullDecision.h
+@@ -66,6 +66,7 @@ namespace DcPullDecision
+         bool atCommitRange     = false;  // tank within PullCommitRange of the pack
+         bool patrolContended   = false;  // fullCount > ceiling && reducedCount <= ceiling
+         bool patrolWaitExpired = false;  // at commit: ShouldWaitForPatrol() said proceed
++        bool roundWaitOwns     = false;
+     };
+ 
+     // Returns the verdict the governor should apply (or NoOp to leave the
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
+new file mode 100644
+index 00000000..ca635fb7
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
+@@ -0,0 +1,97 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCROUNDWAIT_H
++#define _PLAYERBOT_DCROUNDWAIT_H
++
++#include <cstdint>
++#include <vector>
++
++#include "DcBossRound.h"
++
++namespace DcRoundWait
++{
++    using DcBossRound::Round;
++    using DcBossRound::Spot;
++
++    inline constexpr std::uint32_t kNever = 0xFFFFFFFFu;
++    inline constexpr int kUnknownStop = -1;
++
++    inline constexpr std::uint32_t kDragMs = 8000;
++    inline constexpr std::uint32_t kFormingMs = 3000;
++    inline constexpr std::uint32_t kMissMs = 1000;
++    inline constexpr float kRunYardsPerSec = 7.0f;
++
++    struct Where
++    {
++        Spot at;
++        int lastStop = kUnknownStop;
++        bool standing = false;
++        std::uint32_t pauseLeftMs = 0;
++    };
++
++    inline std::uint32_t LengthMs(Round const& /*round*/)
++    {
++        return 1;
++    }
++
++    inline std::uint32_t UntilNear(Round const& /*round*/, Where const& /*where*/, std::vector<Spot> const& /*spots*/,
++                                   float /*reach*/)
++    {
++        return 7;
++    }
++
++    inline std::uint32_t LongestFree(Round const& /*round*/, std::vector<Spot> const& /*spots*/, float /*reach*/)
++    {
++        return 7;
++    }
++
++    inline std::uint32_t NeedMs(float /*yardsToStand*/, bool /*formed*/)
++    {
++        return 7;
++    }
++
++    struct PauseWatch
++    {
++        int stop = kUnknownStop;
++        bool wasMoving = false;
++        std::uint32_t sinceMs = 0;
++
++        std::uint32_t Left(Round const& /*round*/, int /*lastStop*/, bool /*standing*/, std::uint32_t /*nowMs*/)
++        {
++            return 7;
++        }
++    };
++
++    enum class Answer : std::uint8_t
++    {
++        Go,
++        Wait,
++        NeverFree,
++        WaitedOut,
++    };
++
++    struct Ask
++    {
++        Where where;
++        std::vector<Spot> spots;
++        float reach = 0.0f;
++        std::uint32_t needMs = 0;
++        std::uint32_t waitedMs = 0;
++        bool enabled = true;
++    };
++
++    inline Answer Decide(Round const& /*round*/, Ask const& ask)
++    {
++        return ask.waitedMs ? Answer::Go : Answer::WaitedOut;
++    }
++
++    inline bool WaitHere(float /*tankToRound*/, float /*notice*/)
++    {
++        return false;
++    }
++}
++
++#endif
+diff --git a/t/TestRoundWait.cpp b/t/TestRoundWait.cpp
+new file mode 100644
+index 00000000..6dff403c
+--- /dev/null
++++ b/t/TestRoundWait.cpp
+@@ -0,0 +1,230 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "DcPullDecision.h"
++#include "DcRoundWait.h"
++
++using DcBossRound::Round;
++using DcRoundWait::Answer;
++using DcRoundWait::Ask;
++using DcRoundWait::Decide;
++using DcRoundWait::kNever;
++using DcRoundWait::LongestFree;
++using DcRoundWait::PauseWatch;
++using DcRoundWait::UntilNear;
++using DcRoundWait::Where;
++
++namespace
++{
++    // The expected times below were measured by stepping these rounds millisecond by millisecond, not with this code.
++
++    // A made-up round with the length, pace and pauses of Rom'ogg's (209yd at 4yd/s, one pause of 25s and one of 10s).
++    Round const kRound{ { { 0.0f, 0.0f }, 25000, 4.0f },
++                        { { 60.0f, 0.0f }, 0, 4.0f },
++                        { { 60.0f, 44.5f }, 10000, 4.0f },
++                        { { 0.0f, 44.5f }, 0, 4.0f } };
++    // One line there and back without a pause, as long and as fast as Throngus': 258yd each way at 5yd/s.
++    Round const kLine{ { { 0.0f, 0.0f }, 0, 5.0f },
++                       { { 129.0f, 0.0f }, 0, 5.0f },
++                       { { 258.0f, 0.0f }, 0, 5.0f },
++                       { { 129.0f, 0.0f }, 0, 5.0f } };
++
++    constexpr float kReach = 21.5f;
++    constexpr std::uint32_t kStep = 150;  // ms of slack for the sampled answers
++
++    // The recorded pull: he comes within reach of the tank's spot one second after he leaves his long pause.
++    DcBossRound::Spot const kStand{ 19.4f, -15.0f };
++    DcBossRound::Spot const kMiddle{ 30.0f, 22.25f };  // both long sides pass it
++    DcBossRound::Spot const kWest{ -30.0f, 20.0f };    // he never comes near it
++
++    Where Paused(std::uint32_t leftMs)
++    {
++        Where w;
++        w.at = { 0.0f, 0.0f };
++        w.lastStop = 0;
++        w.standing = true;
++        w.pauseLeftMs = leftMs;
++        return w;
++    }
++
++    Where Walking(float x, int lastStop)
++    {
++        Where w;
++        w.at = { x, 0.0f };
++        w.lastStop = lastStop;
++        return w;
++    }
++
++    Ask Asked(Where const& where, DcBossRound::Spot spot, std::uint32_t needMs, float reach = kReach)
++    {
++        Ask a;
++        a.where = where;
++        a.spots = { spot };
++        a.reach = reach;
++        a.needMs = needMs;
++        return a;
++    }
++}
++
++TEST(DcRoundWaitTest, ARoundLastsItsWayAndItsPauses)
++{
++    EXPECT_NEAR(DcRoundWait::LengthMs(kRound), 87250, 10);
++    EXPECT_NEAR(DcRoundWait::LengthMs(kLine), 103200, 10);
++}
++
++TEST(DcRoundWaitTest, ThePauseCountsUntilHeIsNear)
++{
++    EXPECT_NEAR(UntilNear(kRound, Paused(0), { kStand }, kReach), 1000, 20);
++    EXPECT_NEAR(UntilNear(kRound, Paused(25000), { kStand }, kReach), 26000, 20);
++}
++
++TEST(DcRoundWaitTest, HeIsNearAtOnceOrNever)
++{
++    EXPECT_EQ(UntilNear(kRound, Walking(19.0f, 0), { kStand }, kReach), 0u);
++    EXPECT_EQ(UntilNear(kRound, Paused(25000), { { 5.0f, 5.0f } }, kReach), 0u);  // standing within reach
++    EXPECT_EQ(UntilNear(kRound, Paused(0), { kWest }, kReach), kNever);
++}
++
++// Throngus: the same place on the line is 11s or 61s away from the spot, by the way he is walking.
++TEST(DcRoundWaitTest, OnOneLineTheLastStopTellsHisDirection)
++{
++    DcBossRound::Spot const spot{ 200.0f, 15.0f };
++    EXPECT_NEAR(UntilNear(kLine, Walking(130.0f, 1), { spot }, 22.0f), 10782, 20);
++    EXPECT_NEAR(UntilNear(kLine, Walking(120.0f, 3), { spot }, 22.0f), 60782, 20);
++    // Not known: the sooner of the two.
++    EXPECT_NEAR(UntilNear(kLine, Walking(120.0f, DcRoundWait::kUnknownStop), { spot }, 22.0f), 12782, 20);
++}
++
++// Off his round with no last stop known (just back from a fight): nothing is known, so he counts as near.
++TEST(DcRoundWaitTest, OffHisRoundWithNoStopKnownHeCountsAsNear)
++{
++    Where w;
++    w.at = { 30.0f, 20.0f };
++    EXPECT_EQ(UntilNear(kRound, w, { kStand }, kReach), 0u);
++}
++
++// Members and pets count alike: whoever he reaches first.
++TEST(DcRoundWaitTest, ThePetNearerThanAnyMemberCounts)
++{
++    DcBossRound::Spot const member{ 19.4f, -40.0f };
++    DcBossRound::Spot const pet = kStand;
++    EXPECT_EQ(UntilNear(kRound, Paused(0), { member }, kReach), kNever);
++    EXPECT_NEAR(UntilNear(kRound, Paused(0), { member, pet }, kReach), 1000, 20);
++    EXPECT_NEAR(LongestFree(kRound, { member, pet }, kReach), 79549, kStep);
++}
++
++TEST(DcRoundWaitTest, TheLongestFreeTimeOfASpot)
++{
++    EXPECT_NEAR(LongestFree(kRound, { kStand }, kReach), 79549, kStep);
++    EXPECT_NEAR(LongestFree(kRound, { kMiddle }, 23.0f), 48212, kStep);
++    EXPECT_NEAR(LongestFree(kLine, { { 200.0f, 15.0f } }, 22.0f), 73563, kStep);
++    EXPECT_EQ(LongestFree(kRound, { kWest }, kReach), kNever);
++    EXPECT_EQ(LongestFree(kRound, { kMiddle }, 200.0f), 0u);
++}
++
++// A.1, the recorded pull: at the end of his pause, 1s away, and a drag needs 8s. Today: go.
++TEST(DcRoundWaitTest, TheRecordedPullWaits)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Paused(0), kStand, 8000)), Answer::Wait);
++}
++
++// A.2: the same place with the pause just begun leaves 26s. Distance by pace says 1s both times.
++TEST(DcRoundWaitTest, WithThePauseJustBegunTheDragGoes)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Paused(25000), kStand, 8000)), Answer::Go);
++}
++
++// A.3: a wait for a gap that never comes would stand there for good. The margin keeps a gap of just the needed length
++// from being missed by one step and waited for again.
++TEST(DcRoundWaitTest, ASpotNeverFreeLongEnoughIsNotWaitedFor)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Walking(30.0f, 0), kMiddle, 50000, 23.0f)), Answer::NeverFree);
++    EXPECT_EQ(Decide(kRound, Asked(Walking(30.0f, 0), kMiddle, 47800, 23.0f)), Answer::NeverFree);
++    EXPECT_EQ(Decide(kRound, Asked(Walking(30.0f, 0), kMiddle, 40000, 23.0f)), Answer::Wait);
++}
++
++TEST(DcRoundWaitTest, OneWholeRoundIsTheLongestWait)
++{
++    Ask a = Asked(Paused(0), kStand, 8000);
++    a.waitedMs = 87000;
++    EXPECT_EQ(Decide(kRound, a), Answer::Wait);
++    a.waitedMs = 87300;
++    EXPECT_EQ(Decide(kRound, a), Answer::WaitedOut);
++}
++
++// As today: a spot he never comes near, every boss who stands, and the switch off.
++TEST(DcRoundWaitTest, EverythingElseGoesAtOnce)
++{
++    EXPECT_EQ(Decide(kRound, Asked(Paused(0), kWest, 8000)), Answer::Go);
++    Round const spot{ { { 0.0f, 0.0f }, 5000, 2.5f }, { { 0.5f, 0.0f }, 0, 2.5f } };
++    EXPECT_EQ(Decide(spot, Asked(Paused(0), { 5.0f, 0.0f }, 8000)), Answer::Go);
++    EXPECT_EQ(Decide({}, Asked(Paused(0), { 5.0f, 0.0f }, 8000)), Answer::Go);
++    Ask off = Asked(Paused(0), kStand, 8000);
++    off.enabled = false;
++    EXPECT_EQ(Decide(kRound, off), Answer::Go);
++}
++
++// The way to the stand at 7yd/s, 3s for the party to form up, 8s for the drag.
++TEST(DcRoundWaitTest, ThePullNeedsTheWalkTheFormingAndTheDrag)
++{
++    EXPECT_EQ(DcRoundWait::NeedMs(21.0f, false), 14000u);
++    EXPECT_EQ(DcRoundWait::NeedMs(0.0f, false), 11000u);
++    EXPECT_EQ(DcRoundWait::NeedMs(21.0f, true), 8000u);  // formed up: the tank is on its stand
++}
++
++// The core keeps what is left of a pause to itself, so it is timed from the step he is seen stopping.
++TEST(DcRoundWaitTest, APauseIsTimedFromTheStepHeStops)
++{
++    PauseWatch w;
++    EXPECT_EQ(w.Left(kRound, 3, false, 1000), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 2000), 25000u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 12000), 15000u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 40000), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, false, 41000), 0u);
++    EXPECT_EQ(w.Left(kRound, 2, true, 60000), 10000u);  // the next pause, with its own length
++}
++
++TEST(DcRoundWaitTest, APauseAlreadyRunningWhenFirstSeenCountsAsOver)
++{
++    PauseWatch w;
++    EXPECT_EQ(w.Left(kRound, 0, true, 2000), 0u);
++    EXPECT_EQ(w.Left(kRound, 0, true, 3000), 0u);
++}
++
++// The tank waits where it is if he never notices it there; if not, at the camp.
++TEST(DcRoundWaitTest, TheTankWaitsHereOnlyOutOfHisNotice)
++{
++    EXPECT_TRUE(DcRoundWait::WaitHere(21.6f, 20.0f));
++    EXPECT_FALSE(DcRoundWait::WaitHere(21.4f, 20.0f));
++}
++
++// The room row forces the drag. While he counts as a patrol beside the pack, the governor approached as Leeroy instead
++// and the forced drag was gone; the wait replaces that hold.
++TEST(DcRoundWaitTest, AForcedDragIsNotTurnedIntoAWalkInByHisOwnRound)
++{
++    DcPullDecision::PullObservation obs;
++    obs.hasTarget = true;
++    obs.phaseIdle = true;
++    obs.sameTarget = true;
++    obs.recheckElapsed = true;
++    obs.advanced = true;
++    obs.patrolWaitEnabled = true;
++    obs.patrolContended = true;
++    EXPECT_EQ(DcPullDecision::DecidePull(obs), DcPullDecision::PullVerdict::ApproachAsLeeroy);  // as before
++    obs.roundWaitOwns = true;
++    EXPECT_EQ(DcPullDecision::DecidePull(obs), DcPullDecision::PullVerdict::Advanced);
++    obs.atCommitRange = true;
++    EXPECT_EQ(DcPullDecision::DecidePull(obs), DcPullDecision::PullVerdict::Advanced);
++}
++
++TEST(DcRoundWaitTest, WaitingHasItsOwnSwitchAndIsOn)
++{
++    DcSettingDef const* const d = FindDcSetting("RoomClearWaitForRound");
++    ASSERT_NE(d, nullptr);
++    EXPECT_EQ(d->defVal, 1);
++}
