@@ -2354,6 +2354,79 @@ no verdict moves on it (G11 names `restart-prep`'s too).
 
 `stonecore.stimulus_gates` judges the lines. Reports go under `<data>/runs/*-sc-stim-*/`.
 
+### Vortex Pinnacle gate: the observer
+
+`src/Runtime/DojoVortexPinnacleObserver.cpp` (training builds with offline acceptance only) writes the lines the judge
+(`vortex_pinnacle.py`, whose docstring names each one) reads from a run on map 657, to `Server.log` under
+`module.dojo`. It reads the world and changes nothing in it. The counting is in the Lib (`Dojo::VortexPinnacle::Run`,
+with native tests); the runtime file is compiled in no CI job, so `test_vortex_pinnacle_observer.py` reads its source
+and holds every call it makes against a list.
+
+- **A run** opens when the first player enters the instance and closes when the last one leaves, with the mech line
+  last. The close reads the boss states once more and ends a pull still open. A player whose far teleport isn't
+  acknowledged yet counts as gone. A map unloaded with its run still open closes it on its last sample, with a plain
+  `module.dojo` warning.
+- **Every 200 ms**, on the instance's own map update: where each member stands, the four Air Currents, the Howling
+  Gales' phases, the bosses' living summons, each boss's trash with its saved respawns, and the bosses' health.
+- **The hooks** bring the boss states (before the instance sets them, so a kill finds its trash as the death left it),
+  the teleports inside the map, casts begun and gone off, auras, hits on members, deaths, credits and kill XP.
+- **A kill's counters** come from the kill pull alone. The summons, the trash and its respawns are read 5 s after the
+  kill, the Air Currents 10 s after each of Altairus's pulls ends.
+- **Trash** counts as dead only once it was seen alive in this instance, lies there as a corpse or has a respawn
+  saved: a creature in a grid nobody has loaded is not dead.
+- **The islands** come from the three platforms' measured hulls in mod-leeroy's `VortexPinnacle.h`. While those are
+  empty there are no island lines, and C1 and C10 have no data.
+- **For people only:** one `dojo_vp_end` line per boss pull, with how it ended, its time, the boss's health and the
+  members alive.
+
+A game master is no member, but one who stays inside keeps the run open, as in the Stonecore: no mech line until they
+leave.
+
+### Vortex Pinnacle gate: the stimuli
+
+`realm --layout <layout> vp-stim` runs the gate's in-world stimuli S1-S5, S7, S8 and S10 (G8, G9, G11, C9 and the
+stimulus halves of C2 and C3) through the same runner (`vortex_pinnacle_stim.DUNGEON`), with the Stonecore's rules: the
+OfflineAcceptance build, mod-leeroy off, the human fixture Dojomaster with its GM mode off (the instance's fall catch
+leaves game masters alone), and playerbots from RNDBOTDOJO, four for S7 and one each for S8 and S10. S9, the way back
+to Asaad after a wipe, waits for the dungeon-clear route: until then C4 has no data and no report passes. Three boots:
+
+- `first/`: `quickkill` for each boss (S4), `wipe` for each boss (S1-S3), then `restart-prep ertan`;
+- `ertan-restart/`: `restart <instance> <carry>` into that instance (S5), then `restart-prep altairus`;
+- `altairus-restart/`: `restart <instance> <carry>`, then `box` (S10), `gale` (S8) and `followers` (S7).
+
+Each goes through the native `dojo vp start <stimulus> <token> [<boss> | <instance> <carry>]` and `dojo vp status` (one
+`dojo-vp {json}` line). The way in is the portal room's own area trigger 6612. A stimulus has 480 s. Each walks its plan
+(`DojoVortexPinnacleStim.h`'s `PlanOf`), one `dojo_vp_step` line a step, with the bosses before the one it reads killed
+first. A fault before the reading's setup is over is the stimulus's own: a named failure and no reading. After it every
+way out writes the reading's `dojo_vp_stim` line, `na` for what never happened. The way home has one try of 30 s: a
+fixture who isn't back on map 0 by then ends the stimulus with `home_unfinished`, and may still be bound to its
+instance.
+
+- S1-S3: the fixture dies 20 s into the fight, at Asaad only inside a Supremacy of the Storm that has hit him, outside
+  the Grounding Field's triangle. A boss who is faster has made the wipe himself. For 60 s the stimulus reads the
+  boss's return against his row and his living copies, then kills him. `summons_seen` is how many copies of him entered
+  the world in that time; the judge has no bar on it yet.
+- S4: the fixture goes where the boss's auras reach (one of Ertan's vortices, beside Altairus, under Asaad's Grounding
+  Field), and the blow falls on the first tick he holds the whole list, or after a minute. `auras_left` is read 1 s
+  later. Here and in S1-S3 a fight begins when the instance has the boss in progress, also when that is while the
+  fixture still settles beside him. A boss who fights while his instance doesn't know ends as `boss_fights_unseen`, in
+  S1-S3 with his failing line. One who doesn't answer the first pull, even forced, ends as `boss_no_engage` without one.
+- S5: the prep kills one of the boss's trash before him and one after him, then logs the fixture out inside, after
+  Ertan on C, whose leg is still shut. The group's dead travel to the next boot by spawn id (`carry`). The restart reads
+  whether the instance moved the fixture to the arrival and how many of those dead stand again, then takes the leg's
+  slipstream (30004 or 30005) as a client does.
+- S10: the fixture at the middle of each island's catch box (6477, 6652, 6663) with the box's trigger sent as a client
+  sends it, then a playerbot there without one, for the instance's own poll. `in_call` says whether the trigger alone
+  caught the fixture before the call returned.
+- S8: a playerbot at up to five spots in the two Howling Gales' reach, half the reach out, while the gale blows. Whom a
+  gust threw is read from its cast's targets: the gusts only knock back.
+- S7: the fixture gets a socketed login's PlayerbotMgr, the four are grouped under him and stand 30 yd of navmesh path
+  behind him, and he takes 30004 while Ertan lives. For 10 s nobody may port or leave A. With Ertan dead he takes it
+  again, and all four must stand on B.
+
+The judge reads the instance's own `vp_slipstream` and `vp_catch` lines among these (`log_tags`).
+`vortex_pinnacle.stimulus_gates` judges them. Reports go under `<data>/runs/*-vp-stim-*/`.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both

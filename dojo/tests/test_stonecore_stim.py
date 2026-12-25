@@ -558,7 +558,7 @@ class NativeStimulusTest(unittest.TestCase):
     def test_the_loader_runs_it_and_it_answers_the_runner_s_words(self):
         loader = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
         self.assertIn('#include "DojoStonecoreStimulus.h"', loader)
-        self.assertRegex(loader, r"AddSC_dojo_stonecore\(\);\n\s*AddSC_dojo_sc_stimulus\(\);\n\}")  # after its observer
+        self.assertRegex(loader, r"AddSC_dojo_stonecore\(\);\n\s*AddSC_dojo_sc_stimulus\(\);\n")  # after its observer
         self.assertTrue((RUNTIME / "DojoStonecoreStimulus.h").exists(), "DojoStonecoreStimulus.h")
         text = self.native()
         self.assertEqual(text.count("void AddSC_dojo_sc_stimulus()"), 3)  # the stimulus, and the disabled builds'

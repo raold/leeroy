@@ -13,6 +13,7 @@ OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
 STONECORE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp")
 BRC_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoBrcObserver.cpp")
 TOTT_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTottObserver.cpp")
+VORTEX_PINNACLE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoVortexPinnacleObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
 STIMULUS = RUNTIME / "DojoTjsStimulus.cpp"
@@ -106,9 +107,9 @@ class KillRewarderTest(unittest.TestCase):
     def test_the_gate_observers_are_the_only_kill_rewarder_users(self):
         """G10's gained5 scales each kill by the rate OnPlayerRewardKillRewarder passes by reference: no other script
         of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3). The
-        Stonecore gate's observer reads it the same way (task 9), and Blackrock Caverns' and the Throne of the Tides'
-        since 2026-12-24; none of the four ever writes it."""
-        observers = (OBSERVER, STONECORE_OBSERVER, BRC_OBSERVER, TOTT_OBSERVER)
+        Stonecore gate's observer reads it the same way (task 9), Blackrock Caverns' and the Throne of the Tides' since
+        2026-12-24, and the Vortex Pinnacle's from its start; none of the five ever writes it."""
+        observers = (OBSERVER, STONECORE_OBSERVER, BRC_OBSERVER, TOTT_OBSERVER, VORTEX_PINNACLE_OBSERVER)
         self.assertEqual(kill_rewarder_users(), set(observers))
         for path in observers:
             with self.subTest(path=path.name):

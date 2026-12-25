@@ -156,7 +156,7 @@ std::string FormatWipeStim(WipeStim const& w)
            " supremacy_hits=" + (asaad ? N(w.supremacyHits) : std::string("na")) + " back_ms=" + OrNa(w.backMs) +
            " back_dist=" + OrNa(w.backDist) + " attackable=" + Bit(w.attackable) + " forced=" + Bit(w.forced) +
            " killed=" + Bit(w.killed) + " summon_alive_before_max=" + N(w.summonAliveBeforeMax) +
-           " alive_max=" + N(w.aliveMax);
+           " alive_max=" + N(w.aliveMax) + " summons_seen=" + N(w.summonsSeen);
 }
 
 std::string FormatQuickKillStim(QuickKillStim const& k)

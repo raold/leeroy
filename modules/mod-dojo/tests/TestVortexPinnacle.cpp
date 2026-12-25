@@ -92,6 +92,7 @@ std::string VpStim(std::string const& kind, Json const& f)
         w.killed = On(f, "killed");
         w.summonAliveBeforeMax = Num(f, "summon_alive_before_max");
         w.aliveMax = Num(f, "alive_max");
+        w.summonsSeen = Num(f, "summons_seen");
         return FormatWipeStim(w);
     }
     if (kind == "quickkill")

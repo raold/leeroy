@@ -59,6 +59,8 @@ def add_parser(sub) -> None:
                     "C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
     cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S8: G8, G9, G11, C2b, C5b, C7), "
                     "mod-leeroy off")
+    cmds.add_parser("vp-stim", help="the Vortex Pinnacle gate's stimuli (S1-S5, S7, S8, S10: G8, G9, G11, C2, C3, C9), "
+                    "mod-leeroy off")
     from .sets import MODES, TABLES
     dungeon_sets = cmds.add_parser("sets", help="a dungeon gate's sets (A, B, S5) as one-run .dc test plans by seed, "
                                    "under the dungeon-gate overlay, judged once every set is done")
@@ -328,6 +330,13 @@ def run(args: argparse.Namespace) -> int:
             from . import stonecore_stim
             report = stonecore_stim.run(layout)
             print(f"Stonecore stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            for gate in report.get("gates", []):
+                print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "vp-stim":
+            from . import vortex_pinnacle_stim
+            report = vortex_pinnacle_stim.run(layout)
+            print(f"Vortex Pinnacle stimuli: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
             return 0 if report["ok"] else 1
