@@ -1,6 +1,6 @@
-From 792bd844fd04770ab6fa0bad814beb538568dc8f Mon Sep 17 00:00:00 2001
+From 3e611c326dfd1dd2e0975dc1d9fcce1aa0adac50 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 23:04:33 -0500
+Date: Thu, 24 Dec 2026 23:45:58 -0500
 Subject: [PATCH] fix(Portals): Walk on to the portal the master went through
 
 A bot walked to its master's portal once and used it once. Its own box
@@ -37,7 +37,7 @@ The "teleport" command keeps its own memory of the portal, as before: also
 after the third refusal or the deadline, until the bot is through or a
 newer portal replaces it.
 ---
- src/Ai/Base/Actions/AreaTriggerAction.cpp  | 112 ++++++--
+ src/Ai/Base/Actions/AreaTriggerAction.cpp  | 113 ++++++--
  src/Ai/Base/Actions/AreaTriggerAction.h    |  26 +-
  src/Ai/Base/Actions/FoodActions.cpp        |  13 +
  src/Ai/Base/Actions/TeleportAction.cpp     |   7 +
@@ -51,12 +51,12 @@ newer portal replaces it.
  src/Ai/Base/Value/LastMovementValue.h      |   5 +-
  src/Ai/Base/WorldPacketTriggerContext.h    |   2 +-
  tests/pending_portal_test.cpp              | 290 +++++++++++++++++++++
- 14 files changed, 598 insertions(+), 97 deletions(-)
+ 14 files changed, 600 insertions(+), 96 deletions(-)
  create mode 100644 src/Ai/Base/Util/PendingPortal.h
  create mode 100644 tests/pending_portal_test.cpp
 
 diff --git a/src/Ai/Base/Actions/AreaTriggerAction.cpp b/src/Ai/Base/Actions/AreaTriggerAction.cpp
-index 668f1ff0..b0c28ab4 100644
+index 668f1ff0..c41e2f41 100644
 --- a/src/Ai/Base/Actions/AreaTriggerAction.cpp
 +++ b/src/Ai/Base/Actions/AreaTriggerAction.cpp
 @@ -11,6 +11,36 @@
@@ -153,17 +153,19 @@ index 668f1ff0..b0c28ab4 100644
  
      return true;
  }
-@@ -64,23 +100,45 @@ bool ReachAreaTriggerAction::Execute(Event event)
+@@ -64,23 +100,48 @@ bool ReachAreaTriggerAction::Execute(Event event)
  bool AreaTriggerAction::Execute(Event /*event*/)
  {
      LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
--
++    PendingPortal& portal = movement.portal;
++    uint32 const triggerId = portal.Trigger();
++    if (!triggerId)  // it waited in the queue behind the action that ended the portal
++        return false;
+ 
 -    uint32 triggerId = movement.lastAreaTrigger;
 -    movement.lastAreaTrigger = 0;
 -
 -    if (!sObjectMgr->GetAreaTrigger(triggerId))
-+    PendingPortal& portal = movement.portal;
-+    uint32 const triggerId = portal.Trigger();
 +    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(triggerId);
 +    if (!at || bot->GetMapId() != at->map)
 +    {
