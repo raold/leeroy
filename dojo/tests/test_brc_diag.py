@@ -373,6 +373,9 @@ class RulesTest(unittest.TestCase):
                 self.assertNotIn("lost", brc_diag.rulable(t))
         marked = Try(1, pull="kill", named=[MOB], look=["x"])
         self.assertEqual((marked.disturbed, brc_diag.rulable(marked)), (True, ("kill", "disturbed")))
+        marked.ruling = dict(ruling="kill", reason="x", by="x")
+        self.assertEqual((marked.disturbed, marked.counted, brc_diag.verdict(marked)),
+                         (True, "kill", "ruled kill; disturbed"))
 
     def test_two_disturbed_tries_stop_the_boss_wherever_they_come(self):
         """Won or lost, over the extra seeds too. A harness fault is no try, and what nobody can tell is not one yet."""
@@ -1061,6 +1064,31 @@ class DisturbedTest(unittest.TestCase):
                 self.assertEqual((t.harness, t.open), (["an unreadable line (dojo_brc_death: bad at_ms)"], True))
                 self.assertEqual(brc_diag.rulable(t), ("disturbed",))
 
+    def test_a_named_mob_is_told_where_his_pull_can_not_be_read_and_it_is_no_lost_pull(self):
+        """The second look's R1: such a run stopped being read before its trash lines, so it could be ruled a loss."""
+        def spoiled(lines, tag, **fields):  # the first line with the tag, or without fields its loss
+            at = next(i for i, line in enumerate(lines) if tag in line)
+            return lines[:at] + ([made(lines[at], **fields)] if fields else []) + lines[at + 1:]
+        mob = joined("beauty", 5400120, 39994)
+        for name, tag, fields, why in (
+                ("a damaged state line", "dojo_brc_state", dict(ms="x"), "an unreadable line (dojo_brc_state: bad ms)"),
+                ("a damaged end line", "dojo_brc_end", dict(alive="x"), "an unreadable line (dojo_brc_end: bad alive)"),
+                ("a lost end line", "dojo_brc_end", {}, "his pull has no end line")):
+            for result, rec in (("wipe", record()), ("kill", KILLED)):
+                with self.subTest(name=name, result=result):
+                    lines = spoiled(pull_lines("beauty", 77, result), tag, **fields)
+                    t = read("beauty", [mob, *lines], rec)
+                    self.assertEqual((t.harness, t.open, t.disturbed), ([why], True, False))
+                    self.assertEqual(brc_diag.rulable(t), ("disturbed",))
+                    self.assertIn("seed 1, a named mob: 39994 (spawn 5400120) joined his pull at 12.0 s", self.told(t))
+                    t = read("beauty", [made(mob, pull=2), *lines], rec)  # a later pull's changes nothing
+                    self.assertEqual((t.named, brc_diag.rulable(t)), ([], NO_KILL))
+
+    def test_a_server_that_went_down_in_a_pull_with_a_named_mob_leaves_a_disturbed_try(self):
+        t = read("beauty", [joined("beauty", 5400120, 39994), *pull_lines("beauty", 77)[:5]], None, gone=True, mech=[])
+        self.assertEqual((t.harness, t.open, t.disturbed, brc_diag.rulable(t), brc_diag.verdict(t)),
+                         ([], True, True, ("disturbed",), "fault 5: the server went down, disturbed, to look at"))
+
     def test_a_damage_or_a_spell_with_a_named_entry_s_number_is_no_mob(self):
         t = self.fight("brc-beauty", death=dict(taken5="39982/melee=39994,39980/dot:39994=1796,other=39994"))
         self.assertEqual((t.counted, t.doubt), ("lost", None))
@@ -1492,9 +1520,9 @@ class FakeRealm:
     """dungeon-clear and the dojo's observer over RA. `plays[(token, seed)]` says what a plan does, a kill by default:
     a pull's result, or stall, trash (dead on the way), crash, setup, hang, nostage, stage (an entrance run that shows
     one), noraz, abort (dungeon-clear ends it before a pull), norecord (its stop leaves no record), noend (a wipe whose
-    end line is lost), badend (one whose end line can't be read), script (an error in Errors.log), starting (a setup
-    that fails in the instance), setupcrash (the world goes down in a setup that failed), diestop (it goes down at the
-    runner's stop). `refuse[(token, seed)]` plans end
+    end line is lost), badend (one whose end line can't be read), badstate (one with a state line that can't), script
+    (an error in Errors.log), starting (a setup that fails in the instance), setupcrash (the world goes down in a setup
+    that failed), diestop (it goes down at the runner's stop). `refuse[(token, seed)]` plans end
     with no launch, and `lost[text]` commands that start so get no answer. A plan's END line comes a poll late."""
 
     def __init__(self, test):
@@ -1609,10 +1637,13 @@ class FakeRealm:
                 boss = next(boss for boss, token in FIVE.items() if token == p["token"])
                 if play == "script":
                     self.test.log("Errors.log", "Script: `boss_x` Spell: `1` AuraScript::GetTarget called in a hook")
-                result = play if play in ("wipe", "reset") else "wipe" if play in ("noend", "badend") else "kill"
+                result = (play if play in ("wipe", "reset") else
+                          "wipe" if play in ("noend", "badend", "badstate") else "kill")
                 lines = pull_lines(boss, i, result, **({"raz": 1} if play == "noraz" else {}))
                 if play in ("noend", "badend"):
                     lines[-1:] = [made(lines[-1], alive="x")] if play == "badend" else []
+                if play == "badstate":
+                    lines[1] = made(lines[1], ms="x")
                 if seen := self.patrols.get((p["token"], p["seed"])):
                     spawn, entry = next(iter(page_mobs()[p["token"]].items()))
                     line = joined(boss, spawn, entry, instance=i)
@@ -2121,6 +2152,24 @@ class SessionTest(unittest.TestCase):
                 self.rule(report, "karsh", **{seed: ruling})
                 with self.assertRaisesRegex(LayoutError, f"is disturbed, so it can't be ruled {ruling}"):
                     brc_diag.reread(report["out"])
+
+    def test_a_named_mob_in_a_pull_that_can_not_be_read_takes_no_ruling_but_disturbed(self):
+        """The second look's R1, in a session: ruled lost or none, Beauty read as a "no"."""
+        self.realm.plays = {("brc-beauty", 1): "noend", ("brc-beauty", 3): "badstate"}
+        self.realm.patrols = {("brc-beauty", s): "joins" for s in (1, 3)}
+        report = self.diag(only=("beauty",))
+        self.assertEqual([seed for _, seed in self.ran()], [1, 2, 3, 4, 5])
+        told = brc_diag.text(report)
+        for seed, ruling in itertools.product((1, 3), ("lost", "none")):
+            with self.subTest(seed=seed, ruling=ruling):
+                self.assertIn(f"seed {seed}, a named mob: 39994 (spawn 5400120) joined his pull at 12.0 s", told)
+                self.rule(report, "beauty", **{f"s{seed}": ruling})
+                with self.assertRaisesRegex(LayoutError, f"is disturbed, so it can't be ruled {ruling}"):
+                    brc_diag.reread(report["out"])
+        self.rule(report, "beauty", s1="disturbed", s3="disturbed")
+        beauty = self.boss(brc_diag.reread(report["out"]), "beauty")
+        self.assertRegex(beauty["stopped"], r"two disturbed tries \(seeds 1, 3: .*to the PM")
+        self.assertEqual((beauty["disturbed"], beauty["sets_wait"]), ([1, 3], "undecided"))
 
     def test_an_early_stop_is_never_ruled_away(self):
         self.realm.plays = {("brc-obsidius", s): "noend" for s in (1, 2)}
