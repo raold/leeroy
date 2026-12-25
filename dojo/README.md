@@ -1773,6 +1773,40 @@ killat status` says `state=idle|placing|done|failed` and why it failed.
 **The watch's control, once per build:** a bot killed under Rom'ogg's room (150.4 933.7 -489.1, where a wrong order once
 led) must get a `dojo_fell` line with `dead=1` (`falls.control`).
 
+### A death beside a patrolling boss (`dojo patrolrez`)
+
+Dungeon-clear holds a self-res beside an idle boss, raises from outside his way, and brings the party back to the entrance
+when nobody can. `dojo patrolrez start <instance> <case>` sets that up in Blackrock Caverns, where Rom'ogg walks a closed
+round of 87 s (`src/Lib/DojoPatrol.h` holds the cases and the order of the steps, `src/Runtime/DojoPatrolRez.cpp` the
+world side). It takes a party of five bots in an ordinary `brc` run, one case per run:
+
+| Case | Who dies, and where | Rom'ogg at the blow |
+|---|---|---|
+| `H` | the shaman, on a node of his round | 2 to 5 s from having the spot within 23 yd |
+| `R1`, `R2`, `R3` | the tank, where members died in three earlier runs | 20 s or more from it |
+| `R4` | the tank, where no raise from outside his disc reaches | 20 s or more from it |
+
+The steps are `waiting` (the run on, all five there, alive and out of a fight), `gathering` (the run paused, the packs on
+the entrance's side of his room taken away, the five set down outside his disc), `ready`, `striking` (the run goes on and
+`dojo killat` kills the member) and `watching`, 240 s, or until the next pull in `R4`, 610 s at most. A step that can't be
+done ends as `failed` with its reason, and the run goes on. The lines:
+
+```text
+dojo_patrolrez_step instance= case= ms= unix_ms= state= why=
+dojo_patrolrez      instance= case= ms= player= alive= spirit= hp= mana= x= y= z= path_yd= fighting=
+dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim=
+```
+
+The last two come once a second while it is watched; `path_yd` is the member's distance from his round. `stop` ends a case
+at any point, `status` says its step.
+
+- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So these runs need
+  `DungeonClear.TestRun.PauseGraceS = 300`, and no judged run may keep it.
+- `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. A run that ended before
+  the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list doesn't
+  know is no data that a person looks at first (`ask`).
+- Every such run holds `dojo_killat` lines, so no dungeon's judge reads it.
+
 ### Throne of the Tides gate: the judge
 
 `realm/tott.py` judges the Throne of the Tides gate from its pre-registered bars, G1-G12 and the checklist C1-C7, the
