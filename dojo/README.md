@@ -1911,6 +1911,20 @@ non-healers there were, and how often one of them had the member as its attack t
 `dojo_tott_end` line (kill, wipe, reset, lost or unknown, its time, the boss's last health while it fought and the
 members alive), for reading a lost pull; the judge does not read it.
 
+`dojo_tott_trash instance= event= entry= spawn= ms=` says which of the dungeon's own mobs fought the party, and when
+(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No judge reads it. The events:
+
+- `join`: the mob starts on a player or a player's pet. One that starts on somebody else joins at the first reading,
+  one a second, that finds it fighting the party.
+- `died`: it died in that fight.
+- `left`: it no longer fights the party, but didn't die in the fight: it evaded, despawned, or the party got away. Read
+  once a second, so it comes up to a second and one world update late.
+
+A mob that is already fighting gives no second `join`; one that left and comes back begins another fight, with another
+`join`. A fight still on as the run closes has no last line. A spell on its way begins no fight before it hits. Bosses
+get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
+(Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
+
 ### Throne of the Tides gate: the stimuli
 
 `realm --layout <layout> tott-stim` runs the gate's in-world stimuli S1-S4 and S6 (G8, G9, G11 and C3's S4 half) with

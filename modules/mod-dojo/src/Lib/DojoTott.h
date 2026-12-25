@@ -217,6 +217,20 @@ enum class RegenUnit : uint8_t
     Ozumat
 };
 std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint64_t after, uint64_t ms);
+// A spawned mob's fight with the party, a boss's too, whose join is his engage on the same clock: for reading a try a
+// patrol may have walked into. No gate reads it.
+enum class TrashEvent : uint8_t
+{
+    Join,  // the fight begins
+    Died,
+    Left   // it lives but no longer fights the party: it evaded, despawned, or the party got away
+};
+struct TrashMob
+{
+    uint32_t entry = 0;
+    uint64_t spawn = 0;
+};
+std::string FormatTrash(uint32_t instance, TrashEvent event, TrashMob const& mob, uint64_t ms);  // ms: into the run
 
 using Dungeon::BossEvent;
 using Dungeon::Who;
@@ -244,6 +258,28 @@ struct Sample
     std::map<uint64_t, uint64_t> nonHealers;  // the living, free (not charmed) non-healers: each one's attack target
     std::array<std::optional<double>, BossCount> bossPct{};  // each boss's health; none: not there, or dead
     std::optional<uint32_t> alive;                           // the members alive; none: nobody is there
+};
+
+// The mobs that fight the party in one run: a line as each fight begins and one as it ends. A mob that left and comes
+// back begins another. Apart from Run, so that nothing here can change a line the judge reads.
+class TrashWatch
+{
+public:
+    TrashWatch(uint32_t instance, uint64_t openedMs) : instance(instance), openedMs(openedMs) { }
+    // A mob starting on the party: its line, or none if it was fighting already.
+    std::vector<std::string> Joined(uint64_t guid, TrashMob const& mob, uint64_t nowMs);
+    // Any unit's death: a line if it was fighting.
+    std::vector<std::string> Died(uint64_t guid, uint64_t nowMs);
+    // Each second, the living mobs that fight the party: those gone since have left, and one not seen to start (it
+    // began on somebody else) joins here.
+    std::vector<std::string> Read(std::map<uint64_t, TrashMob> const& seen, uint64_t nowMs);
+
+private:
+    std::string Line(TrashEvent event, TrashMob const& mob, uint64_t nowMs) const;
+
+    uint32_t instance;
+    uint64_t openedMs;
+    std::map<uint64_t, TrashMob> fighting;
 };
 
 // One map 643 instance's run, from its first player in to its last player out: its lines, ids and counts only. A
