@@ -1,7 +1,8 @@
 // Patch 0098: the wiring around Rom'ogg's chain rules, compiled from the applied module with fake game boundaries:
 // 0092's BrcEngagedBoss (map and fight), the healer's scan, BrcChainToKill (role, the rules' argument order, the guard
 // forgotten with no chain), BrcChainToShoot, BrcHoldsBurst, BrcStopsCastForChain, both triggers, both actions' Execute
-// and the chain's spell listener.
+// and the chain's spell listener. Patch 0104: the attack action's order to the bot's pets, given through playerbots' own
+// CommandPetAttack.
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -56,6 +57,16 @@ enum SpellState
     SPELL_STATE_FINISHED = 3,
     SPELL_STATE_IDLE = 4,
     SPELL_STATE_DELAYED = 5
+};
+enum UnitState
+{
+    UNIT_STATE_FOLLOW = 0x00000200
+};
+enum ReactStates
+{
+    REACT_PASSIVE = 0,
+    REACT_DEFENSIVE = 1,
+    REACT_AGGRESSIVE = 2
 };
 enum BotState
 {
@@ -116,7 +127,16 @@ struct Unit
     Map* map = nullptr;
     uint32 mapId = BRC_MAP_ID;
     Spell* current[CURRENT_MAX_SPELL] = {};
+    bool creature = false;
+    Unit* owner = nullptr;
+    uint32 unitState = 0;
 
+    Creature* ToCreature();
+    Unit* GetCharmerOrOwner() const { return owner; }
+    bool IsCharmed() const { return false; }
+    bool IsValidAttackTarget(Unit const* target) const { return target->alive; }
+    void ClearUnitState(uint32 state) { unitState &= ~state; }
+    void AttackStop() { victim = nullptr; }
     uint32 GetEntry() const { return entry; }
     bool IsAlive() const { return alive; }
     bool IsInCombat() const { return inCombat; }
@@ -134,9 +154,57 @@ struct Unit
     float GetExactDist2d(Unit const* other) const { return std::hypot(x - other->x, y - other->y); }
     Creature* FindNearestCreature(uint32 wanted, float range) const;
 };
+// What a pet or guardian with pet controls was told last; a totem has none.
+struct CharmInfo
+{
+    bool commandAttack = false;
+    bool atStay = false;
+    bool following = false;
+    bool commandFollow = false;
+    bool returning = false;
+    void SetIsCommandAttack(bool value) { commandAttack = value; }
+    bool IsCommandAttack() const { return commandAttack; }
+    void SetIsAtStay(bool value) { atStay = value; }
+    void SetIsFollowing(bool value) { following = value; }
+    void SetIsCommandFollow(bool value) { commandFollow = value; }
+    void SetIsReturning(bool value) { returning = value; }
+};
+struct CreatureAI
+{
+    Creature* me = nullptr;
+    void AttackStart(Unit* target);
+};
 struct Creature : Unit
 {
+    Creature() { creature = true; }
+    bool petControls = false;
+    CharmInfo charmInfo;
+    ReactStates react = REACT_DEFENSIVE;
+    bool IsAIEnabled = true;
+    int orders = 0;  // how often it was sent at a target
+    CreatureAI ai;
+
+    CharmInfo* GetCharmInfo() { return petControls ? &charmInfo : nullptr; }
+    bool CanCreatureAttack(Unit const* target) const { return target->alive; }
+    CreatureAI* AI()
+    {
+        ai.me = this;
+        return &ai;
+    }
+    bool Attack(Unit* target, bool /*melee*/)
+    {
+        ++orders;
+        victim = target;
+        return true;
+    }
 };
+Creature* Unit::ToCreature() { return creature ? static_cast<Creature*>(this) : nullptr; }
+// PetAI's: a passive pet goes only under command.
+void CreatureAI::AttackStart(Unit* target)
+{
+    if (me->react != REACT_PASSIVE || me->charmInfo.commandAttack)
+        me->Attack(target, true);
+}
 Creature* Unit::FindNearestCreature(uint32 wanted, float range) const
 {
     ++searches;
@@ -163,6 +231,7 @@ struct Player : Unit
     Group* group = nullptr;
     PlayerbotAI* ai = nullptr;
     Unit* currentTarget = nullptr;
+    std::set<Unit*> m_Controlled;
     std::vector<CurrentSpellTypes> interrupted;
 
     ObjectGuid GetGUID() const { return { guid }; }
@@ -275,17 +344,25 @@ private:
 };
 #include "BrcChainRangedTrigger.inc"
 
+// Playerbots' own pet order (EncounterHelpers).
+#include "BrcIsControllableMinion.inc"
+#include "BrcCommandPetAttack.inc"
+
 class BrcAttackChainsOfWoeAction
 {
 public:
     explicit BrcAttackChainsOfWoeAction(Player* player) : bot(player) {}
     bool Execute(Event event);
     Unit* attacked = nullptr;
+    bool refused = false;  // the stock attack does not take effect
 
 private:
     bool Attack(Unit* target)
     {
+        if (refused)
+            return false;
         attacked = target;
+        bot->currentTarget = target;
         return true;
     }
     Player* bot;
@@ -331,6 +408,17 @@ Player Bot(Map& instance, PlayerbotAI& ai, float x)
     bot.x = x;
     bot.ai = &ai;
     return bot;
+}
+
+// A pet with pet controls, hitting Rom'ogg on its own since its owner attacked him.
+Creature PetOf(Player& owner, Creature& romogg)
+{
+    Creature pet;
+    pet.petControls = true;
+    pet.owner = &owner;
+    pet.map = owner.map;
+    pet.victim = &romogg;
+    return pet;
 }
 
 bool Forgotten(Player& healer)
@@ -645,6 +733,99 @@ int main()
     BrcChainRangedAction dkRanged(&dk);
     check(dkRanged.Execute(Event()) && dkAI.tried == std::vector<std::string>{ "death coil", "icy touch" },
           "a death knight stops at the first shot that runs");
+
+    // Patch 0104, the pets. A pet with a living victim ignores its owner's new target, so a bot whose attack on a chain
+    // takes effect sends its pets there too. Turns run as the engine runs them: the action while its trigger fires.
+    PlayerbotAI hunterAI;
+    Player hunter = Bot(instance, hunterAI, 12.0f);
+    hunter.ranged = true;
+    hunter.currentTarget = &romogg;
+    Creature pet = PetOf(hunter, romogg);
+    hunter.m_Controlled = { &pet };
+    BrcChainsOfWoeTrigger hunterTurns(&hunter);
+    BrcAttackChainsOfWoeAction hunterAttacks(&hunter);
+    auto turns = [&](int count)
+    {
+        for (int i = 0; i < count; ++i)
+            if (hunterTurns.IsActive())
+                hunterAttacks.Execute(Event());
+    };
+    // The same start for each case: the bot and its pet on Rom'ogg, and the pet not under command.
+    auto backOnRomogg = [&]
+    {
+        hunter.currentTarget = &romogg;
+        hunterAttacks.attacked = nullptr;
+        pet = PetOf(hunter, romogg);
+    };
+    turns(1);
+    check(hunterAttacks.attacked == &chain, "a hunter turns to the chain");
+    check(pet.GetVictim() == &chain, "0104: its pet is sent to the chain with it");
+    turns(5);
+    check(pet.orders == 1, "0104: one order for the chain, not one a turn");
+    // What the core asks before it sends a pet on to its owner's next target, once the chain is dead: neither passive,
+    // nor called back, nor told to stay.
+    check(pet.react == REACT_DEFENSIVE && !pet.charmInfo.commandFollow && !pet.charmInfo.atStay,
+          "0104: the order changes no stance and calls nobody back, so the pet is free for the next target");
+
+    backOnRomogg();
+    pet.victim = &chain;
+    turns(1);
+    check(hunterAttacks.attacked == &chain && pet.orders == 0 && pet.GetVictim() == &chain,
+          "0104: a pet already on the chain gets no order, though it went there without a command");
+
+    backOnRomogg();
+    turns(3);
+    chain.alive = false;
+    Creature nextChain;
+    nextChain.entry = NPC_CHAINS_OF_WOE;
+    nextChain.map = &instance;
+    nextChain.x = 10.0f;
+    world.push_back(&nextChain);
+    hunter.currentTarget = &romogg;
+    pet.victim = &romogg;
+    turns(3);
+    check(pet.GetVictim() == &nextChain && pet.orders == 2, "0104: the next chain gets an order of its own");
+    world.pop_back();
+    chain.alive = true;
+
+    backOnRomogg();
+    pet.alive = false;
+    turns(1);
+    check(hunterAttacks.attacked == &chain && pet.orders == 0, "0104: a dead pet gets no order");
+
+    backOnRomogg();
+    hunterAttacks.refused = true;
+    check(!hunterAttacks.Execute(Event()) && pet.orders == 0 && pet.GetVictim() == &romogg,
+          "0104: the bot's own attack did not take effect: its pet stays where it is");
+    hunterAttacks.refused = false;
+
+    backOnRomogg();
+    chain.alive = false;
+    check(!hunterAttacks.Execute(Event()) && pet.orders == 0, "0104: no living chain: no order");
+    chain.alive = true;
+    romogg.inCombat = false;
+    check(!hunterAttacks.Execute(Event()) && pet.orders == 0, "0104: Rom'ogg not engaged: no order");
+    romogg.inCombat = true;
+    hunter.mapId = 0;
+    check(!hunterAttacks.Execute(Event()) && pet.orders == 0, "0104: off map 645: no order");
+    hunter.mapId = BRC_MAP_ID;
+    check(hunterAttacks.Execute(Event()) && pet.orders == 1, "0104: and with all three back, it goes");
+
+    // Everything the bot controls that takes pet orders goes: a shaman's two wolves, never its totem.
+    PlayerbotAI shamanAI;
+    Player shaman = Bot(instance, shamanAI, 12.0f);
+    Creature wolf = PetOf(shaman, romogg);
+    Creature otherWolf = PetOf(shaman, romogg);
+    Creature totem = PetOf(shaman, romogg);
+    totem.petControls = false;
+    totem.victim = nullptr;
+    shaman.m_Controlled = { &wolf, &totem, &otherWolf };
+    BrcAttackChainsOfWoeAction shamanAttacks(&shaman);
+    check(shamanAttacks.Execute(Event()) && wolf.GetVictim() == &chain && otherWolf.GetVictim() == &chain,
+          "0104: both wolves are sent to the chain");
+    check(totem.orders == 0 && !totem.GetVictim(), "0104: a totem takes no orders and gets none");
+    shaman.m_Controlled.clear();
+    check(shamanAttacks.Execute(Event()) && shamanAttacks.attacked == &chain, "0104: a bot without one attacks alone");
 
     std::cout << "brc chain wiring: ok\n";
     return 0;

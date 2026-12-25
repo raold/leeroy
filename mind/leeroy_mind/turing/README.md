@@ -68,8 +68,8 @@ approximate interval from a cluster bootstrap over those stretches (see Limits).
 means they are always told apart. The folds' AUCs are averaged rather than their scores pooled:
 pooling carries each fold's intercept, which leans against that fold's own class balance and
 drags a no-signal AUC under 0.5. The top features are the ones
-whose single-feature AUC is furthest from 0.5, shown in words with his value and the members':
-"contractions with an apostrophe (i'm, don't): him 6%, members 51%".
+whose single-feature AUC is furthest from 0.5, shown in words with his value and the members',
+such as how often each side writes contractions with an apostrophe (i'm, don't).
 
 ## B. The forced-choice judge (night, reflection model)
 
@@ -220,6 +220,18 @@ reported only, never a target or a gate. The `_7d` metrics read the 7 days befor
 end and `cast.costume_density` the 14 days before it, whatever the window, so a nightly row
 compares with the baseline.
 
+**Picker** (`pickerpanel.py`): the installed reply picker as a second judge, on the CPU. It writes
+nothing while none is installed. On the pairs the night judge judged in the window (the night before's),
+both lines said after the picker's training cut: `picker.pair_auc` (his line above hers),
+`picker.neg_caught` (his line above a raw draft) and `picker.pos_rate` (the designated one of two of
+his, 50% in expectation); `picker.blind_auc` on the latest blind set, when there is one (a malformed
+set is skipped: log `turing_picker_blind_skipped`); and `picker.sent_score_median` over the members'
+lines, a seeded sample of 400 at most, a diagnostic only: best-of-n selects on the picker, so it never
+measures progress. It scores through `talk/pickclient.py`: the baseline in this process, an ONNX picker
+in the picker process (`<repo>/picker/.venv`, CPU only). When that is missing or fails, nothing is
+written (log `turing_picker_no_client`), nor when the unit takes over 3 minutes or its stage is
+cancelled, as by his login (log `turing_picker_stopped`); its process ends with it.
+
 ## Reading it
 
 - `python -m leeroy_mind turing report [--days 14] [--json] --data-dir D`: the forced-choice
@@ -248,6 +260,51 @@ compares with the baseline.
   baseline and target from the measurement map (or "report only"). Both compute from the source
   tables on mind.db opened read-only and never need `turing_panel`, so they run on a database
   that has not migrated yet. Counts and rates only, never text.
+- `python -m leeroy_mind turing picker export --out <repo>/picker-data/datasets/<YYYYMMDD> --cut
+  YYYY-MM-DD --bank-version V [--seed S] --data-dir D` (`pickerdata.py`): the reply picker's masked
+  training pairs and holdouts, with a manifest of counts. The drafts from after the cut are marked
+  `gate_only`: no training step may read them, and the baseline's stops with an error at one. It
+  prints counts only, but the files hold private text: they stay in the ignored `picker-data/`. **The
+  manifest stays with the data and never goes to an outside judge**: it holds the seed, and with it
+  the opaque speaker and conversation ids can be worked back to the members' guids.
+- `turing picker baseline --dataset DIR --out FILE [--score HOLDOUTS] [--score-out FILE]`
+  (`pickerbase.py`) trains the standard-library baseline on the dataset's `train` pairs and scores
+  the held-out ones, the public pairs of HOLDOUTS, and from mind.db the night judge's pairs and the
+  latest blind set, lines said after the cut only. `turing picker gate --dataset DIR [--scores FILE]
+  --baseline-scores FILE --out FILE` (`pickergate.py`, whose docstring gives the scores file's format)
+  prints gate P0's checks and decides `onnx`, `baseline` or `none`: a check without enough data is not
+  passed, and scores of a model trained on another dataset (an ONNX picker says so in its folder's
+  `version.json`), or two pickers not scored on the same public and judged pairs, are refused. It is
+  `onnx` when that picker passes every check, the margin over the baseline among them, else `baseline`
+  when that passes its own. `turing picker install --gate FILE --data-dir D` runs that gate again over
+  the files it names and, when nothing has changed, points `picker-data/current.json` beside the data
+  dir at the model; `turing picker status` shows it. Models and scores go to `picker-data/` too, each
+  in a new file.
+- `turing picker prepare --dataset DIR --run picker-1 [--train-root F:/leeroy-train] --data-dir D`
+  (`pickerrun.py`) writes the plan of the GPU run that trains the ONNX picker, `gputrain/plans/<run>.toml`,
+  and starts nothing: the run waits for his go like any other. Its phases are `bench` and `public-replies` on the
+  live model, `train` on the free GPU, then on the CPU `export` (ONNX, and the scores of what was held out)
+  and `gate`; all but the last run in `<repo>/picker/.venv`. When the live model's replies to the public
+  contexts are there already (the folder is named by its digest, which `/api/tags` gives), `public-replies`
+  is left out; a reply counts only for the lines it answered (`context_hash`, a rule both packages keep to by their
+  golden file). It writes the judges' masked lines to `judged.jsonl` in the run's folder,
+  `picker-data/models/<run>/`, where everything the run makes goes: both pickers are scored on those,
+  so the judged pairs of later nights do not count. The contexts and the replies that were there are copied into that
+  folder too, and the plan's inputs are the copies: another run's go adds to `replies.jsonl` in the train root. It
+  refuses when the dataset, the contexts or the base model is missing, when a package of picker/'s `train` extra is
+  missing in its venv or not the pinned one, when the export was made with another live model, when replies are there,
+  few or all, that were asked for with another card or preset (`leeroy_picker public check`), and when `train` would
+  refuse what is there: fewer than 200 contexts of people held out or, with the replies there, whatever
+  `leeroy_picker pairs check` ends with. It warns when the night judge has fewer pairs from after the cut than the
+  gate takes. A run that was stopped goes on with the
+  same plan and another go; once `train.jsonl` is there, `prepare` refuses that id. When the live
+  model's tag has other weights by then, the go ends with `live_model_changed`, and the picker of the new weights
+  takes a new id.
+- `turing picker gate --dataset DIR --run RUN_DIR` is that run's last phase: it trains and scores the baseline
+  on the run's `holdouts.jsonl` and `judged.jsonl`, runs gate P0 into `gate.json` and prints the run's JSON events
+  only (`decision_onnx`, `decision_baseline`, each check's value). With `gate.json` there it runs the gate over the
+  files again and ends as the first time, or with `gate_refused` when they give another one. What it lets through is
+  installed by hand.
 - The console's Lab tab, panel **Turing**: first the forced-choice judge, once a pair is stored
   (`labmodel.pairsView`): the valid nights pooled, the baseline and the change from it (or why it
   does not count), and by night its status and reason, the member rate only when the night
@@ -311,7 +368,10 @@ lists for `owner_life`, `explicit`, `places` and `guild_names` come from the loc
 `gendered`; never committed). Without the file `build` refuses (exit 2), since a set without those
 lists could carry unscreened lines to an outside judge; `--allow-empty-lists` overrides. `explicit` only keeps such lines out of a set shown to outside judges; it never touches
 what the guild says. Names (cast, real names, his, persona relationships) become `[NAME]`, home
-states and `places` `[PLACE]`, guilds `[GUILD]`. **Pet and family names are NOT masked**
+states and `places` `[PLACE]`, guilds `[GUILD]`, however they are typed: any case, with or without
+their accents and apostrophes, their words apart, hyphenated or joined ("new-ashford",
+"nightsfall"), between underscores, possessive. A name inside a longer word stays
+("belrabot", "Zul'Gurub"). **Pet and family names are NOT masked**
 (persona facts hold them only as free text), and no regex catches every leak.
 
 **A person must read every set (lines and excerpts) before it goes to outside judges**, and

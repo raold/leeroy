@@ -1,3 +1,5 @@
+from typing import NamedTuple
+
 RACES = {1: "Human", 2: "Orc", 3: "Dwarf", 4: "Night Elf", 5: "Undead", 6: "Tauren",
          7: "Gnome", 8: "Troll", 10: "Blood Elf", 11: "Draenei"}
 
@@ -106,14 +108,51 @@ RAID_MAPS = frozenset(m for m, _ in BOSS_NAMES)
 # whose zone id is the same in every copy of it.
 OPEN_WORLD = frozenset({0, 1, 530, 571, 609})
 
-# The 5-man dungeons, named as prose ("in the Nexus"): Wrath's, and the Cataclysm ones this server
-# added (mod-leeroy Dungeons/): Throne of the Tides, Blackrock Caverns and the Stonecore.
-DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
-            599: "the Halls of Stone", 600: "Drak'Tharon Keep", 601: "Azjol-Nerub",
-            602: "the Halls of Lightning", 604: "Gundrak", 608: "the Violet Hold",
-            619: "Ahn'kahet: The Old Kingdom", 632: "the Forge of Souls",
-            650: "the Trial of the Champion", 668: "the Halls of Reflection",
-            643: "Throne of the Tides", 645: "Blackrock Caverns", 725: "the Stonecore"}
+# Wrath's 5-man dungeons, named as prose ("in the Nexus").
+WRATH_DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Stratholme",
+                  599: "the Halls of Stone", 600: "Drak'Tharon Keep", 601: "Azjol-Nerub",
+                  602: "the Halls of Lightning", 604: "Gundrak", 608: "the Violet Hold",
+                  619: "Ahn'kahet: The Old Kingdom", 632: "the Forge of Souls",
+                  650: "the Trial of the Champion", 668: "the Halls of Reflection"}
+
+
+class PortedDungeon(NamedTuple):
+    """A 5-man this server added (mod-leeroy Dungeons/), all the mind has to know of it."""
+    name: str                   # as prose: "the Stonecore"
+    bosses: tuple[str, ...]     # by the instance script's SetBossState index
+    continent: str              # where its entrance here stands
+    nicknames: tuple[str, ...]  # what people type for it, lower case; none that is also a word
+
+
+# The only place a ported dungeon is written down: the names below, talk/names.py's instance words
+# and shorthand, perception/coverage.py's continents and library/wikitext.py's later-era names all
+# read it. A row goes live with its dungeon's native release or after it, never before.
+# Ozumat (643, 3) is set DONE by his encounter's end, with nobody killing him, and so is Lorewalker
+# Stonestep (960, 1) by his story's. Corla goes without "Herald of Twilight", so a card's
+# comma-separated list of kills stays countable.
+PORTED_DUNGEONS = {
+    643: PortedDungeon(
+        "Throne of the Tides",
+        ("Lady Naz'jar", "Commander Ulthok", "Mindbender Ghur'sha", "Ozumat"),
+        "Northrend", ("tott",)),       # its portal in Dalaran, as the next ones'
+    645: PortedDungeon(
+        "Blackrock Caverns",
+        ("Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"),
+        "Eastern Kingdoms", ("brc",)),  # its own entrance, in Blackrock Mountain
+    725: PortedDungeon(
+        "the Stonecore", ("Corborus", "Slabhide", "Ozruk", "High Priestess Azil"),
+        "Northrend", ()),
+    657: PortedDungeon(
+        "the Vortex Pinnacle", ("Grand Vizier Ertan", "Altairus", "Asaad"),
+        "Northrend", ("vp",)),
+    960: PortedDungeon(
+        "the Temple of the Jade Serpent",
+        ("Wise Mari", "Lorewalker Stonestep", "Liu Flameheart", "the Sha of Doubt"),
+        "Northrend", ("tjs", "jade serpent temple")),
+}
+
+# Every 5-man dungeon, by map.
+DUNGEONS = {**WRATH_DUNGEONS, **{m: d.name for m, d in PORTED_DUNGEONS.items()}}
 
 # Their fights by (map, boss_id), the instance script's SetBossState index, as for raids.
 # Only fights are listed. Left out on purpose: the Nexus's sphere locks (576, 5-7) and its
@@ -122,9 +161,7 @@ DUNGEONS = {574: "Utgarde Keep", 576: "the Nexus", 595: "the Culling of Strathol
 # prison-slot markers (608, 0/1); the Lich King escape (668, 2). Utgarde Pinnacle, the Oculus
 # and the Pit of Saron set no boss count, so none of their bosses can arrive. Some listed
 # fights cannot arrive either (they only use SetData, or never pass IN_PROGRESS to DONE:
-# 574, 1-2; 599, 0-1; 619, 4; 650, 0) and are kept for completeness. Ozumat (643, 3) is set DONE
-# by his encounter's end, with nobody killing him. Corla goes without "Herald of Twilight", so a
-# card's comma-separated list of kills stays countable.
+# 574, 1-2; 599, 0-1; 619, 4; 650, 0) and are kept for completeness.
 DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
     **{(574, i): n for i, n in enumerate((
         "Prince Keleseth", "Skarvald and Dalronn", "Ingvar the Plunderer"))},
@@ -149,12 +186,7 @@ DUNGEON_BOSS_NAMES: dict[tuple[int, int], str] = {
     **{(650, i): n for i, n in enumerate((
         "the Grand Champions", "the Argent Champion", "the Black Knight"))},
     (668, 0): "Falric", (668, 1): "Marwyn",
-    **{(643, i): n for i, n in enumerate((
-        "Lady Naz'jar", "Commander Ulthok", "Mindbender Ghur'sha", "Ozumat"))},
-    **{(645, i): n for i, n in enumerate((
-        "Rom'ogg Bonecrusher", "Corla", "Karsh Steelbender", "Beauty", "Ascendant Lord Obsidius"))},
-    **{(725, i): n for i, n in enumerate((
-        "Corborus", "Slabhide", "Ozruk", "High Priestess Azil"))},
+    **{(m, i): n for m, d in PORTED_DUNGEONS.items() for i, n in enumerate(d.bosses)},
 }
 
 # The continents, and every map named: a card's or an episode's place, perception's yardstick

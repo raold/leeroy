@@ -16,14 +16,17 @@ from leeroy_dojo.realm.layout import LayoutError
 
 DEFENSE, SENTRIES = 41, 42
 LINES = {
-    "wipe": ["dojo_tott_stim name=wipe gossip_back_ms=20000 phase2=1"],
+    "wipe": ["dojo_tott_stim name=wipe gossip_back_ms=20000 phase2=1 left_over=0"],
     "elevator": ["dojo_tott_stim name=elevator members=4 reached=4 slowest_ms=6000"],
     "restart-prep": [],
-    "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1"],
+    "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1 forced=0"],
     "sentries-prep": [],
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
     **{f"quickkill {b}": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=4000 auras_left=0"] for b in tott.BOSSES},
 }
+LINES["quickkill ozumat"] = ["dojo_tott_regen unit=sapper max=1000 half=500 after=500 ms=3050",
+                             "dojo_tott_regen unit=ozumat max=9000 half=4500 after=4500 ms=3000",
+                             *LINES["quickkill ozumat"]]
 FACTS = {"restart-prep": {"instance": DEFENSE}, "sentries-prep": {"instance": SENTRIES}}
 ORDER = ([["wipe"]] + [["quickkill", b] for b in tott.BOSSES] + [["restart-prep"]] +
          [["restart", str(DEFENSE)], ["sentries-prep"], ["sentries", str(SENTRIES)], ["elevator"]])
@@ -146,10 +149,11 @@ def stage_world(layout, slugs):
 class FakeNative:
     """`dojo tott` as the native stimulus answers it: each logs in, then ends done with its lines and facts."""
 
-    def __init__(self, lines=None, refuse=(), fail=(), facts=None):
+    def __init__(self, lines=None, refuse=(), fail=(), facts=None, failed_lines=None):
         self.lines = LINES if lines is None else lines
         self.refuse, self.fail = dict(refuse), dict(fail)
         self.facts = FACTS if facts is None else facts
+        self.failed_lines = failed_lines or {}  # the lines of a stimulus that also failed
         self.sent = []
         self.trial = None
 
@@ -172,7 +176,7 @@ class FakeNative:
             key = t["key"]
             return "dojo-tott " + json.dumps(out | dict(
                 state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
-                lines=[] if key in self.fail else self.lines[key]))
+                lines=self.failed_lines.get(key, []) if key in self.fail else self.lines[key]))
         return ""
 
 
@@ -335,6 +339,14 @@ class RunTest(unittest.TestCase):
         # S6 runs in the last boot, after S4's restart, so a failed prep leaves G11 unread too.
         self.assertEqual(self.verdicts(report), {"G8": "pass", "G9": "pass", "G11": "no data", "C3-S4": "no data"})
 
+    def test_a_door_4_that_stayed_shut_in_the_prep_is_judged_a_fail(self):
+        """PM 2026-12-24, rule B: the prep stops the restart into its instance, and its line still fails C3's half."""
+        shut = "dojo_tott_stim name=sentries door4_open=0 corruptions=3"
+        self.native = FakeNative(fail={"sentries-prep": "door4_not_opened"}, failed_lines={"sentries-prep": [shut]})
+        report = self.report()
+        self.assertIn("door4_not_opened", report["error"])
+        self.assertEqual(self.verdicts(report), {"G8": "pass", "G9": "pass", "G11": "no data", "C3-S4": "fail"})
+
     def test_a_player_on_the_live_realm_before_the_last_boot_stops_it_with_the_rest_judged(self):
         self.live = [None, None, "owner online"]
         report = self.report()
@@ -469,7 +481,7 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, text)
 
     def method(self, name):
-        found = re.search(rf"^    (?:void|bool) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
+        found = re.search(rf"^    (?:void|bool|json) {name}\([^)]*\)\n    \{{\n(.*?)^    \}}$", self.native(), re.M | re.S)
         self.assertIsNotNone(found, f"one {name} in DojoTottStimulus.cpp")
         return found.group(1)
 
@@ -494,7 +506,55 @@ class NativeStimulusTest(unittest.TestCase):
                      "S::EncounterStateName(encounter)", 'facts["start_undone_phase"] = state;',
                      'facts["start_undone_ms"] = elapsed - startedMs;', "uint32 const encounter"):
             self.assertIn(word, held)
-        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Fail(why);"))
+        self.assertLess(held.index('facts["start_undone_phase"] = state;'), held.index("Undone(why);"))
+
+    def test_s1_writes_its_line_whenever_the_second_attempt_goes_wrong(self):
+        """PM 2026-12-24, rule B: what follows the wipe is what S1 tests, so a Neptulon who is gone, has no gossip or
+        does not start ends in the failing line; before the wipe each stays a setup fault. A packet the realm refused
+        is the stimulus's own fault, and writes none."""
+        undone = self.method("Undone")
+        self.assertRegex(undone, r"if \(start\.kind != S::Kind::Wipe \|\| !wiped\)\n\s*\{\n\s*Fail\(why\);\n\s*return;")
+        self.assertIn('facts["second_attempt"] = why;', undone)
+        self.assertIn("WipeLine(false);", undone)
+        gossip = self.method("Gossip")
+        for why in ("neptulon_missing", "neptulon_no_gossip", "neptulon_not_started"):
+            self.assertIn(f'Undone("{why}");', gossip)
+        self.assertNotIn("Fail(", gossip)
+        wipe = self.method("Wipe")
+        self.assertNotIn("Fail(", wipe)  # a wipe nobody failed goes on to the gossip wait, which reads it
+        self.assertIn('facts["wipe_failed"] = failed;', wipe)
+        self.assertIn('Phase("gossip_back");', wipe)
+
+    def test_s1_reads_ozumat_before_the_second_start(self):
+        """tott-9: read in the tick of the second start, just before its select; whatever of him is alive then is the
+        wiped attempt's."""
+        gossip = self.method("Gossip")
+        read = gossip.index("leftOver = wiped && OzumatAlive(map);")
+        self.assertLess(read, gossip.index("CMSG_GOSSIP_SELECT_OPTION"))
+        phase_two = self.method("PhaseTwo")
+        self.assertIn("S::PhaseTwoAgain(alive, phaseMs, leftOver)", phase_two)
+        self.assertIn("S::GossipBackMs(wipedMs, gossipBackMs, elapsed), phase2, leftOver)", self.method("WipeLine"))
+
+    def test_s2_s4_and_s6_write_the_failing_line_of_what_they_test(self):
+        """Rule B: Ulthok gone before the pull, door 4 shut on the fourth sentry, a leader the elevator left below."""
+        for name in ("Beside", "Engage"):
+            with self.subTest(name=name):
+                self.assertIn("if (!boss || !boss->IsAlive()) { NoBoss(); return; }", self.method(name))
+        gone = self.method("NoBoss")
+        self.assertRegex(gone, r"if \(start\.kind != S::Kind::Restart\)\n\s*\{\n"
+                               r'\s*Fail\("boss_missing"\);\n\s*return;')
+        self.assertIn("FormatRestartStim(summoned, false, forced)", gone)
+        kill = self.method("SentriesKill")
+        shut = kill.index("if (!open)")
+        self.assertLess(shut, kill.index("FormatSentriesStim(false, LivingCorruptions(map))"))
+        self.assertLess(kill.index("FormatSentriesStim("), kill.index('Fail("door4_not_opened");'))
+        self.assertLess(kill.index('Fail("sentries_missing");'), shut)  # fewer than four: nothing was tested
+        fire = self.method("Fire")
+        self.assertLess(fire.index("S::ElevatorFailure(elevator.Members(), inBox)"), fire.index("CMSG_AREATRIGGER"))
+        watch = self.method("Watch")
+        self.assertNotIn("Fail(", watch)
+        self.assertIn("bool const leaderLeft = !fixtureUp && phaseMs >= LeaderUpMs;", watch)
+        self.assertIn("if (!leaderLeft && (!fixtureUp || !elevator.Done(elapsed)))", watch)
 
     def test_every_phase_from_his_start_to_the_kill_holds_it_first(self):
         """From Neptulon's start to the stimulus's own wipe or kill, each tick checks his encounter before it acts or
@@ -568,6 +628,22 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertLess(kill.index('facts["blights_at_kill"]'), kill.index("Unit::DealDamage("))
         self.assertIn('facts["blights_at_count"]', self.method("Sample"))
 
+    def test_s3_halves_a_sapper_s_health_and_ozumat_s_and_reads_each_before_it_dies(self):
+        """The reading is written as it is made, so a kill that comes late or a setup fault after it cannot lose it. A
+        unit gone before its reading is a setup fault: nothing was read."""
+        read = self.method("ReadRegen")
+        self.assertLess(read.index("unit->SetHealth("), read.index("S::RegenReadMs"))
+        self.assertLess(read.index("S::RegenReadMs"), read.index("Line(Dojo::Tott::FormatRegen("))
+        for word in ("DealDamage", "Unit::Kill", "SetInCombatWith", "SetRegeneratingHealth", "AddAura", "CastSpell"):
+            self.assertNotIn(word, read)  # the unit is left as the script made it
+        sappers = self.method("Sappers")
+        self.assertIn('Fail("regen_unit_lost")', sappers)
+        self.assertLess(sappers.index("ReadRegen("), sappers.index("Unit::Kill(player, sapper);"))
+        self.assertIn("RegenUnit::Sapper", sappers)
+        kill = self.method("Kill")
+        self.assertLess(kill.index("ReadRegen("), kill.index("clock.KillDue(elapsed)"))
+        self.assertIn("RegenUnit::Ozumat", kill)
+
     def test_s3_s_exit_leaves_a_room_wide_pulse_to_the_count(self):
         """Nothing can be left from a pulse that covers the room (44834's 83608): the exit leaves it out and still
         leaves the 10 yd ones, and the count, which leaves nothing out, fails on its aura if it still pulses."""
@@ -607,6 +683,20 @@ class NativeStimulusTest(unittest.TestCase):
             self.assertIn(word, body)
         self.assertIn("sPlayerbotAIConfig.FollowDistance <= S::TargetYards", self.native())
         self.assertIn('"follow_distance_within_target"', self.native())
+
+    def test_s6_s_receipt_says_what_each_member_was_doing(self):
+        """One member needs about 28 s for the elevator. Read at the trigger and again once the leader is up: a bot
+        that drinks sits, and its AI waits as long as the drink takes. For the report only; no line carries it."""
+        doing = self.method("Doing")
+        for word in ('"health_pct"', "GetHealthPct()", '"mana_pct"', "GetPowerPct(POWER_MANA)", '"sitting"',
+                     "IsSitState()", '"long_wait"', "!ai->IsActive()", '"last_action"',
+                     "LastExecuted(engine->GetLastAction())"):
+            self.assertIn(word, doing)
+        self.assertIn("GetMaxPower(POWER_MANA) ?", doing)
+        fire, watch = self.method("Fire"), self.method("Watch")
+        self.assertLess(fire.index("Doing(bot)"), fire.index('facts["party_at_trigger"]'))
+        self.assertLess(fire.index('facts["party_at_trigger"]'), fire.index("Send("))
+        self.assertLess(watch.index('!facts.contains("party_leader_up")'), watch.index("elevator.LeaderUp(elapsed)"))
 
     def test_s6_s_receipt_names_what_the_replay_changed(self):
         """The socketless fixture gets the PlayerbotMgr a socketed login gets (Playerbots.cpp:159), only under a

@@ -2,8 +2,9 @@
 
 The guild's profile photos. The mind (`../mind`, Python 3.14) decides who gets a photo and what
 it shows; this package renders candidates locally with RealVisXL V5.0 and checks each with a
-local NSFW classifier. The mind starts the worker as a subprocess at night only, never while the
-owner is in game, and never imports this package: a JSON-lines protocol is the boundary.
+local NSFW classifier. The mind starts the worker as a subprocess: at night, for the photo booth, and
+for photos the owner asks for (the only ones that render while he is in game). It never imports this
+package: a JSON-lines protocol is the boundary.
 
 Content limits: adults only, clothed and non-explicit, no real person's likeness (no person's
 name ever reaches a prompt), and every image passes the NSFW check before it is written. Logs
@@ -114,8 +115,9 @@ its transformer with the detail pass. Readiness records its SHA-256 and strength
 filename or metadata. Trigger words are ordinary positive prompt phrases; the loader adds none.
 Existing image checks, negative guidance and required prompt budgets still apply.
 
-This is worker-level comparison support: the mind does not yet select a LoRA from `mind.toml`.
-It changes no cast settings, stored images or selections. Compare fixed seeds and identical
+The mind selects the adapter with `[selfies] lora` and `lora_scale`
+([guide](../mind/leeroy_mind/selfies/README.md#local-flux-lora)); neither is set by default. The
+option changes no cast settings, stored images or selections. Compare fixed seeds and identical
 prompts before choosing a LoRA or strength for regular use. No migration or native rebuild is
 needed; omit the options to use the previous rendering behavior.
 
@@ -179,7 +181,7 @@ grade carried signal (overall 2 or less: 6 of 9 defects, but also 5 of 9 clean i
 everything 3. The cosine to her reference separates her from the other members (her own min 0.73,
 mean 0.83; others max 0.74, mean 0.46), so best-of-N ranks seeds mostly by her likeness. Swap
 `[selfies] critic_model` when a better local vision model arrives; measure it on the sheet first.
-The detailer (`detail.py`, the mind's `[selfies] detailer` and `detailer_hands`; both off by
+The detailer (`detail.py`, the mind's `[selfies] detailer` and `detailer_hands`; both on by
 default): SDXL draws a small face or hand with too few pixels (crossed eyes, six fingers), so a
 render request may ask for a second pass over its image with `detail_faces` and `detail_hands`
 (booleans), and optionally `detail_face_denoise` (default 0.35) and `detail_hand_denoise` (0.40),
@@ -251,4 +253,6 @@ rendering on (on by default) and sets steps, guidance, size and the VRAM floor.
 
 Licences: this package is GPL-3.0-or-later (see `LICENSE`); RealVisXL is openrail++, the
 classifier Apache-2.0, diffusers Apache-2.0, IP-Adapter Apache-2.0 (its image encoder, OpenCLIP
-ViT-H/14, MIT), the Anton caption font SIL OFL 1.1 (`leeroy_selfie/fonts/OFL.txt`). Pins and sources are in `../references.bib`.
+ViT-H/14, MIT), the Anton caption font SIL OFL 1.1 (`leeroy_selfie/fonts/OFL.txt`). The optional
+FLUX.1-dev backend and its XLabs IP-Adapter are under the FLUX.1-dev Non-Commercial License.
+Every model's pinned revision and licence is in `leeroy_selfie/models.py`.

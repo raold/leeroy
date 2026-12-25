@@ -4,7 +4,8 @@
 
 # mod-leeroy configuration.
 # Leeroy.Bridge.Host, Leeroy.Bridge.Port and Leeroy.WaterElemental.Range need a worldserver restart;
-# every other key applies on `.reload config`.
+# every other key applies on `.reload config`, except turning Leeroy.PvpStanding.Enable on after a start
+# with it off, which needs a restart too.
 
 # Master switch for the module (1 = on, 0 = off).
 Leeroy.Enable = 1
@@ -312,10 +313,21 @@ Leeroy.Realm.Enable = 1
 # Durable give_loot reservations and inventory receipts. Also needs [guild] loot_receipts=true.
 # Status remains readable when disabled, to settle awards made before disabling.
 Leeroy.LootReceipts.Enable = 1
+
+# Members' day plans in the world: activities between raids that the mind plans ([life] day_plans).
+# Needs Leeroy.Realm.Enable.
 Leeroy.DayPlans.Enable = 1
+
+# Keeps the guild together: a member who left it, or whom anyone but Leeroy.HumanGuid removed, is added
+# again at the old rank (looked at on a change and every 5 s). A kick by Leeroy.HumanGuid stands. The mind
+# hears of each step. Does not need Leeroy.Realm.Enable. Reloadable with .reload config.
 Leeroy.CastGuard = 1
+
 # Bounded world-thread body steps per tick, clamped to 1-20.
 Leeroy.Realm.MaxActionsPerTick = 5
+
+# Lets the mind announce the guild's boss kills (never a 5-man's) to the whole realm, each only against a
+# kill the server recorded. 0 refuses it.
 Leeroy.Realm.Announce = 1
 
 # World persona roster and speech. Both this and Realm.Enable must be on.

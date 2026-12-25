@@ -1,9 +1,19 @@
 name: ci
 
+# A pull request runs the suites its changes can affect; scripts/ci/suites.py holds the table and decides. A push to
+# main and the nightly run on main run every suite, and so does a pull request with the label `full-ci`.
+# Superseded runs are not cancelled: a red commit's result is read before its fix.
+
 on:
   push:
     branches: [main]
   pull_request:
+    # `labeled` is for `full-ci`, but any label starts a new run. Do not stop that with an `if:` on the label's name:
+    # the jobs it skips would count as passed.
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Proves main when its push runs were cancelled, or never started because a merge's title held [skip ci].
+    - cron: '37 8 * * *'
 
 permissions:
   contents: read
@@ -15,6 +25,32 @@ env:
   BOOST_SHA256: ea7b982002cc9dfbe59b0b217b206f470dc75f3de0bb2973d844118934d82411
 
 jobs:
+  # Names the suites this pull request can skip. The base's copy of the script decides once there is one, so a pull
+  # request cannot narrow its own checks. A skipped job counts as passed for the ruleset, so every suite below runs unless
+  # this job names it: when this job fails, everything runs.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: plan
+        run: |
+          script=scripts/ci/suites.py
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e "HEAD^1:$script" 2>/dev/null; then
+            git show "HEAD^1:$script" > "$RUNNER_TEMP/suites.py"
+            script=$RUNNER_TEMP/suites.py
+          fi
+          python3 "$script" plan
+      # The target branch's table decided above, so a path that this pull request takes out of a suite shows only here.
+      - run: |
+          if [ -e "$RUNNER_TEMP/suites.py" ]; then
+            python3 "$RUNNER_TEMP/suites.py" narrowed scripts/ci/suites.py
+          fi
+
   shellcheck:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -52,6 +88,8 @@ jobs:
         run: bash scripts/tests/pr-ready.sh
       - name: flaky report self-test (invented runs only)
         run: python3 scripts/tests/test_flaky_report.py
+      - name: suite table self-test (temporary repositories only)
+        run: python3 scripts/tests/test_ci_suites.py
 
   secrets:
     runs-on: ubuntu-latest
@@ -66,6 +104,8 @@ jobs:
           GITLEAKS_ENABLE_COMMENTS: false
 
   leeroy-tests:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[leeroy-tests]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -75,6 +115,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/boost.tar.xz" "$BOOST_URL"
           echo "$BOOST_SHA256  $RUNNER_TEMP/boost.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/boost.tar.xz" -C "$RUNNER_TEMP" boost-1.92.0/boost
+      - run: python3 scripts/ci/suites.py mark
       - name: build and run unit tests
         run: |
           cmake -S modules/mod-leeroy/tests -B t -DCMAKE_BUILD_TYPE=Release -DLEEROY_BOOST_INCLUDE_DIR="$RUNNER_TEMP/boost-1.92.0"
@@ -101,8 +142,11 @@ jobs:
           lua5.1 modules/mod-leeroy/addon/InstanceMapM/tests/test_core.lua
           lua5.1 modules/mod-leeroy/addon/AuraBrowser/tests/test_core.lua
           lua5.1 modules/mod-leeroy/addon/LeeroyFixes/tests/test_fixes.lua
+      - run: python3 scripts/ci/suites.py check leeroy-tests
 
   mind:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[mind]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -114,9 +158,13 @@ jobs:
         with:
           python-version: "3.14"
       - run: python -m pip install -e ".[test]"
+      - run: python ../scripts/ci/suites.py mark
       - run: python -m pytest -q -n auto tests
+      - run: python ../scripts/ci/suites.py check mind
 
   console-e2e:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[console-e2e]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -141,7 +189,9 @@ jobs:
       # The image already carries Chrome's libraries; a failed apt mirror only costs --with-deps.
       - run: python -m playwright install --with-deps chromium || python -m playwright install chromium
       - run: npm ci --prefix tests/console/e2e --ignore-scripts --no-audit --no-fund
+      - run: python ../scripts/ci/suites.py mark
       - run: python -m pytest tests/console/e2e -v -o faulthandler_timeout=90 --basetemp "$RUNNER_TEMP/console-e2e" --junitxml "$RUNNER_TEMP/console-e2e-results.xml"
+      - run: python ../scripts/ci/suites.py check console-e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -154,6 +204,8 @@ jobs:
           retention-days: 7
 
   voice:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[voice]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -170,9 +222,13 @@ jobs:
           for f in $(grep -rl packages.microsoft.com /etc/apt/sources.list.d/ || true); do sudo rm -f "$f"; done
           sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y libatomic1
       - run: python -m pip install -e ".[test]"
+      - run: python ../scripts/ci/suites.py mark
       - run: python -m pytest -q
+      - run: python ../scripts/ci/suites.py check voice
 
   selfie:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[selfie]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -184,9 +240,31 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[test]"
+      - run: python ../scripts/ci/suites.py mark
       - run: python -m pytest -q
+      - run: python ../scripts/ci/suites.py check selfie
+
+  picker:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[picker]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: picker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[test]"
+      - run: python ../scripts/ci/suites.py mark
+      - run: python -m pytest -q
+      - run: python ../scripts/ci/suites.py check picker
 
   dojo-tests:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[dojo-tests]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -195,6 +273,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/boost.tar.xz" "$BOOST_URL"
           echo "$BOOST_SHA256  $RUNNER_TEMP/boost.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/boost.tar.xz" -C "$RUNNER_TEMP" boost-1.92.0/boost
+      - run: python3 scripts/ci/suites.py mark
       - name: build and run the pure mod-dojo tests
         run: |
           cmake -S modules/mod-dojo/tests -B t -DCMAKE_BUILD_TYPE=Release -DDOJO_WARNINGS_AS_ERRORS=ON -DDOJO_BOOST_INCLUDE_DIR="$RUNNER_TEMP/boost-1.92.0"
@@ -202,8 +281,11 @@ jobs:
           ./t/dojo_tests
       - name: golden fixture generator parses
         run: python3 -m py_compile modules/mod-dojo/tests/fixtures/make_dojo_protocol.py
+      - run: python3 scripts/ci/suites.py check dojo-tests
 
   dojo:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[dojo]') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -214,15 +296,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[test]"
+      - run: python ../scripts/ci/suites.py mark
       # The preflight tests link directories with symlinks here; their junction paths only run on Windows.
       - run: python -m pytest -q
       - name: fake worker protocol smoke
         run: python -m leeroy_dojo protocol-smoke --fake --out "$RUNNER_TEMP/dojo-smoke"
+      - run: python ../scripts/ci/suites.py check dojo
 
   # The same suite with the optional micro-sim extra (numpy) and CPU torch, so the micro-sim's tests run; the job
   # above keeps proving the rest of the dojo needs only the standard library. Before the micro-sim lands pip only
   # warns that the extra does not exist, and the suite collects no micro-sim tests.
   dojo-microsim:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[dojo-microsim]') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -234,9 +320,13 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -e ".[test,microsim]"
       - run: python -m pip install "torch==2.7.1" --index-url https://download.pytorch.org/whl/cpu
+      - run: python ../scripts/ci/suites.py mark
       - run: python -m pytest -q
+      - run: python ../scripts/ci/suites.py check dojo-microsim
 
   voice-rehearsal:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[voice-rehearsal]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -260,6 +350,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/voice-venv"
           "$RUNNER_TEMP/voice-venv/bin/python" -m pip install -e "./voice[test]"
+      - run: python scripts/ci/suites.py mark
       - name: headless cross-service regression
         run: |
           "$RUNNER_TEMP/mind-venv/bin/python" -B voice/tools/rehearsal/run_rehearsal.py \
@@ -279,3 +370,47 @@ jobs:
                   print(path.name)
                   print(path.read_text(encoding="utf-8"))
           PY
+      - run: python scripts/ci/suites.py check voice-rehearsal
+
+  # The full run on main is what proves a state of main, since a pull request may skip suites. These two open an issue,
+  # or comment on the open one, as the nightly patches failure does; at most one of them runs. main-red: a job failed,
+  # also when a person cancelled the run afterwards. A job that reaches its timeout-minutes ends as cancelled, but in a
+  # run that nobody cancelled, so cancelled() is false and it counts.
+  main-red:
+    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
+            dojo-microsim, voice-rehearsal]
+    if: >-
+      ${{ always() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure')
+      || !cancelled() && (contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/main_red.py failed
+
+  # main-stale: a person cancelled the run. That is fine while another full run on main finished within the last day.
+  main-stale:
+    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
+            dojo-microsim, voice-rehearsal]
+    if: >-
+      ${{ cancelled() && github.event_name != 'pull_request' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/ci/main_red.py stale

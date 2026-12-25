@@ -35,44 +35,9 @@ EscapePath Flat(bool normal, Point end, bool hazard, float length)
 
 int main()
 {
-    // Corla: a beam holder leaves at 70 stacks of Evolution and goes back only once the aura is gone.
-    check(LeaveBeam(70), "leaves the beam at 70 stacks");
-    check(!LeaveBeam(69), "keeps the beam at 69 stacks");
+    // Corla: a beam is entered only once the aura is gone.
     check(EnterBeam(0), "takes the beam with no stacks");
     check(!EnterBeam(1) && !EnterBeam(69) && !EnterBeam(70), "takes the beam at 0 stacks only");
-
-    // Out of the beams, it stays where it stepped until the aura is gone: its stacks never fall while it lasts, and
-    // stock movement could walk it back through a beam.
-    check(WaitOutEvolution(70, true, true, false), "a holder that stepped aside at 70 stacks stays aside");
-    check(WaitOutEvolution(85, false, false, false), "anyone at 70 stacks or more stays out");
-    check(WaitOutEvolution(12, true, false, false), "a holder kept from its post waits there for the aura to go");
-    check(!WaitOutEvolution(12, true, true, false), "a holder near its post goes back on");
-    check(!WaitOutEvolution(0, true, false, false), "a holder with no stacks walks back to its post");
-    check(!WaitOutEvolution(69, false, false, false), "a bot without a post moves freely below 70 stacks");
-    // In a beam with nowhere free beside it, the hold lets go: stock movement may find the way out its own steps could
-    // not, before 100 stacks turn it against the party.
-    check(!WaitOutEvolution(80, false, false, true), "a bot stuck in a beam at 80 stacks is not held");
-    check(!WaitOutEvolution(70, true, true, true), "a stuck post holder is not held either");
-
-    // One damage dealer per beam post, ranged first, then by guid. The posts are the zealots' fixed spots (where Corla
-    // summons them; the middle one kneels on heroic only), so a zealot that evolves moves nobody else to another beam.
-    std::vector<Point> const spots = { { 10.0f, 0.0f }, { -10.0f, 0.0f }, { 0.0f, -4.0f } };
-    std::vector<BeamCandidate> const group = { { 3, false }, { 2, true }, { 1, false } };
-    std::vector<Point> const normal = { { -9.9f, 0.2f }, { 10.2f, 0.1f } };
-    check(PostZealot(2, group, spots, normal) == 1, "the ranged dealer takes the first spot's zealot");
-    check(PostZealot(1, group, spots, normal) == 0, "the next dealer by guid takes the second spot's zealot");
-    check(PostZealot(3, group, spots, normal) == -1, "normal mode: nobody kneels on the middle spot, no third post");
-    std::vector<BeamCandidate> const shuffled = { { 1, false }, { 3, false }, { 2, true } };
-    std::vector<Point> const swapped = { normal[1], normal[0] };
-    check(PostZealot(2, shuffled, spots, swapped) == 0 && PostZealot(1, shuffled, spots, swapped) == 1,
-          "the posts ignore the order the group and the zealots come in");
-    std::vector<Point> const evolved = { normal[0] };
-    check(PostZealot(2, group, spots, evolved) == -1, "the first spot's zealot evolved: its dealer has no post");
-    check(PostZealot(1, group, spots, evolved) == 0, "and the second spot's dealer keeps its own beam");
-    std::vector<Point> const heroic = { normal[0], normal[1], { 0.1f, -4.2f } };
-    check(PostZealot(3, group, spots, heroic) == 2, "heroic: the third dealer takes the middle zealot");
-    check(PostZealot(7, group, spots, normal) == -1, "a bot that is not a dealer has no post");
-    check(PostZealot(2, {}, spots, normal) == -1 && PostZealot(2, group, spots, {}) == -1, "nothing to pair, no post");
 
     // Out of a beam: straight out on the bot's own side, straight out on the other, then slanted out 22.5 and 45
     // degrees each way, own side first. Every spot is 4 yards from the beam's line.
@@ -95,14 +60,6 @@ int main()
     // A navmesh wall cuts a move short without failing it, so a spot is free only if the way there ends near it.
     check(Reaches({ 4.0f, 5.0f }, { 4.5f, 5.6f }), "a way that ends 0.8 yards off reaches the spot");
     check(!Reaches({ 4.0f, 5.0f }, { 2.9f, 5.0f }), "a way cut 1.1 yards short does not");
-
-    // The post: 3 yards in front of the zealot, on the line to its beam's source.
-    Point const post = BeamPost({ 0.0f, 0.0f }, { 0.0f, 10.0f });
-    check(same(post.x, 0.0f) && same(post.y, 7.0f), "post 3 yards from the zealot toward the source");
-    Point const slanted = BeamPost({ 0.0f, 0.0f }, { 6.0f, 8.0f });
-    check(same(slanted.x, 4.2f) && same(slanted.y, 5.6f), "a slanted beam: both axes move toward the source");
-    Point const close = BeamPost({ 0.0f, 0.0f }, { 1.0f, 1.0f });
-    check(same(close.x, 0.0f) && same(close.y, 0.0f), "a source closer than 3 yards is the post");
 
     // Karsh: the tank takes him into the lava until 5 stacks, and back in when under 5 s are left.
     check(KarshStep(0, 0) == LavaStep::Enter, "enters at 0 stacks");

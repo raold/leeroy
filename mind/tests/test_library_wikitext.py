@@ -424,17 +424,43 @@ def test_a_paragraph_is_cut_at_its_first_later_era_sentence():
                               "Before that he served Tirion."]
 
 
-def test_the_installed_dungeons_are_in_the_game_and_the_vortex_pinnacle_is_not():
-    """Throne of the Tides (map 643) and the Stonecore (725) are installed here: a line naming
-    either is no later-era line, in the wiki's text or in the guild's chat (the "era" tell). The
-    Vortex Pinnacle is not, and still is."""
+def test_the_installed_dungeons_are_in_the_game_and_the_court_of_stars_is_not():
+    """Throne of the Tides (map 643), the Stonecore (725) and the Vortex Pinnacle (657) are
+    installed here: a line naming one is no later-era line, in the wiki's text or in the guild's
+    chat (the "era" tell). The Court of Stars, a later dungeon no port plans, is."""
     tides, stone = "We cleared Throne of the Tides.", "Then we went to the Stonecore."
-    vortex = "Next week, the Vortex Pinnacle."
+    vortex, court = "Then the Vortex Pinnacle.", "Next week, the Court of Stars."
     for line in (tides, stone):
         assert not is_later_era(line) and not names_later(line)
-    assert is_later_era(vortex) and names_later(vortex)
-    (sec,) = wikitext_to_sections(f"== Runs ==\n{tides} {stone} {vortex}\n")
-    assert sec.paragraphs == [f"{tides} {stone}"]
+    assert is_later_era(court) and names_later(court)
+    (sec,) = wikitext_to_sections(f"== Runs ==\n{tides} {stone} {vortex} {court}\n")
+    assert sec.paragraphs == [f"{tides} {stone} {vortex}"]
+
+
+def test_the_vortex_pinnacle_is_in_the_game():
+    vortex = "Then the Vortex Pinnacle."
+    assert (is_later_era(vortex), names_later(vortex)) == (False, False)
+
+
+def test_the_jade_serpent_temple_is_in_the_game_and_the_other_pandaria_dungeons_are_not():
+    """The Temple of the Jade Serpent is installed here (map 960): a line naming it or its
+    Lorewalker Stonestep is no later-era line. Lorewalker Cho, the Lorewalkers and the later
+    five-mans of Pandaria still are."""
+    temple, lore = "We cleared the Temple of the Jade Serpent.", "Lorewalker Stonestep told the story twice."
+    court = "Then we went to the Court of Stars."
+    for line in (temple, lore):
+        assert not is_later_era(line) and not names_later(line), line
+    for line in (court, "Lorewalker Cho sent us.", "The Lorewalkers keep the stories.",
+                 "Gate of the Setting Sun next.", "Siege of Niuzao Temple next.", "Mogu'shan Palace next."):
+        assert is_later_era(line) and names_later(line), line
+    (sec,) = wikitext_to_sections(f"== Runs ==\n{temple} {lore} {court}\n")
+    assert sec.paragraphs == [f"{temple} {lore}"]
+
+
+def test_stormstout_brewery_is_no_later_era_line():
+    """Stormstout Brewery (map 961) is being ported (#758), so no line is dropped for naming it."""
+    brewery = "Then we went to Stormstout Brewery."
+    assert (is_later_era(brewery), names_later(brewery)) == (False, False)
 
 
 def test_a_later_era_list_item_takes_its_sub_items_and_a_term_its_items():

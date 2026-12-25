@@ -243,6 +243,54 @@ LEEROY_TEST(TottPolicy_EnslaveEndsAtHalfHealthOrTwentySeconds)
     CHECK(EnslaveEnds(1000, 0.0f));
 }
 
+// Half health counts only before the time is up, and a member who died, left or lost the charm was not broken free.
+LEEROY_TEST(TottPolicy_EnslaveEndNamesItsReason)
+{
+    CHECK(EnslaveEndOf(0, {}) == EnslaveEnd::None);
+    CHECK(EnslaveEndOf(19999, { .healthPct = 50.1f }) == EnslaveEnd::None);
+    CHECK(EnslaveEndOf(19999, { .healthPct = 50.0f }) == EnslaveEnd::Half);
+    CHECK(EnslaveEndOf(1000, { .healthPct = 12.5f }) == EnslaveEnd::Half);
+    CHECK(EnslaveEndOf(20000, {}) == EnslaveEnd::Timer);
+    CHECK(EnslaveEndOf(20000, { .healthPct = 40.0f }) == EnslaveEnd::Timer);
+    CHECK(EnslaveEndOf(1000, { .alive = false, .charmed = false, .healthPct = 0.0f }) == EnslaveEnd::Died);
+    CHECK(EnslaveEndOf(20000, { .alive = false, .charmed = false, .healthPct = 0.0f }) == EnslaveEnd::Died);
+    CHECK(EnslaveEndOf(1000, { .here = false }) == EnslaveEnd::Left);
+    CHECK(EnslaveEndOf(1000, { .charmed = false }) == EnslaveEnd::CharmGone);
+    CHECK(EnslaveEndOf(1000, { .charmed = false, .healthPct = 30.0f }) == EnslaveEnd::CharmGone);
+}
+
+// It ends in exactly the updates in which it ended before it had a reason.
+LEEROY_TEST(TottPolicy_EnslaveEndKeepsItsMoment)
+{
+    for (std::uint32_t ms : { 0u, 1000u, 19999u, 20000u, 20050u })
+        for (float hp : { 100.0f, 50.1f, 50.0f, 0.5f })
+            CHECK((EnslaveEndOf(ms, { .healthPct = hp }) != EnslaveEnd::None) == EnslaveEnds(ms, hp));
+}
+
+LEEROY_TEST(TottPolicy_EnslaveLine)
+{
+    CHECK_EQ(EnslaveLine(4, 100.0f), std::string("tott_enslave player=4 hp=100.00"));
+    CHECK_EQ(EnslaveLine(9, 45.049f), std::string("tott_enslave player=9 hp=45.05"));
+}
+
+LEEROY_TEST(TottPolicy_EnslaveEndLine)
+{
+    CHECK_EQ(EnslaveEndLine(4, 12034, { .healthPct = 49.873f }, EnslaveEnd::Half),
+        std::string("tott_enslave_end player=4 ms=12034 hp=49.87 why=half"));
+    CHECK_EQ(EnslaveEndLine(9, 20012, { .healthPct = 96.3f }, EnslaveEnd::Timer),
+        std::string("tott_enslave_end player=9 ms=20012 hp=96.30 why=timer"));
+    CHECK_EQ(EnslaveEndLine(9, 20012, { .healthPct = 100.0f }, EnslaveEnd::Reset),
+        std::string("tott_enslave_end player=9 ms=20012 hp=100.00 why=reset"));
+    CHECK_EQ(EnslaveEndLine(9, 700, { .alive = false, .healthPct = 0.0f }, EnslaveEnd::Died),
+        std::string("tott_enslave_end player=9 ms=700 hp=0.00 why=died"));
+    CHECK_EQ(EnslaveEndLine(9, 700, { .healthPct = 7.049f }, EnslaveEnd::GhurshaDead),
+        std::string("tott_enslave_end player=9 ms=700 hp=7.05 why=ghursha_dead"));
+    CHECK_EQ(EnslaveEndLine(9, 700, { .charmed = false }, EnslaveEnd::CharmGone),
+        std::string("tott_enslave_end player=9 ms=700 hp=100.00 why=charm_gone"));
+    CHECK_EQ(EnslaveEndLine(9, 700, { .here = false }, EnslaveEnd::Left),
+        std::string("tott_enslave_end player=9 ms=700 hp=- why=left"));
+}
+
 // Enslave takes a non-tank, and only while someone else would stay free (alive and not charmed): the charm alone can't
 // wipe the party.
 LEEROY_TEST(TottPolicy_EnslaveNeverTheLastFreeMember)

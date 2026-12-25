@@ -1,8 +1,8 @@
-# Training-ground foundation
+# The native training ground
 
-This is an **unwired foundation**, not an enabled training system. The main script loader does not register
-these scripts, and training mutations require the configured training gate and completed cleanup. No live configuration
-change or raid acceptance is implied by the unit tests or an object compile.
+The module's loader registers these scripts, and both switches default on: `Leeroy.Telemetry.Enable` records pulls,
+`Leeroy.Training.Enable` allows trials and other changes to bots. Changes also need completed cleanup of the last
+one. The mind's side is [its training package](../../../../mind/leeroy_mind/training/README.md).
 
 Implemented pieces:
 
@@ -25,12 +25,6 @@ Implemented pieces:
   moves each untouched, then at the dummy establishes a separate owned solo party and harness driver for it,
   watches incoming damage requests and distance, and verifies
   the original location after asynchronous return. An admitted request reserves its participants through cleanup.
-
-Remaining work includes runtime acceptance of the task 4 adapters, task 5 dummy controller and task 6
-benchmark, plus task 7 integrated lifecycle/raid acceptance. Python ingestion ships separately in PR48;
-analysis, scoring, search and application work remains. The module loader must stay
-unwired until the accepted slice has complete restoration and shutdown behavior. Configuration defaults are
-off when the tap reads them; this foundation does not add active configuration settings.
 
 Job integration must capture the nonzero token returned by `MarkJobRun(leader)` after entering the intended
 instance and pass that same token to `ClearTrainingRun(leader, token)` at teardown. Never resolve the current

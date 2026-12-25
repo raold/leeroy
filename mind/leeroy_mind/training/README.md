@@ -1,9 +1,9 @@
 # Pull ledger foundation
 
-The ledger is not attached to the application. It accepts parsed training
-events through `Ledger.on_event`; future wiring must call
-`Ledger.on_connection` at connection changes and `Ledger.expire` periodically.
-No command, model, game connection, or live database is opened by this module.
+The training service (`service.py`, `[training] enabled`, on by default) attaches
+the ledger to the mind. The ledger accepts parsed training events through
+`Ledger.on_event`; the service calls `Ledger.on_connection` at connection changes
+and `Ledger.expire` periodically. No command, model, game connection, or live database is opened by this module.
 
 The `pull` header is the final marker. Counts must match distinct, valid member,
 death, and track parts. Duplicates, overlaps, inconsistent owners, missing

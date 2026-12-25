@@ -1,0 +1,1028 @@
+From f1fc877ec2f496298f45aaa92146937ff48567fc Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:14:36 -0500
+Subject: [PATCH] Hold a .dc test run's end 5200 ms past its last kill for the
+ harness's read
+
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ .../DungeonClear/Action/DcAdvanceAction.cpp   |   9 +-
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   7 +
+ .../Trigger/DungeonClearTriggers.cpp          |  85 +++--
+ .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 209 ++++++++++++
+ src/TestRun/DcTestRunJob.cpp                  |  20 +-
+ src/TestRun/DcTestRunJob.h                    |  15 +
+ src/TestRun/DcTestRunManager.cpp              |  26 ++
+ src/TestRun/DcTestRunManager.h                |  16 +-
+ src/TestRun/DcTestRunVerdict.cpp              |  10 +-
+ src/TestRun/DcTestRunVerdict.h                |  14 +
+ t/TestFinalHold.cpp                           | 301 ++++++++++++++++++
+ t/TestTestRunVerdict.cpp                      |  59 ++++
+ 13 files changed, 741 insertions(+), 31 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+ create mode 100644 t/TestFinalHold.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 58d7757..5a9b038 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -157,6 +157,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestRelevanceLadder.cpp"
+             "${MOD_PATH}/t/TestSettingsRegistry.cpp"
+             "${MOD_PATH}/t/TestTestRunVerdict.cpp"
++            "${MOD_PATH}/t/TestFinalHold.cpp"
+             "${MOD_PATH}/t/TestTestDungeonRegistry.cpp"
+             "${MOD_PATH}/t/TestTestGearTiers.cpp"
+             "${MOD_PATH}/t/TestBlackrockCaverns.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
+index e387fdb..782e071 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
+@@ -48,6 +48,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
+ #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcDoorPolicy.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcFinalHold.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
+@@ -2182,9 +2183,11 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
+     DcPullPlanner::MaintainScoutCamp(botAI, context);
+ 
+     std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
+-    // All cleared, run end held for the last boss's loot (DungeonClearAllClearedTrigger):
+-    // nothing is stuck, so don't stall — yield the tick so stock looting runs.
+-    if (!next.has_value() && DcRun::Of(context).finalLootHoldSinceMs)
++    // All cleared, run end held for the last boss's loot or, in a `.dc test` run, for
++    // the harness (DungeonClearAllClearedTrigger, Util/DcFinalHold.h): nothing is
++    // stuck, so don't stall — yield the tick so stock looting runs.
++    if (!next.has_value() &&
++        DcFinalHold::Holding(DcRun::Of(context).finalLootHoldSinceMs, DcRun::Of(context).finalClearedSinceMs))
+     {
+         ClearStall(context);
+         SetPhase(context, "");
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index 6413cb5..e964e8a 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -234,6 +234,13 @@ struct DcRunState
+     // getMSTime() the all-cleared trigger first held the run end for pending boss
+     // loot (0 = not holding). Capped by DcLootPolicy::kFinalLootWaitMs.
+     uint32 finalLootHoldSinceMs = 0;
++    // getMSTime() a `.dc test` run first read all cleared (0 = not yet, and always 0
++    // outside a test run): its end is held DcFinalHold::kTestRunMinHoldMs from it
++    // for the harness's read (Util/DcFinalHold.h).
++    uint32 finalClearedSinceMs = 0;
++    // The loot hold was dealt with inside that test hold: later loot never re-arms
++    // one in this run.
++    bool finalLootDealt = false;
+ 
+     // === Blackwing Lair — Razorgore's orb and egg run (leader-owned) =============
+     // The one encounter DC orchestrates from INSIDE a raid fight (see
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index bee8942..5bb6e86 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -37,6 +37,8 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLootPolicy.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcFinalHold.h"
++#include "TestRun/DcTestRunManager.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DcHazardRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcNoStopZone.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+@@ -937,6 +939,8 @@ bool DungeonClearAllClearedTrigger::IsActive()
+     if (ownerCtx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get().has_value())
+     {
+         rs.finalLootHoldSinceMs = 0;
++        rs.finalClearedSinceMs = 0;
++        rs.finalLootDealt = false;
+         return false;
+     }
+ 
+@@ -944,31 +948,68 @@ bool DungeonClearAllClearedTrigger::IsActive()
+     // Ending the run now tears it down before anyone opens the corpse, and the
+     // loot is lost. Hold while a roll is open or a boss corpse is unlooted, for
+     // at most kFinalLootWaitMs (a corpse nobody can loot must not hang the run).
++    // A `.dc test` run on The Stonecore (DcFinalHold::kTestHoldMaps; its tank the
++    // leader of a run a live DcTestRunJob monitors) is also held
++    // DcFinalHold::kTestRunMinHoldMs from its first all-cleared tick, so the
++    // harness's 5 s read still finds the instance; that tick tells its job, which
++    // counts the run cleared once every boss is done in the completion mask. Every
++    // other run takes the loot hold alone, exactly as before (Util/DcFinalHold.h).
+     uint32 const waitMs = DcLootPolicy::kFinalLootWaitMs;
+     std::string const pending = DcLootPolicy::DescribePendingBossLoot(bot, bosses);
+-    if (pending.empty())
++    bool const testRun = DcFinalHold::HoldsOnMap(map->GetId()) &&
++                         DcTestRunManager::Instance().IsMonitoredTank(owner->GetGUID());
++    DcFinalHold::State hold{rs.finalLootHoldSinceMs, rs.finalClearedSinceMs, rs.finalLootDealt};
++    DcFinalHold::Step const step = DcFinalHold::Decide(!pending.empty(), testRun, getMSTime(), waitMs, hold);
++    rs.finalLootHoldSinceMs = hold.lootSinceMs;
++    rs.finalClearedSinceMs = hold.clearedSinceMs;
++    rs.finalLootDealt = hold.lootDealt;
++    // The hold's deaths up to now, counted by its job to one world tick (na: no job for this tank any more).
++    auto const holdDeaths = [owner]()
+     {
+-        if (rs.finalLootHoldSinceMs)
+-            LOG_INFO("playerbots.dungeonclear",
+-                     "[DC:{}] all cleared: final loot dealt with after {}s -> ending run",
+-                     bot->GetName(), getMSTimeDiff(rs.finalLootHoldSinceMs, getMSTime()) / IN_MILLISECONDS);
+-        return true;
+-    }
+-    uint32 const now = getMSTime();
+-    if (!rs.finalLootHoldSinceMs)
+-    {
+-        rs.finalLootHoldSinceMs = now ? now : 1u;
+-        LOG_INFO("playerbots.dungeonclear",
+-                 "[DC:{}] all cleared: holding run end for loot ({}), up to {}s",
+-                 bot->GetName(), pending, waitMs / IN_MILLISECONDS);
+-        return false;
+-    }
+-    if (getMSTimeDiff(rs.finalLootHoldSinceMs, now) < waitMs)
+-        return false;
+-    LOG_INFO("playerbots.dungeonclear",
+-             "[DC:{}] all cleared: final loot still pending after {}s ({}) -> ending run anyway",
+-             bot->GetName(), waitMs / IN_MILLISECONDS, pending);
+-    return true;
++        std::optional<uint32> const deaths = DcTestRunManager::Instance().HoldDeaths(owner->GetGUID());
++        return deaths ? std::to_string(*deaths) : std::string("na");
++    };
++    for (DcFinalHold::Line const line : step.lines)
++        switch (line)
++        {
++            case DcFinalHold::Line::LootHoldBegins:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: holding run end for loot ({}), up to {}s",
++                         bot->GetName(), pending, waitMs / IN_MILLISECONDS);
++                break;
++            case DcFinalHold::Line::LootDealt:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: final loot dealt with after {}s -> ending run",
++                         bot->GetName(), step.lootHeldMs / IN_MILLISECONDS);
++                break;
++            case DcFinalHold::Line::LootTimedOut:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: final loot still pending after {}s ({}) -> ending run anyway",
++                         bot->GetName(), waitMs / IN_MILLISECONDS, pending);
++                break;
++            case DcFinalHold::Line::TestHoldBegins:
++                DcTestRunManager::Instance().OnTestHoldBegan(owner->GetGUID());
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: holding run end for the test harness, {}ms from all cleared",
++                         bot->GetName(), DcFinalHold::kTestRunMinHoldMs);
++                break;
++            case DcFinalHold::Line::LootDealtTestHolds:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: final loot dealt with after {}s, the test hold goes on",
++                         bot->GetName(), step.lootHeldMs / IN_MILLISECONDS);
++                break;
++            case DcFinalHold::Line::TestHoldDone:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: test hold done after {}ms (reason=done, hold_deaths={}) -> ending run",
++                         bot->GetName(), step.testHeldMs, holdDeaths());
++                break;
++            case DcFinalHold::Line::TestHoldStopped:
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] all cleared: test hold stopped after {}ms (reason=stopped, hold_deaths={})",
++                         bot->GetName(), step.testHeldMs, holdDeaths());
++                break;
++        }
++    return step.end;
+ }
+ 
+ bool DungeonClearRecoverStrandedTrigger::IsActive()
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+new file mode 100644
+index 0000000..a5564b3
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+@@ -0,0 +1,209 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCFINALHOLD_H
++#define _PLAYERBOT_DCFINALHOLD_H
++
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++// Pure decision kernel for the all-cleared trigger's run-end holds
++// (DungeonClearAllClearedTrigger::IsActive is the glue; it logs the lines).
++//
++// THE LOOT HOLD (every run, as it always was): everything is down, but the last
++// boss's drop may not have been rolled yet. Hold while a roll is open or a boss
++// corpse is unlooted (DcLootPolicy::DescribePendingBossLoot), for at most the loot
++// wait (DcLootPolicy::kFinalLootWaitMs: a corpse nobody can loot must not hang the
++// run).
++//
++// THE TEST HOLD (`.dc test` runs on kTestHoldMaps only: The Stonecore): the end
++// is also held until kTestRunMinHoldMs after the first tick the run read all
++// cleared. That tick is never before the last boss's death, so such a run ends at
++// least that long after it: long enough for a harness that samples the map 5 s
++// after a boss's done (the dojo's Stonecore observer reading
++// summons_alive_5s_azil, its 200 ms samples on whole world passes) to still find
++// the instance. The two holds run side by side, and the run ends when both have
++// let go; loot dealt with inside the test hold latches (lootDealt), so a second
++// loot hold never starts there. Its first tick tells the job, which counts the
++// run cleared once every boss row's bit is also in the instance's completion
++// mask (HeldClear, HoldWatch; DcTestRunVerdict's heldClear): a death in the hold
++// is data, never a lost clear, and a false all-cleared (a boss despawned at
++// evade reads as a corpse) is never held. Every other run, BRC's, ToT's and TJS's test runs
++// included, takes the loot hold's old path exactly: the same result, the same
++// lines, and the test stamp never set (t/TestFinalHold.cpp,
++// NonTestRunEndsExactlyAsBefore).
++namespace DcFinalHold
++{
++    inline constexpr std::uint32_t kTestRunMinHoldMs = 5200;
++
++    // The maps whose `.dc test` runs take the test hold: The Stonecore only (the
++    // PM's scope ruling on #737 r1), so no other dungeon's registered duration or
++    // plan statistic moves.
++    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };
++
++    inline bool HoldsOnMap(std::uint32_t mapId)
++    {
++        for (std::uint32_t const held : kTestHoldMaps)
++            if (held == mapId)
++                return true;
++        return false;
++    }
++
++    // The glue's log lines, in the order one tick logs them.
++    enum class Line : std::uint8_t
++    {
++        LootHoldBegins,      // holding run end for loot (<pending>), up to <wait>s
++        LootDealt,           // final loot dealt with after <s>s -> ending run
++        LootTimedOut,        // final loot still pending after <wait>s (<pending>) -> ending run anyway
++        TestHoldBegins,      // holding run end for the test harness, <ms>ms from all cleared
++        LootDealtTestHolds,  // final loot dealt with after <s>s, the test hold goes on
++        TestHoldDone,        // test hold done after <ms>ms (reason=done, hold_deaths=<n>) -> ending run
++        TestHoldStopped,     // test hold stopped after <ms>ms (reason=stopped, hold_deaths=<n>): the job stopped
++                             // monitoring mid-hold; the old path follows. hold_deaths on both: to one world tick
++                             // (HoldWatch)
++    };
++
++    // The holds' state on the run owner's DcRunState: two getMSTime() stamps (0 = unset) and the dealt latch.
++    struct State
++    {
++        std::uint32_t lootSinceMs = 0;     // DcRunState::finalLootHoldSinceMs
++        std::uint32_t clearedSinceMs = 0;  // DcRunState::finalClearedSinceMs (test runs only)
++        bool lootDealt = false;            // DcRunState::finalLootDealt: loot dealt with in the test hold
++    };
++
++    struct Step
++    {
++        bool end = false;
++        std::vector<Line> lines;
++        std::uint32_t lootHeldMs = 0;  // LootDealt, LootDealtTestHolds: since the loot hold began
++        std::uint32_t testHeldMs = 0;  // TestHoldDone, TestHoldStopped: since the run first read all cleared
++    };
++
++    // Timer.h's getMSTimeDiff, so both clocks read across the wrap as the loot hold always did.
++    inline std::uint32_t Elapsed(std::uint32_t oldMs, std::uint32_t nowMs)
++    {
++        return oldMs > nowMs ? (0xFFFFFFFFu - oldMs) + nowMs : nowMs - oldMs;
++    }
++
++    // A stamp is never 0, which means unset.
++    inline std::uint32_t Stamp(std::uint32_t nowMs) { return nowMs ? nowMs : 1u; }
++
++    // One all-cleared tick. `pendingLoot`: DescribePendingBossLoot named something.
++    // `testRun`: a monitored `.dc test` run on kTestHoldMaps.
++    inline Step Decide(bool pendingLoot, bool testRun, std::uint32_t nowMs, std::uint32_t lootWaitMs,
++                       State& state)
++    {
++        Step step;
++        if (!testRun && state.clearedSinceMs)
++        {
++            // The job stopped monitoring mid-hold: the hold is closed, once, and
++            // the old path below decides the tick as for any other run.
++            step.testHeldMs = Elapsed(state.clearedSinceMs, nowMs);
++            step.lines.push_back(Line::TestHoldStopped);
++            state.clearedSinceMs = 0;
++            state.lootDealt = false;
++        }
++        bool testHolds = false;
++        if (testRun)
++        {
++            if (!state.clearedSinceMs)
++            {
++                state.clearedSinceMs = Stamp(nowMs);  // held 0 ms: a stamp of 1 at now 0 must not read as a wrap
++                step.lines.push_back(Line::TestHoldBegins);
++            }
++            else
++                step.testHeldMs = Elapsed(state.clearedSinceMs, nowMs);
++            testHolds = step.testHeldMs < kTestRunMinHoldMs;
++            if (state.lootDealt)
++                pendingLoot = false;  // dealt with once: later loot never re-arms a loot hold in this run
++        }
++        if (!pendingLoot)
++        {
++            if (state.lootSinceMs)
++            {
++                step.lootHeldMs = Elapsed(state.lootSinceMs, nowMs);
++                if (testHolds)
++                {
++                    step.lines.push_back(Line::LootDealtTestHolds);
++                    state.lootSinceMs = 0;  // said once (lootDealt); the test hold goes on alone
++                    state.lootDealt = true;
++                    return step;
++                }
++                step.lines.push_back(Line::LootDealt);
++                step.end = true;
++                return step;
++            }
++            if (testHolds)
++                return step;
++            if (testRun)
++                step.lines.push_back(Line::TestHoldDone);
++            step.end = true;
++            return step;
++        }
++        if (!state.lootSinceMs)
++        {
++            state.lootSinceMs = Stamp(nowMs);
++            step.lines.push_back(Line::LootHoldBegins);
++            return step;
++        }
++        if (Elapsed(state.lootSinceMs, nowMs) < lootWaitMs || testHolds)
++            return step;
++        step.lines.push_back(Line::LootTimedOut);
++        step.end = true;
++        return step;
++    }
++
++    // Is a test run held cleared? Its hold began (the trigger read all cleared)
++    // and every boss row's bit is in the instance's completion mask. The second
++    // half is the instance's own word: Azil despawns for 30 s at evade, and
++    // dungeon-clear reads a present dead-state creature as a corpse, so a wipe at
++    // her can read all cleared with three bosses done (#737 r2 I-1). No boss bit
++    // to read (`bossBits` 0) is never held.
++    inline bool HeldClear(bool began, std::uint32_t mask, std::uint32_t bossBits)
++    {
++        return began && bossBits != 0 && (mask & bossBits) == bossBits;
++    }
++
++    // The job's side (DcTestRunJob, world thread): its latch on the held clear's
++    // first step (HeldClear), and the members' deaths since (hold_deaths on the
++    // closing lines, data for C5). Accurate to one world tick at each end:
++    // TrackDeaths reports alive->dead edges once per monitor step, so the latch
++    // step also counts a death earlier in the world tick the hold began in (a
++    // member killed in the same map pass as the last boss), and the trigger's
++    // closing line reads the count the previous step stored, missing a death in
++    // the done tick's own map pass. The job's reason=job line is exact.
++    struct HoldWatch
++    {
++        bool latched = false;
++        std::size_t deathsBefore = 0;
++
++        // One monitor step, before its deaths are read. `began`: the run is held
++        // cleared (HeldClear); `deathsSoFar`: the run's deaths recorded up to now.
++        void Step(bool began, std::size_t deathsSoFar)
++        {
++            if (!latched && began)
++            {
++                latched = true;
++                deathsBefore = deathsSoFar;
++            }
++        }
++
++        std::uint32_t Deaths(std::size_t deathsSoFar) const
++        {
++            if (!latched || deathsSoFar <= deathsBefore)
++                return 0u;
++            return static_cast<std::uint32_t>(deathsSoFar - deathsBefore);
++        }
++    };
++
++    // Advance yields its tick (no stall) while either hold is on.
++    inline bool Holding(std::uint32_t lootSinceMs, std::uint32_t clearedSinceMs)
++    {
++        return lootSinceMs != 0 || clearedSinceMs != 0;
++    }
++}
++
++#endif  // _PLAYERBOT_DCFINALHOLD_H
+diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
+index 616bc04..acdcb4e 100644
+--- a/src/TestRun/DcTestRunJob.cpp
++++ b/src/TestRun/DcTestRunJob.cpp
+@@ -1522,6 +1522,7 @@ void DcTestRunJob::TickStarting()
+     {
+         _record.instanceId = tank->GetMap()->GetInstanceId();
+         _roster.clear();
++        _bossBits = 0;
+         for (DungeonBossInfo const& b : bosses)
+         {
+             BossRef ref;
+@@ -1534,6 +1535,8 @@ void DcTestRunJob::TickStarting()
+             // plan — only real bosses go into the reported roster.
+             if (ref.isBoss)
+                 _record.bossRoster.push_back(ref.name);
++            if (ref.isBoss && ref.encounterIndex < 32)
++                _bossBits |= 1u << ref.encounterIndex;
+         }
+         _record.bossesTotal = static_cast<uint32>(_roster.size());
+ 
+@@ -1953,6 +1956,11 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+         obs.disableFired = _disableFired;
+         obs.disableAllCleared = _disableAllCleared;
+     }
++    // dc 0020: once the final hold began and every boss is done in the
++    // completion mask, the run is cleared whatever the hold brings (a death, the
++    // death bailout, the wipe watchdog). Read against the mask refreshed below,
++    // just before the verdict (DcFinalHold::HeldClear).
++    bool const holdBegan = _holdBegan.load();
+ 
+     // Connected-lookup + explicit teleport tolerance: DC's own scripted
+     // events teleport the party mid-run (Underbog hops, Old Hillsbrad's
+@@ -2138,8 +2146,11 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+ 
+         // Sampled every monitor step while somebody is still standing, so the
+         // wipe verdict below can name what took the party down. Deaths are read
+-        // first, against the previous tick's latch — see TrackDeaths.
++        // first, against the previous tick's latch — see TrackDeaths. The final
++        // hold's latch comes before them, so a death in its first tick counts.
++        _hold.Step(DcFinalHold::HeldClear(holdBegan, _lastMask, _bossBits), _record.deaths.size());
+         TrackDeaths(tank);
++        _holdDeaths.store(_hold.Deaths(_record.deaths.size()));
+         TrackEngagement(tank);
+         TrackPulls(tank);
+ 
+@@ -2266,6 +2277,7 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+         obs.sinceProgressMs = _sinceProgressMs;
+     }
+ 
++    obs.heldClear = DcFinalHold::HeldClear(holdBegan, _lastMask, _bossBits);
+     DcTestRun::Verdict const verdict = DcTestRun::Classify(obs, _limits);
+     if (!DcTestRun::IsTerminal(verdict))
+         return;
+@@ -2274,6 +2286,12 @@ void DcTestRunJob::TickMonitoring(uint32 dt)
+     {
+         _record.successBy = DcTestRun::SuccessBy(obs, verdict);
+         _record.tailPending = _record.successBy != "allCleared";
++        // The trigger closes the hold it ended (reason=done); one the job ends
++        // first (a death bailout, the wipe watchdog) is closed here.
++        if (obs.heldClear && !(obs.disableFired && obs.disableAllCleared))
++            LOG_INFO("playerbots.dungeonclear",
++                     "TESTRUN {} final hold ended by the job (reason=job, hold_deaths={}): cleared",
++                     _record.runId, _holdDeaths.load());
+         if (_isScenario)
+             LOG_INFO("playerbots.dungeonclear", "TESTRUN {} scenario success by {}{}",
+                      _record.runId, _record.successBy,
+diff --git a/src/TestRun/DcTestRunJob.h b/src/TestRun/DcTestRunJob.h
+index fc21f79..7271d1f 100644
+--- a/src/TestRun/DcTestRunJob.h
++++ b/src/TestRun/DcTestRunJob.h
+@@ -14,6 +14,7 @@
+ #include <unordered_set>
+ #include <vector>
+ 
++#include "Ai/Dungeon/DungeonClear/Util/DcFinalHold.h"
+ #include "ObjectGuid.h"
+ #include "TestRun/DcTestDungeonRegistry.h"
+ #include "TestRun/DcTestGearTiers.h"
+@@ -164,6 +165,12 @@ public:
+     // before Monitoring; a no-op afterwards.
+     void EnableTrace() { _traceRequested = true; }
+     bool IsMonitoring() const { return _stage.load() == Stage::Monitoring; }
++    // dc 0020's final hold, from the all-cleared trigger (a map-update thread,
++    // under the manager's _runsMutex): the hold began, so the run is cleared once
++    // every boss is done in the completion mask (DcFinalHold::HeldClear); and the
++    // members' deaths since.
++    void OnTestHoldBegan() { _holdBegan.store(true); }
++    uint32 HoldDeaths() const { return _holdDeaths.load(); }
+     bool IsLab() const { return _lab != nullptr; }
+     bool InLabStage() const { return _stage.load() == Stage::Lab; }
+ 
+@@ -517,6 +524,14 @@ private:
+     // moment the survivors drop combat, so a run that ends on a failed rez has
+     // nothing left to blame; this keeps the killer alive for the post-mortem.
+     DcTestRun::Engagement _lastDeathEngaged;
++    // dc 0020's final hold: the trigger's word that it began (any thread), the
++    // roster's boss bits the completion mask must hold before the run counts as
++    // held (HeldClear), the job's latch on the held clear with the deaths before
++    // (world thread), and the deaths since, for the trigger's closing line.
++    std::atomic<bool> _holdBegan{false};
++    uint32 _bossBits = 0;  // the roster's Boss rows' completion bits (HeldClear)
++    DcFinalHold::HoldWatch _hold;
++    std::atomic<uint32> _holdDeaths{0};
+ 
+     // Pull observation in flight. `_pullSeq` mirrors the leader's
+     // DcPullContext::decisionSeq: a change is the edge that closes the previous
+diff --git a/src/TestRun/DcTestRunManager.cpp b/src/TestRun/DcTestRunManager.cpp
+index 37bf720..5c2f32d 100644
+--- a/src/TestRun/DcTestRunManager.cpp
++++ b/src/TestRun/DcTestRunManager.cpp
+@@ -595,6 +595,32 @@ void DcTestRunManager::OnRunDisabled(Player* leader, std::string const& reason)
+         }
+ }
+ 
++bool DcTestRunManager::IsMonitoredTank(ObjectGuid tank) const
++{
++    std::lock_guard<std::mutex> lock(_runsMutex);
++    for (auto const& job : _runs)
++        if (job->TankGuid() == tank && job->IsMonitoring())
++            return true;
++    return false;
++}
++
++void DcTestRunManager::OnTestHoldBegan(ObjectGuid tank)
++{
++    std::lock_guard<std::mutex> lock(_runsMutex);
++    for (auto const& job : _runs)
++        if (job->TankGuid() == tank && job->IsMonitoring())
++            job->OnTestHoldBegan();
++}
++
++std::optional<uint32> DcTestRunManager::HoldDeaths(ObjectGuid tank) const
++{
++    std::lock_guard<std::mutex> lock(_runsMutex);
++    for (auto const& job : _runs)
++        if (job->TankGuid() == tank)
++            return job->HoldDeaths();
++    return std::nullopt;
++}
++
+ void DcTestRunManager::OnLoot(Player* looter, DcTestRunRecord::LootEntry const& entry)
+ {
+     if (!looter)
+diff --git a/src/TestRun/DcTestRunManager.h b/src/TestRun/DcTestRunManager.h
+index bbdd5b7..7b4def3 100644
+--- a/src/TestRun/DcTestRunManager.h
++++ b/src/TestRun/DcTestRunManager.h
+@@ -9,6 +9,7 @@
+ #include <cstddef>
+ #include <memory>
+ #include <mutex>
++#include <optional>
+ #include <string>
+ #include <unordered_set>
+ #include <vector>
+@@ -35,7 +36,9 @@ class Player;
+ //     but read by observer callbacks that fire from map-update threads. Lock
+ //     _runsMutex in: Start's push_back, Tick's erase pass, and both observer
+ //     callbacks for the lookup PLUS the forwarded call (so a job can't be
+-//     erased out from under a map thread mid-callback). WriteLiveStatus locks
++//     erased out from under a map thread mid-callback). OnLoot, and dc 0020's
++//     IsMonitoredTank, OnTestHoldBegan and HoldDeaths (the all-cleared trigger,
++//     on a map-update thread), lock it the same way. WriteLiveStatus locks
+ //     it while gathering per-job snapshots. World-thread reads (Tick iteration,
+ //     StatusText, Stop, cap/budget checks in Start) need no lock.
+ //   * _reservedGuids and _provisionRR are world-thread only.
+@@ -163,6 +166,17 @@ public:
+     // job whose leader tank matches (no-op otherwise).
+     void OnRunDisabled(Player* leader, std::string const& reason);
+ 
++    // Is `tank` the leader tank of a run a live job is monitoring? The all-cleared
++    // trigger asks, from the AI's thread, to hold a `.dc test` run's end for the
++    // harness (Util/DcFinalHold.h); false for every other run.
++    bool IsMonitoredTank(ObjectGuid tank) const;
++
++    // dc 0020's final hold, from the same trigger: the hold began for `tank`'s
++    // monitored run (its job latches the run's outcome cleared), and the members'
++    // deaths since, for the hold's closing line (nullopt: no job for that tank).
++    void OnTestHoldBegan(ObjectGuid tank);
++    std::optional<uint32> HoldDeaths(ObjectGuid tank) const;
++
+     // Observer: DcStatusPublisher pushes each changed STATUS payload here;
+     // routed to the job whose tank matches.
+     void OnStatusPayload(ObjectGuid tank, std::string const& payload);
+diff --git a/src/TestRun/DcTestRunVerdict.cpp b/src/TestRun/DcTestRunVerdict.cpp
+index fad333e..64b9583 100644
+--- a/src/TestRun/DcTestRunVerdict.cpp
++++ b/src/TestRun/DcTestRunVerdict.cpp
+@@ -16,9 +16,10 @@ namespace DcTestRun
+         {
+             if (o.disableAllCleared)
+                 return Verdict::Success;
+-            // A scenario whose objective was already met: whatever disabled
+-            // the run afterwards happened in the event's tail.
+-            return o.scenarioSuccess ? Verdict::Success : Verdict::FailDisabled;
++            // A scenario whose objective was already met, or a test run already
++            // in its final hold (cleared, dc 0020): whatever disabled the run
++            // afterwards happened in its tail.
++            return (o.scenarioSuccess || o.heldClear) ? Verdict::Success : Verdict::FailDisabled;
+         }
+ 
+         // Scenario predicate held and its grace ran out without all-cleared.
+@@ -31,7 +32,8 @@ namespace DcTestRun
+         // Inside a scenario's grace every watchdog below would be failing a run
+         // that has already met its objective — the grace exists for the tail,
+         // and a tail that goes wrong is still a success (successBy "predicate").
+-        if (o.scenarioSuccess)
++        // A held test run's final hold is the same: the run is already cleared.
++        if (o.scenarioSuccess || o.heldClear)
+         {
+             bool const tripped = (o.partyWiped && o.wipedForMs >= l.wipeGraceMs) ||
+                                  (o.paused && o.pausedForMs >= l.pauseGraceMs) ||
+diff --git a/src/TestRun/DcTestRunVerdict.h b/src/TestRun/DcTestRunVerdict.h
+index 87d2c7a..240b680 100644
+--- a/src/TestRun/DcTestRunVerdict.h
++++ b/src/TestRun/DcTestRunVerdict.h
+@@ -46,6 +46,15 @@
+ //      grace resolves to Success, not to the watchdog's failure.
+ //   (2) Abort is NOT bent: an operator stop, a vanished leader or a logged-out
+ //      GM ends the run as aborted whatever the predicate says.
++//
++// HELD test runs (dc 0020: a Stonecore `.dc test` run whose final hold began
++// with every boss done in the completion mask, DcFinalHold::HeldClear) bend the
++// same rungs, because the run is already cleared:
++//   (1) A disable with any reason during the hold is a Success (the death
++//       bailout, a dc off).
++//   (3)-(7) A watchdog tripping during the hold resolves to Success: a death
++//       there is data for the harness, not a lost clear.
++//   (2) Abort is NOT bent.
+ 
+ namespace DcTestRun
+ {
+@@ -95,6 +104,11 @@ namespace DcTestRun
+         // graceExpired = its successGraceS has since run out.
+         bool scenarioSuccess = false;
+         bool graceExpired = false;
++
++        // dc 0020: the run's final hold began (DcTestRunJob::OnTestHoldBegan, The
++        // Stonecore's test runs only) and every boss row's bit is in the
++        // completion mask (DcFinalHold::HeldClear): the run is cleared.
++        bool heldClear = false;
+     };
+ 
+     Verdict Classify(Observation const& o, Limits const& l);
+diff --git a/t/TestFinalHold.cpp b/t/TestFinalHold.cpp
+new file mode 100644
+index 0000000..d9ff549
+--- /dev/null
++++ b/t/TestFinalHold.cpp
+@@ -0,0 +1,301 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <iterator>
++#include <vector>
++
++#include "DcFinalHold.h"
++
++using DcFinalHold::Decide;
++using DcFinalHold::Line;
++using DcFinalHold::State;
++using DcFinalHold::Step;
++
++namespace
++{
++    constexpr std::uint32_t kWait = 60u * 1000u;  // DcLootPolicy::kFinalLootWaitMs
++
++    // The all-cleared trigger's loot hold as it was before dc 0020, line for line
++    // (DungeonClearAllClearedTrigger::IsActive at 0018). The kernel must reproduce it
++    // outside a test run.
++    struct Old
++    {
++        bool end = false;
++        std::vector<Line> lines;
++        std::uint32_t heldMs = 0;  // the dealt line's seconds, from the loot hold's stamp
++    };
++
++    std::uint32_t OldDiff(std::uint32_t oldMs, std::uint32_t newMs)  // Timer.h's getMSTimeDiff
++    {
++        return oldMs > newMs ? (0xFFFFFFFFu - oldMs) + newMs : newMs - oldMs;
++    }
++
++    Old OldStep(bool pending, std::uint32_t now, std::uint32_t& since)
++    {
++        Old o;
++        if (!pending)
++        {
++            if (since)
++            {
++                o.lines.push_back(Line::LootDealt);
++                o.heldMs = OldDiff(since, now);
++            }
++            o.end = true;
++            return o;
++        }
++        if (!since)
++        {
++            since = now ? now : 1u;
++            o.lines.push_back(Line::LootHoldBegins);
++            return o;
++        }
++        if (OldDiff(since, now) < kWait)
++            return o;
++        o.lines.push_back(Line::LootTimedOut);
++        o.end = true;
++        return o;
++    }
++
++    struct Tick
++    {
++        std::uint32_t now;
++        bool pending;
++    };
++
++    std::vector<Line> Lines(std::vector<Line> lines) { return lines; }
++}
++
++// Outside a `.dc test` run the trigger ends exactly as before: the same result and the
++// same lines on every tick, no test line ever, and the test stamp never set.
++TEST(DcFinalHoldTest, NonTestRunEndsExactlyAsBefore)
++{
++    std::vector<std::vector<Tick>> const runs = {
++        {{1000, false}},                                   // nothing pending: ends at once, silent
++        {{0, true}, {500, true}, {2000, false}},           // a stamp at 0 reads 1; dealt with
++        {{5000, true}, {64999, true}, {65000, true}},      // timed out at exactly the wait
++        {{0xFFFFFF00u, true}, {100, true}, {59744, true}, {59745, true}},  // across the wrap, to the ms
++        {{7000, true}, {7100, false}},
++        {{3000, true}, {3001, true}, {9000, false}},
++    };
++    for (std::size_t r = 0; r < runs.size(); ++r)
++    {
++        std::uint32_t oldSince = 0;
++        State state;
++        bool ended = false;
++        for (Tick const& t : runs[r])
++        {
++            Old const want = OldStep(t.pending, t.now, oldSince);
++            Step const got = Decide(t.pending, false, t.now, kWait, state);
++            EXPECT_EQ(got.end, want.end) << "run " << r << " at " << t.now;
++            EXPECT_EQ(got.lines, want.lines) << "run " << r << " at " << t.now;
++            EXPECT_EQ(state.lootSinceMs, oldSince) << "run " << r << " at " << t.now;
++            EXPECT_EQ(state.clearedSinceMs, 0u) << "run " << r << " at " << t.now;
++            if (want.lines == Lines({Line::LootDealt}))  // r1 M4: the old line's seconds, too
++                EXPECT_EQ(got.lootHeldMs, want.heldMs) << "run " << r << " at " << t.now;
++            ended = got.end;
++        }
++        EXPECT_TRUE(ended) << "run " << r << " ends on its last tick";
++    }
++}
++
++// The PM's length: a sample 5 s after the last boss's done still finds the instance.
++TEST(DcFinalHoldTest, TheTestHoldIs5200Ms)
++{
++    EXPECT_EQ(DcFinalHold::kTestRunMinHoldMs, 5200u);
++}
++
++// A test run with nothing pending holds 5200 ms from its first all-cleared tick (never
++// before the last boss's death), and says so as it begins and as it ends.
++TEST(DcFinalHoldTest, ATestRunHoldsAtLeast5200MsFromItsFirstClearedTick)
++{
++    State state;
++    Step s = Decide(false, true, 10000, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins}));
++    EXPECT_EQ(state.clearedSinceMs, 10000u);
++    EXPECT_EQ(state.lootSinceMs, 0u);
++    s = Decide(false, true, 15199, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_TRUE(s.lines.empty());
++    s = Decide(false, true, 15200, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldDone}));
++    EXPECT_EQ(s.testHeldMs, 5200u);
++}
++
++// Loot dealt with inside the test hold is said once, and the run waits the hold out.
++TEST(DcFinalHoldTest, LootDealtInsideTheTestHoldWaitsItOut)
++{
++    State state;
++    Step s = Decide(true, true, 0, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    EXPECT_EQ(state.clearedSinceMs, 1u);  // a stamp is never 0, which means unset
++    EXPECT_EQ(state.lootSinceMs, 1u);
++    EXPECT_EQ(s.testHeldMs, 0u);  // the stamping tick, not a wrap from 1 to 0
++    s = Decide(false, true, 3001, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootDealtTestHolds}));
++    EXPECT_EQ(s.lootHeldMs, 3000u);
++    EXPECT_EQ(state.lootSinceMs, 0u);
++    s = Decide(false, true, 4000, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_TRUE(s.lines.empty());
++    s = Decide(false, true, 5201, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldDone}));
++}
++
++// Loot dealt with after the test hold ran out: the loot hold's own line ends the run.
++TEST(DcFinalHoldTest, LootPastTheTestHoldEndsTheRunOnTheLootLine)
++{
++    State state;
++    Step s = Decide(true, true, 1000, kWait, state);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    s = Decide(true, true, 6200, kWait, state);
++    EXPECT_FALSE(s.end);
++    EXPECT_TRUE(s.lines.empty());
++    s = Decide(false, true, 9000, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootDealt}));
++    EXPECT_EQ(s.lootHeldMs, 8000u);
++}
++
++// A corpse nobody loots still ends a test run at the loot wait, as it ends every run.
++TEST(DcFinalHoldTest, ATestRunsLootStillTimesOut)
++{
++    State state;
++    Step s = Decide(true, true, 1000, kWait, state);
++    EXPECT_EQ(s.lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    EXPECT_FALSE(Decide(true, true, 60999, kWait, state).end);
++    s = Decide(true, true, 61000, kWait, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootTimedOut}));
++}
++
++// The test hold is a minimum whatever the loot wait: a shorter wait can't cut it short.
++TEST(DcFinalHoldTest, AShortLootWaitNeverCutsTheTestHold)
++{
++    State state;
++    Decide(true, true, 1000, 2000, state);
++    EXPECT_FALSE(Decide(true, true, 3000, 2000, state).end);
++    EXPECT_FALSE(Decide(true, true, 6199, 2000, state).end);
++    Step const s = Decide(true, true, 6200, 2000, state);
++    EXPECT_TRUE(s.end);
++    EXPECT_EQ(s.lines, Lines({Line::LootTimedOut}));
++}
++
++// The test hold's clock reads across the getMSTime wrap as the loot hold's does.
++TEST(DcFinalHoldTest, TheTestHoldReadsAcrossTheWrap)
++{
++    State state;
++    Decide(false, true, 0xFFFFF000u, kWait, state);
++    EXPECT_FALSE(Decide(false, true, 1104, kWait, state).end);  // 4095 + 1104 = 5199
++    EXPECT_TRUE(Decide(false, true, 1105, kWait, state).end);   // 4095 + 1105 = 5200
++}
++
++// Advance yields its tick while either hold is on. Outside a test run only the loot
++// stamp is ever set, so it yields exactly when it always did.
++TEST(DcFinalHoldTest, AdvanceYieldsWhileEitherHoldIsOn)
++{
++    EXPECT_FALSE(DcFinalHold::Holding(0, 0));
++    EXPECT_TRUE(DcFinalHold::Holding(5, 0));
++    EXPECT_TRUE(DcFinalHold::Holding(0, 5));
++    EXPECT_TRUE(DcFinalHold::Holding(5, 5));
++}
++
++// r1 M3, the PM's scope ruling: the test hold acts on The Stonecore (map 725) only, from a one-entry list. BRC,
++// ToT and TJS test runs end exactly as before, so no registered duration or plan statistic moves.
++TEST(DcFinalHoldTest, TheTestHoldActsOnTheStonecoreOnly)
++{
++    EXPECT_EQ(std::size(DcFinalHold::kTestHoldMaps), 1u);
++    EXPECT_TRUE(DcFinalHold::HoldsOnMap(725));
++    for (std::uint32_t const map : {645u, 643u, 960u, 0u, 1u, 571u})  // BRC, ToT, TJS, and the open world
++        EXPECT_FALSE(DcFinalHold::HoldsOnMap(map)) << map;
++}
++
++// r1 M1: loot dealt with inside the test hold latches. Loot that turns up again (DescribePendingBossLoot reads every
++// unlooted boss corpse within 100 yd, so a walk can find one) never starts a second loot hold, and the run ends at the
++// test hold's end, as the old trigger's outcome (an end on the first dealt tick) would have it.
++TEST(DcFinalHoldTest, ASecondLootHoldNeverStartsInsideTheTestHold)
++{
++    State s;
++    EXPECT_EQ(Decide(true, true, 10000, kWait, s).lines, Lines({Line::TestHoldBegins, Line::LootHoldBegins}));
++    EXPECT_EQ(Decide(false, true, 11000, kWait, s).lines, Lines({Line::LootDealtTestHolds}));
++    EXPECT_TRUE(s.lootDealt);
++    Step const again = Decide(true, true, 12000, kWait, s);
++    EXPECT_FALSE(again.end);
++    EXPECT_TRUE(again.lines.empty());
++    EXPECT_EQ(s.lootSinceMs, 0u);
++    EXPECT_FALSE(Decide(true, true, 15199, kWait, s).end);
++    Step const done = Decide(true, true, 15200, kWait, s);
++    EXPECT_TRUE(done.end);
++    EXPECT_EQ(done.lines, Lines({Line::TestHoldDone}));
++}
++
++// r1 M5: a test run whose job stops monitoring mid-hold (a scenario's grace, `.dc test stop`, a GM logout) closes
++// its hold once, reason=stopped, then takes the old path as any other run; its loot hold, if any, goes on as it
++// always did.
++TEST(DcFinalHoldTest, AHoldWhoseMonitorStopsClosesOnceAsStopped)
++{
++    State s;
++    Decide(false, true, 10000, kWait, s);  // the hold begins
++    Step const stopped = Decide(false, false, 13000, kWait, s);
++    EXPECT_EQ(stopped.lines, Lines({Line::TestHoldStopped}));
++    EXPECT_EQ(stopped.testHeldMs, 3000u);
++    EXPECT_TRUE(stopped.end);  // nothing pending: the old path ends the run
++    EXPECT_EQ(s.clearedSinceMs, 0u);
++
++    State loot;
++    Decide(true, true, 20000, kWait, loot);  // both holds begin
++    Step const withLoot = Decide(true, false, 21000, kWait, loot);
++    EXPECT_EQ(withLoot.lines, Lines({Line::TestHoldStopped}));
++    EXPECT_FALSE(withLoot.end);
++    EXPECT_EQ(Decide(false, false, 22000, kWait, loot).lines, Lines({Line::LootDealt}));
++}
++
++// r1 M2: the job's latch on the hold's start, and the members' deaths since (hold_deaths, data for C5): a death before
++// the hold began is the clear's, never the hold's; every death after it counts, and the start never moves.
++TEST(DcFinalHoldTest, HoldDeathsCountFromTheHoldsStartOnly)
++{
++    DcFinalHold::HoldWatch w;
++    w.Step(false, 2);
++    EXPECT_FALSE(w.latched);
++    EXPECT_EQ(w.Deaths(2), 0u);
++    w.Step(true, 3);
++    EXPECT_TRUE(w.latched);
++    EXPECT_EQ(w.Deaths(3), 0u);
++    EXPECT_EQ(w.Deaths(5), 2u);
++    w.Step(true, 9);
++    EXPECT_EQ(w.Deaths(9), 6u);
++}
++
++// r2 I-1: a test run is held cleared only once every boss row's bit is in the instance's completion mask. Azil despawns
++// for 30 s at evade and dungeon-clear reads her as a corpse, so a wipe at her can read all cleared, and begin the
++// hold, with three bosses done. Stonecore's bosses are bits 0-3 (Corborus, Slabhide, Ozruk, Azil; the dojo's ALL_DONE).
++TEST(DcFinalHoldTest, AWipeAtAzilWithThreeBossesDoneIsNotHeld)
++{
++    std::uint32_t const stonecore = 0b1111;
++    EXPECT_FALSE(DcFinalHold::HeldClear(true, 0b0111, stonecore));
++    EXPECT_FALSE(DcFinalHold::HeldClear(true, 0b1011, stonecore));  // any one boss short
++}
++
++TEST(DcFinalHoldTest, AFullClearIsHeld)
++{
++    std::uint32_t const stonecore = 0b1111;
++    EXPECT_TRUE(DcFinalHold::HeldClear(true, 0b1111, stonecore));
++    EXPECT_TRUE(DcFinalHold::HeldClear(true, 0b110000u | 0b1111u, stonecore));  // bits past the bosses' are not read
++}
++
++// No hold, or no boss bit to read (no Boss row within the mask's 32 bits), is never held.
++TEST(DcFinalHoldTest, NoHoldOrNoBossBitIsNeverHeld)
++{
++    EXPECT_FALSE(DcFinalHold::HeldClear(false, 0b1111, 0b1111));
++    EXPECT_FALSE(DcFinalHold::HeldClear(true, 0b1111, 0u));
++}
+diff --git a/t/TestTestRunVerdict.cpp b/t/TestTestRunVerdict.cpp
+index 65d1116..77cd4da 100644
+--- a/t/TestTestRunVerdict.cpp
++++ b/t/TestTestRunVerdict.cpp
+@@ -454,3 +454,62 @@ TEST(DcTestRunVerdictTest, LongEventWithSequenceBumpsNeverTripsNoProgress)
+         ASSERT_EQ(Classify(o, l), Verdict::Continue) << "t=" << t;
+     }
+ }
++
++// ---- dc 0020's held clear (The Stonecore's test runs, the PM's ruling on #737 r1 M2) ----
++
++// Once its final hold began, a test run is cleared: the death bailout's disable, whatever its reason, and every
++// watchdog the hold trips resolve to Success. A death there is data for C5, not a lost clear.
++TEST(DcTestRunVerdictTest, AHeldClearIsClearedWhateverItsHoldBrings)
++{
++    Observation disabled = Healthy();
++    disabled.heldClear = true;
++    disabled.disableFired = true;
++    disabled.disableAllCleared = false;
++    EXPECT_EQ(Classify(disabled, DefaultLimits()), Verdict::Success);
++    EXPECT_STREQ(DcTestRun::SuccessBy(disabled, Verdict::Success), "allCleared");
++
++    Observation wiped = Healthy();
++    wiped.heldClear = true;
++    wiped.partyWiped = true;
++    wiped.wipedForMs = DefaultLimits().wipeGraceMs;
++    EXPECT_EQ(Classify(wiped, DefaultLimits()), Verdict::Success);
++
++    Observation timers = Healthy();
++    timers.heldClear = true;
++    timers.paused = true;
++    timers.pausedForMs = DefaultLimits().pauseGraceMs;
++    timers.stalled = true;
++    timers.stalledForMs = DefaultLimits().stallGraceMs;
++    timers.sinceProgressMs = DefaultLimits().noProgressMs;
++    timers.elapsedMs = DefaultLimits().overallTimeoutMs;
++    EXPECT_EQ(Classify(timers, DefaultLimits()), Verdict::Success);
++}
++
++// The hold still runs its course, and an operator's stop is still an abort.
++TEST(DcTestRunVerdictTest, AHeldClearStillWaitsAndStillAborts)
++{
++    Observation held = Healthy();
++    held.heldClear = true;
++    EXPECT_EQ(Classify(held, DefaultLimits()), Verdict::Continue);
++    held.partyWiped = true;
++    held.wipedForMs = DefaultLimits().wipeGraceMs - 1;
++    EXPECT_EQ(Classify(held, DefaultLimits()), Verdict::Continue);
++
++    Observation aborted = Healthy();
++    aborted.heldClear = true;
++    aborted.abortRequested = true;
++    EXPECT_EQ(Classify(aborted, DefaultLimits()), Verdict::FailAborted);
++}
++
++// Without the hold nothing is bent: every other run's verdict is as before.
++TEST(DcTestRunVerdictTest, WithoutAHeldClearNothingIsBent)
++{
++    Observation disabled = Healthy();
++    disabled.disableFired = true;
++    EXPECT_EQ(Classify(disabled, DefaultLimits()), Verdict::FailDisabled);
++
++    Observation wiped = Healthy();
++    wiped.partyWiped = true;
++    wiped.wipedForMs = DefaultLimits().wipeGraceMs;
++    EXPECT_EQ(Classify(wiped, DefaultLimits()), Verdict::FailPartyWiped);
++}

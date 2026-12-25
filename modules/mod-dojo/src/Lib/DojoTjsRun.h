@@ -83,6 +83,9 @@ inline constexpr uint64_t StreakGapMs = 1500;
 // C5's Mari windows (A20): Bubble Burst within 7 s of the fourth water, 106062 gone within 2 s of its cast's end.
 inline constexpr uint64_t BurstWindowMs = 7000;
 inline constexpr uint64_t BubbleGoneMs = 2000;
+// Bubble Burst's cast time, and the latest a recast starts after the first start: one cut in the 4 s, then 1 s.
+inline constexpr uint64_t BurstCastMs = 4000;
+inline constexpr uint64_t BurstRecastMs = 5000;
 // C2: Liu comes at the 17th courtyard kill (Minions of Doubt and Lesser Shas).
 inline constexpr uint32_t CourtyardKills = 17;
 
@@ -150,6 +153,11 @@ struct Sample
     std::set<uint64_t> sunsSelectable;
     bool figmentDoubt = false;  // any figment holds Gathering Doubt
     std::array<std::optional<bool>, DoorCount> doors{};  // open; none while the door is not loaded
+    // Each boss's health (percent; Lorewalker's is his foes') and distance from home while he fights, and the living
+    // members: the end line's readings.
+    std::array<std::optional<double>, BossCount> healthPct{};
+    std::array<std::optional<double>, BossCount> homeYards{};
+    std::optional<uint32_t> living;
 };
 
 // A watched spell's hit on a player, from the spell-hit hooks (before armor and absorb). Not HitInfo: the core's
@@ -200,6 +208,8 @@ public:
     void Created(Who who, uint64_t nowMs);  // a creature added to the world
     void Died(Who who, Death const& death, uint64_t nowMs);
     void Credited(uint32_t creditEntry, bool updated);  // the instance's encounter credit (updated: a new bit)
+    // A creature leaving its fight: the core's EvadeReason and how far from home it stood. Kept for a boss's end line.
+    void Evaded(Who who, uint8_t reason, double homeYards);
     // A door's state change, with the bosses' states as the hook sees them (set before the door's update).
     void DoorChanged(uint32_t goEntry, bool open, std::array<uint8_t, BossCount> const& states, uint64_t nowMs);
     // A member's first entry stands: its level and that level's XP to the next. Each entry also says whether the
@@ -223,10 +233,16 @@ private:
     {
         uint64_t engaged = 0;
         std::optional<uint64_t> wiped;  // the party's last member dead
+        // The end line's: the last reading while he fought, and his own evade if he left it by one.
+        std::optional<double> healthPct;
+        std::optional<double> homeYards;
+        std::optional<uint32_t> living;
+        std::optional<uint8_t> evade;
         // Mari
         uint32_t waters = 0;
         std::optional<uint64_t> water4;
         std::optional<uint64_t> burstStart;
+        std::optional<uint64_t> burstLast;  // its latest start: a burst that is cut is cast again
         std::optional<uint64_t> burstEnd;
         std::optional<uint64_t> bubbleGone;
         bool bubble = false;
@@ -321,7 +337,8 @@ private:
     bool Open(Boss boss) const { return open[static_cast<std::size_t>(boss)]; }
     PullCounts& Of(Boss boss) { return counts[static_cast<std::size_t>(boss)]; }
     void Engage(Boss boss, uint64_t nowMs);
-    std::vector<std::string> End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs);
+    std::vector<std::string> End(Boss boss, bool kill, bool partyLeft, Sample const& sample, uint64_t nowMs);
+    static PullEnd EndOf(PullCounts const& c, bool kill, bool partyLeft, std::optional<uint32_t> alive);
     void Read(Sample const& sample, uint64_t nowMs);
     void CloseWave(PullCounts& c);
     void FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs);

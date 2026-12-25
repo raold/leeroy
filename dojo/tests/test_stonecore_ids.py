@@ -16,6 +16,7 @@ LIB_CPP = REPO / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreRun.cpp"
 OBSERVER = REPO / "modules" / "mod-dojo" / "src" / "Runtime" / "DojoStonecoreObserver.cpp"
 SCRIPTS = REPO / "modules" / "mod-leeroy" / "src" / "Dungeons" / "Stonecore"
 DC_0017 = next((REPO / "patches" / "mod-dungeon-clear").glob("0017-*.patch"))
+STRATEGY = next((REPO / "patches" / "mod-playerbots").glob("*-feat-Dungeon-Stonecore-Add-a-strategy-*.patch"))
 
 # Each Lib constant the scripts name: the file and the name it has there.
 SOURCES = {
@@ -110,6 +111,24 @@ class StonecoreIdsTest(unittest.TestCase):
         for spell, (file, script_name) in DAMAGE_SPELLS.items():
             with self.subTest(spell=spell):
                 self.assertEqual(spell, script_value(file, script_name))
+
+    def test_a_shard_is_launched_by_one_spell_and_hits_with_another(self):
+        """The audit's stonecore-1 (PM 2026-12-24): the script casts the missile 79014, which does no damage; 79021
+        does, as the bots' strategy names it. The missile stays the floor's cast and is no hit spell."""
+        constants = lib_constants()
+        impact = int(re.search(r"^\+\s*SPELL_AZIL_SHARD_IMPACT = (\d+),", STRATEGY.read_text(encoding="utf-8"),
+                               re.M).group(1))
+        self.assertEqual(impact, 79021)
+        self.assertEqual(constants.get("ShardDamage"), impact)
+        hits = {resolve(token, constants) for token in table_spells("HitRules")}
+        casts = {resolve(token, constants) for token in table_spells("CastsDone")}
+        missile = script_value("Azil.cpp", "SPELL_SEISMIC_SHARD_MISSLE")
+        for name, spells in (("the Lib", hits), ("the judge", stonecore.HIT_SPELLS)):
+            with self.subTest(hits=name):
+                self.assertIn(impact, spells)
+                self.assertNotIn(missile, spells)
+        self.assertIn(missile, casts)
+        self.assertNotIn(impact, casts)
 
     def test_the_summons_and_hazards_are_stonecore_entries(self):
         """Every entry the run or the observer reads is one the judge knows for the instance."""

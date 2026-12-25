@@ -123,6 +123,7 @@ enum Events : uint32
     EVENT_TIDAL_SURGE_2,
     EVENT_MAKE_OZUMAT_ATTACKABLE,
     EVENT_PURE_WATER,
+    EVENT_RENEW_TIDAL_SURGE,
     EVENT_ENTER_PHASE_TWO,
 
     // Ozumat
@@ -419,6 +420,8 @@ struct npc_ozumat_neptulonAI : public ScriptedAI
                 break;
             case NPC_FACELESS_SAPPER:
                 summon->SetReactState(REACT_PASSIVE);
+                // Never in combat, so the core would give them a third of their health every two seconds.
+                summon->SetRegeneratingHealth(false);
                 summon->SetCorpseDelay(4);
                 if (summon->IsAIEnabled)
                     summon->AI()->DoZoneInCombat();
@@ -433,6 +436,8 @@ struct npc_ozumat_neptulonAI : public ScriptedAI
             case BOSS_OZUMAT:
                 // Not immune to players: his blights must still reach them.
                 summon->SetUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
+                // As the sappers: never in combat.
+                summon->SetRegeneratingHealth(false);
                 break;
             default:
                 break;
@@ -493,6 +498,7 @@ struct npc_ozumat_neptulonAI : public ScriptedAI
                     break;
                 case EVENT_TIDAL_SURGE_2:
                     _instance->DoCastSpellOnPlayers(SPELL_TIDAL_SURGE_2);
+                    _events.ScheduleEvent(EVENT_RENEW_TIDAL_SURGE, 500ms);
                     _events.ScheduleEvent(EVENT_MAKE_OZUMAT_ATTACKABLE, 5s + 500ms);
                     break;
                 case EVENT_MAKE_OZUMAT_ATTACKABLE:
@@ -507,6 +513,10 @@ struct npc_ozumat_neptulonAI : public ScriptedAI
                 case EVENT_PURE_WATER:
                     DoCastAOE(SPELL_PURE_WATER);
                     _events.Repeat(2s + 500ms);
+                    break;
+                case EVENT_RENEW_TIDAL_SURGE:
+                    RenewTidalSurge();
+                    _events.Repeat(500ms);
                     break;
                 case EVENT_ENTER_PHASE_TWO:
                     _events.ScheduleEvent(EVENT_SUMMON_OZUMAT, 3s);
@@ -550,6 +560,20 @@ private:
         _events.ScheduleEvent(EVENT_CAST_LT_EFFECT, 20s, 22s);
         _events.ScheduleEvent(EVENT_APPLY_CASTER_PERIODIC, 5s);
         _events.ScheduleEvent(EVENT_ENTER_PHASE_TWO, 1min + 36s);
+    }
+
+    // For a member raised since he cast it: a death takes the surge off.
+    void RenewTidalSurge()
+    {
+        me->GetMap()->DoForAllPlayers([](Player* player)
+        {
+            if (!player->IsAlive() || player->HasAura(SPELL_TIDAL_SURGE_2))
+                return;
+
+            player->CastSpell(player, SPELL_TIDAL_SURGE_2, true);
+            if (player->HasAura(SPELL_TIDAL_SURGE_2))
+                LOG_INFO("module.leeroy", "tott_surge_renewed player={}", player->GetGUID().GetCounter());
+        });
     }
 
     // Neptulon or the whole group dead: everything goes, and he is back with his gossip 30 seconds later.
@@ -659,6 +683,9 @@ struct npc_ozumat_vicious_mindlasher : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
     }
 

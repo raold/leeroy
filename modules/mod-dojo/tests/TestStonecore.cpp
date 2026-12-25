@@ -154,13 +154,17 @@ std::string ScFormat(nlohmann::json const& c)
         w.backDist = f.at("back_dist").get<float>();
         w.attackable = f.at("attackable") == 1;
         w.killed = f.at("killed") == 1;
+        w.fixtureMaxHp = U(f, "fixture_max_hp");
+        w.fixtureMinHp = U(f, "fixture_min_hp");
+        w.fixtureDied = f.at("fixture_died") == 1;
         return FormatAzilWipeStim(w);
     }
     if (kind == "teleport")
         return FormatTeleportStim(U(f, "members"), U(f, "in_room"), U(f, "last_ms"), f.at("path_yd").get<float>(),
                                   f.at("straight_yd").get<float>());
     if (kind == "step")
-        return FormatStep(f.at("name").get<std::string>(), f.at("step").get<std::string>(), f.at("result") == "ok");
+        return FormatStep(f.at("name").get<std::string>(), f.at("step").get<std::string>(), f.at("result") == "ok",
+                          f.at("forced") == 1);
     return "";
 }
 }  // namespace
@@ -195,7 +199,7 @@ DOJO_TEST(StonecoreNamesEachBossIntroAndHazard)
 DOJO_TEST(StonecoreMechNamesTheJudgesFieldsInOrder)
 {
     static_assert(MechNames.size() == std::size_t(MechId::Count), "a name for every mech field");
-    CHECK_EQ(MechNames.size(), std::size_t(39));
+    CHECK_EQ(MechNames.size(), std::size_t(41));
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::DoneMask)]), std::string("done_mask"));
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::DeadbandS)]), std::string("deadband_s"));
     CHECK_EQ(std::string(MechNames[std::size_t(MechId::ReentriesAzil)]), std::string("reentries_azil"));
@@ -217,7 +221,20 @@ DOJO_TEST(StonecoreMechNamesTheJudgesFieldsInOrder)
     for (std::size_t i = 0; i < MechNames.size(); ++i)
         if (std::optional<Boss> boss = KillOf(static_cast<MechId>(i)))
             ++kills[std::size_t(*boss)];
-    CHECK(kills == (std::array<std::size_t, BossCount>{ 5, 9, 6, 11 }));
+    CHECK(kills == (std::array<std::size_t, BossCount>{ 6, 10, 6, 10 }));
+    // C5's floors are kill fields; Azil's evades are the run's (her pull has ended when the evade is seen).
+    auto const bossOf = [](std::string const& name) -> std::string {
+        for (std::size_t i = 0; i < MechNames.size(); ++i)
+            if (name == MechNames[i])
+            {
+                std::optional<Boss> const boss = KillOf(static_cast<MechId>(i));
+                return boss ? BossName(*boss) : "run";
+            }
+        return "<none>";
+    };
+    CHECK_EQ(bossOf("corb_borers"), std::string("corborus"));
+    CHECK_EQ(bossOf("slab_stalactites"), std::string("slabhide"));
+    CHECK_EQ(bossOf("azil_evades"), std::string("run"));
 }
 
 DOJO_TEST(StonecoreMechWritesNaForAFieldNothingWrote)
@@ -258,6 +275,14 @@ DOJO_TEST(StonecoreMechWritesNaForAFieldNothingWrote)
     CHECK((FormatMech(7, bad) + " ").find(" deadband_s=invalid ") != std::string::npos);
     CHECK(bad.SetRate(MechId::DeadbandS, std::numeric_limits<double>::infinity()));
     CHECK((FormatMech(7, bad) + " ").find(" deadband_s=invalid ") != std::string::npos);
+}
+
+DOJO_TEST(StonecoreStepSaysWhetherAPullOfItWasForced)
+{
+    CHECK_EQ(FormatStep("quickkill", "quickkill-ozruk", true, true),
+             std::string("dojo_sc_step name=quickkill step=quickkill-ozruk result=ok forced=1"));
+    CHECK_EQ(FormatStep("wipe", "wipe-corborus", false, false),
+             std::string("dojo_sc_step name=wipe step=wipe-corborus result=timeout forced=0"));
 }
 
 DOJO_TEST(StonecoreStimulusNaFieldsAreReadAtOneSideOnly)

@@ -4,6 +4,7 @@
 
 #include "DojoDungeon.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -20,6 +21,8 @@ constexpr std::array<char const*, LorewalkerCaseCount> CaseNames = { "suns2", "s
 constexpr std::array<char const*, 3> VariantNames = { "none", "suns", "trial" };
 constexpr std::array<char const*, 3> RoleNames = { "tank", "healer", "dps" };
 constexpr std::array<char const*, 4> BandNames = { "wading", "lower", "dry", "unknown" };
+constexpr std::array<char const*, 5> PullEndNames = { "kill", "wipe", "reset", "lost", "unknown" };
+constexpr std::array<char const*, 5> EvadeNames = { "no_hostiles", "boundary", "sequence", "no_path", "other" };
 
 std::string Ids(std::vector<uint32_t> const& ids)
 {
@@ -65,6 +68,16 @@ std::string FormatFight(FightLine const& line, Variant variant)
     return std::string("dojo_tjs_fight boss=") + BossName(line.boss) + " pull=" + N(line.pull) +
            " result=" + (line.kill ? "kill" : "wipe") + " ms=" + std::to_string(line.ms) +
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond) + " variant=" + VariantName(variant);
+}
+
+std::string FormatEnd(EndLine const& line)
+{
+    return "dojo_tjs_end instance=" + N(line.instance) + " pull=" + N(line.pull) + " boss=" + BossName(line.boss) +
+           " result=" + PullEndNames[static_cast<std::size_t>(line.result)] + " ms=" + std::to_string(line.ms) +
+           " boss_pct=" + (line.bossPct ? Rate(*line.bossPct) : "na") +
+           " alive=" + (line.alive ? N(*line.alive) : "na") +
+           " home_yd=" + (line.homeYards ? Rate(*line.homeYards) : "na") + " evade=" +
+           (line.evade ? EvadeNames[std::min<std::size_t>(*line.evade, EvadeNames.size() - 1)] : "none");
 }
 
 std::string FormatHit(Hit const& h)
@@ -161,10 +174,14 @@ std::string FormatLorewalkerWipeStim(LorewalkerWipe const& w)
     return line;
 }
 
-std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts)
+std::string FormatS7aStim(uint32_t stack10Ms, uint32_t ultimateMs, uint32_t intensityAfter, uint32_t ultimateCasts,
+                          bool ultimateAura, std::optional<bool> intensityOn, uint32_t blowsLanded,
+                          std::optional<uint32_t> sinceBlowMs)
 {
     return "dojo_tjs_stim name=s7 s7_part=a stack10_ms=" + N(stack10Ms) + " ultimate_ms=" + N(ultimateMs) +
-           " intensity_after=" + N(intensityAfter) + " ultimate_casts=" + N(ultimateCasts);
+           " intensity_after=" + N(intensityAfter) + " ultimate_casts=" + N(ultimateCasts) +
+           " ultimate_aura=" + Bit(ultimateAura) + " intensity_on=" + (intensityOn ? Bit(*intensityOn) : "na") +
+           " blows_landed=" + N(blowsLanded) + " since_blow_ms=" + (sinceBlowMs ? N(*sinceBlowMs) : "na");
 }
 
 std::string FormatS7bStim(uint32_t releaseHeals, uint32_t figmentDeadMs)

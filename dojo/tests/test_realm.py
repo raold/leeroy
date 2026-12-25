@@ -254,6 +254,21 @@ class RulesTest(unittest.TestCase):
             for key, entry in spec["training"].items():
                 self.assertTrue(entry["why"], key)
 
+    def test_no_training_world_opens_the_bot_command_port_or_ends_itself_when_resumed(self):
+        """Playerbots' command server listens on every address at 8888 unless the port is 0, and worlds would share it;
+        a MaxCoreStuckTime other than 0 lets a suspended world end itself on resuming. Rendered from a .dist that says
+        otherwise, so the values come from the rules alone, with every overlay as without one."""
+        pinned = (("worldserver.conf", "MaxCoreStuckTime", "60"),
+                  ("modules/playerbots.conf", "Playerbots.CommandServerPort", "8888"))
+        overlays = json.loads(RULES.read_text(encoding="utf-8"))["overlays"]
+        for overlay in (None, *overlays):
+            rules = conf.load_rules(RULES, overlay)
+            for name, key, other in pinned:
+                with self.subTest(overlay=overlay, key=key):
+                    dist = f"{key} = {other}\n"
+                    wanted = {k: v for k, v in rules[name].training.items() if k == key}
+                    self.assertEqual(conf.parse(conf.render(dist, wanted))[key], "0")
+
     def overlay_rules(self, overlays) -> Path:
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
