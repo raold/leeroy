@@ -1355,12 +1355,14 @@ class LateFightFloorTest(unittest.TestCase):
         cases += [("C8", boss, lost(boss)) for boss in BOSSES[:3]]
         cases += [("C8", "azil", dict(skip=("azil",), mech=False, extra=(line,), **crash)) for line in
                   ("dojo_sc_loot boss=azil", "dojo_sc_reentry boss=azil")]
+        at_him = dict(skip=BOSSES, wipes=("corborus",))
+        cases.append(("C8", "corborus", dict(at_him, mech=False, **crash)))  # behind him by Slabhide's intro alone
         for name, boss, over in cases:
             with self.subTest(name=name, boss=boss, over=over):
                 gate = judged(a=set_a(replace={4: over}))[name]
                 self.assertEqual(gate.verdict, "no data", gate.detail)
         for name, over in (("C3", dict(rest, wipes=("slabhide",))), ("C8", dict(skip=("azil",), wipes=("azil",))),
-                           ("C3", rest), ("C8", rest)):
+                           ("C3", rest), ("C8", rest), ("C8", dict(at_him, intros=INTROS[:3]))):
             with self.subTest(name=name, over=over):
                 gate = judged(a=set_a(replace={4: dict(over, mech=False, **crash)}))[name]
                 self.assertEqual(gate.verdict, "pass", gate.detail)
