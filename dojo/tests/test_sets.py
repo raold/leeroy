@@ -1043,6 +1043,58 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([r.manual for r in j["a"]], [False, True, False])
         self.assertGreaterEqual(self.clock.now - 1000.0, sets.HARD_CAP_S)
 
+    def one(self, until=lambda plan, run: None, seed=1, **on):
+        """One run of set A by run_one itself, as a caller with a hook of its own has it, in a world that is up."""
+        self.start(self.layout)
+        return sets.run_one(lambda: self.ra(self.layout), self.layout, self.table, SPECS[0], seed, lambda _: None,
+                            until=until, **on)
+
+    def test_every_way_a_launched_run_ends_is_told_apart(self):
+        """The table of #815's review (I2): the hook's end had no name, and without a record it read as a crash."""
+        def ends(until=lambda plan, run: None, **modes):
+            self.dc = FakeDc(self, **{key: modes[key] for key in ("crash", "hang") if key in modes})
+            self.dc.slow_stop = modes.get("slow_stop", set())
+            got = self.one(until)
+            return (got["ended"], got["record"] is not None, got["manual"], got["crashed"], got["world_gone"])
+        hook = lambda plan, run: "seen enough"  # noqa: E731
+        for name, got, want in (
+                ("a normal end", ends(), (None, True, False, False, False)),
+                ("the hook, with a record", ends(hook, hang={1}), ("seen enough", True, False, False, False)),
+                ("the hook, without one", ends(hook, hang={1}, slow_stop={"tp-1"}),
+                 ("seen enough", False, False, True, False)),
+                ("the cap", ends(hang={1}), (None, True, True, False, False)),
+                ("a crash", ends(crash={1}), (None, False, False, True, True))):
+            with self.subTest(name):
+                self.assertEqual(got, want)
+
+    def test_the_caller_knows_the_hook_s_reason_before_the_stop(self):
+        self.dc.hang, told = {1}, []
+        self.one(lambda plan, run: f"{plan} {run} is over", on_stop=lambda plan: told.append("the cap"),
+                 on_end=lambda plan, why: told.append((plan, why, [t for t in self.dc.sent if " stop " in t])))
+        self.assertEqual(told, [("tp-1", "tp-1 tr-tp-1 is over", [])])
+        self.assertIn(".dc test plan stop tp-1", self.dc.sent)
+
+    def test_the_cap_is_no_end_of_the_hook_s(self):
+        self.dc.hang, told = {1}, []
+        self.one(on_stop=lambda plan: told.append(plan), on_end=lambda plan, why: told.append("the hook"))
+        self.assertEqual(told, ["tp-1"])
+
+    def test_the_hook_is_asked_of_a_launched_run_only_and_never_of_one_that_is_over(self):
+        asked = []
+        self.dc.late = {1: 3}
+        self.one(lambda plan, run: asked.append((plan, run, self.dc.plans["tp-1"]["polls"])))
+        self.assertEqual(asked, [("tp-1", "tr-tp-1", 0), ("tp-1", "tr-tp-1", 1)])
+
+    def test_a_hook_that_raises_leaves_the_plan_to_its_caller(self):
+        self.dc.hang = {1}
+
+        def broken(plan, run):
+            raise ValueError("torn line")
+        with self.assertRaisesRegex(ValueError, "torn line"):
+            self.one(broken)
+        self.assertEqual([t for t in self.dc.sent if " stop " in t], [])
+        self.assertTrue(self.running)
+
     def test_a_crash_fails_its_run_and_the_next_boot_resumes_at_the_next_seed(self):
         self.dc.crash = {2}
         report = self.run_sets()

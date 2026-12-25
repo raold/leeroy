@@ -337,6 +337,27 @@ class RunTest(SessionTest):
         self.scenarios(only=("R1",))
         self.assertEqual(self.realm.sent[0], ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1")
 
+    def test_why_a_run_was_ended_is_kept_before_its_plan_is_stopped(self):
+        """#815's review, I2: a runner that dies in the stop must not leave a run that looks like a crash."""
+        command, kept = self.realm.command, []
+
+        def on_stop(text):
+            if text.startswith(".dc test plan stop "):
+                [out] = [d for d in (self.root / "data/runs").iterdir() if "-patrolrez-" in d.name]
+                kept.append(json.loads((out / "state.json").read_text(encoding="utf-8"))["runs"][-1].get("ended"))
+            return command(text)
+        self.realm.command = on_stop
+        report = self.scenarios(only=("R1",))
+        self.assertEqual(kept[0], "R1 is over")
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["runs"][0]["ended"], "R1 is over")
+
+    def test_a_line_the_hook_cannot_read_ends_the_world_with_its_plan(self):
+        with patch.object(patrolrez_run, "_case_over", side_effect=ValueError("torn line")):
+            report = self.scenarios(only=("R1",))
+        self.assertIn("torn line", report["error"])
+        self.assertEqual((self.running, report["ok"]), (False, False))
+
     def test_its_folder_is_no_set_and_no_stimulus_and_the_guard_can_read_it(self):
         out = Path(self.scenarios(only=("R1",))["out"])
         self.assertRegex(out.name, r"^\d{8}_\d{6}-patrolrez-")
