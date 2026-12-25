@@ -670,10 +670,14 @@ def _fought(part: Part, entry: dict, found: Try, mine: list[str], ends: list[dic
         # Rom'ogg's run is stopped at his end line, before dungeon-clear need have counted him
         if record and part.later and not record.get("bossesKilled"):
             found.look.append("he died, and dungeon-clear's record counts no boss killed")
+        elif record.get("result") in ("wipe", "disabled") and part.label in cause(record.get("failReason") or ""):
+            found.look.append("he died, and dungeon-clear's record blames him for the party's death")
     elif end["result"] != "wipe":
         found.look.append("nobody read who was alive as the pull ended")
     elif end["alive"] != 0:
         found.look.append(f"a wipe with {_say(end['alive'])} alive")
+    if record.get("bossesKilled") and not any(e["result"] == "kill" for e in ends):
+        found.look.append("dungeon-clear's record counts a boss killed, and no line says that he died")
     if not record and not entry.get("gone"):
         found.look.append("the run has no record of its own")
     times = [0, *(s["ms"] for s in readings), end["ms"]]

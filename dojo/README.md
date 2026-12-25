@@ -2278,8 +2278,8 @@ In order, and by the names `--only` takes (repeat it for several):
   check, and starts a new world only when that fails. A "no" to one of the three questions is a fail, whatever else is
   wrong with the run. A check that reads "no data" may run once more in the same folder, by `diag --resume <dir>
   --follow-again` and never by itself; the report lists both. A pass or a fail is final, and a second "no data" stays
-  open for a person. A lost line that says the landing stayed shut can't be noticed when the log also says that it was
-  opened.
+  open for a person. Two lost lines can't be noticed: one that says the landing stayed shut, when the log also says that
+  it was opened, and one that says the first path was not complete, when a later path was.
 - `corla`, `karsh`, `beauty`, `obsidius`: dungeon-clear's later starts `brc-corla`, `brc-karsh`, `brc-beauty` and
   `brc-obsidius`, which only a build that has them can run.
 
@@ -2291,15 +2291,15 @@ same fault 1, when two harness faults come in a row, or when two parties in a ro
 then the start point may be bad, and a person decides. No ruling lifts an early stop, and `--resume` starts nothing
 more for him.
 
-The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server
-went down, or a script logged an error). For the rest it gives the evidence: a boss who left the fight with members
-alive, a kill with nobody left alive or where nobody read who was, a kill dungeon-clear did not count, a pull whose run
-has no record, a mechanic that never came, more than 15 s without a state line. A lost fight alone is never a fault. A
-harness fault says nothing about the dungeon: a setup that failed, a run that was cut off, aborted or stopped at the
-runner's own limit before a pull, a pull at Obsidius without Raz, no stage line at a later start, or lines and a record
-that don't show what the run was. A stage line in a run from the entrance stops the whole session. A mob that fought
-already as a pull began is named by entry and spawn, and changes nothing in what the try counts as; a group that was
-dead by then leaves no line.
+The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server went
+down, or a script logged an error). For the rest it gives the evidence: a boss who left the fight with members alive, a
+kill with nobody left alive or where nobody read who was, a pull that its run's record contradicts (it counts no kill,
+or one that no line shows, or blames him for a wipe), a pull whose run has no record, a mechanic that never came, more
+than 15 s without a state line. A lost fight alone is never a fault. A harness fault says nothing about the dungeon: a
+setup that failed, a run that was cut off, aborted or stopped at the runner's own limit before a pull, a pull at
+Obsidius without Raz, no stage line at a later start, or lines and a record that don't show what the run was. A stage
+line in a run from the entrance stops the whole session. A mob that fought already as a pull began is named by entry and
+spawn, and changes nothing in what the try counts as; a group that was dead by then leaves no line.
 
 The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
 lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
@@ -2312,8 +2312,9 @@ While a try is "to look at", the report gives the range ("kills 1 to 3 of 5"). P
 run's folder, with the plan and seed the report names, and run `realm --layout <layout> diag --report <dir>`. It starts
 nothing and asks no realm; `--resume` reads the rulings too.
 `ruling` is `kill`, `lost` or `none` (it counts neither way), and an entry that fits no open try is refused. Only a kill
-that the lines show can be ruled a kill, and only without a fault of any kind. The report shows such a try as ruled,
-with the reason, and a fault stays to be fixed:
+that the lines show can be ruled a kill, and only without a fault of any kind. A harness fault that a person ruled
+`none` counts as neither a kill nor a loss, the next seed runs, and "The sets wait: no" still needs three kills at every
+boss. The report shows such a try as ruled, with the reason, and a fault 1 or 5 stays to be fixed:
 
 ```json
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
