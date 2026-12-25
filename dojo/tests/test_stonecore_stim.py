@@ -473,7 +473,7 @@ class StonecoreRunTest(unittest.TestCase):
         report = self.report()
         self.assertFalse(report["ok"])
         self.assertIn("no instance to restart into", report["error"])
-        self.assertEqual(self.starts(), self.ORDER[:9])
+        self.assertEqual(self.starts(), self.ORDER[:10])
         self.assertEqual([c[0] for c in self.calls].count("start"), 1)
 
     def test_a_teleporter_that_never_moved_the_fixture_fails_c7(self):

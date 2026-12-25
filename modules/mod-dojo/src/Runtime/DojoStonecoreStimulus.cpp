@@ -2,7 +2,7 @@
 #include "DojoStonecoreStimulus.h"
 #if DOJO_TRAINING_BUILD
 #if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE
-// The Stonecore gate's stimuli (Task 9: S1-S4 and S6-S8, task9-stim-design.md and the PM's rulings of 2026-12-23), each
+// The Stonecore gate's stimuli (Task 9: S1-S4 and S6-S9, task9-stim-design.md and the PM's rulings of 2026-12-23), each
 // run by the human fixture, Dojomaster, in a normal instance of map 725 under mod-leeroy's instance script, driven from
 // the world thread one tick at a time along its plan (DojoStonecoreStim.h's PlanOf):
 //   quickkill     S3: one boss killed two seconds into its pull, each of its PlayerAuras on the fixture at the kill,
@@ -10,6 +10,8 @@
 //   wipe          S1 (Corborus) and S2 (Slabhide): the fixture killed by the boss WipeAfterMs into the pull, then the
 //                 watch: the boss back, the copies alive at each summon (R10) and each second, S2's walls; then a kill.
 //   azil-wipe     S8: the fixture killed by Azil 20 s into her phase 2, her followers gone, her back as a row; a kill.
+//   azil-evade    S9: the fixture moved to the entrance EvadeAfterMs into Azil's pull and, once there with her still in
+//                 her fight, taken out of combat: her evade as the observer counts it, her back as a row; no kill.
 //   softlock      S7: into 6070's box before Corborus's intro, its trigger, the hold, then the clear in order.
 //   restart-prep  S4: the event played to its point, then the fixture logged out inside.
 //   restart       S4: after the worldserver restarted, back in that instance, read once settled.
@@ -25,6 +27,7 @@
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
 #include "DojoStonecore.h"
+#include "DojoStonecoreObserver.h"
 #include "DojoStonecoreStim.h"
 #include "DojoTottStim.h"
 #include "LeeroyStonecorePolicy.h"
@@ -94,6 +97,7 @@ constexpr uint64 AttackableWaitMs = 10000;    // a settled boss still not attack
 constexpr uint64 ForceAfterMs = 3000;         // a pull nobody answered by proximity is forced
 constexpr uint64 EngageWaitMs = 10000;        // the boss in its fight after the pull
 constexpr uint64 WipeAfterMs = 5000;          // S1 and S2: the fixture dies this long into the pull (recorded)
+constexpr uint64 EvadeAfterMs = 5000;         // S9: he goes this long into the pull, before her curse at 6 s
 constexpr uint64 WallsClosedMs = 6000;        // S2: C3's bar, both walls shut within 6 s of her engage (r2 N-3)
 constexpr uint64 Phase2WaitMs = 60000;        // Azil's phase 2 begins 35-36 s into her fight (SchedulePhaseOne)
 constexpr uint64 ReadWaitMs = 20000;          // S4: the boss the instance summons at the fixture's entry
@@ -382,9 +386,9 @@ struct Trial
     ObjectGuid bossGuid;
     // S3
     D::QuickKill kill;
-    // S1, S2 and S8
-    bool wiped = false, goneSeen = false, backAttackable = false;
-    uint64 wipedMs = 0, lastSampleMs = 0;
+    // S1, S2 and S8; S9 shares the return
+    bool wiped = false, goneSeen = false, backAttackable = false, backFull = false;
+    uint64 wipedMs = 0, leftMs = 0, lastSampleMs = 0;
     std::optional<uint64> backMs, wallsOpenMs, followersGoneMs, furyMs;
     float backDist = 0.0f;
     uint32 aliveMax = 0, intoP2Ms = 0, followersAtWipe = 0;
@@ -489,8 +493,8 @@ struct Trial
         bossGuid.Clear();
         clock = S::PhaseClock();
         kill = D::QuickKill();
-        wiped = goneSeen = backAttackable = false;
-        wipedMs = lastSampleMs = 0;
+        wiped = goneSeen = backAttackable = backFull = false;
+        wipedMs = leftMs = lastSampleMs = 0;
         backMs.reset(); wallsOpenMs.reset(); followersGoneMs.reset(); furyMs.reset();
         backDist = 0.0f;
         aliveMax = intoP2Ms = followersAtWipe = 0;
@@ -550,6 +554,9 @@ struct Trial
         else if (state == "phase2") Phase2(player, map);
         else if (state == "into_p2") IntoPhase2(player, map);
         else if (state == "azil_back") AzilBack(player, map);
+        else if (state == "evade_hold") EvadeHold(player, map);
+        else if (state == "leave") Leave(player, map);
+        else if (state == "evade_back") EvadeBack(player, map);
         else if (state == "box") Box(player);
         else if (state == "hold") Hold(player);
         else if (state == "prep_done") PrepDone(player, map);
@@ -662,7 +669,8 @@ struct Trial
             case S::Step::Clear:
             case S::Step::QuickKill:
             case S::Step::Wipe:
-            case S::Step::AzilWipe: Phase("settle"); break;
+            case S::Step::AzilWipe:
+            case S::Step::AzilEvade: Phase("settle"); break;
             case S::Step::Box: Phase("box"); break;
             case S::Step::Prep: Phase("prep_done"); break;
             case S::Step::Read: Phase("read"); break;
@@ -738,8 +746,8 @@ struct Trial
             fixture.Sample(player->IsAlive() ? player->GetHealth() : 0, player->GetMaxHealth());
     }
 
-    // The fixture dead in a phase S8 shares. Before S8's own wipe that is the stimulus's own fault: its line says so,
-    // with the whole watch for what it never saw, and the stimulus still fails.
+    // The fixture dead in a phase S8 and S9 share. Before S8's own wipe, and anywhere in S9, that is the stimulus's own
+    // fault: its line says so, with the whole watch for what it never saw, and the stimulus still fails.
     void Died(std::string_view why)
     {
         if (Current().step == S::Step::AzilWipe && !wiped)
@@ -747,6 +755,8 @@ struct Trial
             intoP2Ms = furyMs ? uint32(elapsed - *furyMs) : 0;
             WipeLine(false);
         }
+        if (Current().step == S::Step::AzilEvade)
+            EvadeLine(false);
         Fail(why);
     }
 
@@ -1005,6 +1015,9 @@ struct Trial
             case S::Step::AzilWipe:
                 Phase(wiped ? "blow" : "phase2");
                 break;
+            case S::Step::AzilEvade:
+                Phase("evade_hold");
+                break;
             default:
                 Phase("blow");
                 break;
@@ -1162,7 +1175,7 @@ struct Trial
     }
 
     // A wipe's fixture, dead by the boss, moved out of its reach to the entrance before it stands up, so its return
-    // pulls nothing.
+    // pulls nothing. S9's goes there alive.
     void Away(Player* player)
     {
         AreaTriggerTeleport const* entrance = sObjectMgr->GetAreaTriggerTeleport(EntranceTrigger);
@@ -1181,8 +1194,9 @@ struct Trial
         player->SetFullHealth();
     }
 
-    // The boss's return after a wipe: once no living copy was seen (the old one gone, despawned or dead), the first
-    // living copy is back, read at that tick: its time after the wipe, its distance from its spot, whether attackable.
+    // The boss's return after a wipe or S9's evade: once no living copy was seen (the old one gone, despawned or dead),
+    // the first living copy is back, read at that tick: its time since, its distance from its spot, whether it is
+    // attackable and unhurt.
     void Back(Map* map, uint64 since)
     {
         if (backMs)
@@ -1198,6 +1212,7 @@ struct Trial
         backMs = since;
         backDist = boss->GetExactDist(Spot(Current().boss));
         backAttackable = Attackable(boss);
+        backFull = boss->IsFullHealth();
         facts["back_new_guid"] = boss->GetGUID() != bossGuid;
     }
 
@@ -1340,6 +1355,80 @@ struct Trial
         Phase("settle");
     }
 
+    // S9: EvadeAfterMs into her pull he goes. Leaving takes two phases, so that the move can't be what resets her.
+    void EvadeHold(Player* player, Map* map)
+    {
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
+        if (!AzilHeld(player, map))
+            return;
+        player->SetFullHealth();
+        if (First())
+        {
+            clock.Begin(elapsed);
+            return;
+        }
+        clock.Tick(elapsed);
+        if (clock.GivenUp(EvadeAfterMs))
+            Phase("leave");
+    }
+
+    // S9: to the entrance by a near teleport, which keeps his combat (a dungeon's creature keeps its target at any
+    // distance). Arrived, with her still in her fight, his combat ends: that takes him off her threat list and touches
+    // nothing else of hers, and her next update finds nobody to fight, as when a last player gets away alive. Her auras
+    // go first: a tick of one could take him back into her fight.
+    void Leave(Player* player, Map* map)
+    {
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
+        if (!AzilHeld(player, map))
+            return;
+        player->SetFullHealth();
+        if (First())
+        {
+            Away(player);
+            return;
+        }
+        for (uint32 spell : L::PlayerAuras(BossData(Boss::Azil)))
+            player->RemoveAurasDueToSpell(spell);
+        facts["left_after_engage_ms"] = elapsed - engagedMs;
+        player->CombatStop(true);
+        leftMs = elapsed;
+        Phase("evade_back");
+    }
+
+    // S9's watch, BackWatchMs from his leaving: her despawn, then her return as a row (Back). She is left there.
+    void EvadeBack(Player* player, Map* map)
+    {
+        if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
+        player->SetFullHealth();
+        uint64 const since = elapsed - leftMs;
+        Back(map, since);
+        if (since < S::BackWatchMs)
+            return;
+        if (!backMs)
+        {
+            Note("azil_never_back");
+            Step(false);
+            EvadeLine(true);
+            Phase("cleanup");
+            return;
+        }
+        EvadeLine(true);
+        StepDone();
+    }
+
+    // S9's line; a return never seen reads the whole watch.
+    void EvadeLine(bool fixtureAlive)
+    {
+        C::AzilEvadeStim e;
+        e.evades = C::AzilEvadesSoFar(instance);
+        e.fixtureAlive = fixtureAlive;
+        e.backMs = backMs ? uint32(*backMs) : uint32(S::BackWatchMs);
+        e.backDist = backDist;
+        e.attackable = backAttackable;
+        e.backFull = backFull;
+        Line(C::FormatAzilEvadeStim(e));
+    }
+
     // The wipes' line, with what the watch read (a reading it never saw reads the whole watch: long, never short).
     void WipeLine(bool killed)
     {
@@ -1358,6 +1447,7 @@ struct Trial
             w.fixtureMaxHp = fixture.MaxHp();
             w.fixtureMinHp = fixture.MinHp();
             w.fixtureDied = fixture.Died();
+            w.evades = C::AzilEvadesSoFar(instance);
             Line(C::FormatAzilWipeStim(w));
             return;
         }

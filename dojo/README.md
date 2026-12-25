@@ -2306,14 +2306,15 @@ other's entry (0 for a player), her threat list's size and Yu'lon's combat. Repo
 
 ### Stonecore gate: the stimuli
 
-`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S8 (G8, G9, G11, C2b, C5b and C7)
+`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S9 (G8, G9, G11, C2b, C5b and C7)
 through the same runner (`stonecore_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off
 (its `instance_stonecore` is registered whatever `Leeroy.Enable` says), the human fixture Dojomaster with its GM mode
 off (the wipe check counts every player but game masters), and three playerbots from RNDBOTDOJO for S6 only. Each boot
 reads the live realm twice, 5 min apart, before it starts. Three boots:
 
 - `first/`: `quickkill` for each boss (S3), `wipe` for `corborus` and `slabhide` (S1, S2), `azil-wipe` (S8),
-  `softlock` (S7), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after Corborus's intro;
+  `softlock` (S7), `azil-evade` (S9), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after
+  Corborus's intro;
 - `corborus-restart/`: `restart <instance>` into that instance (S4), then `restart-prep slabhide`;
 - `slabhide-restart/`: `restart <instance>`, then `teleport` (S6).
 
@@ -2343,7 +2344,15 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   reads her followers' going and her return before her kill. The stimulus refills the fixture every tick, so the line
   says what a tick took from him: `fixture_max_hp` at the start, `fixture_min_hp`, his lowest before the wipe, and
   `fixture_died=1` if he died before it. That is the stimulus's own fault: the line reads nothing, C5b is no data, and
-  the stimulus fails as `fixture_died`.
+  the stimulus fails as `fixture_died`. `evades` is the observer's count of her evades so far (C9's `azil_evades`): 0 is
+  expected, since a full party death is no evade.
+- S9: shows that C9's count can rise; no gate reads it yet. 5 s into Azil's pull the fixture goes to the entrance by a
+  near teleport, which keeps his combat. Once there, she must still be in her fight: if she isn't, the stimulus fails by
+  name and writes no line, so the move is never what resets her. Then his combat ends, and at her next update she evades
+  for want of anybody to fight. The line has `evades` (1 expected, `na` when the observer has no open run), then her
+  return within 60 s: `back_ms` since he left, `back_dist` from her spot, `attackable` and `back_full` (full health).
+  She is not killed. `fixture_alive=0` means he died on the way: nothing else on the line is read, and the stimulus
+  fails as `fixture_died`.
 - S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and they stand 30 yd of
   navmesh path from him toward Millhouse's first spot (the way in; a real path only, never a straight-line fallback),
   outside 30002's box, facing him (no such spot: `party_behind_unreachable`). He takes teleporter 30002 as a client does
@@ -2353,6 +2362,13 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
 `stonecore.stimulus_gates` judges the lines. Reports go under `<data>/runs/*-sc-stim-*/`.
+
+The mech line's `azil_followers_max` and `azil_wells_max` show that C5's count of Azil's summons can rise: the most of
+her summoned followers (42428) and Gravity Wells (42499) alive at one sample of her kill pull, from the list C5 reads
+5 s after her kill; `na` without that kill. No gate reads them yet. The observer samples every 200 ms on average, each
+on a whole world pass, so a stalled world leaves a longer gap. What comes and goes between two samples is not counted:
+both numbers are lower bounds. A well stands for 20 s, or until the followers it kills have shrunk it away and 1 s more,
+so while Azil lives a sample misses one only when the world stalls for a second or longer.
 
 ## Playerbots integration tests
 

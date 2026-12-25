@@ -187,6 +187,9 @@ STIM = {
     "azil-wipe": {"into_p2_ms": "count", "followers_at_wipe": "count", "followers_gone_ms": "count", "back_ms": "count",
                   "back_dist": "rate", "attackable": "flag", "killed": "flag", "fixture_max_hp": "count",
                   "fixture_min_hp": "count", "fixture_died": "flag"},
+    # S9 has no gate yet: its evades show that azil_evades, C9's count, can rise (gate rule H).
+    "azil-evade": {"evades": "count|na", "fixture_alive": "flag", "back_ms": "count", "back_dist": "rate",
+                   "attackable": "flag", "back_full": "flag"},
     "teleport": {"members": "count", "in_room": "count", "last_ms": "count", "path_yd": "rate", "straight_yd": "rate"},
 }
 
