@@ -1,4 +1,5 @@
 """Exercise the actual PowerShell build admission against real dirty git trees."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,27 @@ HELPER = Path(__file__).resolve().parents[2] / "scripts/dojo/source-state.ps1"
 
 @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is required for the Windows build helper")
 class CleanBuildTest(unittest.TestCase):
+    def test_the_receipt_names_each_compiler_that_ran_once(self):
+        """A Visual Studio update changes the binary of the same commits. The paths come from the build's own processes,
+        and one that is gone by then has no version."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "cl.exe").write_text("no real compiler", encoding="utf-8")
+            here, gone = str(root / "cl.exe"), str(root / "gone.exe")
+            script = root / "check.ps1"
+            script.write_text("param($Helper, $Here, $Gone)\nSet-StrictMode -Version 3.0\n. $Helper\n"
+                              "@{ none = Get-DojoCompilers @()\n"
+                              "   seen = Get-DojoCompilers @($Gone, $null, $Here, '', $Here) } |\n"
+                              "    ConvertTo-Json -Depth 3\n", encoding="utf-8")
+            result = subprocess.run(["pwsh", "-NoProfile", "-File", str(script), str(HELPER), here, gone],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout), dict(none=[], seen=[
+                dict(path=path.replace("\\", "/"), version=None) for path in (here, gone)]))
+        build = (HELPER.parent / "build.ps1").read_text(encoding="utf-8")
+        self.assertRegex(build, r"\n    compilers += Get-DojoCompilers @\(\$compilers\)\n")
+        self.assertRegex(build, r"Name -eq 'cl\.exe'\) \{[^}]*\$compilers\.Add\(\$c\.ExecutablePath\)")
+
     def test_dirty_build_then_revert_cannot_borrow_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

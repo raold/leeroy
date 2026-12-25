@@ -167,6 +167,7 @@ class PreflightTest(unittest.TestCase):
             write(cls.dojo_module / rel, text)
         (source / "dojo" / "leeroy_dojo").mkdir(parents=True)
         write(source / "scripts" / "dojo" / "training-rules.json", RULES.read_text(encoding="utf-8"))
+        make_repo(source, {})
         cls.core = t / "core"
         cls.pb = t / "pb"
         git(t, "clone", "-q", str(cls.live_core), str(cls.core))
@@ -420,6 +421,53 @@ class PreflightTest(unittest.TestCase):
         finally:
             unlink_dir(inside)
         self.assertEqual((code, self.failures(report)), (0, {}), "a link within the isolated checkouts is fine")
+
+    @contextlib.contextmanager
+    def ignored(self, **files):
+        """Files that git ignores in their checkout, by its root's name: each `hidden*` and all of a tmp/."""
+        with contextlib.ExitStack() as stack:
+            for name, paths in files.items():
+                root = dict(core=self.core, playerbots=self.pb, source=self.source)[name]
+                stack.enter_context(self.with_file(root / ".git/info/exclude", "hidden*\ntmp/\n"))
+                for path in paths:
+                    stack.enter_context(self.with_file(root / path, "x\n"))
+                self.assertNotRegex(git(root, "status", "--porcelain"), "hidden|tmp")
+            yield
+
+    def test_rejects_an_ignored_file_where_the_build_reads(self):
+        """`git status` is silent about it, so the checkout counts as clean, and the build takes it all the same:
+        AzerothCore ignores src/server/scripts/Custom/* and conf/* (2026-12-24)."""
+        files = dict(core=("src/server/scripts/Custom/hidden.cpp", "conf/hidden.cmake", "deps/lib/hidden.h.in",
+                           "hidden.cmake"),
+                     playerbots=("src/Bot/tmp/any.ending", "conf/hidden.conf.dist"),
+                     source=("modules/mod-dojo/src/Lib/hidden.inl", "modules/mod-dojo/deps/hidden.hpp"))
+        with self.ignored(**files):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual(code, 1, output)
+        failures = self.failures(report)
+        self.assertEqual(set(failures), {f"ignored {name}" for name in files}, output)
+        for name, paths in files.items():
+            for path in paths:
+                self.assertIn(path, failures[f"ignored {name}"])
+
+    def test_accepts_ignored_files_the_build_never_reads(self):
+        """What a refused patch, a merge or Python leaves beside the sources, and anything elsewhere."""
+        with self.ignored(core=("src/server/hidden.cpp.rej", "src/server/hidden.cpp.orig", "var/hidden.cpp"),
+                          playerbots=("src/Bot/hidden.h.rej", "data/hidden.cpp"),
+                          source=("modules/mod-dojo/src/__pycache__/hidden.pyc", "modules/mod-dojo/tests/hidden.cpp",
+                                  "dojo/hidden.py")):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual((code, self.failures(report)), (0, {}), output)
+
+    def test_rejects_a_checkout_whose_ignored_files_git_cannot_list(self):
+        repo = self.source / ".git"
+        repo.rename(self.source / "git-away")
+        try:
+            code, report, output = self.run_preflight(self.layout)
+        finally:
+            (self.source / "git-away").rename(repo)
+        self.assertEqual(code, 1, output)
+        self.assertIn("git cannot list", self.failures(report).get("ignored source", ""), output)
 
     def test_rejects_module_files_that_do_not_follow_the_folder_name(self):
         """CLAUDE.md build trap 1: CMake includes only <dir>/<dir>.cmake and the loader calls Add<dir>Scripts(), so a
