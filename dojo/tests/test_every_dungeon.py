@@ -786,6 +786,12 @@ def held_maps(patches) -> set[int]:
     return {int(n) for n in re.findall(r"\d+", lists[-1])} if lists else set()
 
 
+def late_reads(source: str, boss: str) -> list[str]:
+    """The fields of a judge that are read some seconds after this boss's kill, by their names."""
+    name = rf"(?:{boss}|\{{\w+\}})"
+    return re.findall(rf"\b\w+_\d+s_{name}(?!\w)|(?<!\w){name}_(?:\w+_)?\d+s\b", source)
+
+
 class LastKillTest(unittest.TestCase):
     def test_a_judge_that_reads_after_the_last_kill_has_its_map_held(self):
         held = held_maps(path.read_text(encoding="utf-8") for path in sorted(CLEAR_PATCHES.glob("*.patch")))
@@ -794,13 +800,19 @@ class LastKillTest(unittest.TestCase):
             with self.subTest(name):
                 module = importlib.import_module(f"leeroy_dojo.realm.{name}")
                 source = (REALM / f"{name}.py").read_text(encoding="utf-8")
-                late = re.findall(rf"\b\w+_\d+s_{module.BOSSES[-1]}\b", source)
+                late = late_reads(source, module.BOSSES[-1])
                 if name in NOTHING_AFTER:
                     self.assertEqual(late, [], "read seconds after the last boss's kill")
                     self.assertNotIn(getattr(module, "MAP", None), held, "needs no entry here")
                 else:
                     self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
         self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+
+    def test_a_late_reading_is_known_however_its_name_is_written(self):
+        for name in ('"summons_alive_5s_sha"', 'f"summons_alive_5s_{b}"', '"sha_alive_5s"', 'f"{boss}_alive_10s"'):
+            self.assertEqual(len(late_reads(f"key = {name}", "sha")), 1, name)
+        for name in ('"summons_alive_5s_mari"', '"mari_alive_5s"', '"sha_kill_ms"', '"sharp_alive_5s"'):
+            self.assertEqual(late_reads(f"key = {name}", "sha"), [], name)
 
     def test_the_last_patch_that_sets_the_list_counts(self):
         first = "+    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n"
