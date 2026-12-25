@@ -1380,10 +1380,14 @@ a far teleport leaves the player on the map's list until it is acknowledged, and
 one loop. The close reads the five encounter states once more (a boss dead in the second before is a kill), then writes
 the fight line of each pull still open (a wipe) and the mech line. A run still open when its map unloads is closed then,
 with a plain `module.dojo` warning, since that means its leave was missed. A party back in a closed instance opens a
-second span for the same instance, which the runner calls no data rather than merging. Each second on the instance's own map update it
-reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
-and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
-once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
+second span for the same instance, which the runner calls no data rather than merging. The boss watch starts from the
+encounter states as the first player enters, so a pull begun before the first tick and still going on at it counts, from
+that tick on; a boss already in his fight as that player enters does not, until that fight ends. A pull's engage is
+still read at a tick, so it comes up to a second late and its `ms` up to a second short; hits and casts before that tick
+are not counted in it, and a pull that begins and ends between two ticks is never seen. Each second on the instance's
+own map update it reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose
+run is enabled) and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every
+hook returns at once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
 them. Its ids are in `Dojo::Brc::Id` in the Lib, which the native tests build without the core (mod-leeroy's
 `BlackrockCaverns.h` pulls in core headers); `dojo/tests/test_brc_ids.py` checks the copy against mod-leeroy's scripts,
 patch 0092 and the judge.
@@ -1849,7 +1853,9 @@ back through the judge's parsers, with the mech fields in `MECH_FIELDS` order. `
 mod-leeroy's) writes them to `Server.log` under `module.dojo`. As the Blackrock Caverns observer does, it opens a run
 for each map 643 instance on the first player entering, with `dojo_tott_open instance=<id>`, and closes it with the
 mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
-back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
+back in a closed instance opens another run, with another open line under the same instance id. As there, the boss watch
+starts from the states at that entry, here with the event progress (past the defense system's use at the entry, that use
+is not this run's), and a pull's engage is read up to a second late. The two lines bound a
 run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
 (open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below, under ToT's table
 `sets.TOTT`). An instance whose spans are each whole (the party left the map and came back: a full-party release, a
@@ -1858,7 +1864,8 @@ record without its one span, gets no lines.
 
 Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
 (instance data 4), doors 1 and 4, each living boss's health, whether Erunak has turned friendly, Neptulon's health,
-whether Ozumat is attackable (alive and selectable) and his combat reach, whether every living player has Tidal Surge,
+whether Ozumat is attackable (alive and selectable) and his combat reach, whether every living player has Tidal Surge
+(and who lacks it),
 the living players, the living damage dealers, the charmed players, the living free non-healers with each one's attack
 target, whether any dungeon-clear bot is stalled, and the living Unstable Corruptions
 (spawns the instance script despawns and respawns under the same spawn id). The hooks add Waterspout Shield's casts,
@@ -1866,7 +1873,8 @@ Shock Blast's kicks (the school lockout tells a kick from the cast's other ends,
 kicks as Ghur'sha's script counts them, Geyser Eruption's and Dark Fissure's (76085) hits on players (before absorbs),
 Absorb Magic's heals on Ghur'sha as cast, each of those three's casts as it begins, players' and their pets' damage to
 Ozumat, Erunak's hold (76616) with his health as it ends, Enslave and
-Tidal Surge as auras, Ghur'sha's update interval, deaths (the sappers', the sentries', Ghur'sha's and Neptulon's), and
+Tidal Surge as auras, Ghur'sha's update interval, deaths (the sappers', the sentries', Ghur'sha's and Neptulon's),
+the players' deaths and raises, every hit on Ozumat (for his beaten blow as it lands), and
 kill XP for the xp stimulus. Unrelenting Agony is an instant self-aura that no kick cancels: his script ends it on the
 hit of any spell with an interrupt effect while it runs and logs `tott_agony_interrupted`, and an instant spell's hits
 come before its cast hook, so a landed hit (not missed or immune) in the tick his Agony ended is that kick; the judge
@@ -1913,6 +1921,16 @@ had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the sec
 reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
 alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
 them all just before the fourth sentry falls).
+
+At an Ozumat kill it writes one
+`dojo_tott_surge pull= lacking= player= spirit= died_ms= raised_ms= renewed_ms= blow_ms=` line for each
+member who was alive without Tidal Surge at the last reading before his beaten blow: whom `surge_all=0` stands on. A
+death takes the surge off, and the script gives it back up to 500 ms after a raise, so a reading can fall between the
+two. `died_ms` and `raised_ms` say how long before that reading the member last died in this pull and was raised after
+it, `renewed_ms` and `blow_ms` how long after it the surge came back and the blow landed (timed as it lands, in this
+line only). Each is `na` when it was not seen; a 0 is the reading's own world update. `lacking` is how many such lines
+the kill has, so that a lost one shows. `spirit=1` is a priest in Spirit of Redemption: dead, though the core has them
+alive for its time, with no raise to see. The judge does not read the line yet, so such a kill still misses G7's bar.
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one

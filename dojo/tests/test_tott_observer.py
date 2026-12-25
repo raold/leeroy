@@ -73,6 +73,91 @@ class TottObserverWiringTest(unittest.TestCase):
         self.assertEqual(sample.count("sample.stallRead"), 1)
         self.assertEqual(self.text.count("run->Tick(States(script), SampleOf(map, script), Now())"), 1)
 
+    def test_each_boss_s_state_is_its_own(self):
+        """One boss's state read for all would open a pull for every boss at once, from the entry on."""
+        body = self.function("std::array<uint8_t, BossCount> States")
+        self.assertRegex(body, r"for \(uint32 i = 0; i < BossCount; \+\+i\)\n"
+                               r"\s*states\[i\] = uint8\(script \? script->GetBossState\(i\) : TO_BE_DECIDED\);")
+
+    def test_a_run_reads_the_bosses_and_the_progress_as_its_first_player_enters(self):
+        """A pull or the defense used in the first second, before the first tick, is this run's."""
+        body = self.function("void OpenRun")
+        self.assertRegex(body, r"if \(runs\.count\(instance\)\)\n\s*return;")
+        self.assertIn("InstanceScript* script = ScriptOf(map);", body)
+        self.assertRegex(body, r"runs\.emplace\(instance, Run\(instance\)\)\.first->second"
+                               r"\.Baseline\(States\(script\),\s*script \? script->GetData\(Id::ProgressData\) : 0,"
+                               r"\s*Now\(\)\);")
+        self.assertEqual(self.text.count(".Baseline("), 1)
+
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number and no XP line; opened as the map is made, an instance
+        nobody enters would have a run."""
+        self.assertEqual(self.text.count("OpenRun("), 2)  # its own definition, and the one call
+        entry = self.method("OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
+    def test_a_sample_names_the_living_without_the_surge(self):
+        """Who surge_all=0 stands on. The list is the one the script renews the surge from, so nothing thins it here."""
+        sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)
+        living = re.search(r"^        if \(player->IsAlive\(\)\)\n        \{\n(.*?)^        \}$", sample, re.M | re.S)
+        self.assertIsNotNone(living, "one block for the living")
+        self.assertRegex(living.group(1), r"\n            if \(!player->HasAura\(Id::TidalSurge\)\)\n"
+                                          r"\s*sample\.unsurged\.insert\(guid\);\n")
+        self.assertIn("    sample.surgeAll = anyAlive && sample.unsurged.empty();\n", sample)
+        # A priest in Spirit of Redemption is alive for the core, so surge_all counts them; the line says so beside.
+        self.assertRegex(living.group(1), r"\n            if \(player->HasSpiritOfRedemptionAura\(\)\)\n"
+                                          r"\s*sample\.spirits\.insert\(guid\);\n")
+
+    def test_a_raise_and_every_death_reach_the_run(self):
+        self.assertRegex(self.text, r'PlayerScript\("DojoTottRaises",\s*\{ ?PLAYERHOOK_ON_PLAYER_RESURRECT ?\}\)')
+        body = self.method("OnPlayerResurrect")
+        self.assertIn("!Tott(player->FindMap())", body)
+        self.assertIn("run->Raised(player->GetGUID().GetRawValue(), Now());", body)
+        self.assertRegex(self.text, r"\n    new TottRaises\(\);\n")
+        self.assertIn("run->Died(WhoOf(unit), Now());", self.method("OnUnitDeath"))
+
+    def test_nothing_thins_what_feeds_the_surge_s_line(self):
+        """The review of #840, M2: with any of these hooks narrowed the line says `na`, or a wrong 0, for a death, a
+        raise, a return or a blow that was there, and the rule for a raised member would excuse the wrong kill."""
+        unit = ("        if (!unit || !Tott(unit->FindMap()))\n            return;\n"
+                "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+                "        if (Run* run = RunOf(unit->FindMap()))\n"
+                "            run->Died(WhoOf(unit), Now());\n")
+        aura = ("        if (!unit || !aura || !Tott(unit->FindMap()))\n            return;\n"
+                "        std::vector<int32> amounts;\n"
+                "        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)\n"
+                "            if (AuraEffect const* effect = aura->GetEffect(i))\n"
+                "                amounts.push_back(effect->GetAmount());\n"
+                "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+                "        if (Run* run = RunOf(unit->FindMap()))\n"
+                "            Write(run->AuraApplied(WhoOf(unit), aura->GetId(), aura->GetStackAmount(), amounts, "
+                "Now()));\n")
+        raised = ("        if (!player || !Tott(player->FindMap()))\n            return;\n"
+                  "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+                  "        if (Run* run = RunOf(player->FindMap()))\n"
+                  "            run->Raised(player->GetGUID().GetRawValue(), Now());\n")
+        hit = ("        if (!damage || !victim || !Tott(victim->FindMap()))\n            return;\n"
+               "        std::lock_guard<std::recursive_mutex> guard(observer);\n"
+               "        Run* run = RunOf(victim->FindMap());\n"
+               "        if (!run)\n            return;\n"
+               "        if (victim->IsPlayer() && ")
+        for name, start in (("OnUnitDeath", unit), ("OnAuraApply", aura), ("OnPlayerResurrect", raised),
+                            ("OnDamage", hit)):
+            with self.subTest(hook=name):
+                self.assertEqual(self.method(name)[:len(start)], start)
+        self.assertEqual(self.method("OnAuraApply"), aura)
+        self.assertEqual(self.method("OnPlayerResurrect"), raised)
+
+    def test_every_hit_on_ozumat_is_told_with_his_health_before_it(self):
+        """The hook comes after his script's cap and before the health goes, so the blow leaves him exactly 1. Whoever
+        dealt it: a hit nobody owns can be the blow, too."""
+        body = self.method("OnDamage")
+        self.assertRegex(body, r"else if \(!victim->IsPlayer\(\) && victim->GetEntry\(\) == Id::Ozumat\)\n"
+                               r"\s*\{\n\s*run->Struck\(victim->GetHealth\(\), damage, Now\(\)\);\n")
+        self.assertRegex(body, r"attacker \? attacker->GetCharmerOrOwnerPlayerOrPlayerItself\(\) : nullptr\)\n"
+                               r"\s*run->Damage\(player->GetGUID\(\)\.GetRawValue\(\), Id::Ozumat\);")
+
     def test_a_sample_has_each_boss_s_health_and_the_members_alive(self):
         """For the end line: a dead or absent boss has no health to read, and nobody there is not nobody alive."""
         sample = re.search(r"^Sample SampleOf\(.*?^\}$", self.text, re.M | re.S).group(0)

@@ -202,6 +202,22 @@ struct EnslaveLine
 };
 inline constexpr uint64_t EnslaveLookFromMs = 2000;
 std::string FormatEnslave(EnslaveLine const& line);
+// A member alive without Tidal Surge at the last reading before Ozumat's beaten blow: whom a kill's surge_all=0 stands
+// on. A death takes the surge off, and the script gives it back up to 500 ms after a raise. Every time is counted from
+// that reading: back to the member's last death in the pull and to the raise after it, on to the surge's return and to
+// the blow. None: not seen. The judge does not read it yet.
+struct SurgeLine
+{
+    uint32_t pull = 0;
+    uint32_t lacking = 0;  // how many lacked it at that reading, so that a lost line shows
+    uint64_t player = 0;
+    bool spirit = false;  // Spirit of Redemption: has died, though the core still has the priest alive
+    std::optional<uint64_t> diedMs;
+    std::optional<uint64_t> raisedMs;
+    std::optional<uint64_t> renewedMs;
+    std::optional<uint64_t> blowMs;
+};
+std::string FormatSurge(SurgeLine const& line);
 // member: its number among the players who entered, from 1.
 // gained5: its share of each kill as if five members were alive (Tjs::Gained5); none once a payment's rate was unread.
 // missed: the paid kills the player was not there alive for, of payingKills in the run.
@@ -256,6 +272,8 @@ struct Sample
     bool ozumatBeaten = false;      // alive at 1 HP: his beaten blow has landed (his script keeps exactly 1)
     double ozumatReach = 0.0;
     bool surgeAll = false;          // Tidal Surge on every living member
+    std::set<uint64_t> unsurged;    // the living members without it
+    std::set<uint64_t> spirits;     // the living members in Spirit of Redemption
     bool stalled = false;           // dungeon-clear's leader stalled
     bool stallRead = false;         // a bot running dungeon-clear was there and its stall reason was read
     std::set<uint64_t> corruptions;  // the Unstable Corruptions alive
@@ -296,6 +314,9 @@ public:
     explicit Run(uint32_t instance) : instance(instance) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses and the instance's progress as the first player enters: the run's start, so a pull begun or the defense
+    // used before the first tick is this run's. The rest of the party entering changes nothing.
+    void Baseline(std::array<uint8_t, BossCount> const& states, uint32_t progress, uint64_t nowMs);
     // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
     // pull then its Neptulon line, and its end line last. The bosses' events come first, then the sample is read: the
     // second of a boss's done is not one of its pull's samples, since his done can despawn what the pull is judged by.
@@ -319,6 +340,8 @@ public:
     void SpellHit(Who victim, uint32_t spell, uint64_t nowMs, uint64_t caster = 0);
     void Heal(uint32_t targetEntry, uint32_t spell, uint32_t amount, uint32_t maxHealth);
     void Damage(uint64_t attacker, uint32_t victimEntry);  // a player's damage, at least one point
+    // A hit on Ozumat as it lands, with his health before it: his script caps his beaten blow to leave him exactly 1.
+    void Struck(uint32_t health, uint32_t damage, uint64_t nowMs);
     // An aura applied or stacked (stacks: after it), with each aura effect's amount. A FLAT spell's first stack on a
     // player gives a flat line for each amount not seen before; nothing else gives a line.
     std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
@@ -328,6 +351,7 @@ public:
     std::vector<std::string> AuraRemoved(Who who, uint32_t spell, uint64_t nowMs, uint32_t health = 0,
                                          uint32_t maxHealth = 0);
     void Died(Who who, uint64_t nowMs);
+    void Raised(uint64_t player, uint64_t nowMs);
     // S5: a player entering, with its level, that level's XP to the next and the level cap; its first entry stands.
     // A player who entered at XpStimLevel below the cap gets an xp line at close, before the mech line, with the kill
     // XP it was given here (before any rested bonus), even none, and the paid kills it missed. At the cap no XP can
@@ -370,6 +394,21 @@ private:
         uint32_t neptulonMinPct = 100;
         bool neptulonAlive = false;
         bool surgeAll = false;
+        struct Fall
+        {
+            std::optional<uint64_t> died;    // the last time
+            std::optional<uint64_t> raised;  // since
+        };
+        std::map<uint64_t, Fall> falls;  // a player's in this pull
+        struct Unsurged
+        {
+            Fall fall;  // as the reading found it
+            bool spirit = false;
+            std::optional<uint64_t> renewed;
+        };
+        std::map<uint64_t, Unsurged> unsurged;  // the living without the surge at the last reading before the blow
+        uint64_t surgeRead = 0;                 // when that was
+        std::optional<uint64_t> struck;         // the blow as it landed, after that reading
         uint32_t sappers = 0;
         std::optional<uint64_t> blow;    // Ozumat's beaten blow first seen: his end readings and phase 3 stop
         std::optional<uint64_t> phase3;  // the sample before its first one
@@ -389,12 +428,13 @@ private:
     };
     std::vector<std::string> CloseEnslaves(uint64_t nowMs);
     void EnslaveEnded(uint32_t ms, uint32_t updateMs);  // the longest keeps its update interval
+    void StartAt(uint32_t progress);                    // what is past already is not this run's
     void CountFree(Hold& hold) const;                   // lowers the hold's fewest free non-healers to what is seen
 
     uint32_t instance;
     bool closed = false;
     bool started = false;
-    std::optional<uint64_t> lastRead;  // the last sample's time
+    std::optional<uint64_t> lastRead;  // the last sample's time, the baseline's before the first
     std::optional<uint32_t> lastAlive;  // the members alive when last read
     BossWatch watch;
     Pulls pulls;

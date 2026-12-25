@@ -7,9 +7,9 @@
 // (dojo/leeroy_dojo/realm/tott.py) reads. Its first player entering opens its run with the open line; its last player
 // leaving closes it with the mech line, and a party back in it afterwards opens another run under the same instance id.
 // Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts as they begin
-// and as they go off, kicks, hits, heals, auras, deaths, Ghur'sha's updates and kill XP. Beside the run, a TrashWatch
-// writes which of the dungeon's own mobs fight the party, for a person to read. It reads the world and changes nothing
-// in it. Blackrock Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
+// and as they go off, kicks, hits, heals, auras, deaths, raises, Ghur'sha's updates and kill XP. Beside the run, a
+// TrashWatch writes which of the dungeon's own mobs fight the party, for a person to read. It reads the world and
+// changes nothing in it. Blackrock Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
 #include "DojoTott.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
@@ -127,7 +127,6 @@ Sample SampleOf(Map* map, InstanceScript* script)
         }
     }
     bool anyAlive = false;
-    bool allSurged = true;
     map->DoForAllPlayers([&](Player* player) {
         uint64 const guid = player->GetGUID().GetRawValue();
         sample.alive = sample.alive.value_or(0) + (player->IsAlive() ? 1 : 0);
@@ -136,7 +135,10 @@ Sample SampleOf(Map* map, InstanceScript* script)
         if (player->IsAlive())
         {
             anyAlive = true;
-            allSurged = allSurged && player->HasAura(Id::TidalSurge);
+            if (!player->HasAura(Id::TidalSurge))
+                sample.unsurged.insert(guid);
+            if (player->HasSpiritOfRedemptionAura())
+                sample.spirits.insert(guid);
             if (PlayerbotAI::IsDps(player))
                 sample.dealers.insert(guid);
             if (!player->IsCharmed() && !PlayerbotAI::IsHeal(player))
@@ -149,7 +151,7 @@ Sample SampleOf(Map* map, InstanceScript* script)
             sample.stallRead = true;
         }
     });
-    sample.surgeAll = anyAlive && allSurged;
+    sample.surgeAll = anyAlive && sample.unsurged.empty();
     // The corruptions are spawns the instance script despawns and respawns under the same spawn id.
     for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
         if (creature && creature->GetEntry() == Id::Corruption && creature->IsAlive())
@@ -203,7 +205,9 @@ void OpenRun(Map* map)
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance));
+    InstanceScript* script = ScriptOf(map);
+    runs.emplace(instance, Run(instance)).first->second.Baseline(States(script),
+        script ? script->GetData(Id::ProgressData) : 0, Now());
     trash.emplace(instance, TrashWatch(instance, Now()));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance) });
@@ -298,8 +302,9 @@ public:
     TottUnits() : UnitScript("DojoTottUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
         UNITHOOK_ON_UNIT_UPDATE, UNITHOOK_ON_UNIT_ENTER_COMBAT}) { }
-    // A tank's loss, and a player's damage to Ozumat (a pet's counts for its owner). The hook comes after his script's
-    // DamageTaken, which caps every hit after his beaten blow to 0: those return here, so p3_dealers_hit stops at it.
+    // A tank's loss, every hit on Ozumat, and a player's damage to him (a pet's counts for its owner). The hook comes
+    // before the health goes and after his script's DamageTaken, which caps the beaten blow to leave him 1 health and
+    // every hit after it to 0: those return here, so p3_dealers_hit stops at it.
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
         if (!damage || !victim || !Tott(victim->FindMap()))
@@ -310,9 +315,12 @@ public:
             return;
         if (victim->IsPlayer() && PlayerbotAI::IsTank(victim->ToPlayer()))
             run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
-        else if (!victim->IsPlayer() && victim->GetEntry() == Id::Ozumat && attacker)
-            if (Player* player = attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+        else if (!victim->IsPlayer() && victim->GetEntry() == Id::Ozumat)
+        {
+            run->Struck(victim->GetHealth(), damage, Now());
+            if (Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr)
                 run->Damage(player->GetGUID().GetRawValue(), Id::Ozumat);
+        }
     }
     // Geyser Eruption's and Dark Fissure's hits on players.
     void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
@@ -442,6 +450,22 @@ public:
     }
 };
 
+// A member's raise, once they are alive again: the death took Tidal Surge off, and the script gives it back a moment
+// later.
+class TottRaises : public PlayerScript
+{
+public:
+    TottRaises() : PlayerScript("DojoTottRaises", {PLAYERHOOK_ON_PLAYER_RESURRECT}) { }
+    void OnPlayerResurrect(Player* player, float /*restorePercent*/, bool& /*applySickness*/) override
+    {
+        if (!player || !Tott(player->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->Raised(player->GetGUID().GetRawValue(), Now());
+    }
+};
+
 // S5: the kill XP each player in a run is given. The hook comes just before Player::GiveXP, which still drops the XP of
 // a dead player, one who gains none, a kill nobody tagged and a player at the cap; those are left out here too.
 class TottXp : public PlayerScript
@@ -479,6 +503,7 @@ void AddSC_dojo_tott()
     new TottMaps();
     new TottUnits();
     new TottSpells();
+    new TottRaises();
     new TottXp();
 }
 #else
