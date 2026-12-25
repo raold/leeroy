@@ -147,6 +147,7 @@ constexpr uint32 BoundsOfReality = 117665;    // ShaOfDoubt.cpp
 constexpr uint32 ReleaseDoubt = 106112;
 constexpr uint32 TouchOfNothingness = 106113;
 constexpr uint32 Nothingness = 106228;        // Touch's pulse on its holder's allies
+constexpr uint32 WitherWill = 106736;
 constexpr uint32 DragonWave = 56789;          // Liu.cpp's NPC_DRAGON_WAVE
 constexpr std::array<char const*, 4> PartyNames = { "Dojotank", "Dojoheala", "Dojodpsa", "Dojodpsb" };
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);  // map 0: where the fixture's preparation leaves him
@@ -448,14 +449,15 @@ enum class Seen : uint8
     AuraApply,
     SpellDamage,
     Heal,
-    Death
+    Death,
+    Blow  // the Sha's swing, or the start of his Wither Will
 };
 struct Heard
 {
     Seen seen = Seen::Prepare;
     uint32 spell = 0;
     ObjectGuid unit;   // the caster, the aura's holder, the damaged member, the healed Sha, or the dead water
-    ObjectGuid other;  // the healer or the killer
+    ObjectGuid other;  // the healer, the killer, or whom the Sha strikes
     uint32 value = 0;  // a stack count, or the members holding Touch of Nothingness
 };
 std::atomic<bool> listening{ false };
@@ -511,11 +513,17 @@ class SpellHooks : public AllSpellScript
 public:
     SpellHooks() : AllSpellScript("DojoTjsSpells", { ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST }) { }
 
-    void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* info) override
+    void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* info) override
     {
         if (!listening.load(std::memory_order_acquire) || !info ||
-            (info->Id != BubbleBurst && info->Id != BoundsOfReality) || !InTemple(caster))
+            (info->Id != BubbleBurst && info->Id != BoundsOfReality && info->Id != WitherWill) || !InTemple(caster))
             return;
+        if (info->Id == WitherWill)
+        {
+            Unit* target = spell->m_targets.GetUnitTarget();
+            Record({ Seen::Blow, info->Id, caster->GetGUID(), target ? target->GetGUID() : ObjectGuid::Empty, 0 });
+            return;
+        }
         Record({ Seen::Prepare, info->Id, caster->GetGUID(), ObjectGuid::Empty,
                  info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u });
     }
@@ -535,7 +543,8 @@ class UnitHooks : public UnitScript
 {
 public:
     UnitHooks() : UnitScript("DojoTjsUnits", true, { UNITHOOK_ON_AURA_APPLY, UNITHOOK_MODIFY_HEAL_RECEIVED,
-                                                      UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN, UNITHOOK_ON_UNIT_DEATH }) { }
+                                                      UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN, UNITHOOK_ON_UNIT_DEATH,
+                                                      UNITHOOK_MODIFY_MELEE_DAMAGE }) { }
 
     // A new aura or a new stack of one (Unit::_TryStackingOrRefreshingExistingAura calls this hook too).
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -573,6 +582,15 @@ public:
             !target->IsPlayer() || !InTemple(target))
             return;
         Record({ Seen::SpellDamage, info->Id, target->GetGUID(), ObjectGuid::Empty, TouchHolders(target->GetMap()) });
+    }
+
+    // The Sha's swing at a member, whether or not it lands.
+    void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& /*damage*/) override
+    {
+        if (!listening.load(std::memory_order_acquire) || !attacker || !target ||
+            attacker->GetEntry() != L::NPC_SHA_OF_DOUBT || !target->IsPlayer() || !InTemple(attacker))
+            return;
+        Record({ Seen::Blow, 0, attacker->GetGUID(), target->GetGUID(), 0 });
     }
 
     void OnUnitDeath(Unit* unit, Unit* killer) override
@@ -669,6 +687,7 @@ struct Trial
     bool partyLost = false;
     ObjectGuid killedGuid, figmentGuid;
     S::BoundsFigments figments;
+    S::BoundsEnd boundsEnd;
     S::TouchCount touch;
     // S5 and S6
     std::vector<ObjectGuid> party;
@@ -809,6 +828,7 @@ struct Trial
         partyLost = false;
         killedGuid.Clear(); figmentGuid.Clear();
         figments = S::BoundsFigments();
+        boundsEnd = S::BoundsEnd();
         touch = S::TouchCount();
         arrived = refuseSent = false;
         arrivalDist = 0.0f;
@@ -1677,6 +1697,57 @@ struct Trial
         return guid == player->GetGUID() || std::find(party.begin(), party.end(), guid) != party.end();
     }
 
+    std::vector<Creature*> PartyFigments(Player* player, Creature* sha)
+    {
+        std::vector<Creature*> own;
+        for (Creature* figment : LivingList(sha, L::NPC_FIGMENT_OF_DOUBT))
+            if (TempSummon* summon = figment->ToTempSummon(); summon && IsMember(summon->GetSummonerGUID(), player))
+                own.push_back(figment);
+        return own;
+    }
+
+    // S5's first Bounds (A30): its figments, kept from the party's blows, die but for one; it has to hold; the last one
+    // dies, and he has to come back and fight a member. What is read against him is written before a death ends S5.
+    void FirstBounds(Player* player, Creature* sha)
+    {
+        std::vector<Creature*> const own = PartyFigments(player, sha);
+        for (Creature* figment : own)
+            figment->SetFullHealth();
+        switch (boundsEnd.Next(elapsed, sha->HasAura(BoundsOfReality), uint32(own.size())))
+        {
+            case S::BoundsEnd::Step::KillAllButOne:
+                for (std::size_t i = 1; i < own.size(); ++i)
+                    Unit::Kill(player, own[i]);
+                break;
+            case S::BoundsEnd::Step::KillLast:
+                for (Creature* figment : own)
+                    Unit::Kill(player, figment);
+                break;
+            case S::BoundsEnd::Step::None:
+                break;
+        }
+        for (Heard const& e : fresh)
+            if (e.seen == Seen::Blow && e.unit == sha->GetGUID() && IsMember(e.other, player))
+                boundsEnd.Fought(elapsed);
+        bool lost = !player->IsAlive();
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            lost |= !bot || !bot->IsAlive();
+        }
+        if (lost)
+            boundsEnd.Lost(elapsed);
+        if (boundsEnd.Settled())
+            Line(T::FormatBoundsStim(figments.Living(), figments.Made(), boundsEnd.Held(), boundsEnd.BackMs(),
+                boundsEnd.FightsMs()));
+        else if (!player->IsAlive())
+            Fail("fixture_died");
+        else if (lost)
+            Fail("party_lost");
+        else if (boundsEnd.Gone())
+            Fail("figments_gone");
+    }
+
     // S5: the party at the Sha. 55 s after his first Bounds one bot is killed; at the second, the living members and
     // the figments made for it; Touch of Nothingness's holders at each application and each pulse, from the hooks.
     void Figments(Player* player, Map* map)
@@ -1711,11 +1782,13 @@ struct Trial
                     partyLost = true;
             }
         }
-        for (Creature* figment : LivingList(sha, L::NPC_FIGMENT_OF_DOUBT))
+        for (Creature* figment : PartyFigments(player, sha))
+            figments.Figment(figment->GetGUID().GetRawValue());
+        if (firstBoundsMs && !boundsEnd.Settled())
         {
-            TempSummon* summon = figment->ToTempSummon();
-            if (summon && IsMember(summon->GetSummonerGUID(), player))
-                figments.Figment(figment->GetGUID().GetRawValue());
+            FirstBounds(player, sha);
+            if (!failure.empty())
+                return;
         }
         if (!firstBoundsMs)
         {

@@ -165,6 +165,8 @@ SUN_TRIGGERS = 5  # G8 S4: the next suns pull's
 LIU_SUMMON_MS = 10000  # G8 S2 and C2
 ULTIMATE_MS = 3000  # G7 S7 (a)
 FIGMENT_DEAD_MS = 2000  # G7 S7 (b)
+BOUNDS_BACK_MS = 1000  # G7 S5 (A30): from the last figment's death to the end of the Bounds
+BOUNDS_FIGHT_MS = 10000  # and on to his first blow or cast on a member
 ARRIVAL_YD = 1.0  # G11
 BOTS = 4
 BOTS_MS = 30000
@@ -184,12 +186,14 @@ STIM = {"wipe": {"phase3": "flag", "summons_left": "count", "liu_back_ms": "coun
         "lorewalker-wipe": LOREWALKER,
         "s7": {"s7_part": tuple(S7_PARTS)},
         "restart": {"kills_saved": "count", "twin_open": "flag", "exits_open": "flag", "liu_ms": "count"},
+        "bounds": {"living": "count1", "figments_made": "count", "held": "flag", "back_ms": "count|na",
+                   "fights_ms": "count|na"},
         "figments": {"living": "count1", "figments_made": "count", "killed_before_ms": "count",
                      "touch_applications": "count", "touch_holders_max": "count"},
         "entrance": {"arrived": "flag", "arrival_dist": "rate", "bots": "count", "bots_ms_max": "count",
                      "exit_dist": "rate", "refused79": "flag"}}
 # C1-S2 and C1-S4 are clauses of C1, whose verdict is the AND of its clauses (PM, 2026-12-22).
-STIM_GATES = ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5", "C1-S4")
+STIM_GATES = ("G7-S7", "G7-S5", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5", "C1-S4")
 
 
 def stim_schema(name: str, fields: dict) -> dict:
@@ -202,6 +206,7 @@ def stim_schema(name: str, fields: dict) -> dict:
     return schema
 
 
+WRITTEN_BY = {"bounds": "figments"}  # S5 writes two kinds of line; every other stimulus writes its own
 ENDED = "ended"  # beside the lines in stimulus_gates: how each stimulus without a line ended, by its name (and part)
 
 
@@ -212,20 +217,23 @@ def _ended(stimuli: dict, name: str) -> str:
 
 
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
-    """Every line given for one stimulus, typed; a line of another stimulus, or a quick kill whose auras and casters do
-    not pair up, is malformed."""
+    """Every line of one name, typed; a line of another stimulus, or a quick kill whose auras and casters do not pair
+    up, is malformed."""
+    writer = WRITTEN_BY.get(name, name)
     try:
         out = []
-        for fields in g.raw(stimuli.get(name, []), STIM_TAG):
-            if fields.get("name") != name:
+        for fields in g.raw(stimuli.get(writer, []), STIM_TAG):
+            if WRITTEN_BY.get(fields.get("name"), fields.get("name")) != writer:
                 raise Malformed(f"stimulus {name}: a line of another stimulus")
+            if fields["name"] != name:
+                continue
             row = g.typed(fields, stim_schema(name, fields), f"stimulus {name}", BOSSES)
             if name == "quickkill" and len(row["auras_left"]) != len(row["casters"]):
                 raise Malformed("stimulus quickkill: auras and casters unpaired")
             out.append(row)
     except Malformed as e:
         return None, str(e)
-    return (out, "") if out else (None, f"no {name} stimulus{_ended(stimuli, name)}")
+    return (out, "") if out else (None, f"no {name} stimulus{_ended(stimuli, writer)}")
 
 
 def _each(rows: list[dict] | None, why: str, ok, label: str):
@@ -259,6 +267,19 @@ def _s7(stimuli: dict) -> Gate:
                               f"{r['blows_landed']} blows landed in {r['since_blow_ms'] or 0} ms" for r in mine)
         parts.append((verdict, detail))
     return g.gate("G7-S7", parts, fail_first=True)
+
+
+def _bounds_end(stimuli: dict) -> Gate:
+    """G7's S5 (A30): the first Bounds holds while one of its figments lives, ends with the last one's death, and he
+    fights a member again. A time that is missing was never reached, and fails."""
+    def ok(r):
+        return (r["held"] == 1 and r["back_ms"] is not None and r["back_ms"] <= BOUNDS_BACK_MS
+                and r["fights_ms"] is not None and r["fights_ms"] <= BOUNDS_FIGHT_MS)
+    rows, why = _stim(stimuli, "bounds")
+    verdict, detail = _each(rows, why, ok, "S5: the Bounds held, ended with its last figment within 1 s, and he "
+                                           "fought again within 10 s")
+    return g.gate("G7-S5", [(verdict, detail + "".join(
+        f"; held {r['held']}, back {r['back_ms']} ms, fighting {r['fights_ms']} ms" for r in rows or ()))])
 
 
 def _registered(rows: list[dict] | None, why: str):
@@ -361,7 +382,7 @@ def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None =
     verdict without a line, how that stimulus ended."""
     stimuli = {**stimuli, ENDED: ended or {}}
     return [
-        _s7(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
+        _s7(stimuli), _bounds_end(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
         _restart(stimuli, "C1-S2", lambda r: r["twin_open"] == 1 and r["exits_open"] == 1,
                  "every door open after the restart"),
         _restart(stimuli, "C2-S2", lambda r: r["liu_ms"] <= LIU_SUMMON_MS, "Liu within 10 s of the 17th kill"),
@@ -1004,6 +1025,7 @@ def _mechanics(stim: dict[str, Gate]):
                  "Nothingness dispelled"),
             _reached(runs, "mari", "lorewalker", "liu"),
             _part(stim["G7-S7"]),
+            _part(stim["G7-S5"]),
         ]
     return parts
 

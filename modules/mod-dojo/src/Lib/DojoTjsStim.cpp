@@ -362,17 +362,80 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
-BoundsEnd::Step BoundsEnd::Next(uint64_t /*nowMs*/, bool /*auraUp*/, uint32_t /*figmentsAlive*/)
+BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, bool auraUp, uint32_t figmentsAlive)
 {
+    auto const enter = [this, nowMs](State next)
+    {
+        state = next;
+        since = nowMs;
+    };
+    uint64_t const waited = nowMs - since;
+    switch (state)
+    {
+        case State::Waiting:
+            if (auraUp)
+                enter(State::All);
+            break;
+        case State::All:
+        case State::One:
+            if (!figmentsAlive)
+            {
+                early = held = true;
+                enter(auraUp ? State::Last : State::Gone);
+            }
+            else if (!auraUp)
+                enter(State::Settled);
+            else if (state == State::All && waited >= BoundsKillMs)
+            {
+                enter(State::One);
+                return Step::KillAllButOne;
+            }
+            else if (state == State::One && waited >= BoundsHoldMs)
+            {
+                held = true;
+                enter(State::Last);
+                return Step::KillLast;
+            }
+            break;
+        case State::Last:
+            if (auraUp && waited < BoundsBackMs)
+                break;
+            if (early && !auraUp && waited <= BoundsSoonMs)
+            {
+                enter(State::Gone);
+                break;
+            }
+            backMs = static_cast<uint32_t>(waited);
+            enter(auraUp ? State::Settled : State::Back);
+            break;
+        case State::Back:
+            if (waited > BoundsFightMs)
+                enter(State::Settled);
+            break;
+        case State::Settled:
+        case State::Gone:
+            break;
+    }
     return Step::None;
 }
 
-void BoundsEnd::Fought(uint64_t /*nowMs*/)
+void BoundsEnd::Fought(uint64_t nowMs)
 {
+    if (state != State::Back)
+        return;
+    fightsMs = static_cast<uint32_t>(nowMs - since);
+    state = State::Settled;
 }
 
-void BoundsEnd::Lost(uint64_t /*nowMs*/)
+void BoundsEnd::Lost(uint64_t nowMs)
 {
+    if (state == State::Last && nowMs - since > BoundsSoonMs)
+    {
+        backMs = static_cast<uint32_t>(nowMs - since);
+        state = State::Settled;
+    }
+    else if (state == State::Back && *backMs > BoundsSoonMs)
+        state = State::Settled;
 }
 
 void BoundsFigments::Cast(uint32_t living)

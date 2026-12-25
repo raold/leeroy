@@ -318,7 +318,7 @@ public:
     void Lost(uint64_t nowMs);  // a member died: settles only what is already read against him
     bool Settled() const { return state == State::Settled; }
     bool Gone() const { return state == State::Gone; }  // its figments died by another hand: nothing to read
-    bool Held() const { return held; }
+    bool Held() const { return held; }  // up as long as a figment of it lived
     std::optional<uint32_t> BackMs() const { return backMs; }
     std::optional<uint32_t> FightsMs() const { return fightsMs; }
 
@@ -336,6 +336,7 @@ private:
     State state = State::Waiting;
     uint64_t since = 0;
     bool held = false;
+    bool early = false;  // its figments died by another hand
     std::optional<uint32_t> backMs, fightsMs;
 };
 class TouchCount
