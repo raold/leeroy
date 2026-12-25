@@ -18,6 +18,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -277,12 +278,14 @@ bool InsideRoom(Point at, Point door, Point home);
 std::string_view RoomFailure(uint32_t outside, bool doorShut);  // party_outside_room, sha_door_open
 // second_bounds_not_seen, kill_late (the second Bounds came first), party_lost (a second death before the reading)
 std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool partyLost);
+// Which Bounds of Reality a figment is of. The cast's start is heard before its figments are first seen, as the spell is
+// channeled (DojoTjsRun.h, Prepared); its aura comes an update later, and without it there was no Bounds.
 class BoundsFigments
 {
 public:
-    void Cast(uint32_t living);
-    void Up();
-    void Figment(uint64_t guid);
+    void Cast(uint32_t living);   // a Bounds' cast starts, with the living then: figments not seen before are its own
+    void Up();                    // its aura is on him
+    void Figment(uint64_t guid);  // a living figment, each time it is seen
     uint32_t Count() const { return count; }
     uint32_t Living() const { return livingAtCast; }
     uint32_t Made() const { return made; }
@@ -291,6 +294,7 @@ private:
     uint32_t count = 0;
     uint32_t livingAtCast = 0;
     uint32_t made = 0;
+    std::set<uint64_t> seen;
 };
 class TouchCount
 {

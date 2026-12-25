@@ -362,9 +362,19 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
-void BoundsFigments::Cast(uint32_t /*living*/) { }
-void BoundsFigments::Up() { }
-void BoundsFigments::Figment(uint64_t /*guid*/) { }
+void BoundsFigments::Cast(uint32_t living)
+{
+    livingAtCast = living;
+    made = 0;
+}
+
+void BoundsFigments::Up() { ++count; }
+
+void BoundsFigments::Figment(uint64_t guid)
+{
+    if (seen.insert(guid).second)
+        ++made;
+}
 
 bool InsideRoom(Point at, Point door, Point home)
 {

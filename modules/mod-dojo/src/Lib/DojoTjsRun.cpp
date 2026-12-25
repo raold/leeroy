@@ -295,12 +295,14 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
         {
             if (!kill)
                 break;
-            uint32_t wrong = 0;
-            for (auto const& [upMs, living] : c.waves)
+            uint32_t expected = 0, made = c.strayFigments, wrong = 0;
+            for (PullCounts::Wave const& wave : c.waves)
             {
-                auto const made = std::count_if(c.figments.begin(), c.figments.end(), [up = upMs](uint64_t t)
-                    { return (t > up ? t - up : up - t) <= FigmentWaveMs; });
-                if (static_cast<uint32_t>(made) != living)
+                if (!wave.up)
+                    continue;
+                expected += wave.living;
+                made += wave.made;
+                if (wave.made != wave.living)
                     ++wrong;
             }
             mech.Set(MechId::BoundsCasts, c.bounds);
@@ -309,8 +311,8 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
             mech.Set(MechId::GatheringDoubtSeen, c.doubtSeen);
             mech.Set(MechId::ReleaseHeals, c.releaseHeals);
             mech.Set(MechId::TouchDispels, c.touchDispels);
-            mech.Set(MechId::FigmentsExpected, c.figmentsExpected);
-            mech.Set(MechId::FigmentsMade, static_cast<uint32_t>(c.figments.size()));
+            mech.Set(MechId::FigmentsExpected, expected);
+            mech.Set(MechId::FigmentsMade, made);
             mech.Set(MechId::FigmentsWrong, wrong);
             break;
         }
@@ -421,8 +423,13 @@ void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
         pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
 }
 
-void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t /*living*/)
+void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living)
 {
+    if (casterEntry == Id::Sha && spell == Id::Bounds && Open(Boss::Sha))
+    {
+        Of(Boss::Sha).waves.push_back({ living, 0, false });
+        return;
+    }
     if (casterEntry != Id::Mari || spell != Id::BubbleBurst || !Open(Boss::Mari))
         return;
     PullCounts& c = Of(Boss::Mari);
@@ -528,7 +535,7 @@ void Run::Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint6
         Of(Boss::Lorewalker).shasHit.insert(victim.guid);
 }
 
-void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t nowMs)
+void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t /*living*/, uint64_t)
 {
     if (spell == Id::Touch && who.IsPlayer())
     {
@@ -553,8 +560,8 @@ void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living,
     {
         PullCounts& c = Of(Boss::Sha);
         ++c.bounds;
-        c.figmentsExpected += living;
-        c.waves.emplace_back(nowMs, living);
+        if (!c.waves.empty())
+            c.waves.back().up = true;
     }
 }
 
@@ -604,7 +611,10 @@ void Run::Created(Who who, uint64_t nowMs)
             break;
         case Id::Figment:
             if (Open(Boss::Sha))
-                Of(Boss::Sha).figments.push_back(nowMs);
+            {
+                PullCounts& c = Of(Boss::Sha);
+                ++(c.waves.empty() ? c.strayFigments : c.waves.back().made);
+            }
             break;
         default:
             break;

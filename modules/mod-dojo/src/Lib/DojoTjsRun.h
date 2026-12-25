@@ -82,9 +82,6 @@ std::optional<Boss> HitBoss(uint32_t spell);
 inline constexpr uint64_t StreakGapMs = 1500;
 // C5's Mari windows (A20): Bubble Burst within 7 s of the fourth water, 106062 gone within 2 s of its cast's end.
 inline constexpr uint64_t BurstWindowMs = 7000;
-// Bounds of Reality is channeled: its aura goes up an update after the cast, whose own call makes the figments. A
-// figment within this of the aura, before or after it, is that Bounds'. The next one comes a minute later.
-inline constexpr uint64_t FigmentWaveMs = 1000;
 inline constexpr uint64_t BubbleGoneMs = 2000;
 // Bubble Burst's cast time, and the latest a recast starts after the first start: one cut in the 4 s, then 1 s.
 inline constexpr uint64_t BurstCastMs = 4000;
@@ -194,7 +191,9 @@ public:
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
     // Counted in every open pull, up to the health the tank had.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
-    // A cast's start, with the living players then.
+    // A cast's start, with the living players then. Bounds of Reality opens its wave here: it is channeled, so the core
+    // prepares it inside the script's CastSpell and casts it in his next update, and the figments the script makes
+    // in between are its own. Only its aura makes it a Bounds. A spell cast at once is prepared after its effects.
     void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living = 0);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs);      // a cast that went off (a player: entry 0)
     // A watched spell's landed hit: counted in its boss's open pull when anything landed (Q4, even absorbed to 0). A
@@ -299,9 +298,14 @@ private:
         uint32_t doubtSeen = 0;
         uint32_t releaseHeals = 0;
         uint32_t touchDispels = 0;
-        uint32_t figmentsExpected = 0;
-        std::vector<std::pair<uint64_t, uint32_t>> waves;  // each Bounds' aura: when it went up, living at it
-        std::vector<uint64_t> figments;                     // when each figment was made
+        struct Wave  // one Bounds of Reality, from its cast's start
+        {
+            uint32_t living = 0;
+            uint32_t made = 0;
+            bool up = false;
+        };
+        std::vector<Wave> waves;
+        uint32_t strayFigments = 0;  // made before any
     };
     // A chain's two readings and its seen flag, as a pull leaves them.
     struct MariChain

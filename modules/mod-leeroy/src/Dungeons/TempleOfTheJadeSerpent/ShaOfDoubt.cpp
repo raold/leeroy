@@ -315,7 +315,7 @@ struct boss_sha_of_doubt : public JadeBossAI
         while (uint32 eventId = events.ExecuteEvent())
         {
             ExecuteEvent(eventId);
-            // Two events can come due in one update, and a generic cast would cut the Bounds that wait for theirs.
+            // Two events can come due in one update, and the others ask for the Bounds' aura, not up before his next.
             if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
@@ -525,8 +525,8 @@ private:
         }
 
         me->RemoveAurasDueToSpell(SPELL_GATHERING_DOUBT);
-        me->CastSpell(me, SPELL_RELEASE_DOUBT, true);
         released = true;
+        me->CastSpell(me, SPELL_RELEASE_DOUBT, true);
         me->KillSelf();
         return true;
     }
