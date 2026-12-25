@@ -67,6 +67,12 @@ inline constexpr uint32_t PupBreath = 76665;             // Little Big Flame Bre
 inline constexpr uint32_t CrepuscularVeil = 76189;  // on players, healing taken down; the shadows' 76190 stacks it
 inline constexpr uint32_t HeatWave = 75851;
 inline constexpr uint32_t Shadow = 40817;  // Obsidius' shadows
+// Beauty's puppies: Lucky, Spot and Buster, whom she calls into her fight, and Runty, whom she doesn't.
+inline constexpr uint32_t PupLucky = 40008;
+inline constexpr uint32_t PupSpot = 40011;
+inline constexpr uint32_t PupBuster = 40013;
+inline constexpr uint32_t Runty = 40015;
+inline constexpr std::array<uint32_t, 3> Pups = { PupLucky, PupSpot, PupBuster };
 // Round 3: Karsh's own cleave, and what Corla's beams come from (each zealot's nearest).
 inline constexpr uint32_t Cleave = 15284;
 inline constexpr uint32_t BeamSource = 39842;
@@ -868,10 +874,10 @@ public:
     // Beauty's puppies, which she summons, so they are no trash of the dungeon's own: the living ones as she is
     // engaged, read right after BossFights in the same ms; one entering combat; one's death; a member's damage on
     // Runty.
-    void PupsAtEngage(std::vector<PupNow> const& /*living*/, uint64_t /*nowMs*/) { }
-    void PupFights(uint64_t /*pup*/) { }
-    void PupDied(uint64_t /*nowMs*/) { }
-    void RuntyHit() { }
+    void PupsAtEngage(std::vector<PupNow> const& living, uint64_t nowMs);
+    void PupFights(uint64_t pup);
+    void PupDied(uint64_t nowMs);
+    void RuntyHit() { pups.runtyHit = true; }
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
@@ -1182,6 +1188,16 @@ private:
         std::optional<uint64_t> lastHeatMs;
     };
     std::array<LaterPull, BossCount> laterPulls{};
+    // Beauty's puppies since her last pull ended. The reading as she is engaged starts the pull's own count; without
+    // one, all but a hit on Runty is unread.
+    struct PupsNow
+    {
+        std::optional<uint32_t> atEngage;
+        std::set<uint64_t> joined;
+        std::vector<uint64_t> diedAt;
+        bool runtyHit = false;
+    };
+    PupsNow pups;
     LaterPull& Later(Boss boss) { return laterPulls[static_cast<std::size_t>(boss)]; }
     uint64_t struckMs = 0;                                 // Twitchy's hits in that ms, by attacker and shadow
     std::set<std::pair<uint64_t, uint64_t>> struckNow;
