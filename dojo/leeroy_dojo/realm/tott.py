@@ -125,9 +125,10 @@ anything behind it (COURSE, TOLD; tests/test_judge_traces.py holds every line), 
 read, although the reading says it never came so far, one closed before the corruptions' 120 s reading after door 4
 opened, or one whose mask names an Ozumat kill without his lines. dungeon-clear's record tells of them too: the mobs
 that it names (gates.met, MET), and its bossesKilled (STEPS_DONE). A run that ended before Naz'jar has no encounter
-line. It is one that got to no fight, not an unread one, if both sources say so (PM, 2026-12-25): the record, whole and
-no success, names no boss and counts no more than the three objectives before her, and the log has the opening line and
-a whole mech line with every count of a fight or a step at 0, and no line but those of the way to her
+line. The bars with her in them (G4, G6, G7) can't read it. Those on later bosses alone (G12, C2 to C5, C7) leave it
+out, and G5 reads it as a run that fought nobody, if both sources say so (PM, 2026-12-25): the record, whole and no
+success, names no boss and counts no more than the three objectives before her, and the log has the opening line and a
+whole mech line with every count of a fight or a step at 0, and no line but those of the way to her
 (gates.leave_out_early). At most one of set A's ten is read so; if two ended there, both are unread. A crashed run has
 no line at all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the
 fight lines, since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a
@@ -957,7 +958,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
     the installed rows' sizes the dry run printed (G1)."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
-    a = g.leave_out_early(a, _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
+    late = g.leave_out_early(a, _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {
@@ -965,17 +966,18 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
         "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
         "G4": _set_gate("G4", a, ("encounter",),
                         lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott"),
+        "G5": g.ends(_set_gate("G5", late, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), late,
+                     "tott"),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
         "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
                         lambda rs, unread: _mechanics(rs, unread, most), True),
         "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
-        "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
+        "G12": _set_gate("G12", late, ("encounter", "fight", "mech"), _reach, True),
         "C1": _set_gate("C1", a, ("mech",), _door1, True),
-        "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
-        "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stimuli), True),
-        "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
-        "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
-        "C6": _flat(a), "C7": _reach_seen(a),
+        "C2": _set_gate("C2", late, ("encounter", "mech"), _ulthok(most, a + b), True),
+        "C3": _set_gate("C3", late, ("encounter", "mech"), _door4(stimuli), True),
+        "C4": _set_gate("C4", late, ("encounter", "fight", "neptulon"), _neptulon, True),
+        "C5": _set_gate("C5", late, ("encounter", "mech"), _charm, True),
+        "C6": _flat(a), "C7": _reach_seen(late),
     }
     return [gates[n] for n in ORDER]

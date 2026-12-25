@@ -113,18 +113,19 @@ class BlackrockTraceTest(unittest.TestCase):
         for _, rec in naming(39705, 4, "brc"):
             got = brc_runs.gates(set_82=brc_runs.mixed({**early, "record": rec}, 1))["C3"]
             self.assertEqual(got.verdict, "no data", got.detail)
-            self.assertIn("run 1: dungeon-clear's record names Obsidius, its lines don't, 0 wardens dead", got.detail)
+            self.assertIn("run 1: dungeon-clear's record names Obsidius, its lines don't", got.detail)
 
-    def test_a_person_sees_the_wardens_that_only_the_record_makes_doubtful(self):
-        """PM, 2026-12-25: unread, and the reason names them."""
-        early = {**brc_runs.ended("obsidius"), "record": record("brc", 4, wipeOpponentEntry=39705)}
-        for dead in (0, 5, 7):
+    def test_the_reason_names_the_dead_wardens(self):
+        """PM, 2026-12-25: so that a person sees them. A count above 0 is a line that tells of him, so it can fail."""
+        for dead, want, why in ((0, "no data", "dungeon-clear's record names Obsidius, its lines don't"),
+                                (5, "fail", "Obsidius's engage line is lost"),
+                                (7, "no data", "Obsidius's engage line is lost")):
             with self.subTest(dead=dead):
-                runs = brc_runs.mixed({**early, "mech": {**early.get("mech", {}), "wardens_dead_at_engage": dead}}, 1)
-                got = brc_runs.gates(set_82=runs)["C3"]
-                self.assertEqual(got.verdict, "no data", got.detail)
-                self.assertIn(f"run 1: dungeon-clear's record names Obsidius, its lines don't, {dead} wardens dead",
-                              got.detail)
+                early = {**brc_runs.ended("obsidius", wardens_dead_at_engage=dead),
+                         "record": record("brc", 4, wipeOpponentEntry=39705)}
+                got = brc_runs.gates(set_82=brc_runs.mixed(early, 1))["C3"]
+                self.assertEqual(got.verdict, want, got.detail)
+                self.assertIn(f"run 1: {why} (wardens dead at his engage: {dead})", got.detail)
 
 
 class StonecoreIntroTest(unittest.TestCase):
@@ -217,7 +218,7 @@ class StonecoreIntroTest(unittest.TestCase):
         for gone in ("dojo_sc_open", "dojo_sc_mech", "sc_encounter", "dojo_sc_intro intro=corborus step=moved"):
             with self.subTest(gone=gone):
                 self.unread({**early, "log": [x for x in early["log"] if gone not in x]})
-        self.unread({**early, "log": [x.rsplit(" ", 1)[0] if "_mech" in x else x for x in early["log"]]})
+        self.unread({**early, "log": [x.rsplit(" ", 2)[0] if "_mech" in x else x for x in early["log"]]})
 
     def test_dungeon_clear_s_record_has_to_say_so_too(self):
         early = self.early()

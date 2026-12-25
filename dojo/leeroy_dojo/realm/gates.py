@@ -177,19 +177,27 @@ def met(record) -> frozenset[int]:
     return frozenset(_mobs(record))
 
 
-def met_no_boss(run: Run, mobs, most: int) -> None:
-    """Rule E, for a run without an encounter line (PM, 2026-12-25): dungeon-clear's own record has to say that it ended
-    before the first boss, or this is malformed. The record is whole and no success, counts at most the `most`
-    objectives that stand before him, and names none of `mobs`, no kill of a boss and no second of a fight with one."""
+def got_no_further(run: Run, mobs, most: int) -> None:
+    """Rule E, for a run that its lines say ended before a boss (PM, 2026-12-25): dungeon-clear's own record has to say
+    so too, or this is malformed. The record is whole and no success, counts at most the `most` kills and objectives
+    that stand before him, and names none of `mobs`."""
     record = run.record
     if run.manual or run.crashed or not isinstance(record, dict):
         raise Malformed("no sound record")
     if not isinstance(record.get("result"), str) or record["result"] == "success":
         raise Malformed("its record is a success or has no result")
+    read_record(run)
     if record["bossesKilled"] > most:
-        raise Malformed("its record counts a boss")
+        raise Malformed(f"its record counts {record['bossesKilled']} kills and objectives")
     if named := sorted(set(mobs).intersection(_mobs(record, True))):
         raise Malformed(f"its record names {named[0]}")
+
+
+def met_no_boss(run: Run, mobs, most: int) -> None:
+    """The same for a run without an encounter line, which ended before the first boss: its record tells of no kill of a
+    boss either, and of no second of a fight with one."""
+    got_no_further(run, mobs, most)
+    record = run.record
     status = record.get("statusTimeline")
     if not isinstance(status, list) or not all(isinstance(row, dict) for row in status):
         raise Malformed("its record's statusTimeline cannot be read")
@@ -199,8 +207,8 @@ def met_no_boss(run: Run, mobs, most: int) -> None:
 
 
 def no_more(lines, dungeon: str, early: re.Pattern, mobs) -> None:
-    """Malformed if any of the dungeon's own lines is not one that a run writes on its way to the first boss (`early`,
-    whose group is the mob that the line names), or if it names one of `mobs`."""
+    """Malformed if any of the dungeon's own lines is not one that a run writes on its way to a boss (`early`, whose
+    group is the mob that the line names), or if it names one of `mobs`."""
     for line in lines:
         if re.search(rf"(?<![\w-])(?:dojo_)?{dungeon}_\w", line):
             own = early.search(line)
@@ -209,9 +217,11 @@ def no_more(lines, dungeon: str, early: re.Pattern, mobs) -> None:
 
 
 def leave_out_early(runs: list, early, parse) -> list:
-    """Set A's parsed runs, with one that ended before the first boss read as a run that fought nothing: rule E leaves
-    it out of every bar (the owner's decision of 2026-12-24, as the PM ruled on 2026-12-25). early(p) raises Malformed
-    for a run that doesn't prove it. At most one is: with more, each stays unread for want of an encounter line."""
+    """Set A's parsed runs for the bars that don't read the first boss, with one that ended before him read as a run
+    that fought nothing. Those on later bosses leave it out by rule E, which is about late bosses (the owner's decision
+    of 2026-12-24, with the PM's conditions of 2026-12-25), and those over the whole run read it as it is. In `runs`
+    itself, for the bars with the first boss in them, it stays unread for want of an encounter line. early(p) raises
+    Malformed for a run that doesn't prove it. At most one is read so: with more, each stays unread here too."""
     alone = []
     for i, p in enumerate(runs):
         if not p.no_encounter:
@@ -224,7 +234,10 @@ def leave_out_early(runs: list, early, parse) -> list:
         except Malformed as e:
             p.bad["encounter"] += f" ({e})"
     if len(alone) == 1:
-        return [parse(p, True) if i == alone[0] else p for i, p in enumerate(runs)]
+        late = [parse(p, True) if i == alone[0] else p for i, p in enumerate(runs)]
+        runs[alone[0]].bad["encounter"] += (
+            " (it ended before the first boss, which only the later bosses' bars leave out)")
+        return late
     for i in alone:
         runs[i].bad["encounter"] += f" ({len(alone)} runs ended before the first boss, at most 1 is left out)"
     return runs

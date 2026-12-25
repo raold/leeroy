@@ -71,11 +71,12 @@ boss). C1 leaves a run out by its record alone. An "n of 10" bar is no data only
 C5's bar reads every run, and counts for something only when READ_82 of them fought both Corla and Karsh with plans
 heard from both.
 
-A run that ended before Rom'ogg has no encounter line. It is one that got to no fight, not an unread one, if both
-sources say so (PM, 2026-12-25): dungeon-clear's record, whole and no success, names no boss and counts no kill, and
-the log has the 18 pool lines that open a run and a whole mech line with every count of a fight at 0, and beside them
-only the trash's flat amounts and deaths outside of any pull (gates.leave_out_early). At most one of set A's ten is read
-so; if two ended there, both are unread.
+A run that ended before Rom'ogg has no encounter line. The bars with him in them (G4, G6, G7) can't read it. Those on
+later bosses alone (C2 to C5, C9) leave it out, and G5 reads it as a run that fought nobody, if both sources say so (PM,
+2026-12-25): dungeon-clear's record, whole and no success, names no boss and counts no kill, and the log has the 18 pool
+lines that open a run and a whole mech line with every count of a fight at 0, and beside them only the trash's flat
+amounts and deaths outside of any pull (gates.leave_out_early). At most one of set A's ten is read so; if two ended
+there, both are unread.
 
 The count behind a bar that wants a 0 has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail
 stays one. In the build, in any line of either set or of a stimulus, above 0 once: skull_hits and zealots_evolved (G7),
@@ -576,7 +577,7 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str
                     "Obsidius's engage line is lost" if traced else SHARED if p.plans_shared() else
                     "dungeon-clear's record names Obsidius, its lines don't" if p.recorded("obsidius") else
                     "no usable record tells whether it reached Obsidius" if "record" in p.bad else
-                    "Obsidius's engage line is lost"))
+                    "Obsidius's engage line is lost") + f" (wardens dead at his engage: {dead})")
                 shown += [dead] if dead < 7 and traced else []
             else:
                 missing.append(number[id(p)])
@@ -665,17 +666,17 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     boot log from the world's start to the first run and its error and warning lines (None when there is no boot
     log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data."""
     a = [_Parsed.of(r) for r in set_82]
-    a = g.leave_out_early(a, _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
+    late = g.leave_out_early(a, _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
     b = [_Parsed.of(r) for r in set_80]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
              "G4": _set_gate("G4", a, ("encounter",), _fight_length),
-             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths), a, "brc"),
+             "G5": g.ends(_set_gate("G5", late, ("record", "encounter"), _deaths), late, "brc"),
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
-    gates.update(_checklist(a, most, a + b))
+    gates.update(_checklist(late, most, late + b))
     return [gates[n] for n in ORDER]
 
 

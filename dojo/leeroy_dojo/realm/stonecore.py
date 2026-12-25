@@ -146,6 +146,16 @@ HIT_COUNTS = {81828: "corb_charge_hits", 80800: "slab_fissure_hits", 80807: "sla
               WELL_DAMAGE: "azil_well_streak_s_max"}
 NON_TANKS = frozenset((80807, 78903))
 DEVOUT_FOLLOWER = 42428  # the pack's before Azil, and her own summons
+# C2 under rule E: what dungeon-clear's record and a line name only in a run that got to Slabhide (she, Ozruk, Azil,
+# their summons and stalkers, the followers), and the record's bossesKilled before her intro, which counts objectives
+# too: Millhouse's three groups, Corborus's intro and Corborus.
+MET = frozenset((43214, 43159, 43242, 43357, 42188, 42189, 42333, 42355, 42499, DEVOUT_FOLLOWER))
+BEFORE_SLABHIDE = 5
+# What a run that ended before her intro may have written.
+EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_sc_(?:open|mech) .*|(?:sc_encounter|dojo_sc_(?:fight|loot|reentry)) "
+                         r"boss=corborus .*|dojo_sc_intro intro=corborus .*|dojo_sc_hit spell=81828 .*|"
+                         r"dojo_sc_door .*\bpull=0 state=open .*|dojo_sc_(?:gone|gold|m1) entry=(\d+) .*)$")
+EARLY_COUNTS = ("done_mask", "millhouse_gone_10s", "last_group_party_kills")
 
 # The span's boundaries: sets.py pairs each span with its dc record by instance, which the judge never reads
 OPEN_TAG, OPEN = "dojo_sc_open", {"instance": "count"}
@@ -550,6 +560,27 @@ class _Parsed:
         c, s = self.moved("corborus"), self.moved("slabhide")
         return None if s is None else c is not None and c < s
 
+    def before_slabhide(self):
+        """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
+        Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that denies the later kills and
+        has every later count at 0 or na, and no line but those of the way to her."""
+        if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
+            raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
+        g.got_no_further(self.run, MET, BEFORE_SLABHIDE)
+        if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
+            raise Malformed("not one opening line")
+        if self.moved("corborus") is None:
+            raise Malformed("no line that Corborus's intro moved")
+        if why := next((self.bad[k] for k in ("encounter", "mech") if k in self.bad), None):
+            raise Malformed(why)
+        mask = self._sound_mask()
+        if mask is None or mask >> 1:
+            raise Malformed("no done mask to believe" if mask is None else f"its done_mask reads {mask}")
+        if told := [k for k, v in self.mech.items() if k not in EARLY_COUNTS + KILL_FIELDS["corborus"]
+                    and (v or v is not None and k == "intro_order_ok")]:
+            raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        g.no_more(self.run.lines, "sc", EARLY_LINES, MET)
+
     def _mech(self):
         mech = _mech(self.run.lines)
         if "encounter" not in self.bad:
@@ -915,16 +946,16 @@ def _stall_note(runs: list[_Parsed], hook: int) -> str:
     return "".join(f"; run {p.number}: stall=hook{hook}" for p in runs if hook in (stalls(p.run) or ()))
 
 
-def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "") -> Gate:
+def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "", out: _Parsed | None = None) -> Gate:
     """An every-run bar from a per-run reading (True, False, or None with its reason): a read run that fails it fails
-    the bar whatever the unread ones hold, and an unread run is named."""
+    the bar whatever the unread ones hold, and an unread run is named. `out` is the one that rule E leaves out."""
     if len(runs) != SET_84:
         return Gate(name, "no data", f"{len(runs)} runs; the bar needs {SET_84}")
-    got = [(p,) + reading(p) for p in runs]
+    got = [(p,) + reading(p) for p in runs if p is not out]
     unread = [f"run {p.number}: {why}" for p, ok, why in got if ok is None]
     good = sum(1 for _, ok, _ in got if ok)
     bad = sum(1 for _, ok, _ in got if ok is False)
-    detail = f"{label} {good}/{len(runs)}" + "".join(f"; {u}" for u in unread) + note
+    detail = f"{label} {good}/{len(got)}" + "".join(f"; {u}" for u in unread) + note
     return Gate(name, "fail" if bad else "no data" if unread else "pass", detail)
 
 
@@ -948,12 +979,28 @@ def _millhouse(runs: list[_Parsed]) -> Gate:
 
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
+    """C2. Slabhide is the second boss, so rule E leaves out a run that ended before her intro (PM, 2026-12-25), at most
+    one of set A's ten: both its log and dungeon-clear's record have to say so (before_slabhide). Any other run without
+    that intro is unread."""
+    why, early = {}, []
+    for p in runs:
+        if "intro" in p.bad or p.order_ok() is not None:
+            continue
+        try:
+            p.before_slabhide()
+            early.append(p)
+        except Malformed as e:
+            why[id(p)] = str(e)
+
     def reading(p):
         if "intro" in p.bad:
             return None, p.bad["intro"]
         ok = p.order_ok()
-        return ok, "" if ok is not None else "Slabhide's intro never moved"
-    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", _stall_note(runs, 77))
+        return ok, "" if ok is not None else "Slabhide's intro never moved (" + why.get(
+            id(p), f"{len(early)} runs ended before it, at most 1 is left out") + ")"
+    out = early[0] if len(early) == 1 else None
+    note = f", not run {out.number}, which ended before it" if out else ""
+    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", note + _stall_note(runs, 77), out)
 
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
@@ -1021,9 +1068,10 @@ def _flat(runs: list[_Parsed]) -> Gate:
 def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
     """C8 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the elites placed in creature
-    rows, the summons set aside and counted (r1 I-6). Set A needs each boss's kill in LATE_NEED runs (_reached); set B
-    has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines, or that has neither, is unread
-    for it. A known fail beats an unread run and a missing item table."""
+    rows, the summons set aside and counted (r1 I-6). Set A needs each boss's kill in LATE_NEED runs (_reached), and
+    each of its runs with a kill a gold line of its own, for Millhouse's elites stand before Corborus (PM, 2026-12-25);
+    set B has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines, or that has neither, is
+    unread for it. A known fail beats an unread run and a missing item table."""
     if len(a) != SET_84 or len(b) != SET_82:
         return Gate("C8", "no data", f"{len(a)} and {len(b)} runs; the bar needs {SET_84} and {SET_82}")
     runs = [(f"A{p.number}", p) for p in a] + [(f"B{p.number}", p) for p in b]
@@ -1045,6 +1093,8 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
             if items is not None:
                 missing |= {i for i in got if i not in items}
         placed = [r for r in p.gold if not r["summon"]]
+        if label[0] == "A" and p.done and not placed:
+            unread.append(f"run {label}: boss kills and no elite gold")
         summons += len(p.gold) - len(placed)
         golds += len(placed)
         gold_ok += sum(1 for r in placed if lo <= r["copper"] <= hi)
