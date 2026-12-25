@@ -869,6 +869,13 @@ require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
 # Patch 0107: a bot follows its master through a portal. The decision itself is tested in the module (tests/).
 set(base "${PLAYERBOTS_SOURCE}/src/Ai/Base")
+extract_method("${base}/Trigger/WorldPacketTrigger.h" "class AreaTriggerPacketTrigger : public WorldPacketTrigger"
+    PortalPacketClass)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::ExternalEvent(" PortalPacketEvent)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::Reset()" PortalPacketReset)
+extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPacketHandlerStrategy::InitTriggers("
+    PortalStrategy)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
@@ -885,6 +892,19 @@ file(STRINGS "${base}/Trigger/WithinAreaTrigger.cpp" portal_old_box REGEX "(->|\
 if(NOT portal_ask_count EQUAL 1 OR portal_box OR portal_old_box)
     message(FATAL_ERROR "The portal's box is the core's alone: ${portal_asks} ${portal_box} ${portal_old_box}")
 endif()
+# The strategy's nodes run in the test; what its names stand for is only read here.
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"area trigger\"] = &WorldPacketTriggerContext::area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* area_trigger(PlayerbotAI* botAI) { return new AreaTriggerPacketTrigger(botAI); }")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"within area trigger\"] = &WorldPacketTriggerContext::within_area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* within_area_trigger(PlayerbotAI* botAI) { return new WithinAreaTrigger(botAI); }")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
 add_executable(portal_wiring_test PortalWiring.cpp)
 target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
 enable_testing()

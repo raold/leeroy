@@ -1,5 +1,5 @@
-// Patch 0107: a bot follows its master through a portal. The trigger, both actions and the two food checks come from
-// the applied module; the bot, the core's handler and the clock are game boundaries.
+// Patch 0107: a bot follows its master through a portal. The triggers, their strategy, the three actions and the two
+// food checks come from the applied module; the bot, the core's handler, the engine and the clock are game boundaries.
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
@@ -22,7 +22,15 @@ void check(bool pass, char const* what)
     throw std::runtime_error(what);
 }
 
-#define LOG_DEBUG(...) (void)0
+std::string logged;  // the last debug line's values
+template <class... Values>
+void Log(char const*, char const*, Values const&... values)
+{
+    std::ostringstream line;
+    ((line << values << ' '), ...);
+    logged = line.str();
+}
+#define LOG_DEBUG(...) Log(__VA_ARGS__)
 constexpr uint32 IN_MILLISECONDS = 1000;
 constexpr uint32 CMSG_AREATRIGGER = 0xB4;
 enum { FORCED_MOVEMENT_NONE, MOVE_RUN, POWER_MANA, UNIT_STAND_STATE_STAND, BOT_STATE_NON_COMBAT };
@@ -31,6 +39,11 @@ enum class BotCheatMask { food };
 
 uint32 clockMs = 1000000;
 uint32 getMSTime() { return clockMs; }
+struct GameTime
+{
+    struct Ms { uint32 count() const { return clockMs; } };
+    static Ms GetGameTimeMS() { return {}; }  // one value for a whole tick
+};
 
 struct WorldPacket
 {
@@ -51,17 +64,34 @@ struct AreaTrigger
     uint32 entry, map;
     float x, y, z;
 };
-constexpr uint32 Portal = 7854, Newer = 7687, Tavern = 71, Outside = 571, Dungeon = 960;
+struct AreaTriggerTeleport
+{
+    uint32 target_mapId;
+    float target_X, target_Y, target_Z;
+};
+constexpr uint32 Outside = 571, Dungeon = 960;
+constexpr uint32 Portal = 7854, Newer = 7687, Exit = 7755, Upstairs = 702, Downstairs = 704, Tavern = 71;
 struct ObjectMgr
 {
-    AreaTrigger portal{Portal, Outside, 5800.74f, 593.62f, 662.58f};
-    AreaTrigger newer{Newer, Outside, 5800.74f, 593.62f, 662.58f};
-    AreaTrigger tavern{Tavern, Outside, 5800.74f, 593.62f, 662.58f};
-    AreaTrigger const* GetAreaTrigger(uint32 id)
+    struct Row { AreaTrigger trigger; bool teleports; AreaTriggerTeleport teleport; };
+    std::vector<Row> rows{{{Portal, Outside, 5800.74f, 593.62f, 662.58f}, true, {Dungeon, 1, 1, 1}},
+                          {{Newer, Outside, 5700.0f, 493.0f, 650.0f}, true, {Dungeon, 1, 1, 1}},
+                          {{Exit, Dungeon, 960.0f, -2460.0f, 180.0f}, true, {Outside, 2, 2, 2}},
+                          {{Upstairs, Outside, -9017.0f, 885.0f, 30.0f}, true, {Outside, 3, 3, 3}},
+                          {{Downstairs, Outside, -9019.0f, 888.0f, 130.0f}, true, {Outside, 4, 4, 4}},
+                          {{Tavern, Outside, 5810.0f, 600.0f, 660.0f}, false, {}}};
+    Row const* Find(uint32 id) const
     {
-        return id == Portal ? &portal : id == Newer ? &newer : id == Tavern ? &tavern : nullptr;
+        for (Row const& row : rows)
+            if (row.trigger.entry == id)
+                return &row;
+        return nullptr;
     }
-    bool GetAreaTriggerTeleport(uint32 id) { return id == Portal || id == Newer; }
+    AreaTrigger const* GetAreaTrigger(uint32 id) const { return Find(id) ? &Find(id)->trigger : nullptr; }
+    AreaTriggerTeleport const* GetAreaTriggerTeleport(uint32 id) const
+    {
+        return Find(id) && Find(id)->teleports ? &Find(id)->teleport : nullptr;
+    }
 } objectMgr;
 ObjectMgr* sObjectMgr = &objectMgr;
 
@@ -77,15 +107,14 @@ struct WorldSession
 struct MotionMaster
 {
     Player* player;
-    uint32 walks = 0;
-    template <class... Rest>
-    void MovePoint(uint32, float x, float y, float z, Rest...);
+    uint32 walks = 0, to = 0;
+    void MovePoint(uint32, float x, float y, float z, int, float, float, bool generatePath, bool forceDestination);
 };
 struct Guid { uint32 GetCounter() const { return 1; } };
 struct Player
 {
     uint32 map = Outside;
-    float distance = 20.0f;  // from the trigger
+    float distance = 20.0f, toTarget = 500.0f;  // from the trigger, and from where it leads
     bool inside = false, moving = false, sitting = false, fighting = false, alive = true;
     bool teleporting = false, inWorld = true;
     float slack = 0.0f;  // what the core's check was asked with
@@ -97,7 +126,7 @@ struct Player
     float GetPositionX() const { return 0; }
     float GetPositionY() const { return 0; }
     float GetPositionZ() const { return 0; }
-    float GetDistance(float, float, float) const { return distance; }
+    float GetDistance(float x, float, float) const { return x >= 1 && x <= 4 ? toTarget : distance; }
     float GetSpeed(int) const { return 7.0f; }
     bool isMoving() const { return moving; }
     bool IsSitState() const { return sitting; }
@@ -124,10 +153,14 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& packet)
     if (objectMgr.GetAreaTriggerTeleport(packet.data) && player->inside && lets)
         player->teleporting = true;
 }
-template <class... Rest>
-void MotionMaster::MovePoint(uint32, float x, float, float, Rest...)
+void MotionMaster::MovePoint(uint32, float x, float y, float z, int, float, float, bool generatePath, bool force)
 {
-    check(x == objectMgr.portal.x, "the walk goes to the trigger's centre");
+    to = 0;
+    for (ObjectMgr::Row const& row : objectMgr.rows)
+        if (x == row.trigger.x && y == row.trigger.y && z == row.trigger.z)
+            to = row.trigger.entry;
+    check(to != 0, "the walk goes to a trigger's centre");
+    check(generatePath && !force, "along the ground, not through walls");
     check(!player->sitting, "the bot stands up before it walks");
     ++walks;
     player->moving = true;
@@ -167,15 +200,19 @@ struct PlayerbotTextMgr
     static PlayerbotTextMgr& instance() { static PlayerbotTextMgr mgr; return mgr; }
     std::string GetBotTextOrDefault(std::string, std::string text, std::vector<int>) { return text; }
 };
-struct RandomPlayerbotMgr { bool IsPinned(uint32) { return false; } } sRandomPlayerbotMgr;
+struct RandomPlayerbotMgr
+{
+    bool pinned = false;
+    bool IsPinned(uint32) { return pinned; }
+} sRandomPlayerbotMgr;
 struct PlayerbotAI
 {
     Player* master = nullptr;
     bool canMove = true;
-    float delay = 0;
+    uint32 slept = 0, wakes = clockMs;
     uint32 waits = 0, hellos = 0;
     Player* GetMaster() { return master; }
-    void SetNextCheckDelay(uint32 ms) { delay = ms; }
+    void SetNextCheckDelay(uint32 ms) { slept = ms; wakes = clockMs + ms; }
     void TellError(std::string) { ++waits; }
     void TellMaster(std::string) { ++hellos; }
     void TellMasterNoFacing(std::string) {}
@@ -231,6 +268,40 @@ struct EatAction : UseItemAction { bool isUseful(); };
 struct WithinAreaTrigger : Action { bool IsActive(); };
 struct TeleportAction : Action { bool Execute(Event event); };
 
+struct WorldPacketTrigger
+{
+    WorldPacketTrigger(PlayerbotAI*, std::string) {}
+    virtual ~WorldPacketTrigger() = default;
+    virtual void ExternalEvent(WorldPacket& revData, Player*) { packet = revData; triggered = true; }
+    virtual void Reset() { triggered = false; }
+    WorldPacket packet;
+    bool triggered = false;
+};
+struct NextAction
+{
+    std::string name;
+    float relevance;
+    NextAction(std::string name, float relevance) : name(name), relevance(relevance) {}
+};
+struct TriggerNode
+{
+    std::string name;
+    std::vector<NextAction> actions;
+    TriggerNode(std::string name, std::vector<NextAction> actions) : name(name), actions(actions) {}
+};
+struct PassThroughStrategy
+{
+    float relevance = 100.0f;
+    void InitTriggers(std::vector<TriggerNode*>&) {}
+};
+struct WorldPacketHandlerStrategy : PassThroughStrategy { void InitTriggers(std::vector<TriggerNode*>& triggers); };
+
+#include "PortalPacketClass.inc"
+;
+#include "PortalPacketEvent.inc"
+#include "PortalPacketReset.inc"
+#include "PortalStrategy.inc"
+#include "PortalLogEnd.inc"
 #include "PortalWalkTo.inc"
 #include "PortalReach.inc"
 #include "PortalUse.inc"
@@ -240,12 +311,32 @@ struct TeleportAction : Action { bool Execute(Event event); };
 #include "PortalEat.inc"
 #include "PortalTeleport.inc"
 
+std::vector<TriggerNode*> const& Nodes()
+{
+    static std::vector<TriggerNode*> nodes;
+    if (nodes.empty())
+        WorldPacketHandlerStrategy().InitTriggers(nodes);
+    return nodes;
+}
+
+enum class Tick
+{
+    Asleep,
+    Held,  // the portal took it: nothing of less weight ran, following for example
+    Free
+};
 struct World
 {
     Player bot, master;
     PlayerbotAI ai;
     AiObjectContext context;
-    World() { ai.master = &master; }
+    AreaTriggerPacketTrigger packets{&ai};
+    World()
+    {
+        ai.master = &master;
+        sRandomPlayerbotMgr.pinned = false;
+        logged.clear();
+    }
     template <class T>
     T Make()
     {
@@ -253,111 +344,271 @@ struct World
         static_cast<Action&>(made) = Action{&bot, &ai, &context};
         return made;
     }
-    bool Reach(uint32 id)
+    // His packets reach the bot at the start of a tick, the newest first (PacketHandlingHelper).
+    void Hears(uint32 id)
     {
-        Event event;
-        event.packet << id;
-        return Make<ReachAreaTriggerAction>().Execute(event);
+        WorldPacket packet;
+        packet << id;
+        packets.ExternalEvent(packet, &master);
     }
-    // One thought: whether the portal took it, so that nothing of less weight ran.
-    bool Think(uint32 laterMs)
+    bool Do(std::string const& action, Event event)
+    {
+        if (action == "reach area trigger")
+            return Make<ReachAreaTriggerAction>().Execute(event);
+        return action == "area trigger" && Make<AreaTriggerAction>().Execute(event);
+    }
+    // One tick of the bot, by the strategy's own nodes.
+    Tick Think(uint32 laterMs)
     {
         clockMs += laterMs;
-        return Make<WithinAreaTrigger>().IsActive() && Make<AreaTriggerAction>().Execute(Event());
+        if (int(ai.wakes - clockMs) > 0 || master.teleporting)  // PlayerbotAI::UpdateAI and DoNextAction
+            return Tick::Asleep;
+        bool held = false;
+        for (TriggerNode const* node : Nodes())
+            if ((node->name == "area trigger" && packets.triggered) ||
+                (node->name == "within area trigger" && Make<WithinAreaTrigger>().IsActive()))
+                for (NextAction const& next : node->actions)
+                    held = held || Do(next.name, Event{packets.packet});
+        packets.Reset();
+        return held ? Tick::Held : Tick::Free;
+    }
+    bool Follows(uint32 id)
+    {
+        Hears(id);
+        return Think(0) == Tick::Held;
     }
     bool Teleport() { return Make<TeleportAction>().Execute(Event()); }
     bool WantsDrink() { return Make<DrinkAction>().isUseful(); }
     bool WantsFood() { return Make<EatAction>().isUseful(); }
+    bool Forgot(char const* why) { return logged.find(why) != std::string::npos && WantsDrink() && WantsFood(); }
 };
 
 void TheEdgeIsTheCoresOwn()
 {
     World world;
-    check(world.Reach(Portal) && world.bot.motion.walks == 1, "the packet starts the walk");
+    check(world.Follows(Portal) && world.bot.motion.walks == 1, "the packet starts the walk");
+    check(world.bot.motion.to == Portal, "to its trigger");
     check(world.ai.waits == 1, "it says so once");
-    check(world.ai.delay >= 2900 && world.ai.delay <= 3100, "it thinks again when it should be there");
+    check(world.ai.slept <= 1100, "it looks again after a second, however far it has to walk");
     world.master.map = Dungeon;
     world.bot.slack = 1.0f;
-    check(world.Think(3000), "nothing turns a walking bot round");
+    check(world.Think(1100) == Tick::Held, "nothing turns a walking bot round");
     check(world.bot.session.used == 0, "no use before the core lets it");
     check(world.bot.slack == 0.0f, "the core's check is asked without slack");
     world.bot.inside = true;
-    check(world.Think(100), "it uses the portal");
+    check(world.Think(100) == Tick::Held, "it uses the portal");
     check(world.bot.session.used == 1 && world.bot.session.last == Portal, "by the packet its client would send");
     check(world.ai.hellos == 1 && world.bot.teleporting, "it greets once it is through");
+    check(logged == "1 7854 entered ", "the reason is logged");
     world.bot.teleporting = false;
     world.bot.map = Dungeon;
-    check(!world.Think(100) && world.bot.session.used == 1, "and forgets the portal");
+    check(world.Think(100) == Tick::Free && world.bot.session.used == 1, "and forgets the portal");
+}
+
+void APinnedBotDoesNotGreet()
+{
+    World world;
+    sRandomPlayerbotMgr.pinned = true;
+    world.Follows(Portal);
+    world.master.map = Dungeon;
+    world.bot.inside = true;
+    check(world.Think(3000) == Tick::Held && world.bot.teleporting, "it is through");
+    check(world.ai.hellos == 0, "without a canned word");
+}
+
+void AFightDoesNotKeepItOut()
+{
+    World world;
+    world.Follows(Portal);
+    world.master.map = Dungeon;
+    world.bot.inside = world.bot.fighting = true;
+    world.ai.canMove = false;
+    check(world.Think(3000) == Tick::Held && world.bot.teleporting, "fighting and rooted, but in the trigger");
 }
 
 void ABotStoppedOnTheWayWalksOn()
 {
     World world;
+    world.master.map = Dungeon;
     check(world.WantsDrink() && world.WantsFood(), "hungry and thirsty");
     world.bot.sitting = true;
-    world.Reach(Portal);  // MovePoint checks that it stood up
+    world.Follows(Portal);  // MovePoint checks that it stood up
     check(!world.WantsDrink() && !world.WantsFood(), "it goes through before it eats or drinks");
     world.bot.moving = false;
     world.bot.distance = 2.0f;
-    check(world.Think(3000) && world.bot.motion.walks == 2, "a stopped walk is sent again");
+    check(world.Think(1100) == Tick::Held && world.bot.motion.walks == 2, "a stopped walk is sent again");
     check(world.ai.waits == 1, "without another word");
     world.bot.fighting = true;
     check(world.WantsDrink() && world.WantsFood(), "a fight asks the food checks nothing new");
     world.bot.moving = false;
-    check(!world.Think(2000) && world.bot.motion.walks == 2, "a fighting bot is not walked off");
+    check(world.Think(2000) == Tick::Free && world.bot.motion.walks == 2, "a fighting bot is not walked off");
     world.bot.fighting = false;
     world.ai.canMove = false;
-    check(!world.Think(2000) && world.bot.motion.walks == 2, "nor one that cannot move");
+    check(world.Think(2000) == Tick::Free && world.bot.motion.walks == 2, "nor one that cannot move");
 }
 
 void ARefusalIsTriedAgainAndEnds()
 {
     World world;
-    world.Reach(Portal);
+    world.Follows(Upstairs);  // on this map: the master is in reach, and following would lead to him
     world.bot.inside = true;
     world.bot.session.lets = false;
+    check(world.Think(3000) == Tick::Held && world.bot.session.used == 1, "refused");
+    check(world.Think(100) == Tick::Held, "it waits in the trigger, and does not run after him");
+    world.bot.fighting = true;
+    check(world.Think(100) == Tick::Free, "a fight goes on meanwhile");
+    world.bot.fighting = false;
     for (uint32 i = 0; i < 200; ++i)
         world.Think(100);
     check(world.bot.session.used == 3, "three uses, five seconds apart");
     check(world.ai.hellos == 0, "no greeting from outside");
-    check(world.WantsDrink() && world.WantsFood(), "then it eats and drinks again");
-    check(world.context.movement.portal.Ended() == PendingPortal::End::Refused, "and the reason is kept");
+    check(world.Forgot("refused"), "then it eats and drinks again, and the reason is logged");
 }
 
 void TheDeadlineGivesTheFoodBack()
 {
     World world;
-    world.Reach(Portal);
+    world.master.map = Dungeon;
+    world.Follows(Portal);  // 20 yd at 7 yd a second: 2857 ms
     world.bot.moving = false;
     world.ai.canMove = false;
-    clockMs += 40000;  // and nobody asked the trigger
+    clockMs += 32800;  // and nobody asked the trigger
+    check(!world.WantsDrink() && !world.WantsFood(), "30 s after it should have arrived");
+    clockMs += 100;
     check(world.WantsDrink() && world.WantsFood(), "a bot is never left unable to drink");
-    check(!world.Think(100) && world.bot.motion.walks == 1, "too late to walk on");
+    check(world.Think(100) == Tick::Free && world.bot.motion.walks == 1, "too late to walk on");
+    check(world.Forgot("deadline"), "the reason is logged");
+
+    World distant;
+    distant.bot.distance = 2000.0f;
+    distant.Follows(Portal);
+    clockMs += 179900;
+    check(!distant.WantsDrink(), "a long way has its time");
+    clockMs += 100;
+    check(distant.WantsDrink(), "but three minutes at the most");
+}
+
+void TheMasterTheCoreRefusedKeepsItsBots()
+{
+    World world;
+    world.Follows(Portal);
+    check(world.Think(1100) != Tick::Free, "his teleport may still come");
+    world.bot.inside = true;
+    check(world.Think(1900) == Tick::Free && world.bot.session.used == 0, "it does not go in without him");
+    check(world.Forgot("master here"), "the reason is logged");
+
+    World late;  // one thought between his packet and his teleport
+    late.Follows(Portal);
+    check(late.Think(1100) != Tick::Free, "still here");
+    late.master.map = Dungeon;
+    late.bot.inside = true;
+    check(late.Think(1900) == Tick::Held && late.bot.teleporting, "the portal was not thrown away");
 }
 
 void TheMasterBackOutsideEndsIt()
 {
     World world;
-    world.Reach(Portal);
-    world.master.teleporting = true;
-    check(world.Think(3000), "his loading screen says nothing");
-    world.master.teleporting = false;
     world.master.map = Dungeon;
-    check(world.Think(100), "he is inside: on it goes");
-    world.master.map = Outside;
+    world.Follows(Portal);
+    world.master.map = Outside;  // out again within the walk, and no thought saw him away
     world.bot.inside = true;
-    check(!world.Think(100) && world.bot.session.used == 0, "he is back: it stays with him");
+    check(world.Think(3000) == Tick::Free && world.bot.session.used == 0, "it stays with him");
+    check(world.Forgot("master here"), "the reason is logged");
+
+    World sixty;
+    sixty.bot.distance = 60.0f;  // 8.6 s on the way
+    sixty.master.map = Dungeon;
+    sixty.Follows(Portal);
+    for (uint32 i = 0; i < 40; ++i)
+        check(sixty.Think(100) != Tick::Free, "on its way");
+    sixty.master.map = Outside;
+    for (uint32 i = 0; i < 12; ++i)
+        sixty.Think(100);
+    check(sixty.Forgot("master here"), "it hears of it within a second, not at the end of its walk");
+
+    World exit;  // his exit's packet says it before the two seconds are over
+    exit.master.map = Dungeon;
+    exit.Follows(Portal);
+    exit.master.map = Outside;
+    exit.Hears(Exit);
+    exit.Think(1100);
+    check(exit.Forgot("master here"), "he comes back to the bot's map");
+}
+
+void ThePortalThatLeadsBackToTheBotIsNotWalked()
+{
+    World world;
+    world.Follows(Upstairs);
+    world.bot.distance = 122.0f;  // to the one upstairs
+    world.bot.toTarget = 9.0f;    // where it leads
+    world.Hears(Downstairs);
+    world.Think(3000);
+    check(world.bot.motion.walks == 1, "he comes back down: nobody walks to the far side");
+    check(world.Forgot("master here"), "and the first one is over");
+    check(world.Think(100) == Tick::Free, "it follows him");
+
+    World arena;  // a wide box round the floor that throws who falls into it back to the middle
+    arena.bot.distance = 60.0f;
+    arena.bot.toTarget = 25.0f;
+    arena.Follows(Upstairs);
+    check(arena.bot.motion.walks == 0 && arena.WantsDrink(), "it stays on the floor");
+
+    World away;
+    away.bot.distance = 25.0f;
+    away.bot.toTarget = 60.0f;
+    check(away.Follows(Upstairs) && away.bot.motion.walks == 1, "a portal away from the bot is walked");
+    away.master.map = Outside;
+    away.bot.inside = true;
+    check(away.Think(3000) == Tick::Held && away.bot.teleporting, "though he is on the bot's map all the time");
 }
 
 void AnotherWayOntoAnotherMapEndsIt()
 {
     World world;
     world.ai.master = nullptr;  // nobody to tell it by
-    world.Reach(Portal);
+    world.Follows(Portal);
     world.bot.map = Dungeon;  // summoned
     world.bot.moving = false;
-    check(!world.Think(3000) && world.bot.motion.walks == 1, "no walk to a place on the map it left");
-    check(world.WantsDrink() && world.WantsFood(), "and nothing holds it back");
+    check(world.Think(3000) == Tick::Free && world.bot.motion.walks == 1, "no walk to a place on the map it left");
+    check(world.Forgot("other map"), "nothing holds it back, and the reason is logged");
+}
+
+// The leader crosses more than one trigger while the bot sleeps or he loads. One of them waits for the bot.
+void TheNewestPortalWaitsForTheBot()
+{
+    World batch;
+    batch.Hears(Portal);  // the newest first
+    batch.Hears(Tavern);
+    batch.Think(0);
+    check(batch.bot.motion.to == Portal, "in one tick: an older trigger does not take the portal's place");
+
+    World two;
+    two.Hears(Newer);
+    two.Hears(Portal);
+    two.Think(0);
+    check(two.bot.motion.to == Newer, "in one tick: the newer of two portals");
+
+    World inside;
+    inside.Hears(Portal);
+    inside.master.teleporting = true;
+    check(inside.Think(100) == Tick::Asleep, "he loads");
+    inside.master.teleporting = false;
+    inside.master.map = Dungeon;
+    inside.Hears(Tavern);
+    inside.Think(0);
+    check(inside.bot.motion.to == Portal, "a trigger he crosses behind it does not either");
+
+    World later;
+    later.Hears(Tavern);
+    clockMs += 100;
+    later.Hears(Portal);
+    clockMs += 100;
+    later.Hears(Newer);
+    later.Think(0);
+    check(later.bot.motion.to == Newer, "ticks apart: the last portal");
+    later.Hears(Tavern);
+    later.Think(3000);
+    check(later.bot.session.last == Tavern, "and the next trigger is heard again");
 }
 
 // He types "teleport" when following by itself has failed: the command knows the portal until it is used or replaced.
@@ -365,8 +616,10 @@ void TheTeleportCommandStillKnowsThePortal()
 {
     World refused;
     check(!refused.Teleport() && refused.ai.waits == 1, "no portal yet, and it says so");
-    refused.Reach(Portal);
-    refused.Reach(Newer);
+    refused.master.map = Dungeon;
+    refused.Follows(Portal);
+    clockMs += 1100;
+    refused.Follows(Newer);
     refused.bot.inside = true;
     refused.bot.session.lets = false;
     for (uint32 i = 0; i < 200; ++i)
@@ -378,7 +631,8 @@ void TheTeleportCommandStillKnowsThePortal()
     check(!refused.Teleport() && refused.bot.session.used == 4, "once");
 
     World late;
-    late.Reach(Portal);
+    late.master.map = Dungeon;
+    late.Follows(Portal);
     late.bot.moving = false;
     late.ai.canMove = false;
     late.Think(40000);
@@ -386,45 +640,52 @@ void TheTeleportCommandStillKnowsThePortal()
     check(late.Teleport() && late.bot.teleporting, "after the deadline as well");
 
     World through;
-    through.Reach(Portal);
+    through.master.map = Dungeon;
+    through.Follows(Portal);
     through.bot.inside = true;
-    check(through.Think(3000) && through.bot.teleporting, "it went in by itself");
+    check(through.Think(3000) == Tick::Held && through.bot.teleporting, "it went in by itself");
     check(!through.Teleport(), "so the portal is used");
 }
 
 void TheTeleportCommandAndTheWalkDoNotFight()
 {
     World early;
-    early.Reach(Portal);
+    early.master.map = Dungeon;
+    early.Follows(Portal);
     check(early.Teleport() && !early.bot.teleporting, "too early: the core refuses");
     early.bot.inside = true;
-    check(early.Think(3000) && early.bot.teleporting, "it walks in all the same");
+    check(early.Think(3000) == Tick::Held && early.bot.teleporting, "it walks in all the same");
 
     World same;  // a portal inside one map
-    same.Reach(Portal);
+    same.Follows(Upstairs);
     same.bot.inside = true;
     check(same.Teleport() && same.bot.teleporting, "the command takes it through");
+    check(logged == "1 702 entered ", "the reason is logged");
     same.bot.teleporting = same.bot.inside = same.bot.moving = false;
-    check(!same.Think(3000) && same.bot.motion.walks == 1, "and it does not walk back to the portal");
+    check(same.Think(3000) == Tick::Free && same.bot.motion.walks == 1, "and it does not walk back to the portal");
 }
 
 void OtherTriggersAreOnlyPassedOn()
 {
     World world;
-    check(world.Reach(Tavern) && world.bot.session.used == 1 && world.bot.session.last == Tavern, "passed on");
-    check(world.bot.motion.walks == 0 && !world.Think(100) && world.WantsDrink(), "and nothing remembered");
-    check(!world.Reach(1), "an unknown trigger is nothing");
+    check(world.Follows(Tavern) && world.bot.session.used == 1 && world.bot.session.last == Tavern, "passed on");
+    check(world.bot.motion.walks == 0, "not walked to");
+    check(world.Think(100) == Tick::Free && world.WantsDrink(), "and nothing remembered");
+    check(!world.Follows(1), "an unknown trigger is nothing");
     world.bot.map = Dungeon;
-    check(world.Reach(Portal) && world.bot.motion.walks == 0 && world.ai.waits == 1, "too far away: said, not walked");
+    check(world.Follows(Portal) && world.ai.waits == 1, "too far away: it says so");
+    check(world.bot.motion.walks == 0, "and does not walk");
 }
 
 int main()
 {
     int failed = 0;
-    for (void (*test)() : {TheEdgeIsTheCoresOwn, ABotStoppedOnTheWayWalksOn, ARefusalIsTriedAgainAndEnds,
-                           TheDeadlineGivesTheFoodBack, TheMasterBackOutsideEndsIt, AnotherWayOntoAnotherMapEndsIt,
-                           TheTeleportCommandStillKnowsThePortal, TheTeleportCommandAndTheWalkDoNotFight,
-                           OtherTriggersAreOnlyPassedOn})
+    for (void (*test)() : {TheEdgeIsTheCoresOwn, APinnedBotDoesNotGreet, AFightDoesNotKeepItOut,
+                           ABotStoppedOnTheWayWalksOn, ARefusalIsTriedAgainAndEnds, TheDeadlineGivesTheFoodBack,
+                           TheMasterTheCoreRefusedKeepsItsBots, TheMasterBackOutsideEndsIt,
+                           ThePortalThatLeadsBackToTheBotIsNotWalked, AnotherWayOntoAnotherMapEndsIt,
+                           TheNewestPortalWaitsForTheBot, TheTeleportCommandStillKnowsThePortal,
+                           TheTeleportCommandAndTheWalkDoNotFight, OtherTriggersAreOnlyPassedOn})
         try
         {
             test();
