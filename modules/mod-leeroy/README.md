@@ -2321,6 +2321,9 @@ health ends at `half` in the next update, whoever hit them; the first line's `hp
   the ones that are not dead. Ozruk and Azil stand in the rows and come back 30 seconds after a win, as in CPP.
 - Millhouse and his two formations are found by entry, formation and spawn id, not by stored guids. At Corborus's
   intro they go for a week, and any that the map creates again after it go at once, also after a restart.
+- Millhouse's Doom at his last stand never goes off, unless he is attacked during it: 15 to 20 s into its 30 s cast he
+  breaks it off and begins again 3 s later. An attack starts his events afresh, and that cast runs on. CPP means the
+  same, but its event waits for the cast to end. The 15 to 20 s are CPP's; no data give them.
 - The two teleporters are area triggers (30002 at the entrance, 30003 in Slabhide's room) that answer once Slabhide is
   dead. CPP's teleporter creatures and their spell clicks are not in the rows.
 - No vehicles (3.3.5a has none of these). Ozruk's eight Bouncer Spikes stand 3 yd round him and follow him, and go

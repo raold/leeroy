@@ -96,6 +96,7 @@ struct npc_sc_millhouse_manastorm : public ScriptedAI
     void JustEngagedWith(Unit* /*who*/) override
     {
         events.Reset();
+        _doom.Reset();
         events.ScheduleEvent(EVENT_SHADOWFURY, 3s);
         events.ScheduleEvent(EVENT_FROSTBOLT_VOLLEY, 5s);
         events.ScheduleEvent(EVENT_FEAR, 8s);
@@ -131,6 +132,7 @@ struct npc_sc_millhouse_manastorm : public ScriptedAI
                 return;
 
             events.Reset();
+            _doom.Reset();
             me->InterruptNonMeleeSpells(true);
             me->AttackStop();
             me->SetReactState(REACT_PASSIVE);
@@ -187,8 +189,17 @@ struct npc_sc_millhouse_manastorm : public ScriptedAI
 
         events.Update(diff);
 
-        // Impending Doom is the exception, because it needs to be interrupted.
-        if (me->HasUnitState(UNIT_STATE_CASTING) && !me->FindCurrentSpellBySpellId(SPELL_IMPENDING_DOOM))
+        // Not CPP's: his Doom is broken off during its cast, so that event has a map of its own. CPP lets it past the
+        // look at the cast by the aura's id (86838, instant), while the cast in progress is 86830.
+        _doom.Update(diff);
+        if (_doom.ExecuteEvent() == EVENT_INTERRUPT_IMPENDING_DOOM)
+        {
+            me->InterruptNonMeleeSpells(true);
+            me->RemoveAllAuras();
+            events.ScheduleEvent(EVENT_CAST_IMPENDING_DOOM, 3s);
+        }
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = events.ExecuteEvent())
@@ -216,12 +227,7 @@ struct npc_sc_millhouse_manastorm : public ScriptedAI
                 case EVENT_CAST_IMPENDING_DOOM:
                     DoCast(me, SPELL_IMPENDING_DOOM);
                     DoCast(me, SPELL_IMPENDING_DOOM_CHANNEL);
-                    events.ScheduleEvent(EVENT_INTERRUPT_IMPENDING_DOOM, 15s, 20s);
-                    break;
-                case EVENT_INTERRUPT_IMPENDING_DOOM:
-                    me->InterruptNonMeleeSpells(true);
-                    me->RemoveAllAuras();
-                    events.ScheduleEvent(EVENT_CAST_IMPENDING_DOOM, 3s);
+                    _doom.ScheduleEvent(EVENT_INTERRUPT_IMPENDING_DOOM, 15s, 20s);
                     break;
                 case EVENT_RUN_AWAY:
                     if (_fleeCounter == 1)
@@ -235,13 +241,14 @@ struct npc_sc_millhouse_manastorm : public ScriptedAI
                     break;
             }
 
-            if (me->HasUnitState(UNIT_STATE_CASTING) && !me->FindCurrentSpellBySpellId(SPELL_IMPENDING_DOOM))
+            if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
     }
 
 private:
     EventMap events;
+    EventMap _doom;
     uint8 _fleeCounter = 0;
 };
 
