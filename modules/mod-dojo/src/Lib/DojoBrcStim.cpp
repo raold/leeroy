@@ -140,14 +140,20 @@ void PuppyWatch::SawBeauty(bool engaged)
         out = false;
 }
 
-PullMove NextPullMove(uint64_t, bool, bool)
+PullMove NextPullMove(uint64_t ms, bool stepped, bool pressing)
 {
-    return PullMove::Wait;
+    if (pressing)
+        return PullMove::Swing;
+    if (ms >= ForceAfterMs)
+        return PullMove::Press;
+    return ms >= StepAfterMs && !stepped ? PullMove::Step : PullMove::Wait;
 }
 
-std::string_view PullAnswer(bool, bool, bool)
+std::string_view PullAnswer(bool engaged, bool stepped, bool pressed)
 {
-    return {};
+    if (!engaged)
+        return "none";
+    return pressed ? "press" : stepped ? "step" : "standing";
 }
 
 std::string_view PullFailure(Kind kind, bool wiped, bool engaged)
