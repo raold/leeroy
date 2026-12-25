@@ -279,7 +279,8 @@ WRITES = {
              "quick.forced = forcedPull; quick.held = held; Unit::Kill(player, boss); killedMs = elapsed;"),
     "Sample": ("if (elapsed - killedMs < AurasAfterMs) return; for (uint32 spell : S::ListedAuras(Current().boss)) "
                "if (player->HasAura(spell)) quick.aurasLeft.push_back(spell); Line(V::FormatQuickKillStim(quick));",),
-    "Hold": ("bool const asaad = Current().boss == Boss::Asaad; bool const fell = Down(player); "
+    "Hold": ('if (state != "hold" || placing) return;', 'Fact("wipe_by", fell ? "boss" : "blow");',
+             "bool const asaad = Current().boss == Boss::Asaad; bool const fell = Down(player); "
              "strikes = supremacyHits.load(ACQ); if (!fell) { intoMs = uint32(elapsed - engagedMs);",
              "inSupremacy = asaad && boss->FindCurrentSpellBySpellId(SupremacyChannel) != nullptr;",
              "if (!S::WipeDue(Current().boss, intoMs, inSupremacy, strikes)) return; } aliveBeforeMax.store(0, REL); "
@@ -289,7 +290,7 @@ WRITES = {
     "Back": ("uint64 const since = elapsed - wipedMs; Creature* boss = BossOf(map, Current().boss); "
              "std::optional<float> dist; if (boss && boss->IsAlive()) dist = boss->GetExactDist(Spot(Current().boss)); "
              "watch.Sample(Copies(map, BossEntry(Current().boss)), dist, Attackable(boss), since); "
-             "if (since < S::BackWatchMs) return; watch.Added(aliveBeforeMax.load(ACQ));",),
+             "if (since < S::BackWatchMs) return; watch.Added(aliveBeforeMax.load(ACQ)); Disarm();",),
     "WipeLine": ("w.boss = Current().boss; w.intoMs = intoMs; w.inSupremacy = inSupremacy; w.supremacyHits = strikes; "
                  "watch.ReadInto(w); w.forced = forcedReturn; w.killed = killed; Line(V::FormatWipeStim(w));",),
     "Trash": ("Unit::Kill(player, creature);",
@@ -306,7 +307,7 @@ WRITES = {
              "port.to.GetExactDist(arrival.x, arrival.y, arrival.z) <= SpotYards) restart.relocated = 1;",
              "if (restart.misplaced && restart.relocated) restart.relocatedDist = DistTo(player, arrival); "
              "restart.trashUp = S::TrashUp(carry.dead, GroupOf(map, carry.point));"),
-    "Leg": ("sent = true;",
+    "Leg": ('if (!sent) { Taken(ports); if (!SendTrigger(player, LegTrigger(carry.point), "leg")) return; sent = true;',
             "bool const ported = std::any_of(seenPorts.begin(), seenPorts.end(), [player](Port const& port) "
             "{ return port.guid == player->GetGUID().GetCounter(); }); if (!ported)",
             "restart.landed = IslandOf(player); L::BossStates const open{ true, true, true }; "
@@ -401,6 +402,23 @@ READERS = {
              "return place.IsWithinBox(Position(at->x, at->y, at->z, at->orientation), at->length / 2, "
              "at->width / 2, at->height / 2);",
     "InStimulus": "return instance && map && map->GetId() == L::MapId && map->GetInstanceId() == instance;",
+}
+# Where a step ends, what it owes and what it forgets, word for word: a wrong one hides a reading or invents an ok.
+ENDS = {
+    "StepDone": "Step(true); ++index; Begin();",
+    "StepOver": "Step(false); ++index; Begin();",
+    "Owed": "S::Step const step = Current().step; if (step == S::Step::Wipe) return pulled; "
+            'if (why == "fixture_died") return false; if (start.kind == S::Kind::Restart) return instance != 0; '
+            "if (start.kind == S::Kind::Followers) return follow.has_value(); return placed;",
+    "OwedLine": "switch (start.kind) { case S::Kind::Wipe: WipeLine(false); break; case S::Kind::Restart: "
+                "RestartLine(); break; case S::Kind::Followers: FollowersLine(); break; case S::Kind::Box: "
+                "BoxLine(); break; case S::Kind::Gale: GaleLine(); break; default: break; }",
+    "Watch": 'instance = map->GetInstanceId(); facts["instance"] = instance; Taken(ports); Taken(called); '
+             "Taken(gusts); seenIn.store(instance, REL);",
+    "Step": "stepWritten = true; Line(V::FormatStep(S::KindName(start.kind), S::StepWord(Current()), ok));",
+    "Lost": "if (!stepWritten) Step(false); if (!Owed(why)) { Fail(why); return; } Note(std::string(why)); OwedLine(); "
+            'Phase("cleanup");',
+    "Line": 'lines.push_back(line); LOG_INFO("module.dojo", "{}", line);',
 }
 ONE_LINERS = (
     "uint32 LegTrigger(Boss point) { return point == Boss::Ertan ? LegToAltairus : LegToAsaad; }",
@@ -722,6 +740,7 @@ class NativeStimulusTest(unittest.TestCase):
         """Each write stands where the table has it, with its condition, and the driver has no other write to any of
         those names: neither a second one nor one somewhere else."""
         fields = self.text[self.text.index("struct Trial\n{"):self.text.index("    Player* Human()")]
+        self.assertNotIn("true", re.sub(r"//.*", "", fields))  # a trial starts with nothing done and nothing seen
         code = self.text.replace(fields, "")
         for name, texts in WRITES.items():
             body = plain(self.one(name))
@@ -743,6 +762,9 @@ class NativeStimulusTest(unittest.TestCase):
         for name, text in READERS.items():
             with self.subTest(reader=name):
                 self.assertEqual(plain(self.body(name)), text)
+        for name, text in ENDS.items():
+            with self.subTest(end=name):
+                self.assertEqual(plain(self.method(name)), text)
         for text in ONE_LINERS:
             with self.subTest(line=text[:60]):
                 self.assertEqual(plain(self.text).count(text), 1, text)
