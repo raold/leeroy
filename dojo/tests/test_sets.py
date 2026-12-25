@@ -438,13 +438,13 @@ class SetsTest(unittest.TestCase):
         self.patches = patches
         self.addCleanup(patch.stopall)
 
-    def worn(self, layout, record):
+    def worn(self, layout, record, cap):
         """A little below the asked item level, as real groups are, unless `wear` says otherwise."""
         self.gear_read.append(record["planId"])
         found = self.wear.get(record["planId"], (record["gearIlvl"] - 7.0, record["gearIlvl"] - 9.0))
         if isinstance(found, Exception):
             raise found
-        return dict(average=found[0], lowest=found[1], members=[])
+        return dict(average=found[0], lowest=found[1], looted=0, above=0, members=[])
 
     def log(self, name, *lines):
         with (self.logs / name).open("a", encoding="utf-8") as f:
@@ -2288,6 +2288,24 @@ class SetsTest(unittest.TestCase):
                 self.assertEqual([r.record["planId"] for r in self.judged[0]["a"]], ["tp-1", "tp-3", "tp-4"])
                 self.assertTrue(report["ok"], report)
 
+    def test_every_run_its_gear_ruled_out_is_listed_with_its_result(self):
+        """Won or lost, and for good: nobody can suspect later that only the bad ones ran again."""
+        for lose, result in ((set(), "success"), ({2}, "wipe")):
+            for worn, why in (((196.0, 193.0), "average 196.0"),
+                              (gear.Unread("1 of its 5 missing"), "1 of its 5 missing")):
+                with self.subTest(result=result, why=why):
+                    self.setUp()
+                    self.dc.lose, self.wear = lose, {"tp-2": worn}
+                    report = self.run_sets()
+                    [listed] = report["failed_setups"]
+                    self.assertIn(why, listed.pop("why"))
+                    want = dict(set="A", seed=2, counted="gear fault", result=result)
+                    self.assertEqual(listed, want)
+                    self.dc.lose = set()
+                    report = self.run_sets(resume=report["out"])
+                    [listed] = report["failed_setups"]
+                    self.assertEqual({k: v for k, v in listed.items() if k != "why"}, want)
+
     def test_a_group_that_cannot_be_read_stops_the_sets_too(self):
         self.wear = {"tp-2": gear.Unread("1 of its 5 characters still online")}
         report = self.run_sets()
@@ -2298,8 +2316,10 @@ class SetsTest(unittest.TestCase):
     def test_every_run_keeps_what_its_group_wore(self):
         report = self.run_sets()
         self.assertEqual([r.get("gear") for r in self.state_of(report)["runs"]],
-                         [dict(average=a, lowest=a - 2, members=[]) for a in (238.0,) * 3 + (225.0,) * 2 + (238.0,)])
-        self.assertEqual(report.get("gear"), [dict(set=s, seed=n, average=a, lowest=a - 2) for s, n, a in
+                         [dict(average=a, lowest=a - 2, looted=0, above=0, members=[])
+                          for a in (238.0,) * 3 + (225.0,) * 2 + (238.0,)])
+        self.assertEqual(report.get("gear"), [dict(set=s, seed=n, average=a, lowest=a - 2, looted=0, above=0)
+                                              for s, n, a in
                                               [("A", 1, 238.0), ("A", 2, 238.0), ("A", 3, 238.0), ("B", 11, 225.0),
                                                ("B", 12, 225.0), ("S5", 16, 238.0)]])
 

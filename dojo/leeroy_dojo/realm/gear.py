@@ -43,7 +43,7 @@ def _rows(layout, guids: list[int]) -> list[list[str]]:
     from the same moment."""
     world = layout.schemas["world"]
     return mysql.Client(layout, layout.server.root_cnf).query(
-        "SELECT c.guid, c.online, c.logout_time, i.slot, t.ItemLevel, t.InventoryType FROM characters c "
+        "SELECT c.guid, c.online, c.logout_time, i.slot, t.ItemLevel, t.InventoryType, n.itemEntry FROM characters c "
         "LEFT JOIN character_inventory i ON i.guid = c.guid AND i.bag = 0 AND i.slot < 18 AND i.slot <> 3 "
         "LEFT JOIN item_instance n ON n.guid = i.item "
         f"LEFT JOIN `{world}`.item_template t ON t.entry = n.itemEntry "
@@ -71,13 +71,13 @@ def _read(layout, guids: list[int], ended: int) -> dict:
     items = {guid: [row[2:] for row in rows if row[2] != "NULL"] for guid, rows in found.items()}
     if any("NULL" in item for worn in items.values() for item in worn):
         raise Unread("an item without an item level")
-    members = [_member(guid, {int(slot): (int(level), int(kind)) for slot, level, kind in items[guid]})
+    members = [_member(guid, {int(slot): (int(level), int(kind)) for slot, level, kind, _ in items[guid]})
                for guid in guids]
     averages = [member["average"] for member in members]
     return dict(average=round(sum(averages) / PARTY, 1), lowest=min(averages), members=members)
 
 
-def worn(layout, record: dict) -> dict:
+def worn(layout, record: dict, cap: int) -> dict:
     """The group's average item level, its lowest member's, and each member's with its empty slots, once the run's saves
     have landed; Unread if they have not within WAIT_S, or nothing can tell."""
     guids, ended = _party(record)
@@ -110,7 +110,7 @@ def fault(reading: dict, cap: int, expected: int) -> str | None:
 def checked(layout, record: dict, cap: int, expected: int) -> tuple[dict | None, str | None]:
     """What the group wore, and why its run is a harness fault, or None."""
     try:
-        reading = worn(layout, record)
+        reading = worn(layout, record, cap)
     except Unread as error:
         return None, f"what its group wore can't be read: {error}"
     return reading, fault(reading, cap, expected)

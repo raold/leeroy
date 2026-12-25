@@ -12,17 +12,28 @@ ENDED = 1_766_000_000  # the run's end, in seconds
 GUIDS = (103, 98, 161, 150, 77)
 WORN_SLOTS = [slot for slot in range(18) if slot != 3]  # no shirt, and 18 is the tabard
 ONE_HAND, TWO_HAND, HEAD = 21, 17, 1
+BATON, RING = 55267, 55776  # two of its bosses' items
 
 
 def record(guids=GUIDS, **fields):
-    return {**dict(endedAtMs=ENDED * 1000 + 250, comp=[dict(name="x", guid=g) for g in guids]), **fields}
+    comp = [dict(name=f"Bot{g}", guid=g) for g in guids]
+    return {**dict(endedAtMs=ENDED * 1000 + 250, comp=comp, loot=[], result="success"), **fields}
+
+
+def loot(*got):
+    """The record's list of what its members received: (guid, item) each, once or `count` times."""
+    return [dict(t=820, name=f"Bot{guid}", itemId=item, item="x", quality=3, count=count[0] if count else 1,
+                 roll="greed", source="x", sourceEntry=39679) for guid, item, *count in got]
 
 
 def member(guid, level=238, *, online=0, saved=ENDED, without=(), weapon=ONE_HAND, **slots):
-    """The query's rows for one character: every slot at one item level, but for `without` and s<slot>=<level>."""
-    levels = {slot: slots.get(f"s{slot}", level) for slot in WORN_SLOTS if slot not in without}
-    rows = [(guid, online, saved, slot, value, weapon if slot == 15 else HEAD) for slot, value in levels.items()]
-    return [[str(v) for v in row] for row in rows or [(guid, online, saved, "NULL", "NULL", "NULL")]]
+    """The query's rows for one character: every slot at one item level, but for `without` and s<slot>=<level> or
+    (level, item)."""
+    worn = {slot: slots.get(f"s{slot}", level) for slot in WORN_SLOTS if slot not in without}
+    worn = {slot: value if isinstance(value, tuple) else (value, 40000 + slot) for slot, value in worn.items()}
+    rows = [(guid, online, saved, slot, value, weapon if slot == 15 else HEAD, item)
+            for slot, (value, item) in worn.items()]
+    return [[str(v) for v in row] for row in rows or [(guid, online, saved, "NULL", "NULL", "NULL", "NULL")]]
 
 
 def party(**one):
@@ -58,9 +69,9 @@ class WornTest(unittest.TestCase):
             raise answer
         return answer
 
-    def read(self, *answers, **fields):
+    def read(self, *answers, cap=245, **fields):
         self.answers = list(answers) or [party()]
-        return gear.worn(self.layout, record(**fields))
+        return gear.worn(self.layout, record(**fields), cap)
 
     def unread(self, *answers, **fields):
         """Why nothing could be read, or what was read all the same."""
@@ -99,6 +110,63 @@ class WornTest(unittest.TestCase):
         self.assertIn("`dojo_world`.item_template", sql)
         self.assertIn("(103,98,161,150,77)", sql.replace(" ", ""))
         self.assertRegex(sql, r"i\.bag = 0 AND i\.slot < 18 AND i\.slot <> 3")
+        self.assertIn("n.itemEntry", sql.split(" FROM ")[0])
+
+    # The bots put on what they win: a cleared run is no harness fault for its loot (PM 2026-12-25)
+
+    def six(self, level=308, base=243):
+        """A group with six pieces of its bosses' loot on, two of them on its first member."""
+        got = [(GUIDS[0], BATON), (GUIDS[0], RING), *((g, RING) for g in GUIDS[1:])]
+        rows = member(GUIDS[0], base, s15=(level, BATON), s10=(level, RING))
+        return [*rows, *(row for g in GUIDS[1:] for row in member(g, base, s10=(level, RING)))], loot(*got)
+
+    def test_the_run_s_own_loot_counts_as_at_most_the_cap(self):
+        rows, got = self.six()
+        found = self.read(rows, loot=got)
+        self.assertEqual((found["average"], found.get("looted"), found.get("above")), (243.1, 6, 0))
+        self.assertIsNone(gear.fault(found, 245, 245))
+        for none in ([], None, "x", [None], [dict(name="Bot103")]):
+            with self.subTest(loot=none):
+                found = self.read(rows, loot=none)
+                self.assertEqual((found["average"], found.get("looted"), found.get("above")), (247.6, 0, 6))
+                self.assertIn("average 247.6, above the cap of 245", gear.fault(found, 245, 245) or "")
+
+    def test_the_jade_serpent_s_loot_is_above_its_cap_too(self):
+        rows, got = self.six(level=463, base=305)
+        for kept, average, why in ((got, 305.2, None), ([], 316.2, "average 316.2, above the cap of 308")):
+            with self.subTest(loot=len(kept)):
+                found = self.read(rows, cap=308, loot=kept)
+                self.assertEqual(found["average"], average)
+                self.assertEqual(why is None, gear.fault(found, 308, 277) is None)
+                self.assertIn(why or "", gear.fault(found, 308, 277) or "")
+
+    def test_only_the_member_who_got_a_piece_wears_it_as_loot_and_only_as_often(self):
+        ring = (415, RING)  # 170 above the cap: 10 more for its member's average, 2 for the group's
+        for got, rows, looted, above, average in (
+                (loot((103, RING)), party(level=245, s10=ring), 1, 0, 239.4),
+                (loot((98, RING)), party(level=245, s10=ring), 0, 1, 241.4),
+                (loot((103, BATON)), party(level=245, s10=ring), 0, 1, 241.4),
+                (loot((103, RING)), party(level=245, s10=ring, s11=ring), 1, 1, 241.4),
+                (loot((103, RING), (103, RING)), party(level=245, s10=ring, s11=ring), 2, 0, 239.4),
+                (loot((103, RING, 2)), party(level=245, s10=ring, s11=ring), 2, 0, 239.4)):
+            with self.subTest(looted=looted, above=above, average=average):
+                found = self.read(rows, loot=got)
+                self.assertEqual((found.get("looted"), found.get("above"), found["average"]), (looted, above, average))
+
+    def test_loot_up_to_the_cap_counts_as_what_it_is(self):
+        found = self.read(party(s10=(204, RING)), loot=loot((103, RING)))
+        self.assertEqual((found.get("looted"), found.get("above"), found["lowest"]), (0, 0, 236.0))
+
+    def test_the_run_s_result_does_not_matter(self):
+        """Nobody can suspect later that only the bad runs were repeated."""
+        for rows, why in ((party(), None), (self.six()[0], "average 247.6, above the cap of 245")):
+            found = set()
+            for result in ("success", "wipe", "aborted", "disabled", "stalled", None):
+                self.answers = [rows]
+                reading, said = gear.checked(self.layout, record(result=result), 245, 245)
+                found.add((json.dumps(reading), said))
+            self.assertEqual(len(found), 1)
+            self.assertIn(why or "None", str(found.pop()[1]))
 
     def test_it_waits_until_all_five_are_saved_and_logged_out(self):
         """The server saves in the background: until then the database still shows the last run's gear."""

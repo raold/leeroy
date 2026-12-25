@@ -1734,9 +1734,9 @@ class SessionTest(unittest.TestCase):
             self.log("Errors.log", "Server shutdown in 1 second(s).")
         self.running = False
 
-    def worn(self, layout, record):
+    def worn(self, layout, record, cap):
         average, lowest = self.wear.get(record["planId"], (238.0, 236.0))
-        return dict(average=average, lowest=lowest, members=[])
+        return dict(average=average, lowest=lowest, looted=0, above=0, members=[])
 
     def owner_offline(self, layout, log=print, label=None):
         self.asked += 1
@@ -2608,7 +2608,9 @@ class SessionTest(unittest.TestCase):
         self.assertIn("average 196.0, more than 15 below the 245", report.get("error", ""))
         self.assertEqual([s for _, s in self.ran()], [1, 2])
         self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault, to look at"])
-        self.assertRegex(str(self.boss(report, "karsh")["tries"][1].get("harness")), "average 196.0")
+        shown = self.boss(report, "karsh")["tries"][1]
+        self.assertRegex(str(shown.get("harness")), "average 196.0")
+        self.assertEqual(shown["result"], "kill")  # ruled out whatever its end, which the report names
 
     def test_every_try_keeps_what_its_group_wore(self):
         self.wear = {"tp-2": (240.0, 233.0)}
