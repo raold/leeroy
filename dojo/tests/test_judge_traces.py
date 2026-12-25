@@ -31,9 +31,17 @@ def names(prefix, judge):
     return {name for text in texts + tags for name in told(text)}
 
 
+def counts(prefix, schema):
+    """Every count of a dungeon's mech line: the judge's, and those that the observer's golden line has beside them."""
+    golden = (FIXTURES / f"{prefix}_lines.jsonl").read_text(encoding="utf-8")
+    line, = re.findall(rf'"(dojo_{prefix}_mech [^"]*)"', golden)[:1]
+    return set(schema) | set(re.findall(r"(\w+)=", line)) - {"instance"}
+
+
 STIMULUS = "a stimulus's own line, never a set's run"
 STOPPED = "why a stimulus or a diagnosis stopped, never a set's run"
 CREATED = "written as the instance opens"
+UNREAD = "no judge reads it yet (#817)"
 
 
 class TraceCase(unittest.TestCase):
@@ -71,7 +79,8 @@ class BlackrockTest(TraceCase):
                               "brc_wardens_missing"), STOPPED)}
     QUIET_COUNTS = {**dict.fromkeys(("chain_up", "chain_first", "skull_casts", "skull_hits"), ROMOGG),
                     "raz_stall_near": "counted on the whole way",
-                    "flicker_max_10s": "of Corla's or Karsh's plans, which beam_plans and karsh_plans count by name"}
+                    "flicker_max_10s": "of Corla's or Karsh's plans, which beam_plans and karsh_plans count by name",
+                    **dict.fromkeys(("raz_near_samples", "stall_samples"), UNREAD)}
 
     def told(self, boss, **over):
         gate, before = self.BEFORE[boss]
@@ -90,9 +99,9 @@ class BlackrockTest(TraceCase):
         self.assertNotEqual(self.told("corla", extra=[kill]).verdict, "pass")
 
     def test_every_count_of_a_boss_is_a_trace_of_him(self):
-        self.sorted_out(set(brc.MECH_COUNTERS), {k for ks in brc.COUNTED.values() for k in ks}, self.QUIET_COUNTS)
-        for boss, counts in brc.COUNTED.items():
-            for count in counts:
+        self.sorted_out(counts("brc", brc.MECH), {k for ks in brc.COUNTED.values() for k in ks}, self.QUIET_COUNTS)
+        for boss, his in brc.COUNTED.items():
+            for count in his:
                 with self.subTest(count=count):
                     self.assertNotEqual(self.told(boss, mech={count: 1}).verdict, "pass")
 
@@ -125,7 +134,8 @@ class ThroneTest(TraceCase):
                               "tott_spawns_missing"), STOPPED)}
     QUIET_COUNTS = {**dict.fromkeys(("nazjar_shields", "geyser_casts", "geyser_hits", "shock_interrupts"),
                                     "Naz'jar's, who stands before the first step a bar begins at"),
-                    **dict.fromkeys(("door1_samples", "door1_shut"), "C1's own, which leaves no run out")}
+                    **dict.fromkeys(("door1_samples", "door1_shut"), "C1's own, which leaves no run out"),
+                    **dict.fromkeys(("before_ulthok_samples", "corruptions_before_max", "stall_samples"), UNREAD)}
 
     def told(self, gate, **over):
         lost = {name: lost for name, lost, _, _ in tott_runs.MechanicsTest.LATE}[gate]
@@ -142,11 +152,10 @@ class ThroneTest(TraceCase):
 
     def test_every_count_of_a_boss_or_a_step_is_a_trace_of_it(self):
         behind = {self.C2: tott.COURSE, self.C3: tott.COURSE[tott.COURSE.index("sentry4_dead"):]}
-        counts = {gate: {k for step in steps for k in tott.COUNTED.get(step, (step,))}
-                  for gate, steps in behind.items()}
-        self.sorted_out(set(tott.MECH), counts[self.C2] | {"done_mask"}, self.QUIET_COUNTS)
+        told = {gate: {k for step in steps for k in tott.COUNTED.get(step, (step,))} for gate, steps in behind.items()}
+        self.sorted_out(counts("tott", tott.MECH), told[self.C2] | {"done_mask"}, self.QUIET_COUNTS)
         for gate, own in ((self.C2, "defense_used"), (self.C3, "sentry4_dead")):
-            for count in sorted(counts[gate] - {own}):
+            for count in sorted(told[gate] - {own}):
                 with self.subTest(count=count, gate=gate):
                     self.assertEqual(self.told(gate, mech={count: 1}).verdict, "no data")
             with self.subTest(count="done_mask", gate=gate):
