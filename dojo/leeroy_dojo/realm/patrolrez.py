@@ -244,7 +244,8 @@ class Story:
             if ms - GAP_MS <= at <= ms:
                 last |= self.readings[at]
         dead = sum(not row.alive for row in last.values())
-        why = ["not the tank's own pull"] * (who != self.names[self.tank]) + [f"{dead} dead"] * bool(dead)
+        whose = "" if who in self.names.values() else "a pet's, "
+        why = [f"{whose}not the tank's own pull"] * (who != self.names[self.tank]) + [f"{dead} dead"] * bool(dead)
         return ", ".join(why) or None
 
     def whole(self, answer: int, walks: int, start: int = 0) -> None:

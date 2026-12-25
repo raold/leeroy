@@ -1832,9 +1832,10 @@ step.
   Rom'ogg after the blow must be the tank's own pull and no pet's, with all five alive and after all of them stood
   outside his disc. Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
   ours undoes it; of an attempt the machine's guard held, only what broke before the hold began counts. A run that ended
-  before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the list
-  doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the guard's
-  own record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read why.
+  before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the
+  list doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the
+  guard's own record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read
+  why.
 - A run whose blow fell holds `dojo_killat` lines, so no dungeon's judge reads it. One that failed before it, and the run
   that reads the limit back, hold none; a set reads its own folder alone.
 
