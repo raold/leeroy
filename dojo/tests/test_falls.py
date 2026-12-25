@@ -118,38 +118,73 @@ def killat(state, player=123, instance=3, z="-489.10"):
 
 
 class ControlTest(unittest.TestCase):
-    """Once per build a bot is killed under Rom'ogg's room; the watch must say so, or its silence means nothing."""
+    """Twice per build a bot is killed under Rom'ogg's room: on the ground far below, and 15 yd down where nothing is.
+    The watch must say so by both marks, or its silence means nothing."""
 
-    def log(self, *fallen, z="-489.10"):
-        return [killat("placing", z=z), killat("strike", z=z), *fallen]
+    FELL, GROUND = fell(dead=1), under("-489.10", z="-489.10", dead=1)
+    HIGH = [killat("strike", player=178, z="176.00"), under("-489.10", player=178, z="176.00", dead=1)]
 
-    def test_the_control_proves_a_watch_that_saw_the_dead_member(self):
-        self.assertIsNone(falls.control(self.log(under(z="-489.10", dead=1), fell(dead=1)), 3))
+    def log(self, *fallen, z="-489.10", high=None):
+        return [killat("placing", z=z), killat("strike", z=z), *fallen, *(self.HIGH if high is None else high)]
 
-    def test_a_watch_that_missed_it_is_named(self):
+    def test_the_control_proves_a_watch_that_saw_both_members_by_both_marks(self):
+        self.assertIsNone(falls.control(self.log(self.GROUND, self.FELL), 3))
+        self.assertIsNone(falls.control([*self.HIGH, *self.log(self.FELL, self.GROUND, high=())], 3))
+        off = [killat("strike", player=178, z="176.00"), under("na", player=178, z="176.00", dead=1)]
+        self.assertIsNone(falls.control(self.log(self.GROUND, self.FELL, high=off), 3))
+
+    def test_a_watch_that_missed_the_fall_is_named(self):
         for name, fallen in {"silent": (), "always on a floor": (), "the dead never told": (fell(dead=0),),
                              "somebody else": (fell(dead=1, player=178),), "elsewhere": (fell(dead=1, z="150.00"),),
                              "another run": (fell(dead=1, instance=4),),
-                             "only the second mark": (under(dead=1),)}.items():
+                             "only the second mark": ()}.items():
             with self.subTest(name):
-                self.assertEqual(falls.control(self.log(*fallen), 3), "no dojo_fell line of the killed member there")
+                self.assertEqual(falls.control(self.log(self.GROUND, *fallen), 3),
+                                 "no dojo_fell line of the killed member there")
 
-    def test_the_fall_comes_after_the_kill(self):
-        self.assertIsNotNone(falls.control([fell(dead=1), *self.log()], 3))
+    def test_the_second_mark_names_the_ground_it_lies_on(self):
+        for name, fallen in {"silent": (), "alive": (under("-489.10", z="-489.10"),),
+                             "no ground": (under("na", z="-489.10", dead=1),),
+                             "another ground": (under("-450.00", z="-489.10", dead=1),),
+                             "somebody else": (under("-489.10", z="-489.10", dead=1, player=178),)}.items():
+            with self.subTest(name):
+                self.assertEqual(falls.control(self.log(self.FELL, *fallen), 3),
+                                 "no dojo_under line of the killed member with the ground there")
+
+    def test_the_second_mark_counts_where_nothing_is_under_the_member(self):
+        """A height that always answers "right under the feet" would turn every dojo_under line into a ledge."""
+        struck = killat("strike", player=178, z="176.00")
+        self.assertEqual(falls.control(self.log(self.GROUND, self.FELL, high=()), 3),
+                         "no member was killed 15 yd under the room")
+        for name, line in {"silent": (), "a ledge": (under("176.00", player=178, z="176.00", dead=1),),
+                           "alive": (under("-489.10", player=178, z="176.00"),),
+                           "elsewhere": (under("-489.10", player=178, z="120.00", dead=1),)}.items():
+            with self.subTest(name):
+                self.assertEqual(falls.control(self.log(self.GROUND, self.FELL, high=[struck, *line]), 3),
+                                 "no counted dojo_under line of the member killed 15 yd under the room")
+
+    def test_all_that_is_missing_is_named(self):
+        self.assertEqual(falls.control(self.log(high=()), 3),
+                         "no dojo_fell line of the killed member there; no dojo_under line of the killed member with "
+                         "the ground there; no member was killed 15 yd under the room")
+
+    def test_the_lines_come_after_the_kill(self):
+        self.assertIsNotNone(falls.control([self.GROUND, self.FELL, *self.log()], 3))
+        self.assertIsNotNone(falls.control([*self.HIGH[::-1], *self.log(self.GROUND, self.FELL, high=())], 3))
 
     def test_a_kill_that_never_was_or_was_elsewhere_proves_nothing(self):
-        fallen = fell(dead=1)
-        self.assertEqual(falls.control([fallen], 3), "no member was killed at the control's spot")
-        self.assertEqual(falls.control([killat("placing"), killat("failed"), fallen], 3),
-                         "no member was killed at the control's spot")
-        self.assertEqual(falls.control(self.log(fell(dead=1, z="191.00"), z="191.00"), 3),
-                         "no member was killed at the control's spot")
-        self.assertIsNotNone(falls.control([killat("strike").replace("x=150.40", "x="), fallen], 3))
+        there = "no member was killed at the control's spot"
+        self.assertEqual(falls.control([self.GROUND, self.FELL, *self.HIGH], 3), there)
+        self.assertEqual(falls.control([killat("placing"), killat("failed"), self.GROUND, self.FELL, *self.HIGH], 3),
+                         there)
+        self.assertEqual(falls.control(self.log(fell(dead=1, z="191.00"), z="191.00"), 3), there)
+        self.assertIsNotNone(falls.control([killat("strike").replace("x=150.40", "x="), self.GROUND, self.FELL,
+                                            *self.HIGH], 3))
 
 
 class BarTest(unittest.TestCase):
-    def bar(self, *readings, control=None):
-        gate = falls.bar(readings, control)
+    def bar(self, *readings, control=None, size=None):
+        gate = falls.bar(readings, len(readings) if size is None else size, control)
         return gate.verdict, gate.detail
 
     def setUp(self):
@@ -174,6 +209,14 @@ class BarTest(unittest.TestCase):
         self.assertEqual(self.bar(self.clean, self.unread)[0], "no data")
         self.assertEqual(self.bar(self.clean, control="no member was killed at the control's spot")[0], "no data")
         self.assertEqual(self.bar()[0], "no data")
+
+    def test_the_bar_knows_how_many_runs_it_should_have(self):
+        """One clean run in place of twelve passed (#795, N-4)."""
+        for size in (12, 0):
+            verdict, detail = self.bar(self.clean, size=size)
+            self.assertEqual(verdict, "no data")
+            self.assertIn(f"1 of {size} runs", detail)
+        self.assertEqual(self.bar(self.fallen, size=12)[0], "fail")
 
     def test_a_ledge_is_named_beside_a_pass(self):
         ledge = falls.read([under("175.20"), *whole()], record())

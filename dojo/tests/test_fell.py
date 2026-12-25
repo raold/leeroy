@@ -89,6 +89,14 @@ class WorldSideTest(unittest.TestCase):
         self.assertIn("DetourPoint const at = ToDetour(SpotOf(player));", self.source)
         self.assertIn("return FromDetour(found);", self.source)
 
+    def test_slime_and_magma_are_no_floor_and_water_is_one(self):
+        """#795, N-1: a slime sheet lies 25 yd under Rom'ogg's room, and a member that sank past it stood on a floor
+        again. Water stays: at the Throne of the Tides' entrance the navmesh has nothing else."""
+        nearest = self.source[self.source.index("std::optional<Spot> Nearest("):self.source.index("struct Member")]
+        self.assertEqual(self.source.count("setIncludeFlags("), 1)
+        self.assertIn("filter.setIncludeFlags(NAV_GROUND | NAV_GROUND_STEEP | NAV_WATER);", nearest)
+        self.assertLess(nearest.index("setIncludeFlags("), nearest.index("findNearestPoly("))
+
     def test_the_ground_is_read_beside_the_second_mark_only(self):
         self.assertEqual(self.source.count("GetHeight("), 1)
         self.assertRegex(self.falls, r"if \(found\.under\)\s*LOG_INFO\(\"module\.dojo\", \"\{\}\",\s*FormatUnder\([^;]*"
