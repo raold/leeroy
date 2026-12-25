@@ -60,7 +60,7 @@ std::vector<std::string> Lines(std::vector<std::string> const& lines, std::strin
 std::map<std::string, std::string> MechOf(Run& run, uint64_t nowMs = 3600000)
 {
     std::vector<std::string> const lines = run.Close(nowMs);
-    CHECK(!lines.empty());
+    CHECK_MSG(!lines.empty(), "a run closes once: keep what MechOf returned");
     if (lines.empty())
         return {};
     CHECK(lines.back().rfind("dojo_tjs_mech instance=960001 ", 0) == 0);
@@ -399,7 +399,7 @@ DOJO_TEST(TjsRunCountsMarisKillPullAfreshAtEachEngage)
     run.Damage(Npc(950, Id::Figment), false, Npc(900, Id::Mari), 300, 11700);
     for (uint64_t i = 0; i < 4; ++i)
         Water(run, 110 + i, 20000 + i * 1000);
-    run.Prepared(Id::Mari, Id::BubbleBurst, 70000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 70000, 0);
     run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 70800);
     run.Damage(Player(P1), false, Npc(900, Id::Mari), 300, 70900);  // gone at its removal, before any sample
     Sample washed;
@@ -571,7 +571,7 @@ DOJO_TEST(TjsRunReadsMarisChainsInHerKillPull)
     Run run = Opened();
     Engage(run, Boss::Mari, 1000);
     FourWaters(run, 110, 7000);  // the fourth at 10000
-    run.Prepared(Id::Mari, Id::BubbleBurst, 15500);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 15500, 0);
     run.Cast(Id::Mari, Id::BubbleBurst, 20000);
     run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 20500);
     Kill(run, Boss::Mari, 60000);
@@ -586,7 +586,7 @@ DOJO_TEST(TjsRunReadsMarisChainsInHerKillPull)
     Run core = Opened();
     Engage(core, Boss::Mari, 1000);
     FourWaters(core, 110, 7000);
-    core.Prepared(Id::Mari, Id::BubbleBurst, 15500);
+    core.Prepared(Id::Mari, Id::BubbleBurst, 15500, 0);
     core.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 20000);
     core.Cast(Id::Mari, Id::BubbleBurst, 20000);
     Kill(core, Boss::Mari, 60000);
@@ -599,7 +599,7 @@ DOJO_TEST(TjsRunReadsMarisChainsInHerKillPull)
     Engage(early, Boss::Mari, 1000);
     FourWaters(early, 110, 7000);
     early.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 15000);
-    early.Prepared(Id::Mari, Id::BubbleBurst, 15500);
+    early.Prepared(Id::Mari, Id::BubbleBurst, 15500, 0);
     early.Cast(Id::Mari, Id::BubbleBurst, 20000);
     Kill(early, Boss::Mari, 60000);
     std::map<std::string, std::string> const e = MechOf(early);
@@ -639,7 +639,7 @@ DOJO_TEST(TjsRunReadsMarisLastPullWithoutAKillToItsClose)
     Run gone = Opened();  // the bubble went inside its window: seen, not stuck
     Engage(gone, Boss::Mari, 1000);
     FourWaters(gone, 110, 7000);
-    gone.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    gone.Prepared(Id::Mari, Id::BubbleBurst, 15000, 0);
     gone.Cast(Id::Mari, Id::BubbleBurst, 17000);
     gone.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 19000);
     Wipe(gone, Boss::Mari, 40000);
@@ -652,7 +652,7 @@ DOJO_TEST(TjsRunReadsMarisLastPullWithoutAKillToItsClose)
     Run core = Opened();  // the core's order without a kill: the remove, then the cast, in one millisecond (C2)
     Engage(core, Boss::Mari, 1000);
     FourWaters(core, 110, 7000);
-    core.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    core.Prepared(Id::Mari, Id::BubbleBurst, 15000, 0);
     core.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 17000);
     core.Cast(Id::Mari, Id::BubbleBurst, 17000);
     Wipe(core, Boss::Mari, 40000);
@@ -664,7 +664,7 @@ DOJO_TEST(TjsRunReadsMarisLastPullWithoutAKillToItsClose)
     Run reset = Opened();  // her reset takes the bubble off: that is no going (AuraEnd::Evade)
     Engage(reset, Boss::Mari, 1000);
     FourWaters(reset, 110, 7000);
-    reset.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    reset.Prepared(Id::Mari, Id::BubbleBurst, 15000, 0);
     reset.Cast(Id::Mari, Id::BubbleBurst, 17000);
     reset.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Evade, 18000);
     Wipe(reset, Boss::Mari, 21000);
@@ -680,19 +680,19 @@ DOJO_TEST(TjsRunCountsEveryMariPullStuckInHerBubble)
     // Pull 1: Bubble Burst 7.001 s after the fourth water: stuck.
     Engage(run, Boss::Mari, 1000);
     FourWaters(run, 110, 7000);
-    run.Prepared(Id::Mari, Id::BubbleBurst, 17001);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 17001, 0);
     Wipe(run, Boss::Mari, 30000);
     // Pull 2: exactly 7 s, and the bubble 2.001 s after the cast's end: stuck the second way.
     Engage(run, Boss::Mari, 40000);
     FourWaters(run, 120, 41000);
-    run.Prepared(Id::Mari, Id::BubbleBurst, 51000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 51000, 0);
     run.Cast(Id::Mari, Id::BubbleBurst, 52000);
     run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 54001);
     Wipe(run, Boss::Mari, 60000);
     // Pull 3: inside both windows, then killed; its own bubble went, so the run's flag is set.
     Engage(run, Boss::Mari, 70000);
     FourWaters(run, 130, 71000);
-    run.Prepared(Id::Mari, Id::BubbleBurst, 81000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 81000, 0);
     run.Cast(Id::Mari, Id::BubbleBurst, 82000);
     run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 84000);
     Kill(run, Boss::Mari, 90000);
@@ -729,7 +729,7 @@ DOJO_TEST(TjsRunReadsABurstThatNeverEndsFromWhenItWasDue)
         Engage(run, Boss::Mari, 1000);
         FourWaters(run, 110, 7000);
         for (uint64_t start : c.starts)
-            run.Prepared(Id::Mari, Id::BubbleBurst, start);
+            run.Prepared(Id::Mari, Id::BubbleBurst, start, 0);
         Wipe(run, Boss::Mari, c.closed);
         std::map<std::string, std::string> const mech = MechOf(run);
         std::string const at = std::to_string(c.starts.size()) + " starts, closed at " + std::to_string(c.closed);
@@ -743,8 +743,8 @@ DOJO_TEST(TjsRunReadsABurstThatNeverEndsFromWhenItWasDue)
     Run again = Opened();  // cut once, and the recast ends: a good burst
     Engage(again, Boss::Mari, 1000);
     FourWaters(again, 110, 7000);
-    again.Prepared(Id::Mari, Id::BubbleBurst, 15000);
-    again.Prepared(Id::Mari, Id::BubbleBurst, 19500);
+    again.Prepared(Id::Mari, Id::BubbleBurst, 15000, 0);
+    again.Prepared(Id::Mari, Id::BubbleBurst, 19500, 0);
     again.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 23500);
     again.Cast(Id::Mari, Id::BubbleBurst, 23500);
     Kill(again, Boss::Mari, 60000);
@@ -781,7 +781,7 @@ DOJO_TEST(TjsRunForgivesABurstOneCutOnly)
         Engage(run, Boss::Mari, 1000);
         FourWaters(run, 110, 7000);
         for (uint64_t start : c.starts)
-            run.Prepared(Id::Mari, Id::BubbleBurst, start);
+            run.Prepared(Id::Mari, Id::BubbleBurst, start, 0);
         run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, c.end);
         run.Cast(Id::Mari, Id::BubbleBurst, c.end);
         Kill(run, Boss::Mari, 120000);
@@ -799,16 +799,16 @@ DOJO_TEST(TjsRunForgivesABurstOneCutOnly)
 DOJO_TEST(TjsRunTakesTheBurstFromMariInHerPull)
 {
     Run run = Opened();
-    run.Prepared(Id::Mari, Id::BubbleBurst, 500);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 500, 0);
     Engage(run, Boss::Mari, 1000);
     FourWaters(run, 110, 7000);
-    run.Prepared(Id::Yulon, Id::BubbleBurst, 12000);
-    run.Prepared(Id::Mari, Id::CleansingBreath, 13000);
-    run.Prepared(Id::Mari, Id::BubbleBurst, 15000);
+    run.Prepared(Id::Yulon, Id::BubbleBurst, 12000, 0);
+    run.Prepared(Id::Mari, Id::CleansingBreath, 13000, 0);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 15000, 0);
     run.AuraRemoved(Npc(900, Id::Mari), Id::WaterBubble, AuraEnd::Scripted, 19000);
     run.Cast(Id::Mari, Id::BubbleBurst, 19000);
     Kill(run, Boss::Mari, 60000);
-    run.Prepared(Id::Mari, Id::BubbleBurst, 61000);
+    run.Prepared(Id::Mari, Id::BubbleBurst, 61000, 0);
     std::map<std::string, std::string> const mech = MechOf(run);
     CHECK_EQ(mech.at("water4_to_burst_ms"), std::string("5000"));
     CHECK_EQ(mech.at("burst_end_to_bubble_gone_ms"), std::string("0"));
@@ -835,10 +835,10 @@ DOJO_TEST(TjsRunCountsLorewalkersSunsTrialAndShas)
     run.Damage(Player(P1), true, Npc(601, Id::HauntingSha), 100, 30000);   // a melee dealer
     run.Damage(Player(P2), false, Npc(602, Id::HauntingSha), 100, 30000);  // not one
     run.Damage(Player(P1), true, Npc(602, Id::HauntingSha), 0, 30000);     // no damage
-    run.AuraApplied(Npc(700, Id::Zao), Id::ShaCorruption, 1, 5, 50000);
-    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 6, 5, 51000);
-    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 10, 5, 52000);
-    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 3, 5, 53000);
+    run.AuraApplied(Npc(700, Id::Zao), Id::ShaCorruption, 1, 50000);
+    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 6, 51000);
+    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 10, 52000);
+    run.AuraApplied(Npc(701, Id::Strife), Id::Intensity, 3, 53000);
     run.Cast(Id::Strife, Id::UltimatePower, 54000);
     run.Cast(Id::Peril, Id::UltimatePower, 55000);
     run.Died(Npc(701, Id::Strife), Loot(false), 60000);  // the trial's first foe: its list emptied
@@ -1055,17 +1055,20 @@ DOJO_TEST(TjsRunCountsTheShasBoundsFigmentsAndDoubt)
     Run run = Opened();
     Engage(run, Boss::Sha, 1000);
     Who const sha = Npc(900, Id::Sha);
-    run.AuraApplied(sha, Id::Bounds, 1, 5, 10000);  // five living
+    run.Prepared(Id::Sha, Id::Bounds, 10000, 5);  // five living
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1100 + i, Id::Figment), 10000);
+    run.AuraApplied(sha, Id::Bounds, 1, 10060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);  // ended by its figments
-    run.AuraApplied(sha, Id::Bounds, 1, 4, 40000);                // four living, five made: wrong
+    run.Prepared(Id::Sha, Id::Bounds, 40000, 4);                  // four living, five made: wrong
     for (uint64_t i = 0; i < 5; ++i)
         run.Created(Npc(1200 + i, Id::Figment), 40000);
+    run.AuraApplied(sha, Id::Bounds, 1, 40060);
     run.AuraRemoved(sha, Id::Bounds, AuraEnd::Expired, 70000);
-    run.AuraApplied(sha, Id::Bounds, 1, 3, 80000);  // three living, three made
+    run.Prepared(Id::Sha, Id::Bounds, 80000, 3);  // three living, three made
     for (uint64_t i = 0; i < 3; ++i)
         run.Created(Npc(1300 + i, Id::Figment), 80000);
+    run.AuraApplied(sha, Id::Bounds, 1, 80060);
     Sample doubt;
     doubt.figmentDoubt = true;
     Hold(run, Boss::Sha, 81000, doubt);
@@ -1090,23 +1093,102 @@ DOJO_TEST(TjsRunCountsTheShasBoundsFigmentsAndDoubt)
     CHECK_EQ(mech.at("touch_dispels"), std::string("1"));
 }
 
+// Bounds of Reality is channeled: its aura goes up an update after the cast, whose own call made the figments. Whoever
+// lives is counted at the cast, however long the aura takes and whoever dies until then.
+DOJO_TEST(TjsRunCountsFigmentsByTheCastThatMadeThem)
+{
+    Run run = Opened();
+    Engage(run, Boss::Sha, 1000);
+    Who const sha = Npc(900, Id::Sha);
+    run.Prepared(Id::Sha, Id::Bounds, 10000, 5);
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1100 + i, Id::Figment), 10000);
+    run.AuraApplied(sha, Id::Bounds, 1, 13000);  // one died in between: five figments are right
+    run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 25000);
+    run.Prepared(Id::Sha, Id::Bounds, 70000, 5);  // five living, one figment short
+    for (uint64_t i = 0; i < 4; ++i)
+        run.Created(Npc(1200 + i, Id::Figment), 70000);
+    run.AuraApplied(sha, Id::Bounds, 1, 70060);
+    run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
+    run.Died(sha, Plain(), 90000);
+    Kill(run, Boss::Sha, 91000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("bounds_casts"), std::string("2"));
+    CHECK_EQ(mech.at("figments_expected"), std::string("10"));
+    CHECK_EQ(mech.at("figments_made"), std::string("9"));
+    CHECK_EQ(mech.at("figments_wrong"), std::string("1"));
+}
+
+// Prepared is not cast. If he dies before the aura, that is no Bounds, and its figments are neither expected nor made.
+// If he fights on without it, a Bounds was lost: its figments count as made, so that C4 fails (#818 review N1).
+DOJO_TEST(TjsRunCountsNoBoundsWithoutTheirAura)
+{
+    Run run = Opened();
+    Engage(run, Boss::Sha, 1000);
+    Who const sha = Npc(900, Id::Sha);
+    run.Prepared(Id::Sha, Id::Bounds, 10000, 5);  // cut before its aura, and he fights on
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1100 + i, Id::Figment), 10000);
+    run.Prepared(Id::Sha, Id::Bounds, 70000, 5);  // the next one goes up
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1200 + i, Id::Figment), 70000);
+    run.AuraApplied(sha, Id::Bounds, 1, 70060);
+    run.AuraRemoved(sha, Id::Bounds, AuraEnd::Scripted, 85000);
+    run.Prepared(Id::Sha, Id::Bounds, 90000, 5);  // he dies before this one does
+    for (uint64_t i = 0; i < 5; ++i)
+        run.Created(Npc(1300 + i, Id::Figment), 90000);
+    run.Died(sha, Plain(), 90030);
+    Kill(run, Boss::Sha, 91000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("bounds_casts"), std::string("1"));
+    CHECK_EQ(mech.at("figments_expected"), std::string("5"));
+    CHECK_EQ(mech.at("figments_made"), std::string("10"));
+    CHECK_EQ(mech.at("figments_wrong"), std::string("0"));
+
+    Run last = Opened();  // the last one is cut, with 50 s of fight after it
+    Engage(last, Boss::Sha, 1000);
+    last.Prepared(Id::Sha, Id::Bounds, 10000, 1);
+    last.Created(Npc(1100, Id::Figment), 10000);
+    last.Died(sha, Plain(), 60000);
+    Kill(last, Boss::Sha, 60030);
+    std::map<std::string, std::string> const lost = MechOf(last);
+    CHECK_EQ(lost.at("figments_expected"), std::string("0"));
+    CHECK_EQ(lost.at("figments_made"), std::string("1"));
+
+    Run stray = Opened();
+    Engage(stray, Boss::Sha, 1000);
+    stray.Created(Npc(1100, Id::Figment), 5000);  // before any Bounds
+    stray.Prepared(Id::Sha, Id::Bounds, 10000, 1);
+    stray.Created(Npc(1101, Id::Figment), 10000);
+    stray.AuraApplied(sha, Id::Bounds, 1, 10060);
+    stray.Prepared(Id::Lorewalker, Id::Bounds, 12000, 5);  // not his cast
+    stray.Prepared(Id::Sha, Id::Touch, 12500, 5);          // not this spell
+    stray.Created(Npc(1102, Id::Figment), 13000);          // so this is one too many of his Bounds
+    stray.Died(sha, Plain(), 20000);
+    Kill(stray, Boss::Sha, 21000);
+    std::map<std::string, std::string> const counted = MechOf(stray);
+    CHECK_EQ(counted.at("figments_expected"), std::string("1"));
+    CHECK_EQ(counted.at("figments_made"), std::string("3"));
+    CHECK_EQ(counted.at("figments_wrong"), std::string("1"));
+}
+
 DOJO_TEST(TjsRunCountsTouchAndNothingnessOverEveryShaPull)
 {
     Run run = Opened();
     Engage(run, Boss::Sha, 1000);
-    run.AuraApplied(Player(P1), Id::Touch, 1, 5, 2000);  // one holder
+    run.AuraApplied(Player(P1), Id::Touch, 1, 2000);  // one holder
     run.Cast(0, Id::Nothingness, 3000);                   // a pulse, whatever its caster (Q10)
     run.SpellHit(Player(P2), Id::Nothingness, Landed(400, 0, FloorBand::Dry, Player(P1)), 3000);
     run.SpellHit(Player(P3), Id::Nothingness, Landed(400, 0, FloorBand::Dry, Player(P1)), 3000);
     run.SpellHit(Player(P4), Id::Nothingness, Landed(0, 0, FloorBand::Dry, Player(P1)), 3000);  // nothing landed
-    run.AuraApplied(Player(P2), Id::Touch, 1, 5, 4000);  // two holders at once
+    run.AuraApplied(Player(P2), Id::Touch, 1, 4000);  // two holders at once
     run.AuraRemoved(Player(P1), Id::Touch, AuraEnd::Death, 5000);
     run.AuraRemoved(Player(P2), Id::Touch, AuraEnd::Dispelled, 6000);  // a dispel in a lost pull
     Wipe(run, Boss::Sha, 7000);
-    run.AuraApplied(Player(P3), Id::Touch, 1, 5, 8000);  // no Sha pull: not counted
+    run.AuraApplied(Player(P3), Id::Touch, 1, 8000);  // no Sha pull: not counted
     run.Cast(Id::Sha, Id::Nothingness, 8000);
     Engage(run, Boss::Sha, 10000);
-    run.AuraApplied(Player(P3), Id::Touch, 1, 5, 11000);  // its holder again: still one
+    run.AuraApplied(Player(P3), Id::Touch, 1, 11000);  // its holder again: still one
     run.Cast(Id::Sha, Id::Nothingness, 12000);
     Kill(run, Boss::Sha, 20000);
     std::map<std::string, std::string> const mech = MechOf(run);

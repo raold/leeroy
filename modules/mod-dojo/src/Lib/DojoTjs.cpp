@@ -195,6 +195,14 @@ std::string FormatRestartStim(uint32_t killsSaved, bool twinOpen, bool exitsOpen
            " exits_open=" + Bit(exitsOpen) + " liu_ms=" + N(liuMs);
 }
 
+std::string FormatBoundsStim(uint32_t living, uint32_t figmentsMade, bool held, std::optional<uint32_t> backMs,
+                             std::optional<uint32_t> fightsMs, std::string_view reason)
+{
+    return "dojo_tjs_stim name=bounds living=" + N(living) + " figments_made=" + N(figmentsMade) + " held=" +
+           Bit(held) + " back_ms=" + (backMs ? N(*backMs) : "na") + " fights_ms=" + (fightsMs ? N(*fightsMs) : "na") +
+           " reason=" + std::string(reason);
+}
+
 std::string FormatFigmentsStim(uint32_t living, uint32_t figmentsMade, uint32_t killedBeforeMs,
                                uint32_t touchApplications, uint32_t touchHoldersMax)
 {

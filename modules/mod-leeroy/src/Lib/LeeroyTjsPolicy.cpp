@@ -162,6 +162,57 @@ std::uint32_t FigmentCount(std::vector<bool> const& membersAlive)
     return static_cast<std::uint32_t>(std::count(membersAlive.begin(), membersAlive.end(), true));
 }
 
+void BoundsWave::Begin(std::uint32_t figmentsMade)
+{
+    ++current;
+    made = figmentsMade;
+    dead = 0;
+    open = true;
+    up = false;
+}
+
+bool BoundsWave::AuraUp()
+{
+    up = open;
+    return EndsNow();
+}
+
+bool BoundsWave::FigmentDied(std::uint32_t generation)
+{
+    if (!open || generation != current)
+        return false;
+
+    ++dead;
+    return EndsNow();
+}
+
+bool BoundsWave::AuraGone()
+{
+    bool const wasUp = up;
+    Clear();
+    return wasUp;
+}
+
+void BoundsWave::Clear()
+{
+    open = false;
+    up = false;
+}
+
+bool BoundsWave::EndsNow()
+{
+    if (!up || !made || dead < made)
+        return false;
+
+    Clear();
+    return true;
+}
+
+std::uint32_t BoundsWave::Generation() const
+{
+    return current;
+}
+
 bool OutOfPool(float z)
 {
     return z > WadingHigh;
