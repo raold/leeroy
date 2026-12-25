@@ -2,12 +2,13 @@
 reads what was installed. His lines say "lol", hers and the drafts "honestly"."""
 import asyncio
 import json
+import time
 
 import pytest
 
 from leeroy_mind.__main__ import main
 from leeroy_mind.talk import pickclient
-from leeroy_mind.turing import blind, picker_cli, pickerbase
+from leeroy_mind.turing import blind, picker_cli, pickerbase, pickergate
 from turing.pickerkit import BETTER, GOOD, Files, planted_pairs, row, sha, side, write_dataset, write_lines
 from turing.test_pickerpanel import CUT, T0, blind_set, rig  # noqa: F401
 
@@ -125,6 +126,13 @@ def test_the_baselines_scores_land_beside_it_and_the_public_pairs_are_optional(m
     assert "decision: none" in out and "public_auc" in next(x for x in out.splitlines() if "no data" in x)
     assert picker(made.rig, "install", "--gate", made.gate) == 2
     assert "let no picker through" in capsys.readouterr().err and not (made.folder / "current.json").exists()
+
+
+def test_the_baselines_latency_is_in_milliseconds(monkeypatch):
+    """As the picker's own, for the same bar in the gate. Three drafts of 10 ms each."""
+    monkeypatch.setattr(pickergate, "LATENCY_RUNS", 20)
+    took = picker_cli._latency(lambda draft: time.sleep(0.01), ["one", "two", "three"])
+    assert 25 <= took["p50_ms"] <= took["p99_ms"] < 3000
 
 
 def test_nothing_is_written_over(made, capsys):

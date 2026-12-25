@@ -184,6 +184,5 @@ def test_context_hash_matches_the_shared_golden():
 
 
 def test_the_picker_golden_is_the_same_file():
-    p = REPO / "picker/tests/fixtures/text_golden.json"
-    if p.exists():
-        assert p.read_bytes() == (FIXTURES / "picker_text_golden.json").read_bytes()
+    assert (REPO / "picker/tests/fixtures/text_golden.json").read_bytes() == (
+        FIXTURES / "picker_text_golden.json").read_bytes()

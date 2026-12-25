@@ -35,7 +35,7 @@ from leeroy_mind.talk import pickclient
 
 from . import blind, corpus, pairs, pickergate
 from .panel import Metric
-from .pickertext import CONTEXT_LINES, Masker, channel_tag, prepared
+from .pickertext import CHANNEL_TAGS, CONTEXT_LINES, Masker, channel_tag, prepared
 
 EVER = float("inf")
 SCORE_S = 5.0       # for one request: nobody waits for an answer at night
@@ -137,8 +137,9 @@ class Reader:
                 manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
                 text = dict(_LINE.findall((d / "blind-lines.md").read_text(encoding="utf-8")))
                 key = (d / "blind-key.md").read_text(encoding="utf-8").partition("## blind-convos.md")[0]
-                marked = [(f"{d.name}:{n}", truth == "HUMAN", channel_tag(channel), ref, text[n])
-                          for n, truth, channel, ref in _KEY.findall(key)]
+                # a key's channel is its tag already, whisper or dm: channel_tag takes the channel as it is stored
+                marked = [(f"{d.name}:{n}", truth == "HUMAN", channel, ref, text[n])
+                          for n, truth, channel, ref in _KEY.findall(key) if channel in CHANNEL_TAGS]
                 if len(marked) != manifest["lines"]:
                     raise ValueError
                 sets.append((float(manifest["until"]), d.name, marked))

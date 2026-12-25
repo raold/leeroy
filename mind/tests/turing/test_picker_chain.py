@@ -37,8 +37,6 @@ AT = datetime.fromisoformat(CUT).timestamp()
 FILLER = ("ok", "sure", "café", "again", "nice", "well", "Belra", "later")
 TURN_S = 40.0
 
-pytestmark = pytest.mark.skipif(not STANDIN.is_file(), reason="no picker/ beside the mind")
-
 
 def item(rng, *but) -> str:
     return rng.choice([x for x in map("item{}".format, range(100)) if x not in but])

@@ -22,6 +22,7 @@ from leeroy_mind.turing import pickerbase, pickergate, pickerrun
 from leeroy_mind.turing.pickertext import context_hash
 from turing.pickerkit import LATENCY, onnx_model, planted_pairs, sha, write_lines
 from turing.test_pickercli import Made, held_out, lines, picker
+from turing.test_pickerdata import Db
 from turing.test_pickerpanel import CUT, T0, blind_set, rig  # noqa: F401
 
 DAY = 86400.0
@@ -64,8 +65,6 @@ def ollama():
 @functools.cache
 def card() -> str:
     """The picker's own, which the mind knows nothing of."""
-    if not (PICKER / "leeroy_picker").is_dir():
-        return "invented"
     return subprocess.run([sys.executable, "-B", "-c", "from leeroy_picker.card import CHATTER_CARD as c; print(c, end='')"],
                           cwd=PICKER, capture_output=True, encoding="utf-8", timeout=60, check=True).stdout
 
@@ -102,8 +101,6 @@ class Ready(Made):
             return json.dumps({name: self.versions.get(name) for name in args[3:]})
         assert args[:2] == ("-m", "leeroy_picker") and args[2:4] in (("pairs", "check"), ("public", "check"))
         assert cwd == self.repo / "picker"
-        if not (PICKER / "leeroy_picker").is_dir():
-            return '{"type": "done", "outputs": {}, "metrics": {}}\n'
         return subprocess.run([sys.executable, *map(str, args)], cwd=PICKER, capture_output=True, text=True, timeout=60,
                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
 
@@ -213,7 +210,6 @@ def test_a_run_whose_gate_cannot_pass_is_not_prepared(ready, capsys):
     assert not ready.run().exists() and not (ready.rig.data / ledger.PLANS).exists()
 
 
-@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 @pytest.mark.parametrize("held_out, nicks, says", [
     (300, range(400, 600), None), (300, range(399, 600), "many_left_out_201_of_600"),
     (205, range(6), "few_holdout_pairs_199_of_200")])
@@ -238,7 +234,6 @@ def test_few_replies_are_no_cache(ready):
     assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
 
 
-@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 @pytest.mark.parametrize("n", [600, 420, 0])
 @pytest.mark.parametrize("setup", [{"card": "an older card"}, {"think": None}, {"options": {"temperature": 0.2}}])
 def test_replies_that_were_asked_for_otherwise_are_said_by_prepare(ready, capsys, n, setup):
@@ -255,7 +250,6 @@ def test_replies_that_were_asked_for_otherwise_are_said_by_prepare(ready, capsys
     assert ready.prepare() == 0 and "public-replies" in names(ready.plan())
 
 
-@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 def test_replies_are_not_reused_when_their_setup_is_gone(ready, capsys):
     """Nobody can say which card they answer."""
     ready.cache()
@@ -276,7 +270,6 @@ def test_the_phases_run_the_picker_in_its_own_venv_and_the_gate_in_the_minds(rea
     assert gate.cmd[:3] == (str(venv_python(ready.repo)), "-m", "leeroy_mind") and gate.cwd == str(ready.repo / "mind")
 
 
-@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 def test_the_picker_takes_the_commands_of_its_phases(ready, ollama):
     """Asked of its own parser, in a process of its own: a wrong flag would cost an evening on the GPU."""
     assert ready.prepare() == 0
@@ -302,7 +295,6 @@ def test_the_picker_takes_the_commands_of_its_phases(ready, ollama):
         str(run), str(data / "manifest.json"), str(run / "judged.jsonl"))
 
 
-@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 def test_the_bench_stops_itself_before_the_run_does(ready):
     """A phase the run ends is a failed one, and nothing is trained. The last turn may be two timeouts long."""
     assert ready.prepare() == 0
@@ -314,15 +306,18 @@ def test_the_bench_stops_itself_before_the_run_does(ready):
 
 def test_the_judged_lines_go_along_masked_and_as_the_baseline_reads_them(ready):
     his, hers, *_ = ready.rig.talk(T0 - 2 * DAY)
-    blind_set(ready.rig, "s1", 1.0, [("him", his, "lol, [NAME]"), ("bot", hers, "Honestly.")])
+    dm = Db(ready.rig.store, ready.rig.data, ready.train).post(T0 - 2 * DAY, 103, "honestly", channel="dm:103")
+    blind_set(ready.rig, "s1", 1.0, [("him", his, "lol, [NAME]"), ("bot", hers, "Honestly."), ("bot", dm, "Honestly?")])
     assert ready.prepare() == 0
     rows = lines(ready.run() / "judged.jsonl")
     j1, j2 = ([r for r in rows if r["source"] == s] for s in ("j1", "j2"))
     assert len(j1) == 150 and {r["kind"] for r in j1} == {"negative", "positive"}
     assert all(set(r) == {"id", "source", "kind", "human", "bot"} and set(r["human"]) == {"context", "channel", "text"}
                and r["id"].startswith("j1:") for r in j1)
-    assert [(r["id"], *(set(r) - {"id", "source"})) for r in j2] == [("j2:s1:1", "human"), ("j2:s1:2", "bot")]
+    assert [(r["id"], *(set(r) - {"id", "source"})) for r in j2] == [
+        ("j2:s1:1", "human"), ("j2:s1:2", "bot"), ("j2:s1:3", "bot")]
     assert j2[0]["human"] == {"context": [], "channel": "whisper", "text": "lol, [NAME]"}
+    assert j2[2]["bot"] == {"context": [], "channel": "dm", "text": "honestly"}
     assert "Belra" not in (ready.run() / "judged.jsonl").read_text(encoding="utf-8")
     want = ready.folder / "want.jsonl"
     assert picker(ready.rig, "baseline", "--dataset", ready.dataset, "--out", ready.model, "--score-out", want) == 0
@@ -395,7 +390,6 @@ def test_the_pickers_own_python_is_asked(ready, capsys, monkeypatch):
         pickerrun._versions(ready.python, ["pytest"])       # an empty file
 
 
-@pytest.mark.skipif(not (PICKER / "pyproject.toml").is_file(), reason="no picker/ beside the mind")
 def test_the_picker_pins_what_a_run_needs():
     pins = pickerrun._pins(PICKER)
     assert {"torch", "transformers", "sentencepiece", "onnx", "onnxruntime", "tokenizers"} <= set(pins)
@@ -539,7 +533,6 @@ def test_the_gate_by_hand_still_wants_its_files(ready, capsys):
 FIXTURE = PICKER / "tests" / "fixtures" / "scores_golden.jsonl"
 
 
-@pytest.mark.skipif(not FIXTURE.exists(), reason="no picker/ beside the mind")
 def test_the_gate_reads_the_pickers_scores_file():
     """The picker's own tests hold its score_file to this file."""
     got = pickergate.read_scores(FIXTURE)
@@ -572,7 +565,6 @@ serve.main(Path("model"))
 '''
 
 
-@pytest.mark.skipif(not (PICKER / "leeroy_picker").is_dir(), reason="no picker/ beside the mind")
 def test_the_client_and_the_pickers_server_understand_each_other(monkeypatch):
     """The real server but for its model, in a process of its own."""
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
