@@ -38,6 +38,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
@@ -605,9 +606,11 @@ struct npc_corrupt_living_water : public ScriptedAI
     bool split = false;
 };
 
-struct npc_wise_stalker : public ScriptedAI
+// Carries the pool's aura from the middle of the room. The core's AI for triggers keeps it there and out of combat; the
+// aura's damage finds its targets by area and needs neither.
+struct npc_wise_stalker : public NullCreatureAI
 {
-    explicit npc_wise_stalker(Creature* creature) : ScriptedAI(creature) { }
+    using NullCreatureAI::NullCreatureAI;
 
     void DoAction(int32 action) override
     {
