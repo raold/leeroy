@@ -403,6 +403,7 @@ private:
         struct Unsurged
         {
             Fall fall;  // as the reading found it
+            bool spirit = false;
             std::optional<uint64_t> renewed;
         };
         std::map<uint64_t, Unsurged> unsurged;  // the living without the surge at the last reading before the blow

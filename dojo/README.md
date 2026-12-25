@@ -1922,13 +1922,15 @@ reading found a stall anywhere, so that it can find one at all, and `corruptions
 alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
 them all just before the fourth sentry falls).
 
-At an Ozumat kill it writes one `dojo_tott_surge pull= player= died_ms= raised_ms= renewed_ms= blow_ms=` line for each
+At an Ozumat kill it writes one
+`dojo_tott_surge pull= lacking= player= spirit= died_ms= raised_ms= renewed_ms= blow_ms=` line for each
 member who was alive without Tidal Surge at the last reading before his beaten blow: whom `surge_all=0` stands on. A
 death takes the surge off, and the script gives it back up to 500 ms after a raise, so a reading can fall between the
 two. `died_ms` and `raised_ms` say how long before that reading the member last died in this pull and was raised after
 it, `renewed_ms` and `blow_ms` how long after it the surge came back and the blow landed (timed as it lands, in this
-line only). Each is `na` when it was not seen; a 0 is the reading's own world update. The judge does not read it yet, so
-such a kill still misses G7's bar.
+line only). Each is `na` when it was not seen; a 0 is the reading's own world update. `lacking` is how many such lines
+the kill has, so that a lost one shows. `spirit=1` is a priest in Spirit of Redemption: dead, though the core has them
+alive for its time, with no raise to see. The judge does not read the line yet, so such a kill still misses G7's bar.
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one

@@ -111,7 +111,8 @@ std::string FormatEnslave(EnslaveLine const& line)
 std::string FormatSurge(SurgeLine const& line)
 {
     auto const ms = [](std::optional<uint64_t> const& value) { return value ? std::to_string(*value) : "na"; };
-    return "dojo_tott_surge pull=" + std::to_string(line.pull) + " player=" + std::to_string(line.player) +
+    return "dojo_tott_surge pull=" + std::to_string(line.pull) + " lacking=" + std::to_string(line.lacking) +
+           " player=" + std::to_string(line.player) + " spirit=" + Bit(line.spirit) +
            " died_ms=" + ms(line.diedMs) + " raised_ms=" + ms(line.raisedMs) + " renewed_ms=" + ms(line.renewedMs) +
            " blow_ms=" + ms(line.blowMs);
 }
@@ -240,7 +241,9 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
             };
             SurgeLine surge;
             surge.pull = line->pull;
+            surge.lacking = static_cast<uint32_t>(c.unsurged.size());
             surge.player = player;
+            surge.spirit = member.spirit;
             surge.diedMs = before(member.fall.died);
             surge.raisedMs = before(member.fall.raised);
             surge.renewedMs = after(member.renewed);
@@ -454,6 +457,7 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
             {
                 auto const fall = c.falls.find(player);
                 c.unsurged[player].fall = fall == c.falls.end() ? PullCounts::Fall{} : fall->second;
+                c.unsurged[player].spirit = sample.spirits.count(player) > 0;
             }
             c.surgeRead = nowMs;
             c.struck.reset();

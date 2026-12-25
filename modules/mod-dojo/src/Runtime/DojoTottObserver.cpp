@@ -137,6 +137,8 @@ Sample SampleOf(Map* map, InstanceScript* script)
             anyAlive = true;
             if (!player->HasAura(Id::TidalSurge))
                 sample.unsurged.insert(guid);
+            if (player->HasSpiritOfRedemptionAura())
+                sample.spirits.insert(guid);
             if (PlayerbotAI::IsDps(player))
                 sample.dealers.insert(guid);
             if (!player->IsCharmed() && !PlayerbotAI::IsHeal(player))
