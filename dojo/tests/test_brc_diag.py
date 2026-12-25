@@ -2607,7 +2607,7 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("karsh",))
         self.assertIn("average 196.0, more than 15 below the 245", report.get("error", ""))
         self.assertEqual([s for _, s in self.ran()], [1, 2])
-        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault"])
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault, to look at"])
         self.assertRegex(str(self.boss(report, "karsh")["tries"][1].get("harness")), "average 196.0")
 
     def test_every_try_keeps_what_its_group_wore(self):
