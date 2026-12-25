@@ -659,22 +659,19 @@ DOJO_TEST(VortexPinnacleRunFindsTheTrashThatCameBackByTheClose)
     CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 2"));
 }
 
-DOJO_TEST(VortexPinnacleRunLeavesOutADeathTooFreshForItsLongRespawn)
+DOJO_TEST(VortexPinnacleRunCountsATrashDeathUpToTheClose)
 {
-    // The instance gives trash that dies after its boss a year's respawn 3 s after the death; until then it is due.
+    // The instance gives trash that dies after its boss its long respawn in the death itself, before the core saves
+    // it: however fresh the death, a respawn within a day is due.
     uint64_t const never = 604800;
     Rig rig;
     rig.world.trash = { { Boss::Ertan, 1, true, never } };
     rig.Pull(Boss::Ertan, 1000, 60000);
     rig.Tick(65000);
-    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, 7200 }, { Boss::Ertan, 3, true, 7200 },
-                        { Boss::Ertan, 4, true, 7200 } };
-    rig.run.TrashDied(2, Open + 85001);  // 4999 ms old at the close
-    rig.run.TrashDied(3, Open + 85000);  // old enough: counted, and due
-    rig.run.TrashDied(4, Open + 70000);
-    rig.run.TrashDied(4, Open + 89000);  // up again and killed again: its last death counts
+    rig.world.trash = { { Boss::Ertan, 1, true, never }, { Boss::Ertan, 2, true, 7200 },
+                        { Boss::Ertan, 3, true, never } };
     rig.Close(90000);
-    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("2 1"));  // 1 and 3
+    CHECK_EQ(rig.Mech({ "trash_dead_end", "trash_due_end" }), std::string("3 1"));
 }
 
 DOJO_TEST(VortexPinnacleRunNamesADeadBosssTrashAddedAgain)
@@ -756,6 +753,24 @@ DOJO_TEST(VortexPinnacleRunNamesASummonsGoldAndABosssFirstLoot)
     CHECK_EQ(rig.closing, std::string("dojo_vp_loot boss=ertan items=55830 credit=0\n"));
 }
 
+DOJO_TEST(VortexPinnacleRunKnowsTheBossesSummons)
+{
+    for (uint32_t const entry :
+         { ErtansVortex, InvisibleStalker, StormTarget, UnstableField, GroundingField, SkyfallStar })
+        CHECK(BossSummon(entry));
+    for (uint32_t const entry : { AirCurrent, ErtanEntry, AltairusEntry, AsaadEntry, 0u })
+        CHECK(!BossSummon(entry));
+}
+
+DOJO_TEST(VortexPinnacleRunKnowsTheSpellsWhoseHitsItCounts)
+{
+    for (uint32_t const spell : { EdgeDamage, CycloneShield, LightningBlast, BreathDamage, Supremacy })
+        CHECK(HitSpell(spell));
+    // The casts behind them, and a gale's gust: none of these hits is counted.
+    for (uint32_t const spell : { EdgeStrike, EdgeCheck, Breath, GaleStrong, GaleWeak, 0u })
+        CHECK(!HitSpell(spell));
+}
+
 DOJO_TEST(VortexPinnacleRunIsOverAtItsClose)
 {
     Rig rig;
@@ -764,6 +779,7 @@ DOJO_TEST(VortexPinnacleRunIsOverAtItsClose)
     rig.Pull(Boss::Ertan, 1000, 60000);
     rig.Close(70000);
     CHECK(rig.run.Closed());
+    rig.world.members = Party(Island::A);  // a party back in the instance is no longer this run's
     std::string const after = rig.Tick(80000) + rig.Set(Boss::Altairus, Enc::InProgress, 81000) +
                               Text(rig.run.Close(rig.states, rig.world, Open + 82000)) +
                               Txt(rig.run.Added(Boss::Ertan, 5404001, Open + 83000)) +

@@ -83,6 +83,16 @@ std::optional<Boss> BossOfEntry(uint32_t entry)
 }
 }  // namespace
 
+bool BossSummon(uint32_t entry)
+{
+    return std::any_of(Summons.begin(), Summons.end(), [entry](SummonField const& s) { return s.entry == entry; });
+}
+
+bool HitSpell(uint32_t spell)
+{
+    return std::any_of(HitRules.begin(), HitRules.end(), [spell](HitRule const& r) { return r.spell == spell; });
+}
+
 std::optional<std::string> Walk::Port(Teleport const& t, uint64_t ms)
 {
     std::optional<Island> from;
@@ -349,9 +359,7 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& now, W
             mask |= 1u << i;
     for (TrashSpawn const& spawn : world.trash)
     {
-        auto const died = trashDiedMs.find(spawn.guid);
-        bool const fresh = died != trashDiedMs.end() && ms < died->second + LateDeathMs;
-        if (!Dead(spawn.group) || !spawn.dead || fresh)
+        if (!Dead(spawn.group) || !spawn.dead)
             continue;
         ++deadEnd;
         dueEnd += Due(spawn) ? 1 : 0;
@@ -415,8 +423,6 @@ std::optional<std::string> Run::Added(Boss group, uint32_t guid, uint64_t nowMs)
         return std::nullopt;
     return FormatBack(group, guid, Since(nowMs));
 }
-
-void Run::TrashDied(uint32_t guid, uint64_t nowMs) { trashDiedMs[guid] = Since(nowMs); }
 
 void Run::TankLoss(uint32_t damage, uint32_t maxHealth)
 {

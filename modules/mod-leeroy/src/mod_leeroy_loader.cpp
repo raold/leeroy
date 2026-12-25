@@ -17,6 +17,7 @@ void AddSC_leeroy_blackrock_caverns();
 void AddSC_leeroy_throne_of_the_tides();
 void AddSC_leeroy_temple_of_the_jade_serpent();
 void AddSC_leeroy_stonecore();
+void AddSC_leeroy_vortex_pinnacle();
 
 void Addmod_leeroyScripts()
 {
@@ -38,4 +39,5 @@ void Addmod_leeroyScripts()
     AddSC_leeroy_throne_of_the_tides();
     AddSC_leeroy_temple_of_the_jade_serpent();
     AddSC_leeroy_stonecore();
+    AddSC_leeroy_vortex_pinnacle();
 }
