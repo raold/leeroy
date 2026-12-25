@@ -7,6 +7,8 @@ import dataclasses
 import io
 import json
 import os
+import re
+import shutil
 import socket
 import tempfile
 import threading
@@ -1132,18 +1134,16 @@ class SetsTest(unittest.TestCase):
         with self.assertRaisesRegex(LayoutError, "no world of this run ended by itself"):
             self.run_sets(resume=out, reason="why not")
 
-    def named_late(self, plan, seconds, seed=2):
-        """The guard names an attempt some seconds after a world is gone."""
-        sleep, due = self.clock.on_sleep, []
+    def named_late(self, plan, seed=2, state="run launched"):
+        """The guard names an attempt while the runner waits, its world gone."""
+        tick, named = self.clock.on_sleep, []
 
         def on_sleep():
-            sleep()
-            if not self.running and not due:
-                due.append(self.clock.now)
-            elif due and self.clock.now - due[0] >= seconds and len(due) == 1:
-                due.append(0)
-                [folder] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
-                self.note(folder, dict(plan=plan, set="A", seed=seed, state="run launched"))
+            tick()
+            if not self.running and self.clock.last == sets.GUARD_WAIT_S and not named:
+                named.append(plan)
+                [path] = self.set_folders()
+                self.note(path.parent, dict(plan=plan, set="A", seed=seed, state=state))
         self.clock.on_sleep = on_sleep
 
     def test_a_world_the_guard_held_is_no_crash_even_if_it_says_so_a_moment_later(self):
@@ -1151,15 +1151,25 @@ class SetsTest(unittest.TestCase):
             with self.subTest(mode):
                 self.setUp()
                 self.dc.crash, self.dc.die = ({"tp-2"}, {}) if mode == "crash" else (set(), {2: 1})
-                self.named_late("tp-2", 5)
+                self.named_late("tp-2")
                 report = self.run_sets()
                 self.assertNotIn("error", report)
                 self.assertNotIn("world_ended", report)
                 self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
 
+    def test_a_hold_of_a_plan_the_runner_never_read_excuses_its_world_s_end(self):
+        """The world went away under the command that starts the plan; the guard read the plan in the world's log."""
+        self.ra_refused = {2}  # seed 2's start
+        self.named_late("tp-2b", state=self.NOT_NOTED)
+        report = self.run_sets()
+        self.assertIn("No connection could be made", report["error"])
+        self.assertNotIn("by itself", report["error"])
+        self.assertNotIn("world_ended", report)
+        self.assertEqual(self.run_sets(resume=Path(report["out"]))["left"], {})
+
     def test_a_late_void_of_another_attempt_excuses_no_end(self):
         self.dc.crash = {"tp-2"}
-        self.named_late("tp-1", 5, seed=1)
+        self.named_late("tp-1", seed=1)
         report = self.run_sets()
         self.assertIn("the world ended by itself under set A seed 2", report["error"])
         self.assertEqual(self.seeds_started(), [1, 2])
@@ -1198,12 +1208,16 @@ class SetsTest(unittest.TestCase):
 
     def test_a_seed_held_too_often_whose_world_is_gone_stops_for_the_voids_alone(self):
         """The guard says why the world is gone; the cap has its own words, and no reason is asked for."""
-        self.dc.crash = {"tp-2", "tp-3", "tp-4"}
-        self.hold("tp-2", "tp-3", "tp-4")
-        report = self.run_sets()
-        self.assertIn("3 void attempts", report["error"])
-        self.assertNotIn("by itself", report["error"])
-        self.assertNotIn("world_ended", report)
+        for fate in (dict(crash={"tp-2", "tp-3", "tp-4"}), dict(die={2: 3})):  # under its run, or before the launch
+            with self.subTest(**fate):
+                self.setUp()
+                for mode, value in fate.items():
+                    setattr(self.dc, mode, value)
+                self.hold("tp-2", "tp-3", "tp-4")
+                report = self.run_sets()
+                self.assertIn("3 void attempts", report["error"])
+                self.assertNotIn("by itself", report["error"])
+                self.assertNotIn("world_ended", report)
 
     def test_a_guard_file_nobody_can_read_is_its_own_error_and_the_end_is_not_forgotten(self):
         self.dc.crash = {"tp-2"}
@@ -1244,15 +1258,26 @@ class SetsTest(unittest.TestCase):
         self.run_killed_at_the_wait()
         [out] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
         self.running = False
-        with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2.*--reason"):
+        shutil.rmtree(out / "s1", ignore_errors=True)  # a real kill keeps no logs either
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["sessions"][0]["native_logs"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2.*--reason") as refused:
             self.run_sets(resume=out)
+        log = Path(re.search(r"its last log: (.*?Server\.log)", str(refused.exception))[1])
+        self.assertTrue(log.is_file(), log)  # whoever has to say why needs it now
+        self.assertEqual(self.run_sets(resume=out, reason="read its log")["left"], {})
 
     def run_killed_at_the_wait(self):
+        """The end is in the file by then: a real kill leaves no time to write it."""
         tick = self.clock.on_sleep
 
         def on_sleep():
             tick()
             if not self.running and self.clock.last == sets.GUARD_WAIT_S:
+                [path] = self.set_folders()
+                [end] = json.loads(path.read_text(encoding="utf-8"))["world_ended"]
+                self.assertEqual((end["set"], end["seed"], end["plan"]), ("A", 2, "tp-2"))
                 raise Killed()
         self.clock.on_sleep = on_sleep
         with self.assertRaises(Killed):
