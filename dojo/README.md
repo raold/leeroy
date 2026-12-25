@@ -2251,8 +2251,9 @@ Each goes through the native `dojo tjs start <stimulus> <token> [boss | case | p
 `scroll-decay`, which waits out the Scroll's corpse (more than 310 s) and has 600 s. The moments a tick could miss come
 from hooks that fire in the map's thread and are read in the next world tick: Bubble Burst's start and Ultimate
 Power's cast (`AllSpellScript`), Intensity's stacks, Bounds of Reality and Touch of Nothingness (`UnitScript`'s aura
-hook), Release Doubt's heal on the Sha, Nothingness's hits for Touch's holders, the Sha's swings, and S6's level message at
-79 (`OnPacketSent`, which sees the socketless fixture's packets). S5 keeps every living member and the Sha whole, so the
+hook), Bounds of Reality running out (`OnAuraRemove` by expiry) and the Sha's evade (`OnUnitEnterEvadeMode`), Release
+Doubt's heal on the Sha, Nothingness's hits for Touch's holders, the Sha's swings, and S6's level message at 79
+(`OnPacketSent`, which sees the socketless fixture's packets). S5 keeps every living member and the Sha whole, so the
 second Bounds is read with the party the stimulus chose. `scroll-decay` waits in the suns' story, whose rooted suns
 burn only a foe on their threat list, beside the corpse so its cell keeps updating and the corpse decays.
 `tjs.stimulus_gates` judges the lines. C1's verdict is the AND of its registered clauses, and these stimuli report two
