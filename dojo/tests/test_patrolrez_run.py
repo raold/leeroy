@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import test_falls
 import test_patrolrez as lines_of
-from leeroy_dojo.realm import cli, falls, patrolrez_run, sets
+from leeroy_dojo.realm import cli, conf, falls, patrolrez_run, sets
 from leeroy_dojo.realm.layout import LayoutError
 
 KEY = "DungeonClear.TestRun.PauseGraceS"
@@ -716,8 +716,12 @@ class LimitTest(SessionTest):
         for text in (f"{KEY} = 300\n", "Other.Key = 1\n", f"{KEY} = 300\n{KEY} = 60\n"):  # the core takes the first
             with self.subTest(text):
                 self.conf.write_text(text, encoding="utf-8")
-                with self.assertRaisesRegex(LayoutError, rf"mod_dungeon_clear\.conf.*{re.escape(KEY)}.*60"):
+                refusal = "none"
+                try:
                     self.scenarios()
+                except (LayoutError, conf.ConfError) as error:  # ConfError: only once it writes, so too late
+                    refusal = f"{type(error).__name__}: {error}"
+                self.assertRegex(refusal, rf"^LayoutError: .*mod_dungeon_clear\.conf.*{re.escape(KEY)}.*60")
                 self.assertEqual((self.realm.grace, self.conf.read_text(encoding="utf-8")), ([], text))
 
     def test_a_world_that_does_not_stop_still_gets_its_file_back(self):
