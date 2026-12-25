@@ -251,6 +251,7 @@ class NeverGreenAndEmpty(Case):
     def test_an_optional_header_that_an_included_header_asks_for(self):
         self.put(RUNTIME + "DojoReset.h", "#if __has_include(<History.h>)\n#endif\n")
         self.source(RUNTIME + "DojoReset.cpp", '#include "DojoReset.h"\n#if DOJO_TRAINING_BUILD\n#endif\n', ON[:1])
+        self.put("mod-leeroy/src/DojoReset.h", "")  # another one of its name doesn't hide it
         self.refused("DojoReset.h: History.h is not in its include folders")
         (self.core / "deps").mkdir()
         (self.core / "deps" / "History.h").write_text("", encoding="utf-8")
@@ -334,7 +335,8 @@ class Workflow(unittest.TestCase):
 
     def test_it_runs_on_the_dojos_own_core_even_when_the_build_failed(self):
         configure = self.step("Configure the dojo's training build")
-        for text in ("patches/dojo/mod-playerbots/*.patch", "-DAC_ENABLE_DOJO=ON", "-DAC_DOJO_RAID_ACCEPTANCE=ON",
+        for text in ("in leeroy/patches/dojo/mod-playerbots/*.patch; do", 'am --3way "$GITHUB_WORKSPACE/$patch" ||',
+                     "cmake -S core -B build-dojo ", "-DAC_ENABLE_DOJO=ON", "-DAC_DOJO_RAID_ACCEPTANCE=ON",
                      "-DAC_DOJO_OFFLINE_ACCEPTANCE=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "mod-ollama-chat",
                      "mod-transmog", "!cancelled() && steps.configure.outcome == 'success'"):
             self.assertIn(text, configure)

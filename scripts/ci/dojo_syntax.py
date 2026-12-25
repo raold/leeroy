@@ -8,9 +8,11 @@
 
 The build workflow's normal build leaves the switches off, so the preprocessor drops nearly all of that code. The files
 come from three rules (`choose`). The check fails on any error, and whenever it can't show that it read the training
-code: too few files by a rule, a Runtime file without its switches, a control file the compiler accepts, or fewer files
-compiled than chosen. Warnings are counted, never failed on. It can't see Windows macros, what only MSVC refuses, or
-linker errors."""
+code (`problems`, `blind`), or compiled fewer files than it chose. Warnings are counted, never failed on.
+
+It doesn't see Windows macros, what only MSVC refuses, linker errors, a block whose condition names no DOJO_ switch, a
+playerbots file that the series leaves alone and that breaks on a header the series changes, or the series' test
+scenarios, which only a dojo build with -IntegrationTests compiles."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -23,15 +25,16 @@ import sys
 import tempfile
 
 SWITCHES = ("DOJO_TRAINING_BUILD", "DOJO_RAID_ACCEPTANCE", "DOJO_OFFLINE_ACCEPTANCE")
-# The fewest files each rule may find: those of 2026-12-24. A rule that finds fewer has lost its files, for example to a
-# renamed switch. Lower a number only in a pull request that says which file went and why.
+# The fewest files each rule may find: those of 2026-12-24. A rule that finds fewer has lost its files. Lower a number
+# only in a pull request that says which file went and why.
 FLOORS = {"a DOJO_ switch": 30, "the dojo's playerbots series": 3, "ollama-chat or transmog left out": 2}
 CONTROL = f"#if {' && '.join(SWITCHES)}\n#error the control file\n#endif\n"
+CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(?:el)?if(?:n?def)?\b(.*)$", re.M)
 MESSAGE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):\d+: (?P<kind>fatal error|error|warning): (?P<text>.*)$", re.M)
 
 
 def series_files(series: Path) -> list[str]:
-    """The .cpp files the series changes. Its test scenarios are off in every dojo build."""
+    """The .cpp files the series changes, without its test scenarios (configure.ps1 -IntegrationTests)."""
     names = {name for patch in sorted(series.glob("*.patch"))
              for name in re.findall(r"^\+\+\+ b/(\S+\.cpp)$", patch.read_text(encoding="utf-8"), re.M)}
     return sorted(n for n in names if not n.startswith("src/Test/"))
@@ -40,35 +43,76 @@ def series_files(series: Path) -> list[str]:
 def choose(core: Path, entries: dict[Path, dict], series: Path) -> dict[str, list[Path]]:
     """The files that only a dojo build compiles, or compiles differently, by the rule that finds them."""
     playerbots, leeroy = core / "modules" / "mod-playerbots", core / "modules" / "mod-leeroy"
-    changed = {playerbots / name for name in series_files(series)}
-    rules = (lambda path: re.search(r"-DDOJO_", entries[path]["command"]),
-             lambda path: path in changed,
-             lambda path: leeroy in path.parents and re.search(r"\bLEEROY_HAS_(OLLAMA_FILTER|TRANSMOG)\b",
-                                                               path.read_text(encoding="utf-8")))
-    return {name: sorted(filter(rule, entries)) for name, rule in zip(FLOORS, rules)}
+    return dict(zip(FLOORS, (
+        sorted(path for path in entries if "-DDOJO_" in entries[path]["command"]),
+        [playerbots / name for name in series_files(series)],
+        sorted(path for path in entries if leeroy in path.parents and re.search(
+            r"\bLEEROY_HAS_(OLLAMA_FILTER|TRANSMOG)\b", path.read_text(encoding="utf-8"))))))
 
 
-def switched_off(path: Path, command: str) -> list[str]:
-    """The switches the file's conditionals name, and the training switch in any case, that its command doesn't set."""
-    text = path.read_text(encoding="utf-8")
-    asked = {name for line in re.findall(r"^[ \t]*#[ \t]*(?:if|ifdef|ifndef|elif)\b(.*)$", text, re.M)
-             for name in re.findall(r"\bDOJO_\w+", line)}
-    own = set(re.findall(r"^[ \t]*#[ \t]*define[ \t]+(DOJO_\w+)", text, re.M))
-    words = shlex.split(command)
-    missing = [f"{name} is not 1 for it" for name in sorted(asked - own) if f"-D{name}=1" not in words]
-    return missing if SWITCHES[0] in asked else [*missing, f"no conditional of it names {SWITCHES[0]}"]
+def conditionals(path: Path) -> list[str]:
+    """What the file's conditionals ask, each on one line."""
+    return CONDITIONAL.findall(path.read_text(encoding="utf-8").replace("\\\n", " "))
+
+
+def asked(path: Path) -> set[str]:
+    """The DOJO_ names the file's conditionals ask for, without those it defines itself. The three switches count even
+    then: a file that gives one a fallback of 0 would drop its own block."""
+    names = {name for line in conditionals(path) for name in re.findall(r"\bDOJO_\w+", line)}
+    own = re.findall(r"^[ \t]*#[ \t]*define[ \t]+(DOJO_\w+)", path.read_text(encoding="utf-8"), re.M)
+    return names - (set(own) - set(SWITCHES))
+
+
+def included(path: Path) -> set[str]:
+    """The names, without a folder, of the headers the file includes itself."""
+    return {Path(name).name for name in re.findall(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"',
+                                                   path.read_text(encoding="utf-8"), re.M)}
+
+
+def folders(entry: dict) -> list[Path]:
+    """Where the entry's compiler looks for headers."""
+    words = shlex.split(entry["command"])
+    after = [word for flag, word in zip(words, words[1:]) if flag in ("-I", "-isystem", "-iquote")]
+    return [Path(entry["directory"], name) for name in after + [w[2:] for w in words if re.match("-I.", w)]]
 
 
 def problems(core: Path, entries: dict[Path, dict], chosen: dict[str, list[Path]]) -> list[str]:
     """Why a pass would say nothing."""
     out = [f"{name}: {len(chosen[name])} file(s), at least {floor} expected" for name, floor in FLOORS.items()
            if len(chosen[name]) < floor]
-    for path in sorted((core / "modules" / "mod-dojo" / "src" / "Runtime").glob("*.cpp")):
-        if path not in entries:
-            out.append(f"{path.name} is not in the build")
-        else:
-            out += [f"{path.name}: {why}" for why in switched_off(path, entries[path]["command"])]
-    return out
+    files = {path for paths in chosen.values() for path in paths}
+    out += [f"{path.name}: it is not in the build" for path in sorted(files - set(entries))]
+
+    # Every file of the two modules that asks for a switch is compiled with it, wherever the file is.
+    training, runtime = SWITCHES[0], core / "modules" / "mod-dojo" / "src" / "Runtime"
+    on = {path: set(re.findall(r"-D(DOJO_\w+)=1(?!\S)", entries[path]["command"])) for path in entries}
+    ours = [path for module in ("mod-dojo", "mod-leeroy")
+            for path in sorted((core / "modules" / module / "src").rglob("*"))
+            if path.is_file() and path.suffix != ".md"]
+    headers = [path for path in ours if path.suffix in (".h", ".hpp")]
+    for path in ours:
+        names = asked(path)
+        if path in headers:
+            readers = [p for p in files & set(entries) if path.name in included(p)] if names else []
+            out += [f"{path.name}: no file that sets {name} includes it"
+                    for name in sorted(names.difference(*(on[p] for p in readers)))]
+            continue
+        if path in entries:
+            out += [f"{path.name}: {name} is not 1 for it" for name in sorted(names - on[path])]
+        elif names or runtime in path.parents:
+            out.append(f"{path.name}: it is not in the build")
+        needs = {training} if runtime in path.parents else on.get(path, set())
+        out += [f"{path.name}: no conditional of it names {name}" for name in sorted(needs - names)]
+
+    # A block behind __has_include drops out without a word when its header is gone.
+    for path in sorted(files & set(entries)):
+        places = folders(entries[path])
+        names = included(path)
+        for reader in [path, *(header for header in headers if header.name in names)]:
+            for name in re.findall(r'__has_include[ \t]*\([ \t]*["<]([^">]+)', "\n".join(conditionals(reader))):
+                if not any((place / name).is_file() for place in [reader.parent, *places]):
+                    out.append(f"{reader.name}: {name} is not in its include folders")
+    return list(dict.fromkeys(out))
 
 
 def check(entry: dict, source: Path | None = None) -> subprocess.CompletedProcess:
@@ -115,7 +159,8 @@ def main(argv: list[str]) -> int:
     with_all = next((p for p in chosen["a DOJO_ switch"]
                      if all(f"-D{s}=1" in shlex.split(entries[p]["command"]) for s in SWITCHES)), None)
     if with_all is None or blind(entries[with_all]):
-        print("::error::the control file, an error with all three switches on, was accepted: this check sees nothing")
+        print("::error::this check sees nothing:", "no file gets all three switches" if with_all is None else
+              "the compiler accepted the control file, which is an error with all three switches on")
         return 1
 
     files = sorted({p for paths in chosen.values() for p in paths})

@@ -210,8 +210,11 @@ jobs:
         if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         run: |
           rm -rf core/modules/mod-ollama-chat core/modules/mod-transmog
-          git -C core/modules/mod-playerbots -c user.name=leeroy-ci -c user.email=ci@invalid \
-            am --3way "$GITHUB_WORKSPACE"/leeroy/patches/dojo/mod-playerbots/*.patch
+          for patch in leeroy/patches/dojo/mod-playerbots/*.patch; do
+            git -C core/modules/mod-playerbots -c user.name=leeroy-ci -c user.email=ci@invalid \
+              am --3way "$GITHUB_WORKSPACE/$patch" ||
+              { echo "::error file=${patch#leeroy/}::this patch doesn't apply after the series before it"; exit 1; }
+          done
           cmake -S core -B build-dojo \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
             -DUSE_COREPCH=0 -DUSE_SCRIPTPCH=0 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
