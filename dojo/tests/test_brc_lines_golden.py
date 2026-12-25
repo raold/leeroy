@@ -48,6 +48,14 @@ class BrcLinesGoldenTest(unittest.TestCase):
             raw, = brc._raw([case["line"]], "dojo_brc_mech")
             self.assertEqual(list(raw), ["instance", *brc.MECH_COUNTERS])
 
+    def test_only_the_plan_counters_may_read_na(self):
+        """PM, 2026-12-24: a run beside a second instance has no plan counter to give; every other field stays a count."""
+        shared = [c for c in load_cases() if c["kind"] == "mech" and None in c["fields"].values()]
+        self.assertEqual(len(shared), 1)
+        plans = {k for k, v in shared[0]["fields"].items() if v is None}
+        self.assertEqual(plans, {k for k, kind in brc.MECH.items() if kind == "count|na"})
+        self.assertEqual(plans, {"flicker_max_10s", "tank_released", "beam_plans", "karsh_plans"})
+
     def test_the_fixture_covers_every_line_and_stimulus(self):
         kinds = {c["kind"] for c in load_cases()}
         self.assertEqual(kinds, set(TAGS) | set(brc.STIM))
