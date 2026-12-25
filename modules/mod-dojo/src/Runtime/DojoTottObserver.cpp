@@ -144,12 +144,13 @@ Sample SampleOf(Map* map, InstanceScript* script)
     return sample;
 }
 
-// The players alive in the instance as the core pays a kill, which pays the living only.
+// The players alive in the instance as the core pays a kill, which pays the living only. The list still holds a player
+// whose far teleport is not yet acknowledged; out of the world, they are paid nothing.
 std::set<uint64_t> Living(Map* map)
 {
     std::set<uint64_t> living;
     map->DoForAllPlayers([&](Player* player) {
-        if (player->IsAlive())
+        if (player->IsAlive() && player->IsInWorld())
             living.insert(player->GetGUID().GetRawValue());
     });
     return living;
@@ -386,7 +387,17 @@ public:
 class TottXp : public PlayerScript
 {
 public:
-    TottXp() : PlayerScript("DojoTottXp", {PLAYERHOOK_ON_GIVE_EXP}) { }
+    TottXp() : PlayerScript("DojoTottXp", {PLAYERHOOK_ON_GIVE_EXP, PLAYERHOOK_ON_REWARD_KILL_REWARDER}) { }
+    // The core's rate for this kill, just before its XP: G10's share of five needs it. Read, never written.
+    void OnPlayerRewardKillRewarder(Player* player, KillRewarder* /*rewarder*/, bool /*isDungeon*/,
+        float& rate) override
+    {
+        if (!player || !Tott(player->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->KillRate(player->GetGUID().GetRawValue(), rate);
+    }
     void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
     {
         if (xpSource != XPSOURCE_KILL || !amount || !player || !victim || !Tott(player->FindMap()) ||

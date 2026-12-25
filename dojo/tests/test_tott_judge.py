@@ -95,7 +95,8 @@ STIMULI = {
     "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1 forced=0"],
     "quickkill": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=2000 auras_left=0" for b in tott.BOSSES] + REGEN,
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
-    "xp": ["dojo_tott_stim name=xp level=81 gained=560000 needed=1704400 missed=0"],
+    "xp": ["dojo_tott_stim name=xp member=1 level=81 gained=560000 gained5=560000 needed=1704400 missed=0 "
+           "paying_kills=57"],
     "elevator": ["dojo_tott_stim name=elevator members=5 reached=5 slowest_ms=12000"],
 }
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -832,8 +833,9 @@ class StimulusTest(unittest.TestCase):
         self.assertEqual(verdict("G9", stimuli={**STIMULI, "quickkill": left}), "fail")
 
     def test_xp_and_the_elevator(self):
-        self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": ["dojo_tott_stim name=xp level=81 gained=100 "
-                                                                   "needed=1000 missed=0"]}), "fail")
+        self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": ["dojo_tott_stim name=xp member=1 level=81 "
+                                                                   "gained=100 gained5=100 needed=1000 missed=0 "
+                                                                   "paying_kills=57"]}), "fail")
         for line, want in (("members=5 reached=4 slowest_ms=12000", "fail"),
                            ("members=5 reached=0 slowest_ms=0", "fail"),
                            ("members=5 reached=5 slowest_ms=30001", "fail"),
@@ -844,14 +846,60 @@ class StimulusTest(unittest.TestCase):
 
     def test_g10_judges_every_member_and_says_who_missed_a_paid_kill(self):
         """A kill pays only the living. The verdict reads every member; the missed kills are printed beside it."""
-        line = "dojo_tott_stim name=xp level=81 gained={} needed=1000 missed={}".format
+        line = ("dojo_tott_stim name=xp member=1 level=81 gained={0} gained5={0} needed=1000 missed={1} "
+                "paying_kills=57").format
         for rows, want in (([line(330, 0), line(250, 3)], "fail"), ([line(330, 0), line(310, 1)], "pass"),
                            ([line(330, 1), line(330, 2)], "pass"), ([line(330, 0), line(300, 0)], "pass")):
             with self.subTest(rows=rows):
                 self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": rows}), want)
         g = gates(stimuli={**STIMULI, "xp": [line(330, 0), line(250, 3), line(300, 1)]})["G10"]
         self.assertIn("2 of 3 members missed paid kills (0, 3, 1)", g.detail)
+        self.assertIn("(0, 3, 1) of 57", g.detail)
         self.assertNotIn("missed", gates()["G10"].detail)
+
+    def g10(self, *shares, rest="missed=0 paying_kills=57", member=" member={}"):
+        return gates(stimuli={**STIMULI, "xp": [f"dojo_tott_stim name=xp{member.format(i)} level=81 {share} "
+                                                f"needed=1000 {rest}" for i, share in enumerate(shares, 1)]})["G10"]
+
+    def test_g10_reads_the_share_of_five_living_members_as_well(self):
+        """PM, 2026-12-24: the core pays the living more while a member is dead. The raw window stands, as on main, and
+        the share as if all five were alive must be inside it too, so this only ever tightens the verdict."""
+        for gained5, want in ((299, "fail"), (300, "pass"), (360, "pass"), (361, "fail")):
+            self.assertEqual(self.g10(f"gained=330 gained5={gained5}").verdict, want, gained5)
+        lifted = self.g10("gained=305 gained5=290")
+        self.assertEqual(lifted.verdict, "fail")
+        self.assertIn("1/1 inside 30-36%: 30.500%", lifted.detail)
+        self.assertIn("as if five were alive 0/1 inside 30-36%: 29.000%", lifted.detail)
+        self.assertEqual(self.g10("gained=370 gained5=330").verdict, "fail", "the raw window stands")
+        self.assertEqual(self.g10("gained=330 gained5=330", "gained=330 gained5=299").verdict, "fail", "one member")
+
+    def test_g10_without_the_share_of_five_never_passes(self):
+        """A line from before it, one whose rate the observer could not read, or a torn one: no data. A known fail
+        still fails, whatever else is missing."""
+        damaged = ("", " gained5=na", " gained5=?", " gained5=EVIL", " gained5=", " gained5=-3")
+        for unread in (f"gained=330{share}" for share in damaged):
+            got = self.g10(unread)
+            self.assertEqual(got.verdict, "no data", unread)
+            self.assertIn("no share of five in 1 of 1 lines", got.detail)
+            self.assertEqual(self.g10(unread, "gained=330 gained5=330").verdict, "no data", unread)
+            self.assertEqual(self.g10(unread, "gained=330 gained5=299").verdict, "fail", unread)
+            self.assertEqual(self.g10(unread, "gained=299 gained5=330").verdict, "fail", unread)
+        for unread in (f"gained=299{share}" for share in damaged):
+            self.assertEqual(self.g10(unread).verdict, "fail", "main fails it")
+        for rest in ("missed=0", "missed=0 paying_kills=?", "missed=? paying_kills=57"):
+            self.assertEqual(self.g10("gained=330 gained5=330", rest=rest).verdict, "no data", rest)
+            self.assertEqual(self.g10("gained=330 gained5=299", rest=rest).verdict, "fail", rest)
+
+    def test_g10_needs_every_line_s_member(self):
+        """The line names its member, from 1. One that does not is no data, and never hides a fail."""
+        for member in ("", " member=", " member=0", " member=EVIL", " member=-3"):
+            with self.subTest(member=member):
+                got = self.g10("gained=330 gained5=330", member=member)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no member in 1 of 1 lines", got.detail)
+                self.assertEqual(self.g10("gained=330 gained5=330", "gained=330 gained5=299", member=member).verdict,
+                                 "fail")
+                self.assertEqual(self.g10("gained=299 gained5=330", member=member).verdict, "fail", "main fails it")
 
     def test_an_unreadable_new_reading_never_hides_a_stimulus_that_failed(self):
         stim = "dojo_tott_stim name={}".format
@@ -876,7 +924,7 @@ class StimulusTest(unittest.TestCase):
             self.assertEqual(alone[name], g[name], name)
 
     def test_xp_lines_come_from_the_runs(self):
-        xp = "dojo_tott_stim name=xp level=81 gained=560000 needed=1704400 missed=0"
+        [xp] = STIMULI["xp"]
         got, why = tott.xp_lines([run(extra=[xp])], cap=90)
         self.assertEqual((got, why), ([xp], ""))
         self.assertEqual(tott.xp_lines([run(extra=[xp])], cap=81)[0], [])
