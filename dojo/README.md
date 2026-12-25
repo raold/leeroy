@@ -1644,6 +1644,22 @@ calls, and its native tests pin them. Since 2026-12-24 the thing under test goin
 is Obsidius missing or not back after S1's wipe, missing after S2's restart, and, after S4's first wipe, Lucky missing,
 not home, or not answering the second pull.
 
+A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon used before the Vortex Pinnacle:
+
+- **`log_tags`**, the words its judge reads lines by. A stimulus's lines are then those of its own boot's kept
+  `Server.log` that carry one of them, between the two marks its native writes: `dojo_stim_mark token=<token> at=start`,
+  and `at=end` on every way out, an abort and a failed cleanup included. So the instance's own lines stand among the
+  stimulus's. Marks that are missing, doubled or out of order, another mark between them, or a line the native reported
+  and the log lacks make the stimulus void, and the report carries `logs_error` with the reason and the lines the native
+  reported. Such a report never counts as a finished run.
+- **A failing line in a stimulus the log voided doesn't count by itself**, because the runner can't tell which of its
+  fields rest on the log. A person decides: the report is refused, the lines are printed, and the PM reads them. If the
+  line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't.
+- **`carry`**, one word of numbers between commas (at most 500 characters) that the prep reports in `facts.carry`. It
+  follows the instance in the restart's command. A prep without a sound one is never restarted into.
+
+What the stimuli build on:
+
 - **Wardens.** Obsidius stays immune until his seven wardens are dead: each warden's own SmartAI death row sets data
   on his spawn, and he frees himself when his 60 yd scan finds none alive. The stimulus loads his grid and every
   warden's, then kills each warden (a self-kill runs the death row like any other). The instance keeps no warden
