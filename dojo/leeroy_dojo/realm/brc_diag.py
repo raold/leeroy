@@ -23,11 +23,11 @@ registered spot without a mark; no fault to fix, and the last session ended with
 shown to be settled is listed as open, whatever the reason.
 
 Nothing is run again but a plan that never launched, a follower check that read "no data" (once, and by --follow-again
-alone) and a try the machine's guard paused (`voids`): that one is neither a kill, a loss nor a fault, and its seed runs
-again; after MAX_VOIDS paused tries of one seed the session stops. The runner names fault 1 (no path, a stall, a boss
-never fought) and fault 5 (the server went down, a script's error). Faults 2 to 4 need a person: it lists what speaks
-for one. Every try that is not settled is "to look at" and counts neither way until a person rules on it in the run's
-rulings.json (`read_rulings`). It still spends its seed.
+alone) and a try the machine's guard paused (`sets.voids`): that one is neither a kill, a loss nor a fault, and its seed
+runs again; after MAX_VOIDS paused tries of one seed the session stops. The runner names fault 1 (no path, a stall, a
+boss never fought) and fault 5 (the server went down, a script's error). Faults 2 to 4 need a person: it lists what
+speaks for one. Every try that is not settled is "to look at" and counts neither way until a person rules on it in the
+run's rulings.json (`read_rulings`). It still spends its seed.
 
 A run's lines are those with its instance id. `na` and `invalid` are no reading (None, shown as "no data"), never 0. A
 later start must show its own dojo_brc_stage line, or the try is a harness fault; a run from the entrance that shows one
@@ -70,8 +70,7 @@ FOLLOW_YD, FOLLOW_JUMP_YD, FOLLOW_MS = 10.0, 15.0, 60000
 FOLLOW_AT = (493.33, 821.60, 116.45, 450.0)
 GAP_MS = 15000  # the state lines come every 5 s
 MAX_VOIDS = 3  # tries of one seed
-VOIDS, RULINGS = "guard-void.json", "rulings.json"
-NOT_NOTED = "plan started, not in state.json"  # the guard's word for a plan it read in the world's log alone
+RULINGS = "rulings.json"
 
 NO_PATH, STALL, NEVER_FOUGHT = "no path", "stall", "boss never fought"  # fault 1's kinds
 STALLS = ("stalled_timeout", "no_progress", "paused_timeout")  # dungeon-clear's results of a party that stood still
@@ -285,52 +284,17 @@ def _seeds(names) -> str:
 # What the guard and a person wrote beside the run
 
 
-class Unread(ValueError):
-    """A guard-void.json that leaves open which tries were paused: any of them may be."""
-
-    def __init__(self, why):
-        super().__init__(f"{VOIDS} can't be used ({why})")
-
-
-def voids(out: Path) -> dict[str, dict]:
-    """The attempts the machine's guard paused the world under, by plan: set, seed (either may be None: the guard could
-    not tell), its word for the state, and why (`void`). The guard writes the file before each pause; a run without one
-    was never paused. The one place here that knows the format, which every runner's folder shares."""
-    path, found = Path(out) / VOIDS, {}
-    if not path.exists():
-        return found
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("unreadable"):
-            raise Unread("the guard could not tell every try it paused")
-        if not isinstance(doc["void"], list) or not all(isinstance(hold["tries"], list) for hold in doc["void"]):
-            raise Unread("not a list of holds, each with its list of tries")
-        for hold in doc["void"]:
-            for t in hold["tries"]:
-                if not (t["plan"] and isinstance(t["plan"], str) and type(t["seed"]) in (int, type(None))
-                        and type(t["set"]) in (str, type(None))):
-                    raise Unread("a try that does not name its plan, set and seed")
-                found.setdefault(t["plan"], dict(set=t["set"], seed=t["seed"], state=t.get("state"),
-                                                 void=str(hold.get("reason") or "no reason given")))
-    except Unread:
-        raise
-    except KeyError as error:
-        raise Unread(f"no {error}") from error
-    except (OSError, ValueError, TypeError, AttributeError) as error:
-        raise Unread(type(error).__name__) from error
-    return found
-
-
 def _paused(out: Path, state: dict) -> dict[str, dict]:
-    """The run's void attempts, each with its own entry's part. A plan that the guard saw before the runner noted it may
-    have no entry; any other that has none, or another seed's, leaves open which try was meant."""
+    """The run's void attempts (`sets.voids`), each with its own entry's part. A plan that the guard saw before the
+    runner noted it may have no entry; any other that has none, or another seed's, leaves open which try was meant."""
     entries = {e["plan"]: e for e in [*state["runs"], *state["faults"]]}
-    found = voids(out)
+    found = sets.voids(out)
     for plan, v in found.items():
-        if (entry := entries.get(plan)) is None and v["state"] == NOT_NOTED:
+        if (entry := entries.get(plan)) is None and v["state"] == sets.VOID_NOT_NOTED:
             continue
         if entry is None or v["seed"] != entry["seed"] or v["set"] not in (entry["set"], None):
-            raise Unread(f"plan {plan}, {v['set']} seed {v['seed']}, is no try of this run")
+            raise sets.VoidsUnread(f"{Path(out).name}/{sets.VOID_FILE}: plan {plan}, {v['set']} seed {v['seed']}, is "
+                                   "no try of this run")
         v["set"] = entry["set"]
     return found
 
@@ -1130,7 +1094,7 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
     found = Found({part.name: [] for part in PARTS if part is not FOLLOWER}, [], {}, None)
     try:
         found.voids = _paused(out, state)
-    except Unread as error:
+    except sets.VoidsUnread as error:
         found.unread = str(error)
     runs: dict[str, Try | None] = {}
     for i, entry in enumerate(state["runs"]):
@@ -1186,7 +1150,7 @@ def _refusal(found: Found, jobs) -> str | None:
         return (f"seed {', '.join(seeds)} began at the entrance and logged a later start's dojo_brc_stage line: the "
                 "harness changes ordinary runs, so nothing more runs")
     if found.unread:
-        return f"{found.unread}: nobody knows which tries were paused, so nothing more runs until it is mended"
+        return f"{found.unread}; nobody knows which tries were paused, so nothing more runs until it is mended"
     for part, seed in jobs[:1]:
         paused = [v["void"] for v in found.voids.values() if (v["set"], v["seed"]) == (part.name, seed)]
         if len(paused) >= MAX_VOIDS:
@@ -1464,7 +1428,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
                 state["inflight"] = None
                 sets._save(out, state)
                 if not entry:
-                    faults_in_row += cut["plan"] not in voids(out)  # a paused world launches nothing
+                    faults_in_row += cut["plan"] not in sets.voids(out)  # a paused world launches nothing
                 log(f"{fault}; " + ("a harness fault" if entry else "the plan never launched, so the seed runs again"))
                 if faults_in_row >= sets.FAULTS_IN_ROW:
                     raise world.WorldError(f"{faults_in_row} plans in a row never launched a run; the last: {fault}")

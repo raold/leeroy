@@ -2557,10 +2557,10 @@ boss. The report shows such a try as ruled, with the reason, and a fault 1 or 5 
 [{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
 ```
 
-The machine's guard may pause the world under a try. It writes `guard-void.json` in the run's folder first, and such a
-try is void: no kill, no loss, no fault. The report lists it with its reason, and its seed runs again; after three
-paused tries of one seed the session stops for a person. If the file is there and can't be used, nothing is decided
-and no plan starts until it is mended.
+The machine's guard may pause the world under a try. It writes `guard-void.json` in the run's folder first, which is read
+as for the sets (above), and such a try is void: no kill, no loss, no fault. The report lists it with its reason, and
+its seed runs again; after three paused tries of one seed the session stops for a person. If the file can't be used, or
+only an older guard's notes tell of a pause, nothing is decided and no plan starts until it is mended.
 
 For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none

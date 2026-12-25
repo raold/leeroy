@@ -986,27 +986,28 @@ class BeamTest(unittest.TestCase):
 
 
 class VoidsTest(unittest.TestCase):
-    """guard-void.json, as the machine's guard writes it."""
+    """guard-void.json, as the machine's guard writes it and `sets.voids` reads it, against the run's own state."""
     TRY = dict(plan="tp-2", set="karsh", seed=2, state="launched")
 
-    def read(self, data):
+    def read(self, data, name="guard-void.json"):
         with tempfile.TemporaryDirectory() as out:
             if data is not None:
-                (Path(out) / "guard-void.json").write_text(data if isinstance(data, str) else json.dumps(data),
-                                                           encoding="utf-8")
+                (Path(out) / name).write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
             try:
-                return brc_diag.voids(Path(out))
-            except ValueError as error:
+                found = brc_diag._paused(Path(out), dict(runs=[self.TRY], faults=[]))
+            except sets.VoidsUnread as error:
                 return str(error)
+            return {plan: {k: v[k] for k in ("set", "seed", "state", "void")} for plan, v in found.items()}
 
-    def test_each_try_is_named_by_its_plan_with_the_hold_s_reason(self):
+    def test_each_try_is_named_by_its_plan_with_the_holds_reasons(self):
         self.assertEqual(self.read(None), {})
         self.assertEqual(self.read(dict(rule="r", void=[], unreadable=[])), {})
         other = dict(plan="tp-3", set=None, seed=2, state="plan started, not in state.json")
         found = self.read(dict(rule="r", unreadable=[], void=[
             dict(hold=1.5, instance="x", reason="game", at="t", tries=[self.TRY]),
             dict(hold=2.5, instance="x", tries=[self.TRY, other])]))
-        self.assertEqual(found, {"tp-2": dict(set="karsh", seed=2, state="launched", void="game"),
+        self.assertEqual(found, {"tp-2": dict(set="karsh", seed=2, state="launched",
+                                              void="game; no reason given"),
                                  "tp-3": dict(set=None, seed=2, state=other["state"], void="no reason given")})
 
     def test_a_file_that_leaves_a_try_open_is_an_error_by_name(self):
@@ -1025,7 +1026,12 @@ class VoidsTest(unittest.TestCase):
                            ("a seed as text", tries(dict(self.TRY, seed="2"))),
                            ("a set as a number", tries(dict(self.TRY, set=2))), ("a try that is none", tries(3))):
             with self.subTest(name=name):
-                self.assertIn("guard-void.json can't be used (", str(self.read(data)))
+                self.assertIn("/guard-void.json: ", str(self.read(data)))
+
+    def test_an_older_guard_s_notes_of_a_void_leave_every_try_open_too(self):
+        for notes, stops in ((dict(void=[], unreadable=[]), False), (dict(void=[dict(seeds=[2])]), True), ("{", True)):
+            with self.subTest(notes=notes):
+                self.assertEqual("guard-notes.json" in str(self.read(notes, "guard-notes.json")), stops)
 
 
 class NearTest(unittest.TestCase):
@@ -1820,7 +1826,7 @@ class SessionTest(unittest.TestCase):
         self.realm.plays = {("brc-karsh", 1): "stall"}
         self.pause("tp-2", broken="{")
         report = self.diag(only=("follow", "karsh"))
-        self.assertRegex(report.get("error", ""), r"guard-void\.json can't be used \(JSONDecodeError\)")
+        self.assertRegex(report.get("error", ""), r"/guard-void\.json: unreadable \(JSONDecodeError\)")
         self.assertEqual((len(self.ran()), (report["follower"] or {}).get("verdict")), (2, "no data"))
         karsh = self.boss(report, "karsh")
         self.assertEqual((karsh["kills"], karsh["lost_pulls"], karsh["faults"], karsh["sets_wait"]),
