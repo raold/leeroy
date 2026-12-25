@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, brc_stim, stim
+from leeroy_dojo.realm import brc, brc_stim, mysql, stim
 from leeroy_dojo.realm.layout import LayoutError
 from test_tott_stim import stage_world
 
@@ -88,9 +88,6 @@ def ticking(step):
     return read
 
 
-BASIS = dict(commits=dict(build="b" * 40, judge="c" * 40), rows=dict(creature="1"))
-
-
 class RunHarness(unittest.TestCase):
     """The runner on a stopped realm that only exists here; test_stim_options.py runs on it too."""
 
@@ -111,15 +108,15 @@ class RunHarness(unittest.TestCase):
                                       logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
-        self.calls = []
+        self.calls, self.world_rows = [], dict(creature="1", version="2")
         self.live = []  # the live realm's answers to each presence check, in order; None (empty) once they run out
         patches = dict(
             running=patch.object(brc_stim.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(brc_stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(brc_stim.mysql, "verify_identity"),
             client=patch.object(brc_stim.mysql, "Client"),
-            prov=patch.object(brc_stim.raids, "provenance", return_value=dict(revisions={})),
-            basis=patch.object(stim.basis, "read", return_value=BASIS),
+            source=patch.object(stim.basis, "source", return_value=dict(revisions={}, judge="c" * 40)),
+            rows=patch.object(stim.basis, "rows", side_effect=self.rows),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(brc_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
@@ -131,6 +128,10 @@ class RunHarness(unittest.TestCase):
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
         stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
+
+    def rows(self, layout):
+        self.calls.append(("rows", self.running))
+        return dict(self.world_rows)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
@@ -190,7 +191,7 @@ class RunTest(RunHarness):
 
     def test_the_world_restarts_between_restart_prep_and_restart(self):
         self.report()
-        kinds = [c[0] for c in self.calls]
+        kinds = [c[0] for c in self.calls if c[0] != "rows"]
         self.assertEqual(kinds, ["presence", "prepare", "start", "ra", "stop", "logs",
                                  "presence", "start", "ra", "stop", "logs"])
         prep = next(i for i, t in enumerate(self.native.sent) if t.startswith("dojo brc start restart-prep "))
@@ -199,12 +200,28 @@ class RunTest(RunHarness):
         self.assertLess(prep, stopped_at)
         self.assertLessEqual(stopped_at, restart)
 
-    def test_the_report_names_both_commits_and_the_worlds_rows(self):
+    def test_the_report_keeps_the_rows_as_the_first_world_loaded_them(self):
         report = self.report()
-        self.assertEqual((report["commits"], report["rows"]), (BASIS["commits"], BASIS["rows"]))
+        self.assertEqual((report["source"]["judge"], report["rows"]), ("c" * 40, self.world_rows))
+        # Once the first world is up, which writes `version` and takes new updates, and once the last one is down.
+        self.assertEqual([c for c in self.calls if c[0] == "rows"], [("rows", True), ("rows", False)])
+
+    def test_rows_that_change_under_the_stimuli_cost_the_run_its_passes(self):
+        self.mocks["rows"].side_effect = [dict(creature="1", spell_dbc="2"), dict(creature="9", spell_dbc="2")]
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("rows of the dojo world changed under the stimuli: creature", report["error"])
+
+    def test_rows_that_cannot_be_read_cost_the_run_its_passes(self):
+        for answers in ([LayoutError("no checksum")], [dict(creature="1"), mysql.MysqlError("no checksum")]):
+            with self.subTest(len(answers)):
+                self.mocks["rows"].side_effect = answers
+                report = self.report()
+                self.assertFalse(report["ok"])
+                self.assertIn("no checksum", report["error"])
 
     def test_a_checkout_that_may_not_judge_this_build_changes_nothing(self):
-        self.mocks["basis"].side_effect = LayoutError("modules/ changed")
+        self.mocks["source"].side_effect = LayoutError("modules/ changed")
         with self.assertRaisesRegex(LayoutError, "modules/ changed"):
             brc_stim.run(self.layout, log=lambda _: None)
         self.assertEqual([c for c in self.calls if c[0] != "presence"], [])
