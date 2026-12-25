@@ -265,14 +265,21 @@ struct Sample
 class TrashWatch
 {
 public:
-    TrashWatch(uint32_t /*instance*/, uint64_t /*openedMs*/) { }
+    TrashWatch(uint32_t instance, uint64_t openedMs) : instance(instance), openedMs(openedMs) { }
     // A mob starting on the party: its line, or none if it was fighting already.
     std::vector<std::string> Joined(uint64_t guid, TrashMob const& mob, uint64_t nowMs);
     // Any unit's death: a line if it was fighting.
     std::vector<std::string> Died(uint64_t guid, uint64_t nowMs);
     // Each second, the living mobs that fight the party: those gone since have left, and one not seen to start (it
     // began on somebody else) joins here.
-    std::vector<std::string> Read(std::map<uint64_t, TrashMob> const& fighting, uint64_t nowMs);
+    std::vector<std::string> Read(std::map<uint64_t, TrashMob> const& seen, uint64_t nowMs);
+
+private:
+    std::string Line(TrashEvent event, TrashMob const& mob, uint64_t nowMs) const;
+
+    uint32_t instance;
+    uint64_t openedMs;
+    std::map<uint64_t, TrashMob> fighting;
 };
 
 // One map 643 instance's run, from its first player in to its last player out: its lines, ids and counts only. A

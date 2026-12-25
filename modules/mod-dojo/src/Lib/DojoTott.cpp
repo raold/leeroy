@@ -153,21 +153,53 @@ std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint6
            " ms=" + std::to_string(ms);
 }
 
-std::string FormatTrash(uint32_t /*instance*/, TrashEvent /*event*/, TrashMob const& /*mob*/, uint64_t /*ms*/)
+std::string FormatTrash(uint32_t instance, TrashEvent event, TrashMob const& mob, uint64_t ms)
 {
-    return {};
+    static constexpr std::array<char const*, 3> Events = { "join", "died", "left" };
+    return "dojo_tott_trash instance=" + std::to_string(instance) +
+           " event=" + Events[static_cast<std::size_t>(event)] + " entry=" + std::to_string(mob.entry) +
+           " spawn=" + std::to_string(mob.spawn) + " ms=" + std::to_string(ms);
 }
 
-std::vector<std::string> TrashWatch::Joined(uint64_t /*guid*/, TrashMob const& /*mob*/, uint64_t /*nowMs*/)
+std::string TrashWatch::Line(TrashEvent event, TrashMob const& mob, uint64_t nowMs) const
 {
-    return {};
+    return FormatTrash(instance, event, mob, Since(openedMs, nowMs));
 }
 
-std::vector<std::string> TrashWatch::Died(uint64_t /*guid*/, uint64_t /*nowMs*/) { return {}; }
-
-std::vector<std::string> TrashWatch::Read(std::map<uint64_t, TrashMob> const& /*fighting*/, uint64_t /*nowMs*/)
+std::vector<std::string> TrashWatch::Joined(uint64_t guid, TrashMob const& mob, uint64_t nowMs)
 {
-    return {};
+    if (!fighting.emplace(guid, mob).second)
+        return {};
+    return { Line(TrashEvent::Join, mob, nowMs) };
+}
+
+std::vector<std::string> TrashWatch::Died(uint64_t guid, uint64_t nowMs)
+{
+    auto const known = fighting.find(guid);
+    if (known == fighting.end())
+        return {};
+    std::vector<std::string> const lines = { Line(TrashEvent::Died, known->second, nowMs) };
+    fighting.erase(known);
+    return lines;
+}
+
+std::vector<std::string> TrashWatch::Read(std::map<uint64_t, TrashMob> const& seen, uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    for (auto it = fighting.begin(); it != fighting.end();)
+    {
+        if (seen.count(it->first) != 0)
+        {
+            ++it;
+            continue;
+        }
+        lines.push_back(Line(TrashEvent::Left, it->second, nowMs));
+        it = fighting.erase(it);
+    }
+    for (auto const& [guid, mob] : seen)
+        for (std::string& line : Joined(guid, mob, nowMs))
+            lines.push_back(std::move(line));
+    return lines;
 }
 
 void Run::Engage(Boss boss, uint64_t nowMs)
