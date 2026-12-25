@@ -1,5 +1,5 @@
-"""The dojo_fell line and `dojo killat` (dungeon-clear 0028's and playerbots 0106's gate): the world side only reads and
-does what it was told, and a fall line in a run leaves every judge's verdicts as they were."""
+"""The fall watch and `dojo killat` (dungeon-clear 0028's and playerbots 0106's gate): the world side only reads and does
+what it was told, and the watch's lines in a run leave every judge's verdicts as they were."""
 
 import copy
 import re
@@ -15,13 +15,16 @@ import test_vortex_pinnacle_judge
 MODULE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo"
 FELL = ("dojo_fell instance=3 map=645 player=12 x=150.40 y=933.70 z=-489.10 from_x=167.40 from_y=934.50 from_z=191.00 "
         "off_ms=2000 dead=1 move=run_away_from_rom_ogg move_off=follow")
+UNDER = FELL.replace("dojo_fell", "dojo_under") + " ground_z=na"
+WATCH = ("dojo_fell_watch instance=3 map=645 player=12 from_ms=1798148200000 to_ms=1798148677000 readings=470 "
+         "gap_ms=1240 blind_ms=2100")
 
 
 def with_fall(runs):
-    """The same runs with a fall line in the middle of each one's lines."""
+    """The same runs with the watch's lines in the middle of each one's lines."""
     out = copy.deepcopy(runs)
     for run in out:
-        run.lines.insert(len(run.lines) // 2, FELL)
+        run.lines[len(run.lines) // 2:len(run.lines) // 2] = [UNDER, FELL, WATCH]
     return out
 
 
@@ -75,15 +78,46 @@ class WorldSideTest(unittest.TestCase):
         for word in ("IsFlying()", "IsInWater()", "GetTransport()", "GetVehicle()", "IsBeingTeleported()"):
             self.assertIn(word, self.falls)
 
+    def test_whoever_left_gets_a_coverage_line(self):
+        """Without it a watch that never ran reads as no falls (#795 review, I-2)."""
+        self.assertRegex(self.falls, r"for \(auto const& \[key, old\] : watches\)\s*if \(!seen\.contains\(key\)\)\s*"
+                                     r'LOG_INFO\("module\.dojo", "\{\}", FormatWatch\(')
+        self.assertLess(self.falls.index("FormatWatch("), self.falls.index("watches = std::move(seen);"))
+        self.assertIn("falls.Update(diff);", self.kill)
+
+    def test_the_axes_are_turned_by_the_tested_part(self):
+        self.assertIn("DetourPoint const at = ToDetour(SpotOf(player));", self.source)
+        self.assertIn("return FromDetour(found);", self.source)
+
+    def test_the_ground_is_read_beside_the_second_mark_only(self):
+        self.assertEqual(self.source.count("GetHeight("), 1)
+        self.assertRegex(self.falls, r"if \(found\.under\)\s*LOG_INFO\(\"module\.dojo\", \"\{\}\",\s*FormatUnder\([^;]*"
+                                     r"Ground\(map, player\)\)\);")
+
     def test_killat_kills_once_without_an_attacker_and_keeps_the_self_res(self):
-        self.assertEqual(self.kill.count("Unit::Kill(nullptr, player);"), 1)
+        self.assertEqual(self.kill.count("Unit::Kill(nullptr, player, false);"), 1)  # false: no durability loss
         self.assertEqual(self.source.count("Unit::Kill("), 1)
         self.assertNotIn("SetUInt32Value(PLAYER_SELF_RES_SPELL", self.source)
         self.assertEqual(len(re.findall(r"\bNearTeleportTo\(", self.source)), 1)
 
     def test_killat_never_takes_a_person(self):
         self.assertIn("check.bot = ai && ai->GetMaster() != player;", self.kill)
+        self.assertRegex(self.kill, r'if \(!refusal\.empty\(\)\)\s*\{\s*h->PSendSysMessage\("dojo killat: \{\}", refusal\);'
+                                    r"\s*return true;\s*\}")
         self.assertLess(self.kill.index("if (!refusal.empty())"), self.kill.index("NearTeleportTo("))
+
+    def test_killat_takes_only_a_party_s_member_in_the_named_instance(self):
+        self.assertIn("check.named = player && player->GetInstanceId() == instance;", self.kill)
+        self.assertIn("check.party = player && player->GetGroup();", self.kill)
+
+    def test_every_harness_step_is_in_the_log_before_it_happens(self):
+        """A judge must never take the harness's death for a bot's (#795 review, I-3)."""
+        start = self.kill[self.kill.index("static bool Start("):]
+        self.assertLess(start.index('Say("placing"'), start.index("NearTeleportTo("))
+        self.assertLess(self.kill.index('Say("strike"'), self.kill.index("Unit::Kill("))
+        self.assertIn('Say("failed"', self.kill)
+        self.assertRegex(self.kill, r"void Say\([^)]*\)[^{]*\{\s*LOG_INFO\(\"module\.dojo\", \"\{\}\{\}\", "
+                                    r"FormatKill\(instance, map, guid\.GetCounter\(\), ")
 
 
 if __name__ == "__main__":
