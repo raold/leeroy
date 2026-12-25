@@ -55,8 +55,9 @@ Gate rule H (PM, 2026-12-24): a bar that passes on a 0 (G7's hits and well strea
 very count above 0 once in the build, in a mech line of any run or stimulus; for G7 a hit line of the very spell is as
 good, which the observer writes where it raises the count. A hit line that its kill's count lacks leaves the run unread
 for that row, and so do deaths at the followers in dungeon-clear's record that fol_deaths lacks for C4. G5's pass needs
-each run's own lines to agree (gates.ends). Still open: C5's summons_alive_5s counts, of which no field says that a
-sample saw one alive, Azil's followers above all."""
+each run's own lines to agree (gates.ends). C5 has no data until the observer writes azil_followers_alive_max, how many
+of Azil's followers the kill pull's samples saw alive at most: without it nothing says that the reading 5 s after her
+done would have seen one."""
 
 from __future__ import annotations
 
@@ -183,8 +184,12 @@ KILL_FIELDS = {
     "azil": ("azil_grips", "azil_grip_interrupts", "azil_shards", "azil_shard_hits", "azil_wells",
              "azil_well_streak_s_max", "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil",
              "reentries_azil")}
-# C5's floors (the gate audit's stonecore-4): what each boss summons, seen in the kill pull. Azil's followers need none.
-SUMMONS_SEEN = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": None}
+# A kill pull's count that the observer doesn't write yet (PM, 2026-12-25), read on its own: the most Devout Followers
+# (42428) of Azil's own alive in one sample. Without it C5 has no reading of her kill.
+KILL_LATER = {"azil": ("azil_followers_alive_max",)}
+MECH_LATER = {name: "count|na" for names in KILL_LATER.values() for name in names}
+# C5's floors (the gate audit's stonecore-4): what each boss summons, seen in the kill pull.
+SUMMONS_SEEN = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_alive_max"}
 RATE_FIELDS = frozenset({"deadband_s"})
 MECH = {name: kind for name, kind in RUN_FIELDS} | {
     name: ("rate|na" if name in RATE_FIELDS else "count|na") for names in KILL_FIELDS.values() for name in names}
@@ -393,7 +398,7 @@ def _mech(lines) -> dict:
     rows = _rows(lines, MECH_TAG, MECH)
     if len(rows) != 1:
         raise Malformed("dojo_sc_mech: missing" if not rows else "dojo_sc_mech: twice")
-    return rows[0]
+    return rows[0] | g.apart(g.raw(lines, MECH_TAG)[0], MECH_LATER)
 
 
 def stalls(run: Run) -> list[int] | None:
@@ -559,6 +564,9 @@ class _Parsed:
                         raise Malformed(f"dojo_sc_mech: {boss}'s {name} is na in a run that killed it")
                     if boss not in self.done and not na:
                         raise Malformed(f"dojo_sc_mech: {boss}'s {name} is set in a run without its kill")
+                for name in KILL_LATER.get(boss, ()):
+                    if boss not in self.done and mech[name] is not None:
+                        raise Malformed(f"dojo_sc_mech: {boss}'s {name} is set in a run without its kill")
         if (mech["fol_engaged"] == 0) != (mech["fol_deaths"] is None) or \
                 (mech["fol_deaths"] is None) != (mech["fol_wipe"] is None):
             raise Malformed("dojo_sc_mech: fol_deaths and fol_wipe are na exactly when no follower was engaged")
@@ -686,7 +694,8 @@ class _Parsed:
         except Malformed:
             return None
         mask = mech["done_mask"]
-        told = {b for b, names in KILL_FIELDS.items() if b in self.done or any(mech[n] is not None for n in names)}
+        told = {b for b, names in KILL_FIELDS.items()
+                if b in self.done or any(mech[n] is not None for n in (*names, *KILL_LATER.get(b, ())))}
         return mask if mask <= ALL_DONE and all(mask >> BOSSES.index(b) & 1 for b in told) else None
 
     def lost_kills(self) -> dict[str, str]:
@@ -974,18 +983,21 @@ def _followers(runs: list[_Parsed], most: dict) -> Gate:
 
 
 def _summons(runs: list[_Parsed], unread: list[_Parsed]):
-    """C5, with R7's floor on Corborus's and Slabhide's clauses (the gate audit's stonecore-4): a kill pull that saw
-    none of the boss's summons has none to leave, so its 0 reads nothing and the run is named; one left still fails."""
+    """C5, with R7's floor on every clause (the gate audit's stonecore-4): a kill pull that saw none of the boss's
+    summons, or whose line doesn't say, has none to leave, so its 0 reads nothing and the run is named; one left still
+    fails."""
     parts = []
     for boss, seen in SUMMONS_SEEN.items():
         def clear(p, key=f"summons_alive_5s_{boss}"):
             return _m(p, key) == 0
-        got = [(p, _reading(p, lambda p: seen is None or _m(p, seen) >= 1, clear)) for p in _killed(runs, boss)]
+        got = [(p, _reading(p, lambda p: _m(p, seen), clear)) for p in _killed(runs, boss)]
         blank = [p for p, ok in got if ok is None]
         parts.append(_reached(runs, boss))
         parts.append(g.every([p for p, ok in got if ok is not None], clear,
                              f"none of {boss}'s summons alive 5 s after the done", len(unread) + len(blank)))
-        parts += [(None, f"run {p.number}: {seen} 0 in {boss}'s kill pull") for p in blank]
+        for why, value in (("not read", None), ("0", 0)):
+            if of := ", ".join(f"run {p.number}" for p in blank if _m(p, seen) == value):
+                parts.append((None, f"{seen} {why} in {boss}'s kill pull: {of}"))
     return parts
 
 
