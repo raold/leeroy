@@ -2617,8 +2617,8 @@ class SessionTest(unittest.TestCase):
 
     def test_the_report_has_each_table_s_checksum_and_a_resume_on_other_rows_is_refused_before_a_boot(self):
         report = self.diag(only=("karsh",))
-        self.assertEqual(report["rows"], self.rows)
-        self.assertEqual(brc_diag.reread(Path(report["out"]))["rows"], self.rows)
+        self.assertEqual(report.get("rows"), self.rows)
+        self.assertEqual(brc_diag.reread(Path(report["out"])).get("rows"), self.rows)
         boots, self.rows["creature"] = self.starts, "9"
         with self.assertRaisesRegex(LayoutError, "its rows changed"):
             brc_diag.run(self.layout, resume=Path(report["out"]), only=("corla",), log=lambda _: None)
