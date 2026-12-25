@@ -18,7 +18,10 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         beam_left and beam_return_s_max are for whoever left a beam at 70 stacks from a post: C4 reads those.
         beam_left_other and beam_return_other_s_max are for the others: printed, never judged. post_turns counts the
         turns at a post that reached 50 stacks and were left alive: printed, and a run without one hasn't shown a clean
-        fight, so C4's 15 s part counts it among the slow runs it may allow
+        fight, so C4's 15 s part counts it among the slow runs it may allow.
+        raz_near_samples: the seconds dungeon-clear's leader stood within 15 yd of a living Raz and had its stall reason
+        read; stall_samples: the seconds of the whole run in which that reading found a stall. Both since 2026-12-25:
+        a line without them is whole, and C1 has no data
     dojo_brc_pool instance=<count> pool=<count> spawned=<count> limit=<count, >= 1> entries=<ids, one per spawned>
         at least one per run, one per pool, at instance creation; every run reports the same pools
         instance (pool and mech lines only) names the map 645 instance. A run's span is its first pool line through its
@@ -44,15 +47,16 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
 `dojo_brc_skull_landed`, registered 2026-12-22 before their run) are diagnostics for choosing a tuning change: no gate
-reads them, and a span carries them like any other line. So are round 3's (`dojo_brc_stage`, `dojo_brc_state`,
-`dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`, registered 2026-12-24 before theirs); C4 prints
-the late returns of the last. None of their numbers is judged, but that they were written tells how far a run got
-(rule E, below).
+reads their numbers, only that a hit is told of (rule H, below), and a span carries them like any other line. So are
+round 3's (`dojo_brc_stage`, `dojo_brc_state`, `dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`,
+registered 2026-12-24 before theirs); C4 prints the late returns of the last. None of their numbers is judged, but that
+they were written tells how far a run got (rule E, below).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
-integer). A crashed run without a record is evidence of a failed run, not missing data, but it has no line either: every
-gate that reads lines counts it as unread. A run the runner could not assemble (`Run.no_lines`, see brc_runs) has no
-lines to read: every gate that reads lines is no data with that reason, while its record still counts.
+integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended. A crashed run without a record is evidence
+of a failed run, not missing data, but it has no line either: every gate that reads lines counts it as unread. A run the
+runner could not assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data
+with that reason, while its record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
 G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
@@ -64,6 +68,16 @@ line is lost, one with a beam line of a post holder's leave at 70 stacks that it
 counters read na (tests/test_judge_traces.py holds what tells of a boss). C1 leaves a run out by its record alone. An "n
 of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and counts for something only
 when READ_82 of them fought both Corla and Karsh with plans heard from both.
+
+The count behind a bar that wants a 0 has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail
+stays one. In the build, in any line of either set or of a stimulus, above 0 once: skull_hits and zealots_evolved (G7),
+zealot_unbeamed_s_max (G7's zealots and C4's 15 s), stall_samples (C1). In the run itself, or it is unread for that
+part: RAZ_NEAR_S of raz_near_samples (C1), a return longer than 0 s beside a leave (C4), and no line that tells of a
+Skullcracker's hit beside skull_hits=0 (G7). Where dungeon-clear's own record says that a run ended in a stall, that run
+needs stall_samples above 0, or C1 has no data: the reading missed one. Lines that say the same have to agree, or G5 has
+no data (gates.ends): the wipe lines and the fight lines' wipes, the engages and the ends, the members missing at a kill
+and its deaths, and a pull in which the whole group died with an end of it. mind_controlled and flicker_max_10s are not
+shown to count yet.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
@@ -96,7 +110,9 @@ MECH_COUNTERS = ("chain_up", "chain_first", "skull_casts", "skull_hits", "zealot
                  "karsh_armour", "karsh_stacks_max", "obsidius_69", "obsidius_34", "dark_command_interrupts",
                  "raz_area2", "raz_stall_near", "wardens_dead_at_engage", "beam_left", "beam_return_s_max",
                  "zealot_unbeamed_s_max", "flicker_max_10s", "beam_on_player", "tank_released", "post_turns",
-                 "beam_left_other", "beam_return_other_s_max", "beam_plans", "karsh_plans")
+                 "beam_left_other", "beam_return_other_s_max", "beam_plans", "karsh_plans", "raz_near_samples",
+                 "stall_samples")
+MECH_LATER = ("raz_near_samples", "stall_samples")  # since 2026-12-25, each read on its own: a line can lack them
 # What it counts from a boss's pull on, for the bosses behind another one: a run where one isn't 0 got to him.
 COUNTED = {"corla": ("zealots_evolved", "mind_controlled", "dark_command_interrupts", "beam_left", "beam_return_s_max",
                      "zealot_unbeamed_s_max", "beam_on_player", "post_turns", "beam_left_other",
@@ -119,6 +135,10 @@ BEAM = {"instance": "count", "pull": "count1", "member": "count", "post": "flag"
         "back_ms": "int", "ended": ("back", "over"), "died": "flag", "feared": "flag"}
 BEAM_LEAVE_STACKS, BEAM_AURA_MS, BEAM_BACK_MS = 70, 15000, 20000
 UNBEAMED_S, SLOW_RUNS = 15, 2
+RAZ_NEAR_S = 3  # C1: the one recorded kill of Rom'ogg with a reading beside Raz had 4 s of it
+# Any line that tells of a player hit by the Skullcracker's blow (75428).
+SKULL_HIT = re.compile(r"\bdojo_brc_(?:skull_hit(?:\s|$)|skull_landed .*\b(?:hits|killed)=[1-9]|"
+                       r"romogg .*\bskull_hits=[1-9]|death .*\bspell:75428\b)")
 STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "quickkill": {"boss": "boss", "auras_left": "count"},
@@ -141,6 +161,14 @@ def _typed(raw: dict[str, str], schema: dict, tag: str) -> dict:
 
 def _rows(lines, tag: str, schema: dict) -> list[dict]:
     return g.rows(lines, tag, schema, BOSSES)
+
+
+def _mech(lines) -> dict:
+    """The one mech line among these."""
+    rows = _rows(lines, "dojo_brc_mech", {k: kind for k, kind in MECH.items() if k not in MECH_LATER})
+    if len(rows) != 1:
+        raise Malformed("dojo_brc_mech: missing" if not rows else "dojo_brc_mech: twice")
+    return rows[0] | g.apart(_raw(lines, "dojo_brc_mech")[0], {k: MECH[k] for k in MECH_LATER})
 
 
 @dataclass
@@ -204,10 +232,7 @@ class _Parsed:
             raise Malformed("dojo_brc_fight: kill lines do not match the done lines")
 
     def _mech(self):
-        rows = _rows(self.run.lines, "dojo_brc_mech", MECH)
-        if len(rows) != 1:
-            raise Malformed("dojo_brc_mech: missing" if not rows else "dojo_brc_mech: twice")
-        self.mech = rows[0]
+        self.mech = _mech(self.run.lines)
 
     def _pool(self):
         rows = _rows(self.run.lines, "dojo_brc_pool", POOL)
@@ -252,6 +277,10 @@ class _Parsed:
         """Whether a plan counter reads na, for a second instance was open. It could not be read, so the run is never
         left out as one that did not get somewhere (PM, 2026-12-25)."""
         return any(self.mech.get(k, 0) is None for k in PLAN_COUNTERS)
+
+    def hit_uncounted(self) -> bool:
+        """Whether a line tells of a Skullcracker's hit though the count says that there was none."""
+        return not self.mech["skull_hits"] and any(SKULL_HIT.search(x) for x in self.run.lines)
 
     def left_a_post(self) -> bool:
         """Whether a beam line, torn or not, may tell of a post holder's leave at 70 stacks."""
@@ -319,14 +348,21 @@ def _not_trivial(runs: list[_Parsed]):
     return g.not_trivial(runs, BOSSES, 3)
 
 
-def _mechanics(runs: list[_Parsed], unread: int):
+def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
+    """G7. `most`: what the build's lines show of each count (gate rule H)."""
     m = lambda p, k: p.mech[k]  # noqa: E731
+    most = most or {}
+    skull, detail = _counted(runs, unread + (torn := sum(1 for p in runs if p.hit_uncounted())),
+                             lambda p: "romogg" in p.done and m(p, "skull_casts") >= 1 and m(p, "skull_hits") == 0
+                             and not p.hit_uncounted(), 8, "Skullcracker cast, nobody hit")
+    if torn:
+        detail += f", {torn} with a hit that skull_hits lacks"
     return [
         *_every_kill(runs, unread, "romogg", lambda p: m(p, "chain_first") == 1,
                      "chains killed first in Rom'ogg kills with a chain up", lambda p: m(p, "chain_up") == 1),
-        _counted(runs, unread, lambda p: "romogg" in p.done and m(p, "skull_casts") >= 1 and m(p, "skull_hits") == 0, 8,
-                 "Skullcracker cast, nobody hit"),
-        _counted(runs, unread, lambda p: "corla" in p.done and m(p, "zealots_evolved") == 0, 8, "no zealot evolved"),
+        g.shown((skull, detail), most, "skull_hits"),
+        g.shown(_counted(runs, unread, lambda p: "corla" in p.done and m(p, "zealots_evolved") == 0, 8,
+                         "no zealot evolved"), most, "zealots_evolved", "zealot_unbeamed_s_max"),
         _counted(runs, unread, lambda p: "corla" in p.done and m(p, "mind_controlled") == 0, 9,
                  "nobody mind-controlled"),
         *_every_kill(runs, unread, "karsh", lambda p: m(p, "karsh_armour") >= 1, "Karsh's armour broken"),
@@ -460,16 +496,22 @@ def _late_returns(runs: list[_Parsed]) -> str:
     return f"returns over 20 s: {len(late)} of {reported} reported{causes}"
 
 
-def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
+def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str, Gate]:
+    """C1 to C7 and C9. `most`: what the build's lines show of each count (gate rule H); `both`: both sets' runs."""
     m = lambda p, k: p.mech[k]  # noqa: E731
     number = {id(p): i for i, p in enumerate(runs, 1)}
     gates = {}
 
     def raz(rs, unread):
         clears = [p for p in rs if p.cleared()]
+        near = [p for p in clears if m(p, "raz_stall_near") or (m(p, "raz_near_samples") or 0) >= RAZ_NEAR_S]
+        away = len(clears) - len(near)
+        ok, detail = _every(near, lambda p: m(p, "raz_stall_near") == 0, "no stall beside Raz", unread + away)
+        if away:
+            detail += f", {away} under {RAZ_NEAR_S} s beside him"
         return [_reached(len(clears), "cleared in {}"),
                 _every(clears, lambda p: m(p, "raz_area2") == 1, "Raz in area 2 before Obsidius", unread),
-                _every(clears, lambda p: m(p, "raz_stall_near") == 0, "no stall beside Raz", unread)]
+                g.stalls((ok, detail), most, both)]
     gates["C1"] = _late_gate("C1", runs, ("record", "mech"), raz)
 
     def released(rs):
@@ -510,15 +552,19 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
                 for p in rs if not m(p, "beam_left") and (p.left_a_post() or p.plans_shared())]
         slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > UNBEAMED_S)
         idle = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") <= UNBEAMED_S and not m(p, "post_turns"))
+        instant = sum(1 for p in left if not m(p, "beam_return_s_max"))  # it rounds up: 0 means that nobody read it
+        back, detail = _every([p for p in rs if m(p, "beam_return_s_max")],
+                              lambda p: m(p, "beam_return_s_max") <= BEAM_BACK_MS // 1000, "back in a beam within 20 s",
+                              unread + instant)
+        if instant:
+            detail += f", {instant} with a leave and a return of 0 s"
         return [_reached(len(left), "a post holder left at 70 stacks in {}",
                          [number[id(p)] for p in rs if not m(p, "beam_left")]),
                 *((None, f"run {n}: {why}") for n, why in torn),
-                _every([p for p in rs if m(p, "beam_left") or m(p, "beam_return_s_max")],
-                       lambda p: m(p, "beam_return_s_max") <= BEAM_BACK_MS // 1000, "back in a beam within 20 s",
-                       unread),
-                (False if slow > SLOW_RUNS else None if slow + idle + unread > SLOW_RUNS else True,
-                 f"a zealot unbeamed over {UNBEAMED_S} s in {slow}/{len(rs)} runs (max {SLOW_RUNS}), "
-                 f"{idle} more without a post turn"),
+                (back, detail),
+                g.shown((False if slow > SLOW_RUNS else None if slow + idle + unread > SLOW_RUNS else True,
+                         f"a zealot unbeamed over {UNBEAMED_S} s in {slow}/{len(rs)} runs (max {SLOW_RUNS}), "
+                         f"{idle} more without a post turn"), most, "zealot_unbeamed_s_max"),
                 (True, f"left at 70 from a post {sum(m(p, 'beam_left') for p in rs)}, longest "
                        f"{longest('beam_return_s_max')} s; others {sum(m(p, 'beam_left_other') for p in rs)}, longest "
                        f"{longest('beam_return_other_s_max')} s"),
@@ -578,14 +624,15 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data."""
     a = [_Parsed.of(r) for r in set_82]
     b = [_Parsed.of(r) for r in set_80]
+    most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
              "G4": _set_gate("G4", a, ("encounter",), _fight_length),
-             "G5": _set_gate("G5", a, ("record", "encounter"), _deaths),
+             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths), a, "brc"),
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-             "G7": _late_gate("G7", a, ("encounter", "mech"), _mechanics),
+             "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
-    gates.update(_checklist(a))
+    gates.update(_checklist(a, most, a + b))
     return [gates[n] for n in ORDER]
 
 

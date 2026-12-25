@@ -1354,6 +1354,16 @@ to read in that run, whatever it did after him. Rule D: G10 judges the members a
   `beam_return_other_s_max`), never judged. A run without a post turn may be one of the two that leave a zealot
   unbeamed over 15 s. It also prints each run's post turns (`post_turns`: a member's turn at a beam post that reached
   50 Evolution stacks and that it left alive, Corla still fighting), never judged.
+- The count behind a bar that wants a 0 must be shown to count (rule H, registered 2026-12-24), or its pass is `no
+  data`; a fail stays one. `skull_hits` and `zealots_evolved` (G7), `zealot_unbeamed_s_max` (G7's zealots and C4's 15 s)
+  and `stall_samples` (C1) have to be above 0 once in the build: in a line of either set, or in a mech line among the
+  stimuli's. A cleared run needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave at 70
+  stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
+  Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
+  `stall_samples` has to have one too, or C1 has no data.
+- G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
+  boss, the engages with the ends, the members missing at a kill with its deaths, and a pull in which the whole group
+  died (`dojo_brc_death`'s `alive=0`) with a fight line of that pull.
 - C7 needs exactly the installed rows' 18 pools in every run.
 - The plan counters (`flicker_max_10s`, `tank_released`, `beam_plans`, `karsh_plans`) read `na` once a second instance
   was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0, and a run with it is
@@ -1425,7 +1435,7 @@ school is locked out: an interrupt locks the cast's school before it cancels the
 only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
 respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
-read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
+read). Two more say what a 0 there rests on, which the judge wants shown (C1): `raz_near_samples`, all the
 seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
 run in which that reading found a stall anywhere, so that it can find one at all. `beam_on_player` counts Evolution
 stacks landing on players. `beam_left` counts the Evolution of a member who

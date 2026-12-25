@@ -260,7 +260,7 @@ def _loose_ends(lines: list[str], prefix: str) -> list[str]:
         if engaged[boss] != ended[boss]:
             out.append(f"{boss} engaged {engaged[boss]} times and ended {ended[boss]}")
     dead = {(r.get("boss"), r.get("pull")) for r in raw(lines, f"dojo_{prefix}_death")
-            if r.get("alive") == "0" and r.get("boss") in engaged}
+            if r.get("alive") == "0" and r.get("boss") not in (None, "none")}
     out += [f"the whole group died at {boss} in pull {pull}, which has no end" for boss, pull in sorted(dead - pulls)]
     return out
 

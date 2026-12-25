@@ -115,7 +115,7 @@ class CountedBarsTest(unittest.TestCase):
         for _, row, need, bad in self.BRC[1:]:
             for good, want in ((need, True), (need - 1, None), (need - 2, False)):
                 runs = [t.run() for _ in range(good)] + [t.run(**bad) for _ in range(9 - good)]
-                parts = t.brc._mechanics([t.brc._Parsed.of(r) for r in runs], 1)
+                parts = t.brc._mechanics([t.brc._Parsed.of(r) for r in runs], 1, t.GOOD_MECH | t.SHOWN)
                 self.assertEqual([ok for ok, detail in parts if detail.startswith(row)], [want], (row, good))
 
     def test_blackrock_s_c4_allows_two_slow_runs_and_the_struck_one_may_be_one(self):

@@ -735,7 +735,7 @@ class FloorsTest(unittest.TestCase):
             with self.subTest(line=line):
                 got = gates(mixed({"extra": [line]}, 3))["G7"]
                 self.assertEqual(got.verdict, "no data", got.detail)
-                self.assertIn("nobody hit 7/10 (needs 8), 3 with a hit that skull_hits lacks", got.detail)
+                self.assertIn("nobody hit 7/10 (needs 8), 3 unread, 3 with a hit that skull_hits lacks", got.detail)
                 self.assertEqual(verdict("G7", set_82=mixed({"extra": [line]}, 2)), "pass")  # eight others were clean
                 runs = mixed({"extra": [line]}, 1)
                 runs[1:4] = [run(mech={"skull_hits": 1}) for _ in range(3)]
