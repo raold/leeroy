@@ -230,6 +230,9 @@ struct boss_lady_nazjar : public TidesBossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -412,6 +415,9 @@ struct npc_nazjar_nazjar_tempest_witch : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
     }
 
