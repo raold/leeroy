@@ -1,0 +1,20 @@
+=== marmot_ [~m@host.example]  has joined #test
+[10:00] <wrenling> Hi all, my printer makes a grinding sound
+[10:01] <Ottoline> did you turn it off and on?
+[10:01] <wrenling> ottoline: yes twice!
+[10:02] <Ottoline> then open the lid and look for paper
+[10:03] <marmot_> is that Wrenling's printer again? lol
+[10:03] <helpbot> Printing help: see the wiki page
+[10:04] <wrenling> !paper
+[10:05] <Ottoline> it is always the damn tray, marmot
+[10:05] <Ottoline> always
+[10:06]  * marmot_ hides
+[10:07] <printer> the printer here does the same
+[10:08] <wrenling> thanks bot
+[10:08] <wrenling> ok found it, there was a pen inside
+[10:09] <marmot_> ...
+[10:09] <marmot_> i lost a <unconvertable> in there once
+[10:10] <Ottoline> classic
+[10:11] <wrenling> zorblat: you here?
+[10:12] <Ottoline> i think zorblat went home
+[10:13] <wrenling> printer: is yours fixed?

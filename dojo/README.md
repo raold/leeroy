@@ -1884,7 +1884,8 @@ into their own:
   another with the four sentries dead;
 - `sentries-restart/`: `sentries <instance>`, door 4 and the corruptions after the restart (S4), then `elevator` (S6),
   last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs no other
-  stimulus.
+  stimulus. Its report says what each member was doing at the trigger (`party_at_trigger`) and once the leader is up
+  (`party_leader_up`): health, mana, sitting, a bot AI that waits 5 s or longer, and its last action. No bar reads it.
 
 Each goes through the native `dojo tott start <stimulus> <token> [boss | instance]` and `dojo tott status` (one
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
@@ -1996,9 +1997,12 @@ decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Pl
 line is an error and fails the run, never a reading. What became of the freed members changes no reading; it is the
 capture's own verdict (`accepted`). A member who died within 15 s of its release with any damage by the party in that
 time, or was already dead as its release was read with any by the party in the hold (printed as its own case: it was not
-freed at all), means the capture is not accepted. There is no verdict while a whole release lacks its line, or when none
-was read for its 15 s or to a death. A capture that is not accepted, or lacks a line, does not run clean. Reports and
-`readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+freed at all), means the capture is not accepted. So does a free bot, the healer included, whose current target or
+victim is the freed member in any sample after the bot's second AI tick since the release, up to that member's own line.
+There is no verdict while a whole release lacks its line, when none was read for its 15 s or to a death, or when a
+living free bot was never read after its second tick. Every free bot is due from the release on unless its last sample
+was dead, so one the samples lose leaves no verdict either. A capture that is not accepted, or lacks one of these, does
+not run clean. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 
@@ -2489,7 +2493,12 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
-lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
+lines: every gate reading lines is no data for it, and the report counts each reason. A run in which the harness killed a
+member (`dojo_killat` names its instance anywhere in the log, a failed try too) leaves its record out as well, so it is
+neither a clear nor a wipe nor a death for any gate, nor a lost run for the early stop, timed out or crashed or not; only
+a caller that asks for such runs (`killat_expected`) reads them. A torn `dojo_killat` line, or two in one, may be any
+run's, so it counts against every run of its session; and one in an instance no record names may be a crashed run's.
+The stimuli come from the newest `realm brc-stim` report of the same build that
 finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
 when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
 older report never stands in. S5's

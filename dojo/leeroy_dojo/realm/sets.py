@@ -845,18 +845,20 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
 
 def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> list[tuple[dict, gates.Run]]:
     """Each run of the state, the void ones too, with its record and its own lines. A void run's record takes its span
-    of the log, so that no other run is given it."""
+    of the log, so that no other run is given it. A run the harness killed a member in is neither manual nor crashed:
+    the judges call both a run that did not clear."""
     found = []
     for session in state["sessions"]:
         name = session["name"]
         mine = [r for r in [*state["runs"], *state.get("voids", [])] if r["session"] == name]
         recorded = [r for r in mine if r["record"] is not None]
         log = (live or {}).get(name, out / name / "Server.log")
-        for r, run in zip(recorded, runs.pair(runs.spans(_lines(log), table.tags), [r["record"] for r in recorded])):
-            run.manual = r["manual"]
-            found.append((r, run))
-        found += [(r, gates.Run(record=None, lines=[], manual=r["manual"], crashed=True)) for r in mine
-                  if r["record"] is None]
+        spans, records = runs.spans(_lines(log), table.tags), [r["record"] for r in recorded]
+        taken = list(zip(recorded, runs.pair(spans, records)))
+        taken += [(r, runs.unrecorded(spans, records)) for r in mine if r["record"] is None]
+        for r, run in taken:
+            run.manual = r["manual"] and (run.record is not None or run.crashed)
+        found += taken
     return found
 
 

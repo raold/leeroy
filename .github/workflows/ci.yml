@@ -244,6 +244,24 @@ jobs:
       - run: python -m pytest -q
       - run: python ../scripts/ci/suites.py check selfie
 
+  picker:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[picker]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: picker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[test]"
+      - run: python ../scripts/ci/suites.py mark
+      - run: python -m pytest -q
+      - run: python ../scripts/ci/suites.py check picker
+
   dojo-tests:
     needs: plan
     if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[dojo-tests]') }}
@@ -359,8 +377,8 @@ jobs:
   # also when a person cancelled the run afterwards. A job that reaches its timeout-minutes ends as cancelled, but in a
   # run that nobody cancelled, so cancelled() is false and it counts.
   main-red:
-    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, dojo-tests, dojo, dojo-microsim,
-            voice-rehearsal]
+    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
+            dojo-microsim, voice-rehearsal]
     if: >-
       ${{ always() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure')
       || !cancelled() && (contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))) }}
@@ -380,8 +398,8 @@ jobs:
 
   # main-stale: a person cancelled the run. That is fine while another full run on main finished within the last day.
   main-stale:
-    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, dojo-tests, dojo, dojo-microsim,
-            voice-rehearsal]
+    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
+            dojo-microsim, voice-rehearsal]
     if: >-
       ${{ cancelled() && github.event_name != 'pull_request' && !contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
