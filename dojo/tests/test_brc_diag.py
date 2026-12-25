@@ -921,6 +921,12 @@ class DisturbedTest(unittest.TestCase):
                         self.assertIn(f"seed 1, disturbed: {entry} (spawn {spawn}) {when}",
                                       self.told(t, BOSS_AT[start]))
 
+    def test_a_mob_that_died_or_joined_again_is_told_once_by_its_first_joining(self):
+        mob = joined("beauty", 5400120, 39994)
+        t = self.fight("brc-beauty", mob, made(mob, event="died", ms=30000), made(mob, ms=45000))
+        self.assertEqual((t.disturbed, len(t.named), t.doubt), (True, 1, None))
+        self.assertIn("39994 (spawn 5400120) joined his pull at 12.0 s", self.told(t))
+
     def test_the_same_mob_at_another_start_changes_nothing(self):
         for (start, spawn, entry), other in itertools.product(MOBS, FIVE.values()):
             if other != start:
@@ -943,6 +949,8 @@ class DisturbedTest(unittest.TestCase):
                                    *pull_lines("beauty", 77, "wipe", number=2)], "lost", False),
                 ("its line there is damaged", [*pull_lines("beauty", 77, "wipe"), made(mob, pull=2, spawn="x"),
                                                *pull_lines("beauty", 77, "wipe", number=2)], "lost", False),
+                ("in the first of another boss", [made(mob, boss="karsh"), *pull_lines("beauty", 77, "wipe")], "lost",
+                 False),
                 ("in the first", [mob, *pull_lines("beauty", 77, "wipe"),
                                   *pull_lines("beauty", 77, "wipe", number=2)], None, True)):
             with self.subTest(name=name):
@@ -968,10 +976,12 @@ class DisturbedTest(unittest.TestCase):
                 self.assertEqual((t.open, t.counted), (lost != 2, "lost" if lost == 2 else None))
 
     def test_where_the_trash_lines_can_not_all_be_read_a_loss_waits_for_a_person_and_a_win_stays_one(self):
-        mob = joined("beauty", 5400120, 39994)
+        mob, other = joined("beauty", 5400120, 39994), joined("beauty", 1645013, 39994, 0)
         cases = {
             "its line is lost": dict(states="39994:1"), "one of two is lost": dict(trash=[made(mob, ms=0)],
                                                                                    states="39994:2"),
+            "its line is lost, and another of its kind is dead": dict(trash=[other, made(other, event="died")],
+                                                                      states="39994:1"),
             "only its death is left": dict(trash=[made(mob, event="died")]),
             "cut in the spawn": dict(trash=[mob.split(" reason")[0][:-3]]),
             "cut before the spawn": dict(trash=[mob.split(" spawn")[0]]),
@@ -1734,6 +1744,8 @@ class SessionTest(unittest.TestCase):
         self.clock.on_sleep = poll
         report = self.diag(only=("romogg",))
         self.assertEqual(self.verdicts(report, "romogg")[:1], ["lost pull"])
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertIs(state["runs"][0]["manual"], False)  # that stop is no cut at the time limit
 
     def test_the_follower_check_is_started_once_and_asked_until_it_is_over(self):
         report = self.diag(only=("follow",))
