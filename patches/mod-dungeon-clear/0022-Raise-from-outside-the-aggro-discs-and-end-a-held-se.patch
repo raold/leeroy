@@ -1,4 +1,4 @@
-From fc633217e5fdca788466b4a0808fe675769d0991 Mon Sep 17 00:00:00 2001
+From c5f0e9cca854016a238f2ece0842333b4158bde6 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 03:03:48 -0500
 Subject: [PATCH] Raise from outside the aggro discs, and end a held self-res
@@ -76,7 +76,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   23 +
  src/Ai/Dungeon/DungeonClear/DcValueKeys.h     |    1 +
  .../DungeonClear/DungeonClearActionContext.h  |    9 +-
- .../Multiplier/DungeonClearMultiplier.cpp     |   14 +
+ .../Multiplier/DungeonClearMultiplier.cpp     |   12 +
  .../DungeonClear/Settings/DcSettings.cpp      |   26 +
  .../DungeonClear/Settings/DcSettings.h        |   10 +
  .../Settings/DcSettingsRegistry.h             |   15 +-
@@ -93,7 +93,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  t/TestAggroDisc.cpp                           |  410 ++-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 2232 +++++++++++++++++
- 25 files changed, 4910 insertions(+), 88 deletions(-)
+ 25 files changed, 4908 insertions(+), 88 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
@@ -101,7 +101,8 @@ diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
 index 69e2be0..56d5b45 100644
 --- a/conf/mod_dungeon_clear.conf.dist
 +++ b/conf/mod_dungeon_clear.conf.dist
-@@ -325,16 +325,41 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
+@@ -324,24 +324,49 @@ DungeonClear.PostCombatRez = 1
+ DungeonClear.PostCombatRezTimeoutSecs = 90
  
  #
 -#    DungeonClear.SelfResHold
@@ -154,40 +155,48 @@ index 69e2be0..56d5b45 100644
 +#                self-resurrect goes out at once, as before)
  #            1 = on
  #
-@@ -342,5 +367,5 @@ DungeonClear.PostCombatRezTimeoutSecs = 90
+ #        Default: 1
  #
  
 -DungeonClear.SelfResHold = 1
 +DungeonClear.RezAvoidAggro = 1
  
  #
+ #    DungeonClear.StrandedRecovery
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
-index f75887a..a8661ca 100644
+index b94d6f8..6e01797 100644
 --- a/mod-dungeon-clear.cmake
 +++ b/mod-dungeon-clear.cmake
-@@ -84,4 +84,5 @@ if (BUILD_TESTING)
+@@ -83,6 +83,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestStrandedRecovery.cpp"
              "${MOD_PATH}/t/TestFightInPlace.cpp"
              "${MOD_PATH}/t/TestAggroDisc.cpp"
 +            "${MOD_PATH}/t/TestRezPlan.cpp"
              "${MOD_PATH}/t/TestBossPullback.cpp"
              "${MOD_PATH}/t/TestScriptedPull.cpp"
+             "${MOD_PATH}/t/TestSocialQuarantine.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 index 0432044..ae198cf 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
-@@ -36,4 +36,5 @@
+@@ -35,6 +35,7 @@
+ #include "SharedDefines.h"
  #include "SmartEnum.h"
  #include "Spell.h"
 +#include "SpellHistory.h"
  #include "SpellMgr.h"
  #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
-@@ -43,4 +44,5 @@
+ #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
+@@ -42,6 +43,7 @@
+ #include "Ai/Dungeon/DungeonClear/Data/HealLeashRegistry.h"
  #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcHazard.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
-@@ -2260,4 +2262,38 @@ namespace
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
+@@ -2259,6 +2261,40 @@ namespace
+                  maxMana ? bot->GetPower(POWER_MANA) * 100 / maxMana : 0,
                   bot->GetExactDist(target), bot->IsWithinLOSInMap(target) ? 1 : 0);
      }
 +
@@ -226,7 +235,9 @@ index 0432044..ae198cf 100644
 +    }
  }
  
-@@ -2349,6 +2385,87 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+@@ -2348,8 +2384,89 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+     // over 99 seconds with the distance pinned at 86.1 -> 85.8yd — 0.3yd of net
      // progress across an open, unblocked corridor — until the 90s budget expired
      // and the run was disabled with four members alive at 100% HP.
 +    //
@@ -315,25 +326,31 @@ index 0432044..ae198cf 100644
 +    if (!castFromHere && (dist > DC_REZ_CAST_RANGE || !bot->IsWithinLOSInMap(target)))
      {
          DC_PULL_TRACE("[DC:{}] rez party: approaching {}'s body ({:.1f}yd)",
-@@ -2418,4 +2535,6 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+                       bot->GetName(), target->GetName(), dist);
+@@ -2417,6 +2534,8 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+     if (bot->GetShapeshiftForm() != FORM_NONE)
          botAI->DoSpecificAction("caster form", Event(), /*silent*/ true);
      bool const cast = botAI->CastSpell(rezAction, target);
 +    if (castFromHere)
 +        DcAggroDiscs::NoteRezCast(bot, target, RezCastResult(botAI, bot, rezAction, cast));
      if (cast)
      {
+         DC_PULL_TRACE("[DC:{}] rez party: cast '{}' on {} -> started", bot->GetName(),
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 index 7e6f169..04d8403 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-@@ -9,4 +9,6 @@
+@@ -8,6 +8,8 @@
+ 
  #include "Log.h"
  #include "Map.h"
 +#include "MotionMaster.h"
 +#include "MoveSpline.h"
  #include "Player.h"
  #include "PlayerbotAI.h"
-@@ -16,4 +18,7 @@
+ #include "Playerbots.h"
+@@ -15,6 +17,9 @@
+ #include "Timer.h"
  #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
@@ -341,7 +358,9 @@ index 7e6f169..04d8403 100644
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
-@@ -55,9 +60,16 @@ namespace
+ 
+@@ -54,11 +59,18 @@ namespace
+ 
          DcAggroDisc::SelfResReading r;
          DcAggroDisc::SelfResInputs in;
 -        in.enabled = DcSettings::GetBool(bot, "SelfResHold");
@@ -360,13 +379,15 @@ index 7e6f169..04d8403 100644
 +        if (in.inDcRun || in.latched)
          {
              DcAggroDiscs::Scan const scan = DcAggroDiscs::ScanAround(bot, bot, DC_SELF_RES_HOSTILE_YD);
-@@ -68,4 +80,5 @@ namespace
+             in.anyMemberEngaged = DcAggroDisc::RecentlyEngaged(DcAggroDiscs::AnyMemberEngaged(bot), run.selfResEngaged,
+@@ -67,11 +79,15 @@ namespace
+             in.hostileEvadingNear = scan.around.evading > 0;
              in.corpseInDisc = DcAggroDisc::Inside(at, scan.discs);
              r.discs = static_cast<std::uint32_t>(scan.discs.size());
 +            r.respawn = scan.respawn;
              r.margin = DcAggroDisc::NearestMargin(at, scan.discs);
              r.around = scan.around;
-@@ -73,4 +86,7 @@ namespace
+             r.engaged = in.anyMemberEngaged;
          }
          r.hold = DcAggroDisc::DecideSelfResHold(in);
 +        // Held in an active run: the hold keeps deciding as in a run on this corpse after the run ends (I-1).
@@ -374,7 +395,9 @@ index 7e6f169..04d8403 100644
 +            run.selfResLatch = DcAggroDisc::SelfResLatch{true, bot->GetMapId(), bot->GetInstanceId(), at};
          run.selfResCache.stamped = true;
          run.selfResCache.ms = now;
-@@ -80,10 +96,66 @@ namespace
+         run.selfResCache.at = at;
+@@ -79,12 +95,68 @@ namespace
+         return run.selfResCache.reading;
      }
  
 -    // "discs=2 margin=-4.1 evading=0 inCombat=1 engaged=0": counts and yards only.
@@ -444,14 +467,18 @@ index 7e6f169..04d8403 100644
 +                              SplineId(bot), bot->isMoving(), SplineEnd(bot));
      }
  }
-@@ -93,5 +165,5 @@ bool DungeonClearSelfResurrectAction::isUseful()
+ 
+@@ -92,7 +164,7 @@ bool DungeonClearSelfResurrectAction::isUseful()
+ {
      if (!SelfResurrectAction::isUseful())
          return false;
 -    if (!DcSettings::GetBool(bot, "SelfResHold") || !OnInstanceMap(bot))
 +    if (!DcSettings::GetBool(bot, "RezAvoidAggro") || !OnInstanceMap(bot))
          return true;
  
-@@ -112,6 +184,114 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
+     DcAggroDisc::SelfResReading const& r = ReadSelfRes(bot, botAI);
+@@ -111,7 +183,115 @@ bool DungeonClearSelfResurrectAction::Execute(Event event)
+     bool const dungeon = OnInstanceMap(bot) && !bot->IsAlive();
      DcAggroDisc::SelfResReading const reading = dungeon ? ReadSelfRes(bot, botAI) : DcAggroDisc::SelfResReading{};
      bool const used = SelfResurrectAction::Execute(event);
 -    if (used && reading.inRun)
@@ -571,7 +598,8 @@ diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h b/src/Ai/Dun
 index 690b81d..46738b2 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
-@@ -2,11 +2,18 @@
+@@ -1,29 +1,46 @@
+ /*
   * mod-dungeon-clear — DcRezGuardActions.h
   *
 - * The override of mod-playerbots' "self resurrect" so a self-res does not pull a hostile the party is not fighting (a
@@ -597,7 +625,7 @@ index 690b81d..46738b2 100644
 + * (PM ruling on #743 r1; #743 r2, B-5).
   */
  
-@@ -14,6 +21,10 @@
+ #ifndef _DUNGEONCLEAR_DCREZGUARDACTIONS_H
  #define _DUNGEONCLEAR_DCREZGUARDACTIONS_H
  
 +#include <string>
@@ -608,7 +636,8 @@ index 690b81d..46738b2 100644
 +class Player;
  class PlayerbotAI;
  
-@@ -22,7 +33,13 @@ class PlayerbotAI;
+ // "self resurrect" (DeadStrategy: Soulstone, Reincarnation). A self-res comes back where the corpse lies, so it is
+ // held while the corpse lies in the disc of a hostile not in the fight, even while the party fights (a self-res there
  // adds that hostile to the fight), and, once no living member is engaged, while a hostile near the corpse is still in
  // combat (the wipe has begun) or evading (#743 r1, I-4). A held self-res is not lost: PLAYER_SELF_RES_SPELL stays
 -// set and the bot stays a corpse as under PreventBotRelease, so a party rez still raises it. Every self-res it lets
@@ -625,7 +654,9 @@ index 690b81d..46738b2 100644
 +// (#743 r2, I-r2-1).
  class DungeonClearSelfResurrectAction : public SelfResurrectAction
  {
-@@ -34,3 +51,27 @@ public:
+ public:
+@@ -33,4 +50,28 @@ public:
+     bool Execute(Event event) override;
  };
  
 +// "reach party member to resurrect": the prerequisite of every stock class rez. For the rezzer dc's rung elected it
@@ -657,13 +688,16 @@ diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonCl
 index c4d03e6..2411768 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-@@ -20,4 +20,5 @@
+@@ -19,6 +19,7 @@
+ #include "Timer.h"
  
  #include "Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezPlan.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
-@@ -691,4 +692,24 @@ struct DcRunState
+ #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
+@@ -690,6 +691,26 @@ struct DcRunState
+     DcAggroDisc::EngagedClock selfResEngaged;
      DcAggroDisc::SelfResCache selfResCache;
      DcAggroDisc::HeldLog selfResHeldLog;
 +    // The hold's latch (DcAggroDisc::SelfResLatch), set when it holds this bot's corpse in an active run. Keyed on the
@@ -688,7 +722,9 @@ index c4d03e6..2411768 100644
 +    std::vector<DcAggroDisc::Disc> rezScanDiscs;
  
      // --- per-bot throttles (see Util/DcThrottle.h) --------------------------
-@@ -922,8 +943,10 @@ struct DcRunState
+ 
+@@ -921,10 +942,12 @@ struct DcRunState
+         uint32 const seq = eventProgressSeq;
          std::vector<DcTestExtra> extras = std::move(testExtras);
          DcRunWing::Latch wing = std::move(runWing);
 +        DcAggroDisc::SelfResLatch const selfRes = selfResLatch;
@@ -699,21 +735,25 @@ index c4d03e6..2411768 100644
 +        selfResLatch = selfRes;
      }
  
+     // Pause-cluster teardown — the resume path (manual `dc pause` resume AND the
 diff --git a/src/Ai/Dungeon/DungeonClear/DcValueKeys.h b/src/Ai/Dungeon/DungeonClear/DcValueKeys.h
 index 4952ddb..32193f1 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcValueKeys.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcValueKeys.h
-@@ -111,4 +111,5 @@ namespace DcKey
+@@ -110,6 +110,7 @@ namespace DcKey
+         inline constexpr char const* HasAvailableLoot  = "has available loot";
          inline constexpr char const* CanLoot           = "can loot";
          inline constexpr char const* PartyToHeal       = "party member to heal";
 +        inline constexpr char const* PartyToResurrect  = "party member to resurrect";
          inline constexpr char const* LastMovement      = "last movement";
          inline constexpr char const* SpellId           = "spell id";
+         inline constexpr char const* SelfTarget        = "self target";
 diff --git a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
 index e02fb77..7e27ac2 100755
 --- a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
 +++ b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
-@@ -92,7 +92,13 @@ public:
+@@ -91,9 +91,15 @@ public:
+         // Override mod-playerbots' "self resurrect" so a self-res does not pull a
          // hostile the party is not fighting (a boss reset after a wipe, an idle
          // pack): Action/DcRezGuardActions.h. Stock outside an active dc run, off a
 -        // dungeon or raid map, or with DungeonClear.SelfResHold off.
@@ -728,56 +768,66 @@ index e02fb77..7e27ac2 100755
 +        creators["reach party member to resurrect"] = &DungeonClearActionContext::reach_rez;
      }
  
-@@ -153,4 +159,5 @@ private:
+ private:
+@@ -152,6 +158,7 @@ private:
+     static Action* better_loot_roll(PlayerbotAI* ai) { return new DungeonClearBetterLootRollAction(ai); }
      static Action* auto_release(PlayerbotAI* ai) { return new DungeonClearStayDeadAction(ai); }
      static Action* self_resurrect(PlayerbotAI* ai) { return new DungeonClearSelfResurrectAction(ai); }
 +    static Action* reach_rez(PlayerbotAI* ai) { return new DungeonClearReachRezAction(ai); }
  };
  
+ #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
-index 088b5ee..8abf228 100755
+index 088b5ee..b1bcf60 100755
 --- a/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Multiplier/DungeonClearMultiplier.cpp
-@@ -5,4 +5,5 @@
+@@ -4,6 +4,7 @@
+  */
  
  #include "DungeonClearMultiplier.h"
 +#include "Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  
-@@ -309,4 +310,10 @@ float DungeonClearMultiplier::GetValue(Action* action)
+ #include "Action.h"
+@@ -307,6 +308,11 @@ float DungeonClearMultiplier::GetValue(Action* action)
+ {
+     if (!action || !botAI || !bot)
          return 1.0f;
- 
 +    // The stock class rez does not cast from inside an aggro disc in an active dc
 +    // run (DcRezGuard::StockRezVetoed): the member would rise at the caster's feet,
 +    // inside it. First, so no clamp or hold below can let it through.
 +    if (DcRezGuard::StockRezVetoed(bot, action->getName()))
 +        return 0.0f;
-+
+ 
      std::string const& name = action->getName();
  
-@@ -521,4 +528,11 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
+@@ -519,6 +525,12 @@ float DungeonClearCombatMultiplier::GetValue(Action* action)
+ {
+     if (!action || !botAI || !bot)
          return 1.0f;
- 
 +    // The class-rez veto, combat engine: Rebirth is pushed here ("combat party
 +    // member dead", GenericDruidStrategy), and the combat flag sticks in dungeons.
 +    // ABOVE the isDcAction fast path below, which returns 1.0 for every stock
 +    // action. See DcRezGuard::StockRezVetoed.
 +    if (DcRezGuard::StockRezVetoed(bot, action->getName()))
 +        return 0.0f;
-+
+ 
      std::string const& name = action->getName();
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
 index fe9b89c..7ec2cfe 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
-@@ -20,4 +20,5 @@
+@@ -19,6 +19,7 @@
+ #include "ObjectAccessor.h"
  #include "Player.h"
  
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h"
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
  
-@@ -114,4 +115,9 @@ namespace
+ namespace
+@@ -113,6 +114,11 @@ namespace
+     std::array<std::atomic<double>, kDcSettingCount> g_confCacheRaid;
      std::array<std::atomic<bool>, kDcSettingCount> g_raidLayer;
      std::atomic<bool> g_confCacheReady{false};
 +    // mod-leeroy's group-rez switches (LeeroyGroupRez), filled with the table.
@@ -787,7 +837,9 @@ index fe9b89c..7ec2cfe 100644
 +    std::atomic<uint32> g_leeroyHuman{0};
      std::mutex g_confCacheLoadMutex;
  
-@@ -211,4 +217,13 @@ namespace
+     // Resolve the heroic layer for one row, given its already-resolved normal
+@@ -210,6 +216,15 @@ namespace
+             g_confCacheRaid[i].store(raid, std::memory_order_relaxed);
              g_raidLayer[i].store(raidLayered, std::memory_order_relaxed);
          }
 +        // GetKeysByString is a locked scan of every option: once per load, never per tick.
@@ -801,7 +853,9 @@ index fe9b89c..7ec2cfe 100644
 +        g_leeroyHuman.store(leeroy.human, std::memory_order_relaxed);
          g_confCacheReady.store(true, std::memory_order_release);
      }
-@@ -490,3 +505,14 @@ namespace DcSettings
+ 
+@@ -489,4 +504,15 @@ namespace DcSettings
+         std::lock_guard<std::mutex> lock(g_confCacheLoadMutex);
          PopulateConfCache();
      }
 +
@@ -820,7 +874,8 @@ diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h b/src/Ai/Dungeon/
 index 18f1ff9..3250064 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.h
-@@ -66,4 +66,9 @@
+@@ -65,6 +65,11 @@
+ #include "ObjectGuid.h"
  #include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
  
 +namespace DcAggroDisc
@@ -830,7 +885,9 @@ index 18f1ff9..3250064 100644
 +
  class Player;
  
-@@ -111,4 +116,9 @@ namespace DcSettings
+ namespace DcSettings
+@@ -110,6 +115,11 @@ namespace DcSettings
+     // OnAfterConfigLoad) so an edited conf takes effect without restart. Cheap:
      // bumps an atomic generation counter that each thread compares lazily.
      void InvalidateConfCache();
 +
@@ -840,11 +897,13 @@ index 18f1ff9..3250064 100644
 +    DcAggroDisc::LeeroyConf LeeroyGroupRez();
  }
  
+ #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 index a3bbe30..92f8939 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-@@ -176,9 +176,14 @@ inline constexpr DcSettingDef kDcSettings[] =
+@@ -175,11 +175,16 @@ inline constexpr DcSettingDef kDcSettings[] =
+     // scales the work, this scales the clock).
      { "PostCombatRezTimeoutSecs", DcType::UInt,  90, 10, 600,  true, kDcNoHeroic, 180 },
  
 -    // A self-res (Soulstone, Reincarnation) is held while the corpse lies in the
@@ -864,18 +923,22 @@ index a3bbe30..92f8939 100644
 +    { "RezAvoidAggro",            DcType::Bool,   1,  0,   1,  false },
  
      // Stranded-member recovery failsafe. The dominant way a run stalls now is a
+     // party member falling THROUGH the world geometry (or wedging where the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 index 34bf260..7affbbe 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-@@ -48,4 +48,6 @@ namespace DcAggroDisc
+@@ -47,6 +47,8 @@ namespace DcAggroDisc
+     {
          Point at;
          float r = 0.0f;
 +        std::uint64_t id = 0;  // the hostile's (its GUID): the rez planner tells discs apart by it
 +        bool respawn = false;  // a scheduled spawn's (RespawnDiscs): its id is in a namespace of its own (#746 r1, M-4)
      };
  
-@@ -116,17 +118,22 @@ namespace DcAggroDisc
+     inline float Dist(Point a, Point b)
+@@ -115,19 +117,24 @@ namespace DcAggroDisc
+     //   map 631, Icecrown Citadel: boss_icecrown_gunship_battle.cpp:784, 1119, 1574, 1797 (70yd), 1864, 1940 (150yd),
      //     all on the gunships, which make no disc (DiscOf), so 631 keeps the base.
      // boss_hadronox.cpp only reads it.
 -    inline float ScanRadius(std::uint32_t mapId, float base)
@@ -902,7 +965,9 @@ index 34bf260..7affbbe 100644
 +
      // The base scan at the server's Rate.Creature.Aggro: GetAggroRange multiplies its capped 45yd radius by the rate,
      // so every yard of 45 * (rate - 1) is added; a rate below 1 keeps the base.
-@@ -137,4 +144,77 @@ namespace DcAggroDisc
+     inline float BaseScan(float base, float aggroRate)
+@@ -136,6 +143,79 @@ namespace DcAggroDisc
+         return base + kMaxAggroRadius * std::max(0.0f, aggroRate - 1.0f);
      }
  
 +    // ---- spawns the map brings back within a minute (#743 r2, I-r2-1) ----
@@ -980,7 +1045,9 @@ index 34bf260..7affbbe 100644
 +
      // Whether a creature `dist` yd from the point makes a disc there: anything within the scan, and an evader up to
      // DC_AGGRO_DISC_EVADER_EXTRA_YD beyond it. In a dungeon the core does not leash (CanCreatureAttack), so a chase can
-@@ -245,9 +325,63 @@ namespace DcAggroDisc
+     // drag a boss far from the corpse it will walk home past; its disc is centred where it will idle, not where it
+@@ -244,11 +324,65 @@ namespace DcAggroDisc
+         InDisc    // the corpse lies in the disc of a hostile not in the fight
      };
  
 +    // A hold that has held a corpse inside an active run keeps deciding as in a run after the run ends (NoRezzer,
@@ -1045,14 +1112,18 @@ index 34bf260..7affbbe 100644
 +        bool groupRezGoverns = false;      // GroupRezGoverns: stock
          bool anyMemberEngaged = false;     // a living same-map member is engaged (DcCombatFlag::IsEngaged)
          bool hostileInCombatNear = false;  // a hostile near the corpse is in combat and not evading
-@@ -258,5 +392,5 @@ namespace DcAggroDisc
+         bool hostileEvadingNear = false;   // a hostile near the corpse is evading
+@@ -257,7 +391,7 @@ namespace DcAggroDisc
+ 
      inline SelfResHold DecideSelfResHold(SelfResInputs const& in)
      {
 -        if (!in.enabled || !in.dungeonMap || !in.inDcRun)
 +        if (!in.enabled || !in.dungeonMap || !in.staysDead || in.groupRezGoverns || !(in.inDcRun || in.latched))
              return SelfResHold::None;
          if (in.corpseInDisc)
-@@ -275,7 +409,9 @@ namespace DcAggroDisc
+             return SelfResHold::InDisc;
+@@ -274,9 +408,11 @@ namespace DcAggroDisc
+     // hold and the self-res log lines (I-5).
      struct SelfResReading
      {
 -        bool inRun = false;  // a dungeon or raid map, and the group's dc run is active
@@ -1063,11 +1134,13 @@ index 34bf260..7affbbe 100644
 +        std::uint32_t respawn = 0;  // of them, discs of spawns the map brings back soon (RespawnDiscs)
          float margin = 0.0f;  // NearestMargin
          Activity around;
+         bool engaged = false;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 index ebe4c3f..f67d15f 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -8,6 +8,9 @@
+@@ -7,21 +7,31 @@
+ 
  #include <list>
  
 +#include "AiObjectContext.h"
@@ -1077,7 +1150,8 @@ index ebe4c3f..f67d15f 100644
 +#include "GameTime.h"
  #include "GridNotifiers.h"
  #include "GridNotifiersImpl.h"
-@@ -16,11 +19,18 @@
+ #include "Group.h"
+ #include "Map.h"
  #include "MotionMaster.h"
  #include "MovementGenerator.h"
 +#include "ObjectMgr.h"
@@ -1096,7 +1170,9 @@ index ebe4c3f..f67d15f 100644
 +#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
  
  namespace DcAggroDiscs
-@@ -58,4 +68,62 @@ namespace DcAggroDiscs
+ {
+@@ -57,6 +67,64 @@ namespace DcAggroDiscs
+             return c->GetCombatManager().IsInEvadeMode();
          }
  
 +        // One scheduled spawn read from its CreatureData and templates (DcAggroDisc::Spawn). The aggro range is the
@@ -1159,7 +1235,9 @@ index ebe4c3f..f67d15f 100644
 +
          // The core's refusals, from the creature's side, of an attack on sight (DcAggroDisc.h).
          bool NeverPulls(Creature const* c)
-@@ -72,9 +140,10 @@ namespace DcAggroDiscs
+         {
+@@ -71,11 +139,12 @@ namespace DcAggroDiscs
+         return {o->GetPositionX(), o->GetPositionY(), o->GetPositionZ()};
      }
  
 -    Scan ScanAround(Player* bot, WorldObject* at, float nearYd)
@@ -1171,14 +1249,18 @@ index ebe4c3f..f67d15f 100644
 +        Player* const by = measure ? measure : bot;
          float const reach = DcAggroDisc::ScanRadius(
              at->GetMapId(), DcAggroDisc::BaseScan(DC_AGGRO_DISC_SCAN_YD, sWorld->getRate(RATE_CREATURE_AGGRO)));
-@@ -98,5 +167,5 @@ namespace DcAggroDiscs
+         ForHostiles(bot, at, DcAggroDisc::VisitRadius(reach, nearYd), [&](Creature* c)
+@@ -97,7 +166,7 @@ namespace DcAggroDiscs
+             h.hasReset = !c->GetMotionMaster()->empty() && idle && idle->GetResetPosition(rx, ry, rz);
              if (h.hasReset)
                  h.reset = {rx, ry, rz};
 -            h.aggroRange = c->GetAggroRange(bot);
 +            h.aggroRange = c->GetAggroRange(by);
              h.combatDistance = c->m_CombatDistance;
              h.inCombat = c->IsInCombat();
-@@ -107,15 +176,21 @@ namespace DcAggroDiscs
+             h.evading = evading;
+@@ -106,17 +175,23 @@ namespace DcAggroDiscs
+             h.cannotPull = c->HasReactState(REACT_PASSIVE) || c->IsImmuneToPC();
              DcAggroDisc::Disc d;
              if (DcAggroDisc::DiscOf(h, DC_AGGRO_DISC_MARGIN_YD, d))
 +            {
@@ -1206,7 +1288,9 @@ index ebe4c3f..f67d15f 100644
 -
      bool AnyMemberEngaged(Player* bot)
      {
-@@ -143,3 +218,225 @@ namespace DcAggroDiscs
+         if (!bot)
+@@ -142,4 +217,226 @@ namespace DcAggroDiscs
+         PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
          return ownerAI && DcRun::Of(ownerAI).enabled;
      }
 +
@@ -1436,7 +1520,8 @@ diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/Du
 index 69cfd85..41a4e47 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
-@@ -7,13 +7,19 @@
+@@ -6,15 +6,21 @@
+ #ifndef _PLAYERBOT_DCAGGRODISCS_H
  #define _PLAYERBOT_DCAGGRODISCS_H
  
 +#include <cstddef>
@@ -1458,7 +1543,9 @@ index 69cfd85..41a4e47 100644
 +// (DungeonClearRezPartyAction).
  namespace DcAggroDiscs
  {
-@@ -24,15 +30,15 @@ namespace DcAggroDiscs
+     DcAggroDisc::Point PointOf(WorldObject const* o);
+@@ -23,25 +29,122 @@ namespace DcAggroDiscs
+     {
          std::vector<DcAggroDisc::Disc> discs;
          DcAggroDisc::Activity around;  // within nearYd of the point
 +        std::uint32_t respawn = 0;     // of the discs, those of spawns the map brings back soon (#743 r2, I-r2-1)
@@ -1480,7 +1567,7 @@ index 69cfd85..41a4e47 100644
 +    Scan ScanAround(Player* bot, WorldObject* at, float nearYd, Player* measure = nullptr);
  
      // A living same-map group member (the bot included) is engaged (DcCombatFlag::IsEngaged).
-@@ -40,7 +46,104 @@ namespace DcAggroDiscs
+     bool AnyMemberEngaged(Player* bot);
  
      // `bot`'s group has an active dc run: its run owner, alive or a corpse, has the run enabled, paused or not. The
 -    // self-res hold acts only there; random-bot groups and the owner's groups without `.dc on` run stock (his `.dc on`
@@ -1587,11 +1674,13 @@ index 69cfd85..41a4e47 100644
 +    bool CasterInDisc(Player* bot);
  }
  
+ #endif  // _PLAYERBOT_DCAGGRODISCS_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
 index e6c481f..9541251 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
-@@ -63,4 +63,8 @@ namespace DcRezDecision
+@@ -62,6 +62,10 @@ namespace DcRezDecision
+         // so a bot rezzer walking to it walks into an unpulled pack. See the
          // UnsafeStandDown branch in Decide.
          bool corpseUnsafe = false;
 +        // Dead members only: dc holds this body's self-res (DcAggroDiscs::SelfResHeld), and the run avoids aggro on
@@ -1600,7 +1689,9 @@ index e6c481f..9541251 100644
 +        bool selfResHeld = false;
          // The run's owner — the bot whose ladder drives the whole run. Both stand-
          // downs below mean "carry on short-handed", and with THIS member the corpse
-@@ -75,7 +79,8 @@ namespace DcRezDecision
+         // nobody can carry on: the run only ticks on its leader. See LeaderCorpse.
+@@ -74,9 +78,10 @@ namespace DcRezDecision
+     // idle Midnight, the verdict read "carrying on without them", and nine living
      // members stood over the body for 600s until no_progress ended the run. The rez
      // is the only way the run resumes, and the recovery timeout still bounds it.
 +    // Never a held self-res either: the hold waits on this rez (Member::selfResHeld).
@@ -1610,6 +1701,7 @@ index e6c481f..9541251 100644
 +        return m.isDead && m.corpseUnsafe && !m.isLeader && !m.selfResHeld;
      }
  
+     inline bool LeaderCorpse(std::vector<Member> const& members)
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
 index 0000000..d520672
@@ -2674,13 +2766,16 @@ diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp b/src/Ai/Dungeon
 index a47853f..a50c1ae 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-@@ -11,4 +11,5 @@
+@@ -10,6 +10,7 @@
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
  #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
  #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
-@@ -116,4 +117,21 @@ namespace
+ #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+@@ -115,6 +116,23 @@ namespace
+     // DcLeaderSignal::FindRunOwner and the header comment.
      Player* ResolveRunOwner(Player* bot) { return DcLeaderSignal::FindRunOwner(bot); }
  
 +    // The recovery budget: PostCombatRezTimeoutSecs, and on a raid map more clock per corpse beyond the first
@@ -2702,25 +2797,33 @@ index a47853f..a50c1ae 100644
 +
      // Is a live hostile nobody is fighting standing beside this body? Then a rezzer
      // walking to it walks into an unpulled pack — see DcRezDecision's
-@@ -155,4 +173,5 @@ namespace
+     // UnsafeStandDown branch. Idle only: a mob still fighting the party is the
+@@ -154,6 +172,7 @@ namespace
+     void BuildSnapshot(Player* bot, Player* owner, std::vector<Member>& out,
                         std::vector<Player*>& players)
      {
 +        bool const avoidAggro = DcSettings::GetBool(bot, "RezAvoidAggro");
          auto add = [&](Player* member)
          {
-@@ -164,4 +183,5 @@ namespace
+             Member m;
+@@ -163,6 +182,7 @@ namespace
+             m.isTankRole = PlayerbotAI::IsTank(member);
              m.isBot = GET_PLAYERBOT_AI(member) != nullptr;
              m.corpseUnsafe = m.isDead && CorpseAmongIdleHostiles(member);
 +            m.selfResHeld = m.isDead && avoidAggro && DcAggroDiscs::SelfResHeld(member);
              m.isLeader = owner && member == owner;
              out.push_back(m);
-@@ -427,5 +447,4 @@ namespace
+             players.push_back(member);
+@@ -426,7 +446,6 @@ namespace
+         in.enabled = true;
          in.nowMs = now;
          in.pendingSinceMs = run.rezPendingSinceMs;
 -        in.timeoutMs = DcSettings::GetUInt(bot, "PostCombatRezTimeoutSecs") * 1000;
          // Raid wipe semantics: fraction verdict + entrance regroup (the run
          // continues; DungeonClearDisableOnDeathAction routes Regroup to
-@@ -442,9 +461,5 @@ namespace
+         // RegroupAtEntrance instead of the disable funnel).
+@@ -441,20 +460,13 @@ namespace
+         // run on the first one would make a battery measure nothing but that.
          else if (bot->GetMapId() == DcOculus::MAP_ID)
              in.regroupOnWipe = true;
 -        // Raid corpse piles get more clock: even in parallel, waves of raises
@@ -2731,7 +2834,7 @@ index a47853f..a50c1ae 100644
 +        // The budget, with the raid per-corpse scaling (RecoveryTimeoutMs).
          {
              uint32 deadCount = 0;
-@@ -452,8 +467,5 @@ namespace
+             for (Member const& m : members)
                  if (m.isDead)
                      ++deadCount;
 -            uint32 const scaled =
@@ -2741,7 +2844,9 @@ index a47853f..a50c1ae 100644
 +            in.timeoutMs = RecoveryTimeoutMs(bot, deadCount);
          }
          in.partyEngaged = partyEngaged;
-@@ -682,5 +694,8 @@ namespace DcRezRecovery
+         in.anySurvivorCombatFlagged = anySurvivorCombatFlagged;
+@@ -681,13 +693,17 @@ namespace DcRezRecovery
+             return false;
          // A corpse among idle hostiles is not a recovery in progress either — the
          // kernel stands down on it (UnsafeStandDown), so holding the run over it
 -        // would park the party with nobody walking. Same scan as the snapshot.
@@ -2751,7 +2856,7 @@ index a47853f..a50c1ae 100644
 +        bool const avoidAggro = DcSettings::GetBool(leaderTank, "RezAvoidAggro");
          for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
          {
-@@ -688,5 +703,6 @@ namespace DcRezRecovery
+             Player* member = ref->GetSource();
              if (!member || member->GetMapId() != leaderTank->GetMapId())
                  continue;
 -            if (member->isDead() && !CorpseAmongIdleHostiles(member))
@@ -2759,7 +2864,9 @@ index a47853f..a50c1ae 100644
 +                (!CorpseAmongIdleHostiles(member) || (avoidAggro && DcAggroDiscs::SelfResHeld(member))))
                  return true;
          }
-@@ -718,4 +734,33 @@ namespace DcRezRecovery
+         return false;
+@@ -717,6 +733,35 @@ namespace DcRezRecovery
+         return false;
      }
  
 +    Clock ReadClock(Player* bot)
@@ -2793,17 +2900,21 @@ index a47853f..a50c1ae 100644
 +
      bool IsElectedRezzer(Player* bot)
      {
+         // Cheapest read first — this runs on every follower rung, every tick,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
 index 58bae45..5708788 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
-@@ -7,4 +7,5 @@
+@@ -6,6 +6,7 @@
+ #ifndef _PLAYERBOT_DCREZRECOVERY_H
  #define _PLAYERBOT_DCREZRECOVERY_H
  
 +#include <cstdint>
  #include <string>
  #include <utility>
-@@ -111,4 +112,15 @@ namespace DcRezRecovery
+ #include <vector>
+@@ -110,6 +111,17 @@ namespace DcRezRecovery
+     // it evaluates anything, because only a living rez class is ever elected.
      bool IsElectedRezzer(Player* bot);
  
 +    // The run owner's recovery clock, read through the recovery's own owner resolution (ResolveRunOwner) and its own
@@ -2819,28 +2930,34 @@ index 58bae45..5708788 100644
 +
      // RAID full-wipe recovery: revive every same-map BOT member at the
      // instance entrance (dungeon-catalogue coords), drop the lost fight's
+     // combat/threat/targets, reset the owner's approach cursors, and leave the
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
 index 4c0d248..4a7527d 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-@@ -69,4 +69,6 @@ enum class DcThrottle : uint8
+@@ -68,6 +68,8 @@ enum class DcThrottle : uint8
+     HosTribunalLog,      // the Halls of Stone Tribunal garrison line
      HosWaveLog,          // the Halls of Stone wave telemetry line
      RezRefusalLog,       // RezRefusalDiag — why a party rez was refused
 +    RezSpotCastLog,      // "rez party: casting on ... from a spot clear of" (DungeonClearRezPartyAction)
 +    RezVetoLog,          // "rez guard: stock ... held, caster in a disc" (DcRezGuard::StockRezVetoed)
      UpHarpoonLog,        // the Utgarde Pinnacle harpoon driver's telemetry line
      UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
+     PosGauntletLog,      // the Pit of Saron gauntlet driver's per-tick line
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 index 5d61fb5..8792f7e 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-@@ -8,4 +8,5 @@
+@@ -7,6 +7,7 @@
+ #define _DUNGEON_CLEAR_TUNING_H
  
  #include <cmath>
 +#include <cstddef>
  #include <cstdint>
  
-@@ -300,4 +301,55 @@ constexpr float DC_AGGRO_DISC_EVADER_EXTRA_YD = 100.0f;
+ using uint32 = std::uint32_t;  // matches the core's Define.h typedef; this
+@@ -299,6 +300,57 @@ constexpr float DC_SELF_RES_HOSTILE_YD = 40.0f;
+ constexpr float DC_AGGRO_DISC_EVADER_EXTRA_YD = 100.0f;
  // How long one reading of a corpse serves the self-res hold (DcAggroDisc::SelfResCache).
  constexpr uint32 DC_SELF_RES_READ_KEEP_MS = 1000;
 +// A spawn the map brings back within this many seconds makes a disc at its spawn point (DcAggroDisc::RespawnDiscs).
@@ -2896,17 +3013,21 @@ index 5d61fb5..8792f7e 100644
 +constexpr float DC_REZ_SCAN_COVER_YD = DC_AGGRO_DISC_SCAN_YD - 45.0f - DC_AGGRO_DISC_MARGIN_YD;
  
  // Raid recovery budget scaling: extra out-of-combat clock granted per corpse
+ // beyond the first (capped at twice the configured budget in the glue). Even
 diff --git a/src/DungeonClearModule.cpp b/src/DungeonClearModule.cpp
-index 023cd22..3ab97b6 100644
+index 023cd22..69347ba 100644
 --- a/src/DungeonClearModule.cpp
 +++ b/src/DungeonClearModule.cpp
-@@ -99,4 +99,5 @@
+@@ -97,6 +97,7 @@
+ #include "Ai/Dungeon/DungeonClear/DungeonClearValueContext.h"
+ #include "Ai/Dungeon/DungeonClear/Data/Events/BlackrockDepthsLyceum.h"
  #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
- #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h"
+ #include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcCombatPurge.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcPathWorker.h"
-@@ -901,4 +902,23 @@ public:
+@@ -563,6 +564,25 @@ public:
+     }
  };
  
 +// The self-res hold's latch ends when the bot is raised. Every raise (a party rez, a self-res, a spirit healer) goes
@@ -2928,19 +3049,23 @@ index 023cd22..3ab97b6 100644
 +    }
 +};
 +
- void AddSC_dungeon_clear_module()
- {
-@@ -923,4 +943,5 @@ void AddSC_dungeon_clear_module()
-     new DungeonClearIronHallGuardianScript();
-     new DungeonClearEranikusCombatReleaseScript();
+ // Drives the orphaned-follow reaper once per world tick. A non-tank DC follower
+ // installs a persistent MoveFollow generator to chase the tank; its own
+ // follow-tank action tears that down when the DC tank goes away — but only while
+@@ -916,6 +936,7 @@ void AddSC_dungeon_clear_module()
+     new DungeonClearSpectatorMoverBeginScript();
+     new DungeonClearSpectatorPlayerScript();
+     new DungeonClearSpectatorDeathGuardScript();
 +    new DungeonClearSelfResLatchScript();
- 
-     // `.dc test` harness: receive each changed STATUS frame for the monitored
+     new DungeonClearLeaderFirstHitScript();
+     new DungeonClearReaperScript();
+     new DungeonClearZfStraySummonScript();
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 index 33726f0..df22681 100644
 --- a/t/TestAggroDisc.cpp
 +++ b/t/TestAggroDisc.cpp
-@@ -8,8 +8,10 @@
+@@ -7,10 +7,12 @@
+ 
  #include "DcAggroDisc.h"
  #include "DungeonClearTuning.h"
 +#include "Ai/Dungeon/DungeonClear/DcRunState.h"
@@ -2951,7 +3076,9 @@ index 33726f0..df22681 100644
 +#include <map>
  #include <regex>
  #include <set>
-@@ -358,6 +360,6 @@ TEST(DcAggroDiscTest, NeverEngagedIsNotEngaged)
+ #include <sstream>
+@@ -357,8 +359,8 @@ TEST(DcAggroDiscTest, NeverEngagedIsNotEngaged)
+ 
  TEST(DcAggroDiscTest, SelfResRunsStockOutsideAnActiveDcRun)
  {
 -    // Random-bot groups, and the owner's groups without `.dc on` (#743 r1, I-3: a `.dc on` group is a dc
@@ -2960,7 +3087,9 @@ index 33726f0..df22681 100644
 +    // stock only while mod-leeroy's group rez governs them (WhereGroupRezGovernsDcHoldsNoSelfRes; #743 r2, B-4).
      SelfResInputs in = InDungeon();
      in.inDcRun = false;
-@@ -440,4 +442,391 @@ TEST(DcAggroDiscTest, SelfResRunsAfterAKill)
+     in.corpseInDisc = true;
+@@ -439,6 +441,393 @@ TEST(DcAggroDiscTest, SelfResRunsAfterAKill)
+     EXPECT_EQ(DcAggroDisc::DecideSelfResHold(InDungeon()), SelfResHold::None);
  }
  
 +// ---- how a hold ends (PM ruling on #743 r1: I-1, I-3, M-6) ------------------------
@@ -3352,7 +3481,9 @@ index 33726f0..df22681 100644
 +
  // ---- what the hold logs, and how often it reads (#743 r1, I-5 and M-5) -------------
  
-@@ -474,8 +863,9 @@ TEST(DcAggroDiscTest, OneReadingServesTheHoldForASecond)
+ TEST(DcAggroDiscTest, TheMarginIsTheDistanceToTheNearestDiscsEdge)
+@@ -473,10 +862,11 @@ TEST(DcAggroDiscTest, OneReadingServesTheHoldForASecond)
+ 
  // ---- what this patch overrides (PM 2026-12-23) -----------------------------------------
  
 -TEST(DcAggroDiscTest, DcOverridesTheSelfResAndNoOtherStockRezAction)
@@ -3364,7 +3495,9 @@ index 33726f0..df22681 100644
 +    // themselves stay mod-playerbots' own, and dc's multipliers veto them from a disc (DcRezGuard::StockRezVetoed).
      std::string const context = ModuleCode("src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h");
      ASSERT_FALSE(context.empty());
-@@ -485,17 +875,9 @@ TEST(DcAggroDiscTest, DcOverridesTheSelfResAndNoOtherStockRezAction)
+     std::set<std::string> registered;
+@@ -484,19 +874,11 @@ TEST(DcAggroDiscTest, DcOverridesTheSelfResAndNoOtherStockRezAction)
+     for (std::sregex_iterator it(context.begin(), context.end(), creator), end; it != end; ++it)
          registered.insert((*it)[1].str());
      EXPECT_EQ(registered.count("self resurrect"), 1u);
 -    for (char const* stock : {"reach party member to resurrect", "resurrection", "redemption", "ancestral spirit",
@@ -3384,11 +3517,13 @@ index 33726f0..df22681 100644
 -
  TEST(DcAggroDiscTest, TheSeamTestsReadCodeNotComments)
  {
+     std::string const code = StripComments("a(); // creators[\"x\"] = 1;\n/* creators[\"y\"] */ b(\"//kept\");\n");
 diff --git a/t/TestPostCombatRez.cpp b/t/TestPostCombatRez.cpp
 index a8e6ed9..b3107d0 100644
 --- a/t/TestPostCombatRez.cpp
 +++ b/t/TestPostCombatRez.cpp
-@@ -618,4 +618,33 @@ TEST(DcRezDecisionTest, TheCorpseComesBackIntoPlayOnceItIsSafe)
+@@ -617,6 +617,35 @@ TEST(DcRezDecisionTest, TheCorpseComesBackIntoPlayOnceItIsSafe)
+     EXPECT_EQ(r.targetIdx, 2);
  }
  
 +TEST(DcRezDecisionTest, AHeldSelfResAmongIdleHostilesIsRaisedNotLeftBehind)
@@ -3422,6 +3557,7 @@ index a8e6ed9..b3107d0 100644
 +
  TEST(DcRezDecisionTest, AnUnsafeCorpseDoesNotSaveARunWithNoRezzer)
  {
+     // Both rez classes dead: the classic NoRezzer disable, unsafe or not.
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
 new file mode 100644
 index 0000000..e1a6011
