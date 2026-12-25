@@ -404,12 +404,12 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
     # Runs that ended before what C2 and C3 read, as the observer writes them. Tidal Surge's amounts are Ozumat's.
-    BEFORE_DEFENSE = {"skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
+    BEFORE_DEFENSE = {"killed": 4, "skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
                       "mech": {"done_mask": 1, "defense_used": 0, "ulthok_summoned": 0,
                                "ulthok_after_defense_ms": 0, "before_ulthok_samples": 0, "sentry4_dead": 0,
                                "door4_opened": 0, "corruptions_read": 0,
                                **{k: 0 for boss in ("ulthok", "ghursha", "ozumat") for k in COUNTED[boss]}}}
-    BEFORE_SENTRY_4 = {"skip": ("ozumat",), "flat": (),
+    BEFORE_SENTRY_4 = {"killed": 8, "skip": ("ozumat",), "flat": (),
                        "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0,
                                 **{k: 0 for k in COUNTED["ozumat"]}}}
     LATE = (("C2", BEFORE_DEFENSE, "the defense system never used", {"ulthok_after_defense_ms": 60001}),
@@ -477,9 +477,9 @@ class MechanicsTest(unittest.TestCase):
             boss = "ozumat" if name == "C3" else "ulthok"
             for gone in (("event=engage",), ("event=engage", "dojo_tott_fight"), ("tott_encounter",)):
                 with self.subTest(gate=name, gone=gone):
-                    log = [x for x in lines(**lost, wipes=(boss,))
+                    log = [x for x in lines(**{k: v for k, v in lost.items() if k != "killed"}, wipes=(boss,))
                            if not (any(g in x for g in gone) and f"boss={boss}" in x)]
-                    got = gates([run(log=log)] + [run() for _ in range(9)])[name]
+                    got = gates([run(log=log, killed=lost["killed"])] + [run() for _ in range(9)])[name]
                     self.assertEqual(got.verdict, "no data", got.detail)
                     self.assertIn(f"though {boss} was fought", got.detail)
 

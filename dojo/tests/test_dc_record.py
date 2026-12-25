@@ -1,0 +1,299 @@
+"""What dungeon-clear's own record says of how far a run got (second look at #820, S2 and S3): a trace beside the
+log's lines, and with them the proof that a run ended before its first boss. Rule E (the owner's decision of 2026-12-24,
+as the PM ruled on 2026-12-25) leaves such a run out, at most one of set A's ten, and only when both sources say so."""
+
+import unittest
+
+import test_brc_judge as brc_runs
+import test_judge_traces as traces
+import test_tott_judge as tott_runs
+from leeroy_dojo.realm import brc, tott
+
+OBJECTIVE = {"entry": 0, "name": "objective", "via": "anchor"}
+
+
+def record(dungeon, killed, **over):
+    """The fields the judges read of a dc_testruns.jsonl record, as dungeon-clear writes them (schema 14)."""
+    return {"dungeon": dungeon, "result": "stalled_timeout", "bossesKilled": killed, "durationS": 1100, "level": 82,
+            "stallAtEnd": "", "wipeOnBoss": False, "wipeOpponentEntry": 0, "deaths": [], "pulls": [],
+            "bossTimeline": [{"t": 60 * i, **OBJECTIVE} for i in range(1, 4)][:killed],
+            "statusTimeline": [{"t": 3, "state": "pathing", "detail": "Plotting a route."}]} | over
+
+
+def naming(entry, killed, dungeon):
+    """A record that names this mob, in each of the four places."""
+    death = {"t": 900, "name": "b", "opponent": "x", "opponentEntry": entry, "onBoss": False}
+    return (("wipeOpponentEntry", record(dungeon, killed, wipeOpponentEntry=entry)),
+            ("deaths", record(dungeon, killed, deaths=[{**death, "opponentEntry": 0}, death])),
+            ("pulls", record(dungeon, killed, pulls=[{"t": 9, "entry": 1}, {"t": 800, "entry": entry}])),
+            ("bossTimeline", record(dungeon, killed, bossTimeline=[
+                {"t": 60, **OBJECTIVE}, {"t": 900, "entry": entry, "name": "x", "via": "mask"}])))
+
+
+class ThroneTraceTest(unittest.TestCase):
+    """C2 and C3 leave a run out that never got to the defense system or the fourth sentry."""
+    # Ulthok, a sentry, Ghur'sha, Erunak; Ozumat and the adds that only he summons; and those before the first step.
+    NAMES = {**dict.fromkeys((40765, 40925, 40788, 40825), ("C2",)),
+             **dict.fromkeys((44566, 44658, 44715, 44648, 44752, 44841), ("C2", "C3")),
+             **dict.fromkeys((40586, 40633, 44404, 39616, 40936, 0), ())}
+    LATE = {name: (lost, why) for name, lost, why, _ in tott_runs.MechanicsTest.LATE}
+    KILLED = {"C2": 4, "C3": 8}
+
+    def got(self, name, rec, **over):
+        lost, _ = self.LATE[name]
+        return tott_runs.gates(tott_runs.mixed({**lost, "record": rec, **over}, 1))[name]
+
+    def test_a_mob_that_the_record_names_says_how_far_the_run_got(self):
+        for entry, bars in self.NAMES.items():
+            for name, killed in self.KILLED.items():
+                for field, rec in naming(entry, killed, "tott"):
+                    with self.subTest(entry=entry, gate=name, field=field):
+                        got = self.got(name, rec)
+                        self.assertEqual(got.verdict, "no data" if name in bars else "pass", got.detail)
+                        if name in bars:
+                            self.assertIn(f"though dungeon-clear's record names {entry}", got.detail)
+
+    def test_its_count_of_kills_and_objectives_says_so_too(self):
+        """Three objectives and Naz'jar stand before the defense system, four more steps before the sentries' end."""
+        for name, killed, want in (("C2", 4, "pass"), ("C2", 5, "no data"), ("C2", 10, "no data"), ("C3", 5, "pass"),
+                                   ("C3", 8, "pass"), ("C3", 9, "no data")):
+            with self.subTest(gate=name, killed=killed):
+                got = self.got(name, record("tott", killed))
+                self.assertEqual(got.verdict, want, got.detail)
+                if want == "no data":
+                    self.assertIn(f"though dungeon-clear's record counts {killed} kills and objectives", got.detail)
+
+    def test_a_record_that_cannot_be_read_names_nobody_and_harms_no_other_reading(self):
+        for over in ({"deaths": 3}, {"pulls": None}, {"pulls": ["x", {"entry": "40765"}]},
+                     {"bossTimeline": {"entry": 1}}, {"wipeOpponentEntry": "40765"}):
+            with self.subTest(over=over):
+                self.assertEqual(self.got("C2", record("tott", 4, **over)).verdict, "pass")
+
+    def test_it_never_hides_a_breach(self):
+        lost, _ = self.LATE["C2"]
+        runs = tott_runs.mixed({**lost, "record": record("tott", 4, wipeOpponentEntry=40765)}, 1)
+        runs[-1] = tott_runs.run(mech={"ulthok_after_defense_ms": 60001})
+        self.assertEqual(tott_runs.gates(runs)["C2"].verdict, "fail")
+
+
+class BlackrockTraceTest(unittest.TestCase):
+    # The bar that leaves out a run ended before the boss, and the first boss that the run lacks. The adds are the
+    # evolved zealots of Corla's fight and Obsidius's shadows.
+    NAMES = {39679: "corla", 39987: "corla", 39698: "karsh", 39700: "beauty", 39705: "obsidius", 40817: "obsidius"}
+
+    def test_a_mob_that_the_record_names_says_how_far_the_run_got(self):
+        for entry, boss in self.NAMES.items():
+            gate, before = traces.BlackrockTest.BEFORE[boss]
+            early = brc_runs.ended(before)
+            for named, want in ((entry, "no data"), (39665, "pass"), (39978, "pass")):  # Rom'ogg, and a trash mob
+                for field, rec in naming(named, early["killed"], "brc"):
+                    if field == "bossTimeline" and named != entry:
+                        continue  # a kill that the lines lack
+                    with self.subTest(entry=named, boss=boss, field=field):
+                        got = brc_runs.gates(set_82=brc_runs.mixed({**early, "record": rec}, 1))[gate]
+                        self.assertEqual(got.verdict, want, got.detail)
+
+    def test_a_kill_in_its_timeline_is_a_kill_that_the_lines_lost(self):
+        """The count agrees with the done lines, and the name doesn't."""
+        rec = record("brc", 1, bossTimeline=[{"t": 900, "entry": 39679, "name": "x", "via": "mask"}])
+        got = brc_runs.gates(set_82=brc_runs.mixed({**brc_runs.ended("corla"), "record": rec}, 1))["C9"]
+        self.assertEqual(got.verdict, "no data", got.detail)
+
+    def test_the_record_alone_shows_no_breach_of_the_wardens(self):
+        """C3 reads the wardens at Obsidius's engage. A pull only planned leaves them at 0."""
+        early = brc_runs.ended("obsidius")
+        for _, rec in naming(39705, 4, "brc"):
+            got = brc_runs.gates(set_82=brc_runs.mixed({**early, "record": rec}, 1))["C3"]
+            self.assertEqual(got.verdict, "no data", got.detail)
+            self.assertIn("run 1: dungeon-clear's record names Obsidius, its lines don't", got.detail)
+
+
+class EarlyCase:
+    """One dungeon's runs that ended before the first boss. `runs` are its judge's tests, `clean` such a run."""
+
+    def judged(self, *early):
+        return self.gates([self.runs.run(**x) for x in early] + [self.runs.run() for _ in range(10 - len(early))])
+
+    def good(self):
+        return {name: bar.verdict for name, bar in self.judged().items() if name in self.BARS}
+
+    def test_one_such_run_is_left_out_of_every_bar(self):
+        for early in self.clean():
+            with self.subTest(early=early["record"]):
+                got = self.judged(early)
+                self.assertEqual({name: got[name].verdict for name in self.BARS}, self.good(),
+                                 {name: got[name].detail for name in self.BARS})
+                self.assertEqual(got["G2"].verdict, "pass", "a non-clear, which it can carry once")
+
+    def test_a_second_one_is_unread(self):
+        """At most one of set A's ten, for every bar."""
+        early = self.clean()[0]
+        for count in (2, 3, 10):
+            got = self.judged(*[early] * count)
+            for name in self.UNREAD:
+                with self.subTest(count=count, gate=name):
+                    self.assertEqual(got[name].verdict, "no data", got[name].detail)
+            self.assertIn(f"{count} runs ended before the first boss, at most 1 is left out", got["G4"].detail)
+
+    def test_one_beside_another_run_that_fell_short_leaves_too_few(self):
+        for name, early, short in self.short():
+            with self.subTest(gate=name):
+                self.assertEqual(self.judged(short)[name].verdict, "pass")
+                self.assertEqual(self.judged(early, short)[name].verdict, "no data")
+
+    def test_a_breach_still_fails(self):
+        early = self.clean()[0]
+        for name, bad in self.BREACH:
+            with self.subTest(gate=name):
+                self.assertEqual(self.judged(early, *[bad] * 3)[name].verdict, "fail")
+
+    def unread(self, early, why=""):
+        """The run is unread, as every one without an encounter line was before the ruling."""
+        got = self.judged(early)
+        for name in self.UNREAD:
+            self.assertEqual(got[name].verdict, "no data", got[name].detail)
+        self.assertIn(f"run 1: {self.PREFIX}_encounter: ", got["G4"].detail)
+        self.assertIn(why, got["G4"].detail)
+
+    def test_the_record_has_to_be_there_whole_and_to_name_no_boss(self):
+        early = self.clean()[0]
+        rec = early["record"]
+        for field in ("result", "bossesKilled", "durationS", "wipeOpponentEntry", "deaths", "pulls", "bossTimeline",
+                      "statusTimeline"):
+            with self.subTest(without=field):
+                self.unread({**early, "record": {k: v for k, v in rec.items() if k != field}})
+        for over in ({"result": "success"}, {"result": None}, {"bossesKilled": self.FIRST + 1}, {"deaths": 1},
+                     {"wipeOpponentEntry": None}, {"wipeOpponentEntry": "0"}, {"pulls": ["x"]}, {"pulls": [{"t": 1}]},
+                     {"deaths": [{"opponentEntry": "0"}]}, {"bossTimeline": [{"t": 1, "name": "objective"}]},
+                     {"bossTimeline": [{"t": 1, "entry": 0, "name": "encounter #0", "via": "mask"}]},
+                     {"statusTimeline": [{"t": 1, "state": "fighting_boss", "detail": "Engaging x."}]},
+                     {"statusTimeline": ["x"]}):
+            with self.subTest(over=over):
+                self.unread({**early, "record": rec | over})
+        for entry in self.BOSSES:
+            for field, named in naming(entry, 0, self.PREFIX):
+                with self.subTest(entry=entry, field=field):
+                    self.unread({**early, "record": rec | {field: named[field]}})
+        for over in ({"record": None}, {"record": None, "crashed": True}, {"manual": True}):
+            with self.subTest(over=over):
+                self.unread({**early, **over})
+
+    def test_the_log_has_to_be_there_whole_and_to_tell_of_nothing_more(self):
+        early = self.clean()[0]
+        for gone in self.NEEDED:
+            for lost in ([x for x in early["log"] if gone not in x],
+                         [x.rsplit(" ", 1)[0] if gone in x else x for x in early["log"]]):
+                with self.subTest(gone=gone, left=len(lost)):
+                    self.unread({**early, "log": lost})
+        for name in sorted(traces.names(self.PREFIX, self.judge) - self.EVER):
+            with self.subTest(line=name):
+                self.unread({**early, "log": [*early["log"], f"{name} instance=7"]})
+        for line in self.TELLS:
+            with self.subTest(line=line):
+                self.unread({**early, "log": [*early["log"], line]})
+
+    def test_every_count_but_those_of_the_whole_way_has_to_be_0(self):
+        early = self.clean()[0]
+        for count in self.judge.MECH:
+            for value in (1, None):
+                with self.subTest(count=count, value=value):
+                    line = self.runs.mech_line({**self.ZERO, count: value})
+                    log = [line if "_mech" in x else x for x in early["log"]]
+                    if value and count in self.WAY:
+                        self.assertEqual(self.judged({**early, "log": log})["G4"].verdict, "pass")
+                    else:
+                        self.unread({**early, "log": log})
+
+    def test_ten_of_them_are_no_set(self):
+        self.assertEqual({name: bar.verdict for name, bar in self.judged(*[self.clean()[0]] * 10).items()
+                          if name in self.UNREAD}, dict.fromkeys(self.UNREAD, "no data"))
+
+
+class ThroneEarlyTest(EarlyCase, unittest.TestCase):
+    runs, judge, PREFIX, FIRST = tott_runs, tott, "tott", 3
+    BARS = ("G4", "G5", "G6", "G7", "G12", "C1", "C2", "C3", "C4", "C5", "C6", "C7")
+    UNREAD = ("G4", "G5", "G6", "G7", "G12", "C2", "C3", "C4", "C5", "C7")
+    BREACH = (("G7", {"mech": {"geyser_hits": 1}}), ("C2", {"mech": {"ulthok_after_defense_ms": 60001}}),
+              ("C3", {"mech": {"corruptions_65s": 1}}), ("G12", {"mech": {"p3_ms": 90001}}))
+    BOSSES = (40586, 40633, 44404, 40765, 40925, 40788, 40825, 44566, 44752)
+    ZERO = {**dict.fromkeys(tott.MECH, 0), "door1_samples": 305, "stall_samples": 120, "corruptions_before_max": 6}
+    WAY = ("door1_samples", "corruptions_before_max", "stall_samples", "door1_shut")
+    EVER = {"dojo_tott_open", "dojo_tott_mech", "dojo_tott_trash", "tott_progress"}
+    NEEDED = ("dojo_tott_open", "dojo_tott_mech")
+    TELLS = ("tott_progress from=2 to=3", "tott_progress from=1", "tott_progress", "dojo_tott_open instance=7",
+             *(f"dojo_tott_trash instance=7 event=join entry={x} spawn=5401140 ms=61000" for x in BOSSES[:7]),
+             "dojo_tott_trash instance=7 event=join", "dojo_tott_trash instance=7 event=join entry=")
+    # The four recorded set runs that ended in Naz'jar's gauntlet (sets of 2026-12-22 and 12-23): their timelines, the
+    # mobs of their pulls and their samples of door 1. Their build's mech line lacked the counts added since.
+    RECORDED = (((134, 298), (39616, 40577), 410), ((79, 429), (39616, 40577), 563),
+                ((135, 305), (39616, 39616, 40577, 40584), 305), ((76, 300), (39616, 39616, 40577, 40584), 357))
+
+    def gates(self, runs):
+        return tott_runs.gates(runs)
+
+    def clean(self):
+        out = []
+        for times, pulls, door in self.RECORDED:
+            rec = record("tott", 2, bossTimeline=[{"t": t, **OBJECTIVE} for t in times],
+                         pulls=[{"t": 200 + i, "entry": e} for i, e in enumerate(pulls)],
+                         stallAtEnd="I can't progress the event at Naz'jar's gauntlet on my own.")
+            log = ["dojo_tott_open instance=7", "tott_progress from=0 to=1", "tott_progress from=1 to=2",
+                   "dojo_tott_trash instance=7 event=join entry=40577 spawn=5401133 ms=61000",
+                   tott_runs.mech_line({**self.ZERO, "door1_samples": door})]
+            out.append({"record": rec, "log": log})
+        return out
+
+    def short(self):
+        early = self.clean()[0]
+        for name, lost, _, _ in tott_runs.MechanicsTest.LATE:
+            yield name, early, {**lost, "record": record("tott", ThroneTraceTest.KILLED[name])}
+
+    def test_a_recorded_line_without_the_later_counts_is_not_whole(self):
+        early = self.clean()[0]
+        old = tott_runs.mech_line({**self.ZERO, **dict.fromkeys(tott.APART)})
+        self.unread({**early, "log": [*early["log"][:-1], old]})
+
+    def test_without_a_sample_of_door_1_it_is_still_unread_for_c1(self):
+        early = self.clean()[0]
+        log = [*early["log"][:-1], tott_runs.mech_line({**self.ZERO, "door1_samples": 0})]
+        self.assertEqual(self.judged({**early, "log": log})["C1"].verdict, "no data")
+
+
+class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
+    runs, judge, PREFIX, FIRST = brc_runs, brc, "brc", 0
+    BARS = brc_runs.SET_BARS
+    UNREAD = ("G4", "G5", "G6", "G7", "C3", "C5", "C9")  # C2 wants eight of the ten, which nine good ones have
+    BREACH = (("G7", {"mech": {"skull_hits": 1}}), ("C3", {"mech": {"wardens_dead_at_engage": 6}}),
+              ("C9", {"mech": {"beam_on_player": 0}}))
+    BOSSES = (39665, 39679, 39987, 39698, 39700, 39705, 40817)
+    ZERO = {**dict.fromkeys(brc.MECH, 0), "stall_samples": 60, "raz_near_samples": 4}
+    WAY = ("raz_stall_near", "raz_near_samples", "stall_samples")
+    EVER = {"dojo_brc_pool", "dojo_brc_mech"}
+    NEEDED = ("dojo_brc_pool pool=905 ", "dojo_brc_mech")
+    TELLS = ("dojo_brc_pool pool=905 spawned=1 limit=1 entries=39978",
+             "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39994 spawn=1 reason=hit")
+
+    def gates(self, runs):
+        return brc_runs.gates(set_82=runs)
+
+    def clean(self):
+        death = {"t": 219, "name": "b", "opponent": "x", "opponentEntry": 39978, "onBoss": False}
+        rec = record("brc", 0, result="wipe", wipeOpponentEntry=39978, deaths=[death] * 5,
+                     pulls=[{"t": 111, "entry": 39708}, {"t": 200, "entry": 39978}])
+        return [{"record": rec, "log": [*brc_runs.POOLS, brc_runs.mech_line(self.ZERO)]}]
+
+    def short(self):
+        early = self.clean()[0]
+        for name, before in (("C3", "obsidius"), ("C9", "corla"), ("G7", "obsidius")):
+            lost = brc_runs.ended(before)
+            yield name, early, {**lost, "record": record("brc", lost["killed"], bossTimeline=[])}
+
+    def test_a_plan_counter_that_reads_na_is_never_left_out(self):
+        """PM, 2026-12-25: a second instance was open."""
+        early = self.clean()[0]
+        for count in brc.PLAN_COUNTERS:
+            with self.subTest(count=count):
+                self.unread({**early, "log": [*brc_runs.POOLS, brc_runs.mech_line({**self.ZERO, count: "na"})]})
+
+
+del EarlyCase
