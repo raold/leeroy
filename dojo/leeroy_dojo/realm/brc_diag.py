@@ -1458,7 +1458,7 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> Non
 
 def _blank(state: dict, out: Path) -> dict:
     return dict(diagnosis=NOTICE, kind=KIND, format=1, out=str(out), source=state["source"], sql=state["sql"],
-                overlay=state["overlay"], paused=None)
+                overlay=state["overlay"], rows=state.get("rows"), paused=None)
 
 
 def reread(out) -> dict:
