@@ -82,6 +82,7 @@ START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
+GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
 FAULTS_IN_ROW = 2  # plans in a row that never set up a run stop the sets: a systematic fault burns no seeds
 SETUP_FAILED = "setup_failed"  # dungeon-clear's result for a run that ended before its party stood ready (FailSetup)
 # Its stages (DcTestRunJob::StageName), and whether a setup that fails there is a setup fault (PM 2026-12-24): only
@@ -332,6 +333,10 @@ class VoidsUnread(world.WorldError):
     """A guard-void.json that leaves open which attempts were held: any of the run's results may be void."""
 
 
+class WorldEnded(world.WorldError):
+    """The world ended by itself: no stop of the runner's, and no hold of the guard's."""
+
+
 class StimHeld(world.WorldError):
     """The build's last stimulus run is void, or nobody can tell which was the last: no older one stands in, so there
     are none until the stimuli have run again."""
@@ -416,6 +421,32 @@ def _take_voids(out: Path, state: dict) -> list[dict]:
         state["voids"] = taken + runs_held
         state.pop("stopped_early", None)
     return new
+
+
+def _ended_text(end: dict) -> str:
+    return f"the world ended by itself {end['when']}; its last log: {end['log']}"
+
+
+def _unexplained(out: Path, state: dict) -> dict | None:
+    """The run's world that ended by itself with no reason written yet. One whose attempt the guard's file names by now
+    was held, and is dropped."""
+    end = next((end for end in state.get("world_ended", []) if "reason" not in end), None)
+    if end is not None and end["plan"] in voids(out):
+        state["world_ended"].remove(end)
+        return None
+    return end
+
+
+def _explain(out: Path, state: dict, reason: str | None) -> None:
+    """A run whose world ended by itself goes on only by hand, with why it did in a person's words (PM, 2026-12-24)."""
+    end, reason = _unexplained(out, state), (reason or "").strip()
+    if end is None and reason:
+        raise LayoutError("--reason says why a world ended by itself, and no world of this run ended by itself without "
+                          "one")
+    if end is not None and not reason:
+        raise LayoutError(f"{_ended_text(end)}. Find out why; --resume goes on only with --reason \"...\"")
+    if end is not None:
+        end["reason"] = reason
 
 
 def _voided(state: dict) -> list[dict]:
@@ -1044,6 +1075,8 @@ def _failed_setups(state: dict) -> list[dict]:
 def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
     if state.get("stopped_early"):
         report["stopped_early"] = state["stopped_early"]
+    if state.get("world_ended"):
+        report["world_ended"] = state["world_ended"]
     report["faults"] = len(state.get("faults", []))
     report["failed_setups"] = _failed_setups(state)
     report["voids"] = _void_list(table, out, state)
@@ -1113,6 +1146,8 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
                   left=_left(table, state), paused=None, void_error=void_error)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
+    if end := _unexplained(out, state):
+        raise LayoutError(f"{_ended_text(end)}. Find out why; then --resume it with --reason \"...\"")
     if report["left"]:
         void = len(_voided(state))
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
@@ -1166,6 +1201,7 @@ class Sessions:
     def __init__(self, layout, out: Path, state: dict, label: str, log):
         self.layout, self.out, self.state, self.label, self.log = layout, out, state, label, log
         self.live: dict | None = None  # the session whose world is up
+        self.up = False  # its world did start: one that never came up has an error of its own
         self.last_plan: str | None = None  # its last plan, to drain before the next one starts
 
     def end(self) -> None:
@@ -1177,7 +1213,7 @@ class Sessions:
             self.live["native_logs"] = offline.retain_runtime_logs(self.layout, self.out / self.live["name"],
                                                                    self.live["started_at"])
             _save(self.out, self.state)
-            self.live, self.last_plan = None, None
+            self.live, self.last_plan, self.up = None, None, False
 
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
@@ -1190,6 +1226,7 @@ class Sessions:
         _save(self.out, self.state)
         try:
             world.start(self.layout, log=self.log)
+            self.up = True
         finally:  # a world that failed to start still leaves its boot log for G1, if it wrote one since it began
             _keep_boot(self.layout, self.out / session["name"], session)
             _save(self.out, self.state)
@@ -1205,7 +1242,7 @@ class Sessions:
                                + ", ".join(f"class {c}: {n}" for c, n in sorted(short.items())))
 
 
-def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=print) -> dict:
+def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reason=None, log=print) -> dict:
     partial = _partial(table, seeds, only)
     _refuse_mode(table, mode, partial)
     if only and (unknown := [name for name in only if name not in {spec.name for spec in table.specs}]):
@@ -1241,10 +1278,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         state["set_seeds"] = _set_seeds(table)
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
+        _explain(out, state, reason)
         _recover_logs(layout, out, state)
         _settle(layout, out, state, table)
         _save(out, state)
     else:
+        _explain(None, {}, reason)
         if why := _wait_for_stimuli(layout, table, dict(source=source)):
             raise LayoutError(why)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
@@ -1280,6 +1319,23 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         if why := _void_stop(state, new):
             raise world.WorldError(why)
 
+    def by_itself(when, spec, seed, plan=None) -> None:
+        """The world is gone, and the runner did not stop it. If the guard names the attempt, maybe a moment after, the
+        sets go on in a new world; with no plan known, any attempt it had not named before. Else they stop here (PM,
+        2026-12-24). It is kept before the guard's file is read: a file nobody can read, or a runner killed in the wait,
+        leaves it to be explained."""
+        name = sessions.live["name"]
+        end = dict(when=when, set=spec.name, seed=seed, plan=plan, session=name, log=str(out / name / "Server.log"))
+        state.setdefault("world_ended", []).append(end)
+        _save(out, state)
+        time.sleep(GUARD_WAIT_S)
+        held = voids(out)
+        if plan not in held and (plan or held.keys() <= {void["plan"] for void in _voided(state)}):
+            raise WorldEnded(_ended_text(end))
+        state["world_ended"].remove(end)
+        _save(out, state)
+        sessions.end()
+
     def planned(spec, seed) -> dict:
         return {} if table.variants is None else dict(variant=table.variants(spec, seed))
 
@@ -1301,15 +1357,16 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             log(f"{label}: cleared the pending force")
 
     faults_in_row = 0
+    spec = seed = None
     try:
         while True:
             take_voids()
+            if sessions.live is not None and not world.running(layout):
+                log(f"{table.label} sets: the world went down between runs")
+                by_itself(f"after set {spec.name} seed {seed}", spec, seed, sessions.last_plan)
             if (at := next_seed()) is None:
                 break
             spec, seed = at
-            if sessions.live is not None and not world.running(layout):
-                log(f"{table.label} sets: the world went down between runs")
-                sessions.end()
             if sessions.last_plan is not None:
                 _drain(layout, sessions.last_plan)
             _stop_early(table, out, state,
@@ -1366,7 +1423,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                     if table.variants is not None:  # a new world holds no force
                         kept.setdefault("force", "world down")
                         _save(out, state)
-                    sessions.end()
+                    by_itself(f"before set {spec.name} seed {seed} launched", spec, seed, cut["plan"])
                     continue
                 if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                     report["paused"] = stopped
@@ -1380,17 +1437,29 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             _save(out, state)
             if gone:
                 log(f"{table.label} set {spec.name} seed {seed}: the world went down under the run")
-                sessions.end()
+                by_itself(f"under set {spec.name} seed {seed}", spec, seed, entry["plan"])
                 continue
             if setup_failure(entry["record"]):  # lost, and its record can't show whether an instance took the force
                 clear_force(spec, seed, entry)
             if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                 report["paused"] = stopped
                 break
+        if sessions.up and not world.running(layout):  # a pause is no answer to that
+            by_itself(f"after set {spec.name} seed {seed}", spec, seed, sessions.last_plan)
     except VoidsUnread as error:  # nothing more starts, and no gate gives a verdict
         report["void_error"] = str(error)
+    except WorldEnded as error:
+        report.update(error=str(error), paused=None)  # a plain resume would be refused
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
+        if sessions.up and not world.running(layout):  # it died under one of the runner's commands
+            last = state["inflight"] or next((r for r in reversed(state["runs"]) if "pending" in r), {})
+            try:
+                by_itself(f"at set {spec.name} seed {seed}", spec, seed, last.get("plan"))
+            except WorldEnded as ended:
+                report["error"] = f"{ended} ({report['error']})"
+            except VoidsUnread as unread:
+                report["void_error"] = str(unread)
     finally:
         try:
             sessions.end()

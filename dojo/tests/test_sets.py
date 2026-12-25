@@ -4,6 +4,7 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 
 import argparse
 import dataclasses
+import io
 import json
 import os
 import socket
@@ -4569,8 +4570,9 @@ class CliTest(unittest.TestCase):
         for argv in ((), ("--judge", "D")):
             with self.subTest(argv=argv), patch.object(cli, "load", return_value="layout"), \
                     patch.object(sets, "run") as run, patch.object(sets, "rejudge") as rejudge, \
-                    self.assertRaisesRegex(LayoutError, "--reason goes with --resume"):
-                cli.run(self.parse("--dungeon", "brc", "--reason", "why", *argv))
+                    patch("sys.stderr", new_callable=io.StringIO) as said:
+                self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--reason", "why", *argv)), 1)
+            self.assertIn("--reason goes with --resume", said.getvalue())
             self.assertFalse(run.called or rejudge.called)
 
     def test_an_unknown_mode_or_one_beside_judge_or_seeds_is_refused_by_the_parser(self):
