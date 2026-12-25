@@ -265,7 +265,9 @@ WRITES = {
     "Pulled": ("bool const engaged = FoughtFrom() != 0; "
                "if (!engaged && !forced && clock.Ms() >= ForceAfterMs) { forced = true; "
                "(wiped ? forcedReturn : forcedPull) = true;",),
-    "Engage": ("if (First()) clock.Begin(elapsed); else clock.Tick(elapsed);", "pulled = true;",
+    "Engage": ("if (First()) clock.Begin(elapsed); else clock.Tick(elapsed);",
+               'if (clock.GivenUp(EngageWaitMs)) Lost(boss->IsEngaged() ? "boss_fights_unseen" : "boss_no_engage"); '
+               "return; } pulled = true;",
                'if (Current().step == S::Step::QuickKill) Phase("kill"); else if (Current().step == S::Step::Wipe && '
                '!wiped) Phase("hold"); else Phase("blow");'),
     "Blow": ('if (!Fighting(boss)) { Lost("boss_left_before_blow"); return; } Unit::Kill(player, boss);',
@@ -417,8 +419,9 @@ READERS = {
 ENDS = {
     "StepDone": "Step(true); ++index; Begin();",
     "StepOver": "Step(false); ++index; Begin();",
-    "Owed": "S::Step const step = Current().step; if (step == S::Step::Wipe) return pulled; "
-            'if (why == "fixture_died") return false; if (start.kind == S::Kind::Restart) return instance != 0; '
+    "Owed": "S::Step const step = Current().step; if (step == S::Step::Wipe) "
+            'return pulled || why == "boss_fights_unseen"; if (why == "fixture_died") return false; '
+            "if (start.kind == S::Kind::Restart) return instance != 0; "
             "if (start.kind == S::Kind::Followers) return follow.has_value(); return placed;",
     "OwedLine": "switch (start.kind) { case S::Kind::Wipe: WipeLine(false); break; case S::Kind::Restart: "
                 "RestartLine(); break; case S::Kind::Followers: FollowersLine(); break; case S::Kind::Box: "
@@ -624,12 +627,14 @@ class NativeStimulusTest(unittest.TestCase):
 
     def test_whatever_ends_a_stimulus_after_its_setup_writes_its_line(self):
         """Rule B: na for what never happened, and that na fails. Before the setup is over it is the stimulus's own
-        fault: the step's timeout and no line. A dead fixture is that too, but at S1-S3, where its death is the wipe."""
+        fault: the step's timeout and no line. A dead fixture is that too, but at S1-S3, where its death is the wipe. A
+        boss who fights without his instance knowing is at fault himself, so there his line is owed; one who doesn't
+        fight at all, even when forced, may be the fixture's fault."""
         lost = self.method("Lost")
         self.ordered(lost, "if (!stepWritten)", "Step(false);", "if (!Owed(why))", "Fail(why);", "return;",
                      "OwedLine();", 'Phase("cleanup");')
         owed = self.method("Owed")
-        self.ordered(owed, "S::Step::Wipe", "return pulled;", '"fixture_died"', "return false;")
+        self.ordered(owed, "S::Step::Wipe", "return pulled ", '"fixture_died"', "return false;")
         self.assertIn("follow.has_value()", owed)
         self.assertIn("return placed;", owed)
         lines = self.method("OwedLine")
