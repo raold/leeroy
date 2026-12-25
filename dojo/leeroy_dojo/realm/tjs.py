@@ -480,7 +480,10 @@ KILL_FIELDS = {
             "touch_dispels", "figments_expected", "figments_made", "figments_wrong")}
 LAST_PULL = {"mari": ("waters", "burst", "water4_to_burst_ms", "burst_end_to_bubble_gone_ms"),
              "liu": ("lethal_to_breath_ms", "lethal_seen", "breath_to_done_ms")}
-SHA_PULLS = ("touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits")  # every Sha pull's
+# What the mech line counts over every pull of the boss, not only the kill.
+MARI_PULLS = ("bubble_stuck_pulls", "bubble_gone_seen", "waters_ticks", "waters_hits", "waters_hits_dry",
+              "waters_hits_unknown")
+SHA_PULLS = ("touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits")
 BEHIND_DOORS = ("twin_opened", "exits_opened", "kill17_ms", "liu_summoned")  # Mari's and Lorewalker's DONE open them
 _NA = {name for names in KILL_FIELDS.values() for name in names}
 MECH = {name: f"{kind}|na" if name in _NA else kind for name, kind in MECH_FIELDS}
@@ -1119,7 +1122,7 @@ def _doors(stim: dict[str, Gate]):
                     and _m(p, "exits_after_ms") <= DOOR_MS and _m(p, "doors_early") == 0)
         return [
             _every_read(runs, u, (lambda p: unsampled(p, "mari") and not _fought(p, "mari", "liu", "sha")
-                                  and not _counted_any(p, BEHIND_DOORS), "no Mari pull"),
+                                  and not _counted_any(p, MARI_PULLS + BEHIND_DOORS), "no Mari pull"),
                         ((lambda p: unsampled(p, "mari") and "mari" in p.engaged,
                           "door 213545 never loaded in Mari's fight"),
                          (lambda p: unsampled(p, "mari") and "mari" not in p.engaged,
@@ -1267,8 +1270,8 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
 def _waters(runs: list[_Parsed], unread: list[_Parsed]):
     """A run with a hit on a floor the observer could not find, and none on dry floor, is unread and named (r1 M3). One
     that ended before Mari never met her waters and is left out (rule E)."""
-    gone = [p for p in runs if not _fought(p, "mari", "liu", "sha") and not _counted_any(p, BEHIND_DOORS)
-            and not _counted_any(p, ("waters_ticks", "waters_hits", "waters_hits_dry", "waters_hits_unknown"))]
+    gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
+            and not _counted_any(p, MARI_PULLS + BEHIND_DOORS)]
     blind = [p for p in runs if _m(p, "waters_hits_unknown") > 0 and _m(p, "waters_hits_dry") == 0]
     out = {id(p) for p in gone + blind}
     verdict, detail = _floored_every([p for p in runs if id(p) not in out], len(unread) + len(blind),
