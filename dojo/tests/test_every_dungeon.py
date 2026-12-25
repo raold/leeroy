@@ -705,6 +705,48 @@ class LoopReaderTest(unittest.TestCase):
         self.assertEqual(run_on(own + heir % ("a", first)), ["BaseAI"])
         self.assertEqual(run_on(own), [])
 
+    def test_an_heir_that_hands_the_rest_on_to_its_base_casts_what_the_base_casts(self):
+        base = ("struct BaseAI : public ScriptedAI { void UpdateAI(uint32) override { while (uint32 eventId = "
+                "events.ExecuteEvent()) OnTimer(eventId); } virtual void OnTimer(uint32 eventId) { if (eventId == "
+                "EVENT_C) DoCastSelf(SPELL_C); } };")
+        heir = ("struct npc_a : public BaseAI { void OnTimer(uint32 eventId) override { switch (eventId) { "
+                "case EVENT_A: DoCastVictim(SPELL_A); break; default: %s } } };")
+        self.assertEqual(run_on(base + heir % "break;"), [])
+        self.assertEqual(run_on(base + heir % "BaseAI::OnTimer(eventId); break;"), ["BaseAI"])
+
+    def test_a_loop_of_a_class_declared_in_a_header_is_read(self):
+        source = "void npc_%s::UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent()) OnTimer(eventId); } "
+        source += "void npc_%s::OnTimer(uint32 eventId) { switch (eventId) { %s } } "
+        self.assertEqual(run_on(source % ("one", "one", self.TWO)), ["npc_one"])
+        self.assertEqual(run_on(source % ("one", "one", "") + source % ("two", "two", self.TWO)), ["npc_two"])
+
+    def test_a_loop_under_a_condition_that_names_another_class_is_its_own_creature_s(self):
+        loop = "if (Rules::Due(diff)) { while (uint32 eventId = events.ExecuteEvent()) OnTimer(eventId); }"
+        timer = f"OnTimer(uint32 eventId) {{ switch (eventId) {{ {self.TWO} }} }}"
+        inside = f"struct npc_one {{ void UpdateAI(uint32 diff) {{ {loop} }} void {timer} }};"
+        self.assertEqual(run_on(inside), ["npc_one"])
+        outside = f"void npc_one::UpdateAI(uint32 diff) {{ {loop} }} void npc_one::{timer}"
+        self.assertEqual(run_on("struct npc_one { void UpdateAI(uint32); void OnTimer(uint32); }; " + outside),
+                         ["npc_one"])
+
+    def test_a_handler_asked_in_a_condition_is_followed(self):
+        events = "case EVENT_A: Strike(); return true; case EVENT_B: Strike(); return true;"
+        source = ("struct npc_one { void UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent()) { "
+                  "if (OnTimer(eventId)) return; } } "
+                  f"bool OnTimer(uint32 eventId) {{ switch (eventId) {{ {events} }} }} "
+                  "void Strike() { DoCastSelf(SPELL_A); } };")
+        self.assertEqual(run_on(source), ["npc_one"])
+
+    def test_a_look_in_a_branch_or_after_the_draw_is_none(self):
+        look = self.LOOKS[0]
+        for ahead in (f"if (_phase == 7) {{ {look} }}", f"if (_phase == 7) {look}",
+                      f"if (_flying) Land(); else {look}"):
+            self.assertEqual(run_on(self.loop(self.TWO, ahead, look)), ["npc_one"], ahead)
+        self.assertEqual(run_on(self.loop(self.TWO, f"if (_phase == 7) {{ Land(); }} {look}", look)), [])
+        self.assertEqual(run_on(self.loop(self.TWO, look, f"if (_phase == 7) {look}")), ["npc_one"])
+        spent = "(eventId = events.ExecuteEvent()) && !me->HasUnitState(UNIT_STATE_CASTING)"
+        self.assertEqual(run_on(self.loop(self.TWO, head=spent)), ["npc_one"])
+
     def test_a_cast_under_no_event_of_its_own_is_every_events(self):
         source = """struct npc_two { void UpdateAI(uint32) { while (uint32 eventId = events.ExecuteEvent())
                     me->CastSpell(me, spells[eventId], false); } };"""
@@ -737,6 +779,11 @@ def held_maps(patches) -> set[int]:
     return {int(n) for n in re.findall(r"\d+", lists[-1])} if lists else set()
 
 
+def late_reads(source: str, boss: str) -> list[str]:
+    """The fields of a judge that are read some seconds after this boss's kill, by their names."""
+    return re.findall(rf"\b\w+_\d+s_{boss}\b", source)
+
+
 class LastKillTest(unittest.TestCase):
     def test_a_judge_that_reads_after_the_last_kill_has_its_map_held(self):
         held = held_maps(path.read_text(encoding="utf-8") for path in sorted(CLEAR_PATCHES.glob("*.patch")))
@@ -745,13 +792,19 @@ class LastKillTest(unittest.TestCase):
             with self.subTest(name):
                 module = importlib.import_module(f"leeroy_dojo.realm.{name}")
                 source = (REALM / f"{name}.py").read_text(encoding="utf-8")
-                late = re.findall(rf"\b\w+_\d+s_{module.BOSSES[-1]}\b", source)
+                late = late_reads(source, module.BOSSES[-1])
                 if name in NOTHING_AFTER:
                     self.assertEqual(late, [], "read seconds after the last boss's kill")
                     self.assertNotIn(getattr(module, "MAP", None), held, "needs no entry here")
                 else:
                     self.assertIn(module.MAP, held, "dungeon-clear ends its runs on the last kill")
         self.assertEqual(set(NOTHING_AFTER) - on_disk(), set(), "no such judge")
+
+    def test_a_late_reading_is_known_however_its_name_is_written(self):
+        for name in ('"summons_alive_5s_sha"', 'f"summons_alive_5s_{b}"', '"sha_alive_5s"', 'f"{boss}_alive_10s"'):
+            self.assertEqual(len(late_reads(f"key = {name}", "sha")), 1, name)
+        for name in ('"summons_alive_5s_mari"', '"mari_alive_5s"', '"sha_kill_ms"', '"sharp_alive_5s"'):
+            self.assertEqual(late_reads(f"key = {name}", "sha"), [], name)
 
     def test_the_last_patch_that_sets_the_list_counts(self):
         first = "+    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };\n"
