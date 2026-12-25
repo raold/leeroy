@@ -28,17 +28,19 @@ SERIES = """diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
 --- /dev/null
 +++ b/src/Test/TestRunner.cpp
 """
-# Notes each call, and answers like clang: an #error it reaches, a line with BAD, a line with WARN.
-COMPILER = """import re, sys
+# Notes each call, and answers like clang to an #error it reaches, a line with BAD, WARN or CRASH.
+COMPILER = """import re, sys, tempfile
 args = sys.argv[1:]
 source = next(a for a in args if a.endswith(".cpp"))
 text = open(source, encoding="utf-8").read()
-with open(LOG, "a", encoding="utf-8") as log:
-    log.write(" ".join(args) + "\\n")
-code = 0
+with tempfile.NamedTemporaryFile("w", dir=LOG, delete=False, encoding="utf-8") as log:  # one each: they run at once
+    log.write(" ".join(args))
+code = 3 if "CRASH" in text else 0
 if "#error" in text and all(f"-D{n}=1" in args for n in re.findall("DOJO_[A-Z_]+", text)):
     print(f"{source}:2:2: error: " + re.search("#error (.*)", text)[1], file=sys.stderr)
     code = BROKEN
+if "QUIET" in text:
+    print(f"{source}:3:5: error: said without an exit code", file=sys.stderr)
 for number, line in enumerate(text.splitlines(), 1):
     if "BAD" in line:
         print(f"{source}:{number}:5: error: no member named 'BAD'", file=sys.stderr)
@@ -58,9 +60,9 @@ class Case(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         self.core, self.build, self.series = self.root / "core", self.root / "build", self.root / "series"
-        self.log = self.root / "calls.log"
+        self.calls = self.root / "calls"
         self.entries = {}
-        for folder in (self.build, self.series):
+        for folder in (self.build, self.series, self.calls):
             folder.mkdir()
         (self.series / "0001-hook.patch").write_text(SERIES, encoding="utf-8")
         self.compiler(1)
@@ -79,7 +81,7 @@ class Case(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.root / "summary.md")}))
 
     def compiler(self, broken):
-        text = COMPILER.replace("LOG", repr(str(self.log))).replace("BROKEN", str(broken))
+        text = COMPILER.replace("LOG", repr(str(self.calls))).replace("BROKEN", str(broken))
         (self.root / "cc.py").write_text(text, encoding="utf-8")
 
     def source(self, name, text, switches=()):
@@ -97,11 +99,13 @@ class Case(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = dojo_syntax.main([str(self.core), str(self.build), str(self.series)])
-        self.calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return code, out.getvalue()
 
+    def called(self):
+        return [call.read_text(encoding="utf-8").split() for call in self.calls.iterdir()]
+
     def compiled(self):
-        return sorted(Path(a).name for c in self.calls for a in c.split() if a.endswith(".cpp") and "/modules/" in a)
+        return sorted(Path(a).name for call in self.called() for a in call if a.endswith(".cpp") and "/modules/" in a)
 
 
 CHOSEN = ["DojoRaid.cpp", "DojoReset.cpp", "HazardJob.cpp", "LeeroyIntegrations.cpp", "PlayerbotAI.cpp"]
@@ -113,9 +117,9 @@ class Check(Case):
         self.assertEqual(self.compiled(), CHOSEN)
         self.assertEqual(code, 0, out)
         self.assertIn("5 of 5 files", out)
-        for call in self.calls:
-            with self.subTest(call=call):
-                words = call.split()
+        self.assertEqual(len(self.called()), 6)  # and the control file
+        for words in self.called():
+            with self.subTest(call=words):
                 self.assertIn("-fsyntax-only", words)
                 self.assertNotIn("-c", words)
                 self.assertNotIn("-o", words)
@@ -130,11 +134,16 @@ class Check(Case):
         self.assertEqual(self.compiled(), CHOSEN)  # the others are still read
 
     def test_a_compiler_that_fails_without_a_word_fails(self):
-        self.entries[RUNTIME + "DojoReset.cpp"]["command"] = shlex.join(
-            [Path(sys.executable).as_posix(), "-c", "import sys; sys.exit(3)"])
+        self.source(RUNTIME + "DojoReset.cpp", "#if DOJO_TRAINING_BUILD\nCRASH\n#endif\n", ON[:1])
         code, out = self.run_it()
         self.assertEqual(code, 1)
-        self.assertIn("DojoReset.cpp", out)
+        self.assertIn("DojoReset.cpp: exit code 3", out)
+        self.assertIn("4 of 5 files", out)
+
+    def test_an_error_said_with_exit_code_0_fails(self):
+        self.source(RUNTIME + "DojoRaid.cpp", GUARD + "QUIET\n", ON)
+        code, out = self.run_it()
+        self.assertEqual(code, 1)
         self.assertIn("4 of 5 files", out)
 
     def test_warnings_are_counted_once_each_and_do_not_fail(self):
@@ -179,6 +188,12 @@ class NeverGreenAndEmpty(Case):
 
     def test_a_compiler_that_reports_nothing(self):
         self.compiler(0)
+        self.refused("control file")
+
+    def test_a_compiler_that_refuses_the_control_file_for_another_reason(self):
+        text = (self.root / "cc.py").read_text(encoding="utf-8")
+        (self.root / "cc.py").write_text(text.replace('re.search("#error (.*)", text)[1]', "'no such flag'"),
+                                         encoding="utf-8")
         self.refused("control file")
 
     def test_a_missing_compile_command_list(self):

@@ -5,15 +5,16 @@ name: build
 # the live server runs: mod-leeroy with all three integrations on (patched
 # mod-ollama-chat, patched mod-dungeon-clear, mod-transmog) and mod-dojo's disabled
 # variant, then builds and runs dungeon-clear's gtest suites, upstream's and its
-# local patches'. PCH is off so ccache can carry most of the work between runs.
+# local patches'. Last, it checks mod-dojo's training variant for compile errors (scripts/ci/dojo_syntax.py).
+# PCH is off so ccache can carry most of the work between runs.
 # Not a required check: it is path-filtered and a cold build takes over an hour.
 
 on:
   pull_request:
-    paths: ['patches/**', 'modules/**', '.github/workflows/build.yml']
+    paths: ['patches/**', 'modules/**', '.github/workflows/build.yml', 'scripts/ci/dojo_syntax.py']
   push:
     branches: [main]
-    paths: ['patches/**', 'modules/**', '.github/workflows/build.yml']
+    paths: ['patches/**', 'modules/**', '.github/workflows/build.yml', 'scripts/ci/dojo_syntax.py']
   schedule:
     - cron: '41 7 * * 0'
   workflow_dispatch:
@@ -155,6 +156,7 @@ jobs:
           echo "all ${#tests[@]} playerbots test programs passed"
 
       - name: Configure
+        id: configure
         shell: bash
         run: >
           cmake -S core -B build
@@ -198,6 +200,26 @@ jobs:
           # the pin and at upstream's tip dced92d, and none of patches/mod-dungeon-clear touches Pit of Saron.
           ./build/dungeon_clear_tests --gtest_brief=1 \
             --gtest_filter='*:-PitOfSaronRouteProbe.TheArmStagingPointIsClearOfGateOne'
+
+      # The build above leaves mod-dojo's training switches off, so its Runtime files are nearly empty there. These two
+      # steps configure the dojo's own core (its module set and its playerbots series; nothing above needs the old state
+      # any more) and compile what only a dojo build compiles, for errors only. They run after a failed build too. It
+      # can't see Windows macros or linker errors: a dojo build still starts with the MSVC syntax check.
+      - name: Configure the dojo's training build
+        id: dojo
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
+        run: |
+          rm -rf core/modules/mod-ollama-chat core/modules/mod-transmog
+          git -C core/modules/mod-playerbots -c user.name=leeroy-ci -c user.email=ci@invalid \
+            am --3way "$GITHUB_WORKSPACE"/leeroy/patches/dojo/mod-playerbots/*.patch
+          cmake -S core -B build-dojo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_COREPCH=0 -DUSE_SCRIPTPCH=0 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DAC_ENABLE_DOJO=ON -DAC_DOJO_RAID_ACCEPTANCE=ON -DAC_DOJO_OFFLINE_ACCEPTANCE=ON
+
+      - name: Check the dojo's training code for compile errors
+        if: ${{ !cancelled() && steps.dojo.outcome == 'success' }}
+        run: python3 leeroy/scripts/ci/dojo_syntax.py core build-dojo leeroy/patches/dojo/mod-playerbots
 
       - name: ccache stats
         if: always()
