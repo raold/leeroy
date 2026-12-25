@@ -203,7 +203,9 @@ void OpenRun(Map* map)
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance));
+    InstanceScript* script = ScriptOf(map);
+    runs.emplace(instance, Run(instance)).first->second.Baseline(States(script),
+        script ? script->GetData(Id::ProgressData) : 0, Now());
     trash.emplace(instance, TrashWatch(instance, Now()));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance) });
