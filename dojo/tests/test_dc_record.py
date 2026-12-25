@@ -30,6 +30,12 @@ def naming(entry, killed, dungeon):
                 {"t": 60, **OBJECTIVE}, {"t": 900, "entry": entry, "name": "x", "via": "mask"}])))
 
 
+def death(pull=0, boss="none", killer=39978, alive=4):
+    """A Blackrock run's line of a member's death. Its defaults are a death to the trash before Rom'ogg."""
+    return (f"dojo_brc_death instance=7 pull={pull} boss={boss} at_ms=-1 player=13 role=d killer={killer} blow=none "
+            f"blow_dmg=0 overkill=0 taken5=none heal5=0 alive={alive}")
+
+
 class ThroneTraceTest(unittest.TestCase):
     """C2 and C3 leave a run out that never got to the defense system or the fourth sentry."""
     # Ulthok, a sentry, Ghur'sha, Erunak; Ozumat and the adds that only he summons; and those before the first step.
@@ -271,16 +277,22 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
     EVER = {"dojo_brc_pool", "dojo_brc_mech"}
     NEEDED = ("dojo_brc_pool pool=905 ", "dojo_brc_mech")
     TELLS = ("dojo_brc_pool pool=905 spawned=1 limit=1 entries=39978",
-             "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39994 spawn=1 reason=hit")
+             "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39994 spawn=1 reason=hit",
+             "dojo_brc_flat spell=76561 amount=4000", "dojo_brc_flat spell=76478", "dojo_brc_flat spell=76478 amount=",
+             "dojo_brc_flat spell=764780 amount=750", death(pull=1), death().rsplit(" ", 1)[0], death(boss="romogg"),
+             *(death(killer=x) for x in (39665, 39679, 39987, 39698, 39700, 39705, 40817)))
 
     def gates(self, runs):
         return brc_runs.gates(set_82=runs)
 
     def clean(self):
-        death = {"t": 219, "name": "b", "opponent": "x", "opponentEntry": 39978, "onBoss": False}
-        rec = record("brc", 0, result="wipe", wipeOpponentEntry=39978, deaths=[death] * 5,
+        died = {"t": 219, "name": "b", "opponent": "x", "opponentEntry": 39978, "onBoss": False}
+        rec = record("brc", 0, result="wipe", wipeOpponentEntry=39978, deaths=[died] * 5,
                      pulls=[{"t": 111, "entry": 39708}, {"t": 200, "entry": 39978}])
-        return [{"record": rec, "log": [*brc_runs.POOLS, brc_runs.mech_line(self.ZERO)]}]
+        mech = brc_runs.mech_line(self.ZERO)
+        trash = ["dojo_brc_flat spell=76478 amount=750", "dojo_brc_flat spell=76512 amount=745",
+                 "dojo_brc_flat spell=77568 amount=-500", *(death(alive=i) for i in range(5))]
+        return [{"record": rec, "log": [*brc_runs.POOLS, *more, mech]} for more in ((), trash)]
 
     def short(self):
         early = self.clean()[0]
