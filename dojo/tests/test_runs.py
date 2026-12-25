@@ -184,7 +184,9 @@ class HarnessKillTest(unittest.TestCase):
                            "cut inside the state": whole[:whole.index("strike") + 3],
                            "an unknown state": killat(78, "sleeping"), "glued to a line's end": "pool=900" + whole,
                            "a line glued to it": whole.replace("dojo_killat ", "dojo_killatdojo_brc_pool "),
-                           "two of them": whole + " " + killat(7), "nothing but the word": "x_dojo_killat"}.items():
+                           "two of them": whole + " " + killat(7), "nothing but the word": "x_dojo_killat",
+                           "a second one torn at once": whole + " dojo_killat", "glued so": whole + "dojo_killat",
+                           "torn after its map": whole + " dojo_killat map=643"}.items():
             with self.subTest(name):
                 for run, instance in zip(self.paired([*tott_span(7), line, *tott_span(8)]), (7, 8)):
                     self.assert_struck(run, instance)
