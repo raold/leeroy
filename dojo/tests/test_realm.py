@@ -927,6 +927,22 @@ class ExeConfigsTest(unittest.TestCase):
             provision.link_exe_configs(live, log=lambda _: None)
         self.assertFalse((live.bin / "configs").exists())
 
+    def test_a_worldserver_that_ends_while_it_starts_is_told_from_one_that_only_takes_too_long(self):
+        self.lay.bin.mkdir(parents=True)
+        (self.lay.bin / "worldserver.exe").write_bytes(b"staged")
+        for alive, timeout, kind, says in ((False, 900, "StartExited", "exited during start"),
+                                           (True, 0, "WorldError", "did not open RA")):
+            with self.subTest(alive=alive), mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                    mock.patch.object(world.fggame, "watch", return_value=None), \
+                    mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
+                    mock.patch.object(mysql, "spawn_detached", return_value=4242), \
+                    mock.patch.object(mysql, "port_listening", return_value=False), \
+                    mock.patch.object(mysql, "pid_alive", return_value=alive):
+                with self.assertRaisesRegex(world.WorldError, says) as caught:
+                    world.start(self.lay, timeout=timeout, log=lambda _: None)
+                self.assertEqual(type(caught.exception).__name__, kind)
+        unlink_dir(self.link)
+
     def test_world_start_and_dry_run_link_before_the_worldserver_runs(self):
         self.lay.bin.mkdir(parents=True)
         (self.lay.bin / "worldserver.exe").write_bytes(b"staged")
