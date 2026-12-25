@@ -1,0 +1,77 @@
+From 3830ce4c430cc87c5e6f802493e35f9434246bcd Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:16:07 -0500
+Subject: [PATCH] Write a run's rest settings into its record
+
+Only the field and its tests; nothing writes it yet.
+---
+ src/TestRun/DcTestRunRecord.h | 14 ++++++++++++++
+ t/TestTestRunRecord.cpp       | 16 ++++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/src/TestRun/DcTestRunRecord.h b/src/TestRun/DcTestRunRecord.h
+index 971e98f..c0211e1 100644
+--- a/src/TestRun/DcTestRunRecord.h
++++ b/src/TestRun/DcTestRunRecord.h
+@@ -7,6 +7,7 @@
+ #define _PLAYERBOT_DCTESTRUNRECORD_H
+ 
+ #include <cstdint>
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -129,6 +130,16 @@ namespace DcTestRunRecord
+         bool wipedHere = false;           // the run ended while this pull was open
+     };
+ 
++    // How the party rests between fights, as the run's tank really had it when the run began: read through DcSettings,
++    // so from the config the world runs on and any override for this run. A config file alone says only what was asked
++    // for. The pause grace the run really used is in `watchdog` already.
++    struct RestSettings
++    {
++        std::uint32_t restManaPct = 0;
++        std::uint32_t restHealthPct = 0;
++        bool smartRest = false;
++    };
++
+     struct Record
+     {
+         // 3: added diag (full failure snapshot) + stallAtEnd/phaseAtEnd
+@@ -218,6 +229,9 @@ namespace DcTestRunRecord
+         std::uint32_t finalMap = 0;
+         float finalX = 0.f, finalY = 0.f, finalZ = 0.f;
+         std::uint32_t pauseGraceS = 0, stallGraceS = 0, noProgressS = 0, overallS = 0;
++        // Written as `settings`, null for a run that never began. No new schema number, which is upstream's to give: a
++        // record without the key is from before it.
++        std::optional<RestSettings> settings;
+         std::string setupStage;   // non-empty only for setup_failed:* records
+ 
+         // The stall reason and phase token as they stood when the run ended.
+diff --git a/t/TestTestRunRecord.cpp b/t/TestTestRunRecord.cpp
+index f6da713..60f288a 100644
+--- a/t/TestTestRunRecord.cpp
++++ b/t/TestTestRunRecord.cpp
+@@ -126,6 +126,22 @@ TEST(DcTestRunRecordTest, WipeFieldsAreAlwaysPresentAndDefaultEmpty)
+     EXPECT_NE(line.find("\"wipeOpponent\":\"\""), std::string::npos);
+ }
+ 
++TEST(DcTestRunRecordTest, RestSettingsSerializeAsTheyApplied)
++{
++    Record r = SampleRecord();
++    r.settings = { 65, 85, true };
++    EXPECT_EQ(Count(ToJsonl(r), "\"settings\":{\"restManaPct\":65,\"restHealthPct\":85,\"smartRest\":true}"), 1u);
++
++    r.settings = { 0, 0, false };
++    EXPECT_EQ(Count(ToJsonl(r), "\"settings\":{\"restManaPct\":0,\"restHealthPct\":0,\"smartRest\":false}"), 1u);
++}
++
++// 0 is a real value (inherit playerbots' own), so a run that never began must not write it.
++TEST(DcTestRunRecordTest, ARunThatNeverBeganHasNoRestSettings)
++{
++    EXPECT_EQ(Count(ToJsonl(SampleRecord()), "\"settings\":null"), 1u);
++}
++
+ // ---- death log + roster ----------------------------------------------------------
+ 
+ TEST(DcTestRunRecordTest, DeathsSerializeWhoDiedAndToWhat)

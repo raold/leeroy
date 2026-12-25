@@ -113,7 +113,8 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(sorted(traced), sorted(gate))
         added = {name: sorted(set(traced[name]) - set(gate[name])) for name in traced}
         self.assertEqual(added, {"worldserver.conf": ["Logger.playerbots"],
-                                 "modules/playerbots.conf": ["Playerbots.LogInGroupOnly"]})
+                                 "modules/playerbots.conf": ["Playerbots.LogInGroupOnly"],
+                                 "modules/mod_dungeon_clear.conf": []})
         for name, keys in gate.items():
             for key, entry in keys.items():
                 self.assertEqual(traced[name][key], entry, f"{name} {key}")
@@ -146,7 +147,7 @@ class PullTraceOverlayTest(unittest.TestCase):
         self.assertEqual(sorted(pulled), sorted(gate))
         added = {name: sorted(set(pulled[name]) - set(gate[name])) for name in pulled}
         self.assertEqual(added, {"worldserver.conf": ["Appender.DungeonClear", "Logger.playerbots.dungeonclear.pull"],
-                                 "modules/playerbots.conf": []})
+                                 "modules/playerbots.conf": [], "modules/mod_dungeon_clear.conf": []})
         for name, keys in gate.items():
             for key, entry in keys.items():
                 self.assertEqual(pulled[name][key], entry, f"{name} {key}")

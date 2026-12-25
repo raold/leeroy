@@ -363,11 +363,12 @@ class RulesTest(unittest.TestCase):
             self.assertIn("Errors", routes.split(), logger)
         self.assertNotIn("Logger.sql.sql", world)
 
-    def test_the_dungeon_gate_overlay_changes_only_the_cap_the_pool_and_g1_s_logging(self):
+    def test_the_dungeon_gate_overlay_changes_only_the_cap_the_pool_g1_s_logging_and_the_rest(self):
         """brc-dojo-gate D1, D3 and 2c (2026-12-22), shared with Throne of the Tides' gate: the sets run `.dc test plan`
         at live's cap 90, dungeon-clear draws each party from playerbots' add-class pool, and G1's warnings go to
-        Errors.log; nothing else changes. It names no mod_leeroy.conf, so mod-leeroy stays off and both dungeons'
-        stimuli (`realm brc-stim`, `realm tott-stim`) run under the same overlay."""
+        Errors.log. Since 2026-12-25 03:08 its groups drink up to 65 % mana. Nothing else changes. It names no
+        mod_leeroy.conf, so mod-leeroy stays off and both dungeons' stimuli (`realm brc-stim`, `realm tott-stim`) run
+        under the same overlay."""
         base = conf.load_rules(RULES)
         gate = conf.load_rules(RULES, "dungeon-gate")
         self.assertEqual(gate["worldserver.conf"].training["MaxPlayerLevel"], "90")
@@ -382,7 +383,8 @@ class RulesTest(unittest.TestCase):
             changed = {k for k in set(b.training) | set(after.training) if b.training.get(k) != after.training.get(k)}
             changed |= set(b.ordinary) - set(after.ordinary)
             self.assertEqual(changed, expected.get(name, set()), name)
-        self.assertEqual(conf.overlay_extras(RULES, "dungeon-gate"), {})
+        self.assertEqual(conf.overlay_extras(RULES, "dungeon-gate"),
+                         {"modules/mod_dungeon_clear.conf": {"DungeonClear.RestManaPct": "65"}})
 
     def test_pve_corpse_reclaim_delay_is_live_s_and_the_stock_one_is_refused(self):
         """Core #28716 holds a rez accept for the corpse-reclaim delay; the dojo runs live's PvE 0 so a rez gate sees

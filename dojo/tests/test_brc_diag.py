@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc_diag, cli, gear, sets
+from leeroy_dojo.realm import brc_diag, cli, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
 
@@ -1537,6 +1537,7 @@ class FakeRealm:
         self.follow_waits = False  # the tank never comes past the landing
         self.follow_line = PASS  # how the follower's walk ends
         self.pinned = False  # the check ends with its party
+        self.rested = {}  # a plan's record fields when its run rested otherwise than registered
         self.patrols = {}  # (token, seed): a named mob joins his first pull, "joins", its line is "torn", or "both"
 
     def boot(self):
@@ -1663,7 +1664,9 @@ class FakeRealm:
         if p["instance"]:
             self.test.log("Server.log", made(MECH, instance=p["instance"]))
         found = record(plan, **{"instance": p["instance"], "seed": p["seed"], "failReason": "",
-                                "bossesKilled": int(p.get("killed", False)), **fields})
+                                "bossesKilled": int(p.get("killed", False)),
+                                "settings": dict(restManaPct=65, restHealthPct=0, smartRest=False),
+                                "watchdog": dict(pauseGraceS=60), **fields, **self.rested.get(plan, {})})
         with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
             f.write((json.dumps(found) + "\n") * (p["play"] != "norecord"))
         self.dc(f"TESTRUN END tr-{plan} result={fields['result']}")
@@ -2618,6 +2621,28 @@ class SessionTest(unittest.TestCase):
         state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
         self.assertEqual([(r.get("gear") or {}).get("average") for r in state["runs"]],
                          [238.0, 240.0, 238.0, 238.0, 238.0])
+
+    def test_a_try_under_other_rest_settings_stops_the_diagnosis_as_a_harness_fault(self):
+        """PM 2026-12-25 03:08: from the next build on every group drinks up to 65 % mana."""
+        self.realm.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.diag(only=("karsh",))
+        self.assertIn("restManaPct 0, not 65", report.get("error", ""))
+        self.assertEqual([s for _, s in self.ran()], [1, 2])
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault, to look at"])
+        shown = self.boss(report, "karsh")["tries"][1]
+        self.assertRegex(str(shown.get("harness")), "restManaPct 0, not 65")
+        self.assertEqual(shown["result"], "kill")
+
+    def test_a_diagnosis_begun_before_the_settings_were_measured_takes_no_new_try_and_is_still_read(self):
+        out = Path(self.diag(only=("karsh",))["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.pop("settings", None), rest.GATE)
+        for run in state["runs"]:
+            run["record"].pop("settings", None)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.verdicts(brc_diag.reread(out), "karsh"), ["kill"] * 5)
+        with self.assertRaisesRegex(LayoutError, "rest settings"):
+            self.diag(resume=out)
 
     def test_a_diagnosis_begun_in_blue_gear_takes_no_new_try_and_is_still_read(self):
         out = Path(self.diag(only=("karsh",))["out"])
