@@ -499,6 +499,7 @@ class PreflightTest(unittest.TestCase):
         make_repo(made, {"src/any.cpp": "x\n"})
         for root, place, refused in ((self.core, "hidden-clone", False), (self.source, "hidden-clone", False),
                                      (self.source, "modules/mod-dojo/tests/hidden-clone", False),
+                                     (self.pb, "data/hidden-clone", False),
                                      (self.core, "src/hidden-clone", True), (self.pb, "src/hidden-clone", True),
                                      (self.source, "modules/hidden-clone", True),
                                      (self.source, "modules/mod-dojo/src/hidden-clone", True),

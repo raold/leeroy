@@ -2970,8 +2970,11 @@ to the build root's `dojo-build.json` and to the data root's `builds/`; its
 build (sampled every 3 s) and, when it kept objects, those of the receipt before
 it, for a Visual Studio update changes the server of the same commits.
 `compilers_note` says when objects were kept from a build whose receipt names
-none. A `cl.exe` that ran and can't be named, or has no version, is a problem,
-and so is an ignored file found after the build.
+none. A `cl.exe` that ran and can't be named, or has no version, is a problem.
+`build.ps1` looks for ignored files (as the preflight does, above) in every root
+of the layout before it starts, and stops there if it finds one. It looks again
+when it is done, and one found then is a problem in the receipt. One that came
+and went in between is not seen.
 Building starts nothing: running the worldserver needs the training realm and
 its configuration.
 

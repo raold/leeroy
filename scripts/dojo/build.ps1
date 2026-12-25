@@ -152,6 +152,9 @@ try {
     if (-not $configured.Contains('clean_revisions')) { throw 'configure receipt has no clean-source evidence' }
     Assert-DojoSameRevisions $configured.clean_revisions $cleanRevisions
 } catch { Stop-DojoBuild $_.Exception.Message }
+# The preflight asks the checkouts whose modules the layout names, the question after the build asks every root.
+$hidden = @((Get-DojoIgnoredProblems $DojoLayout.roots).Values | Where-Object { $_ })
+if ($hidden.Count -gt 0) { Stop-DojoBuild ($hidden -join '; ') }
 $variant = [string] $configured.variant
 $flag = Get-DojoCacheValue $cache 'AC_ENABLE_DOJO'
 if (-not $DojoVariantTags.ContainsKey($variant) -or $flag -ne $(if ($variant -eq 'training') { 'ON' } else { 'OFF' })) {

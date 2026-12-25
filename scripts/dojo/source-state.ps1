@@ -43,7 +43,7 @@ function Get-DojoIgnoredProblems([System.Collections.IDictionary] $Roots) {
     $result = [ordered]@{}
     $places = 'src', 'conf', 'deps', 'data/sql'
     $cmake = '*.cmake', 'CMakeLists.txt'
-    $inside = "($($places -join '|'))/"
+    $inside = "(($($places -join '|'))/|data/$)"  # a clone at data/ itself has its sql/ inside
     foreach ($name in 'source', 'core', 'playerbots', 'dungeonclear') {
         $root = if ($Roots.Contains($name)) { [string] $Roots[$name] } else { '' }
         if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
