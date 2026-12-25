@@ -8,7 +8,7 @@ import test_tott_judge
 from test_brc_lines_golden import EXPOSURE as BRC
 from test_tott_lines_golden import EXPOSURE as TOTT
 
-FLOORS = ((test_brc_judge, BRC, set()), (test_tott_judge, TOTT, {"C2", "C3"}))
+FLOORS = ((test_brc_judge, BRC, {"C1"}), (test_tott_judge, TOTT, {"C2", "C3"}))
 
 
 def judged(dungeon, counts):

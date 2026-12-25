@@ -36,13 +36,13 @@ class EveryJudgeTest(unittest.TestCase):
 
     def test_blackrock_caverns(self):
         t = test_brc_judge
-        still = self.struck(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)])
+        still = self.struck(t.gates, [t.run() for _ in range(10)], t.five())
         self.assertIn("9/9 (needs 8), 1 unread", still.pop("C2"))  # rule E: whatever the struck one held, eight of ten
         self.runless(still, "G1", "G8", "G9", "G10", "C8")
 
     def test_throne_of_the_tides(self):
         t = test_tott_judge
-        self.runless(self.struck(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)]),
+        self.runless(self.struck(t.gates, [t.run() for _ in range(10)], t.five()),
                      "G1", "G8", "G9", "G10", "G11")
 
     def test_temple_of_the_jade_serpent(self):

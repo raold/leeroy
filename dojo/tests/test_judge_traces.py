@@ -41,7 +41,6 @@ def counts(prefix, schema):
 STIMULUS = "a stimulus's own line, never a set's run"
 STOPPED = "why a stimulus or a diagnosis stopped, never a set's run"
 CREATED = "written as the instance opens"
-UNREAD = "#817's, which its judge doesn't know yet: sort it again when it does"
 
 
 class TraceCase(unittest.TestCase):
@@ -78,9 +77,9 @@ class BlackrockTest(TraceCase):
                               "brc_script_missing", "brc_script_unresolved", "brc_spawns_missing",
                               "brc_wardens_missing"), STOPPED)}
     QUIET_COUNTS = {**dict.fromkeys(("chain_up", "chain_first", "skull_casts", "skull_hits"), ROMOGG),
-                    "raz_stall_near": "counted on the whole way",
-                    "flicker_max_10s": "of Corla's or Karsh's plans, which beam_plans and karsh_plans count by name",
-                    **dict.fromkeys(("raz_near_samples", "stall_samples"), UNREAD)}
+                    **dict.fromkeys(("raz_stall_near", "raz_near_samples", "stall_samples"),
+                                    "counted on the whole way"),
+                    "flicker_max_10s": "of Corla's or Karsh's plans, which beam_plans and karsh_plans count by name"}
 
     def told(self, boss, **over):
         gate, before = self.BEFORE[boss]

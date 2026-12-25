@@ -96,9 +96,9 @@ def mixed(bad: dict, count: int, **good):
     return [run(**bad) for _ in range(count)] + [run(**good) for _ in range(10 - count)]
 
 
-def five(**shown):
-    """Set B. Its first run shows the counts that a good run leaves at 0, unless a test gives others."""
-    return [run(level=80, mech=shown or SHOWN)] + [run(level=80) for _ in range(4)]
+def five():
+    """Set B. Its last run shows the counts that a good run leaves at 0."""
+    return [run(level=80) for _ in range(4)] + [run(level=80, mech=SHOWN)]
 
 
 def regen(unit, health=1000, half=500, after=500, ms=3000):
@@ -1003,7 +1003,7 @@ class FloorsTest(unittest.TestCase):
                                ({"stall_samples": 7}, "pass")):
                 with self.subTest(where=where, mech=mech):
                     kw = {"set_82": [run() for _ in range(10)], "set_80": five()}
-                    kw[where][-1] = stalled(where, **mech)
+                    kw[where][0] = stalled(where, **mech)
                     got = gates(**kw)["C2"]
                     self.assertEqual(got.verdict, want, got.detail)
                     if want == "no data":

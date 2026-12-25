@@ -37,11 +37,11 @@ class EveryJudgeKnowsTheLineTest(unittest.TestCase):
 
     def test_blackrock_caverns(self):
         t = test_brc_judge
-        self.same(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)])
+        self.same(t.gates, [t.run() for _ in range(10)], t.five())
 
     def test_throne_of_the_tides(self):
         t = test_tott_judge
-        self.same(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)])
+        self.same(t.gates, [t.run() for _ in range(10)], t.five())
 
     def test_temple_of_the_jade_serpent(self):
         t = test_tjs_judge
