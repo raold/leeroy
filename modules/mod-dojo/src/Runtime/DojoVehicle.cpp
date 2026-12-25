@@ -159,7 +159,7 @@ struct Trial
                     {"spline_time_ms", base->movespline->timePassed()},
                     {"spline_duration_ms", splineReady ? base->movespline->Duration() : 0},
                     {"speed_aura_ms", speed ? speed->GetDuration() : 0},
-                    {"speed_cooldown", Dojo::Cooldowns::Has(base, 57092)}};
+                    {"speed_cooldown", base->HasSpellCooldown(57092)}};
                 }
                 lastBodies.push_back(std::move(body));
             }
