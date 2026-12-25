@@ -232,7 +232,7 @@ class RunTest(RunHarness):
         runs = self.layout.data / "runs"
         ahead = "20261222_130000-brc-stim-ahead"
         for name in (ahead, "20261222_110000-brc-stim-before", "20261222_130000-tott-stim-other",
-                     "20261222_130000-brc-sets-other"):
+                     "20261222_140000-brc-sets-other"):  # no stimulus: the clock may be behind it
             (runs / name).mkdir(parents=True)
         with patch.object(brc_stim.time, "strftime", lambda fmt, *args: "20261222_120000"):
             with self.assertRaisesRegex(LayoutError, f"{ahead} is named ahead of this PC's clock .20261222_120000."):
