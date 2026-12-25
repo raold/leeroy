@@ -99,6 +99,9 @@ std::vector<PlanStep> PlanOf(Start const& start);
 // poll-<trigger>, spots, blocked, follow
 std::string StepWord(PlanStep const& step);
 
+// One stimulus from its start to its last reading; past it the native cleans up, for which the runner leaves 2 min.
+inline constexpr uint32_t TrialMs = 360000;
+
 // S4: every aura the boss's list names (the judge's PLAYER_AURAS), for `held` and `auras_left`.
 std::vector<uint32_t> const& ListedAuras(Boss boss);
 // The whole list held: Altairus's Upwind and Downwind count as one.
