@@ -26,8 +26,33 @@ HOOKS = {"OnPlayerEnterAll": "ALLMAPHOOK_ON_PLAYER_ENTER_ALL", "OnPlayerLeaveAll
          "OnPlayerJustDied": "PLAYERHOOK_ON_PLAYER_JUST_DIED", "OnPlayerResurrect": "PLAYERHOOK_ON_PLAYER_RESURRECT"}
 
 
+# Every call the observer makes, each read for whether it changes anything: the core's and playerbots', which only read;
+# the run's and the libraries'; the standard library's; and its own functions, casts and keywords.
+READS = set("""DoForAllPlayers FindMap GetBossState GetCharmerOrOwnerPlayerOrPlayerItself GetCounter GetCreature
+    GetCreatureBySpawnIdStore GetCreatureRespawnTime GetCreatureTemplate GetData GetEntry GetExactDist GetGUID
+    GetGameTime GetGameTimeMS GetHealthPct GetHeight GetId GetInstanceId GetInstanceScript GetLevel GetMap GetMaxHealth
+    GetPhaseMask GetPositionX GetPositionY GetPositionZ GetRawValue GetSpawnData GetSpawnDataForGroup GetSpawnId
+    GetUnitTargetGUID HasAura HasPlayerFlag IsAlive IsBeingTeleported IsCreature IsGameMaster IsHeal IsInWorld IsPlayer
+    IsSummon IsTank ToCreature ToInstanceMap ToPlayer getIntConfig hasLootRecipient isElite""".split())
+RUN_CALLS = set("""Added AuraApplied BossStates BossSummon CastDone CastStarted CatchSpot Close Credited Died EdgeCast
+    Entered GaleHit HitSpell Island IslandOfCatchBox IslandOfGround KillRate MemberDown MemberHit MemberUp Number Opened
+    Port RelocateOnEnter SafeAreaOn Sample Summoned TankLoss XpGained""".split())
+STD_CALLS = set("begin count emplace end equal_range erase find insert optional push_back size".split())
+OWN_CALLS = set("""AddSC_dojo_vortex_pinnacle Boss BySpawn Close LOG_INFO LOG_WARN Now OpenRun OthersRemain Ours Party
+    RoleOf Run RunOf SampleOf ScriptOf SpotAt States Struck TrashIn TrashOf Vp WorldOf Write WriteIf at dest for guard
+    if static_assert uint32 uint64 uint8""".split())
+OWN_CONTAINERS = {"death.items", "present", "runs", "t.summons", "t.trashSeen", "tracked", "trash", "world.currents",
+                  "world.gales", "world.members", "world.summons"}
+
+
 def observer() -> str:
     return OBSERVER.read_text(encoding="utf-8") if OBSERVER.exists() else ""
+
+
+def code(text: str) -> str:
+    """The text without its comments, preprocessor lines and the inside of its strings."""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"^\s*#.*$", "", re.sub(r'"(?:\\.|[^"\\\n])*"', '""', text), flags=re.M)
 
 
 def signature_of(text: str, name: str) -> str:
@@ -88,7 +113,7 @@ class VortexPinnacleObserverTest(unittest.TestCase):
         body = body_of(observer(), "OnPlayerBeforeTeleport")
         self.assertTrue(body)
         returns = re.findall(r"\breturn\b([^;]*);", body)
-        self.assertEqual({value.strip() for value in returns if "dest" not in value}, {"true"})
+        self.assertEqual({value.strip() for value in returns}, {"true"})
 
     def test_a_sample_s_excess_carries_to_the_next(self):
         body = body_of(observer(), "OnMapUpdate")
@@ -112,16 +137,60 @@ class VortexPinnacleObserverTest(unittest.TestCase):
         body = body_of(observer(), "OnCreatureAddWorld")
         self.assertIn("creature->IsSummon() ? std::nullopt : TrashOf(creature)", body)
 
-    def test_it_reads_the_world_and_writes_none_of_it(self):
-        text = observer()
+    def test_it_calls_nothing_this_list_does_not_name(self):
+        """It reads the world and writes none of it. Every call it makes stands here, so a new one asks whether it only
+        reads. What it puts into a container goes into its own."""
+        text = code(observer())
         self.assertTrue(text)
-        for write in ("SetData(", "SetBossState(", "SetUInt32Value(", "SetUnitFlag(", "RemoveUnitFlag(", "SetGoState(",
-                      "GiveXP(", "->Kill(", "CastSpell(", "AddAura(", "SetReactState(", "AttackStop(", "RemoveAura",
-                      "SetHealth(", "ModifyHealth(", "DespawnOrUnsummon(", "TeleportTo(", "Respawn(", "AddThreat(",
-                      "SpawnGroupSpawn(", "SaveCreatureRespawnTime("):
-            with self.subTest(write=write):
-                self.assertEqual(re.findall(r"(?<!\w)" + re.escape(write), text), [])
-        self.assertEqual(re.findall(r"\b(?:damage|amount|rate|applySickness)\s*[-+*/|&]?=(?!=)", text), [])
+        calls = [(m[1], m[2]) for m in re.finditer(r"(->|\.|::)?\s*\b(\w+)\s*(?:<[\w:, *]+>)?\s*\(", text)]
+        self.assertEqual({name for by, name in calls if by}, READS | RUN_CALLS | STD_CALLS)
+        scripts = set(re.findall(r"^class (\w+) : public \w+Script$", text, re.M))
+        bases = set(re.findall(r"^class \w+ : public (\w+Script)$", text, re.M))
+        self.assertEqual({name for by, name in calls if not by} - set(HOOKS) - scripts - bases, OWN_CALLS)
+        text = re.sub(r"\btracked\[[^;]*?\]\.", "t.", text)
+        filled = set(re.findall(r"([\w.>\-]+?)\.(?:insert|erase|push_back|emplace)\(", text))
+        self.assertEqual(filled, OWN_CONTAINERS)
+
+    def test_it_changes_no_hook_argument_and_no_field_of_the_world(self):
+        text = code(observer())
+        self.assertTrue(text)
+        given = r"(?:damage|amount|rate|applySickness)"
+        for change in (rf"\b{given}\s*(?:[-+*/%|&^]|<<|>>)?=(?!=)", rf"(?:\+\+|--)\s*{given}\b",
+                       rf"\b{given}\s*(?:\+\+|--)", r"->\w+(?:\.\w+)*\s*(?:[-+*/%|&^]|<<|>>)?=(?!=)"):
+            with self.subTest(change=change):
+                self.assertEqual(re.findall(change, text), [])
+
+    def test_a_hits_target_is_its_victim(self):
+        """Turned round, no direct hit on a member is ever recorded, and G7's clauses pass for good."""
+        text = observer()
+        damage = {"ModifySpellDamageTaken": ("int32& damage", "damage > 0 ? uint32(damage) : 0"),
+                  "ModifyPeriodicDamageAurasTick": ("uint32& damage", "damage")}
+        for hook, (taken, given) in damage.items():
+            with self.subTest(hook=hook):
+                self.assertIn(f"{hook}(Unit* target, Unit* attacker, {taken}, SpellInfo const* spellInfo)",
+                              re.sub(r"\s+", " ", signature_of(text, hook)))
+                self.assertIn(f"Struck(target, attacker, spellInfo->Id, {given});", body_of(text, hook))
+        self.assertIn("static void Struck(Unit* target, Unit* attacker, uint32 spell, uint32 damage)", text)
+        self.assertEqual(len(re.findall(r"\bStruck\(", text)), 3)
+
+    def test_a_hit_is_asked_for_its_spell_before_the_lock(self):
+        """Every spell hit and periodic tick on a member comes by, heals included."""
+        body = body_of(observer(), "Struck")
+        self.assertIn("if (!player || !V::HitSpell(spell) || !Vp(player->FindMap()))", body)
+        self.assertLess(body.index("V::HitSpell(spell)"), body.index("guard(observer)"))
+
+    def test_a_respawn_is_due_by_the_time_left(self):
+        """The clock time in its place is never within a day, and trash due back in two hours passes C7."""
+        self.assertIn("spawn.dueInS = respawn > now ? uint64(respawn - now) : 0;", body_of(observer(), "TrashIn"))
+
+    def test_the_bosses_summons_are_the_librarys_list(self):
+        """One missing from a second list would stand 5 s after its boss's death unseen, and C5 would pass."""
+        text = re.sub(r"static_assert\([^;]*\);", "", code(observer()))
+        self.assertIn("creature->IsSummon() && V::BossSummon(creature->GetEntry())", text)
+        for name in ("ErtansVortex", "InvisibleStalker", "StormTarget", "UnstableField", "GroundingField",
+                     "SkyfallStar"):
+            with self.subTest(name=name):
+                self.assertNotIn(f"V::{name}", text)
 
     def test_every_hook_takes_the_lock_before_it_reads_a_run(self):
         """Map threads and the world thread both reach the runs."""
