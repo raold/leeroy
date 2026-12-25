@@ -30,14 +30,22 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         forced: the pulls nobody was attacked in by walking up; printed, never judged
     dojo_brc_stim name=quickkill boss=<boss> auras_left=<count>
     dojo_brc_stim name=puppy beauty_out=<flag> pulls=<count>
-    dojo_brc_stim name=xp level=81 gained=<count> needed=<count, >= 1> dead_kills=<count>
-        dead_kills: the kills that paid the party while this member was dead; printed, never judged
+    dojo_brc_stim name=xp member=<count|na> level=81 gained=<count> gained5=<count|na> needed=<count, >= 1>
+                  dead_kills=<count> paying_kills=<count|na>
+        gained5: its share of each kill as if five members were alive, for the core pays the living more while one is
+        dead; na once a kill's rate was unread
+        dead_kills: the kills that paid the party and gave this member nothing: it was dead, or not in the instance;
+        printed, never judged
+        member: its number, from 1 in order of entry; paying_kills: the run's kills that paid the party. Neither is
+        judged yet
+        a line from before 2026-12-24 has no member, gained5 or paying_kills; missing or unreadable, each reads as na
         every stimulus line names its own stimulus
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
 `dojo_brc_skull_landed`, registered 2026-12-22 before their run) are diagnostics for choosing a tuning change: no gate
 reads them, and a span carries them like any other line. So are round 3's (`dojo_brc_stage`, `dojo_brc_state`,
-`dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, registered 2026-12-24 before theirs).
+`dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`, registered 2026-12-24 before theirs); C4 prints
+the late returns of the last.
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer). A crashed run without a record is evidence of a failed run, not missing data. A run the runner could not
@@ -54,6 +62,7 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -88,11 +97,16 @@ FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "co
 MECH = {name: "flag" if name in FLAGS else "count|na" if name in PLAN_COUNTERS else "count" for name in MECH_COUNTERS}
 POOL = {"pool": "count", "spawned": "count", "limit": "count", "entries": "ids"}
 FLAT = {"spell": "count", "amount": "int"}
+BEAM = {"instance": "count", "pull": "count1", "member": "count", "post": "flag", "stacks": "count", "left_ms": "count",
+        "back_ms": "int", "ended": ("back", "over"), "died": "flag", "feared": "flag"}
+BEAM_LEAVE_STACKS, BEAM_AURA_MS, BEAM_BACK_MS = 70, 15000, 20000
 STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "quickkill": {"boss": "boss", "auras_left": "count"},
         "puppy": {"beauty_out": "flag", "pulls": "count"},
-        "xp": {"level": "count", "gained": "count", "needed": "count1", "dead_kills": "count"}}
+        "xp": {"member": "count|na", "level": "count", "gained": "count", "gained5": "count|na", "needed": "count1",
+               "dead_kills": "count", "paying_kills": "count|na"}}
+XP_LATER = ("member", "gained5", "paying_kills")  # the xp line's fields since 2026-12-24
 
 MAP_LINE = map_line(645)
 
@@ -279,13 +293,31 @@ def _quick_kill(stimuli: dict) -> Gate:
                 + "".join(f"; {b}: nothing to check" for b in NOTHING_TO_CHECK))
 
 
+def _xp_line(line: str) -> str:
+    """An xp line with na for each later field that is missing or unreadable, so that neither hides what main reads."""
+    for name in XP_LATER:
+        line, found = re.subn(rf"(\s{name}=)(\S*)", lambda m: m[0] if COUNT.fullmatch(m[2]) else f"{m[1]}na", line)
+        if not found:
+            line += f" {name}=na"
+    return line
+
+
 def _xp(stimuli: dict) -> Gate:
-    rows, why = _stim(stimuli, "xp")
+    """G10: every member inside 30-36% by what it was paid, and by its share as if five were alive as well (PM,
+    2026-12-24). A line without that share is no data, unless another reading already fails."""
+    rows, why = _stim({**stimuli, "xp": [_xp_line(line) for line in stimuli.get("xp", ())]}, "xp")
     if rows is None:
         return g.xp(None, why, "G10")
-    got = g.xp(rows, why, "G10")
+    paid = g.xp(rows, why, "G10")
+    read = [s for s in rows if s["gained5"] is not None]
+    five = g.xp([{**s, "gained": s["gained5"]} for s in read], why, "G10")
+    unread = len(rows) - len(read)
+    verdict = "fail" if "fail" in (paid.verdict, five.verdict) else "no data" if unread else "pass"
+    detail = paid.detail + (f"; as if five were alive {five.detail}" if read else "")
+    if unread:
+        detail += f"; no share of five in {unread}/{len(rows)} lines"
     dead = ", ".join(f"{100 * s['gained'] / s['needed']:.3f}% missed {s['dead_kills']}" for s in rows if s["dead_kills"])
-    return Gate("G10", got.verdict, got.detail + (f"; dead at a paid kill: {dead}" if dead else ""))
+    return Gate("G10", verdict, detail + (f"; dead at a paid kill: {dead}" if dead else ""))
 
 
 def _puppy(stimuli: dict) -> Gate:
@@ -313,6 +345,27 @@ def cleared(run: Run) -> bool | None:
     """A clear as G2 and G3 count it: all five bosses within the clear limit, never a crashed or manual run; None when
     the record is unusable."""
     return _Parsed.of(run).cleared()
+
+
+def _late_returns(runs: list[_Parsed]) -> str:
+    """How many returns to a beam from 70 stacks took over 20 s, and how many of those were feared or dead on the way:
+    printed beside C4, never judged. A return her fight's end cut short lasted from the aura's end to that."""
+    late, reported, unread = [], 0, []
+    for number, p in enumerate(runs, 1):
+        try:
+            leaves = [x for x in _rows(p.run.lines, "dojo_brc_beam", BEAM) if x["stacks"] >= BEAM_LEAVE_STACKS]
+            fights = {x["pull"]: x["ms"] for x in _rows(p.run.lines, "dojo_brc_fight", FIGHT) if x["boss"] == "corla"}
+            took = [x["back_ms"] if x["ended"] == "back" else fights[x["pull"]] - x["left_ms"] - BEAM_AURA_MS
+                    for x in leaves]
+        except (Malformed, KeyError):
+            unread.append(str(number))
+            continue
+        reported += len(leaves)
+        late += [x for x, ms in zip(leaves, took) if ms > BEAM_BACK_MS]
+    if unread:
+        return f"returns over 20 s: unreadable in run {' '.join(unread)}"
+    causes = f" ({sum(x['feared'] for x in late)} feared, {sum(x['died'] for x in late)} died)" if late else ""
+    return f"returns over 20 s: {len(late)} of {reported} reported{causes}"
 
 
 def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
@@ -346,7 +399,7 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         beside = [(True, f"left at 70 from a post {sum(m(p, 'beam_left') for p in rs)}, longest "
                          f"{longest('beam_return_s_max')} s; others {sum(m(p, 'beam_left_other') for p in rs)}, longest "
                          f"{longest('beam_return_other_s_max')} s"),
-                  (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs))]
+                  (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs)), (True, _late_returns(rs))]
         unbeamed = [i for i, p in enumerate(rs, 1) if m(p, "beam_left") + m(p, "beam_left_other") == 0]
         if unbeamed:
             return [(None, f"run {' '.join(map(str, unbeamed))}: nobody left a beam at 70 stacks"), *beside]

@@ -151,6 +151,9 @@ struct boss_commander_ulthok : public TidesBossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         if (events.IsInPhase(PHASE_COMBAT))
