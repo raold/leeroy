@@ -60,7 +60,7 @@ std::vector<std::string> Lines(std::vector<std::string> const& lines, std::strin
 std::map<std::string, std::string> MechOf(Run& run, uint64_t nowMs = 3600000)
 {
     std::vector<std::string> const lines = run.Close(nowMs);
-    CHECK(!lines.empty());
+    CHECK_MSG(!lines.empty(), "a run closes once: keep what MechOf returned");
     if (lines.empty())
         return {};
     CHECK(lines.back().rfind("dojo_tjs_mech instance=960001 ", 0) == 0);
@@ -1151,8 +1151,9 @@ DOJO_TEST(TjsRunCountsNoBoundsWithoutTheirAura)
     last.Created(Npc(1100, Id::Figment), 10000);
     last.Died(sha, Plain(), 60000);
     Kill(last, Boss::Sha, 60030);
-    CHECK_EQ(MechOf(last).at("figments_expected"), std::string("0"));
-    CHECK_EQ(MechOf(last).at("figments_made"), std::string("1"));
+    std::map<std::string, std::string> const lost = MechOf(last);
+    CHECK_EQ(lost.at("figments_expected"), std::string("0"));
+    CHECK_EQ(lost.at("figments_made"), std::string("1"));
 
     Run stray = Opened();
     Engage(stray, Boss::Sha, 1000);
