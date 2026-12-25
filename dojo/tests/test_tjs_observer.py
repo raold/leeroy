@@ -142,6 +142,12 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertTrue("Id::Map" in text, "filters on Id::Map")
         self.assertTrue("GetInstanceId() != 0" in text, "filters out the open world")
 
+    def test_each_boss_s_state_is_its_own(self):
+        """One boss's state read for all would open a pull for every boss at once, from the entry on."""
+        body = body_of(observer(), "States")
+        self.assertHas(body, r"for \(uint32 i = 0; i < BossCount; \+\+i\)\n"
+                             r"\s*states\[i\] = uint8\(script \? script->GetBossState\(i\) : TO_BE_DECIDED\);")
+
     def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
         """A pull begun before the first tick is this run's: the states at the entry are where it starts, and later
         entries change nothing."""

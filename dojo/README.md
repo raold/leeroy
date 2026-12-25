@@ -2194,8 +2194,8 @@ Throne of the Tides share. `src/Runtime/DojoTjsObserver.cpp` (training builds wi
 ToT's observer) feeds it from the core's hooks and writes its lines to `Server.log` under `module.dojo`. As ToT's does,
 it opens a run for each map 960 instance on the first player entering, with `dojo_tjs_open instance=<id>
 forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. It reads the
-encounter states at that first entry too, so a pull begun before the first tick is the run's; its engage is still read
-at the tick, up to a second late, and later entries of the party change nothing. Each second it reads
+encounter states at that first entry too, so a pull begun before the first tick and still going on at it is the run's,
+from that tick on; its engage is still read there, up to a second late. Later entries change nothing. Each second it reads
 the four encounter states and a sample: Lorewalker's told story, the script's Hydrolance volley, Wash Away and Corrupted
 Waters counts, Mari's Water Bubble, Wash Away and reach, Liu's health and Jade Essence, Yu'lon present and beaten
 (NON_ATTACKABLE), the selectable suns, any figment with Gathering Doubt, the five doors (kept by guid as they load,
