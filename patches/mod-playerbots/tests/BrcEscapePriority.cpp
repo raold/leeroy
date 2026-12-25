@@ -1,4 +1,5 @@
-// Patch 0100: The Skullcracker's escape comes ahead of every other action. Every priority any strategy registers
+// Patch 0100: The Skullcracker's escape comes ahead of every other action. Since patch 0111 one comes ahead of it: what
+// a bot uses when it cannot run out in time. Every priority any strategy registers
 // (`NextAction("name", priority)` anywhere in the applied module's source, a superset of what a Blackrock Caverns bot
 // carries) is evaluated, and the escape's must be the highest. An expression it cannot evaluate fails the test, so an
 // upstream change is read before it can outrank the escape.
@@ -135,6 +136,8 @@ int main()
     std::regex const nextAction(R"re(NextAction\(\s*"([^"]+)"\s*,\s*([^()]*?)\s*\))re");
     float escape = -1.0f;
     int escapes = 0;
+    float defense = -1.0f;
+    int defenses = 0;
     float highest = -1.0f;
     std::string highestName;
     int read = 0;
@@ -159,6 +162,11 @@ int main()
                 escape = value;
                 ++escapes;
             }
+            else if (name == "brc skullcracker defense")
+            {
+                defense = value;
+                ++defenses;
+            }
             else if (value > highest)
             {
                 highest = value;
@@ -173,6 +181,8 @@ int main()
     check(escape > highest, "The Skullcracker's escape (" + std::to_string(escape) +
                                 ") outranks every other action; \"" + highestName + "\" is at " +
                                 std::to_string(highest));
+    check(defenses == 1 && defense > escape,
+          "patch 0111: what a bot uses when it cannot run out in time is registered once, ahead of the escape");
 
     std::cout << "brc escape priority: ok (" << read << " priorities, the escape at " << escape << ", next \""
               << highestName << "\" at " << highest << ")\n";

@@ -84,14 +84,15 @@ std::vector<std::string> SourcesIn(fs::path const& folder)
     return sources;
 }
 
-// The names of the actions each action context builds, key by key: `creators["key"] = &Context::fn`, then
-// `static Action* fn(PlayerbotAI* botAI) { return new Clazz(...`, then Clazz's name, from its constructor's
-// `(botAI, "name")` or an action macro's `(Clazz, "name"`. An unresolved step leaves a "?" entry.
-std::map<std::string, std::vector<std::string>> BuiltNames(std::vector<std::string> const& sources)
+// The names of the actions (or triggers) each context of that kind builds, key by key: `creators["key"] =
+// &Context::fn`, then `static Action* fn(PlayerbotAI* botAI) { return new Clazz(...`, then Clazz's name, from its
+// constructor's `(botAI, "name")` or an action macro's `(Clazz, "name"`. An unresolved step leaves a "?" entry.
+std::map<std::string, std::vector<std::string>> BuiltNames(std::vector<std::string> const& sources,
+                                                           std::string const& kind = "Action")
 {
-    std::regex const context(R"(class\s+(\w+)\s*:\s*public\s+NamedObjectContext<Action>)");
+    std::regex const context(R"(class\s+(\w+)\s*:\s*public\s+NamedObjectContext<)" + kind + ">");
     std::regex const creator(R"re(creators\["([^"]+)"\]\s*=\s*&(\w+)::(\w+)\s*;)re");
-    std::regex const builder(R"(static\s+Action\s*\*\s*(\w+)\s*\(\s*PlayerbotAI\s*\*\s*\w+\s*\)\s*\{)"
+    std::regex const builder(R"(static\s+)" + kind + R"(\s*\*\s*(\w+)\s*\(\s*PlayerbotAI\s*\*\s*\w+\s*\)\s*\{)" +
                              R"(\s*return\s+new\s+(\w+)\s*\()");
     std::regex const constructor(R"re(\b(\w+)\s*\(\s*PlayerbotAI\s*\*\s*\w+\s*\)\s*:\s*\w+\s*\()re"
                                  R"re(\s*\w+\s*,\s*"([^"]*)")re");
@@ -196,6 +197,7 @@ int main()
     // The strategy's triggers and actions are in the dungeon's contexts, and each action carries its key.
     fs::path const brc = ai / "Dungeon" / "BRC";
     std::set<std::string> const triggers = KeysIn(brc / "BRCTriggerContext.h", "Trigger");
+    std::map<std::string, std::vector<std::string>> const builtTriggers = BuiltNames(SourcesIn(brc), "Trigger");
     std::set<std::string> const actions = KeysIn(brc / "BRCActionContext.h", "Action");
     std::ifstream strategyFile(brc / "BRCStrategy.cpp");
     std::stringstream strategyText;
@@ -208,6 +210,8 @@ int main()
         std::string const trigger = (*it)[1].str();
         std::string const action = (*it)[2].str();
         check(triggers.count(trigger), "no Blackrock Caverns trigger \"" + trigger + "\"");
+        check(builtTriggers.count(trigger) && builtTriggers.at(trigger) == std::vector<std::string>{ trigger },
+              "the Blackrock Caverns trigger \"" + trigger + "\" is not named so");
         check(actions.count(action), "no Blackrock Caverns action \"" + action + "\"");
         check(built.count(action) && built.at(action) == std::vector<std::string>{ action },
               "the Blackrock Caverns action \"" + action + "\" is not named so");
@@ -225,10 +229,17 @@ int main()
     std::ifstream scriptsFile(brc / "BRCScripts.cpp");
     std::stringstream scriptsText;
     scriptsText << scriptsFile.rdbuf();
-    std::regex const listener(R"(void AddSC_BlackrockCavernsBotScripts\(\)\s*\{[^}]*)"
-                              R"(\bnew BrcEvolutionSpellListenerScript\(\);)");
     std::string const scripts = scriptsText.str();
-    check(std::regex_search(scripts, listener), "the listener that cuts casts in Corla's beams is registered");
+    auto const registered = [&scripts](std::string const& listener)
+    {
+        return std::regex_search(scripts, std::regex(R"(void AddSC_BlackrockCavernsBotScripts\(\)\s*\{[^}]*\bnew )" +
+                                                     listener + R"(\(\);)"));
+    };
+    check(registered("BrcEvolutionSpellListenerScript"),
+          "the listener that cuts casts in Corla's beams is registered");
+    // Patch 0111: without these two no cast is cut for a defense, and its lines are never written.
+    check(registered("BrcSkullcrackerDefenseListenerScript"), "the listener on The Skullcracker's blow is registered");
+    check(registered("BrcFirstStepListenerScript"), "the listener that times a bot's first step is registered");
     check(strategy.find("multipliers.push_back(new BrcBeamCastMultiplier(botAI));") != std::string::npos,
           "the strategy holds the casts of a relief on its way");
 
