@@ -1655,8 +1655,8 @@ A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon use
   finished run.
 - **A failing line in a stimulus the log voided doesn't count by itself**, because the runner can't tell which of its
   fields rest on the log. A person decides: the report is refused, the lines are printed, and the PM reads them. If the
-  line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't. Until the
-  PM has cleared the run in writing, no set starts ("The stimuli", under the sets).
+  line fails by its own fields, the build is held, and only a build of new commits clears it: a later clean run doesn't.
+  Until the PM has cleared the run in writing, no set starts ("The stimuli", under the sets).
 - **`carry`**, one word of numbers between commas (at most 500 characters) that the prep reports in `facts.carry`. It
   follows the instance in the restart's command. A prep without a sound one is never restarted into.
 
@@ -2544,16 +2544,19 @@ runner holds the realm between runs:
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
     was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
     and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run. A run
-    named ahead of the PC's clock stays the last until the clock has passed that name, so a new run doesn't help; the
-    refusal then names the folder and the clock.
+    named ahead of the PC's clock stays the last until the clock has passed that name, and one whose files are dated
+    ahead leaves the last unknown until then. So a new run doesn't help, and the refusal names the folder and the clock
+    instead. Nor does a stimulus run start while a folder of its dungeon is named ahead: the sets would go on with the
+    older run, however the new one ended.
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
-    neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
-    each line is also judged by itself.
-  - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
-    Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
-    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
-    run of the same build under another configuration with `other_config`.
+    neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
+    too, since each line is also judged by itself.
+  - **For a failing line a build is its commits** (`revisions`, which `raids.provenance` takes from clean checkouts
+    only). Building them again clears none, though the worldserver's hash may differ, and neither does another overlay,
+    layout or config, or a corrected world row by itself. If a build itself was broken, the PM decides. For the passes
+    the whole `source` counts, the binary, the layout and the configs included. `attempts` marks a run of the same
+    commits under another binary or configuration with `other_config`.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
   - **A stimulus nobody could judge holds the sets too.** This concerns only a dungeon with `log_tags`: the log made the

@@ -83,15 +83,13 @@ from . import brc, gates, ids, mysql, offline, presence, provision, raids, runs,
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import LEEROY, missing_rows, sql_path, stimuli_of, unjudged
+from .stim import LEEROY, STAMP, missing_rows, sql_path, stimuli_of, unjudged
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
 START_TRIES = 20  # a plan refused (a plan still draining, the driver not ready) is asked again START_RETRY_S apart
 START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
-BUILD = ("revisions", "worldserver_sha256")  # of raids.provenance: what a failing stimulus line stands for
-STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
 FAULTS_IN_ROW = 2  # plans in a row that never set up a run stop the sets: a systematic fault burns no seeds
@@ -356,8 +354,8 @@ class StimHeld(world.WorldError):
 
 
 class StimAhead(StimHeld):
-    """The last stimulus run doesn't count and is named ahead of the clock, which was set back since. A new run would
-    not come after it."""
+    """The last stimulus run doesn't count, or isn't known, and one is named or dated ahead of the clock, which was set
+    back since. A new run would not come after it."""
 
 
 def voids(run_dir: Path) -> dict[str, dict]:
@@ -756,10 +754,11 @@ def _no_stim(table: Sets) -> str:
 
 
 def _same_build(one, other) -> bool:
-    """Whether two runs' `source` is one build for a failing line (PM, 2026-12-24): the same commits and binary. An
-    overlay, a layout or a config is no new build, or provisioning another would clear the line."""
+    """Whether two runs' `source` is one build for a failing line (PM, 2026-12-24): the same commits, which
+    raids.provenance takes from clean checkouts only. An overlay, a layout, a config or another binary is no new build,
+    or provisioning, or building again without a change, would clear the line."""
     return one == other or (isinstance(one, dict) and isinstance(other, dict)
-                            and all(one.get(key) and one.get(key) == other.get(key) for key in BUILD))
+                            and bool(one.get("revisions")) and one["revisions"] == other.get("revisions"))
 
 
 def _failing_gates(table: Sets, cases) -> dict[str, str]:
@@ -792,10 +791,10 @@ def _failing_gates(table: Sets, cases) -> dict[str, str]:
 
 def _stim_runs(layout, table: Sets, source) -> list[dict]:
     """Every stimulus run of the table's kind and this build, newest first by its folder's name, and those that may be:
-    nothing in them names their build. `ours` is False for one of the same commits and binary under another
-    configuration, whose passes are another source's (_same_build). `unsound` says why a run's passes don't count: the
-    guard held it or may have (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing`
-    has each gate with a failing line in it; a run killed before its report still has what it kept as it went
+    nothing in them names their build. `ours` is False for one of the same commits under another configuration or
+    binary, whose passes are another source's (_same_build). `unsound` says why a run's passes don't count: the guard
+    held it or may have (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing` has
+    each gate with a failing line in it; a run killed before its report still has what it kept as it went
     (stim.save_progress). `unread_lines` are those no judge reads (_unread_lines), and `clearing` what a person said of
     them, None without any or if the guard held the run."""
     def named(report):
@@ -874,9 +873,9 @@ def uncleared(layout, table: Sets, source) -> dict[str, dict]:
 
 def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
     """Each gate a stimulus run of this build has a failing line for, by run, oldest first (PM, 2026-12-24): finished or
-    not, older or newer than the one the judge reads, under this configuration or another (_same_build). Nothing clears
-    it but a new build, or repeating the stimuli would until they pass. A run the guard held, or may have, is not
-    counted."""
+    not, older or newer than the one the judge reads, under any configuration and binary (_same_build). Nothing clears
+    it but a build of new commits, or repeating the stimuli would until they pass. A run the guard held, or may have, is
+    not counted."""
     found = {}
     for run in reversed(_stim_runs(layout, table, source)):
         for gate, detail in run["failing"].items() if not run["void"] else ():
@@ -888,29 +887,34 @@ def stim_report(layout, table: Sets, source) -> dict | None:
     """The newest stimulus run of the table's kind and this build and its lines, for the passes, or None without a run.
     No older one stands in for a newest that is not sound (_stim_runs): that is StimHeld, naming every such run since
     the last sound one. The newest is the last by its folder's name; one before it whose files are newer makes that
-    StimHeld too, since the clock was set in between. It is StimAhead when the name is ahead of the clock."""
+    StimHeld too, since the clock was set in between. It is StimAhead when no new run could be the last yet."""
     stim_runs = [run for run in _stim_runs(layout, table, source) if run["ours"]]
-    if unsound := list(itertools.takewhile(lambda run: run["unsound"], stim_runs)):
-        raise _stim_held("the last stimulus run is not sound: "
-                         + "; ".join(f"{run['folder']}: {run['unsound']}" for run in unsound), unsound)
     if not stim_runs:
         return None
-    newest, *before = stim_runs
-    folders = Path(layout.data) / "runs"
-    for run in before:
-        if _written(folders / run["folder"]) > _written(folders / newest["folder"]):
-            raise _stim_held(f"the last stimulus run is not known: {run['folder']} was written after "
-                             f"{newest['folder']}", [newest])
-    return dict(stimuli_report=newest["folder"], stimuli=newest["stimuli"])
+    newest, folders = stim_runs[0], Path(layout.data) / "runs"
+    written = {run["folder"]: _written(folders / run["folder"]) for run in stim_runs}
+    latest = max(written, key=written.get)  # the newest itself unless one before it is later
+    if unsound := list(itertools.takewhile(lambda run: run["unsound"], stim_runs)):
+        why = "the last stimulus run is not sound: "
+        why += "; ".join(f"{run['folder']}: {run['unsound']}" for run in unsound)
+    elif latest != newest["folder"]:
+        why = f"the last stimulus run is not known: {latest} was written after {newest['folder']}"
+    else:
+        return dict(stimuli_report=newest["folder"], stimuli=newest["stimuli"])
+    raise _stim_held(why, newest["folder"], latest, written[latest])
 
 
-def _stim_held(why: str, stim_runs: list[dict]) -> StimHeld:
-    """The refusal over these runs, newest first: StimAhead if the newest is named ahead of the clock."""
-    newest, now = stim_runs[0]["folder"], time.strftime(STAMP)
-    if newest[:len(now)] <= now:
+def _stim_held(why: str, newest: str, latest: str, written: float) -> StimHeld:
+    """The refusal over the stimulus runs: StimAhead while the one named last, or the one written last, is ahead of the
+    clock, since every new run would come before it."""
+    now, dated = time.strftime(STAMP), f"{datetime.fromtimestamp(written):{STAMP}}"
+    ahead = [f"{folder} is {how} ahead of this PC's clock ({now})"
+             for folder, at, how in ((newest, newest[:len(now)], "named"), (latest, dated, f"dated {dated},"))
+             if at > now]
+    if not ahead:
         return StimHeld(why)
-    return StimAhead(f"{why}; {newest} is named ahead of this PC's clock ({now}), so no new stimulus run comes after "
-                     "it until the clock has passed that name")
+    return StimAhead(f"{why}; {' and '.join(ahead)}, so no new stimulus run can be the last until the clock has passed "
+                     "that time")
 
 
 def _written(folder: Path) -> float:
@@ -936,8 +940,8 @@ def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
     why = []
     if failed := failing(layout, table, state["source"]):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
-        why.append(f"a stimulus of this build failed: {said}; only a new build clears that, and no {table.label} set "
-                   "starts before it")
+        why.append(f"a stimulus of this build failed: {said}; only a new build of other commits clears that, and no "
+                   f"{table.label} set starts before it")
     if held := uncleared(layout, table, state["source"]):
         said = "; ".join(f"{folder} ({run['why']}): {'; '.join(run['lines'])}" for folder, run in held.items())
         why.append(f"stimuli of this build that nobody could judge: {said}; no {table.label} set starts until a person "
@@ -971,7 +975,7 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
     runs, faults, stop and gates, and what of either the guard held (`voids`, no run of the count). A stimulus folder's
     `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()).
-    `other_config` marks one of the same commits and binary under another configuration: its passes are none here, its
+    `other_config` marks one of the same commits under another configuration or binary: its passes are none here, its
     failing lines count. Its `unread_lines` are what the stimuli nobody could judge reported, with the `clearing` they
     have or lack (uncleared()). A folder that cannot be read is named as such, since its build is unknown."""
     def stimuli(report):

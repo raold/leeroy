@@ -26,6 +26,7 @@ from .layout import LayoutError, read_conf
 from .ra import RaError
 
 LEEROY = "modules/mod_leeroy.conf"
+STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins, by this PC's clock
 ABORT_WAIT_S = 60
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
 CARRY, CARRY_MAX = re.compile(r"[0-9]+(?:,[0-9]+)*"), 500  # the characters a native's command may well take
@@ -248,6 +249,14 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
     return case
 
 
+def named_ahead(layout, d):
+    """The dungeon's stimulus folder that is named ahead of this PC's clock, or None. The sets take the last by its name
+    (sets.stim_report), so a new run would come before it, and one that ends badly would go unseen."""
+    now = time.strftime(STAMP)
+    last = max((path.name for path in (layout.data / "runs").glob(f"*-{d.key}-stim-*")), default="")
+    return last if last[:len(now)] > now else None
+
+
 def save_progress(out, report):
     """What a run killed before its report leaves of it: its build and its finished stimuli, whose failing lines count
     (sets.py). report.json comes at the end only: the machine's guard takes it for the end of the run."""
@@ -410,6 +419,10 @@ def run(layout, d, log=print):
     configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
     if not configured.get("offline_acceptance"):
         raise LayoutError(f"the {d.label} stimuli require the OfflineAcceptance build (its human fixture)")
+    if ahead := named_ahead(layout, d):
+        raise LayoutError(f"{ahead} is named ahead of this PC's clock ({time.strftime(STAMP)}), so the sets would not "
+                          f"see a new run as the last: check the clock; the {d.label} stimuli start once it has passed "
+                          "that name")
     owner_offline(layout, log, d)
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
