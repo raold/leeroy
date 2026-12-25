@@ -108,7 +108,13 @@ std::string FormatEnslave(EnslaveLine const& line)
            " looks=" + std::to_string(line.looks) + " on=" + std::to_string(line.on) + " of=" + std::to_string(line.of);
 }
 
-std::string FormatSurge(SurgeLine const& /*line*/) { return {}; }
+std::string FormatSurge(SurgeLine const& line)
+{
+    auto const ms = [](std::optional<uint64_t> const& value) { return value ? std::to_string(*value) : "na"; };
+    return "dojo_tott_surge pull=" + std::to_string(line.pull) + " player=" + std::to_string(line.player) +
+           " died_ms=" + ms(line.diedMs) + " raised_ms=" + ms(line.raisedMs) + " renewed_ms=" + ms(line.renewedMs) +
+           " blow_ms=" + ms(line.blowMs);
+}
 
 std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
                          uint32_t needed, uint32_t missed, uint32_t payingKills)
@@ -223,6 +229,24 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
         lines.push_back(FormatFight(*line));
     if (boss == Boss::Ozumat && line)
         lines.push_back(FormatNeptulon(line->pull, kill, c.neptulonMinPct));
+    if (boss == Boss::Ozumat && line && kill)
+        for (auto const& [player, member] : c.unsurged)
+        {
+            auto const before = [&c](std::optional<uint64_t> const& at) {
+                return at ? std::optional<uint64_t>(Since(*at, c.surgeRead)) : std::nullopt;
+            };
+            auto const after = [&c](std::optional<uint64_t> const& at) {
+                return at ? std::optional<uint64_t>(Since(c.surgeRead, *at)) : std::nullopt;
+            };
+            SurgeLine surge;
+            surge.pull = line->pull;
+            surge.player = player;
+            surge.diedMs = before(member.fall.died);
+            surge.raisedMs = before(member.fall.raised);
+            surge.renewedMs = after(member.renewed);
+            surge.blowMs = after(c.struck);
+            lines.push_back(FormatSurge(surge));
+        }
     if (line)
     {
         std::optional<uint32_t> const alive = sample.alive ? sample.alive : lastAlive;
@@ -425,6 +449,14 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
             c.neptulonMinPct = std::min(c.neptulonMinPct, neptulon);
             c.neptulonAlive = sample.neptulonAlive;
             c.surgeAll = sample.surgeAll;
+            c.unsurged.clear();
+            for (uint64_t player : sample.unsurged)
+            {
+                auto const fall = c.falls.find(player);
+                c.unsurged[player].fall = fall == c.falls.end() ? PullCounts::Fall{} : fall->second;
+            }
+            c.surgeRead = nowMs;
+            c.struck.reset();
             if (sample.ozumatAttackable)
                 c.dealers = sample.dealers;
         }
@@ -520,7 +552,11 @@ void Run::Damage(uint64_t attacker, uint32_t victimEntry)
         Of(Boss::Ozumat).hitters.insert(attacker);
 }
 
-void Run::Struck(uint32_t /*health*/, uint32_t /*damage*/, uint64_t /*nowMs*/) { }
+void Run::Struck(uint32_t health, uint32_t damage, uint64_t nowMs)
+{
+    if (Open(Boss::Ozumat) && !Of(Boss::Ozumat).struck && health == uint64_t(damage) + 1)
+        Of(Boss::Ozumat).struck = nowMs;
+}
 
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks,
                                           std::vector<int32_t> const& amounts, uint64_t nowMs)
@@ -537,6 +573,12 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
             for (auto& [player, hold] : enslaved)  // the others have one fewer to free them too
                 CountFree(hold);
         }
+    if (spell == Id::TidalSurge && Open(Boss::Ozumat) && !Of(Boss::Ozumat).struck)
+    {
+        PullCounts& c = Of(Boss::Ozumat);
+        if (auto const it = c.unsurged.find(who.guid); it != c.unsurged.end() && !it->second.renewed)
+            it->second.renewed = nowMs;
+    }
     if (stacks <= 1 && std::find(FlatSpells.begin(), FlatSpells.end(), spell) != FlatSpells.end())
         for (int32_t amount : amounts)
             if (flats.emplace(spell, amount).second)
@@ -575,6 +617,8 @@ void Run::Died(Who who, uint64_t nowMs)
     if (who.IsPlayer() && lastNonHealers.erase(who.guid))
         for (auto& [player, hold] : enslaved)
             CountFree(hold);
+    if (who.IsPlayer() && Open(Boss::Ozumat))
+        Of(Boss::Ozumat).falls[who.guid] = { nowMs, std::nullopt };
     if (who.entry == Id::Sapper && Open(Boss::Ozumat))
         ++Of(Boss::Ozumat).sappers;
     if (who.entry == Id::Neptulon && Open(Boss::Ozumat) && !Of(Boss::Ozumat).blow)
@@ -588,7 +632,11 @@ void Run::Died(Who who, uint64_t nowMs)
     mech.Flag(MechId::Sentry4Dead, true);
 }
 
-void Run::Raised(uint64_t /*player*/, uint64_t /*nowMs*/) { }
+void Run::Raised(uint64_t player, uint64_t nowMs)
+{
+    if (Open(Boss::Ozumat))
+        Of(Boss::Ozumat).falls[player].raised = nowMs;
+}
 
 void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
 {

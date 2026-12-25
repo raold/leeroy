@@ -73,6 +73,11 @@ is Neptulon's gossip).
     dojo_tott_end instance=<count> pull=<count> boss=<boss> result=<result> ms=<count> boss_pct=<rate|na>
                   alive=<count|na>
         one per boss pull, for reading a lost one: the judge does not read it
+    dojo_tott_surge pull=<count1> player=<count> died_ms=<count|na> raised_ms=<count|na> renewed_ms=<count|na>
+                  blow_ms=<count|na>
+        at an Ozumat kill, one for each member alive without Tidal Surge at the last reading before his beaten blow,
+        whom surge_all=0 stands on. From that reading, back: the member's last death in the pull, and the raise after
+        it; on: the surge's return, and the blow as it landed. na: not seen. The judge does not read it yet
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's

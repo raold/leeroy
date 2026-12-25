@@ -391,6 +391,20 @@ private:
         uint32_t neptulonMinPct = 100;
         bool neptulonAlive = false;
         bool surgeAll = false;
+        struct Fall
+        {
+            std::optional<uint64_t> died;    // the last time
+            std::optional<uint64_t> raised;  // since
+        };
+        std::map<uint64_t, Fall> falls;  // a player's in this pull
+        struct Unsurged
+        {
+            Fall fall;  // as the reading found it
+            std::optional<uint64_t> renewed;
+        };
+        std::map<uint64_t, Unsurged> unsurged;  // the living without the surge at the last reading before the blow
+        uint64_t surgeRead = 0;                 // when that was
+        std::optional<uint64_t> struck;         // the blow as it landed, after that reading
         uint32_t sappers = 0;
         std::optional<uint64_t> blow;    // Ozumat's beaten blow first seen: his end readings and phase 3 stop
         std::optional<uint64_t> phase3;  // the sample before its first one
