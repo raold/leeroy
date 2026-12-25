@@ -1446,9 +1446,9 @@ class XpTest(unittest.TestCase):
                           (dict(member="x"), "fail"), (dict(member=1), "fail"), (dict(paying_kills=""), "fail")):
             for low, want in ((None, "no data"), (2, own), (3, "fail")):
                 with self.subTest(over=over, low=low):
-                    self.assertEqual(self.g10(*[xp_line(m, **({"gained5": 100000} if m == low else {})
-                                                        | (over if m == 2 else {})) for m in range(1, 6)]).verdict,
-                                     want)
+                    lines = [xp_line(**({"member": m} | ({"gained5": 100000} if m == low else {})
+                                        | (over if m == 2 else {}))) for m in range(1, 6)]
+                    self.assertEqual(self.g10(*lines).verdict, want)
 
     def test_a_dead_member_s_share_that_cannot_be_read_is_no_data_too(self):
         """Nobody judges it, but its line is damaged, and a damaged line never passes."""

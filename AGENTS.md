@@ -146,7 +146,10 @@ install.
   (`dojo/leeroy_dojo/realm/`): nine of set A's ten runs may decide a bar on a fight that a run may
   not reach, and the XP bar judges the five-member share (`gained5`) of the members alive at every
   paid kill. A breach fails at any count, fewer than nine runs is `no data`, and a run with lost
-  lines is unread, never left out. Anything looser needs a new ruling: flag it.
+  lines is unread, never left out. The same ruling, in Blackrock Caverns' judge: C4 puts only members
+  who held a post on Corla's 20 s clock and needs such a leave at 70 stacks in nine runs, and C2
+  ("8 of 10") may pass beside an unread run that could not decide it. Anything looser needs a new
+  ruling: flag it.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull

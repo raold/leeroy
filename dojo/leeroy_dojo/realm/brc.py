@@ -39,7 +39,7 @@ Inputs per run: its dc_testruns.jsonl record and the Server.log lines written wh
         member: its number, from 1 in order of entry, and G10 needs a line for each of 1-5; paying_kills: the run's
         kills that paid the party
         a line from before 2026-12-24 has no member, gained5 or paying_kills. Missing or unreadable, each reads as na
-        and takes a pass away, never a fail
+        and takes a pass away, never a fail. So does a line that cannot be read at all, for the other members' lines
         every stimulus line names its own stimulus
 
 Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, `dojo_brc_skull_hit`,
@@ -49,19 +49,20 @@ reads them, and a span carries them like any other line. So are round 3's (`dojo
 the late returns of the last.
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
-integer). A crashed run without a record is evidence of a failed run, not missing data. A run the runner could not
-assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason,
-while its record still counts.
+integer). A crashed run without a record is evidence of a failed run, not missing data, but it has no line either: every
+gate that reads lines counts it as unread. A run the runner could not assemble (`Run.no_lines`, see brc_runs) has no
+lines to read: every gate that reads lines is no data with that reason, while its record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
-G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's
-leave at 70 stacks) and C9. It needs READ_82 of set A's runs and each of them has to meet the bar; with fewer it is no
-data. A breach fails it at any count, beside an unread run too. A run whose lines can't be read is unread, never one
-that didn't get there, and leaves such a bar no data. So is one whose lines don't show the boss while its record
-counts more kills than they tell, one that fought a boss behind him, and one where any other line or count tells of
-Obsidius though his engage line is lost. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar
-reads every run, and counts for something only when READ_82 of them fought both Corla and Karsh with plans heard from
-both.
+G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
+at 70 stacks) and C9. It needs READ_82 of set A's runs and each of them has to meet the bar; with fewer it is no data. A
+breach fails it at any count, beside an unread run too. A run whose lines can't be read is unread, never one that didn't
+get there, and leaves such a bar no data. So is one whose lines don't show the boss while its record counts more kills
+than they tell, one that fought a boss behind him, one where any other line or count tells of Obsidius though his engage
+line is lost, and one with a beam line of a post holder's leave at 70 stacks that its count lacks
+(tests/test_judge_traces.py holds what tells of a boss). An "n of 10" bar is no data only if the unread runs could
+decide it. C5's bar reads every run, and counts for something only when READ_82 of them fought both Corla and Karsh with
+plans heard from both.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
@@ -98,10 +99,12 @@ MECH_COUNTERS = ("chain_up", "chain_first", "skull_casts", "skull_hits", "zealot
 # What it counts from a boss's pull on, for the bosses behind another one: a run where one isn't 0 got to him.
 COUNTED = {"corla": ("zealots_evolved", "mind_controlled", "dark_command_interrupts", "beam_left", "beam_return_s_max",
                      "zealot_unbeamed_s_max", "beam_on_player", "post_turns", "beam_left_other",
-                     "beam_return_other_s_max"),
-           "karsh": ("karsh_armour", "karsh_stacks_max"),
+                     "beam_return_other_s_max", "beam_plans"),
+           "karsh": ("karsh_armour", "karsh_stacks_max", "karsh_plans", "tank_released"),
            "obsidius": ("obsidius_69", "obsidius_34", "raz_area2", "wardens_dead_at_engage")}
 PLAN_COUNTERS = ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans")
+# The lines of one boss's pulls that don't name him: Gravity Strike (76561) is Corla's.
+OWN_LINES = {boss: rf"dojo_brc_{boss}" for boss in BOSSES} | {"corla": r"dojo_brc_(?:beam|flat .*\bspell=76561)"}
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
 
@@ -228,17 +231,25 @@ class _Parsed:
 
     def lost(self, boss: str, seen: bool) -> bool:
         """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do, or
-        can't be read, a fight or end line still names its kill, or the run fought a boss behind it: no mask says here
-        that it was never killed. A crashed run without a record ended at the last boss that it tells of."""
-        return not seen and ("record" in self.bad or (self.killed or 0) > len(self.done)
-                             or any(re.search(rf"dojo_brc_(?:fight|end) .*\bboss={boss} .*\bresult=kill(?:\s|$)", x)
-                                    for x in self.run.lines)
+        can't be read, a fight or end line still names his kill, or the run fought a boss behind him: no mask says here
+        that he was never killed."""
+        kill = rf"dojo_brc_(?:(?:fight|end) .*\bboss={boss}|{boss}) .*\bresult=kill(?:\s|$)"
+        return not seen and (self.killed is None or self.killed > len(self.done)
+                             or any(re.search(kill, x) for x in self.run.lines)
                              or any(self.traced(b) for b in BOSSES[BOSSES.index(boss) + 1:]))
 
     def traced(self, boss: str) -> bool:
-        """Whether anything tells of a pull of the boss: a line that names him, torn or not, or one of his counts."""
-        return (any(re.search(rf"brc_(?:encounter|fight|end|state|trash) .*\bboss={boss}(?:\s|$)", x)
-                    for x in self.run.lines) or any(self.mech.get(k) for k in COUNTED.get(boss, ())))
+        """Whether anything tells of a pull of the boss: a line that names him, torn or not, one of his own, or one of
+        his counts."""
+        named = rf"brc_(?:encounter|fight|end|state|trash|death) .*\bboss={boss}(?:\s|$)"
+        own = rf"\b{OWN_LINES[boss]}(?:\s|$)"
+        return (any(re.search(named, x) or re.search(own, x) for x in self.run.lines)
+                or any(self.mech.get(k) for k in COUNTED.get(boss, ())))
+
+    def left_a_post(self) -> bool:
+        """Whether a beam line, torn or not, may tell of a post holder's leave at 70 stacks."""
+        return any(re.search(r"\bdojo_brc_beam(?:\s|$)", x) and not re.search(r"\bpost=0\s|\bstacks=[0-6]?\d\s", x)
+                   for x in self.run.lines)
 
     def clear_problem(self) -> str:
         return self.bad["record"]
@@ -361,18 +372,24 @@ def _xp_line(line: str) -> str:
 def _xp(stimuli: dict) -> Gate:
     """G10: the share as if five were alive inside 30-36%, for every member there and alive at every paid kill (the
     owner's decision of 2026-12-24). What each was paid is printed, and so are those left out. The lines name five
-    different members; a missing one's, and a field that cannot be read, is no data, unless a judged one already
-    fails, and with nobody to judge the bar is no data."""
-    rows, why = _stim({**stimuli, "xp": [_xp_line(line) for line in stimuli.get("xp", ())]}, "xp")
-    if rows is None:
-        return g.xp(None, why, "G10")
+    different members; a missing one's, and a field or a line that cannot be read, is no data, unless a judged one
+    already fails, and with nobody to judge the bar is no data."""
+    rows, torn = [], []
+    for line in stimuli.get("xp", ()):
+        got, why = _stim({"xp": [_xp_line(line)]}, "xp")
+        if got:
+            rows += got
+        elif "dojo_brc_stim" in line:
+            torn.append(why)
+    if not rows:
+        return g.xp(None, torn[0] if torn else "no xp stimulus", "G10")
 
     def share(s):
         return f"{100 * s['gained'] / s['needed']:.3f}%"
     alive = [s for s in rows if not s["dead_kills"]]
     read = [{**s, "gained": s["gained5"]} for s in alive if s["gained5"] is not None]
     five = g.xp(read or None, "no share of five to judge" if alive else "nobody was alive at every paid kill", "G10")
-    problems = []
+    problems = [*torn]
     for name, key in (("share of five", "gained5"), ("paying kills", "paying_kills")):
         unread = sum(1 for s in rows if s[key] is None)
         if unread:
@@ -481,10 +498,12 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         def longest(field):
             return max((m(p, field) for p in rs), default=0)
         left = [p for p in rs if m(p, "beam_left")]
+        torn = [number[id(p)] for p in rs if not m(p, "beam_left") and p.left_a_post()]
         slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > UNBEAMED_S)
         idle = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") <= UNBEAMED_S and not m(p, "post_turns"))
         return [_reached(len(left), "a post holder left at 70 stacks in {}",
                          [number[id(p)] for p in rs if not m(p, "beam_left")]),
+                *((None, f"run {n}: a beam line tells of a leave that its count lacks") for n in torn),
                 _every([p for p in rs if m(p, "beam_left") or m(p, "beam_return_s_max")],
                        lambda p: m(p, "beam_return_s_max") <= BEAM_BACK_MS // 1000, "back in a beam within 20 s",
                        unread),

@@ -1341,9 +1341,11 @@ decisions of that day, for every dungeon's judge. Rule E: a per-run bar on a fig
 runs that reached it, needs at least nine of set A's ten and is `no data` with fewer; a breach fails it at any count,
 and a run whose lines are lost is unread, never one that didn't get there. So is one whose record (here) or done mask
 (the other judges) can't be read to tell the two apart, and one that got past the fight by any trace of it: a later
-boss, an end line, a count or a door behind it. A crashed run has neither record nor mask and ended at the last boss
-that its lines tell of. Where the mask says that a boss was never killed, a bar over his kills has nothing to read in
-that run, whatever it did after him. Rule D: G10 judges the members alive at every paid kill.
+boss, an end line, a death, a count or a step of the event behind it. `tests/test_judge_traces.py` takes the names of
+the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing. A crashed
+run has no line at all (`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a boss
+was never killed, a bar over his kills has nothing to read in that run, whatever it did after him. Rule D: G10 judges
+the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
@@ -1362,7 +1364,9 @@ that run, whatever it did after him. Rule D: G10 judges the members alive at eve
   printed and never judged. With no such member, or a line whose `gained5` is missing or damaged, G10 is `no data`
   unless another member fails it.
 - S5's xp lines have to name five different members (`member`, 1-5): a missing line, or one that names none, is `no
-  data`, never a pass, unless another member fails G10.
+  data`, never a pass, unless another member fails G10. A line that can't be read at all, or stands at another level,
+  counts as missing: it never hides another member's fail, here or
+  in the Throne's, the Stonecore's and the Vortex Pinnacle's judges.
 
 mod-dojo's `src/Lib/DojoBrc.{h,cpp}` writes those lines for the training observer: one
 formatter per line, the C5 flicker window (the most Go/Stuck changes one bot's beam or
@@ -1808,12 +1812,13 @@ mod-leeroy's `tott_encounter`, `tott_enslave` and `tott_enslave_end` lines and t
 lines, whose fields the module's docstring fixes. A clear is the instance's own
 four boss states done (the mech line's `done_mask`), never dungeon-clear's `bossesKilled`, which counts objectives.
 G1's `counts` are the installed rows' sizes the dry run printed; without them G1 is `no data`. Ozumat has his own
-floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 once three set A kills miss it. C1,
-C2 and C3 read the runs that got there (rule E, see Blackrock Caverns' judge): a run that ended with no door 1 sample,
-before the defense system was used or before the fourth sentry died is left out and named, at least nine of set A's ten
-have to be left, and one that tells of anything behind that point (`COURSE`: the event's next steps, a door, a later
-boss) did get there and is unread. A run closed before the corruptions' 120 s reading after door 4 opened got there
-without a reading and still makes C3 `no data`. C3 also takes
+floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 once three set A kills miss it. C1
+reads every run: door 1's samples begin with the first invaders, before the first boss, so a run without one is unread.
+C2 and C3 read the runs that got there (rule E, see Blackrock Caverns' judge): a run that ended before the defense
+system was used or before the fourth sentry died is left out and named, at least nine of set A's ten have to be left,
+and one that tells of that point or of anything behind it (`COURSE` and `TOLD`: the event's progress and next steps, a
+sentry, a door, a later boss, his spells and his victims) did get there and is unread. A run closed before the
+corruptions' 120 s reading after door 4 opened got there without a reading and still makes C3 `no data`. C3 also takes
 S4's restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own
 report today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they
 read it, a failing line in any stimulus run of a build stops that build's sets by hand. G7's bars over every kill, G12
