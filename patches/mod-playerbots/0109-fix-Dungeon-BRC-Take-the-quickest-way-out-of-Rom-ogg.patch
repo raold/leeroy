@@ -1,17 +1,43 @@
-From 584f67ca1e7db2fb197884383b90dc3342f989e4 Mon Sep 17 00:00:00 2001
+From f77de5f7e8249d18e70d70b7350bcf24352575cb Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 01:20:20 -0500
+Date: Fri, 25 Dec 2026 02:12:58 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Take the quickest way out of Rom'ogg's
  blast
 
+A healer 9.61 yd from Rom'ogg, free 3 s before The Skullcracker landed,
+ran and died: the ten nearest spots were refused, and the shortest of the
+first 8 valid ways led past him at 0.8 yd.
+
+The escape now takes the way with the least time in the blast, its yards
+until it is out for good, whether or not that is quick enough. It stops
+once a way is as quick as can be, within half a yard of straight out:
+
+- among the 48 spots at 17, 19 and 21 yd, after 8 valid ways as before;
+- then among 16 spots on a close ring of 14 yd, in case nothing is free
+  farther out on the bot's side;
+- then among the rest of the 48.
+
+A close spot wins only by more than half a yard. Among ways that take the
+same time, the shortest does.
+
+The danger zone shrinks from 17 to 13 yd for that: a bot counts as there
+within 1 yd of its spot, so one at a close spot is out of the zone. The
+blow reaches 12 yd from centre to centre: effect targets 22 and 15 with a
+radius of 12 yd, and Rom'ogg doesn't move while he casts it. The old
+step-out goes to 14 yd instead of 18.
+
+brc_escape_search also logs why spots were refused, the spot chosen, its
+way's yards in all and in the blast, and what the shortest way would have
+cost. Playerbots.BrcSkullcrackerQuickestWay = 0 takes the shortest of the
+first 8 again; the zone stays at 13 yd.
 ---
  conf/playerbots.conf.dist          |   4 +
  src/Ai/Dungeon/BRC/BRCActions.cpp  |   2 +-
- src/Ai/Dungeon/BRC/BRCRules.h      | 169 ++++++++++++++++++++++++-----
+ src/Ai/Dungeon/BRC/BRCRules.h      | 172 ++++++++++++++++++++++++-----
  src/Ai/Dungeon/BRC/BRCTriggers.cpp |  42 +++++--
  src/PlayerbotAIConfig.cpp          |   1 +
  src/PlayerbotAIConfig.h            |   1 +
- 6 files changed, 180 insertions(+), 39 deletions(-)
+ 6 files changed, 183 insertions(+), 39 deletions(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
 index 3497a35b..19813204 100644
@@ -42,7 +68,7 @@ index ac36243a..47d2acf7 100644
  float const BEAUTY_SPREAD = 8.0f;
  float const SHADOW_RUN = 12.0f;
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 232780de..4ff45ac4 100644
+index 232780de..2b679157 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -11,11 +11,13 @@
@@ -73,7 +99,7 @@ index 232780de..4ff45ac4 100644
  constexpr float SKULLCRACKER_RUN = SKULLCRACKER_SAFE + 1.0f;
  // The game's class ids (SharedDefines' Classes); BRCTriggers.cpp asserts them against the real enum.
  enum class ClassId : std::uint8_t
-@@ -331,21 +334,60 @@ inline HealerGuard& HealerGuards()
+@@ -331,21 +334,61 @@ inline HealerGuard& HealerGuards()
      return guards;
  }
  
@@ -129,21 +155,22 @@ index 232780de..4ff45ac4 100644
 +        float const length = Distance(way[i - 1], way[i]);
 +        if (length <= 0.0f)
 +            continue;
-+        // Where the line through both points leaves the reach, in yards from the first.
++        // Where the line through both points enters the reach and where it leaves it, in yards from the first. One that
++        // ends before it enters isn't in it, though the line goes on into it.
 +        float const x = way[i - 1].x - romogg.x;
 +        float const y = way[i - 1].y - romogg.y;
 +        float const along = (x * (way[i].x - way[i - 1].x) + y * (way[i].y - way[i - 1].y)) / length;
-+        float const root = along * along - (x * x + y * y - SKULLCRACKER_REACH * SKULLCRACKER_REACH);
-+        float const leaves = root > 0.0f ? std::sqrt(root) - along : 0.0f;
-+        if (leaves > 0.0f)
-+            inside = walked + (std::min)(leaves, length);
++        float const square = along * along - (x * x + y * y - SKULLCRACKER_REACH * SKULLCRACKER_REACH);
++        float const root = square > 0.0f ? std::sqrt(square) : 0.0f;
++        if (square > 0.0f && root - along > 0.0f && -root - along < length)
++            inside = walked + (std::min)(root - along, length);
 +        walked += length;
 +    }
 +    return inside;
  }
  
  // What the navmesh says of the way to a candidate.
-@@ -357,6 +399,7 @@ struct EscapePath
+@@ -357,6 +400,7 @@ struct EscapePath
      float length;
      bool level;   // the candidate is on the bot's level, and the path ends on its floor (Level)
      float floor;  // the floor's height at the candidate
@@ -151,7 +178,7 @@ index 232780de..4ff45ac4 100644
  };
  
  // The floor at a candidate is read from ESCAPE_CLIMB above the bot's own height, so one up a ramp is found. It is on
-@@ -370,35 +413,101 @@ inline bool Level(float from, float floor, float endZ)
+@@ -370,35 +414,103 @@ inline bool Level(float from, float floor, float endZ)
      return std::fabs(floor - from) <= ESCAPE_CLIMB && std::fabs(endZ - floor) <= ESCAPE_END_HEIGHT;
  }
  
@@ -220,9 +247,10 @@ index 232780de..4ff45ac4 100644
 +
 +// Patch 0109: the way with the least time in the blast, whether or not that is quick enough. The first `usual`
 +// candidates lie farther out than the rest, the close ones. A way is as quick as can be within ESCAPE_TIE of
-+// `straight`, the yards straight out; the search stops there, among the usual ones after ESCAPE_ENOUGH valid ways as
-+// before. The close ones are tried only when no usual way is that quick, and one wins only by more than ESCAPE_TIE.
-+// Among ways that take the same time, the shortest.
++// `straight`, the yards straight out. The search goes on until it has such a way: first among the usual ones, up to
++// ESCAPE_ENOUGH valid ways as before; then among the close ones, since what makes all of the first ways long is mostly
++// that nothing is free farther out on the bot's side; then among the rest of the usual ones. A close one wins only by
++// more than ESCAPE_TIE. Among ways that take the same time, the shortest.
 +template <typename PathTo>
 +inline EscapeChoice ChooseQuickEscape(std::vector<Point> const& candidates, std::size_t usual, float straight,
 +                                      PathTo pathTo)
@@ -240,15 +268,15 @@ index 232780de..4ff45ac4 100644
 +        least[ring] = (std::min)(least[ring], path.blast);
 +    };
 +    float shortest = 0.0f;
-+    for (std::size_t i = 0; i < usual && (choice.valid < ESCAPE_ENOUGH || least[0] > quick); ++i)
++    std::size_t next = 0;
++    for (; next < usual && choice.valid < ESCAPE_ENOUGH; ++next)
      {
 -        EscapePath const path = pathTo(candidates[i]);
 -        ++choice.tried;
 -        if (!path.normal || path.hazard || !path.level || !Reaches(candidates[i], path.end))
 +        int const before = choice.valid;
-+        tryOne(i, 0);
-+        if (choice.valid == before || choice.valid > ESCAPE_ENOUGH ||
-+            (choice.shortest >= 0 && path.length >= shortest))
++        tryOne(next, 0);
++        if (choice.valid == before || (choice.shortest >= 0 && path.length >= shortest))
              continue;
 -        ++choice.valid;
 -        if (choice.index < 0 || path.length < shortest)
@@ -257,13 +285,14 @@ index 232780de..4ff45ac4 100644
 -            choice.floor = path.floor;
 -            shortest = path.length;
 -        }
-+        choice.shortest = static_cast<int>(i);
++        choice.shortest = static_cast<int>(next);
 +        choice.shortestBlast = path.blast;
 +        shortest = path.length;
      }
-+    if (least[0] > quick)
-+        for (std::size_t i = usual; i < candidates.size() && least[1] > quick; ++i)
-+            tryOne(i, 1);
++    for (std::size_t i = usual; i < candidates.size() && least[0] > quick && least[1] > quick; ++i)
++        tryOne(i, 1);
++    for (; next < usual && least[0] > quick && least[1] > quick; ++next)
++        tryOne(next, 0);
 +    int const ring = !valid[1].empty() && (valid[0].empty() || least[1] < least[0] - ESCAPE_TIE) ? 1 : 0;
 +    for (auto const& [index, way] : valid[ring])
 +        if (way.blast <= least[ring] + ESCAPE_TIE && (choice.index < 0 || way.length < choice.length))

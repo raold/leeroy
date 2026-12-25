@@ -114,7 +114,7 @@ OWN_LINES = dict(  # of his pulls, without his name
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
-                                       "skull_hits", "chain_bots", "run_bots", "stuck_bots")),
+                                       "skull_hits", "chain_bots", "run_bots", "stuck_bots", "danger_yd")),
     "karsh": ("dojo_brc_karsh", ("cleave_nontank",), ("reheat_stacks",)),
     "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d")),
     "obsidius": ("dojo_brc_obsidius", ("twitchy_h", "twitchy_d", "veil_max_h", "veil_max_d"), ())}
@@ -1082,6 +1082,21 @@ def _table(rows: list[list[str]], indent: str) -> list[str]:
     return [indent + " | ".join(cell.ljust(w) for cell, w in zip(cells, wide)).rstrip() for cells in rows]
 
 
+def _zone_note(boss: dict) -> list[str]:
+    """Rom'ogg's `run_bots` and `stuck_bots` count to the edge of the bots' danger zone, which has moved twice."""
+    zones = {}
+    for row in boss["tries"]:
+        if boss["boss"] == "romogg" and any(value is not None for value in row["counted"].values()):
+            zones.setdefault(row["counted"]["danger_yd"], []).append(row["seed"])
+    if len(zones) < 2:
+        return []
+    said = [f"{zone} yd in {_seeds(zones[zone])}" for zone in sorted(zone for zone in zones if zone is not None)]
+    if None in zones:
+        said.append(f"not on the line in {_seeds(zones[None])} (17 yd, or 16 in rounds 0 and 1)")
+    return [f"  run_bots and stuck_bots count the bots in his danger zone, and that differs: {', '.join(said)}. They "
+            "compare only where it is the same."]
+
+
 def _beam_notes(boss: dict) -> list[str]:
     """Each of Corla's fights with its leaves and the two answers, then one line over them all."""
     out, total = [], boss["beams"]
@@ -1169,6 +1184,7 @@ def text(report: dict) -> str:
         head = ["seed", "end", "time", "boss health", "alive", "first death", "hits",
                 *(["all within 100 yd by 30 s"] if boss["boss"] == "karsh" else []), "reads as"]
         out += _table([head] + [_cells(row, boss["boss"]) for row in boss["tries"]], "  ")
+        out += _zone_note(boss)
         out += [f"  {note}" for row in boss["tries"] for note in _notes(row)]
         if "beams" in boss:
             out += _beam_notes(boss)
