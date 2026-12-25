@@ -4,8 +4,11 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 
 import argparse
 import dataclasses
+import io
 import json
 import os
+import re
+import shutil
 import socket
 import tempfile
 import threading
@@ -15,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, ids, runs, sets, tjs, tott
+from leeroy_dojo.realm import brc, cli, gates, gear, ids, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 REPLACE = os.replace  # before any test patches it
@@ -69,7 +72,7 @@ SPELLS_SQL = ("INSERT INTO `spellradius_dbc` VALUES (26, 8, 0, 8);\n"
 
 class Clock:
     def __init__(self):
-        self.now = 1000.0
+        self.now, self.last = 1000.0, None
         self.on_sleep = lambda: None
 
     def monotonic(self):
@@ -79,7 +82,7 @@ class Clock:
         return self.now
 
     def sleep(self, seconds):
-        self.now += seconds
+        self.now, self.last = self.now + seconds, seconds
         self.on_sleep()
 
     def strftime(self, fmt, *args):
@@ -92,7 +95,8 @@ class FakeDc:
     (`drain` polls later). Seeds in `crash` kill the world after the launch, seeds in `hang` never end; both, and
     `lose`, take a plan's id too, for one attempt of a seed. The fault modes take a count of plans per seed: `refuse`
     ends the plan with no launch (BadRoster), `die` kills the world before the launch, `idle` never launches until the
-    plan is stopped; `wrong` gives the record another compSeed.
+    plan is stopped; `wrong` gives the record another compSeed, and `blue` a server that dresses the seed in blue gear
+    whatever its plan asks.
     `late` launches a seed's plan only after that many polls; a plan in `slow_stop` writes nothing on its stop.
     A record's party is the seed's in `comps`, else seed 1's of A24. A seed in `lose` ends with two bosses dead, one in
     `unread` with a record that names no kill count. A seed's plans in `setup` launch a run whose setup fails: the
@@ -110,6 +114,7 @@ class FakeDc:
         self.crash, self.hang = set(crash), set(hang)
         self.pending = pending  # replies of "driver logging in" before the first start
         self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
+        self.blue = set()
         self.drain = 0
         self.late, self.slow_stop = {}, set()
         self.comps, self.lose, self.unread = {}, set(), set()
@@ -153,8 +158,10 @@ class FakeDc:
             plan = f"tp-{len(self.plans) + 1}"
             self.instance += 1
             late = self.late.get(seed, 0) if mode is None else 0
-            self.plans[plan] = dict(seed=seed, level=int(fields["level"]), ilvl=int(fields["ilvl"]), polls=0,
-                                    instance=self.instance, done=False, ended=False, mode=mode, drain=None, late=late)
+            quality = 4 if fields.get("quality") == "epic" and seed not in self.blue else 3
+            self.plans[plan] = dict(seed=seed, level=int(fields["level"]), ilvl=int(fields["ilvl"]), quality=quality,
+                                    polls=0, instance=self.instance, done=False, ended=False, mode=mode, drain=None,
+                                    late=late)
             if mode == "refuse":
                 self.test.log("DungeonClear.log", f"TESTPLAN {plan} aborting: BadRoster")
                 self.end(plan, "aborted", 0)
@@ -218,6 +225,7 @@ class FakeDc:
         i = p["instance"]
         killed = None if p["seed"] in self.unread else 0 if stopped else 2 if {p["seed"], plan} & self.lose else 5
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
+                      gearQuality=p["quality"],
                       compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=killed, durationS=60,
                       deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]),
                       result="aborted" if stopped else "success" if killed == 5 else "wipe")
@@ -404,6 +412,8 @@ class SetsTest(unittest.TestCase):
         self.ra_calls, self.ra_refused = 0, set()  # RA connects counted; those in ra_refused find the world dead
         self.ra_sessions = []  # each RA session's commands, in order
         self.pool = {c: 3 for c in sets.CLASSES}
+        self.wear = {}  # what a plan's group wore, (average, lowest member) or the error its reading raises
+        self.gear_read = []  # the plans whose group was read, in order
         self.clock = Clock()
         self.ra_open, self.ra_held_at_sleep = 0, []  # RA sessions open now; how many were open at each poll
         # RaHeld is process-wide (review M6 on #721): each test starts with no session held and no probe counted.
@@ -424,15 +434,31 @@ class SetsTest(unittest.TestCase):
             pool=patch.object(sets, "pool_counts", side_effect=lambda layout: dict(self.pool)),
             loaded=patch.object(sets, "missing_rows", return_value={}),
             accounts=patch.object(sets.provision, "ensure_accounts", side_effect=self.accounts),
+            gear=patch.object(gear, "worn", side_effect=self.worn),
             time=patch.object(sets, "time", self.clock))
         for p in patches.values():
             p.start()
         self.patches = patches
         self.addCleanup(patch.stopall)
 
+    def worn(self, layout, record, cap):
+        """A little below the asked item level, as real groups are, unless `wear` says otherwise."""
+        self.gear_read.append(record["planId"])
+        found = self.wear.get(record["planId"], (record["gearIlvl"] - 7.0, record["gearIlvl"] - 9.0))
+        if isinstance(found, Exception):
+            raise found
+        return dict(average=found[0], lowest=found[1], looted=0, above=0, members=[])
+
     def log(self, name, *lines):
         with (self.logs / name).open("a", encoding="utf-8") as f:
             f.writelines(line + "\n" for line in lines)
+
+    def run_through(self, **kw):
+        """run_sets, and after each world that ended by itself the resume a person gives with its reason."""
+        report = self.run_sets(**kw)
+        while "the world ended by itself" in str(report.get("error")):
+            report = self.run_sets(resume=Path(report["out"]), reason="read its log")
+        return report
 
     def xp_lines(self, runs, cap):
         return [f"xp runs={len(runs)} cap={cap}"], ""
@@ -554,7 +580,7 @@ class SetsTest(unittest.TestCase):
             + [("suns", 85, 264, 11), ("trial", 85, 264, 12), ("suns", 85, 264, 13), ("trial", 85, 264, 14),
                ("suns", 85, 264, 15)]
             for line in (f".dojo tjs force {word}", f".dc test plan start tjs total=1 concurrent=1 level={level} "
-                                                    f"ilvl={ilvl} seed={seed}")])
+                                                    f"ilvl={ilvl} quality=epic seed={seed}")])
         self.assertTrue(report["ok"], report)
         [judged] = self.judged
         self.assertEqual([r.record["compSeed"] for r in judged["a"]], [1, 2, 3, 19, 22, 24, 7, 8, 25, 10])
@@ -770,8 +796,8 @@ class SetsTest(unittest.TestCase):
 
     def test_a_world_that_dies_at_the_clear_boots_again_as_brc_and_tott_do(self):
         """#723 r1 M6 and r2 M1: the world down between the running check and the clear holds no force, whether RA
-        drops mid-clear or the connect is refused: the session ends, the next boot runs the seed again, and the fault
-        says why no clear came."""
+        drops mid-clear or the connect is refused: the session ends, a resume with its reason runs the seed again, and
+        the fault says why no clear came."""
         for how in ("RA drops mid-clear", "the connect is refused"):
             with self.subTest(how=how):
                 self.setUp()
@@ -781,7 +807,7 @@ class SetsTest(unittest.TestCase):
                     self.dc.clear_kills = True
                 else:
                     self.ra_refused = {3}  # seed 1's force, plan and clear each open their own session (#721)
-                report = self.run_sets()
+                report = self.run_through()
                 self.assertTrue(report["ok"], report)
                 self.assertEqual([c[0] for c in self.calls].count("start"), 2)
                 self.assertEqual(len(self.starts()), 16)
@@ -792,7 +818,7 @@ class SetsTest(unittest.TestCase):
         """A new world holds no force: the seed's rerun in it forces again, with no clear sent to either world."""
         self.tjs()
         self.dc.die = {1: 1}
-        report = self.run_sets()
+        report = self.run_through()
         self.assertTrue(report["ok"], report)
         self.assertFalse(any("force clear" in t for t in self.dc.sent))
         state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
@@ -907,12 +933,12 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
         self.assertEqual(self.starts(), [
-            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1",
-            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=2",
-            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=3",
-            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=11",
-            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 seed=12",
-            ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 seed=16"])
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=1",
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=2",
+            ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=3",
+            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 quality=epic seed=11",
+            ".dc test plan start brc total=1 concurrent=1 level=80 ilvl=232 quality=epic seed=12",
+            ".dc test plan start brc total=1 concurrent=1 level=81 ilvl=245 quality=epic seed=16"])
         self.assertEqual([c[0] for c in self.calls],
                          ["presence", "accounts", "start"] + ["presence"] * 6 + ["stop", "logs"])
 
@@ -1033,7 +1059,7 @@ class SetsTest(unittest.TestCase):
 
     def test_a_crash_fails_its_run_and_the_next_boot_resumes_at_the_next_seed(self):
         self.dc.crash = {2}
-        report = self.run_sets()
+        report = self.run_through()
         self.assertEqual([t.split()[-1] for t in self.starts()],
                          ["seed=1", "seed=2", "seed=3", "seed=11", "seed=12", "seed=16"])
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
@@ -1041,6 +1067,278 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([(r.crashed, r.record is None) for r in j["a"]], [(False, False), (True, True), (False, False)])
         self.assertEqual(len(j["boots"]), 2)
         self.assertEqual(report["crashed"], 1)
+
+    # A world that ends by itself (PM, 2026-12-24)
+
+    def assert_ended_by_itself(self, report, when, seeds):
+        """The sets stopped there: nothing more started, the world is named with its place and its last log, and nothing
+        but a resume with a written reason goes on, whose reason every later report has."""
+        out = Path(report["out"])
+        self.assertRegex(report["error"], rf"the world ended by itself {when}; its last log: .*[\\/]s1[\\/]Server\.log")
+        self.assertTrue((out / "s1/Server.log").is_file())
+        self.assertEqual((self.seeds_started(), report["ok"], report["paused"]), (seeds, False, None))
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        before = {path: path.read_bytes() for path in (out / "state.json", out / "report.json")}
+        for reason in (None, "", "  "):
+            with self.assertRaisesRegex(LayoutError, f"the world ended by itself {when}.*--reason"):
+                self.run_sets(resume=out, reason=reason)
+        with self.assertRaisesRegex(LayoutError, f"the world ended by itself {when}.*--reason"):
+            sets.rejudge(self.layout, self.table, out)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertEqual([c[0] for c in self.calls].count("start"), 1)
+        report = self.run_sets(resume=out, reason=" a stack overflow in the map thread ")
+        self.assertNotIn("error", report)
+        self.assertEqual(report["left"], {})
+        for judged in (report, sets.rejudge(self.layout, self.table, out)):
+            [crash] = judged["world_ended"]
+            self.assertEqual(crash["reason"], "a stack overflow in the map thread")
+        return report
+
+    def test_a_world_gone_under_a_run_stops_the_sets_and_the_run_stays_lost(self):
+        self.dc.crash = {2}
+        report = self.assert_ended_by_itself(self.run_sets(), "under set A seed 2", [1, 2])
+        self.assertEqual((self.seeds_started(), report["crashed"]), ([1, 2, 3, 11, 12, 16], 1))
+        [crash] = report["world_ended"]
+        self.assertEqual({key: crash[key] for key in ("set", "seed", "plan", "session")},
+                         dict(set="A", seed=2, plan="tp-2", session="s1"))
+
+    def test_a_world_gone_before_a_launch_stops_the_sets_and_the_seed_runs_again(self):
+        self.dc.die = {2: 1}
+        report = self.assert_ended_by_itself(self.run_sets(), "before set A seed 2 launched", [1, 2])
+        self.assertEqual((self.seeds_started(), report["faults"], report["crashed"]), ([1, 2, 2, 3, 11, 12, 16], 1, 0))
+
+    def test_a_world_gone_between_two_runs_stops_the_sets(self):
+        self.live = [None, None]
+        presence = self.presence
+
+        def after_the_second(*args, **kw):
+            if len(self.starts()) == 2:
+                self.running = False
+            return presence(*args, **kw)
+        with patch.object(sets.presence, "owner_offline", side_effect=after_the_second):
+            report = self.run_sets()
+        report = self.assert_ended_by_itself(report, "after set A seed 2", [1, 2])
+        self.assertEqual((self.seeds_started(), report["crashed"]), ([1, 2, 3, 11, 12, 16], 0))
+
+    def test_a_world_that_dies_under_one_of_the_runner_s_own_commands_stops_the_sets_too(self):
+        self.ra_refused = {2}  # seed 2's start
+        report = self.run_sets()
+        self.assertIn("No connection could be made", report["error"])
+        self.assert_ended_by_itself(report, "at set A seed 2", [1])
+
+    def test_a_world_that_ended_under_the_last_run_is_not_judged_before_its_reason_is_written(self):
+        self.dc.crash = {16}
+        report = self.run_sets()
+        self.assertEqual((report["left"], self.judged), ({}, []))
+        self.assert_ended_by_itself(report, "under set S5 seed 16", [1, 2, 3, 11, 12, 16])
+
+    def test_each_world_that_ends_by_itself_needs_a_reason_of_its_own(self):
+        self.dc.crash = {2, 12}
+        out = Path(self.run_sets()["out"])
+        report = self.run_sets(resume=out, reason="first")
+        self.assertRegex(report["error"], r"by itself under set B seed 12; its last log: .*s2")
+        with self.assertRaisesRegex(LayoutError, "under set B seed 12.*--reason"):
+            self.run_sets(resume=out)
+        report = self.run_sets(resume=out, reason="second")
+        self.assertEqual([(c["seed"], c["reason"]) for c in report["world_ended"]], [(2, "first"), (12, "second")])
+
+    def test_a_reason_without_such_an_end_is_refused(self):
+        with self.assertRaisesRegex(LayoutError, "no world of this run ended by itself"):
+            self.run_sets(reason="why not")
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        with self.assertRaisesRegex(LayoutError, "no world of this run ended by itself"):
+            self.run_sets(resume=out, reason="why not")
+
+    def named_late(self, plan, seed=2, state="run launched"):
+        """The guard names an attempt while the runner waits, its world gone."""
+        tick, named = self.clock.on_sleep, []
+
+        def on_sleep():
+            tick()
+            if not self.running and self.clock.last == sets.GUARD_WAIT_S and not named:
+                named.append(plan)
+                [path] = self.set_folders()
+                self.note(path.parent, dict(plan=plan, set="A", seed=seed, state=state))
+        self.clock.on_sleep = on_sleep
+
+    def test_a_world_the_guard_held_is_no_crash_even_if_it_says_so_a_moment_later(self):
+        for mode in ("crash", "die"):
+            with self.subTest(mode):
+                self.setUp()
+                self.dc.crash, self.dc.die = ({"tp-2"}, {}) if mode == "crash" else (set(), {2: 1})
+                self.named_late("tp-2")
+                report = self.run_sets()
+                self.assertNotIn("error", report)
+                self.assertNotIn("world_ended", report)
+                self.assertNotIn("world_ended", self.state_of(report))
+                self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+
+    def test_a_hold_of_a_plan_the_runner_never_read_excuses_its_world_s_end(self):
+        """The world went away under the command that starts the plan; the guard read the plan in the world's log."""
+        self.ra_refused = {2}  # seed 2's start
+        self.named_late("tp-2b", state=self.NOT_NOTED)
+        report = self.run_sets()
+        self.assertIn("No connection could be made", report["error"])
+        self.assertNotIn("by itself", report["error"])
+        self.assertNotIn("world_ended", report)
+        self.assertEqual(self.run_sets(resume=Path(report["out"]))["left"], {})
+
+    def test_a_late_void_of_another_attempt_excuses_no_end(self):
+        self.dc.crash = {"tp-2"}
+        self.named_late("tp-1", seed=1)
+        report = self.run_sets()
+        self.assertIn("the world ended by itself under set A seed 2", report["error"])
+        self.assertEqual(self.seeds_started(), [1, 2])
+
+    def test_a_world_gone_when_the_owner_comes_online_is_no_mere_pause(self):
+        def online(*args, **kw):
+            if len(self.starts()) == 2:
+                self.running = False
+                return "owner online"
+        with patch.object(sets.presence, "owner_offline", side_effect=online):
+            report = self.run_sets()
+        self.assert_ended_by_itself(report, "after set A seed 2", [1, 2])
+
+    def test_a_world_that_dies_while_its_bot_pool_is_counted_ended_by_itself(self):
+        def dies(layout):
+            self.running = False
+            return {1: 0}
+        with patch.object(sets, "pool_counts", side_effect=dies):
+            report = self.run_sets()
+        self.assertRegex(report["error"], "the world ended by itself at set A seed 1; .*add-class pool")
+        self.assertEqual((len(report["world_ended"]), self.starts()), (1, []))
+
+    def test_a_later_boot_that_never_came_up_is_no_crash_either(self):
+        self.dc.crash = {"tp-2"}
+        self.hold("tp-2")
+        start, boots = sets.world.start, []
+
+        def once(*args, **kw):
+            boots.append(1)
+            if len(boots) > 1:
+                raise sets.world.WorldError("it did not start")
+            return start(*args, **kw)
+        with patch.object(sets.world, "start", side_effect=once):
+            report = self.run_sets()
+        self.assertEqual((report["error"], report.get("world_ended"), len(boots)), ("it did not start", None, 2))
+
+    def test_a_seed_held_too_often_whose_world_is_gone_stops_for_the_voids_alone(self):
+        """The guard says why the world is gone; the cap has its own words, and no reason is asked for."""
+        for fate in (dict(crash={"tp-2", "tp-3", "tp-4"}), dict(die={2: 3})):  # under its run, or before the launch
+            with self.subTest(**fate):
+                self.setUp()
+                for mode, value in fate.items():
+                    setattr(self.dc, mode, value)
+                self.hold("tp-2", "tp-3", "tp-4")
+                report = self.run_sets()
+                self.assertIn("3 void attempts", report["error"])
+                self.assertNotIn("by itself", report["error"])
+                self.assertNotIn("world_ended", report)
+
+    def test_a_guard_file_nobody_can_read_is_its_own_error_and_the_end_is_not_forgotten(self):
+        self.dc.crash = {"tp-2"}
+        report = self.run_killed_guard_file()
+        self.assertIn("unreadable", report["void_error"])
+        self.assertNotIn("by itself", str(report.get("error")))
+        out = Path(report["out"])
+        (out / sets.VOID_FILE).unlink()
+        with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2.*--reason"):
+            self.run_sets(resume=out)
+        self.note(out, dict(plan="tp-2", set="A", seed=2, state="run launched"))
+        report = self.run_sets(resume=out)  # held, as the mended file says: no reason to give
+        self.assertNotIn("world_ended", report)
+        self.assertNotIn("world_ended", self.state_of(report))
+        self.assertEqual((self.seeds_started(), report["left"]), ([1, 2, 2, 3, 11, 12, 16], {}))
+
+    def test_a_file_mended_after_the_last_run_leaves_no_end_to_explain_when_judged(self):
+        self.dc.crash = {16}
+        out = Path(self.run_sets()["out"])
+        self.note(out, dict(plan="tp-6", set="S5", seed=16, state="run launched"))
+        with self.assertRaisesRegex(LayoutError, "not finished .*S5 1 left"):  # held: its seed runs again
+            sets.rejudge(self.layout, self.table, out)
+
+    def run_killed_guard_file(self):
+        tick = self.clock.on_sleep
+
+        def on_sleep():
+            tick()
+            if not self.running:
+                [folder] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
+                (folder / sets.VOID_FILE).write_text("{", encoding="utf-8")
+        self.clock.on_sleep = on_sleep
+        report = self.run_sets()
+        self.clock.on_sleep = tick
+        return report
+
+    def test_a_runner_killed_right_after_the_world_s_end_leaves_it_to_be_explained(self):
+        self.dc.crash = {2}
+        self.run_killed_at_the_wait()
+        [out] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
+        self.running = False
+        shutil.rmtree(out / "s1", ignore_errors=True)  # a real kill keeps no logs either
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["sessions"][0]["native_logs"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2.*--reason") as refused:
+            self.run_sets(resume=out)
+        log = Path(re.search(r"its last log: (.*?Server\.log)", str(refused.exception))[1])
+        self.assertTrue(log.is_file(), log)  # whoever has to say why needs it now
+        self.assertEqual(self.run_sets(resume=out, reason="read its log")["left"], {})
+
+    def run_killed_at_the_wait(self):
+        """The end is in the file by then: a real kill leaves no time to write it."""
+        tick = self.clock.on_sleep
+
+        def on_sleep():
+            tick()
+            if not self.running and self.clock.last == sets.GUARD_WAIT_S:
+                [path] = self.set_folders()
+                [end] = json.loads(path.read_text(encoding="utf-8"))["world_ended"]
+                self.assertEqual((end["set"], end["seed"], end["plan"]), ("A", 2, "tp-2"))
+                raise Killed()
+        self.clock.on_sleep = on_sleep
+        with self.assertRaises(Killed):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.clock.on_sleep = tick
+
+    def test_the_sets_own_early_stop_is_no_crash(self):
+        self.gated()
+        self.dc.lose = {1, 2}
+        report = self.run_sets(mode="proof")
+        self.assertFalse(self.running)
+        self.assertEqual((report.get("error"), report.get("world_ended")), (None, None))
+        self.assertIn("stopped_early", report)
+
+    def test_the_end_of_a_session_is_no_crash(self):
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        self.assertFalse(self.running)
+        self.assertEqual((report["paused"], report.get("error"), report.get("world_ended")), ("owner online", None, None))
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertEqual((report.get("error"), report.get("world_ended"), report["left"]), (None, None, {}))
+
+    def test_ctrl_c_is_no_crash_though_it_takes_the_world_along(self):
+        self.dc.hang = {2}
+        tick = self.clock.on_sleep
+
+        def on_sleep():
+            tick()
+            if len(self.starts()) == 2:
+                self.running = False
+                raise KeyboardInterrupt
+        self.clock.on_sleep = on_sleep
+        with self.assertRaises(KeyboardInterrupt):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.clock.on_sleep, self.dc.hang = tick, set()
+        [out] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
+        report = self.run_sets(resume=out)
+        self.assertEqual((report.get("error"), report.get("world_ended"), report["left"]), (None, None, {}))
+
+    def test_a_world_that_never_came_up_is_no_crash(self):
+        with patch.object(sets.world, "start", side_effect=sets.world.WorldError("it did not start")):
+            report = self.run_sets()
+        self.assertEqual((report["error"], report.get("world_ended")), ("it did not start", None))
 
     def test_the_owner_coming_online_between_runs_pauses_and_a_resume_runs_only_what_is_left(self):
         self.live = [None, None, "owner online"]
@@ -1541,7 +1839,7 @@ class SetsTest(unittest.TestCase):
 
     def test_a_finished_run_whose_runner_died_closing_its_world_is_judged_after_a_resume(self):
         self.dc.die = {2: 1}  # its first session kept its logs; the last one is what counts
-        report = self.run_sets()
+        report = self.run_through()
         out, state = Path(report["out"]), self.state_of(report)
         self.assertEqual(len(state["sessions"]), 2)
         del state["sessions"][-1]["native_logs"]
@@ -1819,7 +2117,7 @@ class SetsTest(unittest.TestCase):
 
     def test_a_world_that_dies_before_the_launch_is_a_setup_fault_not_a_crashed_run(self):
         self.dc.die = {2: 1}
-        report = self.run_sets()
+        report = self.run_through()
         self.assertTrue(report["ok"], report)
         self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
@@ -1912,7 +2210,7 @@ class SetsTest(unittest.TestCase):
     def test_a_world_that_goes_down_with_a_failed_setup_boots_again_at_the_same_seed(self):
         self.tjs()
         self.dc.setup, self.dc.setup_kills = {2: [[]]}, True
-        report = self.run_sets()
+        report = self.run_through()
         self.assertTrue(report["ok"], report)
         self.assertEqual(self.seeds_started()[:4], [1, 2, 2, 3])
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
@@ -2038,7 +2336,7 @@ class SetsTest(unittest.TestCase):
     def test_a_world_that_goes_down_with_a_setup_lost_in_the_instance_boots_again_at_the_next_seed(self):
         self.tjs()
         self.dc.setup, self.dc.stages, self.dc.setup_kills = {2: [A24_PARTIES[2]]}, {2: DEAD}, True
-        report = self.run_sets()
+        report = self.run_through()
         self.assertNotIn("error", report)
         self.assertEqual((self.seeds_started()[:4], report["faults"]), ([1, 2, 3, 19], 0))
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
@@ -2054,7 +2352,7 @@ class SetsTest(unittest.TestCase):
                 self.dc.setup = {2: [A24_PARTIES[2]]}
                 self.dc.stages = {2: ("teleporting", "tank did not arrive at the dungeon entrance")}
                 setattr(self.dc, fault, True)
-                report = self.run_sets()
+                report = self.run_through()
                 if fault == "clear_garbled":
                     self.assertIn("force clear got an unexpected answer", report.get("error", ""))
                     state = self.state_of(report)
@@ -2201,7 +2499,7 @@ class SetsTest(unittest.TestCase):
     def test_the_owner_online_before_the_reboot_after_a_crash_starts_nothing_more(self):
         self.dc.crash = {2}
         self.live = [None, None, "owner online"]
-        report = self.run_sets()
+        report = self.run_through()
         self.assertEqual(report["paused"], "owner online")
         self.assertEqual([c[0] for c in self.calls].count("start"), 1)
         self.assertEqual(self.seeds_started(), [1, 2])
@@ -2209,7 +2507,7 @@ class SetsTest(unittest.TestCase):
 
     def test_every_boot_follows_an_owner_check_of_its_own(self):
         self.dc.crash = {2, 12}
-        self.run_sets()
+        self.run_through()
         self.assertEqual([c[0] for c in self.calls].count("start"), 3)
         self.assert_presence_before_each_start()
 
@@ -2245,6 +2543,128 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([s[0] for s in stops], ["tp-2"])
         self.assertEqual(stops[0][1] - (1000.0 + 119 * sets.POLL_S), sets.HARD_CAP_S)
 
+    # What the groups wear (PM 2026-12-25): until then every one wore blue gear, item level 196, whatever its set named
+
+    def test_a_record_of_blue_gear_is_not_the_seed_s_run(self):
+        self.dc.blue = {2}
+        report = self.run_sets()
+        self.assertIn("gearQuality 3", report.get("error", ""))
+        self.assertEqual((self.seeds_started(), self.judged), ([1, 2], []))
+
+    def test_a_group_dressed_otherwise_stops_the_sets_and_its_run_counts_for_nothing(self):
+        for worn, why in (((196.0, 193.0), "average 196.0, more than 15 below the 245"),
+                          ((246.0, 240.0), "average 246.0, above the cap of 245"),
+                          ((238.0, 204.0), "lowest member 204.0, more than 30 below the 245")):
+            with self.subTest(worn=worn):
+                self.setUp()
+                self.wear = {"tp-2": worn}
+                report = self.run_sets()
+                self.assertIn(why, report.get("error", ""))
+                self.assertEqual((report["ok"], self.seeds_started(), self.judged), (False, [1, 2], []))
+                state = self.state_of(report)
+                self.assertEqual([r["seed"] for r in state["runs"]], [1])
+                self.assertEqual([(f["seed"], why in f["why"]) for f in state["faults"]], [(2, True)])
+                self.wear = {}
+                report = self.run_sets(resume=report["out"])
+                self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+                self.assertEqual([r.record["planId"] for r in self.judged[0]["a"]], ["tp-1", "tp-3", "tp-4"])
+                self.assertTrue(report["ok"], report)
+
+    def test_every_run_its_gear_ruled_out_is_listed_with_its_result(self):
+        """Won or lost, and for good: nobody can suspect later that only the bad ones ran again."""
+        for lose, result in ((set(), "success"), ({2}, "wipe")):
+            for worn, why in (((196.0, 193.0), "average 196.0"),
+                              (gear.Unread("1 of its 5 missing"), "1 of its 5 missing")):
+                with self.subTest(result=result, why=why):
+                    self.setUp()
+                    self.dc.lose, self.wear = lose, {"tp-2": worn}
+                    report = self.run_sets()
+                    [listed] = report["failed_setups"]
+                    self.assertIn(why, listed.pop("why"))
+                    want = dict(set="A", seed=2, counted="gear fault", result=result)
+                    self.assertEqual(listed, want)
+                    self.dc.lose = set()
+                    report = self.run_sets(resume=report["out"])
+                    [listed] = report["failed_setups"]
+                    self.assertEqual({k: v for k, v in listed.items() if k != "why"}, want)
+
+    def test_a_group_that_cannot_be_read_stops_the_sets_too(self):
+        self.wear = {"tp-2": gear.Unread("1 of its 5 characters still online")}
+        report = self.run_sets()
+        self.assertIn("1 of its 5 characters still online", report.get("error", ""))
+        state = self.state_of(report)
+        self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]), ([1], [2]))
+
+    def test_every_run_keeps_what_its_group_wore(self):
+        report = self.run_sets()
+        self.assertEqual([r.get("gear") for r in self.state_of(report)["runs"]],
+                         [dict(average=a, lowest=a - 2, looted=0, above=0, members=[])
+                          for a in (238.0,) * 3 + (225.0,) * 2 + (238.0,)])
+        self.assertEqual(report.get("gear"), [dict(set=s, seed=n, average=a, lowest=a - 2, looted=0, above=0)
+                                              for s, n, a in
+                                              [("A", 1, 238.0), ("A", 2, 238.0), ("A", 3, 238.0), ("B", 11, 225.0),
+                                               ("B", 12, 225.0), ("S5", 16, 238.0)]])
+
+    def test_the_jade_serpent_s_set_a_expects_277_under_its_cap_of_308(self):
+        """The database holds 51 pieces at 308 and epics to 284, so no group reaches the cap. Set B is as every other
+        set: its cap is what it expects."""
+        for plan, worn, seeds in ((1, (262.0, 250.0), 15), (1, (261.9, 250.0), 1), (1, (308.1, 300.0), 1),
+                                  (11, (249.0, 240.0), 15), (11, (248.9, 240.0), 11), (11, (264.1, 260.0), 11)):
+            with self.subTest(plan=plan, worn=worn):
+                self.setUp()
+                self.tjs()
+                self.wear = {f"tp-{plan}": worn}
+                self.run_sets()
+                self.assertEqual(len(self.seeds_started()), seeds)
+
+    def test_a_failed_setup_s_party_is_not_read(self):
+        """It holds the party as far as it got; lost in the instance, it stays the sample's."""
+        self.dc.setup, self.dc.stages = {2: [A24_PARTIES[1][:2]]}, {2: DEAD}
+        self.wear = {"tp-2": (0.0, 0.0)}
+        report = self.run_sets()
+        self.assertNotIn("error", report)
+        self.assertEqual(self.gear_read, ["tp-1", "tp-3", "tp-4", "tp-5", "tp-6"])
+        self.assertEqual(self.judged[0]["a"][1].record["result"], "setup_failed")
+
+    def test_a_runner_that_died_before_the_reading_reads_it_at_the_resume(self):
+        for worn, kept in (((238.0, 236.0), [1, 2]), ((196.0, 193.0), [1])):
+            with self.subTest(worn=worn):
+                self.setUp()
+                self.live = [None, None, "owner online"]
+                report = self.run_sets()
+                state = self.state_of(report)
+                self.assertEqual([r["seed"] for r in state["runs"]], [1, 2])
+                state["runs"][-1].pop("gear", None)
+                state["runs"][-1].update(record=None, pending=True)
+                (Path(report["out"]) / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                self.wear, self.live = {"tp-2": worn}, ["owner online"]
+                state = self.state_of(self.run_sets(resume=report["out"]))
+                self.assertEqual([r["seed"] for r in state["runs"]], kept)
+                self.assertEqual([(r.get("gear") or {}).get("average") for r in state["runs"]], [238.0] * len(kept))
+                self.assertEqual([f["seed"] for f in state["faults"]], [2][:2 - len(kept)])
+
+    def test_sets_begun_in_blue_gear_take_no_new_run_and_are_judged_as_they_were(self):
+        """Theirs and the new ones never count together. A state from before 2026-12-25 names no quality."""
+        self.live = [None, None, "owner online"]
+        report = self.run_sets()
+        out = Path(report["out"])
+
+        def began_before(out):
+            state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+            state.pop("quality", None)
+            for r in state["runs"]:
+                r["record"]["gearQuality"] = 3
+                r.pop("gear", None)
+            (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        began_before(out)
+        with self.assertRaisesRegex(LayoutError, "quality"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.setUp()
+        out = Path(self.run_sets()["out"])
+        began_before(out)
+        self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
     def test_a_record_that_is_not_the_seed_s_run_is_refused(self):
         """M3: the record must be the run the runner asked for: its seed, level and gear."""
         self.dc.wrong = {2: 99}
@@ -2255,7 +2675,7 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([f["seed"] for f in state["faults"]], [2])
 
     def test_a_world_that_went_down_between_runs_is_booted_again_at_the_next_seed(self):
-        """M4."""
+        """M4, after the resume its reason allows (PM, 2026-12-24)."""
         answers = iter([None, "down"])
 
         def presence(layout, log=print, label=""):
@@ -2264,7 +2684,7 @@ class SetsTest(unittest.TestCase):
                 self.running = False
             return None
         with patch.object(sets.presence, "owner_offline", side_effect=presence):
-            report = self.run_sets()
+            report = self.run_through()
         self.assertTrue(report["ok"], report)
         self.assertEqual([c[0] for c in self.calls].count("start"), 2)
         [j] = self.judged
@@ -2435,7 +2855,7 @@ class SetsTest(unittest.TestCase):
         self.stim("20261222_100000", "with-xp", stimuli=[
             dict(name="xp", observation=dict(lines=["xp from the stim run"]))])
         self.dc.crash = {16}
-        report = self.run_sets()
+        report = self.run_through()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["xp"], [])
         self.assertEqual(report["xp"], "S5's run was not a clear")
@@ -2605,7 +3025,7 @@ class SetsTest(unittest.TestCase):
         self.gated()
         self.dc.refuse = {1: 1}
         self.dc.crash, self.dc.hang = {2}, {4}
-        report = self.run_sets(mode="proof")
+        report = self.run_through(mode="proof")
         self.assertEqual(self.seeds_started(), [1, 1, 2, 3, 4])
         self.assertEqual((report["faults"], report["crashed"], report["manual"]), (1, 1, 1))
         self.assertEqual(self.verdicts(report)["G2"], ("fail", "stopped: 2 clears in 4 runs, 9 needed"))
@@ -2613,7 +3033,7 @@ class SetsTest(unittest.TestCase):
     def test_a_world_that_dies_under_the_losing_run_is_not_booted_again(self):
         self.gated()
         self.dc.lose, self.dc.crash = {1}, {2}
-        report = self.run_sets(mode="proof")
+        report = self.run_through(mode="proof")
         self.assertEqual(self.seeds_started(), [1, 2])
         self.assertEqual([c[0] for c in self.calls].count("start"), 1)
         self.assertEqual(self.verdicts(report)["G2"], ("fail", "stopped: 0 clears in 2 runs, 9 needed"))
@@ -2654,7 +3074,7 @@ class SetsTest(unittest.TestCase):
         for name, seeds in faults.items():
             setattr(self.dc, name, set(seeds))
         with patch.object(sets.uuid, "uuid4", return_value=SimpleNamespace(hex="0" * 32)):
-            report = self.run_sets(mode=mode, only=only)
+            report = self.run_through(mode=mode, only=only)
         if only:
             report = self.run_sets(resume=Path(report["out"]))
         self.assertEqual(len(self.starts()), sum(spec.total for spec in table.specs))
@@ -3598,7 +4018,7 @@ class SetsTest(unittest.TestCase):
                 self.setUp()
                 self.hold("tp-3")
                 setattr(self.dc, kind, {2: twice})
-                report = self.run_sets()
+                report = self.run_through()  # a world gone before a launch that nobody held stops the sets by itself
                 self.assertEqual(self.seeds_started(), [1, 2, 2, 2, 3, 11, 12, 16])
                 self.assertTrue(report["ok"], report)
                 self.assertEqual([f.get("void") for f in self.state_of(report)["faults"]], [None, "wow"])
@@ -3929,7 +4349,7 @@ class TottTableTest(unittest.TestCase):
         self.assertIs(t.xp_lines, tott.xp_lines)
         self.assertIs(t.cleared, tott.cleared)
         self.assertEqual(t.specs[2].command(t.key, 16),
-                         ".dc test plan start tott total=1 concurrent=1 level=81 ilvl=245 seed=16")
+                         ".dc test plan start tott total=1 concurrent=1 level=81 ilvl=245 quality=epic seed=16")
 
     def test_tott_s_load_counts_are_the_staged_rows(self):
         """Both slugs' rows as load_ids reads them: creature_template 39 + gameobject_template 14 entries; creature 171
@@ -3977,7 +4397,7 @@ class TjsTableTest(unittest.TestCase):
         self.assertIsNone(t.xp_lines)
         self.assertIs(t.cleared, tjs.cleared)
         self.assertEqual(t.specs[1].command(t.key, 15),
-                         ".dc test plan start tjs total=1 concurrent=1 level=85 ilvl=264 seed=15")
+                         ".dc test plan start tjs total=1 concurrent=1 level=85 ilvl=264 quality=epic seed=15")
 
     def test_tjs_forces_the_suns_then_the_trial_in_a_and_alternates_in_b(self):
         t = sets.TJS
@@ -4001,7 +4421,7 @@ class TjsTableTest(unittest.TestCase):
     @staticmethod
     def broken(seed, party, spec=None):
         spec = spec or sets.TJS.specs[0]
-        record = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl, comp=party)
+        record = dict(compSeed=seed, level=spec.level, gearIlvl=spec.ilvl, gearQuality=4, comp=party)
         return sets.mismatch(record, sets.TJS, spec, seed)
 
     def test_the_party_rule_takes_every_party_of_a24_and_none_of_the_four_it_replaced(self):
@@ -4041,22 +4461,27 @@ class TjsTableTest(unittest.TestCase):
 
     def test_another_seed_level_or_gear_reads_as_before(self):
         """A record that is not the seed's run at all says so first, in the words BRC's and ToT's have."""
-        record = dict(compSeed=99, level=86, gearIlvl=300, comp=A24_REPLACED[4])
+        record = dict(compSeed=99, level=86, gearIlvl=300, gearQuality=4, comp=A24_REPLACED[4])
         self.assertEqual(sets.mismatch(record, sets.TJS, sets.TJS.specs[0], 1),
-                         "compSeed 99, gearIlvl 300, asked seed 1 level 86 ilvl 308")
+                         "compSeed 99, gearIlvl 300, asked seed 1 level 86 ilvl 308 quality 4")
         for table in (sets.BRC, sets.TOTT):
             spec = table.specs[0]
-            record = dict(compSeed=1, level=80, gearIlvl=245, comp=A24_REPLACED[4])
-            self.assertEqual(sets.mismatch(record, table, spec, 1), "level 80, asked seed 1 level 82 ilvl 245")
+            record = dict(compSeed=1, level=80, gearIlvl=245, gearQuality=4, comp=A24_REPLACED[4])
+            self.assertEqual(sets.mismatch(record, table, spec, 1),
+                             "level 80, asked seed 1 level 82 ilvl 245 quality 4")
             self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
+            for blue in (dict(gearQuality=3), dict(gearQuality=None)):  # every run before 2026-12-25, or none named
+                self.assertEqual(sets.mismatch(dict(record, level=82, **blue), table, spec, 1),
+                                 f"gearQuality {blue['gearQuality']}, asked seed 1 level 82 ilvl 245 quality 4")
 
     def test_brc_s_and_tott_s_seeds_and_commands(self):
         """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's."""
         for table, key, a, b in ((sets.BRC, "brc", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (27, 28, 29, 30, 31)),
                                  (sets.TOTT, "tott", (1, 2, 3, 4, 5, 6, 7, 8, 9, 10), (11, 12, 13, 14, 15))):
-            want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}" for s in a]
-                    + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}" for s in b]
-                    + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])
+            start = f".dc test plan start {key} total=1 concurrent=1 "
+            want = ([f"{start}level=82 ilvl=245 quality=epic seed={s}" for s in a]
+                    + [f"{start}level=80 ilvl=232 quality=epic seed={s}" for s in b]
+                    + [f"{start}level=81 ilvl=245 quality=epic seed=16"])
             with self.subTest(table=key):
                 self.assertEqual([spec.command(table.key, s) for spec in table.specs for s in spec.seeds()], want)
                 self.assertIsNone(table.party)
@@ -4258,7 +4683,8 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "rejudge", return_value=left) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--only", "S5", "--only", "A", "--resume", "D")),
                              0)
-            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None, mode=None)
+            run.assert_called_once_with("layout", sets.BRC, only=("S5", "A"), resume=Path("D"), seeds=None, mode=None,
+                                        reason=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
 
@@ -4269,7 +4695,8 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "run", return_value=partial) as run, \
                 patch("builtins.print") as printed:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--seeds", "A=5", "--seeds", "B=2")), 1)
-        run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds={"A": 5, "B": 2}, mode=None)
+        run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds={"A": 5, "B": 2}, mode=None,
+                                    reason=None)
         self.assertIn("partial run (A 5, B 2): no gate verdict", printed.call_args_list[0].args[0])
 
     def test_sets_takes_the_run_s_mode_and_prints_it_on_its_own_line(self):
@@ -4278,7 +4705,8 @@ class CliTest(unittest.TestCase):
             with self.subTest(argv=argv), patch.object(cli, "load", return_value="layout"), \
                     patch.object(sets, "run", return_value=done) as run, patch("builtins.print") as printed:
                 self.assertEqual(cli.run(self.parse("--dungeon", "brc", *argv)), 0)
-                run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds=None, mode=mode)
+                run.assert_called_once_with("layout", sets.BRC, only=None, resume=None, seeds=None, mode=mode,
+                                            reason=None)
                 self.assertEqual([c.args[0] for c in printed.call_args_list],
                                  ["BRC sets: passed (o)", "     mode: proof"])
 
@@ -4317,6 +4745,31 @@ class CliTest(unittest.TestCase):
                           "B 12 fault (wow), B 13 unread (wow); losses: 3 of 6",
                           "     set A seed 2: 3 void attempts", "     guard-void.json: hold 2 names no try"])
 
+    def test_sets_takes_a_reason_with_a_resume_and_prints_each_world_that_ended_by_itself(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None, world_ended=[
+            dict(when="under set A seed 2", log="s1/Server.log", reason="a stack overflow"),
+            dict(when="after set B seed 11", log="s2/Server.log")])
+        with patch.object(cli, "load", return_value="layout"), \
+                patch.object(sets, "run", return_value=done) as run, patch("builtins.print") as printed:
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--resume", "D", "--reason", "a stack overflow")),
+                             0)
+        run.assert_called_once_with("layout", sets.BRC, only=None, resume=Path("D"), seeds=None, mode=None,
+                                    reason="a stack overflow")
+        self.assertEqual([call.args[0] for call in printed.call_args_list], [
+            "BRC sets: passed (o)",
+            "     the world ended by itself under set A seed 2: a stack overflow (s1/Server.log)",
+            "     the world ended by itself after set B seed 11: no reason yet (s2/Server.log)"])
+
+    def test_a_reason_without_a_resume_is_refused(self):
+        """A judgment runs nothing, so it would drop the reason unread."""
+        for argv in ((), ("--judge", "D")):
+            with self.subTest(argv=argv), patch.object(cli, "load", return_value="layout"), \
+                    patch.object(sets, "run") as run, patch.object(sets, "rejudge") as rejudge, \
+                    patch("sys.stderr", new_callable=io.StringIO) as said:
+                self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--reason", "why", *argv)), 1)
+            self.assertIn("--reason goes with --resume", said.getvalue())
+            self.assertFalse(run.called or rejudge.called)
+
     def test_an_unknown_mode_or_one_beside_judge_or_seeds_is_refused_by_the_parser(self):
         for argv in (("--mode", "prove"), ("--mode", "proof", "--judge", "D"), ("--mode", "proof", "--seeds", "A=1")):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), patch("sys.stderr"):
@@ -4334,7 +4787,8 @@ class CliTest(unittest.TestCase):
                 patch.object(sets, "run", return_value=done) as run, \
                 patch.object(sets, "rejudge", return_value=done) as rejudge:
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--only", "S5")), 0)
-            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None, mode=None)
+            run.assert_called_once_with("layout", sets.TOTT, only=("S5",), resume=None, seeds=None, mode=None,
+                                        reason=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "tott", "--judge", "D")), 0)
             rejudge.assert_called_once_with("layout", sets.TOTT, Path("D"))
 
@@ -4343,7 +4797,8 @@ class CliTest(unittest.TestCase):
         with patch.object(cli, "load", return_value="layout"), \
                 patch.object(sets, "run", return_value=done) as run:
             self.assertEqual(cli.run(self.parse("--dungeon", "tjs", "--only", "B")), 0)
-            run.assert_called_once_with("layout", sets.TJS, only=("B",), resume=None, seeds=None, mode=None)
+            run.assert_called_once_with("layout", sets.TJS, only=("B",), resume=None, seeds=None, mode=None,
+                                        reason=None)
 
     def test_unknown_dungeons_and_sets_are_refused_by_the_parser(self):
         for argv in (("--dungeon", "nowhere"), ("--dungeon", "brc", "--only", "C"), ()):

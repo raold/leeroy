@@ -65,6 +65,8 @@ def add_parser(sub) -> None:
     dungeon_sets.add_argument("--dungeon", required=True, choices=sorted(TABLES))
     dungeon_sets.add_argument("--only", action="append", choices=("A", "B", "S5"), help="run only these sets")
     dungeon_sets.add_argument("--resume", type=Path, help="go on with the run in this directory")
+    dungeon_sets.add_argument("--reason", help="with --resume, after a world that ended by itself: why it did, in a "
+                                               "person's words; the report keeps it")
     once = dungeon_sets.add_mutually_exclusive_group()
     once.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
     once.add_argument("--seeds", action=SeedCounts, metavar="SET=N",
@@ -81,6 +83,8 @@ def add_parser(sub) -> None:
     diag.add_argument("--only", action="append", choices=DIAG_PARTS, help="run only these parts now")
     folder = diag.add_mutually_exclusive_group()
     folder.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
+    diag.add_argument("--reason", help="with --resume, after a world that ended by itself: why it did, in a person's "
+                                       "words; the report keeps it")
     folder.add_argument("--report", type=Path, help="write the report of the diagnosis in this directory again, with "
                         "the rulings in its rulings.json; starts nothing")
     diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),
@@ -350,11 +354,13 @@ def run(args: argparse.Namespace) -> int:
         elif command == "sets":
             from . import sets
             table = sets.TABLES[args.dungeon]
+            if args.reason and not args.resume:
+                raise LayoutError("--reason goes with --resume, after a world that ended by itself")
             if args.judge:
                 report = sets.rejudge(layout, table, args.judge)
             else:
                 report = sets.run(layout, table, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                  seeds=args.seeds, mode=args.mode)
+                                  seeds=args.seeds, mode=args.mode, reason=args.reason)
             state = ("passed" if report["ok"] else f"paused: {report['paused']}" if report.get("paused")
                      else "partial run (" + ", ".join(f"{k} {v}" for k, v in report["partial"].items())
                      + "): no gate verdict" if report.get("partial") and not report.get("left") else "NOT passed")
@@ -375,6 +381,8 @@ def run(args: argparse.Namespace) -> int:
                 lost = sum(v["result"] in sets.VOID_LOSSES for v in held)
                 print("     void: " + ", ".join(f"{v['set']} {v['seed']} {v['result']} ({v['void']})" for v in held)
                       + f"; losses: {lost} of {len(held)}")
+            for end in report.get("world_ended", []):
+                print(f"     the world ended by itself {end['when']}: {end.get('reason', 'no reason yet')} ({end['log']})")
             for key in ("void_cap", "void_error"):
                 if report.get(key):
                     print(f"     {report[key]}")
@@ -383,6 +391,8 @@ def run(args: argparse.Namespace) -> int:
             return 0 if report["ok"] else 1
         elif command == "diag":
             from . import brc_diag
+            if args.reason and not args.resume:
+                raise LayoutError("--reason goes with --resume, after a world that ended by itself")
             if args.report:
                 if args.only or args.follow or args.follow_again:
                     raise LayoutError("--report reads the whole run again: it takes no --only, --follow or "
@@ -390,7 +400,8 @@ def run(args: argparse.Namespace) -> int:
                 report = brc_diag.reread(args.report)
             else:
                 report = brc_diag.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                      follow=args.follow, follow_again=args.follow_again, at_once=args.at_once)
+                                      follow=args.follow, follow_again=args.follow_again, at_once=args.at_once,
+                                      reason=args.reason)
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0

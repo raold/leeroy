@@ -2442,9 +2442,9 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
 
-Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
-seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
-runner holds the realm between runs:
+Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I quality=epic seed=S`.
+Dungeon-clear seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp
+included, and the runner holds the realm between runs:
 
 - **Before the first boot** it refuses another overlay, mod-leeroy on, a world already running, `DC_TESTRUNS_FILE` or
   `DC_TESTPLANS_FILE` set (dungeon-clear would write its records elsewhere), and a missing or
@@ -2466,9 +2466,23 @@ runner holds the realm between runs:
   whose world wrote neither log is not a boot: G1 leaves it out, and the report counts it (`not_booted`).
 - **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END <plan>`
   lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record reaches
-  `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl, and the table's party
-  rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan
-  stop`). No plan starts before the last one's END line (up to 300 s after its record).
+  `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level, gear ilvl and quality, and the table's
+  party rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test
+  plan stop`). No plan starts before the last one's END line (up to 300 s after its record).
+- **What the group wears** (`realm/gear.py`; PM, 2026-12-25). All runs before that day were at item level 196, whatever
+  their set names: the plans named no quality, the server then allows blue at most, and no blue item lies between 201
+  and 245. So the plans ask for epics now, and after each run the runner reads from the dojo's own database what the
+  five really wear. An average more than 15 below what the set expects or above its cap (the plan's `ilvl`), or a
+  member more than 30 below, is a harness fault, and so is a group that can't be read: the run counts for nothing, the
+  sets stop and name the number, and the seed runs again on `--resume`. A set expects its cap; the Jade Serpent's set A
+  expects 277 under a cap of 308 (`SetSpec.worn`), because few pieces at 308 exist and epics end at 284. An empty slot
+  counts as 0, but for the off-hand beside a two-hander. The bots put on what they win, and the bosses drop more than
+  the cap: a piece on the record's `loot` list counts as at most the cap for the member who got it (`looted` says how
+  many), and any other piece above the cap counts in full (`above`). The run's result plays no part, and
+  `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's
+  reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
+  was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
+  same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
@@ -2532,11 +2546,19 @@ runner holds the realm between runs:
     rare and never a wrong pass.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
-  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
-  and the next boot goes on at the next seed. A world found down between runs is booted again at the next seed. A
+  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A
   session's native logs are kept when its world stops, even when the stop fails. If the runner died before keeping
   them, `--resume` keeps them before its first boot, but only if that session's boot log still heads `Server.log`
   (otherwise they are another world's, and the session records them as lost).
+- **A world that ends by itself stops the sets** (PM, 2026-12-24), whether under a run, before a launch, between two
+  runs or under one of the runner's commands. The `error` says `the world ended by itself`, with the seed and the path of
+  its last `Server.log`; the report lists it in `world_ended`, and nothing is judged. A crashed run stays lost and a seed
+  that never launched runs again, so no bar gets looser. Only `--resume <run dir> --reason "<why it ended>"` goes on, and
+  every later report keeps the reason; without one, `--resume` and `--judge` refuse. The runner's own stops (proof's, a
+  session's end, Ctrl+C) are none of these, nor is a world that never came up. A hold of the guard's isn't one either:
+  its file is read again 10 s after the world is gone (`GUARD_WAIT_S`), and if it names the attempt by then, the next
+  boot goes on. A file that cannot be read is a `void_error`, and the end stays to be explained unless the mended file
+  names the attempt.
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
   `MaxPlayerLevel`. `--only A`
@@ -2593,7 +2615,7 @@ attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 `realm --layout <layout> diag` plays a few tries at each Blackrock Caverns boss and writes down what happened. It is a
 diagnosis and never a gate: both reports say so on their first line, and no judge reads its folder. It runs on a
 stopped realm behind the sets' own checks (`dungeon-gate`, mod-leeroy off, the same `--sql-out` files), every party at
-level 82, ilvl 245, one at a time. `--at-once` takes only 1: the bots' plan reports name no instance, so with two
+level 82, ilvl 245, epic, one at a time. `--at-once` takes only 1: the bots' plan reports name no instance, so with two
 parties nobody could tell whose they are. Code: `realm/brc_diag.py`.
 
 In order, and by the names `--only` takes (repeat it for several):
@@ -2679,6 +2701,13 @@ The machine's guard may pause the world under a try. It writes `guard-void.json`
 as for the sets (above), and such a try is void: no kill, no loss, no fault. The report lists it with its reason, and
 its seed runs again; after three paused tries of one seed the session stops for a person. If the file can't be used, or
 only an older guard's notes tell of a pause, nothing is decided and no plan starts until it is mended.
+
+A world that ends by itself stops the diagnosis, as it stops the sets (above), whenever nobody of ours stopped it: under
+a try, before a plan launched, between two tries, after the last one or under one of the runner's commands. The `error`
+says `the world ended by itself`, with the try and the path of the last `Server.log`, and `world_ended` lists it. Only
+`diag --resume <dir> --reason "<why it ended>"` goes on, also when nothing is left to run: until then the diagnosis
+isn't finished. The crashed try stays a fault 5 and its seed never runs again; one whose plan never launched does.
+`--report` shows an end that nobody has explained yet and returns 1 for it, but asks for no reason.
 
 For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
