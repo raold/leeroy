@@ -1526,8 +1526,8 @@ class FakeRealm:
     one), noraz, abort (dungeon-clear ends it before a pull), norecord (its stop leaves no record), noend (a wipe whose
     end line is lost), badend (one whose end line can't be read), badstate (one with a state line that can't), script
     (an error in Errors.log), starting (a setup that fails in the instance), setupcrash (the world goes down in a setup
-    that failed), diestop (it goes down at the runner's stop), early (it goes down before the plan launches).
-    `refuse[(token, seed)]` plans end
+    that failed), diestop (it goes down at the runner's stop), early (it goes down before the plan launches), unread (it
+    goes down as the plan starts, so nobody reads its name). `refuse[(token, seed)]` plans end
     with no launch, and `lost[text]` commands that start so get no answer. A plan's END line comes a poll late."""
 
     def __init__(self, test):
@@ -1569,8 +1569,10 @@ class FakeRealm:
                 self.refuse[(token, seed)] -= 1
                 p["over"] = p["refused"] = True
                 self.dc(f"TESTPLAN END {plan} result=aborted runs=0/1 ok=0 fail=0 duration=0s")
-            elif p["play"] == "early":
+            elif p["play"] in ("early", "unread"):
                 p["over"], self.test.running = True, False
+                if p["play"] == "unread":
+                    raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
             else:
                 self.launch(plan, p)
             return f"Test plan started: {plan} {token} total=1 concurrent=1 gear=ilvl245 seedBase={seed}"
@@ -1589,6 +1591,9 @@ class FakeRealm:
             return f"dojo brcfollow: {self.follow_reply}"
         if text == "dojo brcfollow status":
             return f"dojo brcfollow: state={self.follow} failure={self.follow_failure}"
+        if text == "dojo brcfollow stop" and self.stop_reply == "dies":
+            self.test.running = False
+            raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
         if text == "dojo brcfollow stop" and self.stop_reply == "stopped":
             if self.follow == "waiting":
                 self.follow, self.follow_failure = "failed", "stopped"
@@ -2107,6 +2112,15 @@ class SessionTest(unittest.TestCase):
         self.dies_as_asked(2, "the owner is online")
         self.went_on(self.diag(only=("karsh",)), "after Karsh seed 2")
 
+    def test_a_world_that_goes_down_as_the_follower_check_is_stopped_ended_by_itself(self):
+        self.realm.follow_waits, self.realm.stop_reply = True, "dies"
+        self.realm.plays = {("brc-karsh", 1): "trash"}
+        report = self.diag(only=("follow", "corla"))
+        self.assertEqual((self.starts, self.boss(report, "corla")["tries"]), (1, []))
+        report = self.went_on(report, "after The follower check seed 1", only=("follow", "corla"))
+        self.assertEqual((self.starts, self.boss(report, "corla")["kills"], report["follower"]["verdict"]),
+                         (2, 5, "no data"))
+
     def test_a_world_that_ended_after_the_last_try_leaves_the_diagnosis_open(self):
         """Nothing is left to run, yet somebody has to look. The resume that says why starts no world."""
         self.dies_as_asked(5)
@@ -2152,14 +2166,14 @@ class SessionTest(unittest.TestCase):
         self.assertIn("The world ended by itself under Karsh seed 2: a stack overflow (",
                       brc_diag.text(brc_diag.reread(out)))
 
-    def named_late(self, plan, seed, written=None):
+    def named_late(self, plan, seed, written=None, state="launched"):
         """The guard names an attempt while the runner waits, its world gone."""
         def sleep(seconds, after=self.clock.sleep):
             after(seconds)
             if not self.running and seconds == sets.GUARD_WAIT_S:
                 [out] = (self.root / "data/runs").iterdir()
                 (out / sets.VOID_FILE).write_text(written or json.dumps(dict(void=[dict(reason="game", tries=[
-                    dict(plan=plan, set="karsh", seed=seed, state="launched")])])), encoding="utf-8")
+                    dict(plan=plan, set="karsh", seed=seed, state=state)])])), encoding="utf-8")
         patch.object(self.clock, "sleep", sleep).start()
 
     def test_a_world_the_guard_held_is_no_crash_even_if_it_says_so_a_moment_later(self):
@@ -2181,6 +2195,25 @@ class SessionTest(unittest.TestCase):
                 self.assertNotIn("world_ended", brc_diag._state(Path(report["out"])))
                 self.assertEqual(([s for _, s in self.ran()], self.starts), ([1, 2, 2, 3, 4, 5], 2))
                 self.assertEqual(self.verdicts(report, "karsh"), ["kill"] * 5)
+
+    def test_a_hold_of_a_plan_the_runner_never_read_excuses_its_world_s_end(self):
+        """The world went away under the command that starts the plan; the guard read the plan in the world's log."""
+        self.realm.plays = {("brc-karsh", 2): "unread"}
+        self.named_late("tp-2", 2, state=sets.VOID_NOT_NOTED)
+        report = self.diag(only=("karsh",))
+        self.assertIn("10054", report["error"])
+        self.assertNotIn("by itself", report["error"])
+        self.assertNotIn("world_ended", report)
+        self.realm.plays = {}
+        report = self.diag(resume=Path(report["out"]), only=("karsh",))
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill"] * 5)
+
+    def test_an_earlier_hold_does_not_excuse_the_end_of_a_world_whose_plan_nobody_read(self):
+        self.realm.plays = {("brc-karsh", 2): "unread"}
+        self.pause("tp-1")
+        report = self.diag(only=("karsh",))
+        self.assertEqual([v["plan"] for v in report["voids"]], ["tp-1"])
+        self.assertIn("the world ended by itself at Karsh seed 2", report["error"])
 
     def test_a_late_void_of_another_attempt_excuses_no_end(self):
         self.realm.plays = {("brc-karsh", 2): "crash"}
