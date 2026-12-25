@@ -604,6 +604,8 @@ class WorldSideTest(unittest.TestCase):
         for name, line in (
                 ("Lines", "now.alive = player->IsAlive();"),
                 ("Lines", "FormatBoss(instance, setup->name, watchedMs, boss->IsAlive(), SpotOf(boss),"),
+                ("Lines", "victim ? victim->GetGUID().GetCounter() : 0,"),
+                ("Lines", "victim && victim->IsPlayer()));"),
                 ("Lines", "now.pathYd = PathYd(round, now.at);"),
                 ("Gather", "creature->DespawnOrUnsummon(0ms, PacksAway);")):
             self.assertIn(line, self.body(name))
