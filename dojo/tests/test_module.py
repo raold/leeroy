@@ -120,6 +120,7 @@ class BoundaryTest(unittest.TestCase):
             for forbidden in ("asio", "std::thread", "std::async", "tcp::", "Socket"):
                 self.assertNotIn(forbidden, text, path.name)
             if path.name not in endpoint:
+                text = text.replace("GetTransport()", "")  # the core's: the ship or lift a unit rides
                 for forbidden in ("Transport", "Lifecycle"):
                     self.assertNotIn(forbidden, text, path.name)
         cpp = (MODULE / "src" / "Runtime" / "DojoEndpoint.cpp").read_text(encoding="utf-8")
