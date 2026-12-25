@@ -140,6 +140,8 @@ enum class MechId : std::size_t
     CorruptionsNew,
     CharmedAtEnd,
     CharmAfterMsMax,
+    BeforeUlthokSamples,
+    CorruptionsBefore,
     Count
 };
 
@@ -149,7 +151,8 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "enslave_ms_max", "enslave_update_ms", "agony_interrupts", "neptulon_alive", "sappers_killed", "surge_all", "p3_ms",
     "p3_dealers", "p3_dealers_hit", "ozumat_reach", "door1_samples", "door1_shut", "defense_used", "ulthok_summoned",
     "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead", "door4_opened", "door4_after_ms",
-    "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new", "charmed_at_end", "charm_after_ms_max"
+    "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new", "charmed_at_end",
+    "charm_after_ms_max", "before_ulthok_samples", "corruptions_before"
 };
 static_assert(
     [] {
@@ -252,6 +255,7 @@ struct Sample
     double ozumatReach = 0.0;
     bool surgeAll = false;          // Tidal Surge on every living member
     bool stalled = false;           // dungeon-clear's leader stalled
+    bool stallRead = false;         // a bot running dungeon-clear was there and its stall reason was read
     std::set<uint64_t> corruptions;  // the Unstable Corruptions alive
     std::set<uint64_t> charmed;      // the players charmed
     std::set<uint64_t> dealers;      // the damage dealers alive

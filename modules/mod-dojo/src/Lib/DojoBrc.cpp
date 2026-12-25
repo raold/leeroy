@@ -566,6 +566,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
     return lines;
 }
 
+void Run::BesideRaz() { }
+
 std::vector<std::string> Run::Arrived(std::vector<StageStart> const& starts, Spot const& arrival)
 {
     if (arrived)

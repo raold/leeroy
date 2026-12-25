@@ -740,6 +740,30 @@ DOJO_TEST(TottRunTimesUlthokFromTheDefenseSystem)
     CHECK_EQ(mech.at("ulthok_after_defense_ms"), std::string("1000"));
 }
 
+// Rule H: stalls_before_ulthok may be 0, so the line says in how many seconds a stall could have been seen there.
+DOJO_TEST(TottRunCountsTheSecondsAStallCouldBeReadBeforeUlthok)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.progress = 2;
+    sample.stallRead = true;
+    run.Tick(Calm(), sample, 0);
+    run.Tick(Calm(), sample, 1000);  // before the defense system: not counted
+    sample.progress = 3;
+    run.Tick(Calm(), sample, 2000);  // used
+    run.Tick(Calm(), sample, 3000);
+    sample.stallRead = false;
+    run.Tick(Calm(), sample, 4000);  // no bot running dungeon-clear to read
+    sample.stallRead = true;
+    run.Tick(Calm(), sample, 5000);
+    sample.progress = 4;
+    run.Tick(Calm(), sample, 6000);  // Ulthok summoned: over
+    run.Tick(Calm(), sample, 7000);
+    std::map<std::string, std::string> const mech = MechOf(run);
+    CHECK_EQ(mech.at("before_ulthok_samples"), std::string("3"));
+    CHECK_EQ(mech.at("stalls_before_ulthok"), std::string("0"));
+}
+
 DOJO_TEST(TottRunTimesDoorFourFromTheFourthSentry)
 {
     Run run(TottInstance);
@@ -1093,6 +1117,36 @@ DOJO_TEST(TottRunReadsTheCorruptionsAfterDoorFour)
     CHECK_EQ(mech.at("corruptions_read"), std::string("0"));
     CHECK_EQ(mech.at("corruptions_65s"), std::string("1"));
     CHECK_EQ(mech.at("corruptions_120s"), std::string("0"));
+}
+
+// Rule H: the readings after door 4 may be 0, so the line says how many the last look before its opening saw.
+DOJO_TEST(TottRunCountsTheCorruptionsAliveBeforeDoorFour)
+{
+    Run run(TottInstance);
+    Sample sample;
+    sample.corruptions = { Mob1, Mob2, Mob3 };
+    run.Tick(Calm(), sample, 0);
+    for (uint64_t guid : { 41, 42, 43, 44 })
+        run.Died(Mob(guid, Id::Sentry), 500);
+    sample.corruptions = { Mob1, Mob2 };
+    run.Tick(Calm(), sample, 1000);  // the door still shut: the last look before it
+    sample.door4Open = true;
+    sample.corruptions = { Mob1 };
+    run.Tick(Calm(), sample, 2000);  // opened
+    sample.corruptions = {};
+    run.Tick(Calm(), sample, 3000);
+    std::map<std::string, std::string> mech = MechOf(run);
+    CHECK_EQ(mech.at("door4_opened"), std::string("1"));
+    CHECK_EQ(mech.at("corruptions_before"), std::string("2"));
+
+    Run shut(TottInstance);  // the door never opened: nothing was before its opening
+    sample.door4Open = false;
+    sample.corruptions = { Mob1 };
+    shut.Tick(Calm(), sample, 0);
+    shut.Tick(Calm(), sample, 1000);
+    mech = MechOf(shut);
+    CHECK_EQ(mech.at("door4_opened"), std::string("0"));
+    CHECK_EQ(mech.at("corruptions_before"), std::string("0"));
 }
 
 namespace
