@@ -424,11 +424,13 @@ class PreflightTest(unittest.TestCase):
 
     @contextlib.contextmanager
     def ignored(self, **files):
-        """Files that git ignores in their checkout, by its root's name: each `hidden*` and all of a tmp/."""
+        """Files that git ignores in their checkout, by its root's name: each `hidden*` and all of a tmp/, and in the
+        core every module, as AzerothCore's own .gitignore has it."""
         with contextlib.ExitStack() as stack:
             for name, paths in files.items():
                 root = dict(core=self.core, playerbots=self.pb, source=self.source)[name]
-                stack.enter_context(self.with_file(root / ".git/info/exclude", "hidden*\ntmp/\n"))
+                rules = "hidden*\ntmp/\n" + ("/modules/*\n" if name == "core" else "")
+                stack.enter_context(self.with_file(root / ".git/info/exclude", rules))
                 for path in paths:
                     stack.enter_context(self.with_file(root / path, "x\n"))
                 self.assertNotRegex(git(root, "status", "--porcelain"), "hidden|tmp")
@@ -458,6 +460,39 @@ class PreflightTest(unittest.TestCase):
                                   "dojo/hidden.py")):
             code, report, output = self.run_preflight(self.layout)
         self.assertEqual((code, self.failures(report)), (0, {}), output)
+
+    def test_looks_for_ignored_files_behind_a_module_link(self):
+        """The core says nothing of what lies behind its links; the checkout a link leads into is asked itself."""
+        link, hidden = self.core / "modules" / "mod-leeroy", "modules/mod-leeroy/src/hidden.cpp"
+        with self.ignored(core=(), source=(hidden,)):
+            link_dir(self.source / "modules" / "mod-leeroy", link)
+            try:
+                self.assertNotIn("leeroy", git(self.core, "status", "--porcelain", "--untracked-files=all"))
+                code, report, output = self.run_preflight(
+                    self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+            finally:
+                unlink_dir(link)
+        failures = self.failures(report)
+        self.assertEqual(code, 1, output)
+        self.assertIn(hidden, failures.get("ignored source", ""), output)
+        self.assertNotIn("ignored core", failures)
+
+    def test_rejects_a_module_folder_that_is_no_link(self):
+        """The build would compile it, the core ignores it, and no checkout's commit names it. Git lists a clone by its
+        folder alone, just like a link on Windows."""
+        loader = {"src/leeroy_loader.cpp": "void Addmod_leeroyScripts() { }\n"}
+        write(self.tmp / "leeroy-copy" / "src" / "leeroy_loader.cpp", loader["src/leeroy_loader.cpp"])
+        make_repo(self.tmp / "leeroy-clone", loader)
+        for kind in ("leeroy-copy", "leeroy-clone"):
+            with self.subTest(kind=kind), self.ignored(core=()):
+                folder = (self.tmp / kind).rename(self.core / "modules" / "mod-leeroy")
+                try:
+                    code, report, output = self.run_preflight(
+                        self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+                finally:
+                    folder.rename(self.tmp / kind)
+                self.assertEqual(code, 1, output)
+                self.assertIn("modules/mod-leeroy/", self.failures(report).get("ignored core", ""), output)
 
     def test_rejects_a_checkout_whose_ignored_files_git_cannot_list(self):
         repo = self.source / ".git"
