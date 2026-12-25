@@ -1710,12 +1710,11 @@ floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 
 C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
 the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
 the bar `no data`, never a pass, and the verdict names it beside the count of runs that got there; C3 also takes S4's
-restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own report
-today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they read it,
-a failing line in any stimulus run of a build stops that build's sets by hand. A run whose lines a bar needs are
-unusable is unread
-the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
-a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
+restart line, or its prep's when door 4 stayed shut. A failed prep ends its stimulus run with an error; its line fails
+C3 in the sets all the same, as any failing line of the build does (below, "The dungeon gates' sets"). A run whose lines
+a bar needs are unusable is unread the same way (G7 and G12 need the fight lines, which carry every kill-pull reading),
+and a known fail beats `no data`: a count the unread runs could not rescue, a read run failing an every-run bar, or one
+part failing while another has
 no data fails the bar; the median bars (G4-G6) stay `no data`. In every dungeon's judge a pull whose end line is lost,
 or that was still open as the run closed, may hold one more wipe or kill of its boss than the lines tell. So G5 passes
 neither its deaths nor its wipes when such a run could still fail them, and names the count (`with a pull whose end is
@@ -2400,11 +2399,9 @@ runner holds the realm between runs:
     attempt is named by its plan, set and seed (or its try taken out), `unreadable` and `lost` are both taken out, and
     the PM log gets a line. There is no switch. A void that the runner has already taken stays void, though its try is
     taken out later.
-  - A held stimulus run is void as a whole, whatever it left, and no older one stands in for it. Until the stimuli have
-    run again, no set starts (a resume keeps the last session's logs, settles, and pauses), and a judgment has none: its
-    gates over them are `no data`, and `stimuli_report` names the void run. The same holds if its file leaves open
-    whether it was held, or if the folders' names and their files' times disagree on which run was the last (the clock
-    was set back). One that an earlier judgment kept is given up when it is void; a sound one kept stays the run's.
+  - A held stimulus run is void as a whole, whatever it left: it isn't sound (below), and its failing lines are listed
+    but don't count. The same holds if its file leaves open whether it was held. One that an earlier judgment kept is
+    given up when it is void; a sound one kept stays the run's.
   - **A release step** reads `voids` and `void_error` from the report. Every report of a set run has both, a paused or
     an unfinished one too: an empty list and null when there is nothing to say. A missing field means a report from
     before they were always written, and the release refuses it.
@@ -2412,11 +2409,26 @@ runner holds the realm between runs:
     On the run's own folder, a void that the report doesn't list means the report is out of date, and the release
     refuses; one it lists has run again. On the stimulus folder named in `stimuli_report`, any void refuses. So does
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
+  - It calls `sets.failing` for the report's build too: a failing stimulus line that the report's `attempts` don't list
+    came after it, and the release refuses.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
-    attempts, or the void stimulus run, by name.
+    attempts, the void stimulus run, or the failing stimulus lines it lacks, by name.
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
+- **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
+  - **Passes come from one report:** the newest stimulus run of the build, or the one the set run already has.
+  - **A newest run that isn't sound stands for nothing, and no older one stands in for it:** the guard held it, it ended
+    with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
+    be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
+    was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
+    and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run.
+  - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
+    also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
+    neither. Only a new build clears it; there is no switch.
+  - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
+    failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
+  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2446,20 +2458,18 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
-lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
-finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
-when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
-older report never stands in. S5's
-xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
+lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli are those of the
+build's newest stimulus run if that is sound, else none, with the reason ("The stimuli", above). S5's xp lines come from
+its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
 crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
 `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
 (dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first stimuli
 report a judgment finds is kept in `state.json`, so judging again never reads a newer one, or another cap. A judgment
 that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. A report found is
 kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
-`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
-keys, and every other set folder with its runs, faults, stop and gates, each with its voids. A folder that can't be
-read is named as such.
+`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes, its abort keys
+and its failing lines by gate (`failing`, which the command prints too), and every other set folder with its runs,
+faults, stop and gates, each with its voids. A folder that can't be read is named as such.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
