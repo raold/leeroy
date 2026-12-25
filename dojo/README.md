@@ -2361,13 +2361,16 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
-`stonecore.stimulus_gates` judges the lines. No gate reads S9's line or S8's `evades` yet, so the stimuli pass whatever
-these say, or with no S9 line at all. `sc-stim` prints both after the gates, as they were written, each beside what it
+`stonecore.stimulus_gates` judges the lines. No gate reads S9's line or S8's `evades` yet, so no value of theirs fails
+one, nor does a missing S9 line. Two things do: an `evades` written twice leaves S8's line unreadable and C5b without
+data, and S9's fixture dead on the way (`fixture_alive=0`) fails the stimulus as `fixture_died`.
+`sc-stim` prints both after the gates, as they were written, each beside what it
 should say: read them before any set starts. Reports go under `<data>/runs/*-sc-stim-*/`.
 
 The mech line's `azil_followers_max` and `azil_wells_max` show that C5's count of Azil's summons can rise: the most of
 her summoned followers (42428) and Gravity Wells (42499) alive at one sample of her kill pull, from the list C5 reads
-5 s after her kill; `na` without that kill. No gate reads them yet. The observer samples every 200 ms on average, each
+5 s after her kill; `na` without that kill, or when it came before any sample of the pull.
+No gate reads them yet. The observer samples every 200 ms on average, each
 on a whole world pass, so a stalled world leaves a longer gap. What comes and goes between two samples is not counted:
 both numbers are lower bounds. A well stands for 20 s, or until the followers it kills have shrunk it away and 1 s more,
 so while Azil lives a sample misses one only when the world stalls for a second or longer.

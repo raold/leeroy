@@ -895,7 +895,7 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertEqual(self.native().count("leftMs = elapsed;"), 1)
 
     def test_s9_leaves_before_azil_put_anything_on_him(self):
-        """Her first aura on a player is the curse, 6 s into her fight; a tick of it could take him back into it."""
+        """Her first aura on a player is the curse, 6 s into her fight: before it nothing of hers is on him."""
         waits = dict(re.findall(r"constexpr uint64 (EvadeAfterMs|EntranceMs) = (\d+);", self.native()))
         self.assertEqual(set(waits), {"EvadeAfterMs", "EntranceMs"})
         after = int(waits["EvadeAfterMs"])

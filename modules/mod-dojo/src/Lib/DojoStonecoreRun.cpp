@@ -708,6 +708,11 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
                 if (c.summonsAlive)
                     mech.Set(static_cast<MechId>(id), *c.summonsAlive);
                 break;
+            case MechId::AzilFollowersMax:
+            case MechId::AzilWellsMax:
+                if (c.summonsRead)
+                    mech.Set(static_cast<MechId>(id), c.n[id]);
+                break;
             default:
                 mech.Set(static_cast<MechId>(id), c.n[id]);
                 break;
@@ -829,6 +834,7 @@ void Run::Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs)
         };
         keepMost(MechId::AzilFollowersMax, DevoutFollower);
         keepMost(MechId::AzilWellsMax, GravityWell);
+        counts[azil].summonsRead = true;
     }
     for (std::size_t i = 0; i < BossCount; ++i)
     {
