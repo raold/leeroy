@@ -84,30 +84,39 @@ is Neptulon's gossip).
                                   own line: the unit's health halved, and read `ms` later
     dojo_tott_stim name=sentries door4_open=<flag> corruptions=<count>       S4, and its prep when door 4 stays shut
     dojo_tott_stim name=xp member=<count1> level=81 gained=<count> gained5=<count|na> needed=<count1> missed=<count>
-                                  paying_kills=<count>   S5, from the runs' spans. member: its number among the players
-                                  who entered, from 1. gained5: its share of each kill as if
+                                  paying_kills=<count>   S5, from the runs' spans. member: its number, from 1 in order
+                                  of entry, and G10 needs a line for each of 1-5. gained5: its share of each kill as if
                                   five members were alive, for the core pays the living more while one is dead; na once
                                   a payment's rate was unread. missed: the paid kills the member was not there alive
-                                  for, of the run's paying_kills
+                                  for, of the run's paying_kills. G10 judges gained5 of the members who missed none;
+                                  gained is printed, never judged
     dojo_tott_stim name=elevator members=<count1> reached=<count> slowest_ms=<count>   S6
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count). A clear is
-the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts objectives
-(#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all ten runs,
-a run without the kill counting against it, as BRC's do. A bar that passes on zero hits or heals needs the cast to have
-begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A). C1, C2 and C3 are
-registered for every run: a run with no door 1 sample, lost before the defense system was used or before the fourth
-sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading, and makes the bar no
-data, never a pass (PM, 2026-12-21); each such run is named. A run whose lines a bar needs are unusable is unread the
-same way: G7 and G12 need the fight lines, since every kill-pull reading is written with its kill line. A known fail
-beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
-every-run bar, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
+the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts
+objectives (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all
+ten runs, a run without the kill counting against it, as BRC's do. A bar that passes on zero hits or heals needs the
+cast to have begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A).
+
+A bar on a fight or a door that a run may not reach reads the runs that reached it (rule E, the owner's decision of
+2026-12-24): G7's bars over every kill, G12, C4, C5 (the runs that engaged Ghur'sha), C2 (those that used the defense
+system) and C3 (those whose fourth sentry died). It needs REACHED_NEED of set A's ten, each of which has to meet the
+bar, and names the others for C2 and C3; with fewer it is no data. C1 reads every run: door 1's samples begin before the
+first boss. A run that got there without its reading is unread, never left out: one whose lines tell of that point or of
+anything behind it (COURSE, TOLD; tests/test_judge_traces.py holds every line), or whose count of a later boss cannot be
+read, although the reading says it never came so far, one closed before the corruptions' 120 s reading after door 4
+opened, or one whose mask names an Ozumat kill without his lines. A crashed run has no line at all and is unread. A run
+whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines, since every kill-pull
+reading is written with its kill line. An unread run makes the bar no data, never a pass. A known fail beats no data
+(PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an every-run bar, at any
+count of runs, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
 and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
-away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one
-fight line for each engage. Verdicts carry ids and counts only."""
+away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight
+line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -124,6 +133,7 @@ CLEAR_LIMIT_S = 3000
 ALL_DONE = 0b1111
 SET_82, SET_80 = 10, 5
 CLEARS_82, CLEARS_80 = 9, 3
+REACHED_NEED = 9  # rule E: a late fight's bar needs this many of set A's ten to have reached it
 TOUGH, TOUGH_NEED = ("nazjar", "ulthok", "ghursha"), 2
 XP_LEVEL = 81
 # G1: both slugs' staged rows as ids.load_ids reads their --sql-out files (tot-creatures-plan.md setup notes):
@@ -165,6 +175,25 @@ MECH_FIELDS = (
     ("corruptions_120s", "count"), ("corruptions_new", "count"), ("charmed_at_end", "count"),
     ("charm_after_ms_max", "count"))
 MECH = dict(MECH_FIELDS)
+# What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
+COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
+           "ghursha": ("erunak_release_pct", "erunak_friendly", "absorb_casts", "absorb_heal_pct", "enslave_ms_max",
+                       "enslave_update_ms", "agony_interrupts", "charmed_at_end", "charm_after_ms_max"),
+           "ozumat": ("neptulon_alive", "sappers_killed", "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit",
+                      "ozumat_reach")}
+# A run's way from the defense system on: the mech line's steps and the bosses. Whatever is told of proves the steps
+# before it.
+COURSE = ("defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "ulthok", "ghursha",
+          "sentry4_dead", "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s",
+          "corruptions_new", "ozumat")
+# The lines that name no boss, and the step of COURSE that each proves: the event's progress (3 the defense system, 4
+# Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, Ghur'sha's Enslaves and Unrelenting
+# Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount.
+TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .*\b(?:from|to)=4", "ulthok_summoned"),
+        (r"tott_sentry", "ulthok_summoned"),
+        (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
+        (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
+        (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
 ENSLAVE = {"player": "count", "hp": "rate"}
 PARTY_ENSLAVE = {"player": "count", "free_min": "count", "looks": "count", "on": "count", "of": "count"}
 ENSLAVE_WHY = ("half", "timer", "died", "left", "charm_gone", "ghursha_dead", "reset")  # EnslaveEnd, LeeroyTottPolicy.h
@@ -183,6 +212,7 @@ STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag
 # fields fail.
 APART = ("geyser_casts", "fissure_casts", "absorb_casts", "charmed_at_end", "left_over", "forced", "missed", "member",
          "gained5", "paying_kills")
+XP_MEMBERS = frozenset(range(1, 6))
 REGEN_TAG = "dojo_tott_regen"
 REGEN_UNITS = ("sapper", "ozumat")
 REGEN = {"unit": REGEN_UNITS, "max": "count", "half": "count", "after": "count", "ms": "count"}
@@ -439,6 +469,13 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
     return [p for p in runs if boss in p.done]
 
 
+def _reached(runs: list[_Parsed], *bosses: str):
+    """Rule E's floor for the bars over every kill of these bosses."""
+    kills = {b: len(_killed(runs, b)) for b in bosses}
+    return (True if min(kills.values()) >= REACHED_NEED else None,
+            ", ".join(f"{b} killed in {n}/{SET_82}" for b, n in kills.items()) + f" (needs {REACHED_NEED})")
+
+
 def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread: int, need: int = 8):
     """`need` of the runs killed the boss clean of a cast that did begin (PM 2026-12-24, rule A). A clean kill with none
     begun, or whose casts cannot be read, is unknown: no success, and no miss."""
@@ -519,6 +556,7 @@ def _mechanics(runs: list[_Parsed], unread: int):
                 lambda p: _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3 and _m(p, "surge_all") == 1,
                 "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread),
         _enslaves(runs, unread),
+        _reached(runs, "nazjar", "ghursha", "ozumat"),
     ]
 
 
@@ -538,37 +576,67 @@ def _reach(runs: list[_Parsed], unread: int):
         detail += f"; {len(blind)} with no dealer left, no reach reading ({slow} past {P3_LIMIT_MS // 1000} s)"
     if misses >= O2_AT:
         detail += f"; {misses} misses: O1 out, build O2"
-    if misses or slow:
-        return [(False, detail)]
-    return [(None if blind or unread else True, detail)]
+    return [(False if misses or slow else None if blind or unread else True, detail), _reached(runs, "ozumat")]
 
 
-def _every_read(runs: list[_Parsed], unread: int, checks, ok, label: str):
-    """A bar registered for every run needs every run's reading. A run without one (each check is (missing(run), why))
-    makes it no data, never a pass, unless a read run already fails it. The runs that got there are counted."""
-    missing = [(p, why) for p in runs for absent, why in checks if absent(p)]
-    blank = {id(p) for p, _ in missing}
-    verdict, detail = g.every([p for p in runs if id(p) not in blank], ok, label, unread + len(blank))
-    if missing:
-        detail += f"; {len(runs) - len(blank)} of {len(runs)} runs got there, no reading in " + ", ".join(
-            f"run {p.number} ({why})" for p, why in missing)
-    return [(verdict, detail)]
+def _fought(p: _Parsed, boss: str) -> bool:
+    """Whether the run fought a boss: an encounter line, a fight or end line, torn or not, its mask or a count of his
+    pulls says so."""
+    return (boss in p.engaged | p.wiped | set(p.done) or bool(_m(p, "done_mask") >> BOSSES.index(boss) & 1)
+            or any(_m(p, k) for k in COUNTED[boss])
+            or any(re.search(rf"dojo_tott_(?:fight|end) .*\bboss={boss}(?:\s|$)", x) for x in p.run.lines))
 
 
-def _never(key: str):
-    return lambda p: _m(p, key) == 0
+def _past(p: _Parsed, key: str) -> str:
+    """The first thing at or behind this step of COURSE that the run tells of beside its count, or nothing."""
+    for step in COURSE[COURSE.index(key):]:
+        if step in BOSSES and _fought(p, step):
+            return f"{step} was fought"
+        if any(_m(p, k) is None for k in COUNTED.get(step, ())):
+            return f"a count of {step}'s cannot be read"
+        if step not in BOSSES and _m(p, step):
+            return f"its {step} reads {_m(p, step)}"
+        for line, proves in TOLD:
+            if proves == step and any(re.search(rf"(?:^|\s)(?:{line})(?:\s|$)", x) for x in p.run.lines):
+                return f"a line of its log proves {step}"
+    return ""
+
+
+def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, label: str, torn=()):
+    """Rule E for a reading that begins somewhere in the run. `start` is its step of COURSE and why a run without it has
+    no reading: one that tells of anything behind it did get there, and is unread. `torn` holds other (without(run),
+    why) of an unread run. The runs that never got there are left out by name."""
+    key, why = start
+    without = [p for p in runs if _m(p, key) == 0]
+    gone = [p for p in without if not _past(p, key)]
+    blank = [(p, f"{why}, though {_past(p, key)}") for p in without if _past(p, key)]
+    blank += [(p, w) for p in runs for absent, w in torn if absent(p)]
+    out = {id(p) for p in without} | {id(p) for p, _ in blank}
+    verdict, detail = g.every([p for p in runs if id(p) not in out], ok, label, unread + len(blank))
+    if blank:
+        detail += "; no reading in " + ", ".join(f"run {p.number} ({w})" for p, w in blank)
+    there = SET_82 - unread - len(gone)
+    named = ", not " + ", ".join(f"run {p.number} ({why})" for p in gone) if gone else ""
+    return [(verdict, detail), (True if there >= REACHED_NEED else None,
+                                f"{there} of {SET_82} runs got there (needs {REACHED_NEED}){named}")]
 
 
 def _door1(runs: list[_Parsed], unread: int):
-    return _every_read(runs, unread, ((_never("door1_samples"), "no door 1 sample"),),
-                       lambda p: _m(p, "door1_shut") == 0, "door 1 open at every sample")
+    """C1 reads every run. The samples begin with the first invaders, before the first boss: a run without one has lost
+    them, or it ended before any fight, and then no other bar on a fight can read it either."""
+    blank = [p for p in runs if not _m(p, "door1_samples")]
+    verdict, detail = g.every([p for p in runs if _m(p, "door1_samples")], lambda p: _m(p, "door1_shut") == 0,
+                              "door 1 open at every sample", unread + len(blank))
+    if blank:
+        detail += "; no reading in " + ", ".join(f"run {p.number} (no door 1 sample)" for p in blank)
+    return [(verdict, detail)]
 
 
 def _ulthok(runs: list[_Parsed], unread: int):
     def ok(p):
         return (_m(p, "ulthok_summoned") == 1 and _m(p, "ulthok_after_defense_ms") <= 60000
                 and _m(p, "stalls_before_ulthok") == 0)
-    return _every_read(runs, unread, ((_never("defense_used"), "the defense system never used"),), ok,
+    return _every_read(runs, unread, ("defense_used", "the defense system never used"), ok,
                        "Ulthok summoned within 60 s of the defense system, no dc stall between")
 
 
@@ -577,10 +645,11 @@ def _door4(stimuli: dict):
         def ok(p):
             return (_m(p, "door4_opened") == 1 and _m(p, "door4_after_ms") <= 2000 and _m(p, "corruptions_65s") == 0
                     and _m(p, "corruptions_120s") == 0 and _m(p, "corruptions_new") == 0)
-        checks = ((_never("sentry4_dead"), "the fourth sentry never died"),
-                  (lambda p: _m(p, "door4_opened") == 1 and _m(p, "corruptions_read") == 0,
-                   "closed before the corruptions' 120 s reading"))
-        return _every_read(runs, unread, checks, ok, "door 4 open on the fourth sentry, no corruption left or new") + [
+        # What such a run shows by then can still break the bar.
+        closed = (lambda p: _m(p, "sentry4_dead") and not _m(p, "corruptions_read") and ok(p),
+                  "closed before the corruptions' 120 s reading")
+        return _every_read(runs, unread, ("sentry4_dead", "the fourth sentry never died"), ok,
+                           "door 4 open on the fourth sentry, no corruption left or new", (closed,)) + [
             _sentries(stimuli)]
     return parts
 
@@ -603,30 +672,40 @@ def _sentries(stimuli: dict):
 def _neptulon(runs: list[_Parsed], unread: int):
     kills = [r["min_pct"] for p in runs for r in p.neptulon if r["result"] == "kill"]
     wipes = [r["min_pct"] for p in runs for r in p.neptulon if r["result"] == "wipe"]
+    him = 1 << BOSSES.index("ozumat")
+
+    def lost(p):
+        """The mask names a kill without its lines, or there is none to tell."""
+        return "ozumat" not in p.done and p.mech.get("done_mask", him) & him
+    unread += sum(1 for p in runs if lost(p))
     if not kills:
         return [(None, "no Ozumat kill")]
     above = min(kills) >= NEPTULON_FLOOR_PCT
     return [(above if not above or not unread else None,
              f"Neptulon's lowest in a kill {min(kills)}% (fails under {NEPTULON_FLOOR_PCT}: then R14), "
-             f"kills {len(kills)}"),
+             f"kills {len(kills)}" + (f", {unread} unread" if unread else "")),
+            _reached(runs, "ozumat"),
             (True, f"lowest in a wipe {min(wipes)}%, wipes {len(wipes)}" if wipes else "no wipe")]
 
 
 def _charm(runs: list[_Parsed], unread: int):
     """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A). No
-    more could they in a set whose lines tell of no pull of his."""
-    if not unread and not any("ghursha" in p.engaged for p in runs):
+    more could they in a set whose lines tell of no pull of his, unless one shows a member still charmed."""
+    if not unread and not any("ghursha" in p.engaged or _m(p, "charm_after_ms_max") > 2000 for p in runs):
         return [(None, "no run reached Ghur'sha")]
     verdict, detail = g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
                               "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)
+    fought = sum(1 for p in runs if "ghursha" in p.engaged)
+    parts = [(True if fought >= REACHED_NEED else None,
+              f"Ghur'sha fought in {fought}/{SET_82} (needs {REACHED_NEED})")]
     seen = [_m(p, "charmed_at_end") for p in runs]
     if None in seen:
-        return [(False if verdict is False else None, f"{detail}; who was charmed as he ended not read in "
-                                                      f"{seen.count(None)}")]
-    charmed = sum(seen)
-    if charmed:
-        return [(verdict, f"{detail}, {charmed} charmed as he ended")]
-    return [(False if verdict is False else None, f"{detail}; nobody charmed as Ghur'sha ended")]
+        parts.append((None, f"who was charmed as he ended not read in {seen.count(None)}"))
+    else:
+        charmed = sum(seen)
+        parts.append((True, f"{charmed} charmed as he ended") if charmed else
+                     (None, "nobody charmed as Ghur'sha ended"))
+    return [(verdict, detail), *parts]
 
 
 def _flat(runs: list[_Parsed]) -> Gate:
@@ -734,27 +813,39 @@ def _quick_kills(stimuli: dict):
 
 
 def _xp(stimuli: dict) -> Gate:
-    """Every member's share of the clear, by what it was paid and by its share as if five were alive as well: the core
-    pays the living more while a member is dead (PM, 2026-12-24). Either outside the window fails; a line without the
-    second is no data. A kill pays only the living, so missed kills are printed beside it."""
-    rows, why = _stim(stimuli, "xp")
-    if rows is None:
-        return g.xp(None, why, "G10")
-    paid = g.xp(rows, why, "G10")
-    read = [r for r in rows if r["gained5"] is not None]
-    five = g.xp([{**r, "gained": r["gained5"]} for r in read], why, "G10")
-    parts = [paid.detail] + ([f"as if five were alive {five.detail}"] if read else [])
-    unread = {"member": sum(1 for r in rows if r["member"] is None), "share of five": len(rows) - len(read),
-              "missed kills": sum(1 for r in rows if r["missed"] is None),
-              "paying kills": sum(1 for r in rows if r["paying_kills"] is None)}
-    parts += [f"no {name} in {n} of {len(rows)} lines" for name, n in unread.items() if n]
-    missed = [r["missed"] for r in rows]
-    if None not in missed and any(missed):
+    """The share as if five were alive inside 30-36%, for every member alive at every paid kill (the owner's decision of
+    2026-12-24): the core pays the living more while a member is dead. What each was paid is printed, and so are those
+    left out. The lines name five different members; a missing one's, or a line with anything unread, is no data,
+    unless a judged one already fails, and with nobody to judge the bar is no data."""
+    rows, torn = [], []
+    for line in stimuli.get("xp", ()):
+        got, why = _stim({"xp": [line]}, "xp")
+        if got:
+            rows += got
+        elif STIM_TAG in line:
+            torn.append(why)
+    if not rows:
+        return g.xp(None, torn[0] if torn else "no xp stimulus", "G10")
+    members = {r["member"] for r in rows}
+
+    def share(r):
+        return f"{100 * r['gained'] / r['needed']:.3f}%"
+    alive = [r for r in rows if r["missed"] == 0]
+    missed = [r for r in rows if r["missed"]]
+    read = [{**r, "gained": r["gained5"]} for r in alive if r["gained5"] is not None]
+    five = g.xp(read or None, "no share of five to judge" if alive else "nobody was alive at every paid kill", "G10")
+    parts = [five.detail] + ([f"paid {' '.join(map(share, alive))}"] if alive else [])
+    unread = {name: sum(1 for r in rows if r[key] is None) for name, key in (
+        ("share of five", "gained5"), ("missed kills", "missed"), ("paying kills", "paying_kills"))}
+    problems = torn + [f"no {name} in {n} of {len(rows)} lines" for name, n in unread.items() if n]
+    if len(rows) != len(XP_MEMBERS) or members != XP_MEMBERS:
+        problems.append(f"xp lines for {len(XP_MEMBERS & members)} of {len(XP_MEMBERS)} members ({len(rows)} lines)")
+    parts += problems
+    if missed:
         of = sorted({r["paying_kills"] for r in rows if r["paying_kills"] is not None})
-        parts.append(f"{sum(1 for m in missed if m)} of {len(missed)} members missed paid kills "
-                     f"({', '.join(str(m) for m in missed)})" + (f" of {'/'.join(map(str, of))}" if of else ""))
-    verdict = ("fail" if "fail" in (paid.verdict, five.verdict) else "no data" if any(unread.values()) else "pass")
-    return Gate("G10", verdict, "; ".join(parts))
+        parts.append("left out, paid kills missed" + (f" of {'/'.join(map(str, of))}" if of else "") + ": "
+                     + ", ".join(f"{share(r)} {r['missed']}" for r in missed))
+    return Gate("G10", "no data" if problems and five.verdict == "pass" else five.verdict, "; ".join(parts))
 
 
 def _elevator(stimuli: dict) -> Gate:

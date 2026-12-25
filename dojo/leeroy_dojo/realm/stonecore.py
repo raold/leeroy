@@ -32,7 +32,7 @@ A boss is corborus, slabhide, ozruk or azil, the instance's encounter numbers 0-
         one per elite trash kill, its gold and its corpse's loot ids (C8, #733 ruling 3); a summon's is marked, out of
         C8's gold population (elites placed in creature rows, the PM's ruling of 2026-12-23) but read for dropped ids
     dojo_sc_xp member=<count1> level=83 gained=<count> gained5=<count> dead_kills=<count> paying_kills=<count>
-        S5's clear only (G10)
+        S5's clear only (G10). A gained5 that cannot be read is na: no data, which never hides another member's fail
     dojo_sc_reentry boss=<boss> victim=<count1> role=<role> hazard=<hazard> out_ms=<count> move=<action>
         M4: a member back inside a keep-out within 2 s of leaving it, read from 200 ms samples (P2); move is the
         playerbots action that last moved it, or unknown (the watch report)
@@ -149,6 +149,8 @@ LOOT_TAG, LOOT_LINE = "dojo_sc_loot", {"boss": "boss", "items": "ids", "credit":
 GOLD_TAG, GOLD = "dojo_sc_gold", {"entry": "count", "summon": "flag", "copper": "count", "items": "ids"}
 XP_TAG, XP = "dojo_sc_xp", {"member": "count1", "level": "count", "gained": "count", "gained5": "count",
                             "dead_kills": "count", "paying_kills": "count"}
+# Read each on its own: one that cannot be read takes a pass away, and hides nothing that its line fails.
+XP_APART = ("member", "gained5", "paying_kills")
 REENTRY_TAG, REENTRY = "dojo_sc_reentry", {"boss": "boss", "victim": "count1", "role": ROLES, "hazard": HAZARDS,
                                            "out_ms": "count"}
 M1_TAG, M1 = "dojo_sc_m1", {"entry": "count", "ms": "count"}
@@ -395,6 +397,7 @@ class _Parsed:
     duration: int | None = None
     deaths: int | None = None
     done: dict[str, dict] = field(default_factory=dict)
+    engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
     kills: dict[str, dict] = field(default_factory=dict)
     intro: dict[str, dict[str, int]] = field(default_factory=dict)  # intro -> step -> its first ms
@@ -405,6 +408,7 @@ class _Parsed:
     gold: list[dict] = field(default_factory=list)
     dropped: set[int] = field(default_factory=set)  # dropped ids seen raw in any loot or gold line: a known fail
     xp: list[dict] = field(default_factory=list)
+    xp_torn: list[str] = field(default_factory=list)  # why each xp line that could not be read could not
     reentries: list[dict] = field(default_factory=list)
     m1: list[dict] = field(default_factory=list)
     mask_suspect: bool = False
@@ -443,6 +447,7 @@ class _Parsed:
                 if boss in open_pulls:
                     raise Malformed("sc_encounter: engage twice")
                 open_pulls.add(boss)
+                self.engaged.add(boss)
                 continue
             if boss not in open_pulls:
                 raise Malformed("sc_encounter: a wipe or done outside a pull")
@@ -589,11 +594,18 @@ class _Parsed:
         self.gold = _rows(self.run.lines, GOLD_TAG, GOLD)
 
     def _xp(self):
-        self.xp = _rows(self.run.lines, XP_TAG, XP)
-        if len({r["member"] for r in self.xp}) != len(self.xp):
-            raise Malformed("dojo_sc_xp: a member twice")
-        if any(r["level"] != XP_LEVEL for r in self.xp):
-            raise Malformed(f"dojo_sc_xp: a line at another level than {XP_LEVEL}")
+        """Each line on its own: one that cannot be read, or stands at another level, takes a pass away and never hides
+        another member's fail (_xp)."""
+        for line in self.run.lines:
+            try:
+                for fields in g.raw([line], XP_TAG):
+                    torn = {k: "na" for k in XP_APART if not g.COUNT.fullmatch(fields.get(k, ""))}
+                    row = g.typed(fields | torn, XP | dict.fromkeys(XP_APART, "count|na"), XP_TAG, BOSSES)
+                    if row["level"] != XP_LEVEL:
+                        raise Malformed(f"dojo_sc_xp: a line at another level than {XP_LEVEL}")
+                    self.xp.append(row)
+            except Malformed as e:
+                self.xp_torn.append(str(e))
 
     def _reentry(self):
         for fields in g.raw(self.run.lines, REENTRY_TAG):
@@ -620,7 +632,10 @@ class _Parsed:
     def done_mask(self) -> int | None:
         if "mech" not in self.bad:
             return self.mech["done_mask"]
-        if self.mask_suspect or self.run.no_lines is not None:
+        return None if self.mask_suspect else self._raw_mask()
+
+    def _raw_mask(self) -> int | None:
+        if self.run.no_lines is not None:
             return None
         try:
             raws = g.raw(self.run.lines, MECH_TAG)
@@ -628,6 +643,17 @@ class _Parsed:
             return None
         value = raws[0].get("done_mask", "") if len(raws) == 1 else ""
         return int(value) if g.COUNT.fullmatch(value) else None
+
+    def lost_kills(self) -> dict[str, str]:
+        """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
+        there, his lines are lost (rule E). Without a readable mask that is every boss without a done line."""
+        mask = self._raw_mask()
+        if "encounter" in self.bad:
+            return {}
+        why = ("no done mask tells whether {} was killed" if mask is None else
+               "the mask names {}'s kill, its lines are lost")
+        return {b: why.format(b) for i, b in enumerate(BOSSES)
+                if b not in self.done and (mask is None or mask >> i & 1)}
 
     def clear_problem(self) -> str:
         return self.bad.get("record") or self.bad["mech"]
@@ -846,10 +872,13 @@ def _intro_order(runs: list[_Parsed]) -> Gate:
 
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
-    """C3 from the walls' door lines (PM, #733), never the mech fields, which are only their cross-check."""
+    """C3 from the walls' door lines (PM, #733), never the mech fields, which are only their cross-check. A run whose
+    mask names her kill without its lines, or that has neither, is unread."""
+    lost = [p for p in runs if "slabhide" in p.lost_kills()]
     return _every_kill(runs, "slabhide", lambda p: all(p.walls()),
                        f"both walls 204381 closed within {WALLS_CLOSED_MS // 1000} s of engage and open within "
-                       f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread))
+                       f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread) + len(lost)) + [
+        (None, f"run {p.number}: {p.lost_kills()['slabhide']}") for p in lost]
 
 
 def _followers(runs: list[_Parsed]) -> Gate:
@@ -902,7 +931,8 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
     """C8 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the elites placed in creature
     rows, the summons set aside and counted (r1 I-6). Set A needs each boss's kill in LATE_NEED runs (_reached); set B
-    has no such floor (PM, 2026-12-24). A known fail beats an unread run and a missing item table."""
+    has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines, or that has neither, is unread
+    for it. A known fail beats an unread run and a missing item table."""
     if len(a) != SET_84 or len(b) != SET_82:
         return Gate("C8", "no data", f"{len(a)} and {len(b)} runs; the bar needs {SET_84} and {SET_82}")
     runs = [(f"A{p.number}", p) for p in a] + [(f"B{p.number}", p) for p in b]
@@ -916,6 +946,7 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
         if "loot" in p.bad:
             unread.append(f"run {label}: {p.bad['loot']}")
             continue
+        unread += [f"run {label}: {why}" for why in p.lost_kills().values()]
         for boss, r in p.loot.items():
             kills += 1
             got = r["items"]
@@ -961,7 +992,7 @@ def _phase_3(runs: list[_Parsed], unread: list[_Parsed]):
 def _xp(runs: list[_Parsed]) -> Gate:
     """G10, S5's clear at 83: each judged member's five-member share 30-36% of level 83's XP; a member dead at a paying
     kill is reported, not judged. A run that is not a clear, a clear missing a member's line, or one with no judged
-    member is no data unless a judged member already fails."""
+    member is no data unless a judged member already fails, and so is a share of five that cannot be read."""
     if len(runs) != 1:
         return Gate("G10", "no data", f"{len(runs)} S5 runs; the bar needs 1")
     p = runs[0]
@@ -970,19 +1001,20 @@ def _xp(runs: list[_Parsed]) -> Gate:
         return Gate("G10", "no data", f"S5: {p.clear_problem()}")
     if not clear:
         return Gate("G10", "no data", "S5's run is not a clear")
-    if "xp" in p.bad:
-        return Gate("G10", "no data", f"S5: {p.bad['xp']}")
     lo, hi = XP_RANGE
-    judged = [r for r in p.xp if r["dead_kills"] == 0]
+    alive = [r for r in p.xp if r["dead_kills"] == 0]
+    judged = [r for r in alive if r["gained5"] is not None]
     members = {r["member"] for r in p.xp}
     inside = sum(1 for r in judged if lo <= r["gained5"] <= hi)
-    problems = []
-    if members != XP_MEMBERS:
-        problems.append(f"xp lines for {len(members & XP_MEMBERS)} of {len(XP_MEMBERS)} members"
-                        + (f", {len(members - XP_MEMBERS)} for others" if members - XP_MEMBERS else ""))
+    problems = [*p.xp_torn]
+    for name, key in (("share of five", "gained5"), ("paying kills", "paying_kills")):
+        unread = sum(1 for r in p.xp if r[key] is None)
+        problems += [f"no {name} in {unread} of {len(p.xp)} lines"] if unread else []
+    if members != XP_MEMBERS or len(p.xp) != len(members):
+        problems.append(f"xp lines for {len(members & XP_MEMBERS)} of {len(XP_MEMBERS)} members ({len(p.xp)} lines)")
     if not judged:
         problems.append("no judged member")
-    detail = (f"S5: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(judged)} skipped"
+    detail = (f"S5: {inside}/{len(judged)} judged members inside 30-36%, {len(p.xp) - len(alive)} skipped"
               + "".join(f"; {why}" for why in problems))
     if inside < len(judged):
         return Gate("G10", "fail", detail)

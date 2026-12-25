@@ -3,6 +3,7 @@
 never a pass, and a known fail beats no data."""
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -644,6 +645,15 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
     return out
 
 
+CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner has it (runs.py): no line at all
+
+
+def only_the_mask_names_ertan():
+    """A run that killed Ertan and wiped on Altairus, with Ertan's lines lost."""
+    log = run_lines(skip=("altairus", "asaad"), wipes=("altairus",))
+    return [line for line in log if "boss=ertan" not in line]
+
+
 def set_run(killed=3, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=("[DC:Tank] queued",), bots=(), no_lines=None, **log_kw):
     rec = record if record is not True else {
@@ -1139,6 +1149,10 @@ class SummonsTest(GateCase):
         runs = every_index(dict(skip=("asaad",)), (0, 1)) | {2: dict(mech={"summons_alive_5s_asaad": 1})}
         self.assertEqual(verdict_of("C5", a=set_a(runs)), "fail")
 
+    def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
+        """Rule E: the run killed Ertan and wiped on Altairus. Only the mask still names the kill."""
+        self.check("no data", log=only_the_mask_names_ertan())
+
 
 class LootTest(GateCase):
     """C6, every kill of A and B: one item from Ertan's and Altairus's lists, two from Asaad's."""
@@ -1194,6 +1208,36 @@ class LootTest(GateCase):
         self.check("no data", 2, skip=("asaad",))
         self.check("pass", 5, where="b", skip=("asaad",))
 
+    def test_a_kill_only_the_mask_still_names_is_unread_never_a_boss_not_reached(self):
+        """Rule E: all of a boss's lines lost from a whole span is a run that did get there and can't be read."""
+        for where in ("a", "b"):
+            for boss in BOSSES:
+                with self.subTest(where=where, boss=boss):
+                    log = [line for line in run_lines() if f"boss={boss}" not in line]
+                    self.assertIn("dojo_vp_mech", log[-1])
+                    self.assertIn(boss, self.check("no data", where=where, log=log).detail)
+
+    def test_without_its_mask_a_run_may_have_lost_a_boss_s_lines(self):
+        """Without a readable done mask nothing tells a loss from a boss not reached."""
+        for mech in (False, dict(done_mask="x")):
+            with self.subTest(mech=mech):
+                gate = judged(a=set_a({4: dict(skip=("asaad",), mech=mech)}))["C6"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("no done mask tells whether asaad was killed", gate.detail)
+                self.assertEqual(verdict_of("C6", a=set_a({4: dict(mech=mech)})), "pass")
+
+    def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
+        """It is a failed run, not a missing one, only for G2 and G3."""
+        got = judged(a=set_a({4: CRASHED}))
+        self.assertEqual({name: got[name].verdict for name in ("G2", "C1", "C5", "C6", "C7", "C8", "C10")},
+                         {"G2": "pass", **dict.fromkeys(("C1", "C5", "C6", "C7", "C8", "C10"), "no data")})
+
+    def test_a_wrong_drop_fails_beside_a_kill_whose_lines_are_lost(self):
+        log = [line for line in run_lines(loot={"ertan": "1"}) if "boss=asaad" not in line]
+        self.check("fail", log=log)
+        lost = dict(log=[line for line in run_lines() if "boss=asaad" not in line])
+        self.assertEqual(verdict_of("C6", a=set_a({0: lost, 1: dict(loot={"ertan": "1"})})), "fail")
+
     def test_the_lists_are_the_batch(self):
         batch = json.loads(ITEMS.read_text(encoding="utf-8"))
         self.assertEqual(batch["map"], vp.MAP)
@@ -1216,6 +1260,11 @@ class TrashTest(GateCase):
             self.check("no data", mech={f"trash_dead_{boss}": 0})
             self.check("fail", mech={f"trash_dead_{boss}": 0}, at={"end": [back(boss)]})
             self.check("pass", mech={f"trash_dead_{boss}": 1})
+
+    def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
+        """Rule E, as in C5. A creature of his group that came back still fails."""
+        self.check("no data", log=only_the_mask_names_ertan())
+        self.check("fail", log=only_the_mask_names_ertan() + [back("ertan")])
 
     def test_the_dead_must_not_be_due_back(self):
         """Rule A: a respawn takes 2 hours and a run 50 minutes, so the timer is read, not only the guids."""
@@ -1317,6 +1366,14 @@ class CurrentsTest(GateCase):
         self.check("pass", skip=("altairus", "asaad"))
         self.check("no data", 2, skip=("altairus", "asaad"))
         self.check("pass", 2, skip=("asaad",))  # Altairus's kill only
+        self.check("pass", skip=("altairus",))  # past him, but the mask says that he was never killed
+
+    def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
+        """Rule E: the mask still names his kill, or there is no mask to tell."""
+        lost = [x for x in run_lines() if "boss=altairus" not in x and not x.startswith("dojo_vp_currents")]
+        self.check("no data", log=lost)
+        self.check("no data", skip=("altairus", "asaad"), mech=False)
+        self.check("no data", log=[x for x in lost if not x.startswith("dojo_vp_mech")])
 
     def test_the_floor_is_a_wind(self):
         self.check("no data", mech=dict(alt_winds=0))
@@ -1500,6 +1557,52 @@ class XpTest(unittest.TestCase):
     def test_a_member_dead_at_a_paying_kill_is_not_judged(self):
         self.assertEqual(self.g10(*self.members(gained5=1000, dead_kills=1)), "pass")
         self.assertEqual(self.g10(*[xp_line(m, dead_kills=1) for m in range(1, 6)]), "no data")
+
+    def test_a_line_without_its_member_or_paid_kills_is_damaged(self):
+        """The Vortex Pinnacle's lines have always named both. One without them breaks the contract: no data, beside
+        which another member's share still fails (2026-12-24)."""
+        for name in ("member", "paying_kills", "dead_kills"):
+            whole = [xp_line(m) for m in range(1, 6)]
+            whole[4] = re.sub(rf" {name}=\S+", "", whole[4])
+            self.assertEqual(self.g10(*whole), "no data", name)
+            whole[0] = xp_line(1, gained5=100000)
+            self.assertEqual(self.g10(*whole), "fail", name)
+
+    def test_a_breach_fails_beside_another_line_that_cannot_be_read(self):
+        """Review r1 of #820, M5: whatever is torn in one member's line, another member's share still counts."""
+        for over, own in ((dict(dead_kills="x"), "no data"), (dict(gained="x"), "no data"), (dict(level=84), "no data"),
+                          (dict(level="x"), "no data"), (dict(gained="1 gained=1"), "no data"),
+                          (dict(member="x"), "fail"), (dict(member=1), "fail"), (dict(paying_kills=""), "fail")):
+            for low, want in ((None, "no data"), (2, own), (3, "fail")):
+                with self.subTest(over=over, low=low):
+                    lines = [xp_line(**({"member": m} | ({"gained5": 100000} if m == low else {})
+                                        | (over if m == 2 else {}))) for m in range(1, 6)]
+                    self.assertEqual(self.g10(*lines), want)
+
+    def test_a_line_too_many_is_no_data(self):
+        """Five good lines don't make up for it: it may be one of theirs, written twice with another number."""
+        for over in ({}, dict(dead_kills="x"), dict(gained="x"), dict(level=84), dict(level="x"), dict(member="x")):
+            lines = [*(xp_line(m) for m in range(1, 6)), xp_line(**({"member": 2} | over))]
+            self.assertEqual(self.g10(*lines), "no data", over)
+
+    def test_a_dead_member_s_share_that_cannot_be_read_is_no_data_too(self):
+        """Nobody judges it, but its line is damaged, and a damaged line never passes."""
+        for torn in ("x", "na", ""):
+            lines = [xp_line(m, **({"gained5": torn, "dead_kills": 1} if m == 2 else {})) for m in range(1, 6)]
+            self.assertEqual(self.g10(*lines), "no data", torn)
+
+    def test_a_damaged_share_of_five_is_na(self):
+        """Coordinator, 2026-12-24: it takes a pass away and never hides another member's fail."""
+        for torn in ("x", "", "-1", "56000O", "na", None):
+            with self.subTest(torn=torn):
+                lines = [xp_line(m, **({"gained5": torn} if m == 2 else {})) for m in range(1, 6)]
+                if torn is None:
+                    lines = [line.replace(" gained5=None", "") for line in lines]
+                got = judged(c=clear_83(xp=lines))["G10"]
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no share of five in 1 of 5 lines", got.detail)
+                self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000)), "fail")
+                self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000, dead_kills=1)), "no data")
 
     def test_what_is_missing_is_no_data(self):
         self.assertEqual(self.g10(*self.members()[:4]), "no data")
