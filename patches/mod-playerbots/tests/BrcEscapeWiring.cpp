@@ -1427,14 +1427,34 @@ int main()
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
               same(to.y, 200.0f) && same(to.z, GROUND),
           "the close spot on its own side, on the floor there");
-    quick(paths - from == 49, "all 48 farther ones are tried, then the close ring up to one as quick as can be");
-    quick(LastLog().find(" tried=49 valid=28 ms=") != std::string::npos &&
+    quick(paths - from == 30, "after 8 valid ways that all take longer, the close ring, up to one as quick as can be");
+    quick(LastLog().find(" tried=30 valid=9 ms=") != std::string::npos &&
               LastLog().find(" no_path=21 lava=0 level=0 short=0 from_yd=9.61 to=114.00,200.00 to_yd=14.00 way_yd=4.39 "
                              "blast_yd=2.39 changed=1 shortest_blast_yd=13.33") != std::string::npos,
           "logged with the reasons, the spot, and what the shortest way would have cost");
     healer.x = 113.1f;
     quick(!BrcSkullcrackerDanger(&healer), "within a yard of it, it is out of the zone, and never sent on");
     healer.x = 109.61f;
+    // Every farther way first goes round something: 3.40 yd in the blast where straight out is 2.39. That is no quick
+    // way, by the blow's 12 yd; by the zone's 13 it would be one.
+    navmesh = [&](Player const* bot, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (std::hypot(spot.x - romogg.x, spot.y - romogg.y) < 16.0f)
+            return std::nullopt;
+        G3D::Vector3 const round{ 112.68f, 203.95f, bot->z };
+        return Way{ PATHFIND_NORMAL, spot, { { bot->x, bot->y, bot->z }, round, spot },
+                    std::hypot(round.x - bot->x, round.y - bot->y) + std::hypot(spot.x - round.x, spot.y - round.y) };
+    };
+    castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+    quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
+              LastLog().find(" shortest_blast_yd=3.40") != std::string::npos,
+          "a yard more in the blast than straight out isn't quick: the close spot");
+    navmesh = [&](Player const*, G3D::Vector3 spot) -> std::optional<Way>
+    {
+        if (std::hypot(spot.x - romogg.x, spot.y - romogg.y) > 16.0f && spot.x > 101.0f)
+            return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+        return std::nullopt;
+    };
     sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = false;
     from = paths;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);

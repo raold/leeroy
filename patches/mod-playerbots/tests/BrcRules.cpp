@@ -448,6 +448,12 @@ int main()
                14.633f),
           "out and in again: until the last time it leaves");
     quick(same(YardsInBlast(romogg, { east, { 108.0f, 200.0f } }), 3.0f), "one that never leaves: all of it");
+    quick(same(YardsInBlast(romogg, { { 109.61f, 200.0f }, { 118.5f, 206.5f }, Around(romogg, HALF_TURN / 8, 17.0f) }),
+               2.817f),
+          "a stretch outside that points back at him, but ends before it reaches the blast, isn't in it");
+    quick(same(YardsInBlast(romogg, { { 120.0f, 200.0f }, { 113.0f, 200.0f } }), 0.0f), "nor is one straight at him");
+    quick(same(YardsInBlast(romogg, { { 120.0f, 200.0f }, { 110.0f, 200.0f } }), 10.0f),
+          "one that ends inside is, the yards before it enters as well");
     quick(same(YardsInBlast(romogg, { east }), 0.0f) && same(YardsInBlast(romogg, {}), 0.0f), "no way: none");
 
     // The close ring: 16 spots at 14 yd, nearest the bot first.
@@ -469,9 +475,15 @@ int main()
     };
     auto const choose = [&](Point from, auto wayTo)
     {
-        std::size_t next = 0;
-        return ChooseQuickEscape(listFor(from), 48, SKULLCRACKER_REACH - Distance(romogg, from),
-                                 [&](Point spot) { return wayTo(next++, spot); });
+        std::vector<Point> const list = listFor(from);
+        auto const place = [&list](Point spot)
+        {
+            auto const it = std::find_if(list.begin(), list.end(),
+                                         [spot](Point one) { return one.x == spot.x && one.y == spot.y; });
+            return static_cast<std::size_t>(it - list.begin());
+        };
+        return ChooseQuickEscape(list, 48, SKULLCRACKER_REACH - Distance(romogg, from),
+                                 [&](Point spot) { return wayTo(place(spot), spot); });
     };
     auto const way = [](Point spot, float length, float blast)
     {
@@ -489,8 +501,13 @@ int main()
           "the least time in the blast wins, not the shortest way");
     quick(choice.shortest == 0 && same(choice.shortestBlast, 11.0f), "and the shortest one's is told beside it");
     choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, 12.0f + i, i == 20 ? 7.2f : 15.0f); });
-    quick(choice.index == 20 && choice.tried == 21 && choice.valid == 21 && choice.shortest == 0,
-          "8 valid ways that all take longer: it looks on until one is as quick as a way can be");
+    quick(choice.index == 20 && choice.tried == 37 && choice.valid == 37 && choice.shortest == 0,
+          "8 valid ways that all take longer, and so do the 16 close ones: on through the farther ones until one is as "
+          "quick as a way can be");
+    choice = choose(east, [&](std::size_t i, Point spot)
+                    { return i < 48 ? way(spot, 12.0f + i, i == 20 ? 7.0f : 15.0f) : way(spot, 9.0f, 7.0f); });
+    quick(choice.index == 48 && choice.tried == 9 && choice.valid == 9 && choice.shortest == 0,
+          "but the close ones come first: the 9th try finds one");
     choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, 12.0f + i, i == 30 ? 17.0f : 20.0f); });
     quick(choice.index == 30 && choice.tried == 64 && choice.valid == 64,
           "none is quick: still the one with the least time, once all 64 are tried");
@@ -576,6 +593,7 @@ int main()
     taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : i < 48 ? past(spot) : outward(spot); });
     quick(nearestToHim(taken) >= 9.6f && choice.index >= 48,
           "every farther way leads past him: a close spot on its side");
+    quick(choice.tried == 19 && choice.valid == 9, "found at the 19th try, not after all 48 farther ones");
     taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : past(spot); });
     quick(choice.index >= 10 && nearestToHim(taken) < 0.81f, "every way leads past him: it takes one all the same");
     check(failed == 0, "patch 0109's cases above");
