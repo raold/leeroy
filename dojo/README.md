@@ -2544,7 +2544,10 @@ runner holds the realm between runs:
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
 - **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
-  - **Passes come from one report:** the newest stimulus run of the build, or the one the set run already has.
+  - **Passes come from one report:** the build's last stimulus run, or the one the set run already has. The last run
+    decides, whatever it ran on (PM, 2026-12-24): from another commit's Python (`judge`), on other rows of the world, or
+    on rows nobody knows, it gives no pass, no older run stands in for it, and all stimuli run again. This is asked
+    before every boot, on a resume too. A set run that has its report keeps it over a later run that is only unsound.
   - **A newest run that isn't sound stands for nothing, and no older one stands in for it:** the guard held it, it ended
     with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
@@ -2555,11 +2558,17 @@ runner holds the realm between runs:
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
     neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
-    each line is also judged by itself.
+    each line is also judged by itself. A gate that the run's own judge failed counts in the same way (`its own
+    judge:`), so a later commit's Python that reads the lines more kindly clears nothing.
   - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
     Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
-    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
-    run of the same build under another configuration with `other_config`.
+    commit and a new build. For the passes the whole `source` counts, layout and configs included. A stimulus run under
+    another configuration is passed over: its passes don't count, its failing lines do, and it asks for no new build.
+  - **`attempts` lists every run of the build,** stimuli and sets, and `differs` names what a run had other than this
+    one: `judge`, `rows`, `rows unknown`, `configs` or `layout` (with its overlay).
+  - **A run whose rows nobody knows** (from before 2026-12-25) stops the sets only while it is the last one. Its passes
+    never count and its failing lines always do. The log and the report name it in `rows_unknown`, and before the sets a
+    person writes for each what shows which rows it ran on.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
   - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
@@ -2588,7 +2597,8 @@ runner holds the realm between runs:
     one that ends while no runner is left to look.
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, another commit's Python, changed rows,
-  other `--sql-out` files or another `MaxPlayerLevel`. `--only A`
+  other `--sql-out` files or another `MaxPlayerLevel`. For the same build it keeps the last session's logs and asks why
+  a world ended first, and only then refuses for the Python or the rows, so no end stays unexplained. `--only A`
   (or B, S5; repeatable; a set the table lacks is refused) runs some sets now and leaves the rest for a resume.
 - **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
   named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for
@@ -2628,7 +2638,8 @@ Rows and a later commit's Python (PM, 2026-12-24; `basis.py`). A run's `source` 
 the commit of the Python that runs it (`judge`) and one hash over the rows of the dojo world (`rows_sha256`; `rows` has
 each table's checksum), so a pass counts only on the same ones. The rows are read before every boot of the stimuli, the
 sets and the diagnosis; a run whose rows changed stops there and names the tables. No set starts on other rows than the
-build's last stimuli ran on: all stimuli run again. Two tables are left out by name, since the server writes them itself
+build's last stimuli ran on: all stimuli run again, which helps only while none of them has a failing line ("The
+stimuli", above). Two tables are left out by name, since the server writes them itself
 (`SERVER_WRITES`): `version`, at every boot, and `updates`, the updater's list; what an update changed shows in the
 other tables. New updates that a build's first boot applies are changed rows too, so let that boot be the provisioning's
 (`schema-build`), not the stimuli's.
@@ -2642,15 +2653,15 @@ Name the main commit by all 40 digits. Run every command from that checkout's `d
 editable install may bring another checkout's Python; the layout's `source` stays where it was built. The realm refuses
 it unless that commit is on `origin/main`'s own line as last fetched (a merge, not a commit inside its pull request) and
 follows the build's, `dojo/` is that commit's, everything else is the build's and nothing is uncommitted. All stimuli
-run again from it, and its sets start only on the configs, the layout (with its overlay) and the rows that every
-stimulus run of the build had; anything else takes a new build. The report names both commits in its `source`, and
-`judged_by` is the commit that judged it, by `--judge` later too (there with `-dirty` after a checkout's own commit if
-it held changes). What the build's scripts and the layout give is read from the layout's `source`. What the Python
-expects of the binary's lines isn't checked. So the stimuli's and the sets' reports list, in `merges`, each merge
-between the two commits that changed `modules/`, `patches/` or `scripts/dojo` (its number, commit and title, and in
-`sides` whether it changed `dojo/leeroy_dojo` as well, `both`, or not, `binary only`; `null` when the checkout cannot
-tell, or when the commit that judges is neither the build's nor main's own), and before such sets a person writes of
-each why the lines still mean the same.
+run again from it, and its sets start only on the rows that every stimulus run of the build had, as far as they are
+known; other rows take a new build, since only the Python may have changed. The report names both commits in its
+`source`, and `judged_by` is the commit that judged it, by `--judge` later too (there with `-dirty` after a checkout's
+own commit if it held changes). What the build's scripts and the layout give is read from the layout's `source`. What
+the Python expects of the binary's lines isn't checked. So the stimuli's and the sets' logs at their start, and their
+reports in `merges`, list each merge between the two commits that changed `modules/`, `patches/` or `scripts/dojo` (its
+number, commit and title, and in `sides` whether it changed `dojo/leeroy_dojo` as well, `both`, or not, `binary only`;
+`null` when the checkout cannot tell, or when the commit that judges is neither the build's nor main's own), and before
+such sets a person writes of each why the lines still mean the same.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
