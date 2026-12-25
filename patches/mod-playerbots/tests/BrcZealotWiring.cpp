@@ -330,6 +330,10 @@ void NoTarget()
     fight.left.alive = false;
     check(!Excluded(fight.strategy).count(fight.left.guid), "a dead one is not listed");
 
+    // From the top of her ramp to the other side's post it is 55 yd.
+    fight.right.x = 60.0f;
+    check(Excluded(fight.strategy).count(fight.right.guid), "one across her room is listed too");
+
     fight.bot.mapId = 0;
     check(Excluded(fight.strategy).empty(), "nothing is left out off Blackrock Caverns");
 }
@@ -380,10 +384,13 @@ void TakenOffOne()
         Creature pet = Spawn(1, 5.0f);
         pet.minion = true;
         pet.victim = &fight.left;
+        Creature second = Spawn(1, 20.0f);
+        second.minion = true;
+        second.victim = &fight.corla;
         Creature totem = Spawn(2, 5.0f);
         fight.bot.guid = ObjectGuid{ 35 };
         fight.bot.tank = tank;
-        fight.bot.m_Controlled = { &pet, &totem };
+        fight.bot.m_Controlled = { &pet, &second, &totem };
         fight.bot.values["current target"] = &fight.left;
         fight.bot.values[tank ? "tank target" : "dps target"] = &fight.corla;
         fight.bot.values[tank ? "dps target" : "tank target"] = &fight.right;  // the other role's pick is not asked
@@ -391,7 +398,8 @@ void TakenOffOne()
         BrcLeaveZealotAction action(&fight.bot);
         check(trigger.IsActive(), "a bot on a kneeling zealot leaves it");
         check(action.Execute({}) && fight.bot.values["current target"] == &fight.corla, "for its own role's pick");
-        check(pet.victim == &fight.corla && petOrders == 1, "its pet goes along, its totem gets no order");
+        check(pet.victim == &fight.corla && petOrders == 1,
+              "its pet goes along, one already there and its totem get no order");
         check(logged == std::vector<std::string>{ std::string("playerbots: brc_zealot_left instance=7 bot=35 tank=") +
                                                   (tank ? "1" : "0") + " to=39679" },
               "one line counts it");

@@ -1,8 +1,27 @@
-From c2a4680dda0e1c284446ff0fe69c6130297284f6 Mon Sep 17 00:00:00 2001
+From 441a4358e5e5cda95790f1e80e846964cedbee60 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:02:51 -0500
+Date: Fri, 25 Dec 2026 02:59:15 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep the bots off Corla's kneeling zealots
 
+Corla's Twilight Zealots (50284) kneel in her beams, stunned and passive,
+and take 1% of any damage. In three tries in the dojo the tank or a damage
+dealer was on something else than Corla in 22 of 153, 439 of 512 and 713
+of 732 readings with no evolved zealot alive.
+
+The strategy's list of units that are no target has them now, so no pick
+of something to attack chooses one. That alone isn't enough: the list
+answers only "what next". A damage dealer lets go when its pick differs
+from its target, but a tank changes only from a target that is fighting a
+tank (TankAssistTrigger), and a kneeling zealot fights nobody. A tank that
+opened on one would never leave it.
+
+So "brc leave zealot" takes a bot off a kneeling zealot it is already on,
+with its pet, for its own role's pick. It runs after the walk to a beam
+post. Both rules ask for the entry a creature has now, so one that evolves
+(39987) is a target in the same update.
+
+brc_zealot_left logs each bot taken off one.
+Playerbots.BrcSpareKneelingZealots = 0 turns both off.
 ---
  conf/playerbots.conf.dist              |  4 ++++
  src/Ai/Dungeon/BRC/BRCActionContext.h  |  2 ++

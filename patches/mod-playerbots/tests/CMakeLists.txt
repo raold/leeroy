@@ -898,6 +898,21 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
+# ... and patch 0112's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSpareKneelingZealots\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
+# Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "FindTankTargetSmartStrategy strategy(botAI);\n    return FindTarget(&strategy, exclusions);")
+foreach(pick Tank Dps)
+    file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/${pick}TargetValue.cpp" content)
+    if(content MATCHES "FindTarget\\(&strategy\\)")
+        message(FATAL_ERROR "A pick in ${pick}TargetValue.cpp asks no strategy which units are no target")
+    endif()
+endforeach()
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)

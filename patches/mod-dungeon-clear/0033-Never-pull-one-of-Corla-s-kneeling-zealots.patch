@@ -1,8 +1,17 @@
-From e79655b20a61f7a2111147834da20c7b9e817500 Mon Sep 17 00:00:00 2001
+From d7248f3ff8cb0cd00dddf9c11e3589efe0ae772a Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 02:05:11 -0500
+Date: Fri, 25 Dec 2026 02:59:16 -0500
 Subject: [PATCH] Never pull one of Corla's kneeling zealots
 
+Corla's Twilight Zealots (50284) kneel in her beams, stunned and passive,
+and take 1% of any damage. Attacking one also starts her fight.
+
+A safety net with no effect known today: the pull scans already skip what
+a living boss summoned (IsBossSummon), and the room clear, which doesn't,
+has no row for Corla. The row keeps them out should either change.
+
+The followers' assist (PickPartyFightTarget) and the leader's take the
+unit that holds a member in combat and don't ask this list.
 ---
  .../Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp  | 6 ++++++
  t/TestBlackrockCaverns.cpp                               | 9 +++++++++
