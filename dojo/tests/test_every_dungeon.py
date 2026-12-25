@@ -370,6 +370,12 @@ LOOPS_ALLOWED = {
     "Stonecore/Azil.cpp npc_azil_gravity_well": "both auras of the well are instant casts",
     "Stonecore/Trash.cpp npc_sc_millhouse_manastorm":
         "both looks are there; the one spell they let through, 86838, is an instant aura and never in progress",
+    "StormstoutBrewery/Hoptallus.cpp ScreechAddAI":
+        "one of its events casts, Explosive Brew: a hopper lights it once, as it engages, and an evade takes it away",
+    "StormstoutBrewery/Trash.cpp IllusionistAI":
+        "both of its casts are triggered, the illusion and the trickster's Blazing Spark; the rest are the alementals'",
+    "StormstoutBrewery/Trash.cpp npc_uncle_gao":
+        "none of his events casts, he talks and walks; the casts are the alementals', whose OnTimer has the same name",
     "TempleOfTheJadeSerpent/Liu.cpp boss_yu_lon_tjs":
         "Beaten stops her cast and empties her events, Jade Fire's too, before her breath is scheduled",
     "TempleOfTheJadeSerpent/Lorewalker.cpp boss_lorewalker_stonestep":
@@ -384,11 +390,26 @@ LOOPS_ALLOWED = {
     "ThroneOfTheTides/Ozumat.cpp npc_ozumat_unyielding_behemoth":
         "one Shadow Blast, and Blight Spray only after he has landed from it",
 }
+# How many casting events run_on counts for a loop whose reason speaks for all of them, others' casts among them. If the
+# number changes, so did the loop: read it again, then write its reason and its number anew.
+LOOP_EVENTS = {
+    "StormstoutBrewery/Hoptallus.cpp ScreechAddAI": 2,
+    "StormstoutBrewery/Trash.cpp IllusionistAI": 6,
+    "StormstoutBrewery/Trash.cpp npc_uncle_gao": 6,
+}
 # Creatures that draw an event outside a while loop, each with why no cast can be lost there.
 SINGLE_DRAWS = {
     "BlackrockCaverns/Trash.cpp npc_fire_cyclone": "its one event, and the aura it puts on is triggered",
     "Stonecore/Azil.cpp boss_high_priestess_azil":
         "the grip's own event map: its one event squeezes during her channel, and that cast is triggered",
+    "StormstoutBrewery/Hoptallus.cpp npc_carrot_breath_stalker": "its one event is its next step, and it never casts",
+    "StormstoutBrewery/Trash.cpp IntroTalkerAI": "its one event is its next line, and it never casts",
+    "StormstoutBrewery/Trash.cpp npc_bubbling_alemental":
+        "the walk's own event map, which only moves it; its casts are drawn in AlementalAI's loop, which looks",
+    "StormstoutBrewery/Trash.cpp npc_carbonate_trigger": "its one event, once, 100 ms after it stands",
+    "StormstoutBrewery/Trash.cpp npc_hozen_bouncer": "its one event is his next line, and he never casts",
+    "StormstoutBrewery/Trash.cpp npc_hozen_hollerer":
+        "its one event, scheduled again only as it is drawn, and at least 4 s after a throw",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_haunting_sha": "its one event, after a look at the cast in progress",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_strife_peril": "its one event, after a look at the cast in progress",
     "TempleOfTheJadeSerpent/Lorewalker.cpp npc_sun": "its one event, and Sunfire Rays is triggered",
@@ -534,12 +555,17 @@ def casting_events_in_place(body: str, own: dict[str, str]) -> int:
     return casting_events(re.sub(r"\b(\w+)\s*\(\s*eventId\s*\)", lambda m: own.get(m[1], m[0]), body), own)
 
 
-def named(source: str, looked, count) -> list[str]:
-    """The creatures with an event loop that has not `looked` and in which more than one event casts by this `count`."""
+def named_events(source: str, looked, count) -> list[tuple[str, int]]:
+    """The creatures with an event loop that has not `looked` and in which more than one event casts by this `count`,
+    each with that count."""
     text = code(source)
     own = functions(text)
-    return [creature(text, start) for start, head, body in loops(text)[0]
-            if not looked(text, start, head, body) and count(body, own) > 1]
+    return [(creature(text, start), events) for start, head, body in loops(text)[0]
+            if not looked(text, start, head, body) and (events := count(body, own)) > 1]
+
+
+def named(source: str, looked, count) -> list[str]:
+    return [creature for creature, _ in named_events(source, looked, count)]
 
 
 def run_on(source: str) -> list[str]:
@@ -556,8 +582,13 @@ def run_on(source: str) -> list[str]:
     switch when the last case casts too. A creature declared in a header goes by the name of the class ahead of its
     loop in the file, and without one the reader stops with an IndexError. It stops with a ValueError at an event given
     to a function of the file inside another call, DoCastSelf(SpellFor(eventId))."""
-    return named(source, lambda *loop: looks(*loop) and looks_always(*loop),
-                 lambda body, own: max(casting_events(body, own), casting_events_in_place(body, own)))
+    return [creature for creature, _ in run_on_events(source)]
+
+
+def run_on_events(source: str) -> list[tuple[str, int]]:
+    """run_on's creatures, each with the number of casting events its loop was named for."""
+    return named_events(source, lambda *loop: looks(*loop) and looks_always(*loop),
+                        lambda body, own: max(casting_events(body, own), casting_events_in_place(body, own)))
 
 
 def drawn_outside(source: str) -> list[str]:
@@ -579,6 +610,12 @@ class EventLoopTest(unittest.TestCase):
         self.assertEqual(set(OPEN_FAULTS) & set(LOOPS_ALLOWED), set())
         for lost in OPEN_FAULTS.values():
             self.assertRegex(lost, r"^20\d\d-\d\d-\d\d: \w")
+
+    def test_a_loop_whose_reason_speaks_for_all_its_events_is_as_it_was_read(self):
+        counted = {f"{path.parent.name}/{path.name} {creature}": events for path in sorted(DUNGEONS.glob("*/*"))
+                   for creature, events in run_on_events(path.read_text(encoding="utf-8"))}
+        self.assertEqual({name: counted.get(name) for name in LOOP_EVENTS}, LOOP_EVENTS)
+        self.assertLessEqual(set(LOOP_EVENTS), set(LOOPS_ALLOWED))
 
     def test_an_event_is_drawn_outside_a_while_loop_only_for_a_reason(self):
         """run_on reads while loops alone. Whatever draws events another way may lose a cast without being seen."""
@@ -663,6 +700,16 @@ class LoopReaderTest(unittest.TestCase):
                      "me->CastSpell(me, SPELL_A, TRIGGERED_FULL_MASK)",
                      "instance->DoCastSpellOnPlayers(SPELL_A)"):
             self.assertEqual(run_on(self.loop(self.TWO.replace("DoCastVictim(SPELL_A)", cast))), [], cast)
+
+    def test_a_cast_for_the_one_who_only_talks_changes_the_number(self):
+        """LOOP_EVENTS: his loop is named for another's casts, and must not hide one of his own."""
+        def talker(event):
+            return (self.loop("", more="", head="uint32 eventId = events.ExecuteEvent()", last="OnTimer(eventId);")
+                    .replace("switch (eventId) {  }", "") + "struct npc_two : public ScriptedAI { void OnTimer(uint32 "
+                    "eventId) { switch (eventId) { " + self.TWO + " } } }; struct npc_talker : public ScriptedAI { "
+                    "void OnTimer(uint32 eventId) { switch (eventId) { case EVENT_C: " + event + " break; } } };")
+        self.assertEqual(run_on_events(talker("Talk(0);")), [("npc_one", 2)])
+        self.assertEqual(run_on_events(talker("DoCastSelf(SPELL_C);")), [("npc_one", 3)])
 
     def test_an_event_drawn_outside_a_while_loop_is_named(self):
         inside = self.loop(self.TWO)
