@@ -2555,7 +2555,8 @@ runner holds the realm between runs:
     named ahead of the PC's clock stays the last until the clock has passed that name, and one whose files are dated
     ahead leaves the last unknown until then. So a new run doesn't help, and the refusal names the folder and the clock
     instead. Nor does a stimulus run start while a folder of its dungeon is named ahead: the sets would go on with the
-    older run, however the new one ended.
+    older run, however the new one ended. The clock never passes a name without a date in front (`backup-...`), so
+    there the refusals ask for the folder to be taken out of `runs/`.
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
     neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
@@ -2571,8 +2572,13 @@ runner holds the realm between runs:
     stimulus void, its logs couldn't be read, or its run was killed before they were. The line it reported may be a
     failing one, and one that began and reported nothing may have left a line in the log that nobody saw. A stimulus
     refused at its start holds nothing, and neither does a run the guard held.
+    - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
+      stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
+      with or without `log_tags`, and they hold nothing. If it had no answer, nobody knows whether anything disturbed
+      the stimulus, so that one holds the sets of either dungeon.
     - The refusal and the report's `attempts` (`unread_lines`) list what each of them reported. No set starts, and no
-      report of the build is `ok`, one judged again later neither.
+      report judged from then on is `ok`. One from before keeps what it says until it is judged again; a refused
+      `--judge` names the runs that came since.
     - Only a person clears a run, after reading its lines, with a `cleared.json` in the stimulus run's folder that names
       the run, why in words, and who says so. Each run needs its own, and every report prints it (`clearing`):
 
@@ -2582,8 +2588,9 @@ runner holds the realm between runs:
 
     - Without a reason or a name, for another run or unreadable, it clears nothing, and the refusal says why. It never
       clears a line that was judged, and it doesn't make the run sound: the stimuli still have to run again.
-  - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
-    failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
+  - A stimulus run writes what it has to `progress.json` as each stimulus begins and ends, so one killed before its
+    report still tells its failing lines and the stimulus it was in. `report.json` comes at the end only, since the
+    machine's guard takes it for the end of the run.
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 ENV = "LEEROY_DOJO_FG_GAME"
+BUSY = "fg_game: busy"  # a game runs; any other reason is an answer it did not give
 NOW_TIMEOUT_S = 60
 WATCH_SLACK_S = 60  # past the check's own cap before a watch is taken for dead
 
@@ -56,5 +57,5 @@ def now(script: Path | None, run=subprocess.run) -> str | None:
     if done.returncode == 0 and reading == "0":
         return None
     if done.returncode == 0 and reading == "1":
-        return "fg_game: busy"
+        return BUSY
     return f"fg_game: no reading (exit {done.returncode})"
