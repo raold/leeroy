@@ -1,0 +1,9 @@
+{"scores": 1, "kind": "onnx", "version": "deberta-v3-base-0123456789ab", "model": "F:/invented/onnx", "sha256": "abababababababababababababababababababababababababababababababab", "dataset": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5", "trained_on": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5", "public": "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b", "rows": {"local": 3, "public": 1, "j1": 2, "j2": 2}, "latency": {"p50_ms": 40.0, "p99_ms": 90.0, "drafts": 3, "runs": 300}}
+{"id": "slot:c:1", "source": "slot", "split": "after_cut", "s_human": 2.25, "s_bot": 1.25}
+{"id": "draft:b:2", "source": "draft", "split": "gate_only", "s_human": 1.25, "s_bot": 3.25}
+{"id": "flag:3", "source": "flag", "split": "holdout_flags", "s_human": 1.25, "s_bot": 1.25}
+{"id": "public:irc:1:2", "source": "public", "split": "holdout_speakers", "s_human": 2.25, "s_bot": 3.25}
+{"id": "j1:2026-12-20:n1", "source": "j1", "kind": "negative", "s_human": 1.25, "s_bot": 2.25}
+{"id": "j1:2026-12-20:p1", "source": "j1", "kind": "positive", "s_human": 2.25, "s_bot": 1.25}
+{"id": "j2:20261201:1", "source": "j2", "s_human": 3.25}
+{"id": "j2:20261201:2", "source": "j2", "s_bot": 1.25}

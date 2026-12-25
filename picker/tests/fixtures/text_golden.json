@@ -1,0 +1,43 @@
+{
+  "normalize": [
+    {"in": "Hey [NAME], I'm here!!", "out": "hey [NAME], im here"},
+    {"in": "What?", "out": "what"},
+    {"in": "can\u2019t", "out": "cant"},
+    {"in": "can\u2018t won\u02bct don't", "out": "cant wont dont"},
+    {"in": "*bites lip* ok...", "out": "*bites lip* ok"},
+    {"in": "lol <3", "out": "lol <3"},
+    {"in": "  two   spaces ", "out": "two spaces"},
+    {"in": "Line\none\tTWO", "out": "line one two"},
+    {"in": "Wait\u2026", "out": "wait"},
+    {"in": "really?!?! ", "out": "really"},
+    {"in": "ok . . .", "out": "ok"},
+    {"in": "No. Never. Why?", "out": "no. never. why"},
+    {"in": "?!", "out": ""},
+    {"in": "[NAME]'s in [PLACE] with [GUILD].", "out": "[NAME]s in [PLACE] with [GUILD]"},
+    {"in": "[Sic] (MAYBE) [name]", "out": "[sic] (maybe) [name]"},
+    {"in": "Nice one \ud83d\ude02!", "out": "nice one \ud83d\ude02"},
+    {"in": "Done. \ud83d\ude42", "out": "done. \ud83d\ude42"}
+  ],
+  "channel_tag": [
+    {"in": "whisper", "out": "whisper"},
+    {"in": "dm:101", "out": "dm"},
+    {"in": "gdm:7", "out": "dm"},
+    {"in": "guild", "out": "guild"},
+    {"in": "officer", "out": "guild"},
+    {"in": "say", "out": "guild"},
+    {"in": "yell", "out": "guild"},
+    {"in": "party", "out": "party"},
+    {"in": "raid", "out": "raid"},
+    {"in": "raid_warning", "out": "raid"},
+    {"in": "discord:55", "out": "discord"},
+    {"in": "general", "out": "discord"}
+  ],
+  "context_hash": [
+    {"in": [], "out": "71857576257465c7"},
+    {"in": ["hello there"], "out": "752fc2dbc3180a40"},
+    {"in": ["hello there", "ready?"], "out": "ac9c9cfa643dc6af"},
+    {"in": ["ready?", "hello there"], "out": "502ebe891eb3ec47"},
+    {"in": ["hello there ready?"], "out": "0c03b7489f4b0672"},
+    {"in": ["I said \"wait\" \\o/", "caf\u00e9 \u2028 \ud83d\ude42", ""], "out": "592c00d183b434b2"}
+  ]
+}

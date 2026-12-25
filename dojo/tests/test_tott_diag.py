@@ -31,17 +31,17 @@ REGISTERED = {
     "dojo/leeroy_dojo/realm/tott.py": "1501e448d8d229fe1962502ec3362d56af0313be0d0ed439bc318829a577f928",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
-        "fbd38068347ed5be6d93d2237520c02ca1a050c8d4f02f9f5a055e54a4dc6ba2",
+        "574ebd1bd921879a74630d82f9894c2718abad74e651d5204c53a67570ac66a4",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "d1e64ab8ac02c0c986094ea91f0b8b583b47e64bb1e55fda881b4a46ff66a9d8",
+        "acfe322dc29186a44239ce4a644e4a3c95ccb948bb0fd650015e68d038ca9b1b",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
     "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "3aa81160e7ab3070228df4a95f5f96f365f3d7a775956ed044ecded21edb84f7",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "1e0cc41b5aa0ae37ee1ae4e9bd1166b7876339dad5f396b72590cad42ec263d2",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "ede8e90b025067cf0f01db8cf8d2ea4019ff46ed99c5d12bb84474e4bb97613f",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "9604c23ad798bf0f40ec9e08ba2383001e47b06354a58fd69e581471e8463832",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104
@@ -117,25 +117,39 @@ def flicker(bots, times):
     return out
 
 
+def ticks(*bots, times=2):
+    return [f"{NAMES[bot]} --- AI Tick ---" for bot in bots] * times
+
+
+def look(ms=20000, bot=None, dead=(), enslaved=0, **on):
+    """A sample in which only `bot` has a target or a victim (`on`)."""
+    lines = sample(ms, enslaved, 90.0 if enslaved else 0.0, dead=dead)
+    for field, guid in on.items():
+        lines = [re.sub(rf" {field}=\d+", f" {field}={guid}", x) if f" bot={bot} " in x else x for x in lines]
+    return lines
+
+
 def window(enslaved, hps, between, held=20050, at=None, by=0, by_role="-", cut=0, damages=(), released=True, alive=1,
-           max_hp=MAX, after=True, **kw):
+           max_hp=MAX, after=True, then=None, **kw):
     """A window: one sample per hp, `between` lines after the first, then the capture's release line (held `held` ms,
     the member at `at`, by default its last sampled hp) with its damage lines, then the free sample. By default the
     hold ran its full 20 s. A whole release has its reading 15 s later, here at once (the readings pair the two by
-    member): none with `after` False, `after` itself if it is a line."""
+    member): none with `after` False, `after` itself if it is a line. Until then every bot ticks twice and one sample
+    sees nobody on the freed member, or `then`."""
     lines = []
     for i, hp in enumerate(hps):
         lines += sample(10000 + 200 * i, enslaved, hp, **kw)
         if i == 0:
             lines += between
-    if released:
-        lines.append(release(enslaved, held, hps[-1] if at is None else at, by, by_role, cut, alive, max_hp))
-        lines += list(damages)
-        if after is True and not cut:
-            lines.append(aftermath(enslaved) if alive else aftermath(enslaved, ms=0, alive=0, low=0.0, lost=0, party=0))
-        elif isinstance(after, str):
-            lines.append(after)
-    return lines + sample(10000 + 200 * len(hps))
+    freed = ticks(*NAMES) + sample(10000 + 200 * len(hps)) if then is None else then
+    if not released:
+        return lines + freed
+    lines.append(release(enslaved, held, hps[-1] if at is None else at, by, by_role, cut, alive, max_hp))
+    lines += list(damages)
+    if after is True and not cut:
+        after = aftermath(enslaved) if alive else aftermath(enslaved, ms=0, alive=0, low=0.0, lost=0, party=0)
+    read = [after] if isinstance(after, str) else []
+    return lines + (freed + read if alive else read + freed)
 
 
 class RegisteredPinTest(unittest.TestCase):
@@ -479,6 +493,91 @@ class AfterReleaseTest(unittest.TestCase):
         self.assertEqual((cut["accepted"], cut["after_missing"]), (True, 0))
         self.assertEqual((self.result(sample(0))["accepted"], self.result(sample(0))["after_missing"]), (None, 0))
 
+    def freed(self, then, **kw):
+        return self.result(self.one(True, then=then, **kw))
+
+    def test_a_free_bot_still_on_the_freed_member_after_its_second_tick_is_not_accepted(self):
+        """Registered with G7's bar on 2026-12-24 (6): from a bot's second tick after a release, no free bot's current
+        target or victim is the freed member. The healer is a free bot too."""
+        for bot in (TANK, HEALER, ROGUE):
+            for field in ("ctarget", "victim"):
+                with self.subTest(bot=NAMES[bot], field=field):
+                    result = self.freed(ticks(*NAMES) + look() + look(bot=bot, **{field: MAGE}) * 2)
+                    self.assertIs(result["accepted"], False)
+                    self.assertIn(f"{NAMES[bot]} on Dojodpsa after its second tick since the release (2 samples)",
+                                  result["after"])
+                    self.assertEqual(result["windows"][0]["freed_target"]["on"], {NAMES[bot]: 2})
+
+    def test_until_its_second_tick_a_bot_may_still_be_on_it(self):
+        """Allowed, and told: many such samples mean that its second tick came late."""
+        others = ticks(TANK, HEALER, MAGE)
+        for name, then, before in (
+                ("no tick yet", look(bot=ROGUE, ctarget=MAGE, victim=MAGE) + ticks(*NAMES) + look(), 1),
+                ("one tick", others + ticks(ROGUE, times=1) + look(bot=ROGUE, ctarget=MAGE) * 3 + ticks(ROGUE)
+                 + look(), 3)):
+            with self.subTest(name=name):
+                result = self.freed(then)
+                self.assertIs(result["accepted"], True)
+                self.assertEqual(result["windows"][0]["freed_target"],
+                                 dict(read=["Dojodpsd", "Dojohealb", "Dojotank"], unread=[], on={},
+                                      before={"Dojodpsd": before}))
+
+    def test_only_free_bots_count_and_only_until_the_member_s_reading(self):
+        """An enslaved bot's target is Ghur'sha's doing, and the 15 s end with the member's own line."""
+        held = ticks(*NAMES) + look() + look(bot=ROGUE, enslaved=ROGUE, ctarget=MAGE, victim=MAGE)
+        self.assertIs(self.freed(held)["accepted"], True)
+        self.assertIs(self.freed(ticks(*NAMES) + look() + look(bot=MAGE, ctarget=MAGE))["accepted"], True)
+        self.assertIs(self.result(self.one(True), look(bot=ROGUE, ctarget=MAGE))["accepted"], True)
+        again = self.result(self.one(False), window(MAGE, [96.0, 90.0], [], ctarget=MAGE, victim=MAGE))
+        self.assertEqual((again["accepted"], again["after_missing"]), (None, 1))  # held again: R8's target, not freed
+
+    def test_a_living_bot_never_read_after_a_release_leaves_no_verdict(self):
+        short = ticks(TANK, HEALER) + ticks(ROGUE, times=1)
+        for name, then, accepted, unread in (("one tick", short + look(), None, ["Dojodpsd"]),
+                                             ("no sample", ticks(*NAMES), None, ["Dojodpsd", "Dojohealb", "Dojotank"]),
+                                             ("dead", short + look() + look(dead=(ROGUE,)), True, [])):
+            with self.subTest(name=name):
+                result = self.freed(then)
+                self.assertIs(result["accepted"], accepted)
+                self.assertEqual(result["windows"][0]["freed_target"]["unread"], unread)
+                self.assertEqual(result["target_missing"], int(accepted is None))
+                self.assertEqual("1 without every free bot's target read" in result["after"], accepted is None)
+        self.assertIs(self.freed(short + look(bot=TANK, victim=MAGE))["accepted"], False)  # a known miss stays one
+
+    def without(self, bot, lines):
+        return [line for line in lines if f" bot={bot} " not in line]
+
+    def test_a_living_bot_the_samples_lose_after_a_release_leaves_no_verdict(self):
+        """It is due from the release on, not from its first sample after it (review of #801, I1)."""
+        gone = [look(dead=(ROGUE,))]  # its last sample before the hold: dead, and none since
+        for name, before, then, accepted, unread in (
+                ("one bot has no sample", [], self.without(ROGUE, ticks(*NAMES) + look()), None, ["Dojodpsd"]),
+                ("nor a tick", [], self.without(ROGUE, ticks(TANK, HEALER) + look()), None, ["Dojodpsd"]),
+                ("none after its second tick", [], ticks(TANK, HEALER) + ticks(ROGUE, times=1) + look() + ticks(ROGUE)
+                 + self.without(ROGUE, look()), None, ["Dojodpsd"]),
+                ("dead before, and gone", gone, self.without(ROGUE, ticks(*NAMES) + look()), True, []),
+                ("dead before, alive again", gone, ticks(TANK, HEALER) + ticks(ROGUE, times=1) + look(), None,
+                 ["Dojodpsd"]),
+                ("alive again and read", gone, ticks(*NAMES) + look(), True, []),
+                ("dies after it", [], self.without(ROGUE, ticks(*NAMES)) + look(dead=(ROGUE,)), True, [])):
+            with self.subTest(name=name):
+                held = self.one(True, then=then)
+                at = next(i for i, line in enumerate(held) if line.startswith("dojo_tott_r8_release "))
+                if before:
+                    held = self.without(ROGUE, held[:at]) + held[at:]
+                result = self.result(*before, held)
+                self.assertIs(result["accepted"], accepted)
+                self.assertEqual(result["windows"][0]["freed_target"]["unread"], unread)
+
+    def test_a_release_at_the_very_end_of_the_capture_leaves_no_verdict(self):
+        """Its own line may still come, or not: with no sample after it nobody's target was read."""
+        for name, last in {"no line": window(ROGUE, [96.0, 90.0], [], after=False, then=[]),
+                           "its line alone": window(ROGUE, [96.0, 90.0], [], then=[])}.items():
+            with self.subTest(name=name):
+                result = self.result(self.one(True), last)
+                self.assertIs(result["accepted"], None)
+                self.assertEqual(result["windows"][1]["freed_target"]["unread"], ["Dojodpsa", "Dojohealb", "Dojotank"])
+
     def test_each_reading_goes_to_its_own_member_s_release(self):
         """The next Enslave can come before the 15 s are over: the lines cross."""
         first = window(MAGE, [96.0, 90.0], [], after=False)
@@ -656,10 +755,13 @@ class RunTest(RunHarness):
         """PM 2026-12-24: it comes back to the PM, so neither the exit code nor the saved report may say it passed."""
         dead = aftermath(MAGE, ms=3000, alive=0, low=0.0, lost=9000, party=9000)
         short = aftermath(MAGE, ms=4000)  # Ghur'sha died, or took the same member again: nothing says it lived
-        for after, why in ((dead, "not accepted"), (False, "without its reading"), (short, "read for less than 15 s")):
+        for after, then, why in ((dead, None, "not accepted"), (False, None, "without its reading"),
+                                 (short, None, "read for less than 15 s"),
+                                 (True, ticks(*NAMES) + look(bot=ROGUE, victim=MAGE), "after its second tick"),
+                                 (True, ticks(*NAMES), "without every free bot's target read")):
             with self.subTest(why=why):
                 self.trace_lines = [CASE] + ROSTER + window(MAGE, [96.0, 90.0, 84.0], flicker([TANK, ROGUE], 3),
-                                                            after=after)
+                                                            after=after, then=then)
                 report = tott_diag.run(self.layout, log=lambda _: None)
                 self.assertEqual(report["readings"]["ghursha"]["reading"], "H1")
                 self.assertFalse(report["ok"])

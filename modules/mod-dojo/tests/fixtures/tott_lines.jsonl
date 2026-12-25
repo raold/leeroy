@@ -23,3 +23,6 @@
 {"kind": "regen", "fields": {"unit": "ozumat", "max": 1549800, "half": 774900, "after": 1291500, "ms": 3000}, "line": "dojo_tott_regen unit=ozumat max=1549800 half=774900 after=1291500 ms=3000"}
 {"kind": "sentries", "fields": {"door4_open": 1, "corruptions": 0}, "line": "dojo_tott_stim name=sentries door4_open=1 corruptions=0"}
 {"kind": "elevator", "fields": {"members": 4, "reached": 3, "slowest_ms": 31000}, "line": "dojo_tott_stim name=elevator members=4 reached=3 slowest_ms=31000"}
+{"kind": "trash", "fields": {"instance": 77, "event": "join", "entry": 40936, "spawn": 5401140, "ms": 61000}, "line": "dojo_tott_trash instance=77 event=join entry=40936 spawn=5401140 ms=61000"}
+{"kind": "trash", "fields": {"instance": 77, "event": "died", "entry": 40936, "spawn": 5401140, "ms": 74500}, "line": "dojo_tott_trash instance=77 event=died entry=40936 spawn=5401140 ms=74500"}
+{"kind": "trash", "fields": {"instance": 77, "event": "left", "entry": 40936, "spawn": 5401150, "ms": 0}, "line": "dojo_tott_trash instance=77 event=left entry=40936 spawn=5401150 ms=0"}
