@@ -554,7 +554,8 @@ def run_on(source: str) -> list[str]:
 
     Not seen: a handler that is a lambda; `me` cast through a pointer of another name or as (*me).; a cast after the
     switch when the last case casts too. A creature declared in a header goes by the name of the class ahead of its
-    loop in the file, and without one the reader stops with an IndexError."""
+    loop in the file, and without one the reader stops with an IndexError. It stops with a ValueError at an event given
+    to a function of the file inside another call, DoCastSelf(SpellFor(eventId))."""
     return named(source, lambda *loop: looks(*loop) and looks_always(*loop),
                  lambda body, own: max(casting_events(body, own), casting_events_in_place(body, own)))
 
@@ -638,6 +639,13 @@ class LoopReaderTest(unittest.TestCase):
         self.assertEqual(run_on(self.loop(self.TWO, some, self.LOOKS[0])), ["npc_one"])
         either = "phase == 2 || !me->HasUnitState(UNIT_STATE_CASTING) && (eventId = events.ExecuteEvent())"
         self.assertEqual(run_on(self.loop(self.TWO, head=either)), ["npc_one"])
+
+    def test_a_look_at_another_state_is_none(self):
+        look, other = self.LOOKS[0], "if (me->HasUnitState(UNIT_STATE_STUNNED)) return;"
+        for ahead, last in ((other, other), (look, other), (other, look)):
+            self.assertEqual(run_on(self.loop(self.TWO, ahead, last)), ["npc_one"])
+        head = "!me->HasUnitState(UNIT_STATE_STUNNED) && (eventId = events.ExecuteEvent())"
+        self.assertEqual(run_on(self.loop(self.TWO, head=head)), ["npc_one"])
 
     def test_an_event_that_continues_passes_the_look_at_the_end_by(self):
         look, passed = self.LOOKS[0], self.TWO.replace("break;", "continue;", 1)
