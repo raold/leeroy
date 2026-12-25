@@ -1351,11 +1351,12 @@ first boss in it (G4, G6, G7) can't read such a run. In these two dungeons the b
 want no encounter line) read it as it is, if the record and the log both say that it ended there (the PM's conditions of
 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, and the log has its opening
 lines and a whole mech line, with no count and no line of a fight. The trash's flat amounts and deaths before him don't
-count as such. At most one of set A's ten is read so; if two ended there, both are unread. The Stonecore's C2 (one intro
-before the other) leaves out one run that ended before Slabhide's, the second boss's, on the same two proofs
+count as such. At most one of set A's ten is read so; if two ended there, both are unread. The Stonecore's C2 (one
+intro before the other) leaves out one run that ended before Slabhide's, the second boss's, on the same two proofs
 (`stonecore.py`, `before_slabhide`). `tests/test_dc_record.py` has all these cases. A crashed run has no line at all
-(`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has
-nothing to read in that run, whatever it did after him. Rule D: G10 judges the members alive at every paid kill.
+(`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar
+over his kills has nothing to read in that run, whatever it did after him. Rule D: G10 judges the members alive at
+every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.

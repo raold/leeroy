@@ -1233,16 +1233,18 @@ def _crossings(a: list[_Parsed], b: list[_Parsed], stimuli: dict) -> Gate:
 def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
     """C6 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the placed elites that pay, the
-    summons and the other elites set aside and counted. A run whose mask names a kill that has no line, or that has
-    neither, is unread for it. A known fail beats an unread run and a missing item table."""
+    summons and the other elites set aside and counted. Set A needs gold lines of its own: set B's don't stand in for
+    them. A run whose mask names a kill that has no line, or that has neither, is unread for it. A known fail beats an
+    unread run and a missing item table."""
     if _sizes(a, b):
         return Gate("C6", "no data", _sizes(a, b))
     lo, hi = GOLD_RANGE
     kills = good = golds = gold_ok = summons = others = 0
+    own = False
     dropped: set[int] = set()
     missing: set[int] = set()
     unread = []
-    for p in a + b:
+    for i, p in enumerate(a + b):
         dropped |= p.dropped
         if "loot" in p.bad:
             unread.append(f"run {p.label}: {p.bad['loot']}")
@@ -1256,6 +1258,7 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
         summons += sum(r["summon"] for r in p.gold)
         others += sum(1 for r in p.gold if not r["summon"] and r["entry"] not in PAYERS)
         golds += len(placed)
+        own |= bool(placed) and i < len(a)
         gold_ok += sum(1 for r in placed if lo <= r["copper"] <= hi)
     detail = (f"{good}/{kills} kills with their drops from their lists, {gold_ok}/{golds} elite golds within "
               f"{lo}-{hi} copper, summon kills set aside {summons}, elites that pay nothing set aside {others}, "
@@ -1264,12 +1267,12 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
         detail += "; no installed item table"
     few = [why for ok, why in _killed(a) if not ok]
     if not unread:
-        detail += "" if golds else "; no elite gold"
+        detail += "" if own else "; no elite gold in set A"
     detail += "".join(f"; {why}" for why in few)
     detail += "".join(f"; {u}" for u in unread)
     if dropped or missing or good < kills or gold_ok < golds:
         return Gate("C6", "fail", detail)
-    if unread or items is None or few or not golds:
+    if unread or items is None or few or not own:
         return Gate("C6", "no data", detail)
     return Gate("C6", "pass", detail)
 
