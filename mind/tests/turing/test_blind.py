@@ -111,6 +111,75 @@ def test_masking_is_symmetric():
                 ["Nightowls"]) == "[NAME]'s in [PLACE] with [GUILD]"
 
 
+CAST = ["Belra", "Ana", "Zoë", "Andre", "Bjørn", "Strauß", "Zul", "Kel", "Anub", "Arak", "Val"]
+GUILDS = ["Night's Fall"]
+
+
+@pytest.mark.parametrize("text, masked", [
+    ("_Belra_ hi", "_[NAME]_ hi"), ("ask __belra__ or main_belra_alt", "ask __[NAME]__ or main_[NAME]_alt"),
+    ("Belra\u02bcs ok", "[NAME]\u02bcs ok"), ("belra`s, belra\u00b4s", "[NAME]`s, [NAME]\u00b4s"),
+    ("Belra\u2019s and BELRAS", "[NAME]\u2019s and [NAME]S"),
+    ("belra'll come, belra\u2019d know", "[NAME]'ll come, [NAME]\u2019d know"),
+    ("'Belra' and ana'n'zoe", "'[NAME]' and [NAME]'n'[NAME]"),
+    ("zoe hi", "[NAME] hi"), ("ZOË's", "[NAME]'s"), ("Zoe\u0308 hi", "[NAME] hi"), ("andré", "[NAME]"),
+    ("bjorn, BJØRN, strauss, Strauß", "[NAME], [NAME], [NAME], [NAME]"),
+    ("night\u2019s fall", "[GUILD]"), ("nights fall?", "[GUILD]?"), ("NIGHT\u02bcS  FALL!", "[GUILD]!"),
+    ("in Night`s Fall's bank", "in [GUILD]'s bank")])
+def test_a_name_is_masked_however_it_is_typed(text, masked):
+    assert mask(text, CAST, [], GUILDS) == masked
+
+
+MANY = (["Zelda Quartz", "Anne-Marie"], ["New Ashford"], ["Night Falls", "Night's Fall"])
+
+
+@pytest.mark.parametrize("text, masked", [
+    ("in new-ashford", "in [PLACE]"), ("NewAshford's bank", "[PLACE]'s bank"), ("new_ashford", "[PLACE]"),
+    ("new   ashford", "[PLACE]"), ("_new_ashford_", "_[PLACE]_"), ("New\u2010Ashford", "[PLACE]"),
+    ("nightsfall, night\u2019s-fall", "[GUILD], [GUILD]"), ("the nightfalls bank", "the [GUILD] bank"),
+    ("zelda_quartz and zeldaquartz", "[NAME] and [NAME]"),
+    ("anne marie, annemarie, Anne_Marie, anne-marie", "[NAME], [NAME], [NAME], [NAME]")])
+def test_a_name_of_several_words_is_masked_however_they_are_joined(text, masked):
+    assert mask(text, *MANY) == masked
+
+
+@pytest.mark.parametrize("text", [
+    "the night. Falls are next", "that night, falls hurt", "all night... falls again", "night - falls",
+    "late night! falls", "midnight falls", "renew ashford", "newashfordian", "night's falling"])
+def test_words_that_only_together_look_like_a_name_are_left_alone(text):
+    assert mask(text, *MANY) == text
+
+
+def test_the_masked_span_is_right_when_folding_changes_the_length():
+    """Each of these letters folds to two, or to one and a dropped mark, before and after the name."""
+    odd = "ß ﬁ İ æ e\u0301"
+    assert mask(f"{odd} Zoe\u0308! {odd} night\u2019s fall {odd}", CAST, [], GUILDS) == \
+        f"{odd} [NAME]! {odd} [GUILD] {odd}"
+
+
+@pytest.mark.parametrize("text", [
+    "banana bananas Anastasia montana", "belrabot belra2", "nightfall, night falls",
+    "Zul'Gurub then Zul\u2019Drak", "Anub'arak, Anub\u02bcRekhan and Kel'Thuzad", "the Val'kyr twins",
+    "Ulduar, Dalaran and Sindragosa", "[NAME] of [GUILD] in [PLACE]"])
+def test_other_words_wow_names_and_mask_tokens_are_left_alone(text):
+    assert mask(text, [*CAST, "Name", "Place"], ["Guild", "Name"], [*GUILDS, "Guild"]) == text
+
+
+def test_a_listed_word_of_marks_alone_masks_nothing():
+    assert mask("it's a line -- ok", ["''", " ", "--"], ["'"], [""]) == "it's a line -- ok"
+
+
+@pytest.mark.parametrize("text, left", [
+    ("belra hi", "whole"), ("_belra_ hi", "whole"), ("belras", "whole"), ("zoe", "whole"),
+    ("nights fall", "whole"), ("zul`gurub", "whole"), ("belrabot and belra", "whole"),
+    ("belrabot", "glued"), ("hi belra2", "glued"), ("nights fallen", "glued"),
+    ("nightsfall", "whole"), ("nights-fall", "whole"), ("nights_fallen", "glued"),
+    ("mybelra", "glued"), ("lilbelras hi", "glued"), ("mybelra and belra", "whole"), ("midnights fall", "glued"),
+    ("nights. fall", None), ("zulgurub anabel", None), ("banana", None), ("[NAME] hi", None), ("", None)])
+def test_what_is_left_of_a_listed_word_is_found(text, left):
+    """`zulgurub`: only a word of four letters or more counts where it begins or ends a longer one."""
+    assert blind.leftover(text, [*CAST, *GUILDS, "Name"]) == left
+
+
 def test_judge_files_hold_no_truth_or_refs(db, tmp_path):
     write(tmp_path / "a", make(db))
     lines_md = (tmp_path / "a" / "blind-lines.md").read_text()

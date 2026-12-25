@@ -1,15 +1,19 @@
 """The nightly Turing panel: stage `turing_panel` (no model, after `threads`), attached with the
 `turing` stage while `[turing] enabled`. One unit per source, each computed on a read-only
 connection in a worker thread over the night's window and written in its own transaction to
-`turing_panel` (store.put_panel): `perception` (perception/report.py) and `speech`
-(speech_panel.py) and `play` (play.py) here. A unit that fails writes nothing, counts one failure
-and runs again on a resumed night. Logs carry the night, the unit and a count, never text.
+`turing_panel` (store.put_panel): `perception` (perception/report.py), `speech`
+(speech_panel.py), `play` (play.py) and `picker` (pickerpanel.py) here. A unit that fails writes
+nothing, counts one failure and runs again on a resumed night. Logs carry the night, the unit and a
+count, never text.
 
 Every entry of UNITS is called the same way, by the night (stage_panel) and by `turing panel`
-(cli.py): `compute(conn, *, human: int, start: float, end: float, names: tuple[str, ...])
--> dict[str, Metric]`, with `names` his names. A unit whose own function takes other keywords
-gets an adapter here (as `speech` does), so a mismatch fails in the tests, not every night.
+(cli.py): `compute(conn, *, human: int, start: float, end: float, names: tuple[str, ...],
+stop: threading.Event | None) -> dict[str, Metric]`, with `names` his names. `stop` is set when the
+stage is cancelled, which a thread does not notice by itself: a unit that takes longer than a few
+queries has to look at it (`picker` does). A unit whose own function takes other keywords gets an
+adapter here (as `speech` does), so a mismatch fails in the tests, not every night.
 TARGETS holds each metric's row of the plan's measurement map, which `turing panel` prints."""
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,7 +34,7 @@ class Metric:
 
 
 def perception(conn, *, human: int, start: float, end: float,
-               names: tuple[str, ...] = ()) -> dict[str, Metric]:
+               names: tuple[str, ...] = (), stop: threading.Event | None = None) -> dict[str, Metric]:
     """P1-P10: each category's coverage over its eligible replies, the card's hygiene over its
     sample, and the median prompt size per channel."""
     from leeroy_mind.perception.report import report
@@ -45,7 +49,7 @@ def perception(conn, *, human: int, start: float, end: float,
 
 
 def speech(conn, *, human: int, start: float, end: float,
-           names: tuple[str, ...] = ()) -> dict[str, Metric]:
+           names: tuple[str, ...] = (), stop: threading.Event | None = None) -> dict[str, Metric]:
     """S1-S24 and F1 (speech_panel.py), his close circle taken at the window's end."""
     from leeroy_mind.talk.circle import CIRCLE_N, close_circle
 
@@ -55,13 +59,24 @@ def speech(conn, *, human: int, start: float, end: float,
 
 
 def play(conn, *, human: int, start: float, end: float,
-         names: tuple[str, ...] = ()) -> dict[str, Metric]:
+         names: tuple[str, ...] = (), stop: threading.Event | None = None) -> dict[str, Metric]:
     """Y1-Y5 and the emote rate (play.py), seeded by the window's end so a night repeats itself."""
     from .play import play_panel
     return play_panel(conn, human=human, start=start, end=end, seed=str(int(end)))
 
 
-UNITS = {"perception": perception, "speech": speech, "play": play}
+def picker(conn, *, human: int, start: float, end: float,
+           names: tuple[str, ...] = (), stop: threading.Event | None = None) -> dict[str, Metric]:
+    """The installed reply picker as a judge (pickerpanel.py); nothing while none is installed. It is
+    installed beside the data dir, which is where the database is."""
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        return {}
+    from .pickerpanel import picker_panel
+    return picker_panel(conn, human=human, start=start, end=end, data_dir=Path(path).parent, stop=stop)
+
+
+UNITS = {"perception": perception, "speech": speech, "play": play, "picker": picker}
 
 
 @dataclass(frozen=True)
@@ -148,9 +163,10 @@ async def stage_panel(ctx) -> None:
     for unit, compute in list(UNITS.items()):
         if ctx.done(STAGE_PANEL, unit):
             continue
+        stop = threading.Event()
         try:
             metrics = await _read(ctx, lambda conn: compute(conn, human=human, start=start, end=end,
-                                                            names=names))
+                                                            names=names, stop=stop), stop=stop)
         except Exception:  # its unit's failure only; the message never carries text
             ctx.fail(STAGE_PANEL, unit, ValueError("turing_panel_failed"))
             continue

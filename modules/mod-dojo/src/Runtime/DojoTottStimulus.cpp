@@ -25,6 +25,7 @@
 #include "DojoHuman.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
+#include "DojoStonecoreRun.h"
 #include "DojoTott.h"
 #include "DojoTottStim.h"
 #include "LeeroyTottPolicy.h"
@@ -36,6 +37,7 @@
 #include "CommandScript.h"
 #include "Creature.h"
 #include "DynamicObject.h"
+#include "Engine.h"
 #include "GameObject.h"
 #include "GossipDef.h"
 #include "GridNotifiers.h"
@@ -1510,7 +1512,21 @@ struct Trial
             Fail("party_entry_timeout");
     }
 
-    // The up trigger as a client takes it, at once, with each member's distance and box recorded first.
+    // What a member is doing: one that eats or drinks sits, and its AI waits as long as that takes, 10 s at least
+    // (UseItemAction.cpp, UseItem). For the report only.
+    json Doing(Player* bot)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+        Engine* engine = ai ? ai->GetCurrentEngine() : nullptr;
+        json row{ { "guid", bot->GetGUID().GetCounter() }, { "health_pct", bot->GetHealthPct() },
+            { "sitting", bot->IsSitState() } };
+        row["mana_pct"] = bot->GetMaxPower(POWER_MANA) ? json(bot->GetPowerPct(POWER_MANA)) : json(nullptr);
+        row["long_wait"] = ai ? json(!ai->IsActive()) : json(nullptr);
+        row["last_action"] = engine ? json(Dojo::Stonecore::LastExecuted(engine->GetLastAction())) : json(nullptr);
+        return row;
+    }
+
+    // The up trigger as a client takes it, at once, with each member's distance, box and doing recorded first.
     void Fire(Player* player)
     {
         AreaTrigger const* up = sObjectMgr->GetAreaTrigger(ElevatorUp);
@@ -1520,8 +1536,12 @@ struct Trial
         json at = json::array();
         for (std::size_t i = 0; i < party.size(); ++i)
             if (Player* bot = Member(i))
-                at.push_back(json{ { "guid", party[i].GetCounter() }, { "yards", bot->GetDistance(player) },
-                    { "in_box", bot->IsInAreaTriggerRadius(up) } });
+            {
+                json row = Doing(bot);
+                row["yards"] = bot->GetDistance(player);
+                row["in_box"] = bot->IsInAreaTriggerRadius(up);
+                at.push_back(row);
+            }
         facts["party_at_trigger"] = at;
         bool const inBox = player->IsInAreaTriggerRadius(up);
         facts["fixture_in_box_at_trigger"] = inBox;
@@ -1547,6 +1567,14 @@ struct Trial
                 elevator.Teleported(t.guid.GetRawValue(), S::Point{ t.x, t.y, t.z }, top, leader);
         bool const fixtureUp = S::Upstairs(player->GetPositionZ(), top.z);
         bool const leaderLeft = !fixtureUp && phaseMs >= LeaderUpMs;
+        if (fixtureUp && !facts.contains("party_leader_up"))
+        {
+            json doing = json::array();
+            for (std::size_t i = 0; i < party.size(); ++i)
+                if (Player* bot = Member(i))
+                    doing.push_back(Doing(bot));
+            facts["party_leader_up"] = doing;
+        }
         if (fixtureUp)
             elevator.LeaderUp(elapsed);
         for (std::size_t i = 0; i < party.size(); ++i)
