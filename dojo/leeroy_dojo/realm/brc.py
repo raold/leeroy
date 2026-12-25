@@ -133,6 +133,7 @@ class _Parsed:
     done: dict[str, dict] = field(default_factory=dict)
     engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
+    unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     kills: dict[str, dict] = field(default_factory=dict)
     mech: dict = field(default_factory=dict)
     pools: dict[int, dict] = field(default_factory=dict)
@@ -150,6 +151,7 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
+        p.unended = g.unended(run.lines, "brc_encounter", "dojo_brc_fight")
         return p
 
     def _record(self):
@@ -218,8 +220,8 @@ class _Parsed:
 _problem, _ratio, _every, _gate = g.problem, g.ratio, g.every, g.gate
 
 
-def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of) -> Gate:
-    return g.set_gate(name, runs, SET_82, kinds, parts_of)
+def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, fail_first: bool = False) -> Gate:
+    return g.set_gate(name, runs, SET_82, kinds, parts_of, fail_first)
 
 
 def _load(boot, ids: LoadIds) -> Gate:
@@ -273,23 +275,24 @@ def _wipe_restart(stimuli: dict) -> Gate:
     for name in ("wipe", "restart"):
         rows, why = _stim(stimuli, name)
         if rows is None:
-            return Gate("G8", "no data", why)
+            parts.append((None, why))
+            continue
         good = sum(1 for s in rows if s["obsidius_attackable"] == 1 and s["engaged"] == 1)
         parts.append((good == len(rows), f"{name}: attackable and engaged in {good}/{len(rows)}, pulls forced "
                                          f"{sum(s['forced'] for s in rows)}"))
-    return _gate("G8", parts)
+    return g.gate("G8", parts, fail_first=True)
 
 
 def _quick_kill(stimuli: dict) -> Gate:
+    """An aura left by any quick kill fails the bar, whatever boss has none."""
     rows, why = _stim(stimuli, "quickkill")
     if rows is None:
         return Gate("G9", "no data", why)
     missing = [b for b in BOSSES if b not in {s["boss"] for s in rows}]
-    if missing:
-        return Gate("G9", "no data", f"no quick kill of {', '.join(missing)}")
-    left = {b: max(s["auras_left"] for s in rows if s["boss"] == b) for b in BOSSES}
-    return Gate("G9", "fail" if any(left.values()) else "pass",
-                f"{len(rows)} quick kills, most auras left: " + " ".join(f"{b}={n}" for b, n in left.items())
+    left = {b: max(s["auras_left"] for s in rows if s["boss"] == b) for b in BOSSES if b not in missing}
+    return Gate("G9", "fail" if any(left.values()) else "no data" if missing else "pass",
+                (f"no quick kill of {', '.join(missing)}; " if missing else "")
+                + f"{len(rows)} quick kills, most auras left: " + " ".join(f"{b}={n}" for b, n in left.items())
                 + "".join(f"; {b}: nothing to check" for b in NOTHING_TO_CHECK))
 
 
@@ -466,7 +469,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
              "G4": _set_gate("G4", a, ("encounter",), _fight_length),
-             "G5": _set_gate("G5", a, ("record", "encounter"), _deaths),
+             "G5": _set_gate("G5", a, ("record", "encounter"), _deaths, True),
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
              "G7": _set_gate("G7", a, ("encounter", "mech"), _mechanics),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}

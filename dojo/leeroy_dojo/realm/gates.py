@@ -15,6 +15,8 @@ pass. Verdicts carry ids and counts only, never a log line's text or a raw value
 
 from __future__ import annotations
 
+import collections
+import math
 import re
 import statistics
 from dataclasses import dataclass
@@ -182,11 +184,11 @@ def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
 
 
-def set_gate(name: str, runs: list, size: int, kinds: tuple[str, ...], parts_of) -> Gate:
+def set_gate(name: str, runs: list, size: int, kinds: tuple[str, ...], parts_of, fail_first: bool = False) -> Gate:
     why = problem(runs, size, kinds)
     if why:
         return Gate(name, "no data", why)
-    return gate(name, parts_of(runs))
+    return gate(name, parts_of(runs), fail_first)
 
 
 def load(boot: Boot | tuple[Boot, ...] | None, ids: LoadIds, counts: dict[str, int] | None, map_id: int,
@@ -273,18 +275,54 @@ def fight_length(runs: list, bosses: tuple[str, ...], windows_ms: dict[str, tupl
     return parts
 
 
+def unended(lines, encounter: str, fight: str) -> set[str]:
+    """The bosses with a pull whose end the script's encounter lines do not tell: an engage that neither a wipe nor a
+    done follows, or a wipe or kill of which only the observer's fight lines tell. A run stopped inside a fight has one
+    too. A line that cannot be read tells nothing here; its own kind's parser judges it."""
+    def told(tag, name):
+        for line in lines:
+            try:
+                yield from ((r["boss"], r[name]) for r in raw([line], tag) if "boss" in r and name in r)
+            except Malformed:
+                continue
+
+    lost, inside, ends = set(), set(), collections.Counter()
+    for boss, event in told(encounter, "event"):
+        if event == "engage":
+            lost |= {boss} & inside
+            inside.add(boss)
+        elif event in ("wipe", "done"):
+            inside.discard(boss)
+            ends[boss, event] += 1
+    seen = collections.Counter((boss, {"kill": "done"}.get(result, result)) for boss, result in told(fight, "result"))
+    return lost | inside | {boss for boss, event in seen - ends}
+
+
 def deaths(runs: list, bosses: tuple[str, ...]):
+    """G5. A run with an unended pull of a boss may hold one more wipe or kill of them than its lines tell: neither
+    bar passes that such a run could still fail. What the lines do tell can always fail one."""
     cleared = [p.deaths for p in runs if p.cleared()]
     parts = [(statistics.median(cleared) <= 2, f"median deaths a clear {statistics.median(cleared):g} (max 2)")
              if cleared else (None, "deaths a clear: no cleared run")]
     for boss in bosses:
         kill_deaths = [p.done[boss]["deaths"] for p in runs if boss in p.done]
-        parts.append((statistics.median(kill_deaths) <= 1,
-                      f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)")
-                     if kill_deaths else (None, f"{boss}: no kills"))
-        wipes = sum(1 for p in runs if boss in p.wiped)
-        parts.append((wipes <= 2, f"{boss} wiped in {wipes}/{len(runs)} runs (max 2)"))
+        lost = [p for p in runs if boss in p.unended]
+        if kill_deaths:
+            ok, hidden = statistics.median(kill_deaths) <= 1, sum(1 for p in lost if boss not in p.done)
+            if ok and statistics.median(kill_deaths + [math.inf] * hidden) > 1:
+                ok = None
+            parts.append((ok, f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)"
+                              + _lost_ends(hidden)))
+        else:
+            parts.append((None, f"{boss}: no kills"))
+        wipes, hidden = sum(1 for p in runs if boss in p.wiped), sum(1 for p in lost if boss not in p.wiped)
+        parts.append((False if wipes > 2 else None if wipes + hidden > 2 else True,
+                      f"{boss} wiped in {wipes}/{len(runs)} runs (max 2)" + _lost_ends(hidden)))
     return parts
+
+
+def _lost_ends(count: int) -> str:
+    return f", {count} with a pull whose end is lost" if count else ""
 
 
 def not_trivial(runs: list, bosses: tuple[str, ...], need: int):

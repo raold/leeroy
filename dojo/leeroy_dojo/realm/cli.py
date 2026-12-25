@@ -367,6 +367,12 @@ def run(args: argparse.Namespace) -> int:
             folders = [a["folder"] for a in report.get("attempts", [])]
             if used and used not in folders:  # none was found, and why
                 print(f"     stimuli: {used}")
+            for a in report.get("attempts", []):
+                if a.get("failing"):
+                    held = (", void or not is unknown, not counted" if a.get("void_error") else
+                            ", void, not counted" if a.get("voids") else "")
+                    print(f"     failing stimulus line in {a['folder']}{held}: "
+                          + ", ".join(f"{gate} ({detail})" for gate, detail in a["failing"].items()))
             if others := [name for name in folders if name != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):

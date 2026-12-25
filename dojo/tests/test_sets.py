@@ -4,6 +4,7 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 
 import argparse
 import dataclasses
+import itertools
 import json
 import os
 import socket
@@ -396,7 +397,7 @@ class SetsTest(unittest.TestCase):
         self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
                                tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
-                               cleared=self.cleared)
+                               cleared=self.cleared, stim_gates=brc.stimulus_gates)
         self.running = False
         self.dc = FakeDc(self)
         self.calls = []
@@ -632,9 +633,9 @@ class SetsTest(unittest.TestCase):
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
         return (out / "state.json").read_bytes()
 
-    def test_a_tott_state_from_before_the_seed_lists_resumes(self):
+    def test_a_state_from_before_the_seed_lists_resumes_on_the_seeds_it_began_with(self):
         table = sets.TOTT
-        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=table.specs)
+        self.table = dataclasses.replace(self.table, key=table.key, label=table.label, specs=FULL)
         self.live = [None, None, "owner online"]
         out = Path(self.run_sets()["out"])
         self.as_before(out)
@@ -644,21 +645,19 @@ class SetsTest(unittest.TestCase):
         self.as_before(out)
         self.assertEqual(sets.rejudge(self.layout, self.table, out)["gates"], report["gates"])
 
-    def test_a_brc_state_from_before_the_seed_lists_is_refused(self):
+    def test_a_brc_or_tott_state_from_before_the_seed_lists_is_refused(self):
         """Round 3 judges parties 17 to 31 (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from
         those deaths. No finished or half-run round goes on, or is judged, as round 3. The judge of a round's own commit
-        still reads it."""
-        shipped = sets.BRC
-        old = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
-        for live in ([None, None, "owner online"], []):
+        still reads it. The same for ToT's runs on seeds 1 to 3, since its set A moved to 17 to 26."""
+        for shipped, live in itertools.product((sets.BRC, sets.TOTT), ([None, None, "owner online"], [])):
             self.setUp()
-            self.table = dataclasses.replace(self.table, key=shipped.key, label=shipped.label, specs=old)
+            self.table = dataclasses.replace(self.table, key=shipped.key, label=shipped.label, specs=FULL)
             self.live = list(live)
             out = Path(self.run_sets()["out"])
             before = self.as_before(out)
             table = dataclasses.replace(self.table, specs=shipped.specs)
             for judge_again in (False, True):
-                with self.subTest(finished=not live, judge_again=judge_again):
+                with self.subTest(table=shipped.key, finished=not live, judge_again=judge_again):
                     self.live = ["owner online"]  # a version that takes the state starts nothing
                     with self.assertRaisesRegex(LayoutError, "began with set A's seeds 1, .*17, 18, .*start a new one"):
                         if judge_again:
@@ -1127,7 +1126,7 @@ class SetsTest(unittest.TestCase):
                 self.assertIn("overlay", sets.refusal(self.layout, self.table))
         other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
                           slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
-                          judge=self.judge, cleared=self.cleared)
+                          judge=self.judge, cleared=self.cleared, stim_gates=brc.stimulus_gates)
         self.layout.rules_overlay = sets.PULLTRACE
         self.assertIn("overlay", sets.refusal(self.layout, other))
         self.layout.rules_overlay = "dungeon-gate"
@@ -1289,8 +1288,9 @@ class SetsTest(unittest.TestCase):
         d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=dict(source=source), stimuli=stimuli,
-                                                       **extra)), encoding="utf-8")
+        source = source if isinstance(source, dict) else dict(source=source)
+        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
+                                       encoding="utf-8")
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -1330,13 +1330,13 @@ class SetsTest(unittest.TestCase):
         self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
         report = self.run_sets()
         out = Path(report["out"])
-        self.assertEqual(self.verdicts(report)["G8"], ("no data", "no wipe stimulus"))
+        self.assertEqual(self.verdicts(report)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertNotIn("judged_with", self.state_of(report))
         self.assertTrue(report["stimuli_report"].startswith("none found"), report["stimuli_report"])
         self.stim("20261222_130000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
         self.stim("20261222_140000", "foreign", source="other", stimuli=self.G8_LINES)
         again = sets.rejudge(self.layout, self.table, out)
-        self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus"))
+        self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertTrue(again["stimuli_report"].startswith("none found"), again["stimuli_report"])
         self.assertNotIn("judged_with", self.state_of(report))
         self.stim("20261222_150000", "since", stimuli=self.G8_LINES)
@@ -2323,15 +2323,17 @@ class SetsTest(unittest.TestCase):
         self.assertIn("state.json", report["settle_error"])
         self.assertEqual((report["ok"], self.running, self.seeds_started()), (False, False, [1]))
 
-    def test_an_aborted_or_another_kind_s_stim_report_is_passed_over(self):
-        """M6."""
+    def test_another_kind_s_stim_report_is_passed_over_and_an_aborted_one_is_not(self):
+        """M6; since 2026-12-24 (PM) no older report stands in for one that aborted, and no set starts over it."""
         self.stim("20261222_090000", "complete")
-        self.stim("20261222_100000", "aborted", error="worldserver exited")
         self.stim("20261222_110000", "other-kind", kind="dojo-tott-stim")
         report = self.run_sets()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
         self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+        self.stim("20261222_100000", "aborted", error="worldserver exited")
+        with self.assertRaisesRegex(LayoutError, "20261222_100000-brc-stim-aborted: ended with error.*have run again"):
+            self.run_sets()
 
     # review r2 of #692
     def test_a_record_that_lands_between_the_record_read_and_the_log_read_is_never_lost(self):
@@ -2402,16 +2404,22 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
         self.assertEqual((report["faults"], report["manual"]), (0, 0))
 
-    def test_a_stim_report_that_did_not_finish_cleanly_is_passed_over(self):
-        """N3: stim.passed's error keys each mark a report that did not finish cleanly."""
-        self.stim("20261222_090000", "complete")
-        self.stim("20261222_100000", "verdict", verdict_error="KeyError: G8")
-        self.stim("20261222_110000", "logs", logs_error="OSError: Server.log")
-        self.stim("20261222_120000", "shutdown", shutdown_error="WorldError: did not exit")
-        report = self.run_sets()
-        [j] = self.judged
-        self.assertEqual(j["stimuli"]["wipe"], ["wipe from complete"])
-        self.assertEqual(report["stimuli_report"], "20261222_090000-brc-stim-complete")
+    def test_no_older_report_stands_in_for_one_that_did_not_finish_cleanly(self):
+        """N3: stim.passed's error keys each mark a report that did not finish cleanly. PM, 2026-12-24: the stimuli run
+        again then."""
+        for key, why in dict(verdict_error="KeyError: G8", logs_error="OSError: Server.log",
+                             shutdown_error="WorldError: did not exit").items():
+            with self.subTest(key=key):
+                self.setUp()
+                out = Path(self.run_sets()["out"])
+                self.stim("20261222_090000", "complete")
+                self.stim("20261222_100000", "unclean", **{key: why})
+                report = sets.rejudge(self.layout, self.table, out)
+                self.assertNotIn("wipe", self.judged[-1]["stimuli"])
+                self.assertRegex(report["stimuli_report"], f"^none found: .*-unclean: ended with {key}")
+                self.stim("20261222_110000", "since")
+                self.assertEqual(sets.rejudge(self.layout, self.table, out)["stimuli_report"],
+                                 "20261222_110000-brc-stim-since")
 
     def test_a_stim_report_whose_own_gates_failed_is_still_the_newest_of_its_build(self):
         """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11."""
@@ -3156,7 +3164,7 @@ class SetsTest(unittest.TestCase):
                 self.held_stim(left, reason="wow+memory", stimuli=self.G8_LINES)
                 self.stim("20261222_103000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
                 again = sets.rejudge(self.layout, self.table, Path(report["out"]))
-                self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus"))
+                self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
                 self.assertFalse(again["ok"])
                 self.assertRegex(again["stimuli_report"], rf"^none found: .*{self.HELD}.* void \(wow\+memory\)")
                 self.assertNotIn("judged_with", self.state_of(report))
@@ -3915,14 +3923,14 @@ class BrcTableTest(unittest.TestCase):
 
 
 class TottTableTest(unittest.TestCase):
-    """ToT's sets (tot-creatures-plan.md setup notes 2026-12-22): BRC's specs and overlay, the observer's open and mech
-    tags, its two slugs' --sql-out files, its stim kind, and G1 at the counts the staged rows' dry run gave."""
+    """ToT's sets (tot-creatures-plan.md setup notes 2026-12-22): BRC's levels, gear and overlay, the observer's open
+    and mech tags, its two slugs' --sql-out files, its stim kind, and G1 at the counts the staged rows' dry run gave."""
 
     def test_tott_s_table_is_registered_with_its_sets(self):
         t = sets.TABLES["tott"]
         self.assertIs(t, sets.TOTT)
         self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total) for s in t.specs],
-                         [("A", 82, 245, 1, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
+                         [("A", 82, 245, 17, 10), ("B", 80, 232, 11, 5), ("S5", 81, 245, 16, 1)])
         self.assertEqual((t.key, t.overlay, t.tags, t.slugs, t.stim_kind),
                          ("tott", "dungeon-gate", ("dojo_tott_open", "dojo_tott_mech"),
                           ("throne-of-the-tides", "throne-of-the-tides-creatures"), "dojo-tott-stim"))
@@ -4051,9 +4059,10 @@ class TjsTableTest(unittest.TestCase):
             self.assertIsNone(sets.mismatch(dict(record, level=82), table, spec, 1))
 
     def test_brc_s_and_tott_s_seeds_and_commands(self):
-        """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's."""
+        """Byte for byte, in order: the seed list is the Jade Serpent's alone. BRC's are round 3's, and ToT's set A
+        has left the seeds its fixes came from."""
         for table, key, a, b in ((sets.BRC, "brc", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (27, 28, 29, 30, 31)),
-                                 (sets.TOTT, "tott", (1, 2, 3, 4, 5, 6, 7, 8, 9, 10), (11, 12, 13, 14, 15))):
+                                 (sets.TOTT, "tott", (17, 18, 19, 20, 21, 22, 23, 24, 25, 26), (11, 12, 13, 14, 15))):
             want = ([f".dc test plan start {key} total=1 concurrent=1 level=82 ilvl=245 seed={s}" for s in a]
                     + [f".dc test plan start {key} total=1 concurrent=1 level=80 ilvl=232 seed={s}" for s in b]
                     + [f".dc test plan start {key} total=1 concurrent=1 level=81 ilvl=245 seed=16"])

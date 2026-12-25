@@ -1802,30 +1802,35 @@ floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 
 C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
 the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
 the bar `no data`, never a pass, and the verdict names it beside the count of runs that got there; C3 also takes S4's
-restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own report
-today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they read it,
-a failing line in any stimulus run of a build stops that build's sets by hand. A run whose lines a bar needs are
-unusable is unread
-the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
-a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
-no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
-ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and `paying_kills` are
-read on their own: one that cannot be read takes a pass away, and never hides a fail. A run's `done_mask` must name exactly the bosses with
-done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
+restart line, or its prep's when door 4 stayed shut. A failed prep ends its stimulus run with an error; its line fails
+C3 in the sets all the same, as any failing line of the build does (below, "The dungeon gates' sets"). A run whose lines
+a bar needs are unusable is unread the same way (G7 and G12 need the fight lines, which carry every kill-pull reading),
+and a known fail beats `no data`: a count the unread runs could not rescue, a read run failing an every-run bar, or one
+part failing while another has no data fails the bar; the median bars (G4-G6) stay `no data`. In every dungeon's judge
+a pull whose end line is lost, or that was still open as the run closed, may hold one more wipe or kill of its boss
+than the lines tell. So G5 passes neither its deaths nor its wipes when such a run could still fail them, and names the
+count (`with a pull whose end is lost`); what the lines do tell still fails it. The counts of casts, the members
+charmed as Ghur'sha ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and
+`paying_kills` are read on their own: one that cannot be read takes a pass away and hides no fail that other lines
+show, but a run's Enslaves are read only up to its first bad Enslave line. A run's `done_mask` must name exactly the
+bosses with done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his
+script's
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
 kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
-ended.
+ended. The 20 s bar needs an Enslave the observer timed in at least one run, and names each run whose lines tell of one
+it never timed: no data, never a pass.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
 member died or left, he died, or the fight or the run ended. A Ghur'sha kill without one counted Enslave has no
 reading. An unbroken one is named with its cause, which changes no verdict: `level` when the free non-healers had the
 member as their target in at least 90% of the looks (one a second, from the third second on), `R8` under that, and
-`too short to tell` from fewer than three looks. An Enslave still open at Ghur'sha's wipe or done line lost its end
-line, which his script writes first: the run has no Enslave reading then, but an unbroken one its other lines show still
-fails.
+`too short to tell` from fewer than three looks. One that ended as `charm_gone` fails even without the observer's line,
+which may lack there, so the number of free non-healers is then unknown (the strict reading). An Enslave still open at
+Ghur'sha's wipe or done line lost its end line, which his script writes first: the run has no Enslave reading then, but
+an unbroken one before that line still fails, and what comes after it is not read.
 Ozumat's end readings come from the last second before his beaten blow, which strips Tidal Surge 3 s before his
 done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
@@ -2067,8 +2072,9 @@ freed at all), means the capture is not accepted. So does a free bot, the healer
 victim is the freed member in any sample after the bot's second AI tick since the release, up to that member's own line.
 There is no verdict while a whole release lacks its line, when none was read for its 15 s or to a death, or when a
 living free bot was never read after its second tick. Every free bot is due from the release on unless its last sample
-was dead, so one the samples lose leaves no verdict either. A capture that is not accepted, or lacks one of these, does
-not run clean. Reports and `readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+was dead, so one the samples lose leaves no verdict either. A capture runs clean only when it is accepted: one without a
+verdict, for any of these reasons or because it has no release line at all, does not. Reports and `readings.json` go
+under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 
@@ -2395,10 +2401,12 @@ from the production one: check which step failed before rebasing anything.
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. Blackrock Caverns' own A and B run on seeds 17-26 and 27-31 since its third
-round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
-`sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
-its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
-lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. Throne of the
+Tides' set A runs on 17-26 for the same reason: seeds 1 to 3 ran before, and fixes came from those runs. Its B and S5
+never ran and keep their seeds. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`, `sets.TOTT`,
+`sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers, its stimuli
+report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp lines, or A and
+B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
@@ -2434,7 +2442,9 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
   for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
   refuse a run begun on others. A state from before the lists names none: it began on 1-10, 11-15 and 16, whatever its
-  table holds now. So Blackrock Caverns' rounds 1 and 2 are refused here; the judge of their own commit reads them. The report's `limit` states what set A says nothing about: druid and shaman healers.
+  table holds now. So Blackrock Caverns' rounds 1 and 2 and Throne of the Tides' runs of 2026-12-22 to 24 are refused
+  here; the judge of their own commit reads them. The report's `limit` states what set A says nothing about: druid and
+  shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
@@ -2513,11 +2523,9 @@ runner holds the realm between runs:
     attempt is named by its plan, set and seed (or its try taken out), `unreadable` and `lost` are both taken out, and
     the PM log gets a line. There is no switch. A void that the runner has already taken stays void, though its try is
     taken out later.
-  - A held stimulus run is void as a whole, whatever it left, and no older one stands in for it. Until the stimuli have
-    run again, no set starts (a resume keeps the last session's logs, settles, and pauses), and a judgment has none: its
-    gates over them are `no data`, and `stimuli_report` names the void run. The same holds if its file leaves open
-    whether it was held, or if the folders' names and their files' times disagree on which run was the last (the clock
-    was set back). One that an earlier judgment kept is given up when it is void; a sound one kept stays the run's.
+  - A held stimulus run is void as a whole, whatever it left: it isn't sound (below), and its failing lines are listed
+    but don't count. The same holds if its file leaves open whether it was held. One that an earlier judgment kept is
+    given up when it is void; a sound one kept stays the run's.
   - **A release step** reads `voids` and `void_error` from the report. Every report of a set run has both, a paused or
     an unfinished one too: an empty list and null when there is nothing to say. A missing field means a report from
     before they were always written, and the release refuses it.
@@ -2525,11 +2533,38 @@ runner holds the realm between runs:
     On the run's own folder, a void that the report doesn't list means the report is out of date, and the release
     refuses; one it lists has run again. On the stimulus folder named in `stimuli_report`, any void refuses. So does
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
+  - It calls `sets.failing` for the report's build too, and refuses over a failing stimulus line that the report's
+    `attempts` don't count: one they don't list, or one they list for a run with `voids` or `void_error` beside it, for
+    the guard's file may have been put right since.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
-    attempts, or the void stimulus run, by name.
+    attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
+    line's run is asked afresh each time: if the report took it for held and that file has been put right since, the
+    line is among them.
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
+- **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
+  - **Passes come from one report:** the newest stimulus run of the build, or the one the set run already has.
+  - **A newest run that isn't sound stands for nothing, and no older one stands in for it:** the guard held it, it ended
+    with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
+    be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
+    was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
+    and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run. A run
+    named ahead of the PC's clock stays the last until the clock has passed that name, so a new run doesn't help; the
+    refusal then names the folder and the clock.
+  - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
+    also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
+    neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
+    each line is also judged by itself.
+  - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
+    Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
+    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
+    run of the same build under another configuration with `other_config`.
+  - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
+    says so.
+  - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
+    failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
+  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2564,20 +2599,17 @@ member (`dojo_killat` names its instance anywhere in the log, a failed try too) 
 neither a clear nor a wipe nor a death for any gate, nor a lost run for the early stop, timed out or crashed or not; only
 a caller that asks for such runs (`killat_expected`) reads them. A torn `dojo_killat` line, or two in one, may be any
 run's, so it counts against every run of its session; and one in an instance no record names may be a crashed run's.
-The stimuli come from the newest `realm brc-stim` report of the same build that
-finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
-when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
-older report never stands in. S5's
-xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
-crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
-`xp`. A run is called crashed only after its record is read once more past its END line or the world's end
+The stimuli are those of the build's newest stimulus run if that is sound, else none, with the reason ("The stimuli",
+above). S5's xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time,
+never crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the
+report's `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
 (dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first stimuli
 report a judgment finds is kept in `state.json`, so judging again never reads a newer one, or another cap. A judgment
 that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. A report found is
 kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
-`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
-keys, and every other set folder with its runs, faults, stop and gates, each with its voids. A folder that can't be
-read is named as such.
+`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes, its abort keys
+and its failing lines by gate (`failing`, which the command prints too), and every other set folder with its runs,
+faults, stop and gates, each with its voids. A folder that can't be read is named as such.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process

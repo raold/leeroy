@@ -73,7 +73,8 @@ class FakeNative:
         if t["polls"] == 1 or key in self.never_done:
             return out | dict(state="login" if t["polls"] == 1 else "pull")
         if key in self.cleanup_failed:
-            return out | dict(state="cleanup_failed", failure="x; human_cleanup_failed")
+            return out | dict(state="cleanup_failed", failure="x; human_cleanup_failed",
+                              lines=self.fail_lines.get(key, []))
         return out | dict(state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
                           notes=self.notes.get(key, []),
                           lines=self.fail_lines.get(key, []) if key in self.fail else self.lines[key])
@@ -256,6 +257,62 @@ class RunTest(RunHarness):
         self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G8"], "no data")
         self.assertTrue(report["stopped"])
         self.assertEqual(list(report["native_logs"]), ["before-restart"])
+
+    def test_a_run_killed_at_any_time_leaves_its_build_and_every_finished_stimulus(self):
+        """PM, 2026-12-24: a failing line of a run that never wrote its report counts too. report.json itself comes
+        only at the end, since the machine's guard takes it for the end of the run."""
+        left, command = [], self.native.command
+
+        def asked(text):
+            if text.startswith("dojo brc start "):
+                [folder] = (self.layout.data / "runs").iterdir()
+                self.assertFalse((folder / "report.json").exists())
+                left.append(json.loads((folder / "progress.json").read_text(encoding="utf-8")))
+            return command(text)
+        self.native.command = asked
+        report = self.report()
+        self.assertEqual(len(left), 9)
+        for finished, progress in enumerate(left):
+            self.assertEqual(progress, dict(kind="dojo-brc-stim", source=dict(revisions={}),
+                                            stimuli=report["stimuli"][:finished]))
+
+    def test_a_run_killed_as_its_world_stops_leaves_its_last_stimulus_too(self):
+        """Its cleanup unproved or its deadline past, a stimulus ends the run at once: what it reported is kept before
+        the world is stopped, which takes a while."""
+        line = "dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=0"
+        self.native = FakeNative(cleanup_failed=("wipe",), fail_lines={"wipe": [line]})
+        left = []
+
+        def stop(layout, log=print):
+            [folder] = (self.layout.data / "runs").iterdir()
+            left.append(json.loads((folder / "progress.json").read_text(encoding="utf-8")))
+            self.running = False
+        self.mocks["stop"].side_effect = stop
+        self.assertIn("cleanup is unproved", self.report()["error"])
+        self.assertEqual([case["observation"]["lines"] for case in left[0]["stimuli"]], [[line]])
+
+    def test_a_run_killed_as_it_keeps_its_progress_leaves_what_it_had_kept_before(self):
+        """The file is written beside the last one and then put in its place, never into it."""
+        write, saves = stim.Path.write_text, []
+
+        def killed(path, text, *args, **kw):
+            if not path.name.startswith("progress.json"):
+                return write(path, text, *args, **kw)
+            saves.append(path.name)
+            if len(saves) < 4:
+                return write(path, text, *args, **kw)
+            write(path, text[:len(text) // 2], *args, **kw)
+            raise KeyboardInterrupt
+        with patch.object(stim.Path, "write_text", killed), self.assertRaises(KeyboardInterrupt):
+            self.report()
+        [folder] = (self.layout.data / "runs").iterdir()
+        kept = json.loads((folder / "progress.json").read_text(encoding="utf-8"))
+        self.assertEqual([case["name"] for case in kept["stimuli"]], ["wipe", "quickkill"])
+
+    def test_a_progress_file_that_cannot_be_written_stops_no_run(self):
+        with patch.object(stim.Path, "replace", side_effect=PermissionError("another process reads it")) as refused:
+            self.assertTrue(self.report()["ok"])
+        self.assertTrue(refused.called)
 
     def test_each_session_keeps_its_own_native_logs_before_the_next_boot(self):
         report = self.report()

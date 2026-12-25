@@ -512,6 +512,7 @@ class _Parsed:
     done: dict[str, dict] = field(default_factory=dict)
     engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
+    unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     pulls: dict[str, list[_Pull]] = field(default_factory=dict)
     kills: dict[str, dict] = field(default_factory=dict)
     fought: set[str] = field(default_factory=set)  # the bosses with a fight line: the observer saw a pull
@@ -535,6 +536,7 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
+        p.unended = g.unended(run.lines, "tjs_encounter", "dojo_tjs_fight")
         return p
 
     def _record(self):

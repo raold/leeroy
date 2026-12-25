@@ -103,8 +103,9 @@ same way: G7 and G12 need the fight lines, since every kill-pull reading is writ
 beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
 every-run bar, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
 and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
-away, and never hides a fail. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one
-fight line for each engage. Verdicts carry ids and counts only."""
+away and hides no fail that other lines show, but a run's Enslaves are read only up to its first bad Enslave line. A
+run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts
+carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -261,6 +262,7 @@ class _Parsed:
     engaged: set[str] = field(default_factory=set)
     engages: dict[str, int] = field(default_factory=dict)
     wiped: set[str] = field(default_factory=set)
+    unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     kills: dict[str, dict] = field(default_factory=dict)
     ozumat: set[tuple[int, str]] = field(default_factory=set)  # his fight lines' pulls and results
     neptulon: list[dict] = field(default_factory=list)
@@ -281,6 +283,7 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
+        p.unended = g.unended(run.lines, "tott_encounter", "dojo_tott_fight")
         if "mech" not in p.bad and "encounter" not in p.bad:
             mask = p.mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
@@ -456,6 +459,20 @@ def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread
     return (True if good >= need and not unread else None), detail
 
 
+def _enslaves_timed(runs: list[_Parsed], unread: int):
+    """No Enslave longer than its 20 s, in every run. With none timed in any run nothing could have been, and a run
+    whose lines tell of one the observer never timed has no reading: no data, never a pass (PM 2026-12-24, rule A)."""
+    verdict, detail = g.every(runs, _enslave_over, "every Enslave over in 20 s", unread)
+    if not runs:
+        return verdict, detail
+    timed = sum(1 for p in runs if _m(p, "enslave_ms_max"))
+    lost = [f"run {p.number}" for p in runs if p.enslaves and not _m(p, "enslave_ms_max")]
+    detail += f", timed in {timed} of {len(runs)} runs"
+    if lost:
+        detail += ", not timed in " + ", ".join(lost)
+    return (None if verdict and (lost or not timed) else verdict), detail
+
+
 def _enslaves(runs: list[_Parsed], unread: int):
     """Every counted Enslave broken by damage, in every run, killed or not (registered 2026-12-24). One that nobody
     could have been asked to break is listed and not counted, and a kill without a counted one has no reading. A run
@@ -512,7 +529,7 @@ def _mechanics(runs: list[_Parsed], unread: int):
                 f"Erunak let go at {lo}-{hi}%, then friendly", unread),
         _begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5, "Absorb Magic healed under 5%",
                unread),
-        g.every(runs, _enslave_over, "every Enslave over in 20 s", unread),
+        _enslaves_timed(runs, unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
         g.every(_killed(runs, "ozumat"),
