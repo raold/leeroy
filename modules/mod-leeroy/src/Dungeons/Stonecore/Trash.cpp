@@ -234,6 +234,9 @@ struct npc_sc_millhouse_manastorm : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING) && !me->FindCurrentSpellBySpellId(SPELL_IMPENDING_DOOM))
+                return;
         }
     }
 

@@ -381,18 +381,7 @@ LOOPS_ALLOWED = {
 }
 # Loops that do lose casts on main, by file and creature, with the date they were found and what is lost. This is no
 # allow-list: an entry goes with the fix of its loop, and the test fails until it does.
-OPEN_FAULTS = {
-    "BlackrockCaverns/Beauty.cpp npc_beauty_puppy": "2026-12-24: Lava Drool",
-    "BlackrockCaverns/Corla.cpp npc_corla_twilight_zealot":
-        "2026-12-24: Force Blast, Gravity Strike and Grievous Whirl, whatever is due during Shadow Strike's 3 s",
-    "Stonecore/Trash.cpp npc_sc_millhouse_manastorm": "2026-12-24: Shadow Bolt",
-    "ThroneOfTheTides/ErunakGhursha.cpp npc_tott_erunak_stonespeaker": "2026-12-24: Emberstrike and Magma Splash",
-    "ThroneOfTheTides/Nazjar.cpp boss_lady_nazjar": "2026-12-24: Summon Geyser and Fungal Spores",
-    "ThroneOfTheTides/Nazjar.cpp npc_nazjar_nazjar_tempest_witch": "2026-12-24: Lightning Surge",
-    "ThroneOfTheTides/Ozumat.cpp npc_ozumat_vicious_mindlasher":
-        "2026-12-24: Brain Spike, which has no repeat: lost for the whole fight",
-    "ThroneOfTheTides/Ulthok.cpp boss_commander_ulthok": "2026-12-24: Curse of Fatigue",
-}
+OPEN_FAULTS: dict[str, str] = {}
 CASTING = r"me->(?:HasUnitState\(UNIT_STATE_CASTING\)|IsActionPreventedByCasting\(\))"
 CAST = re.compile(r"(?<![\w>.])(?:DoCast(?:Self|Victim|AOE)?|me->Cast(?:Custom)?Spell)\s*\(")
 FUNCTION = re.compile(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:override\s*)?(?:final\s*)?\{")

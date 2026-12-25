@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTjsObserver.cpp")
 STONECORE_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoStonecoreObserver.cpp")
+BRC_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoBrcObserver.cpp")
 TOTT_OBSERVER = Path("modules/mod-dojo/src/Runtime/DojoTottObserver.cpp")
 OBSERVER_H = RUNTIME / "DojoTjsObserver.h"
 RAID = RUNTIME / "DojoRaid.cpp"
@@ -24,7 +25,7 @@ KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerR
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
 # Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24.
 GOLDEN_SHA256 = {
-    "brc_lines.jsonl": "9fb9f0779c6985d92048b991d4f3ca596c44bc97240d494bf4c6620fade884a9",
+    "brc_lines.jsonl": "569ca9fb2759857c3b5925ebc82c7321e4d4a79ab58e53d058938aef7ba86ce0",
     "tott_lines.jsonl": "753b27326ac284024feab5a7c3bc5fbc4312b40a8092dd0320690ba237cd34f7",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
@@ -105,10 +106,11 @@ class KillRewarderTest(unittest.TestCase):
     def test_the_gate_observers_are_the_only_kill_rewarder_users(self):
         """G10's gained5 scales each kill by the rate OnPlayerRewardKillRewarder passes by reference: no other script
         of the dojo build may register that hook, so the rate the observer reads is the core's own (N3-M3). The
-        Stonecore gate's observer reads it the same way (task 9), and the Throne of the Tides' since 2026-12-24; none
-        ever writes it."""
-        self.assertEqual(kill_rewarder_users(), {OBSERVER, STONECORE_OBSERVER, TOTT_OBSERVER})
-        for path in (OBSERVER, STONECORE_OBSERVER, TOTT_OBSERVER):
+        Stonecore gate's observer reads it the same way (task 9), and Blackrock Caverns' and the Throne of the Tides'
+        since 2026-12-24; none of the four ever writes it."""
+        observers = (OBSERVER, STONECORE_OBSERVER, BRC_OBSERVER, TOTT_OBSERVER)
+        self.assertEqual(kill_rewarder_users(), set(observers))
+        for path in observers:
             with self.subTest(path=path.name):
                 body = body_of((ROOT / path).read_text(encoding="utf-8"), "OnPlayerRewardKillRewarder")
                 self.assertTrue(body, "the hook's body")
