@@ -296,6 +296,47 @@ private:
     uint32_t made = 0;
     std::set<uint64_t> seen;
 };
+// S5's first Bounds (A30, G7-S5): all its figments die but one, it has to hold, the last one dies, and he has to come
+// back and fight. The clock is the stimulus's own. Settled once there is a line to write; a Bounds that ends or holds
+// against the rule settles too, for that is the Sha's fault and never "no data".
+inline constexpr uint64_t BoundsKillMs = 2000;    // from the aura to the death of all but one
+inline constexpr uint64_t BoundsHoldMs = 1000;    // and on to the last one's
+inline constexpr uint64_t BoundsBackMs = 10000;   // the longest wait for his return
+inline constexpr uint64_t BoundsFightMs = 10000;  // and for his first blow or cast on a member; none by then stays empty
+inline constexpr uint64_t BoundsSoonMs = 1000;    // the judge's bar for his return
+class BoundsEnd
+{
+public:
+    enum class Step
+    {
+        None,
+        KillAllButOne,
+        KillLast
+    };
+    Step Next(uint64_t nowMs, bool auraUp, uint32_t figmentsAlive);  // each tick, from the aura on
+    void Fought(uint64_t nowMs);
+    bool Settled() const { return state == State::Settled; }
+    bool Gone() const { return state == State::Gone; }  // its figments died by another hand: nothing to read
+    bool Held() const { return held; }
+    std::optional<uint32_t> BackMs() const { return backMs; }
+    std::optional<uint32_t> FightsMs() const { return fightsMs; }
+
+private:
+    enum class State
+    {
+        Waiting,
+        All,
+        One,
+        Last,
+        Back,
+        Settled,
+        Gone
+    };
+    State state = State::Waiting;
+    uint64_t since = 0;
+    bool held = false;
+    std::optional<uint32_t> backMs, fightsMs;
+};
 class TouchCount
 {
 public:

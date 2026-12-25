@@ -181,6 +181,13 @@ std::string TjsFormat(nlohmann::json const& c)
     if (kind == "restart")
         return FormatRestartStim(f.at("kills_saved").get<uint32_t>(), f.at("twin_open") == 1, f.at("exits_open") == 1,
                                  f.at("liu_ms").get<uint32_t>());
+    if (kind == "bounds")
+    {
+        auto const some = [&f](char const* key)
+        { return f.at(key).is_null() ? std::nullopt : std::optional<uint32_t>(f.at(key).get<uint32_t>()); };
+        return FormatBoundsStim(f.at("living").get<uint32_t>(), f.at("figments_made").get<uint32_t>(),
+                                f.at("held") == 1, some("back_ms"), some("fights_ms"));
+    }
     if (kind == "figments")
         return FormatFigmentsStim(f.at("living").get<uint32_t>(), f.at("figments_made").get<uint32_t>(),
                                   f.at("killed_before_ms").get<uint32_t>(), f.at("touch_applications").get<uint32_t>(),

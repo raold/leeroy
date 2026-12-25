@@ -362,6 +362,15 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
+BoundsEnd::Step BoundsEnd::Next(uint64_t /*nowMs*/, bool /*auraUp*/, uint32_t /*figmentsAlive*/)
+{
+    return Step::None;
+}
+
+void BoundsEnd::Fought(uint64_t /*nowMs*/)
+{
+}
+
 void BoundsFigments::Cast(uint32_t living)
 {
     livingAtCast = living;

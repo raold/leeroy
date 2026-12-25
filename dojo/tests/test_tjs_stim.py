@@ -884,12 +884,49 @@ class NativeStimulusTest(unittest.TestCase):
                      "T::FormatFigmentsStim("):
             self.assertIn(word, text)
 
+    def test_s5_ends_the_first_bounds_by_its_figments(self):
+        """A30: the last figment is kept whole until its turn, a reading against the Sha is written before anything can
+        end the case, and only then do a death or figments killed by another hand end it without data."""
+        case = " ".join(self.method("FirstBounds").split())
+        self.assertIn("switch (boundsEnd.Next(elapsed, sha->HasAura(BoundsOfReality), uint32(own.size())))", case)
+        self.assertIn("case S::BoundsEnd::Step::KillAllButOne: for (std::size_t i = 1; i < own.size(); ++i) "
+                      "Unit::Kill(player, own[i]); break;", case)
+        self.assertIn("case S::BoundsEnd::Step::KillLast: for (Creature* figment : own) Unit::Kill(player, figment); "
+                      "break;", case)
+        self.assertIn("figment->SetFullHealth();", case)
+        self.assertIn("if (e.seen == Seen::Blow && e.unit == sha->GetGUID() && IsMember(e.other, player)) "
+                      "boundsEnd.Fought(elapsed);", case)
+        line = case.index("Line(T::FormatBoundsStim(figments.Living(), figments.Made(), boundsEnd.Held(), "
+                          "boundsEnd.BackMs(), boundsEnd.FightsMs()));")
+        for why in ("fixture_died", "party_lost", "figments_gone"):
+            self.assertLess(line, case.index(f'Fail("{why}")'), why)
+        figments = " ".join(self.method("Figments").split())
+        self.assertIn("if (firstBoundsMs && !boundsEnd.Settled()) { FirstBounds(player, sha); if (!failure.empty()) "
+                      "return; }", figments)
+        self.assertLess(figments.index("figments.Figment("), figments.index("FirstBounds(player, sha);"))
+
+    def test_the_sha_s_blows_and_wither_will_are_heard(self):
+        """What counts as fighting again: a blow at a member, or Wither Will begun on one. Touch of Nothingness is put
+        on with AddAura, never cast, and doesn't count."""
+        text = " ".join(self.native().split())
+        self.assertIn("UNITHOOK_MODIFY_MELEE_DAMAGE", text)
+        hook, = re.findall(r"void ModifyMeleeDamage\(.*?\n    \}\n", self.native(), re.S)
+        flat = " ".join(hook.split())
+        self.assertIn("attacker->GetEntry() != L::NPC_SHA_OF_DOUBT", flat)
+        self.assertIn("!target->IsPlayer()", flat)
+        self.assertIn("Record({ Seen::Blow, 0, attacker->GetGUID(), target->GetGUID(), 0 });", flat)
+        begun, = re.findall(r"void OnSpellPrepare\(.*?\n    \}\n", self.native(), re.S)
+        self.assertIn("if (info->Id == WitherWill) { Unit* target = spell->m_targets.GetUnitTarget(); "
+                      "Record({ Seen::Blow, info->Id, caster->GetGUID(), "
+                      "target ? target->GetGUID() : ObjectGuid::Empty, 0 }); return; }", " ".join(begun.split()))
+
     def test_s5_s_figments_belong_to_the_cast_that_made_them(self):
         """#818 review I2: 117665 is channeled, so its aura goes up an update after its figments are made. Its cast's
         start, heard with the living then, opens the wave; the aura only makes it a Bounds."""
         hook, = re.findall(r"void OnSpellPrepare\(.*?\n    \}\n", self.native(), re.S)
         flat = " ".join(hook.split())
-        self.assertIn("(info->Id != BubbleBurst && info->Id != BoundsOfReality) || !InTemple(caster)", flat)
+        self.assertIn("(info->Id != BubbleBurst && info->Id != BoundsOfReality && info->Id != WitherWill) || "
+                      "!InTemple(caster)", flat)
         self.assertIn("info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u", flat)
         living, = re.findall(r"\nuint32 LivingPlayers\(Map\* map\)\n\{\n(.*?)\n\}\n", self.native(), re.S)
         self.assertIn("if (p->IsAlive() && !p->IsGameMaster()) ++living;", " ".join(living.split()))

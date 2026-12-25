@@ -307,6 +307,118 @@ DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
 }
 
 // S5 reads the second Bounds' figments. They are made in its cast's call, so they are seen before its aura is.
+namespace
+{
+// The Sha's side of S5's first Bounds, 50 ms a tick: five figments, their kills carried out at once.
+struct FirstBounds
+{
+    BoundsEnd end;
+    uint64_t now = 20000;
+    uint32_t alive = 5;
+    bool up = true;
+    std::vector<uint64_t> kills;  // from the aura on: all but one, then the last
+
+    void Tick()
+    {
+        BoundsEnd::Step const step = end.Next(now, up, alive);
+        if (step != BoundsEnd::Step::None)
+        {
+            kills.push_back(now - 20000);
+            alive = step == BoundsEnd::Step::KillAllButOne ? 1 : 0;
+        }
+        now += 50;
+    }
+    void Run(uint64_t ms)
+    {
+        for (uint64_t const until = now + ms; now < until;)
+            Tick();
+    }
+};
+}  // namespace
+
+DOJO_TEST(TjsStimS5ReadsABoundsEndedByItsFigments)
+{
+    FirstBounds good;
+    good.end.Fought(good.now);  // a blow from before it counts for nothing
+    good.Run(3050);             // the last one dies in the tick at 3000
+    CHECK(good.kills == (std::vector<uint64_t>{ 2000, 3000 }));
+    CHECK(!good.end.Settled());
+    good.up = false;
+    good.Run(1500);
+    CHECK(good.end.Held());
+    CHECK(good.end.BackMs() == std::optional<uint32_t>(50));
+    CHECK(!good.end.Settled());  // he is back, but he doesn't fight yet
+    good.end.Fought(good.now);
+    CHECK(good.end.Settled());
+    CHECK(good.end.FightsMs() == std::optional<uint32_t>(1500));
+    good.up = true;  // the next Bounds changes nothing
+    good.Run(5000);
+    CHECK_EQ(good.kills.size(), std::size_t(2));
+    CHECK(good.end.Settled() && good.end.BackMs() == std::optional<uint32_t>(50));
+}
+
+// Each is his fault, so each has its line.
+DOJO_TEST(TjsStimS5WritesABoundsThatEndsWrongly)
+{
+    FirstBounds stuck;  // its figments are dead, and it holds on
+    stuck.Run(13000);
+    CHECK(!stuck.end.Settled());
+    stuck.Run(100);
+    CHECK(stuck.end.Settled() && stuck.end.Held());
+    CHECK(stuck.end.BackMs() == std::optional<uint32_t>(10000));
+    CHECK(!stuck.end.FightsMs());
+
+    for (uint64_t const ms : { 1000, 2500 })  // it ends with all five alive, or with the last one
+    {
+        FirstBounds loose;
+        loose.Run(ms);
+        loose.up = false;
+        loose.Tick();
+        CHECK_MSG(loose.end.Settled() && !loose.end.Held(), std::to_string(ms));
+        CHECK_MSG(!loose.end.BackMs() && !loose.end.FightsMs(), std::to_string(ms));
+    }
+
+    FirstBounds idle;  // he comes back and does nothing
+    idle.Run(3050);
+    idle.up = false;
+    idle.Run(10000);
+    CHECK(!idle.end.Settled());
+    idle.Run(100);
+    CHECK(idle.end.Settled() && idle.end.Held());
+    CHECK(idle.end.BackMs() == std::optional<uint32_t>(50));
+    CHECK(!idle.end.FightsMs());  // the wait itself would pass the bar
+}
+
+DOJO_TEST(TjsStimS5KnowsFigmentsKilledByAnotherHand)
+{
+    FirstBounds ended;  // the party killed them, and he came back as he should: nothing to read, nothing against him
+    ended.Run(1000);
+    ended.alive = 0;
+    ended.up = false;
+    ended.Tick();
+    CHECK(ended.end.Gone() && !ended.end.Settled());
+
+    for (uint64_t const ms : { 50, 1000, 1050 })  // his return is seen later: within a second he did as he should
+    {
+        FirstBounds late;
+        late.Run(1000);
+        late.alive = 0;
+        late.Run(ms);
+        late.up = false;
+        late.Tick();
+        CHECK_MSG(late.end.Gone() == (ms <= 1000), std::to_string(ms));
+        CHECK_MSG(late.end.BackMs().has_value() == (ms > 1000), std::to_string(ms));
+    }
+
+    FirstBounds stuck;  // they are dead, but it holds on: that is read
+    stuck.Run(2500);
+    stuck.alive = 0;
+    stuck.Run(10100);
+    CHECK(stuck.end.Settled() && !stuck.end.Gone());
+    CHECK(stuck.end.BackMs() == std::optional<uint32_t>(10000));
+    CHECK_EQ(stuck.kills.size(), std::size_t(1));  // no last one left to kill
+}
+
 DOJO_TEST(TjsStimS5SortsFigmentsByTheirBounds)
 {
     BoundsFigments sorted;
