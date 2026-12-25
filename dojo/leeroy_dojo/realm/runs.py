@@ -17,6 +17,10 @@ writes on its own, still counts. Spans that are each whole under one instance ar
 back (a full-party release, a recall): named a split, and never paired by their first span alone. Reasons carry ids
 and counts only; `reason_counts` counts them without their ids.
 
+A run that `dojo killat` touched (a dojo_killat line naming its instance anywhere in the log, a failed one too: it moved
+the member) is the harness's doing, not the bots'. It gets neither its lines nor its record, so nothing in it can count,
+unless the caller says that it expects such a line. One without a usable instance may be any run's.
+
 A crashed run has no record; the caller adds it (`Run(record=None, lines=[], crashed=True)`)."""
 
 from __future__ import annotations
@@ -29,6 +33,9 @@ from .gates import COUNT, Malformed, Run
 from .gates import raw as _raw
 
 SPLIT = "split: the party left the map and came back"
+KILLAT = "dojo_killat"
+KILLED = "the harness killed a member"
+ANY = 0  # no instance has this id
 
 
 @dataclass
@@ -36,6 +43,7 @@ class Span:
     instance: int
     lines: list[str] = field(default_factory=list)
     broken: str | None = None
+    killed: bool = False  # by the harness: a dojo_killat line names the instance, inside the span or not
 
     def breaks(self, reason: str):
         if self.broken is None:
@@ -46,6 +54,11 @@ def _word(tag: str) -> str:
     return tag.rsplit("_", 1)[-1]
 
 
+def _usable(fields: dict[str, str]) -> int | None:
+    value = fields.get("instance", "")
+    return int(value) if COUNT.fullmatch(value) and int(value) > 0 else None
+
+
 def _boundary(line: str, tags: tuple[str, str]) -> tuple[str, int | None] | None:
     """('open' or 'close', the instance or None when unusable) for a boundary line; None for any other line."""
     for tag, kind in zip(tags, ("open", "close")):
@@ -54,13 +67,25 @@ def _boundary(line: str, tags: tuple[str, str]) -> tuple[str, int | None] | None
         except Malformed:
             return kind, None
         if raw:
-            value = raw[0].get("instance", "")
-            return kind, int(value) if COUNT.fullmatch(value) and int(value) > 0 else None
+            return kind, _usable(raw[0])
     return None
 
 
+def _killed(lines) -> set[int]:
+    """The instances the log's dojo_killat lines name, ANY for a line without a usable one."""
+    out: set[int] = set()
+    for line in lines:
+        try:
+            out.update(_usable(fields) or ANY for fields in _raw([line], KILLAT))
+        except Malformed:
+            out.add(ANY)
+    return out
+
+
 def spans(lines, tags: tuple[str, str]) -> list[Span]:
-    """The spans of one session's log under the dungeon's (open, close) tags."""
+    """The spans of one session's log under the dungeon's (open, close) tags. An instance that only a dojo_killat line
+    names, ANY included, has one without lines, so that `pair` knows of it."""
+    lines = list(lines)
     words = {"open": _word(tags[0]), "close": _word(tags[1])}
     out: list[Span] = []
     open_: dict[int, Span] = {}
@@ -88,6 +113,11 @@ def spans(lines, tags: tuple[str, str]) -> list[Span]:
                             f"instance {instance}: {words['close']} line without its {words['open']} line"))
     for span in open_.values():
         span.breaks(f"instance {span.instance}: no {words['close']} line")
+    killed = _killed(lines)
+    for span in out:
+        span.killed = span.instance in killed
+    out += [Span(instance, broken=f"instance {instance}: no span", killed=True)
+            for instance in sorted(killed - {span.instance for span in out})]
     return out
 
 
@@ -96,16 +126,22 @@ def _instance(record) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
-def pair(found: list[Span], records: list) -> list[Run]:
-    """One run per record, in record order; a span no record names is left out."""
+def pair(found: list[Span], records: list, killat_expected: bool = False) -> list[Run]:
+    """One run per record, in record order; a span no record names is left out. `killat_expected`: the caller runs a
+    scenario that kills a member itself, and reads its runs as they are."""
     by_instance: dict[int, list[Span]] = {}
     for span in found:
         by_instance.setdefault(span.instance, []).append(span)
+    killed = set() if killat_expected else {span.instance for span in found if span.killed}
     named = Counter(i for i in map(_instance, records) if i is not None)
     runs = []
     for record in records:
         instance = _instance(record)
         candidates = by_instance.get(instance, [])
+        if killed and (instance is None or instance in killed or ANY in killed):
+            where = "record: no instance, " if instance is None else f"instance {instance}: "
+            runs.append(Run(record=None, lines=[], no_lines=where + KILLED))
+            continue
         if instance is None:
             reason = "record: no instance"
         elif named[instance] > 1:

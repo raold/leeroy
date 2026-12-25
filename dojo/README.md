@@ -2466,7 +2466,10 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
-lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
+lines: every gate reading lines is no data for it, and the report counts each reason. A run in which the harness killed a
+member (`dojo_killat` names its instance anywhere in the log, a failed try too) leaves its record out as well, so it is
+neither a clear nor a wipe nor a death for any gate; only a caller that asks for such runs (`killat_expected`) reads
+them. The stimuli come from the newest `realm brc-stim` report of the same build that
 finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
 when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
 older report never stands in. S5's
