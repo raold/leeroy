@@ -245,8 +245,11 @@ class NeverGreenAndEmpty(Case):
         self.refused("DojoReset.cpp: Plan.h is not in its include folders")
         self.put("mod-playerbots/src/Other/Plan.h", "")  # in the tree, but not where the compiler looks
         self.refused("DojoReset.cpp: Plan.h is not in its include folders")
-        self.put("mod-playerbots/src/Plan/Plan.h", "")
-        self.assertEqual(self.run_it()[0], 0)
+        for found in ("mod-playerbots/src/Plan/Plan.h", RUNTIME + "Plan.h"):  # on the path, or beside the file
+            with self.subTest(found=found):
+                path = self.put(found, "")
+                self.assertEqual(self.run_it()[0], 0)
+                path.unlink()
 
     def test_an_optional_header_that_an_included_header_asks_for(self):
         self.put(RUNTIME + "DojoReset.h", "#if __has_include(<History.h>)\n#endif\n")
@@ -347,8 +350,9 @@ class Workflow(unittest.TestCase):
         self.assertIn("!cancelled() && steps.dojo.outcome == 'success'", check)
         self.assertNotIn("continue-on-error", self.TEXT)
 
-    def test_a_patch_that_does_not_apply_is_named(self):
-        self.assertIn('::error file=${patch#leeroy/}::', self.step("Configure the dojo's training build"))
+    def test_a_patch_that_does_not_apply_is_named_and_ends_the_step(self):
+        self.assertRegex(self.step("Configure the dojo's training build"),
+                         r'\|\|\n +\{ echo "::error file=\$\{patch#leeroy/\}::[^"]+"; exit 1; \}\n +done\n')
 
     def test_it_comes_after_what_it_changes_and_before_the_cache_is_saved(self):
         names = re.findall(r"^      - name: (.*)$", self.TEXT, re.M)
