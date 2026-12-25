@@ -13,7 +13,12 @@ from leeroy_dojo.realm import gates, tott
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_lines.jsonl"
 TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FIGHT),
         "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", tott.MECH),
-        "flat": ("dojo_tott_flat", tott.FLAT)}
+        "flat": ("dojo_tott_flat", tott.FLAT), "enslave": ("dojo_tott_enslave", tott.PARTY_ENSLAVE),
+        "regen": (tott.REGEN_TAG, tott.REGEN),
+        # How each pull ended, for reading a lost one: the judge reads none of it, so its fields stand here.
+        "end": ("dojo_tott_end", {"instance": "count", "pull": "count", "boss": "boss",
+                                  "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count",
+                                  "boss_pct": "rate|na", "alive": "count|na"})}
 
 
 def load_cases():

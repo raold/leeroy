@@ -453,11 +453,12 @@ output in `patches/`:
   the bots now stay on the party member he controls until half health frees them,
   and let go at once when it does. They used to drop that member every other tick
   ([details](patches/mod-playerbots/TOTT.md)).
-- **Blackrock Caverns** (playerbots patches 0092 and 0104): a `cata-brc` strategy
+- **Blackrock Caverns** (playerbots patches 0092, 0104 and 0105): a `cata-brc` strategy
   for the Cataclysm dungeon ported as map 645, whose bosses mod-leeroy scripts.
   Damage dealers break Rom'ogg's Chains of Woe, with their pets and held
   cooldowns since 0104, and run from The Skullcracker, bot
-  damage dealers hold Corla's beams and step out at 70 stacks of Evolution,
+  damage dealers hold Corla's beams in turns and hand them over before
+  Evolution turns them (since 0105),
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
   shadows ([details](patches/mod-playerbots/BRC.md)).
@@ -701,7 +702,7 @@ Apply them to a checkout of each module with
 
 | Path | What |
 |---|---|
-| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green, every review thread resolved, and a review of the last non-merge commit, either Codex's or a `claude-local reviewed <sha>` PR comment from a maintainer (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
+| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json] [--codex-skip "<reason>"]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green (a suite may be skipped instead when main's `scripts/ci/suites.py` names it, `plan` in the newest `ci` run on the head succeeded, that run is complete and no attempt of it was cancelled; never when the pull request changes `.github/workflows/`, `.github/actions/` or `scripts/ci/`, or its list of files cannot be read in full; the output names what was skipped), every review thread resolved, and a review of the last non-merge commit, either Codex's or a PR comment from a maintainer that starts with `claude-local reviewed <sha>`, and Codex finished on that commit or a later merge of main, with no review of its still running (never skipped), requested, failed or unreadable (`--codex-skip` goes on without those) and every finding it stated on any commit settled there or later, by a resolved thread, a clean receipt or a clean finish, one of its security review only by a resolved thread or that review's own word (never skipped); it prints one line for each source it read (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
 | `config/` | Snapshots of the live server and module configs, secrets masked |
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
@@ -918,11 +919,22 @@ temporary repositories, synthetic databases and stub services.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci` | main pushes and pull requests | shellcheck on `scripts/` and the scripts' self-tests, gitleaks over each push's and pull request's commits, the mod-leeroy and mod-dojo unit tests, the client addons' Lua tests and the level 81-90 data tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite, micro-sim tests and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
+| `ci` | main pushes and nightly (every suite), pull requests (the suites the changes can affect, see below) | shellcheck on `scripts/` and the scripts' self-tests, gitleaks over each push's and pull request's commits and nightly over the whole history, the mod-leeroy and mod-dojo unit tests, the client addons' Lua tests and the level 81-90 data tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice and selfie Python 3.12 suites, the dojo's suite, micro-sim tests and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
 | `patches` | patch changes, nightly | applies the patches to the newest upstream mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check and both series' regression tests), to mod-ollama-chat, to mod-dungeon-clear (plus its lints) and to mod-individual-progression (plus the level 80-90 PvP bracket test); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
 | `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-ollama-chat, patched mod-dungeon-clear, mod-transmog, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's gtest suites, upstream's and its patches' |
 | `verify` | pull requests | the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; a failed check fails the job, a warning does not (the job is still called `verify-observe`, the required check's name) |
 | `release` | `v*` tag | GitHub release with the patches, modules, configs and scripts |
+
+On a pull request the `plan` job of `ci` reads the changed files and skips each
+suite that reads none of them. The table is in `scripts/ci/suites.py`. Every
+suite runs when the change touches a workflow, the table, a `conftest.py`, a
+fixture folder that suites share or a path the table does not know, when the
+pull request does not target `main`, and when it carries the label `full-ci`. A
+skipped suite shows as skipped, which the ruleset counts as passed. Each suite's
+job also records which files the suite read, and fails when a change to one of
+them would not have run it; add that path to the suite in the table. Every push to
+`main` and a nightly run there run every suite. A failure there opens a `main-red`
+issue, and so does a cancelled run when none on `main` has finished for a day.
 
 There is no deploy job: the server runs on one PC and is updated with the
 scripts above. A self-hosted runner on a public repo would let any pull request

@@ -4,7 +4,9 @@ but the enslaved one whole, and samples each bot's targeting every 200 ms into P
 per-action trace lands too, under the tott-r8-trace overlay. Each hold's end is read on the tick it happens, before the
 hold heals anyone, with the damage on the member by source, and checked against mod-leeroy's own tott_enslave_end in
 Server.log. The readings registered before the run (.superpowers ghursha-r8-capture-design.md, re-registered after
-review r1 and ruled after review r2) then name the cause of run 1's untouched Enslave windows, or none.
+review r1 and ruled after review r2) then name the cause of run 1's untouched Enslave windows, or none. Each freed
+member is then left alone for 15 s, no hold healing it, and read: a member the party killed in that time, or already in
+the hold, and the capture is not accepted (registered 2026-12-24, before the repeat capture).
 
 Its second case, `nazjar` (realm tott-diag nazjar), records Lady Naz'jar's fight with no hold: her shields from the
 aura hooks (each down line carrying the core's removal mode), her adds, Shock Blast and its kicks, the party's health,
@@ -26,10 +28,11 @@ from .stim import run as run_dungeon
 from .tott_stim import DUNGEON as TOTT_STIM
 
 SESSION = "ghursha"
-DEADLINE_S = 420  # the native's own 300 s (logins, entry, the pull, 120 s of watch), cleanup, home and logouts
+DEADLINE_S = 420  # the native's own 300 s (logins, entry, the pull, up to 135 s of watch), cleanup, home and logouts
 HALF = 50.0  # Ghur'sha frees a member at half health (EnslaveEnds)
 FULL_MS = 20000  # ... or after his EnslaveMs (LeeroyTottPolicy.cpp), by his own clock
 SLACK_MS = 1000  # the capture's per-tick hold against his clock, at most
+AFTER_MS = 15000  # how long a freed member is read for (AfterMs, DojoTottR8.h)
 FLICKERS = 3  # H1: attack, then drop, at least this often for every free non-healer in a window
 HELD = 2  # consecutive samples of a bot's current target and victim on the enslaved member
 ATTACK, DROP, TRIGGER = "tott attack forced target", "drop target", "tott forced target"
@@ -50,7 +53,7 @@ SHOCK_BEFORE_DEATH_MS = 3000
 LOW_MANA = 10.0  # the healer's mana at the first death, at or below which the run reads mana
 
 ROSTER, PARTY, BOT = "dojo_tott_r8_roster", "dojo_tott_r8_party", "dojo_tott_r8"
-RELEASE, DAMAGE = "dojo_tott_r8_release", "dojo_tott_r8_damage"
+RELEASE, DAMAGE, AFTER = "dojo_tott_r8_release", "dojo_tott_r8_damage", "dojo_tott_r8_after"
 CASE, NZ_BOSS, NZ_PARTY = "dojo_tott_diag_case", "dojo_tott_nz_boss", "dojo_tott_nz_party"
 NZ_ADD, NZ_EVENT = "dojo_tott_nz_add", "dojo_tott_nz_event"
 MODES = ("none", "default", "cancel", "enemy_spell", "expire", "death")  # the core's AuraRemoveMode, by name
@@ -88,6 +91,8 @@ SCHEMAS = {
                           "alive": "flag", "by": "count", "by_role": ("t", "h", "d", "x", "-"), "cut": "flag"}),
     "damage": (DAMAGE, {"ms": "count", "enslaved": "count", "by": "count", "role": ("t", "h", "d", "x"),
                         "amount": "count", "hits": "count"}),
+    "after": (AFTER, {"ms": "count", "enslaved": "count", "after_ms": "count", "alive": "flag", "low_hp": "rate",
+                      "lost": "count", "party": "count"}),
 }
 NULLABLE = {"nz_pull": ("yd",)}  # fields that may read na: no value (yd: no living bot at the pull)
 NAME = re.compile(r"[A-Za-z]{2,12}")
@@ -121,7 +126,8 @@ def parse(kind: str, line: str) -> dict:
 
 def _kind(line: str) -> str | None:
     head = line.split(" ", 1)[0]
-    return {ROSTER: "roster", PARTY: "party", BOT: "bot", RELEASE: "release", DAMAGE: "damage"}.get(head)
+    return {ROSTER: "roster", PARTY: "party", BOT: "bot", RELEASE: "release", DAMAGE: "damage",
+            AFTER: "after"}.get(head)
 
 
 def trace_event(line: str) -> tuple[str, tuple] | None:
@@ -245,13 +251,48 @@ def classify(w: dict, roster: dict, end: tuple[int, int] | None) -> dict:
     return out | dict(reading=reading)
 
 
+def _aftermath(windows: list[dict], roster: dict) -> dict:
+    """The capture's own verdict on what became of each freed member (PM 2026-12-24). Not accepted: one died within
+    15 s of its release with any damage of the party's in that time, or was dead as its release was read with any of
+    the party's in the hold. None: a whole release without its reading, or none read to its 15 s or a death."""
+    due = [w for w in windows if w["release"] is not None and not w["release"]["cut"]]
+    read = [w for w in due if w["after"] is not None]
+    whole = [w for w in read if not w["after"]["alive"] or w["after"]["after_ms"] >= AFTER_MS]
+    told, killed = [], False
+    for w in whole:
+        a = w["after"]
+        if a["alive"]:
+            continue
+        name = roster[w["enslaved"]][0] if w["enslaved"] in roster else str(w["enslaved"])
+        if a["after_ms"]:
+            party = a["party"]
+            told.append(f"{name} died {a['after_ms']} ms after a release, {party} of the {a['lost']} it lost by the "
+                        "party")
+        else:
+            party = a["party"] + sum(d["amount"] for d in w["damage"] if d["role"] != "x")
+            total = a["lost"] + sum(d["amount"] for d in w["damage"])
+            told.append(f"{name} dead as its release was read, {party} of the {total} damage in its hold by the party")
+        killed = killed or party > 0
+    missing, short = len(due) - len(read), len(read) - len(whole)
+    if short:
+        told.append(f"{short} read for less than {AFTER_MS // 1000} s")
+    if missing:
+        told.append(f"{missing} without its reading")
+    accepted = False if killed else None if missing or not whole else True
+    verdict = {True: "accepted", False: "not accepted", None: "no verdict"}[accepted]
+    detail = "; ".join([f"{verdict}: {len(whole)} of {len(due)} releases read (a freed member is not healed)", *told])
+    return dict(accepted=accepted, after=detail, after_missing=missing)
+
+
 def readings(lines, server_lines=()) -> dict:
     """The registered readings over a Playerbots.log and the same run's Server.log: each Enslave window (consecutive
     samples holding the same member, with the trace lines logged between them and since the free sample before its
     first, and the capture's release and damage lines for it; a release no sample saw is a window of its own), each
     whole release checked against the next tott_enslave_end of its own member within the slack (end lines nothing
-    pairs are listed as unseen holds), then the reading every decisive window agrees on."""
+    pairs are listed as unseen holds), then the reading every decisive window agrees on. What became of each freed
+    member stands beside its window and changes no reading: it is the capture's own verdict (_aftermath)."""
     roster: dict[int, tuple[str, str]] = {}
+    unread: dict[int, dict] = {}  # each member's last whole release, until its reading comes
     windows, current, last, samples = [], None, None, 0
     # The native samples after the map update, so R8 can fire and attack before a hold's first sample: the trace lines
     # since the last free sample go to the window the next held sample opens, and to none if a free sample or a
@@ -272,7 +313,7 @@ def readings(lines, server_lines=()) -> dict:
                 current["party"].append(p)
             else:
                 current = dict(enslaved=p["enslaved"], party=[p], bots=[], actions=[], fired=[], useless=[],
-                               release=None, damage=[])
+                               release=None, damage=[], after=None)
                 for name, entry in pending:
                     current[name].append(entry)
                 windows.append(current)
@@ -282,15 +323,24 @@ def readings(lines, server_lines=()) -> dict:
             last = windows[-1] if windows else None
             if last is None or last["enslaved"] != r["enslaved"] or last["release"] is not None:
                 last = dict(enslaved=r["enslaved"], party=[], bots=[], actions=[], fired=[], useless=[], release=None,
-                            damage=[])
+                            damage=[], after=None)
                 windows.append(last)
             last["release"], current = r, None  # the hold is over: a member held again opens a new window
+            if not r["cut"]:
+                unread[r["enslaved"]] = last
             pending = []
         elif kind == "damage":
             r = parse(kind, line)
             if last is None or last["enslaved"] != r["enslaved"]:
                 raise gates.Malformed(f"{DAMAGE}: no release just before it for {r['enslaved']}")
             last["damage"].append(r)
+        elif kind == "after":
+            r = parse(kind, line)
+            if (freed := unread.pop(r["enslaved"], None)) is None:
+                raise gates.Malformed(f"{AFTER}: no release of {r['enslaved']} waits for it")
+            if r["party"] > r["lost"]:
+                raise gates.Malformed(f"{AFTER}: more by the party than was lost")
+            freed["after"] = r
         elif kind == "bot":
             if current is not None:
                 current["bots"].append(parse(kind, line))
@@ -309,14 +359,16 @@ def readings(lines, server_lines=()) -> dict:
             if j is not None:
                 end, at = ends[j], j + 1
                 paired.add(j)
-        judged.append(classify(w, roster, end))
+        a = w["after"]
+        judged.append(classify(w, roster, end) | dict(after=a and dict(
+            ms=a["after_ms"], alive=bool(a["alive"]), low_hp=a["low_hp"], lost=a["lost"], party=a["party"])))
     errors = [w["reading"] for w in judged if w["reading"].startswith("error")]
     decisive = [w["reading"] for w in judged if w["reading"] not in LEFT_OUT]
     reading = (errors[0] if errors else "inconclusive" if not decisive
                else decisive[0] if len(set(decisive)) == 1 else "mixed")
     unseen = [dict(player=p, ms=ms) for j, (p, ms) in enumerate(ends) if j not in paired]
     return dict(reading=reading, samples=samples, roster={str(k): list(v) for k, v in sorted(roster.items())},
-                windows=judged, unseen_holds=unseen)
+                windows=judged, unseen_holds=unseen) | _aftermath(windows, roster)
 
 
 def split(lines) -> list[tuple[str, int, list]]:
@@ -742,6 +794,12 @@ def run(layout, cases=(SESSION,), log=print):
     if failed:  # the instrument failed: no reading, and no re-run would read it (M2)
         report["ok"] = False
         report["error"] = report.get("error") or f"the capture's readings: {'; '.join(failed)}"
+    # A freed member the party killed, or a release nobody read, or none read to its end: back to the PM, never a clean
+    # run (2026-12-24).
+    refused = [f"{c}: {r['after']}" for c, r in found.items() if "accepted" in r and r["accepted"] is not True]
+    if refused:
+        report["ok"] = False
+        report["error"] = report.get("error") or f"the capture after its releases: {'; '.join(refused)}"
     # run_dungeon saved its report before the readings: the saved one is the one returned (Codex on #728)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
