@@ -532,6 +532,29 @@ class LateFightTest(unittest.TestCase):
             got = gates(set_82=mixed(ended("romogg") | {"extra": [line]}, 1))["G7"]
             self.assertEqual(got.verdict, want, got.detail)
 
+    def test_a_plan_counter_that_reads_na_never_says_how_far_a_run_got(self):
+        """PM, 2026-12-25: na is a count that could not be read, since a second instance was open. The run is unread in
+        every bar that would leave it out as one that never got there. C1 leaves out a run that the record says did not
+        clear, which no plan counter could tell."""
+        never = [(name, boss, self.missed(boss), bad) for name, boss, bad in self.BARS if boss]
+        never += [(name, "none", {"mech": {"beam_left": 0, "beam_return_s_max": 0}}, {"beam_return_s_max": 21})
+                  for name in ("C4",)]
+        for count in ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans"):
+            for name, boss, early, bad in never:
+                with self.subTest(count=count, name=name, boss=boss):
+                    self.assertEqual(verdict(name, set_82=mixed(early, 1)), "pass")
+                    shared = {**early, "mech": {**early["mech"], count: "na"}}
+                    got = gates(set_82=mixed(shared, 1))[name]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    if name in ("C3", "C4"):
+                        self.assertIn("run 1: a second instance was open, so its plan counters cannot tell", got.detail)
+                    self.assertEqual(verdict(name, set_82=mixed(shared, 1)[:9] + [run(mech=bad)]), "fail")
+            with self.subTest(count=count, name="C1"):
+                self.assertEqual(verdict("C1", set_82=mixed({"killed": 4, "mech": {count: "na"}}, 1)), "pass")
+            with self.subTest(count=count, name="good runs"):  # it takes nothing from a run that got there
+                got = gates(set_82=mixed({"mech": {count: "na"}}, 10))
+                self.assertEqual({got[name].verdict for name in ("G7", "C1", "C2", "C3", "C4", "C9")}, {"pass"})
+
     def test_only_gravity_strike_s_flat_amount_is_corla_s(self):
         """The other flat amounts are trash's and name no boss: a run ended at Rom'ogg stays one that got no further."""
         for spell in brc.FLAT_SPELLS:

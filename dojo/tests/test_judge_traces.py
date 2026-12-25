@@ -105,6 +105,15 @@ class BlackrockTest(TraceCase):
                 with self.subTest(count=count):
                     self.assertNotEqual(self.told(boss, mech={count: 1}).verdict, "pass")
 
+    def test_the_counts_that_can_read_na_are_sorted(self):
+        """In Blackrock Caverns the plan counters, all four or none; the Throne's mech line writes no na at all."""
+        self.assertEqual({k for k, kind in brc.MECH.items() if kind.endswith("|na")}, set(brc.PLAN_COUNTERS))
+        self.assertEqual({k for k, kind in tott.MECH.items() if kind.endswith("|na")}, set())
+        for boss in self.BEFORE:
+            for count in brc.PLAN_COUNTERS:
+                with self.subTest(boss=boss, count=count):
+                    self.assertEqual(self.told(boss, mech={count: "na"}).verdict, "no data")
+
 
 class ThroneTest(TraceCase):
     C2, C3 = "C2", "C3"  # C1 leaves no run out: whatever a run says, it had door 1's samples before
