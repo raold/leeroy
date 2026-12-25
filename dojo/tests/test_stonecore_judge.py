@@ -477,7 +477,7 @@ OZR = dict(ozr_shatters=2, ozr_shatter_hits=0, ozr_slams=4, ozr_slam_nontank_hit
 AZIL = dict(azil_grips=3, azil_grip_interrupts=2, azil_shards=4, azil_shard_hits=0, azil_wells=3,
             azil_well_streak_s_max=1, azil_land_ms=90000, azil_p3_melee_hits=12, summons_alive_5s_azil=0,
             reentries_azil=0)
-AZIL_LATER = dict(azil_followers_alive_max=12)  # the observer doesn't write it yet
+AZIL_LATER = dict(azil_followers_max=12)  # this build's observer doesn't write it yet, #824's does
 RUN_FIELDS = dict(done_mask=15, intro_order_ok=1, millhouse_gone_10s=1, last_group_party_kills=0, fol_engaged=60,
                   fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0, azil_evades=0)
 # The fields a boss's kill writes, na in a run without it (R9: each carries a written bit in the observer).
@@ -1107,25 +1107,25 @@ class SummonsGoneTest(unittest.TestCase):
                 self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={field: 1})})), "fail")
         self.assertEqual(verdict_of("C5"), "pass")
 
-    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_alive_max"}
+    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_max"}
 
     def test_a_line_without_the_count_of_followers_seen_alive_passes_nothing(self):
         """PM, 2026-12-25: the observer doesn't write it yet. Until it does no pass of C5 stands, a fail does, and no
         other bar asks for it."""
         for value in (None, "na", "1.5"):
-            lost = dict(mech={"azil_followers_alive_max": value})
+            lost = dict(mech={"azil_followers_max": value})
             for over, runs in (({4: lost}, "run 5"), (dict.fromkeys(range(10), lost), "run 1, run 2, ")):
                 with self.subTest(value=value, runs=runs):
                     got = judged(a=set_a(replace=over))
                     self.assertEqual({name for name, bar in got.items() if bar.verdict not in ("pass", "report")},
                                      {"C5"})
                     self.assertEqual(got["C5"].verdict, "no data")
-                    self.assertIn("azil_followers_alive_max not read in azil's kill pull: " + runs, got["C5"].detail)
+                    self.assertIn("azil_followers_max not read in azil's kill pull: " + runs, got["C5"].detail)
                     left = {**over, 6: dict(mech={**lost["mech"], "summons_alive_5s_azil": 1})}
                     self.assertEqual(verdict_of("C5", a=set_a(replace=left)), "fail")
         # A run that never killed her has none to show, and one whose line has a reading of her kill did kill her.
         for value, want in ((None, "pass"), ("na", "pass"), (0, "no data"), (12, "no data")):
-            skip = dict(skip=("azil",), mech={"azil_followers_alive_max": value})
+            skip = dict(skip=("azil",), mech={"azil_followers_max": value})
             self.assertEqual(verdict_of("C5", a=set_a(replace={4: skip})), want, value)
 
     def test_a_kill_that_saw_none_of_them_is_unread_and_named(self):

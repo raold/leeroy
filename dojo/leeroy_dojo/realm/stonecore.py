@@ -55,9 +55,9 @@ Gate rule H (PM, 2026-12-24): a bar that passes on a 0 (G7's hits and well strea
 very count above 0 once in the build, in a mech line of any run or stimulus; for G7 a hit line of the very spell is as
 good, which the observer writes where it raises the count. A hit line that its kill's count lacks leaves the run unread
 for that row, and so do deaths at the followers in dungeon-clear's record that fol_deaths lacks for C4. G5's pass needs
-each run's own lines to agree (gates.ends). C5 has no data until the observer writes azil_followers_alive_max, how many
-of Azil's followers the kill pull's samples saw alive at most: without it nothing says that the reading 5 s after her
-done would have seen one."""
+each run's own lines to agree (gates.ends). C5 has no data until the observer writes azil_followers_max (#824), the most
+of Azil's followers alive at one sample of the kill pull: without it nothing says that the reading 5 s after her done
+would have seen one."""
 
 from __future__ import annotations
 
@@ -184,12 +184,12 @@ KILL_FIELDS = {
     "azil": ("azil_grips", "azil_grip_interrupts", "azil_shards", "azil_shard_hits", "azil_wells",
              "azil_well_streak_s_max", "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil",
              "reentries_azil")}
-# A kill pull's count that the observer doesn't write yet (PM, 2026-12-25), read on its own: the most Devout Followers
-# (42428) of Azil's own alive in one sample. Without it C5 has no reading of her kill.
-KILL_LATER = {"azil": ("azil_followers_alive_max",)}
+# A kill pull's count that this build's observer doesn't write yet (#824 does), read on its own: the most Devout
+# Followers (42428) of Azil's own alive at one sample. Without it C5 has no reading of her kill (PM, 2026-12-25).
+KILL_LATER = {"azil": ("azil_followers_max",)}
 MECH_LATER = {name: "count|na" for names in KILL_LATER.values() for name in names}
 # C5's floors (the gate audit's stonecore-4): what each boss summons, seen in the kill pull.
-SUMMONS_SEEN = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_alive_max"}
+SUMMONS_SEEN = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_max"}
 RATE_FIELDS = frozenset({"deadband_s"})
 MECH = {name: kind for name, kind in RUN_FIELDS} | {
     name: ("rate|na" if name in RATE_FIELDS else "count|na") for names in KILL_FIELDS.values() for name in names}
