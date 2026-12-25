@@ -334,8 +334,6 @@ def test_an_export_that_differs_or_gives_no_number_is_none(tmp_path, monkeypatch
 
 @pytest.mark.model
 def test_tiny_train_step_and_onnx_export(tiny, pairs_set, tmp_path, events):  # noqa: F811
-    pytest.importorskip("onnx")
-    pytest.importorskip("onnxruntime")
     from leeroy_picker.train import encoded_scores
     trained = run(pairs_set, tiny, cfg=FAST)
     out = onnx_export.export(trained, tmp_path / "onnx", emit=events.emit)
