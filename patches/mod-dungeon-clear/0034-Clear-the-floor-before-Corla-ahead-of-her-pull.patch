@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:27:11 -0500
+Subject: [PATCH] Clear the floor before Corla ahead of her pull
+
+A room-aggro row for Corla, Herald of Twilight: the six Twilight Zealots
+on the floor before her, the patrol included, die before she is pulled.
+They came into her fight, killed there or drew the tank off her.
+
+Two new things a row can say. A spawn box takes a member by the place it
+spawned at, wherever it walks now, and leaves the pack of five beside the
+patrol's far end alone. A pick ring lets a member count at any distance,
+so the boss gate waits for the patrol, while the tank pulls it only 40 to
+80yd from her. RoomClearTimeout bounds the wait and logs the give-up. The
+row forces no drag, so nothing about her own fight changes.
+---
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   | 21 +++++
+ .../DungeonClear/Data/RoomAggroRegistry.h     | 29 ++++++
+ t/TestBlackrockCavernsRoom.cpp                | 94 ++++++++++++++++++-
+ 3 files changed, 142 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+index f20b537c..186c9e2f 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+@@ -336,6 +336,11 @@ namespace
+         // keeps walking, so a dragged mob that flees can still fetch him.
+         { 645, 39665, 81.0f, { 39978, 39980, 39982, 39985 }, false, 0.0f, 0.0f,
+           /*pullOutRadius*/ 8.0f, /*skirtRadius*/ 40.0f },
++
++        // Red: every value and every rule below is wrong on purpose.
++        { 645, 39679, 1.0f, { 50284, 39987, 39679 }, /*hasYBand*/ true, 0.0f, 0.0f, /*pullOutRadius*/ 1.0f,
++          /*skirtRadius*/ 1.0f, /*hasCampBox*/ true, 0.0f, 0.0f, 0.0f, 0.0f, false, 0.0f, /*hasSpawnBox*/ true,
++          565.0f, 590.0f, 890.0f, 935.0f, /*pickMinRadius*/ 40.0f, /*pickMaxRadius*/ 80.0f },
+     };
+ }
+ 
+@@ -368,6 +373,22 @@ bool RoomAggroRegistry::InRoomBand(RoomAggroBoss const& boss, float worldY)
+     return worldY > boss.minY && worldY < boss.maxY;
+ }
+ 
++bool RoomAggroRegistry::InSpawnBox(RoomAggroBoss const& boss, float spawnX, float spawnY)
++{
++    return boss.hasSpawnBox && (spawnX < boss.spawnMinX || spawnX > boss.spawnMaxX || spawnY < boss.spawnMinY ||
++                                spawnY > boss.spawnMaxY);
++}
++
++float RoomAggroRegistry::ExclusionRadius(RoomAggroBoss const& boss, float sphere)
++{
++    return boss.pullOutRadius > 0.0f ? sphere : 0.0f;
++}
++
++bool RoomAggroRegistry::MayPick(RoomAggroBoss const& boss, float distToBoss)
++{
++    return boss.pickMaxRadius > 0.0f && (distToBoss < boss.pickMinRadius || distToBoss > boss.pickMaxRadius);
++}
++
+ bool RoomAggroRegistry::InCampBox(RoomAggroBoss const& boss, float worldX, float worldY)
+ {
+     if (!boss.hasCampBox)
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+index c39f6d5a..d6202075 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+@@ -129,6 +129,23 @@ struct RoomAggroBoss
+     // sk-20261019-003633 was a wake there with 16-21 balcony mobs still alive to
+     // answer his CallForHelp. 0 (every other row) = no boss-side ordering.
+     float  bossSideLastRadius{0.0f};
++
++    // Optional absolute world-XY box a member must have SPAWNED in, wherever it walks
++    // now. For a room whose radius also holds packs of the same entry that never join.
++    // hasSpawnBox == false (every other row) asks nothing.
++    bool   hasSpawnBox{false};
++    float  spawnMinX{0.0f};
++    float  spawnMaxX{0.0f};
++    float  spawnMinY{0.0f};
++    float  spawnMaxY{0.0f};
++
++    // Optional ring (yd from the boss) a member is PULLED in. With it, a member counts
++    // as room trash at any distance up to `radius`, inside the boss's own sphere too, so
++    // the boss's pull waits for a patrol that is beside him or far away just then; the
++    // tank takes it once it is in the ring, and RoomClearTimeout bounds the wait.
++    // pickMaxRadius 0 (every other row): pulled wherever it counts.
++    float  pickMinRadius{0.0f};
++    float  pickMaxRadius{0.0f};
+ };
+ 
+ class RoomAggroRegistry
+@@ -158,6 +175,18 @@ public:
+     // unit-testable.
+     static bool InCampBox(RoomAggroBoss const& boss, float worldX, float worldY);
+ 
++    // True when a mob that spawned at (spawnX, spawnY) belongs to the room, or the boss
++    // has no spawn box. Inclusive bounds. Pure — unit-testable.
++    static bool InSpawnBox(RoomAggroBoss const& boss, float spawnX, float spawnY);
++
++    // The radius IsRoomTrash leaves out around the boss: the row's pullOutRadius, none
++    // with a pick ring, else `sphere` (his own aggro sphere). Pure — unit-testable.
++    static float ExclusionRadius(RoomAggroBoss const& boss, float sphere);
++
++    // May the tank pull a member `distToBoss` yards from the boss now, or is it to wait
++    // until it has walked into the pick ring? Pure — unit-testable.
++    static bool MayPick(RoomAggroBoss const& boss, float distToBoss);
++
+     // Pure geometric membership predicate for one candidate creature, factored
+     // out of DungeonClearRoomTrashValue so it can be tested without a live map.
+     // True when the candidate (entry `entry`, `distToBoss` yards from the live
+diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
+index df3a9509..6cb29290 100644
+--- a/t/TestBlackrockCavernsRoom.cpp
++++ b/t/TestBlackrockCavernsRoom.cpp
+@@ -5,6 +5,7 @@
+ #include <vector>
+ #include "gtest/gtest.h"
+ #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
+ 
+ namespace
+ {
+@@ -43,9 +44,98 @@ TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
+     EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 39708, 20.0f, room->pullOutRadius));  // Twilight Flame Caller
+ }
+ 
+-TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomogg)
++namespace
++{
++    constexpr uint32 Zealot = 39990;          // on the floor before Corla
++    constexpr uint32 KneelingZealot = 50284;  // in her beams: hitting one starts her fight
++    constexpr uint32 EvolvedZealot = 39987;
++
++    // The patrol's way takes it from 21.8 to 105.9yd from her; her own sphere is about 28yd.
++    constexpr float PatrolNearest = 21.8f;
++    constexpr float PatrolFarthest = 105.9f;
++    constexpr float HerSphere = 28.0f;
++}
++
++TEST(RoomAggroRegistryTest, CorlaWaitsForTheZealotsOnHerFloor)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    ASSERT_NE(room, nullptr);
++    EXPECT_TRUE(RoomAggroRegistry::IsMemberEntry(*room, Zealot));
++    EXPECT_FALSE(RoomAggroRegistry::IsMemberEntry(*room, KneelingZealot));
++    EXPECT_FALSE(RoomAggroRegistry::IsMemberEntry(*room, EvolvedZealot));
++    EXPECT_FALSE(RoomAggroRegistry::IsMemberEntry(*room, 39679));
++
++    // The six that came into her fight, by where they spawn: the pair in the middle, the patrol, the pair behind it.
++    EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 569.5f, 924.9f));
++    EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 576.4f, 924.8f));
++    EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 573.0f, 930.8f));
++    EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 573.1f, 920.0f));
++    EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 581.3f, 910.3f));
++    EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 579.9f, 896.7f));
++    // Not the pack of five beside the patrol's far end, nor the ones further back, upstairs or on the way there.
++    EXPECT_FALSE(RoomAggroRegistry::InSpawnBox(*room, 559.6f, 902.4f));
++    EXPECT_FALSE(RoomAggroRegistry::InSpawnBox(*room, 551.2f, 899.2f));
++    EXPECT_FALSE(RoomAggroRegistry::InSpawnBox(*room, 579.6f, 868.3f));
++    EXPECT_FALSE(RoomAggroRegistry::InSpawnBox(*room, 577.6f, 855.5f));
++    EXPECT_FALSE(RoomAggroRegistry::InSpawnBox(*room, 536.9f, 890.7f));
++}
++
++// Her pull waits wherever the patrol is just then: beside her it would come with her, far off it would come later.
++TEST(RoomAggroRegistryTest, CorlasPatrolCountsAllAlongItsWay)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    ASSERT_NE(room, nullptr);
++    float const leftOut = RoomAggroRegistry::ExclusionRadius(*room, HerSphere);
++    for (float dist : { PatrolNearest, HerSphere, 63.0f, 91.2f, PatrolFarthest })
++        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, Zealot, dist, leftOut)) << dist;
++}
++
++// It is taken only in the ring: not where the fight could wake her, nor beside the pack of five.
++TEST(RoomAggroRegistryTest, CorlasZealotsArePulledAwayFromHerAndFromThePackBehind)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    ASSERT_NE(room, nullptr);
++    EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 63.0f));  // the pair in the middle
++    EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 77.8f));  // the pair behind it, by the nearer one
++    EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 40.0f));
++    EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 80.0f));
++    EXPECT_FALSE(RoomAggroRegistry::MayPick(*room, 39.9f));
++    EXPECT_FALSE(RoomAggroRegistry::MayPick(*room, PatrolNearest));
++    EXPECT_FALSE(RoomAggroRegistry::MayPick(*room, 80.1f));
++    EXPECT_FALSE(RoomAggroRegistry::MayPick(*room, PatrolFarthest));
++}
++
++// She stands and is fought where she stands. Without a forced drag neither the camp beside a boss's round nor the wait
++// for him (DcBossRoundLive::Active) can come on for her, and a boss without a path walks no round.
++TEST(RoomAggroRegistryTest, CorlasRoomForcesNoDrag)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    ASSERT_NE(room, nullptr);
++    EXPECT_FLOAT_EQ(room->pullOutRadius, 0.0f);
++    EXPECT_FLOAT_EQ(room->skirtRadius, 0.0f);
++    EXPECT_FALSE(room->hasYBand);
++    EXPECT_FALSE(room->hasCampBox);
++    EXPECT_FALSE(DcBossRound::Walks({}));
++}
++
++TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
++{
++    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(645, 39665);
++    RoomAggroBoss const* mograine = RoomAggroRegistry::Find(189, 3976);
++    ASSERT_NE(romogg, nullptr);
++    ASSERT_NE(mograine, nullptr);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::ExclusionRadius(*romogg, HerSphere), 8.0f);
++    EXPECT_FLOAT_EQ(RoomAggroRegistry::ExclusionRadius(*mograine, HerSphere), HerSphere);
++    for (RoomAggroBoss const* room : { romogg, mograine })
++    {
++        EXPECT_TRUE(RoomAggroRegistry::InSpawnBox(*room, 0.0f, 0.0f));
++        EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 0.0f));
++        EXPECT_TRUE(RoomAggroRegistry::MayPick(*room, 500.0f));
++    }
++}
++
++TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomoggAndCorla)
+ {
+-    EXPECT_EQ(RoomAggroRegistry::Find(645, 39679), nullptr);  // Corla
+     EXPECT_EQ(RoomAggroRegistry::Find(645, 39698), nullptr);  // Karsh Steelbender
+     EXPECT_EQ(RoomAggroRegistry::Find(645, 39700), nullptr);  // Beauty
+     EXPECT_EQ(RoomAggroRegistry::Find(645, 39705), nullptr);  // Ascendant Lord Obsidius
