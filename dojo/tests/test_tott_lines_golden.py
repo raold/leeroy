@@ -18,7 +18,10 @@ TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FI
         # How each pull ended, for reading a lost one: the judge reads none of it, so its fields stand here.
         "end": ("dojo_tott_end", {"instance": "count", "pull": "count", "boss": "boss",
                                   "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count",
-                                  "boss_pct": "rate|na", "alive": "count|na"})}
+                                  "boss_pct": "rate|na", "alive": "count|na"}),
+        # A mob's fight with the party, for reading a short try: no judge reads it either.
+        "trash": ("dojo_tott_trash", {"instance": "count", "event": ("join", "died", "left"), "entry": "count",
+                                      "spawn": "count", "ms": "count"})}
 
 
 def load_cases():
