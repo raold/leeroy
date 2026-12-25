@@ -40,12 +40,19 @@ def running() -> str:
     changed, head = _git("status", "--porcelain", "--untracked-files=normal"), _git("rev-parse", "HEAD")
     if changed is None or head is None:
         raise LayoutError(f"{TREE} is no git checkout, so no report could name the commit that judges")
+    if _git("rev-parse", "--show-prefix"):  # git may ignore the copy, and then its changes are nowhere to be seen
+        raise LayoutError(f"{TREE} lies inside another checkout, so no report could name the commit that judges")
     return head + DIRTY * bool(changed)
 
 
 def _trees(commit: str) -> dict[str, str]:
     """Each top folder and file of a commit with its git object."""
     return {name: found for found, name in (line.split("\t") for line in _git("ls-tree", commit).splitlines())}
+
+
+def _main() -> list[str]:
+    """Main's own commits as last fetched: those inside a pull request are not among them."""
+    return (_git("rev-list", "--first-parent", "refs/remotes/origin/main") or "").splitlines()
 
 
 def judge(build: str) -> str:
@@ -58,13 +65,14 @@ def judge(build: str) -> str:
         return build
     if not (said := JUDGE.search(_git("log", "-1", "--format=%B", head))):
         raise LayoutError(f"{TREE} at {head[:8]} is neither the build's {build[:8]} nor its tree with the dojo/ of a "
-                          'main commit, named in a line "Judge: <commit>" (dojo/README.md)')
+                          'main commit, named in a line "Judge: <commit>" by all 40 digits (dojo/README.md)')
     main = said[1]
     for commit in (build, main):
         if _git("cat-file", "-e", f"{commit}^{{commit}}") is None:
             raise LayoutError(f"{TREE} does not hold {commit[:8]}: fetch it first")
-    if _git("merge-base", "--is-ancestor", main, "refs/remotes/origin/main") is None:
-        raise LayoutError(f"the judge's commit {main[:8]} is not on origin/main as last fetched")
+    if main not in _main():
+        raise LayoutError(f"the judge's commit {main[:8]} is not on origin/main's own line as last fetched; a commit "
+                          "inside a pull request is not either, its merge is")
     if _git("merge-base", "--is-ancestor", build, main) is None:
         raise LayoutError(f"the judge's commit {main[:8]} does not follow the build's {build[:8]}")
     here, wanted = _trees(head), dict(_trees(build), dojo=_trees(main).get("dojo"))
@@ -83,26 +91,28 @@ def named(build: str) -> str:
 
 
 def merges(build: str, judged: str) -> list[dict] | None:
-    """What main merged after the build up to the commit that judges it that changed both the Python and the binary's
-    side, the oldest first: there the judge may expect lines the build's binary never writes, which nothing else shows,
-    so a person reads each (PM, 2026-12-24). None if this checkout cannot tell."""
+    """What main merged after the build up to the commit that judges it that changed the binary's side, the oldest
+    first, and whether it changed the Python too (`sides`): from there on the judge may expect lines the build's binary
+    never writes, at once or by a later merge, which nothing else shows, so a person reads each (PM, 2026-12-24). None
+    if this checkout cannot tell, as for a commit that is neither the build's nor main's own."""
     judged = judged.removesuffix(DIRTY)
-    if _git("merge-base", "--is-ancestor", build, judged) is None:
+    if judged != build and judged not in _main() or _git("merge-base", "--is-ancestor", build, judged) is None:
         return None
-    log = _git("-c", "core.quotePath=off", "log", "--first-parent", "-m", "--name-only", "--no-renames", "--reverse",
-               "--format=%x01%H%x00%s%x00%b%x00", f"{build}..{judged}")
+    log = _git("-c", "core.quotePath=off", "log", "--first-parent", "--diff-merges=first-parent", "--name-only",
+               "--no-renames", "--reverse", "--format=%x01%H%x00%s%x00%b%x00", f"{build}..{judged}")
     found = []
     for entry in log.split("\x01")[1:]:
         commit, subject, body, names = entry.split("\0")
         changed = names.split("\n")
-        if not any(name.startswith(PYTHON) for name in changed) or not any(name.startswith(NATIVE) for name in changed):
+        if not any(name.startswith(NATIVE) for name in changed):
             continue
+        sides = "both" if any(name.startswith(PYTHON) for name in changed) else "binary only"
         number, title = None, subject
         if request := re.match(r"Merge pull request #(\d+) from ", subject):
             number, title = request[1], body.strip().split("\n")[0] or subject
         elif request := re.fullmatch(r"(.*) \(#(\d+)\)", subject):
             title, number = request.groups()
-        found.append(dict(number=number and int(number), commit=commit, title=title))
+        found.append(dict(number=number and int(number), commit=commit, title=title, sides=sides))
     return found
 
 

@@ -2592,16 +2592,19 @@ up nothing. A judge's checkout is the build commit's tree with only `dojo/` from
 git worktree add --detach <dir> <build commit> && cd <dir>
 git rm -rq dojo && git checkout <main commit> -- dojo && git commit -qm "Judge: <main commit>"
 ```
-Run every command from there; the layout's `source` stays where it was built. The realm refuses it unless that commit is
-on `origin/main` as last fetched and follows the build's, `dojo/` is that commit's, everything else is the build's and
-nothing is uncommitted. All stimuli run again from it, and its sets start only on the configs, the layout (with its
-overlay) and the rows that every stimulus run of the build had; anything else takes a new build. The report names both
-commits in its `source`, and `judged_by` is the commit that judged it, by `--judge` later too (there with `-dirty` after
-a checkout's own commit if it held changes). What the build's scripts and the layout give is read from the layout's
-`source`. What the Python expects of the binary's lines isn't checked. So the stimuli's and the sets' reports list, in
-`merges`, each merge between the two commits that changed both `dojo/leeroy_dojo` and `modules/`, `patches/` or
-`scripts/dojo` (its number, commit and title; `null` when the checkout cannot tell), and before such sets a person writes
-of each why the lines still mean the same.
+Name the main commit by all 40 digits. Run every command from that checkout's `dojo/`, not from its root, where a venv's
+editable install may bring another checkout's Python; the layout's `source` stays where it was built. The realm refuses
+it unless that commit is on `origin/main`'s own line as last fetched (a merge, not a commit inside its pull request) and
+follows the build's, `dojo/` is that commit's, everything else is the build's and nothing is uncommitted. All stimuli
+run again from it, and its sets start only on the configs, the layout (with its overlay) and the rows that every
+stimulus run of the build had; anything else takes a new build. The report names both commits in its `source`, and
+`judged_by` is the commit that judged it, by `--judge` later too (there with `-dirty` after a checkout's own commit if
+it held changes). What the build's scripts and the layout give is read from the layout's `source`. What the Python
+expects of the binary's lines isn't checked. So the stimuli's and the sets' reports list, in `merges`, each merge
+between the two commits that changed `modules/`, `patches/` or `scripts/dojo` (its number, commit and title, and in
+`sides` whether it changed `dojo/leeroy_dojo` as well, `both`, or not, `binary only`; `null` when the checkout cannot
+tell, or when the commit that judges is neither the build's nor main's own), and before such sets a person writes of
+each why the lines still mean the same.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
