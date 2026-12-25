@@ -1134,11 +1134,12 @@ def _left(table: Sets, state: dict) -> dict[str, int]:
 def _out_of_date(layout, table: Sets, out: Path) -> str:
     """What a refused judgment says of the report.json it leaves: that it is out of date, if the guard's file has a void
     it does not list, or leaves that open and the report does not say so, if the stimulus run it names is void, or if a
-    stimulus run of its build has a failing line it does not list."""
+    stimulus run of its build has a failing line it does not count: it lacks it, or took the run for a void one."""
     said = _said(out, "report.json", lambda r: dict(
         plans=[v["plan"] for v in r.get("voids", [])], error=r.get("void_error"),
         stimuli=str(r.get("stimuli_report")), source=r.get("source"),
-        failing={(a["folder"], gate) for a in r.get("attempts") or [] for gate in a.get("failing") or ()}))
+        failing={(a["folder"], gate) for a in r.get("attempts") or [] if not (a.get("voids") or a.get("void_error"))
+                 for gate in a.get("failing") or ()}))
     if "unread" in said:
         return ""
     why = []
@@ -1157,7 +1158,7 @@ def _out_of_date(layout, table: Sets, out: Path) -> str:
         why.append(str(error))
     if new := [f"{folder}: {gate} ({detail})" for gate, by in failing(layout, table, said["source"]).items()
                for folder, detail in by.items() if (folder, gate) not in said["failing"]]:
-        why.append(f"failing stimulus lines not in it: {', '.join(new)}")
+        why.append(f"failing stimulus lines it does not count: {', '.join(new)}")
     return f". The report.json on disk is out of date; {'; '.join(why)}" if why else ""
 
 
