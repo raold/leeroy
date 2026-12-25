@@ -90,6 +90,8 @@ jobs:
         run: python3 scripts/tests/test_flaky_report.py
       - name: suite table self-test (temporary repositories only)
         run: python3 scripts/tests/test_ci_suites.py
+      - name: dojo syntax check self-test (fake compiler only)
+        run: python3 scripts/tests/test_ci_dojo_syntax.py
 
   secrets:
     runs-on: ubuntu-latest
