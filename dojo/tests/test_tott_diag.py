@@ -509,15 +509,18 @@ class AfterReleaseTest(unittest.TestCase):
                     self.assertEqual(result["windows"][0]["freed_target"]["on"], {NAMES[bot]: 2})
 
     def test_until_its_second_tick_a_bot_may_still_be_on_it(self):
+        """Allowed, and told: many such samples mean that its second tick came late."""
         others = ticks(TANK, HEALER, MAGE)
-        for name, then in {"no tick yet": look(bot=ROGUE, ctarget=MAGE, victim=MAGE) + ticks(*NAMES) + look(),
-                           "one tick": others + ticks(ROGUE, times=1) + look(bot=ROGUE, ctarget=MAGE) + ticks(ROGUE)
-                           + look()}.items():
+        for name, then, before in (
+                ("no tick yet", look(bot=ROGUE, ctarget=MAGE, victim=MAGE) + ticks(*NAMES) + look(), 1),
+                ("one tick", others + ticks(ROGUE, times=1) + look(bot=ROGUE, ctarget=MAGE) * 3 + ticks(ROGUE)
+                 + look(), 3)):
             with self.subTest(name=name):
                 result = self.freed(then)
                 self.assertIs(result["accepted"], True)
                 self.assertEqual(result["windows"][0]["freed_target"],
-                                 dict(read=["Dojodpsd", "Dojohealb", "Dojotank"], unread=[], on={}))
+                                 dict(read=["Dojodpsd", "Dojohealb", "Dojotank"], unread=[], on={},
+                                      before={"Dojodpsd": before}))
 
     def test_only_free_bots_count_and_only_until_the_member_s_reading(self):
         """An enslaved bot's target is Ghur'sha's doing, and the 15 s end with the member's own line."""
