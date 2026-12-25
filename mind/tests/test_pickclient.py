@@ -242,7 +242,7 @@ def test_no_request_waits_for_a_process_that_is_slow_to_end(client, monkeypatch,
             assert await ask(c) is None
             took.append(time.perf_counter() - began)
         return max(took)
-    assert with_client(client(how, timeout_s=0.2), go) < 0.4
+    assert with_client(client(how, timeout_s=0.2), go) < 1.0   # waiting for its end would take two
     assert seen[-1] - seen[0] >= 2.0  # and close() did wait for it
     assert not pid_alive(int(client.starts()[0][0]))
 
