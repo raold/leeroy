@@ -1591,9 +1591,10 @@ runs, some bars that passed or failed then give `no data` now, for want of field
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
 bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 13 yd 2D since 0109 (`Dojo::Brc::BotDangerYards`, which
 `test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so `run_bots` and `stuck_bots` compare with
-`in_danger`, not with `in_reach`. It has moved twice, so the three counts of two runs compare only at the same zone. The
-`dojo_brc_skull` and `dojo_brc_romogg` lines carry it as `danger_yd=13`; without that field they counted to 17 yd (round
-2 on, PM ruling 2026-12-23) or to 16 (rounds 0 and 1). Both moves were registered before any run with them.
+`in_danger`, not with `in_reach`. It has moved twice, so the three counts of two runs compare only at the same zone; the
+diagnosis's report shows it for each try and says so when two tries differ. The `dojo_brc_skull` and
+`dojo_brc_romogg` lines carry it as `danger_yd=13`; without that field they counted to 17 yd (round 2 on, PM ruling
+2026-12-23) or to 16 (rounds 0 and 1). Both moves were registered before any run with them.
 Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
 `Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`, and since 0109 why the others were
 refused (`no_path`, `lava`, `level`, `short`), how far from him the bot stood (`from_yd`), the spot it chose (`to`,

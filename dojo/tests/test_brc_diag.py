@@ -583,6 +583,25 @@ class ReadTest(unittest.TestCase):
                 self.assertEqual(read(boss).shown.get("avoidable"), want)
         self.assertEqual(read("beauty").shown.get("counted"), dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2))
 
+    def test_the_zone_rom_ogg_s_bots_were_counted_in_is_shown_and_two_zones_are_never_compared(self):
+        def told(*found):
+            boss = brc_diag.boss_report(PARTS["romogg"], list(found))
+            return brc_diag.text(dict(diagnosis="d", out="o", finished=True, left=[], sets_wait="no", waits_for=[],
+                                      open=[], voids=[], faults_first=[], follower=None, follower_before=[],
+                                      bosses=[boss]))
+
+        now = read("romogg")
+        before = read("romogg", [line.replace(" danger_yd=13", "") for line in pull_lines("romogg", 77)], seed=2)
+        unread = read("romogg", [line for line in pull_lines("romogg", 77) if "dojo_brc_romogg" not in line], seed=3)
+        self.assertEqual([t.shown["counted"].get("danger_yd", "-") for t in (now, before)], [13, None])
+        self.assertIn("run_bots 1, stuck_bots 2, danger_yd 13", told(now))
+        self.assertIn("  run_bots and stuck_bots count the bots in his danger zone, and that differs: 13 yd in seed 1, "
+                      "not on the line in seed 2 (17 yd, or 16 in rounds 0 and 1). They compare only where it is the "
+                      "same.\n", told(now, before))
+        for found in ((now,), (before,), (now, unread)):
+            with self.subTest(seeds=[t.seed for t in found]):
+                self.assertNotIn("danger zone", told(*found))
+
     def test_a_normal_wipe_is_a_lost_pull_and_never_a_fault(self):
         for boss in FIVE:
             with self.subTest(boss=boss):

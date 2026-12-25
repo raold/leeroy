@@ -1,4 +1,4 @@
-From 80793bd48def90a62bf2b7cc18d0bf4d4e8bc3d9 Mon Sep 17 00:00:00 2001
+From c2a4680dda0e1c284446ff0fe69c6130297284f6 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 02:02:51 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep the bots off Corla's kneeling zealots
@@ -17,10 +17,10 @@ Subject: [PATCH] fix(Dungeon/BRC): Keep the bots off Corla's kneeling zealots
  10 files changed, 67 insertions(+), 3 deletions(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index a1e631fb..69eaacd7 100644
+index 19813204..02aa9a95 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
-@@ -540,6 +540,10 @@ Playerbots.BrcSkullcrackerKeepRunning = 1
+@@ -541,6 +541,10 @@ Playerbots.BrcSkullcrackerKeepRunning = 1
  # stop at 14 yd when its way to 17 yd and more takes longer. 0 takes the shortest way to 17 yd or more.
  Playerbots.BrcSkullcrackerQuickestWay = 1
  
@@ -159,10 +159,10 @@ index e274372f..dc3a08c9 100644
      static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
      static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 283b959c..0c602461 100644
+index 85d2b529..6c5fe481 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -485,6 +485,17 @@ bool BrcBeautySpreadTrigger::IsActive() { return BrcBeautyCrowded(bot); }
+@@ -487,6 +487,17 @@ bool BrcBeautySpreadTrigger::IsActive() { return BrcBeautyCrowded(bot); }
  
  bool BrcObsidiusShadowTrigger::IsActive() { return BrcShadowOnBot(bot); }
  
@@ -181,10 +181,10 @@ index 283b959c..0c602461 100644
  {
      Unit* chain = BrcChainToShoot(bot);
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 4e0ab028..29d7db38 100644
+index f701607c..d6422963 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
-@@ -85,6 +85,9 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
+@@ -90,6 +90,9 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
  // Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
  // moved when it was given.
  void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
@@ -194,7 +194,7 @@ index 4e0ab028..29d7db38 100644
  // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
  bool BrcBeamMove(Player* bot, Position& to);
  // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
-@@ -129,6 +132,14 @@ public:
+@@ -134,6 +137,14 @@ public:
      bool IsActive() override;
  };
  
