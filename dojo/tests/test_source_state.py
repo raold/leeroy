@@ -85,6 +85,7 @@ $cases = ConvertFrom-Json -InputObject $A -AsHashtable
         for line in (r"\$fields = 'ProcessId', 'ParentProcessId', 'Name', 'ExecutablePath'",
                      r"        \$procs = @\(Get-CimInstance Win32_Process -Property \$fields -ErrorAction Stop\)",
                      r"\$previous = Get-DojoTrustedReceipt \$build", r"\$cleanFirst = \$null -eq \$previous",
+                     r"\$cleanArg = if \(\$cleanFirst\) \{ ' --clean-first' \} else \{ '' \}",
                      r"\$ran = Get-DojoCompilers @\(\$compilers\)",
                      r"\$record = Get-DojoCompilerRecord \$ran \$previous",
                      r"foreach \(\$one in Get-DojoCompilerProblems \$peak \$ran\) \{ \$problems\.Add\(\$one\) \}",
@@ -92,7 +93,27 @@ $cases = ConvertFrom-Json -InputObject $A -AsHashtable
             with self.subTest(line=line):
                 self.assertRegex(build, rf"\n{line}\n")
         self.assertRegex(build, r"Name -eq 'cl\.exe'\) \{[^}]*\$compilers\.Add\(\$c\.ExecutablePath\)")
-        self.assertRegex(build[build.index("$child.WaitForExit()"):], r"Get-DojoIgnoredProblems \$DojoLayout\.roots\b")
+        self.assertIn(" --config RelWithDebInfo$cleanArg -- ", build)
+
+    def test_the_build_asks_for_ignored_files_before_it_starts_and_when_it_is_done(self):
+        """Second look at #831, N2 and N5. Before it, about every root of the layout, or a file only the second question
+        reaches would cost a clean build each time. What it finds afterwards is a problem in the receipt."""
+        build = (HELPER.parent / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn("""
+$hidden = @((Get-DojoIgnoredProblems $DojoLayout.roots).Values | Where-Object { $_ })
+if ($hidden.Count -gt 0) { Stop-DojoBuild ($hidden -join '; ') }
+""", build[:build.index("state = 'building'")])
+        self.assertIn("""
+$ignored = Get-DojoIgnoredProblems $DojoLayout.roots
+foreach ($name in $ignored.Keys) { if ($ignored[$name]) { $problems.Add($ignored[$name]) } }
+""", build[build.index("$child.WaitForExit()"):build.index("$receipt = ")])
+
+    def test_a_build_stays_pending_until_it_is_verified(self):
+        """Second look at #831, N3: the next one trusts no objects while the pending file is there."""
+        build = (HELPER.parent / "build.ps1").read_text(encoding="utf-8")
+        removed = "Remove-Item -LiteralPath $pending"
+        self.assertEqual(build.count(removed), 1)
+        self.assertIn(f"\n{removed}\n", build[build.index('    Stop-DojoBuild "not verified; '):])
 
     def test_dirty_build_then_revert_cannot_borrow_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -142,6 +163,14 @@ $receipt = @{ clean_revisions=$clean; exit_code=0; problems=@(); artifacts=@{
 $receipt | ConvertTo-Json -Depth 5 | Set-Content "$build/dojo-build.json"
 Check (Test-DojoTrustedBuild $build) 'rejected attested prior build'
 Check ((Get-DojoTrustedReceipt $build).exit_code -eq 0) 'attested prior build without its receipt'
+foreach ($fault in @(@{ exit_code=1 }, @{ problems=@('a compiler without a name') })) {
+    $bad = $receipt.Clone()
+    foreach ($key in $fault.Keys) { $bad[$key] = $fault[$key] }
+    $bad | ConvertTo-Json -Depth 5 | Set-Content "$build/dojo-build.json"
+    Check (-not (Test-DojoTrustedBuild $build)) "trusted a receipt with $($fault.Keys)"
+}
+$receipt | ConvertTo-Json -Depth 5 | Set-Content "$build/dojo-build.json"
+Check (Test-DojoTrustedBuild $build) 'rejected attested prior build once it was back'
 Set-Content "$build/dojo-build.pending.json" '{}'
 Check (-not (Test-DojoTrustedBuild $build)) 'trusted interrupted build after source revert'
 Remove-Item -LiteralPath "$build/dojo-build.pending.json"

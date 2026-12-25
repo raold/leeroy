@@ -501,7 +501,8 @@ class PreflightTest(unittest.TestCase):
                                      (self.source, "modules/mod-dojo/tests/hidden-clone", False),
                                      (self.core, "src/hidden-clone", True), (self.pb, "src/hidden-clone", True),
                                      (self.source, "modules/hidden-clone", True),
-                                     (self.source, "modules/mod-dojo/src/hidden-clone", True)):
+                                     (self.source, "modules/mod-dojo/src/hidden-clone", True),
+                                     (self.source, "modules/hidden-module/data", True)):  # its sql/ is the updater's
             name = {self.core: "core", self.pb: "playerbots", self.source: "source"}[root]
             (root / place).parent.mkdir(parents=True, exist_ok=True)
             with self.subTest(root=name, place=place), self.ignored(**{name: ()}), self.moved(made, root / place):
@@ -542,6 +543,33 @@ class PreflightTest(unittest.TestCase):
                     unlink_dir(link)
                 self.assertEqual("source root's modules/mod-leeroy" in self.failures(report).get(
                     "module mod-leeroy", ""), refused, output)
+
+    def test_rejects_the_layout_s_own_modules_linked_into_such_a_place(self):
+        """A copy inside the right checkout is not that checkout (second look at #831, N4)."""
+        clear = self.tmp / "dc"
+        if not clear.exists():
+            make_repo(clear, {"README.md": "dungeon-clear\n"})
+        layout = self.changed(modules=["mod-playerbots", "mod-dojo", "mod-dungeon-clear"],
+                              roots__dungeonclear=clear.as_posix())
+        for name, home, place, root in (
+                ("mod-playerbots", self.pb, self.pb / "tmp/copy", "the playerbots root"),
+                ("mod-dungeon-clear", None, clear / "tmp/copy", "the dungeonclear root"),
+                ("mod-dojo", self.dojo_module, self.dojo_module / "tests/hidden-copy",
+                 "the source root's modules/mod-dojo")):
+            link = self.core / "modules" / name
+            with self.subTest(name=name), self.ignored(core=(), playerbots=(), source=(), dungeonclear=()), \
+                    self.with_file(place / "src/any.cpp", "x\n"):
+                if home:
+                    unlink_dir(link)
+                link_dir(place, link)
+                try:
+                    code, report, output = self.run_preflight(layout)
+                finally:
+                    unlink_dir(link)
+                    if home:
+                        link_dir(home, link)
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"copy, not {root}", self.failures(report).get(f"module {name}", ""), output)
 
     def test_rejects_a_module_folder_that_is_no_link(self):
         """The build would compile it, the core ignores it, and no checkout's commit names it. Git lists a clone by its
