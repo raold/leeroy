@@ -1,6 +1,6 @@
-From b9826e67701d345fda4d0fd9f5340c193cdf9478 Mon Sep 17 00:00:00 2001
+From 792bd844fd04770ab6fa0bad814beb538568dc8f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 23:03:00 -0500
+Date: Thu, 24 Dec 2026 23:04:33 -0500
 Subject: [PATCH] fix(Portals): Walk on to the portal the master went through
 
 A bot walked to its master's portal once and used it once. Its own box
@@ -12,45 +12,54 @@ the Temple of the Jade Serpent in three dojo runs.
 The portal is now remembered in PendingPortal.h until the bot is through:
 - The core's own check says whether the bot stands in the trigger, asked
   as HandleAreaTriggerOpcode asks. The module's own copy is gone.
-- A walk that stopped is sent again, at most once a second and not in
-  combat. While the bot walks there, following doesn't turn it round.
+- A walking bot looks again after a second, not only when it should have
+  arrived. A walk that stopped is sent again, at most once a second and
+  not in combat. Out of combat, following doesn't turn the bot round,
+  neither on the way nor between two tries.
 - A refused bot tries again after 5 s, three times in all.
-- It ends when the bot is through, after the third refusal, when the
-  master comes back to the bot's map, or 30 s after the bot should have
-  arrived, 3 minutes after the start at the latest. The reason is logged
-  at debug level.
+- It ends when the bot is through, after the third refusal, or 30 s after
+  the bot should have arrived, 3 minutes after the start at the latest.
+- For a portal to another map it also ends when the master is on the bot's
+  map 2 s after the start or later: the core refused him, or he came back.
+- A trigger that leads nearer to the bot than it is itself ends it as well,
+  and is not walked to: the master comes back to the bot.
 - It also ends when the bot has reached another map in some other way.
+- Every end has its reason at debug level.
 - Meanwhile a bot out of combat neither eats nor drinks. That check reads
   the time itself, so no bot is left unable to drink.
 - The bot greets once it is through, not when it tries.
+
+Of the area triggers its master crosses before the bot looks again, one
+waits for it. That is now the newest portal: a trigger that teleports
+nobody no longer takes its place.
 
 The "teleport" command keeps its own memory of the portal, as before: also
 after the third refusal or the deadline, until the bot is through or a
 newer portal replaces it.
 ---
- src/Ai/Base/Actions/AreaTriggerAction.cpp  |  95 +++++--
+ src/Ai/Base/Actions/AreaTriggerAction.cpp  | 112 ++++++--
  src/Ai/Base/Actions/AreaTriggerAction.h    |  26 +-
  src/Ai/Base/Actions/FoodActions.cpp        |  13 +
- src/Ai/Base/Actions/TeleportAction.cpp     |   2 +
+ src/Ai/Base/Actions/TeleportAction.cpp     |   7 +
  src/Ai/Base/Actions/UseItemAction.h        |   2 +
  src/Ai/Base/Trigger/WithinAreaTrigger.cpp  |  61 +----
  src/Ai/Base/Trigger/WithinAreaTrigger.h    |   5 -
- src/Ai/Base/Trigger/WorldPacketTrigger.cpp |  10 +
- src/Ai/Base/Trigger/WorldPacketTrigger.h   |  11 +
- src/Ai/Base/Util/PendingPortal.h           | 130 +++++++++
+ src/Ai/Base/Trigger/WorldPacketTrigger.cpp |  26 ++
+ src/Ai/Base/Trigger/WorldPacketTrigger.h   |  15 ++
+ src/Ai/Base/Util/PendingPortal.h           | 129 +++++++++
  src/Ai/Base/Value/LastMovementValue.cpp    |   2 +
  src/Ai/Base/Value/LastMovementValue.h      |   5 +-
  src/Ai/Base/WorldPacketTriggerContext.h    |   2 +-
  tests/pending_portal_test.cpp              | 290 +++++++++++++++++++++
- 14 files changed, 557 insertions(+), 97 deletions(-)
+ 14 files changed, 598 insertions(+), 97 deletions(-)
  create mode 100644 src/Ai/Base/Util/PendingPortal.h
  create mode 100644 tests/pending_portal_test.cpp
 
 diff --git a/src/Ai/Base/Actions/AreaTriggerAction.cpp b/src/Ai/Base/Actions/AreaTriggerAction.cpp
-index 668f1ff0..35a6c412 100644
+index 668f1ff0..b0c28ab4 100644
 --- a/src/Ai/Base/Actions/AreaTriggerAction.cpp
 +++ b/src/Ai/Base/Actions/AreaTriggerAction.cpp
-@@ -11,6 +11,34 @@
+@@ -11,6 +11,36 @@
  #include "Playerbots.h"
  #include "Transport.h"
  
@@ -58,7 +67,8 @@ index 668f1ff0..35a6c412 100644
 +
 +void LogPortalEnd(Player* bot, uint32 triggerId, PendingPortal const& portal)
 +{
-+    LOG_DEBUG("playerbots", "Bot {} is done with portal {}: {}", bot->GetGUID().GetCounter(), triggerId, portal.Reason());
++    LOG_DEBUG("playerbots", "Bot {} is done with portal {}: {}", bot->GetGUID().GetCounter(), triggerId,
++        portal.Reason());
 +}
 +
 +uint32 PortalAction::WalkTo(AreaTrigger const* at)
@@ -78,14 +88,15 @@ index 668f1ff0..35a6c412 100644
 +    // In this order the longest is also taken for the NaN of no distance at no speed.
 +    float const travelMs = std::min(float(PendingPortal::LongestMs),
 +        IN_MILLISECONDS * bot->GetDistance(at->x, at->y, at->z) / bot->GetSpeed(MOVE_RUN));
-+    botAI->SetNextCheckDelay(uint32(travelMs) + sPlayerbotAIConfig.ReactDelay);
++    // A bot asleep for the whole way would not hear that its master is back.
++    botAI->SetNextCheckDelay(std::min(uint32(travelMs), PendingPortal::WalkEveryMs) + sPlayerbotAIConfig.ReactDelay);
 +    return uint32(travelMs);
 +}
 +
  bool ReachAreaTriggerAction::Execute(Event event)
  {
      if (IsSelfBot(bot))  // SelfBots reach their own area triggers through the client.
-@@ -25,7 +53,8 @@ bool ReachAreaTriggerAction::Execute(Event event)
+@@ -25,7 +55,8 @@ bool ReachAreaTriggerAction::Execute(Event event)
      if (!at)
          return false;
  
@@ -95,7 +106,27 @@ index 668f1ff0..35a6c412 100644
      {
          WorldPacket p1(CMSG_AREATRIGGER);
          p1 << triggerId;
-@@ -42,21 +71,12 @@ bool ReachAreaTriggerAction::Execute(Event event)
+@@ -35,28 +66,33 @@ bool ReachAreaTriggerAction::Execute(Event event)
+         return true;
+     }
+ 
+-    if (bot->GetMapId() != at->map)
++    LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
++    bool const here = bot->GetMapId() == at->map;
++    // It leads to the bot, not away from it: its master comes back.
++    bool const back = target->target_mapId == bot->GetMapId() &&
++        (!here || bot->GetDistance(target->target_X, target->target_Y, target->target_Z) <
++                      bot->GetDistance(at->x, at->y, at->z));
++    if (uint32 const pending = back ? movement.portal.Trigger() : 0)
++    {
++        movement.portal.Finish(PendingPortal::End::MasterHere);
++        LogPortalEnd(bot, pending, movement.portal);
++    }
++
++    if (!here)
+     {
+         botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+             "area_trigger_follow_too_far_error", "I won't follow: too far away", {}));
          return true;
      }
  
@@ -107,12 +138,13 @@ index 668f1ff0..35a6c412 100644
 -        /*orientation*/ 0.0f,       // keep current orientation of bot
 -        /*generatePath*/ true,      // true => terrain path (2d mmap); false => straight spline (3d vmap)
 -        /*forceDestination*/ false);
--
++    movement.lastAreaTrigger = triggerId;
++    if (back)
++        return true;
+ 
 -    float distance = bot->GetDistance(at->x, at->y, at->z);
 -    float delay = IN_MILLISECONDS * distance / bot->GetSpeed(MOVE_RUN) + sPlayerbotAIConfig.ReactDelay;
 +    uint32 const travelMs = WalkTo(at);
-+    LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
-+    movement.lastAreaTrigger = triggerId;
 +    movement.portal.Start(triggerId, getMSTime(), travelMs, target->target_mapId != at->map);
      botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
          "area_trigger_wait_for_me", "Wait for me", {}));
@@ -121,7 +153,7 @@ index 668f1ff0..35a6c412 100644
  
      return true;
  }
-@@ -64,23 +84,44 @@ bool ReachAreaTriggerAction::Execute(Event event)
+@@ -64,23 +100,45 @@ bool ReachAreaTriggerAction::Execute(Event event)
  bool AreaTriggerAction::Execute(Event /*event*/)
  {
      LastMovement& movement = context->GetValue<LastMovement&>("last area trigger")->Get();
@@ -133,9 +165,10 @@ index 668f1ff0..35a6c412 100644
 +    PendingPortal& portal = movement.portal;
 +    uint32 const triggerId = portal.Trigger();
 +    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(triggerId);
-+    if (!at || bot->GetMapId() != at->map)  // the bot left that map another way
++    if (!at || bot->GetMapId() != at->map)
 +    {
-+        portal.Clear();
++        portal.Finish(PendingPortal::End::OtherMap);
++        LogPortalEnd(bot, triggerId, portal);
          return false;
 +    }
  
@@ -180,7 +213,7 @@ index 668f1ff0..35a6c412 100644
 +    return step != PendingPortal::Step::None && step != PendingPortal::Step::Forget;
  }
 diff --git a/src/Ai/Base/Actions/AreaTriggerAction.h b/src/Ai/Base/Actions/AreaTriggerAction.h
-index ec50cb39..e24d4eb0 100644
+index ec50cb39..19665b97 100644
 --- a/src/Ai/Base/Actions/AreaTriggerAction.h
 +++ b/src/Ai/Base/Actions/AreaTriggerAction.h
 @@ -11,18 +11,36 @@
@@ -200,7 +233,7 @@ index ec50cb39..e24d4eb0 100644
 +    PortalAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
 +
 +protected:
-+    // To the trigger's centre, on its feet; the bot thinks again when it should be there.
++    // To the trigger's centre, on its feet; the bot thinks again within a second, or when it should be there.
 +    // Returns the travel time in ms.
 +    uint32 WalkTo(AreaTrigger const* at);
 +};
@@ -270,15 +303,27 @@ index 85620878..d2dcbbfa 100644
  }
  
 diff --git a/src/Ai/Base/Actions/TeleportAction.cpp b/src/Ai/Base/Actions/TeleportAction.cpp
-index c1efb7f1..beca1903 100644
+index c1efb7f1..79085844 100644
 --- a/src/Ai/Base/Actions/TeleportAction.cpp
 +++ b/src/Ai/Base/Actions/TeleportAction.cpp
-@@ -105,6 +105,8 @@ bool TeleportAction::Execute(Event /*event*/)
+@@ -6,6 +6,7 @@
+ 
+ #include "TeleportAction.h"
+ #include "AiObjectContext.h"
++#include "AreaTriggerAction.h"
+ #include "Event.h"
+ #include "LastMovementValue.h"
+ #include "PlayerbotAI.h"
+@@ -105,6 +106,12 @@ bool TeleportAction::Execute(Event /*event*/)
  
          bot->GetSession()->HandleAreaTriggerOpcode(p);
          movement.lastAreaTrigger = 0;
-+        if (bot->IsBeingTeleported())  // else the bot may still be walking there
-+            movement.portal.Clear();
++        uint32 const pending = movement.portal.Trigger();
++        if (pending && bot->IsBeingTeleported())  // else the bot may still be walking there
++        {
++            movement.portal.Used(true, getMSTime());
++            LogPortalEnd(bot, pending, movement.portal);
++        }
          return true;
      }
  
@@ -388,32 +433,55 @@ index 1b03564c..e0d03324 100644
  
  #endif
 diff --git a/src/Ai/Base/Trigger/WorldPacketTrigger.cpp b/src/Ai/Base/Trigger/WorldPacketTrigger.cpp
-index 8570b617..1d3cbe0c 100644
+index 8570b617..6f11f9a4 100644
 --- a/src/Ai/Base/Trigger/WorldPacketTrigger.cpp
 +++ b/src/Ai/Base/Trigger/WorldPacketTrigger.cpp
-@@ -23,3 +23,13 @@ Event WorldPacketTrigger::Check()
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include "WorldPacketTrigger.h"
++#include "GameTime.h"
++#include "ObjectMgr.h"
+ #include "Playerbots.h"
+ 
+ void WorldPacketTrigger::ExternalEvent(WorldPacket& revData, Player* eventOwner)
+@@ -23,3 +25,27 @@ Event WorldPacketTrigger::Check()
  }
  
  void WorldPacketTrigger::Reset() { triggered = false; }
 +
 +void AreaTriggerPacketTrigger::ExternalEvent(WorldPacket& revData, Player* eventOwner)
 +{
++    uint32 triggerId;
++    WorldPacket p(revData);
++    p.rpos(0);
++    p >> triggerId;
++
++    bool const portal = sObjectMgr->GetAreaTriggerTeleport(triggerId) != nullptr;
++    uint32 const tick = GameTime::GetGameTimeMS().count();
++    // PacketHandlingHelper hands over one tick's packets from the newest to the oldest.
++    if (portalWaits && (!portal || tick == portalTick))
++        return;
++
++    portalWaits = portal;
++    portalTick = tick;
 +    WorldPacketTrigger::ExternalEvent(revData, eventOwner);
 +}
 +
 +void AreaTriggerPacketTrigger::Reset()
 +{
++    portalWaits = false;
 +    WorldPacketTrigger::Reset();
 +}
 diff --git a/src/Ai/Base/Trigger/WorldPacketTrigger.h b/src/Ai/Base/Trigger/WorldPacketTrigger.h
-index 8e0a870f..43f82eda 100644
+index 8e0a870f..9f2b5338 100644
 --- a/src/Ai/Base/Trigger/WorldPacketTrigger.h
 +++ b/src/Ai/Base/Trigger/WorldPacketTrigger.h
-@@ -30,4 +30,15 @@ private:
+@@ -30,4 +30,19 @@ private:
      Player* owner;
  };
  
-+// Its master crossed an area trigger. One packet waits for the next thought.
++// Its master crossed an area trigger. One packet waits for the bot: that of the newest portal, if there was one.
 +class AreaTriggerPacketTrigger : public WorldPacketTrigger
 +{
 +public:
@@ -422,15 +490,19 @@ index 8e0a870f..43f82eda 100644
 +    using WorldPacketTrigger::ExternalEvent;
 +    void ExternalEvent(WorldPacket& packet, Player* owner = nullptr) override;
 +    void Reset() override;
++
++private:
++    bool portalWaits = false;
++    uint32 portalTick = 0;
 +};
 +
  #endif
 diff --git a/src/Ai/Base/Util/PendingPortal.h b/src/Ai/Base/Util/PendingPortal.h
 new file mode 100644
-index 00000000..f80e93c0
+index 00000000..83d3e4bb
 --- /dev/null
 +++ b/src/Ai/Base/Util/PendingPortal.h
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,129 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -451,7 +523,7 @@ index 00000000..f80e93c0
 +    enum class Step
 +    {
 +        None,
-+        Hold,   // on its way: nothing else now, or following would turn it round
++        Hold,   // on its way, or waiting for the next try: following would turn it round
 +        Walk,   // to the trigger again
 +        Use,    // the bot stands in it; report the result with Used
 +        Forget  // Ended says why
@@ -462,8 +534,8 @@ index 00000000..f80e93c0
 +        Entered,
 +        Deadline,
 +        Refused,
-+        MasterHere,
-+        OtherMap
++        MasterHere,  // the core refused him, or he came back
++        OtherMap     // the bot left the trigger's map another way
 +    };
 +    struct View
 +    {
@@ -475,16 +547,18 @@ index 00000000..f80e93c0
 +
 +    static constexpr std::uint32_t AfterArrivalMs = 30000;
 +    static constexpr std::uint32_t LongestMs = 180000;
++    static constexpr std::uint32_t MasterGoneMs = 2000;
 +    static constexpr std::uint32_t WalkEveryMs = 1000;
 +    static constexpr std::uint32_t UseEveryMs = 5000;
 +    static constexpr std::uint32_t Uses = 3;
 +
-+    // The bot is on its way: a newer portal replaces an older one.
-+    void Start(std::uint32_t triggerId, std::uint32_t now, std::uint32_t travelMs, bool /*elsewhere*/)
++    // The bot is on its way: a newer portal replaces an older one. Elsewhere: it leads to another map.
++    void Start(std::uint32_t triggerId, std::uint32_t now, std::uint32_t travelMs, bool elsewhere)
 +    {
 +        Clear();
 +        trigger = triggerId;
 +        started = lastWalk = now;
++        leavesMap = elsewhere;
 +        allowed = travelMs < LongestMs - AfterArrivalMs ? travelMs + AfterArrivalMs : LongestMs;
 +    }
 +    void Clear() { *this = PendingPortal(); }
@@ -497,19 +571,15 @@ index 00000000..f80e93c0
 +            return Step::None;
 +        if (!Pending(now))
 +            return Finish(End::Deadline);
-+        if (!view.masterHere)
-+            masterLeft = true;
-+        else if (masterLeft)
++        if (leavesMap && view.masterHere && now - started >= MasterGoneMs)
 +            return Finish(End::MasterHere);
 +
-+        if (view.inside)
-+            return uses && now - lastUse < UseEveryMs ? Step::None : Step::Use;
++        if (view.inside && (!uses || now - lastUse >= UseEveryMs))
++            return Step::Use;
 +        if (!view.canWalk)
 +            return Step::None;
-+        if (view.moving)
++        if (view.inside || view.moving || now - lastWalk < WalkEveryMs)
 +            return Step::Hold;
-+        if (now - lastWalk < WalkEveryMs)
-+            return Step::None;
 +        lastWalk = now;
 +        return Step::Walk;
 +    }
@@ -534,8 +604,9 @@ index 00000000..f80e93c0
 +            case End::Refused:
 +                return "refused";
 +            case End::MasterHere:
-+                return "master back";
++                return "master here";
 +            case End::OtherMap:
++                return "other map";
 +            case End::None:
 +                break;
 +        }
@@ -556,7 +627,7 @@ index 00000000..f80e93c0
 +    std::uint32_t lastWalk = 0;
 +    std::uint32_t lastUse = 0;
 +    std::uint32_t uses = 0;
-+    bool masterLeft = false;
++    bool leavesMap = false;
 +    End end = End::None;
 +};
 +
