@@ -194,10 +194,9 @@ int main()
     check(!HoldsBurst(true, true), "a chain up: the burst goes");
     check(!HoldsBurst(false, false) && !HoldsBurst(false, true), "Rom'ogg not engaged: nothing waits");
 
-    // Patch 0100, The Skullcracker. A free bot within 17 yd of Rom'ogg runs, so one on 16.x still goes; the old
-    // step-out goes a yard past that.
-    check(same(SKULLCRACKER_SAFE, 17.0f), "The Skullcracker's zone reaches 17 yd");
-    check(same(SKULLCRACKER_RUN, 18.0f), "the old step-out goes a yard past it");
+    // Patch 0100, The Skullcracker. A free bot within 13 yd of Rom'ogg runs (17 until 0109): the blow reaches 12. The
+    // old step-out goes a yard past that.
+    check(same(SKULLCRACKER_RUN, SKULLCRACKER_SAFE + 1.0f), "the old step-out goes a yard past the zone");
 
     // Its escape's candidates: rings of 17, 19 and 21 yd around Rom'ogg, every 22.5 degrees, nearest the bot first.
     Point const romogg{ 100.0f, 200.0f };
@@ -241,7 +240,7 @@ int main()
                                        });
     check(choice.index == 0 && choice.valid == 8 && choice.tried == 8 && tries == 8,
           "every way open: the nearest, and the search stops after 8 valid paths");
-    check(Distance(romogg, candidates[choice.index]) >= SKULLCRACKER_SAFE - 0.01f, "the escape is 17 yd or more out");
+    check(Distance(romogg, candidates[choice.index]) >= 16.99f, "the escape is 17 yd or more out");
     choice = ChooseEscape(candidates, [&](Point spot)
                           { return Flat(!isFirst(spot), spot, false, Distance(east, spot)); });
     check(choice.index == 1, "the nearest behind a wall (no whole path): the next reachable one instead");
@@ -406,6 +405,161 @@ int main()
         expect(runs.FirstHeld(2, him, 1, 54785) && runs.FirstHeld(1, him, 2, 54785), "and so is another bot, or cast");
     }
     check(failed == 0, "patch 0108's cases above");
+
+    // Patch 0109: the way with the least time in the blast, not the shortest one.
+    auto const quick = [&failed](bool pass, char const* what)
+    {
+        if (pass)
+            return;
+        std::cerr << "brc rules regression (0109): " << what << "\n";
+        ++failed;
+    };
+    quick(same(SKULLCRACKER_SAFE, 13.0f) && same(SKULLCRACKER_REACH, 12.0f), "the zone is 13 yd, the blow reaches 12");
+    quick(same(ESCAPE_CLOSE_RING, 14.0f) && same(ESCAPE_TIE, 0.5f), "a close ring of 14 yd; half a yard is no less");
+    quick(ESCAPE_CLOSE_RING - SPOT_SLACK >= SKULLCRACKER_SAFE, "a bot at a close spot is out of the zone");
+
+    // A way's yards in the blast: from its start until it is out of the blow's 12 yd for good.
+    quick(same(YardsInBlast(romogg, { east, { 117.0f, 200.0f } }), 7.0f), "straight out from 5 yd: 7 yd");
+    quick(same(YardsInBlast(romogg, { { 109.6f, 200.0f }, { 83.0f, 200.0f } }), 21.6f), "across him from 9.6: 21.6 yd");
+    quick(same(YardsInBlast(romogg, { { 112.5f, 200.0f }, { 117.0f, 200.0f } }), 0.0f), "from outside, outwards: none");
+    quick(same(YardsInBlast(romogg, { { 113.0f, 200.0f }, { 87.0f, 200.0f } }), 25.0f),
+          "from outside, through it: until it is out on the far side");
+    quick(same(YardsInBlast(romogg, { east, { 105.0f, 205.0f }, { 120.0f, 205.0f } }), 10.909f), "round a corner");
+    quick(same(YardsInBlast(romogg, { { 110.0f, 200.0f }, { 114.0f, 200.0f }, { 110.0f, 200.0f }, { 110.0f, 220.0f } }),
+               14.633f),
+          "out and in again: until the last time it leaves");
+    quick(same(YardsInBlast(romogg, { east, { 108.0f, 200.0f } }), 3.0f), "one that never leaves: all of it");
+    quick(same(YardsInBlast(romogg, { east }), 0.0f) && same(YardsInBlast(romogg, {}), 0.0f), "no way: none");
+
+    // The close ring: 16 spots at 14 yd, nearest the bot first.
+    std::vector<Point> const close = EscapeCloseCandidates(romogg, east);
+    bool closeRing = close.size() == 16;
+    for (std::size_t i = 0; i < close.size(); ++i)
+        closeRing = closeRing && same(Distance(romogg, close[i]), 14.0f) &&
+                    (i == 0 || Distance(east, close[i]) + 0.001f >= Distance(east, close[i - 1]));
+    quick(closeRing && at(close[0], 114.0f, 200.0f), "16 spots at 14 yd, nearest the bot first");
+
+    // The choice, each way told by its spot's place in the list: 0 to 47 on the rings of 17, 19 and 21 yd, 48 to 63 on
+    // the close one.
+    auto const listFor = [&](Point from)
+    {
+        std::vector<Point> list = EscapeCandidates(romogg, from);
+        std::vector<Point> const more = EscapeCloseCandidates(romogg, from);
+        list.insert(list.end(), more.begin(), more.end());
+        return list;
+    };
+    auto const choose = [&](Point from, auto wayTo)
+    {
+        std::size_t next = 0;
+        return ChooseQuickEscape(listFor(from), 48, SKULLCRACKER_REACH - Distance(romogg, from),
+                                 [&](Point spot) { return wayTo(next++, spot); });
+    };
+    auto const way = [](Point spot, float length, float blast)
+    {
+        EscapePath path = Flat(true, spot, false, length);
+        path.blast = blast;
+        return path;
+    };
+    auto const wall = [](Point spot) { return Flat(false, spot, false, 0.0f); };
+
+    choice = choose(east, [&](std::size_t, Point spot) { return way(spot, Distance(east, spot), 7.0f); });
+    quick(choice.index == 0 && choice.tried == 8 && choice.valid == 8 && choice.shortest == 0,
+          "every way open: the nearest, after 8 valid ways, as before");
+    choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, 12.0f + i, i == 3 ? 7.0f : 11.0f); });
+    quick(choice.index == 3 && choice.tried == 8 && same(choice.blast, 7.0f) && same(choice.length, 15.0f),
+          "the least time in the blast wins, not the shortest way");
+    quick(choice.shortest == 0 && same(choice.shortestBlast, 11.0f), "and the shortest one's is told beside it");
+    choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, 12.0f + i, i == 20 ? 7.2f : 15.0f); });
+    quick(choice.index == 20 && choice.tried == 21 && choice.valid == 21 && choice.shortest == 0,
+          "8 valid ways that all take longer: it looks on until one is as quick as a way can be");
+    choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, 12.0f + i, i == 30 ? 17.0f : 20.0f); });
+    quick(choice.index == 30 && choice.tried == 64 && choice.valid == 64,
+          "none is quick: still the one with the least time, once all 64 are tried");
+    choice = choose(east,
+                    [&](std::size_t i, Point spot)
+                    { return i == 40 ? way(spot, 30.0f, 21.6f) : i < 48 ? wall(spot) : way(spot, 9.0f, 7.0f); });
+    quick(choice.index == 48 && choice.tried == 49 && choice.valid == 2 && choice.shortest == 40,
+          "the farther rings leave only a way across him: the close ring");
+    choice = choose(east, [&](std::size_t i, Point spot)
+                    { return i < 48 ? way(spot, 20.0f, 9.0f) : way(spot, 10.0f, 8.6f); });
+    quick(choice.index == 0 && choice.tried == 64, "the same time but for half a yard: the farther spot");
+    choice = choose(east, [&](std::size_t i, Point spot)
+                    { return i < 48 ? way(spot, 20.0f, 9.0f) : way(spot, 10.0f, 8.4f); });
+    quick(choice.index == 48, "more than half a yard less: the close one");
+    choice = choose(east, [&](std::size_t i, Point spot)
+                    { return i == 5 ? way(spot, 14.0f, 7.0f) : way(spot, 12.0f + 0.1f * i, 7.4f); });
+    quick(choice.index == 0, "the same time among the farther ones: the shortest way");
+
+    choice = choose(east,
+                    [&](std::size_t i, Point spot)
+                    {
+                        EscapePath path = way(spot, 20.0f, 15.0f);
+                        path.normal = i >= 3;
+                        path.hazard = i < 5;
+                        path.level = i < 5 || i >= 9;
+                        if (i == 9)
+                            path.end.x -= 1.5f;
+                        return path;
+                    });
+    quick(choice.noPath == 3 && choice.lava == 2 && choice.offLevel == 4 && choice.cutShort == 1 &&
+              choice.valid == 54 && choice.tried == 64,
+          "each refused way is counted once, under its first reason");
+    choice = choose(east, [&](std::size_t, Point spot) { return wall(spot); });
+    quick(choice.index == -1 && choice.shortest == -1 && choice.tried == 64 && choice.valid == 0 && choice.noPath == 64,
+          "no way out at all: nothing chosen");
+
+    // Seed 5's second Skullcracker, 2026-12-24: a healer 9.61 yd from him, free 3 s before the blow. The ten nearest
+    // spots were refused, the next eight valid, and the shortest way of those led past him at 0.8 yd. It died.
+    Point const healer{ 109.61f, 200.0f };
+    std::vector<Point> const spots = listFor(healer);
+    auto const nearestToHim = [&](std::vector<Point> const& points)
+    {
+        float least = Distance(romogg, points.front());
+        for (std::size_t i = 1; i < points.size(); ++i)
+            for (int step = 0; step <= 100; ++step)
+            {
+                float const part = step / 100.0f;
+                Point const passed{ points[i - 1].x + (points[i].x - points[i - 1].x) * part,
+                                    points[i - 1].y + (points[i].y - points[i - 1].y) * part };
+                least = (std::min)(least, Distance(romogg, passed));
+            }
+        return least;
+    };
+    auto const past = [&](Point spot) { return std::vector<Point>{ healer, { 100.8f, 200.0f }, spot }; };
+    auto const round = [&](Point spot) { return std::vector<Point>{ healer, { 109.61f, 212.0f }, spot }; };
+    auto const out = [&](Point spot) { return std::vector<Point>{ healer, spot }; };
+    auto const along = [&](std::vector<Point> const& points)
+    {
+        float length = 0.0f;
+        for (std::size_t i = 1; i < points.size(); ++i)
+            length += Distance(points[i - 1], points[i]);
+        return way(points.back(), length, YardsInBlast(romogg, points));
+    };
+    // The way the choice takes, by the same rule its ways were made with.
+    auto const chosenWay = [&](auto pointsTo)
+    {
+        choice = choose(healer,
+                        [&](std::size_t i, Point spot)
+                        {
+                            std::vector<Point> const points = pointsTo(i, spot);
+                            return points.empty() ? wall(spot) : along(points);
+                        });
+        return choice.index < 0 ? std::vector<Point>{ romogg }
+                                : pointsTo(static_cast<std::size_t>(choice.index), spots[choice.index]);
+    };
+    std::vector<Point> const none;
+    std::vector<Point> taken = chosenWay(
+        [&](std::size_t i, Point spot)
+        { return i < 10 || i >= 48 ? none : i >= 18 && spot.y > 212.0f ? round(spot) : past(spot); });
+    quick(nearestToHim(taken) >= 9.6f, "seed 5's healer: a way round, found later in the list, not the one past him");
+    quick(choice.shortest >= 10 && choice.shortest < 18 && nearestToHim(past(spots[choice.shortest])) < 0.81f,
+          "where the shortest of the first 8 valid ways led past him");
+    taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : i < 48 ? past(spot) : out(spot); });
+    quick(nearestToHim(taken) >= 9.6f && choice.index >= 48,
+          "every farther way leads past him: a close spot on its side");
+    taken = chosenWay([&](std::size_t i, Point spot) { return i < 10 ? none : past(spot); });
+    quick(choice.index >= 10 && nearestToHim(taken) < 0.81f, "every way leads past him: it takes one all the same");
+    check(failed == 0, "patch 0109's cases above");
 
     std::cout << "brc rules: ok\n";
     return 0;
