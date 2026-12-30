@@ -226,6 +226,9 @@ void Run::End(Boss boss, Result result, World const& world, uint64_t ms, std::ve
     EndLine end{ boss, line->pull, result, line->ms, pull.hp, std::nullopt };
     if (pull.sampled)
         end.alive = static_cast<uint32_t>(pull.living.size());
+    if (pull.wiped && !kill)  // the encounter may stay on until the party, raised, has left
+        end = EndLine{ boss, line->pull, Result::Wipe,
+                       result == Result::Lost ? pull.wiped->ms - pull.engaged : line->ms, pull.wiped->hp, 0u };
     lines.push_back(FormatEnd(end));
     if (boss == Boss::Altairus)
     {
@@ -294,6 +297,8 @@ std::vector<std::string> Run::Sample(World const& world, uint64_t nowMs)
         for (MemberSample const& m : world.members)
             if (m.alive)
                 pull.living.insert(m.guid);
+        if (!world.members.empty() && pull.living.empty() && !pull.wiped)
+            pull.wiped = PullCounts::Wipe{ ms, pull.hp };
         if (i == Index(Boss::Altairus) && !pull.safe10s && ms >= pull.engaged + SafeAreaMs)
             pull.safe10s = AllSafe(pull);
     }

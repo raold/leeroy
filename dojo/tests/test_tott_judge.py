@@ -15,6 +15,13 @@ GOOD_MECH = dict(done_mask=15, nazjar_shields=2, geyser_casts=12, geyser_hits=0,
                  ulthok_summoned=1, ulthok_after_defense_ms=20000, stalls_before_ulthok=0, sentry4_dead=1,
                  door4_opened=1, door4_after_ms=0, corruptions_read=1, corruptions_65s=0, corruptions_120s=0,
                  corruptions_new=0, charmed_at_end=1, charm_after_ms_max=0)
+# What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
+COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
+           "ghursha": ("erunak_release_pct", "erunak_friendly", "absorb_casts", "absorb_heal_pct", "enslave_ms_max",
+                       "enslave_update_ms", "agony_interrupts", "charmed_at_end", "charm_after_ms_max"),
+           "ozumat": ("neptulon_alive", "sappers_killed", "surge_all", "p3_ms", "p3_dealers", "p3_dealers_hit",
+                      "ozumat_reach")}
+CRASHED = {"record": None, "crashed": True, "log": []}  # a crashed run as the runner has it (runs.py): no line at all
 KICK = "tott_agony_interrupted spell=1766"
 FLATS = ["dojo_tott_flat spell=76155 amount=2000", "dojo_tott_flat spell=76155 amount=500"]
 
@@ -40,12 +47,14 @@ def mech_line(mech=None):
     return "dojo_tott_mech instance=7 " + " ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
 
 
-def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), neptulon=80, flat=FLATS,
+def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), neptulon=80, flat=None,
           encounter=True, extra=(), agony=None, agony_wiped=0, enslaves=(window(),), enslaves_wiped=()):
     kill = {**KILL_MS, **(kill_ms or {})}
     if agony is None:  # the script's kick lines agree with the mech line unless a test says otherwise
         want = {**GOOD_MECH, **(mech or {})}.get("agony_interrupts") if mech is not False else 0
         agony = want if isinstance(want, int) else 0
+    if flat is None:  # Tidal Surge's amounts, so only of a run that fought Ozumat
+        flat = FLATS if "ozumat" in wipes or "ozumat" not in skip else ()
     out = []
     for boss in wipes:
         if encounter:
@@ -85,6 +94,12 @@ def mixed(bad: dict, count: int, **good):
     return [run(**bad) for _ in range(count)] + [run(**good) for _ in range(10 - count)]
 
 
+def never(*bosses, **mech):
+    """A run that never got to these bosses: no line, no bit and no count of theirs."""
+    mask = sum(1 << i for i, boss in enumerate(tott.BOSSES) if boss not in bosses)
+    return {"skip": bosses, "mech": {"done_mask": mask, **{k: 0 for b in bosses for k in COUNTED.get(b, ())}, **mech}}
+
+
 def regen(unit, health=1000, half=500, after=500, ms=3000):
     return f"dojo_tott_regen unit={unit} max={health} half={half} after={after} ms={ms}"
 
@@ -95,8 +110,8 @@ STIMULI = {
     "restart": ["dojo_tott_stim name=restart ulthok_summoned=1 engaged=1 forced=0"],
     "quickkill": [f"dojo_tott_stim name=quickkill boss={b} kill_ms=2000 auras_left=0" for b in tott.BOSSES] + REGEN,
     "sentries": ["dojo_tott_stim name=sentries door4_open=1 corruptions=0"],
-    "xp": ["dojo_tott_stim name=xp member=1 level=81 gained=560000 gained5=560000 needed=1704400 missed=0 "
-           "paying_kills=57"],
+    "xp": [f"dojo_tott_stim name=xp member={m} level=81 gained=560000 gained5=560000 needed=1704400 missed=0 "
+           "paying_kills=57" for m in range(1, 6)],
     "elevator": ["dojo_tott_stim name=elevator members=5 reached=5 slowest_ms=12000"],
 }
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -126,20 +141,24 @@ class EveryGateTest(unittest.TestCase):
 
     def test_the_mobs_fights_change_no_verdict(self):
         """PM, 2026-12-24: `dojo_tott_trash` is for reading a short try. Whole or broken, no bar reads it, in a set
-        run, a stimulus or the boot."""
+        run, a stimulus or the boot. A broken one in a run that ended early may have told of a later boss, so that run
+        is unread for the bars that would leave it out (PM, 2026-12-30)."""
         trash = [f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
                  for event in ("join", "died", "left")] + ["dojo_tott_trash instance=7 event=join entry=x spawn="]
         lost = dict(wipes=("ghursha",), boss_deaths={"ghursha": 5}, skip=("ozumat",))
         for name, runs in (("won", {}), ("lost", lost)):
             for where in ("sets", "stimuli", "boot"):
                 with self.subTest(runs=name, where=where):
-                    extra = trash if where == "sets" else ()
+                    extra = () if where != "sets" else trash if name == "won" else trash[:3]
                     got = gates(set_82=[run(extra=extra, **runs) for _ in range(10)],
                                 set_80=[run(level=80, extra=extra, **runs) for _ in range(5)],
                                 stimuli={k: v + trash for k, v in STIMULI.items()} if where == "stimuli" else None,
                                 boot=tott.Boot(lines=(*trash, *BOOT.lines), errors=()) if where == "boot" else BOOT)
                     self.assertEqual(got, gates(set_82=[run(**runs) for _ in range(10)],
                                                 set_80=[run(level=80, **runs) for _ in range(5)]))
+        early = never("ozumat")
+        for extra, want in ((trash[:3], "pass"), (trash, "no data")):
+            self.assertEqual(verdict("C4", set_82=mixed({**early, "flat": (), "extra": extra}, 1)), want)
 
     def test_the_shared_judge_picks_the_dungeon(self):
         got = shared.judge("tott", [run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS,
@@ -337,14 +356,14 @@ class MechanicsTest(unittest.TestCase):
     def test_an_every_kill_bar_with_no_kill_reads_nothing(self):
         """#686 review r1 (h): G7's bars over every kill of one boss have no reading, never a pass, when no read run
         killed him; with Ozumat never killed, nothing else in G7 fails, and the bar is no data."""
-        cases = {"nazjar": (14, 0, "both shield phases in Naz'jar kills"),
-                 "ghursha": (11, 4, "Erunak let go at 45-50%, then friendly"),
-                 "ozumat": (7, 8, "Neptulon alive, three sappers dead, Tidal Surge on everyone")}
-        for boss, (mask, part, label) in cases.items():
+        cases = {"nazjar": (0, "both shield phases in Naz'jar kills"),
+                 "ghursha": (4, "Erunak let go at 45-50%, then friendly"),
+                 "ozumat": (8, "Neptulon alive, three sappers dead, Tidal Surge on everyone")}
+        for boss, (part, label) in cases.items():
             with self.subTest(boss=boss):
-                runs = [tott._Parsed.of(run(skip=(boss,), mech={"done_mask": mask}), i) for i in range(1, 11)]
+                runs = [tott._Parsed.of(run(**never(boss)), i) for i in range(1, 11)]
                 self.assertEqual(tott._mechanics(runs, 0)[part], (None, f"{label}: no runs to judge"))
-        g = gates([run(skip=("ozumat",), mech={"done_mask": 7}) for _ in range(10)])["G7"]
+        g = gates([run(**never("ozumat")) for _ in range(10)])["G7"]
         self.assertEqual(g.verdict, "no data")
         self.assertIn("Neptulon alive, three sappers dead, Tidal Surge on everyone: no runs to judge", g.detail)
 
@@ -387,27 +406,234 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
-    def test_a_run_lost_before_the_defense_system_leaves_c2_without_data(self):
-        """PM 2026-12-21: such a run has no C2 reading; the bar still needs every run's, so it is no data, never a
-        pass."""
-        unused = {"mech": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0}}
-        for count in (1, 10):
-            g = gates(mixed(unused, count))["C2"]
-            self.assertEqual(g.verdict, "no data", count)
-            self.assertIn("run 1", g.detail)
+    def test_who_lacked_the_surge_excuses_no_kill_yet(self):
+        """`dojo_tott_surge` names each member surge_all=0 stands on. The PM's rule for one just raised (2026-12-25)
+        comes to the judge on its own; until then such a kill is a miss, and the line, whole or broken, changes
+        nothing."""
+        raised = ("dojo_tott_surge pull=2 lacking=1 player=4103 spirit=0 died_ms=31000 raised_ms=350 renewed_ms=150 "
+                  "blow_ms=420")
+        spirit = raised.replace("spirit=0", "spirit=1")
+        for line in (raised, spirit, "dojo_tott_surge pull=x player="):
+            with self.subTest(line=line):
+                self.assertEqual(verdict("G7", set_82=mixed({"mech": {"surge_all": 0}, "extra": (line,)}, 1)), "fail")
+                self.assertEqual(gates(mixed({"extra": (line,)}, 10)), gates(mixed({}, 10)))
 
-    def test_a_run_lost_before_the_fourth_sentry_leaves_c3_without_data(self):
-        lost = {"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0}}
-        for count in (1, 10):
-            g = gates(mixed(lost, count))["C3"]
-            self.assertEqual(g.verdict, "no data", count)
-            self.assertIn("run 1", g.detail)
-        self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0}}, 1)), "fail")
+    # Runs that ended before what C2 and C3 read, as the observer writes them. Tidal Surge's amounts are Ozumat's.
+    BEFORE_DEFENSE = {"skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
+                      "mech": {"done_mask": 1, "defense_used": 0, "ulthok_summoned": 0,
+                               "ulthok_after_defense_ms": 0, "sentry4_dead": 0, "door4_opened": 0,
+                               "corruptions_read": 0,
+                               **{k: 0 for boss in ("ulthok", "ghursha", "ozumat") for k in COUNTED[boss]}}}
+    BEFORE_SENTRY_4 = {"skip": ("ozumat",), "flat": (),
+                       "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0,
+                                **{k: 0 for k in COUNTED["ozumat"]}}}
+    LATE = (("C2", BEFORE_DEFENSE, "the defense system never used", {"ulthok_after_defense_ms": 60001}),
+            ("C3", BEFORE_SENTRY_4, "the fourth sentry never died", {"door4_after_ms": 2001}))
 
-    def test_a_run_closed_before_both_corruption_readings_leaves_c3_without_data(self):
-        g = gates(mixed({"mech": {"corruptions_read": 0}}, 1))["C3"]
-        self.assertEqual(g.verdict, "no data")
-        self.assertIn("run 1", g.detail)
+    def test_c1_needs_a_door_1_sample_in_every_run(self):
+        """Review r1 of #820, I1: the samples begin with the first invaders, before Naz'jar, and a run without an
+        encounter line is unread. So a run that says anything did get to door 1, and none is left out."""
+        early = {**self.BEFORE_DEFENSE, "mech": {**self.BEFORE_DEFENSE["mech"], "door1_samples": 0}}
+        wiped = {**early, "skip": tott.BOSSES, "wipes": ("nazjar",), "mech": {**early["mech"], "done_mask": 0}}
+        shut = {**early, "mech": {**early["mech"], "door1_shut": 3}}
+        silent = {**early, "extra": ("tott_progress from=0 to=1",), "skip": tott.BOSSES,
+                  "mech": {**early["mech"], "done_mask": 0}}
+        for name, lost in (("killed", early), ("wiped", wiped), ("shut", shut), ("no encounter, fight or end", silent)):
+            with self.subTest(lost=name):
+                one = gates(mixed(lost, 1))["C1"]
+                self.assertEqual(one.verdict, "no data", one.detail)
+                self.assertIn("no reading in run 1 (no door 1 sample)", one.detail)
+                broke = mixed(lost, 1)
+                broke[-1] = run(mech={"door1_shut": 1})
+                self.assertEqual(verdict("C1", set_82=broke), "fail")
+        self.assertEqual(verdict("C1", set_82=mixed(self.BEFORE_DEFENSE, 10)), "pass", "every one has its samples")
+
+    def test_c2_and_c3_read_the_runs_that_got_there_and_name_the_others(self):
+        """Rule E (owner, 2026-12-24): nine of ten decide, and each has to meet the bar."""
+        for name, lost, why, _ in self.LATE:
+            with self.subTest(gate=name):
+                one = gates(mixed(lost, 1))[name]
+                self.assertEqual(one.verdict, "pass", one.detail)
+                self.assertIn(f"9 of 10 runs got there (needs 9), not run 1 ({why})", one.detail)
+                two = gates(mixed(lost, 2))[name]
+                self.assertEqual(two.verdict, "no data", two.detail)
+                self.assertIn(f"8 of 10 runs got there (needs 9), not run 1 ({why}), run 2 ({why})", two.detail)
+                self.assertEqual(verdict(name, set_82=mixed(lost, 10)), "no data")
+
+    def test_a_breach_of_c2_and_c3_fails_at_any_count_and_is_named_with_the_runs_left_out(self):
+        for name, lost, why, bad in self.LATE:
+            for others in (lost, {"mech": False}):
+                for count in (1, 5):
+                    with self.subTest(gate=name, others=others, count=count):
+                        runs = mixed(others, count)
+                        runs[-1] = run(mech=bad)
+                        got = gates(runs)[name]
+                        self.assertEqual(got.verdict, "fail")
+                        if others is lost:
+                            self.assertIn(f"{10 - count} of 10 runs got there (needs 9), not run 1 ({why})", got.detail)
+
+    def test_an_unread_run_of_c1_to_c3_is_not_one_that_never_got_there(self):
+        """Its lines are lost, or a later fight of it says that it did get there."""
+        fought = {"C1": {"door1_samples": 0},
+                  "C2": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0},
+                  "C3": {"sentry4_dead": 0, "door4_opened": 0, "corruptions_read": 0}}
+        for name, mech in fought.items():
+            with self.subTest(gate=name):
+                self.assertEqual(verdict(name, set_82=mixed({"mech": False}, 1)), "no data")
+                got = gates(mixed({"mech": mech}, 1))[name]
+                self.assertEqual(got.verdict, "no data")
+                self.assertRegex(got.detail, r"no reading in run 1 .*, though (ulthok was fought|ozumat was fought)"
+                                 if name != "C1" else r"no reading in run 1 \(no door 1 sample\)")
+
+    def test_a_wipe_or_a_fight_line_alone_says_that_the_run_got_there(self):
+        """The later boss's engage lines are lost, with or without its fight lines, or all of its encounter lines."""
+        for name, lost, _, _ in self.LATE:
+            boss = "ozumat" if name == "C3" else "ulthok"
+            for gone in (("event=engage",), ("event=engage", "dojo_tott_fight"), ("tott_encounter",)):
+                with self.subTest(gate=name, gone=gone):
+                    log = [x for x in lines(**lost, wipes=(boss,))
+                           if not (any(g in x for g in gone) and f"boss={boss}" in x)]
+                    got = gates([run(log=log)] + [run() for _ in range(9)])[name]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn(f"though {boss} was fought", got.detail)
+
+    def test_a_run_that_got_past_the_start_of_c2_or_c3_is_not_one_that_never_got_there(self):
+        """Whatever lies behind it says so: the event's next steps, any later boss's line, whole or cut, or a count of
+        his. Nothing else of the run is lost or damaged."""
+        opened = ("door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s", "corruptions_120s",
+                  "corruptions_new")
+        summoned = ("ulthok_summoned", "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead", *opened)
+        behind = {"C2": (summoned, ("ulthok", "ghursha", "ozumat")), "C3": (opened, ("ozumat",))}
+        for name, lost, why, _ in self.LATE:
+            steps, bosses = behind[name]
+            past = [(step, {**lost, "mech": {**lost["mech"], step: 1}})
+                    for step in (*steps, *(k for boss in bosses for k in COUNTED[boss] if k != "agony_interrupts"))]
+            past += [(line, {**lost, "extra": (line,)}) for boss in bosses for line in (
+                f"dojo_tott_end instance=7 pull=1 boss={boss} result=reset ms=21500 boss_pct=99.50 alive=5",
+                f"dojo_tott_end instance=7 pull=1 boss={boss}", f"dojo_tott_fight boss={boss}")]
+            for trace, over in past:
+                with self.subTest(gate=name, trace=trace):
+                    got = gates(mixed(over, 1))[name]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
+
+    def test_a_later_boss_s_count_that_cannot_be_read_never_says_that_a_run_ended_before_him(self):
+        """Four of the mech line's counts are read each on its own, so the rest of it still stands without them."""
+        for count, bars in (("fissure_casts", ("C2",)), ("absorb_casts", ("C2",)), ("charmed_at_end", ("C2",)),
+                            ("geyser_casts", ())):  # Naz'jar's, before the first step of either bar
+            for value in ("1.5", None):
+                for name, lost, why, _ in self.LATE:
+                    with self.subTest(count=count, value=value, gate=name):
+                        got = gates(mixed({**lost, "mech": {**lost["mech"], count: value}}, 1))[name]
+                        self.assertEqual(got.verdict, "no data" if name in bars else "pass", got.detail)
+                        if name in bars:
+                            self.assertIn(f"no reading in run 1 ({why}, though a count of ", got.detail)
+
+    # The event's and the fights' own lines, which name no boss in a field, and the bars that begin at or before them.
+    OWN = (("tott_progress from=2 to=3", ("C2",)), ("tott_progress from=3 to=4", ("C2",)),
+           ("tott_progress from=4 to=5", ("C2", "C3")),
+           ("tott_sentry dead=1", ("C2",)), ("tott_sentry dead=4", ("C2", "C3")),
+           ("tott_enslave player=4103 hp=100.00", ("C2",)),
+           ("dojo_tott_enslave player=4103 free_min=3 looks=10 on=30 of=30", ("C2",)),
+           ("tott_enslave_end player=4103 ms=12000 hp=48.20 why=half", ("C2",)),
+           ("tott_agony_interrupted spell=1766", ("C2",)),
+           ("dojo_tott_neptulon pull=1 result=wipe min_pct=10", ("C2", "C3")),
+           ("dojo_tott_flat spell=76155 amount=2000", ("C2", "C3")),
+           ("tott_surge_renewed player=4103", ("C2", "C3")))
+
+    def test_the_event_s_and_the_fights_own_lines_say_how_far_a_run_got(self):
+        """Review r1 of #820, I2: the counts are silent and the boss's own lines lost, one line is left of it."""
+        for line, bars in self.OWN:
+            for name, lost, why, _ in self.LATE:
+                with self.subTest(line=line, gate=name):
+                    got = gates(mixed({**lost, "extra": (line,)}, 1))[name]
+                    if name in bars:
+                        self.assertEqual(got.verdict, "no data", got.detail)
+                        self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
+                    else:
+                        self.assertEqual(got.verdict, "pass", got.detail)
+        for early, want in (("tott_progress from=0 to=1", "pass"), ("tott_progress from=1 to=2", "pass"),
+                            ("tott_progress from=3", "no data"), ("tott_progress from=1", "no data")):
+            for name, lost, _, _ in self.LATE:
+                with self.subTest(line=early, gate=name):
+                    self.assertEqual(verdict(name, set_82=mixed({**lost, "extra": (early,)}, 1)), want)
+
+    @staticmethod
+    def trash(event, entry=40925, spawn=5401160, ms=1500000):
+        return f"dojo_tott_trash instance=7 event={event} entry={entry} spawn={spawn} ms={ms}"
+
+    def test_a_fight_behind_ulthok_says_that_the_run_used_the_defense_system(self):
+        """Codex on #820: the observer's line of a mob's fight names the bosses and the sentries too."""
+        for entry in (40925, 40788, 40825):
+            for line in (self.trash("join", entry), f"dojo_tott_trash instance=7 event=join entry={entry}"):
+                with self.subTest(line=line):
+                    got = gates(mixed({**self.BEFORE_DEFENSE, "extra": (line,)}, 1))["C2"]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn("no reading in run 1 (the defense system never used, though ", got.detail)
+
+    def test_four_sentries_deaths_say_that_the_fourth_died(self):
+        """The script counts deaths, and a sentry that came back dies again: four lines are four deaths, of four spawns
+        or fewer. Three are never read as four, whatever other mobs died, but one torn beside them may be a fourth."""
+        four = range(5401160, 5401164)
+        torn = "dojo_tott_trash instance=7 event=died entry=40925"
+        for name, extra, want in (
+                ("four spawns", [self.trash("died", spawn=n) for n in four], "no data"),
+                ("one came back", [self.trash("died", spawn=n, ms=n) for n in (*four[:3], four[0])], "no data"),
+                ("one line torn", [*(self.trash("died", spawn=n) for n in four[:3]), torn], "no data"),
+                ("three", [self.trash("died", spawn=n) for n in four[:3]], "pass"),
+                ("three, and one more fight", [*(self.trash("died", spawn=n) for n in four[:3]),
+                                               self.trash("join", spawn=four[3]), self.trash("left", spawn=four[3])],
+                 "pass"),
+                ("four others", [self.trash("died", 40936, n) for n in four], "pass"),
+                ("an entry cut short", [*(self.trash("died", spawn=n) for n in four[:3]), torn[:-1]], "no data")):
+            with self.subTest(name):
+                got = gates(mixed({**self.BEFORE_SENTRY_4, "extra": extra}, 1))["C3"]
+                self.assertEqual(got.verdict, want, got.detail)
+
+    def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
+        """It is a failed run, not a missing one, only for G2 and G3."""
+        got = gates(mixed(CRASHED, 1))
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G7", "G12", "C1", "C2", "C3", "C4", "C5")},
+                         {"G2": "pass", **dict.fromkeys(("G7", "G12", "C1", "C2", "C3", "C4", "C5"), "no data")})
+
+    def test_a_run_closed_before_the_120_s_reading_has_none_unless_it_already_failed(self):
+        """It did reach door 4, so it isn't left out; what it shows by then can still break the bar."""
+        closed = {"skip": ("ozumat",), "mech": {"done_mask": 7, "corruptions_read": 0}}
+        got = gates(mixed(closed, 1))["C3"]
+        self.assertEqual(got.verdict, "no data")
+        self.assertIn("no reading in run 1 (closed before the corruptions' 120 s reading)", got.detail)
+        for bad in ({"door4_after_ms": 2001}, {"corruptions_65s": 1}, {"corruptions_new": 1}):
+            broke = {**closed, "mech": {**closed["mech"], **bad}}
+            self.assertEqual(verdict("C3", set_82=mixed(broke, 1)), "fail", bad)
+        killed = gates(mixed({"mech": {"corruptions_read": 0}}, 1))["C3"]  # the same with Ozumat killed
+        self.assertEqual(killed.verdict, "no data")
+        self.assertIn("run 1", killed.detail)
+
+    def test_a_bar_over_every_kill_needs_nine_of_them(self):
+        """Rule E: the run left out is a non-clear, which G2 counts. A breach fails at any count."""
+        ozumat, ghursha, nazjar = never("ozumat"), never("ghursha", "ozumat"), never("nazjar")
+        cases = (("G7", nazjar, {"mech": {"nazjar_shields": 1}}), ("G7", ghursha, {"mech": {"erunak_friendly": 0}}),
+                 ("G7", ozumat, {"mech": {"surge_all": 0}}), ("G12", ozumat, {"mech": {"p3_ms": 90001}}),
+                 ("C4", ozumat, {"neptulon": 29}), ("C5", ghursha, {"mech": {"charm_after_ms_max": 2001}}))
+        for name, lost, bad in cases:
+            with self.subTest(gate=name, lost=lost["skip"]):
+                self.assertEqual(verdict(name, set_82=mixed(lost, 1)), "pass")
+                two = gates(mixed(lost, 2))[name]
+                self.assertEqual(two.verdict, "no data", two.detail)
+                self.assertIn("8/10", two.detail)
+                broke = mixed(lost, 2)
+                broke[-1] = run(**bad)
+                self.assertEqual(verdict(name, set_82=broke), "fail")
+
+    def test_an_ozumat_kill_only_the_mask_still_names_leaves_c4_without_data(self):
+        """All of his lines are lost: that run did get there."""
+        lost = {"skip": ("ozumat",)}
+        got = gates(mixed(lost, 1))["C4"]
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertIn("1 unread", got.detail)
+        broke = mixed(lost, 1)
+        broke[-1] = run(neptulon=29)
+        self.assertEqual(verdict("C4", set_82=broke), "fail")
 
     def test_an_unreadable_new_reading_never_hides_what_a_run_failed(self):
         """An Enslave line, or a count of casts or charms, that cannot be read takes a pass away and nothing else."""
@@ -424,20 +650,6 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict(name, set_82=mixed(blind, 10)), "pass" if name == "G2" else "no data")
                 if name != "G2":
                     self.assertEqual(verdict(name, set_82=mixed({"mech": {field: None, **bad}}, 10)), "fail")
-
-    def test_c1_to_c3_say_how_many_runs_got_there_and_name_the_others(self):
-        """Printed beside the verdict, which still needs every run's reading."""
-        short = {"C1": ({"mech": {"door1_samples": 0}}, "no door 1 sample"),
-                 "C2": ({"mech": {"defense_used": 0, "ulthok_summoned": 0, "ulthok_after_defense_ms": 0}},
-                        "the defense system never used"),
-                 "C3": ({"skip": ("ozumat",), "mech": {"done_mask": 7, "sentry4_dead": 0, "door4_opened": 0}},
-                        "the fourth sentry never died")}
-        for name, (lost, why) in short.items():
-            with self.subTest(gate=name):
-                g = gates(mixed(lost, 2))[name]
-                self.assertEqual(g.verdict, "no data")
-                self.assertIn(f"8 of 10 runs got there, no reading in run 1 ({why}), run 2 ({why})", g.detail)
-                self.assertNotIn("got there", gates()[name].detail)
 
     def test_a_door_4_that_never_opened_fails_c3_whatever_the_corruption_readings(self):
         self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0, "corruptions_read": 0}}, 1)), "fail")
@@ -500,14 +712,17 @@ class MechanicsTest(unittest.TestCase):
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 1}}
         g = gates(mixed(lost, 10))["C5"]
         self.assertEqual((g.verdict, g.detail), ("no data", "no run reached Ghur'sha"))
-        self.assertEqual(verdict("C5", set_82=mixed(lost, 9)), "pass")
+        for missing, want in ((9, "no data"), (2, "no data"), (1, "pass")):  # rule E: nine of the ten
+            self.assertEqual(verdict("C5", set_82=mixed(lost, missing)), want, missing)
+        late = {**lost, "mech": {**lost["mech"], "charm_after_ms_max": 2001}}  # only a fight of his writes that
+        self.assertEqual(verdict("C5", set_82=mixed(late, 1, **lost)), "fail")
 
     def test_c5_needs_a_member_charmed_as_ghursha_ended(self):
         """#686 review r1 (d) and the PM's rule A, 2026-12-24: with nobody charmed at any of his ends, nobody could
         have stayed charmed after."""
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 0}}
         self.assertEqual(verdict("C5", set_82=mixed(lost, 10)), "no data")
-        self.assertEqual(verdict("C5", set_82=mixed(lost, 9)), "pass")
+        self.assertEqual(verdict("C5", set_82=mixed(lost, 1)), "pass")
         g = gates(mixed({"mech": {"charmed_at_end": 0}}, 10))["C5"]
         self.assertIn("nobody charmed as Ghur'sha ended", g.detail)
 
@@ -516,8 +731,13 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(verdict("C4", set_82=mixed(lost, 10)), "no data")
 
     def test_a_kill_bar_counts_only_runs_that_killed_the_boss(self):
-        no_ghursha = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "erunak_friendly": 0}}
-        self.assertEqual(verdict("G7", set_82=mixed(no_ghursha, 1)), "pass")
+        self.assertEqual(verdict("G7", set_82=mixed(never("ghursha", "ozumat"), 1)), "pass")
+        """A count of his without any encounter line: they are lost, and nobody can say whether he died."""
+        for count in ({"erunak_friendly": 1}, {"absorb_casts": 2}):
+            with self.subTest(count=count):
+                got = gates(mixed(never("ghursha", "ozumat", **count), 1))["G7"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertIn("run 1: ghursha's encounter lines are lost", got.detail)
 
     def test_neptulon_under_30_percent_in_a_kill_fails_c4_and_every_attempt_is_reported(self):
         g = gates(mixed({"neptulon": 29}, 1))["C4"]
@@ -528,6 +748,18 @@ class MechanicsTest(unittest.TestCase):
         g = gates(mixed({"neptulon": 30}, 1))["C4"]
         self.assertEqual(g.verdict, "pass")
         self.assertIn("lowest in a kill 30%", g.detail)
+
+    def test_without_its_mask_a_run_may_have_lost_ozumat_s_lines(self):
+        """C4 reads no mech line, but its done mask tells lost lines from a fight never reached (rule E). Without one
+        the run is unread, unless it did kill him."""
+        early = {"killed": 3, "skip": ("ozumat",)}
+        self.assertEqual(verdict("C4", set_82=mixed(early | never("ozumat"), 1)), "pass")
+        for mech in (False, {"done_mask": "x"}):
+            with self.subTest(mech=mech):
+                g = gates(mixed(early | {"mech": mech}, 1))["C4"]
+                self.assertEqual(g.verdict, "no data", g.detail)
+                self.assertIn("1 unread", g.detail)
+                self.assertEqual(verdict("C4", set_82=mixed({"mech": mech}, 1)), "pass")
 
     def test_an_ozumat_wipe_without_its_neptulon_reading_leaves_c4_without_data(self):
         log = [line for line in lines(wipes=("ozumat",)) if not line.startswith("dojo_tott_neptulon pull=1 ")]
@@ -653,7 +885,7 @@ class EnslaveTest(unittest.TestCase):
         engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
         for seen in (True, False):
             with self.subTest(seen=seen):
-                closed = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3},
+                closed = {**never("ghursha", "ozumat", enslave_ms_max=19000),
                           "extra": [engage, *window(), *window(end=False, seen=seen)]}
                 g = gates(mixed(closed, 1))["G7"]
                 self.assertEqual(g.verdict, "pass", g.detail)
@@ -704,7 +936,7 @@ class EnslaveTest(unittest.TestCase):
 
     def test_a_lost_pull_s_enslaves_count_and_a_run_without_his_kill_needs_none(self):
         self.assertEqual(self.judged(window(), wipes=("ghursha",), enslaves_wiped=(HELD,)).verdict, "fail")
-        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3}}
+        lost = never("ghursha", "ozumat")
         self.assertEqual(verdict("G7", set_82=mixed(lost, 1)), "pass")
         held = {**lost, "wipes": ("ghursha",), "enslaves_wiped": (HELD,)}
         self.assertEqual(verdict("G7", set_82=mixed(held, 1)), "fail")
@@ -861,62 +1093,155 @@ class StimulusTest(unittest.TestCase):
                 self.assertEqual(verdict("G11", stimuli={**STIMULI, "elevator": [f"dojo_tott_stim name=elevator "
                                                                                  f"{line}"]}), want)
 
-    def test_g10_judges_every_member_and_says_who_missed_a_paid_kill(self):
-        """A kill pays only the living. The verdict reads every member; the missed kills are printed beside it."""
-        line = ("dojo_tott_stim name=xp member=1 level=81 gained={0} gained5={0} needed=1000 missed={1} "
-                "paying_kills=57").format
-        for rows, want in (([line(330, 0), line(250, 3)], "fail"), ([line(330, 0), line(310, 1)], "pass"),
-                           ([line(330, 1), line(330, 2)], "pass"), ([line(330, 0), line(300, 0)], "pass")):
+    def test_g10_leaves_out_a_member_who_missed_a_paid_kill_and_prints_its_share(self):
+        """Rule D (owner, 2026-12-24): a kill pays only the living, trash included."""
+        def g10(*members):
+            members += ((330, 0),) * (5 - len(members))
+            return self.five(**{f"m{m}": {"gained": gained, "gained5": gained, "missed": missed}
+                                for m, (gained, missed) in enumerate(members, 1)})
+        for rows, want in ((((250, 3),), "pass"), (((310, 1),), "pass"), (((299, 0), (310, 1)), "fail"),
+                           (((330, 1),) * 5, "no data"), (((250, 1),) * 5, "no data"), (((300, 0),), "pass")):
             with self.subTest(rows=rows):
-                self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": rows}), want)
-        g = gates(stimuli={**STIMULI, "xp": [line(330, 0), line(250, 3), line(300, 1)]})["G10"]
-        self.assertIn("2 of 3 members missed paid kills (0, 3, 1)", g.detail)
-        self.assertIn("(0, 3, 1) of 57", g.detail)
-        self.assertNotIn("missed", gates()["G10"].detail)
+                self.assertEqual(g10(*rows).verdict, want)
+        g = g10((330, 0), (250, 3), (300, 1))
+        self.assertIn("3/3 inside 30-36%: 33.000%", g.detail)
+        self.assertIn("left out, paid kills missed of 57: 25.000% 3, 30.000% 1", g.detail)
+        self.assertNotIn("left out", gates()["G10"].detail)
+        self.assertIn("nobody was alive at every paid kill", g10(*((330, 1),) * 5).detail)
+
+    def five(self, *others, **over):
+        """S5's lines since 2026-12-24: one for each of members 1-5, `over` naming the fields a member (m1..m5) has
+        otherwise, None for no line, then `others`."""
+        rows = {m: {"member": m, "level": 81, "gained": 330, "gained5": 330, "needed": 1000, "missed": 0,
+                    "paying_kills": 57} for m in range(1, 6)}
+        rows = [rows[m] | (over.get(f"m{m}") or {}) for m in rows if over.get(f"m{m}", {}) is not None] + list(others)
+        return gates(stimuli={**STIMULI, "xp": ["dojo_tott_stim name=xp " + " ".join(
+            f"{k}={v}" for k, v in row.items() if v is not None) for row in rows]})["G10"]
+
+    LOW = {"gained5": 299}
+
+    def test_g10_needs_a_line_for_each_of_the_five_members(self):
+        """Coordinator, 2026-12-24 (#790's review): a member whose line is missing is no data, never a pass. A judged
+        member out of the window fails whatever is missing."""
+        self.assertEqual(self.five().verdict, "pass")
+        twice = {"member": 1, "level": 81, "gained": 330, "gained5": 330, "needed": 1000, "missed": 0,
+                 "paying_kills": 57}
+        for why, over, others, said in (
+                ("a line missing", {"m5": None}, (), "xp lines for 4 of 5 members (4 lines)"),
+                ("one line", {f"m{m}": None for m in range(2, 6)}, (), "xp lines for 1 of 5 members (1 lines)"),
+                ("a member twice for another", {"m5": {"member": 4}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("a member twice", {}, (twice,), "xp lines for 5 of 5 members (6 lines)"),
+                ("another's line", {"m5": {"member": 6}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("a sixth", {}, (twice | {"member": 6},), "xp lines for 5 of 5 members (6 lines)"),
+                ("no number", {"m5": {"member": None}}, (), "xp lines for 4 of 5 members (5 lines)"),
+                ("a damaged number", {"m5": {"member": "x"}}, (), "xp lines for 4 of 5 members (5 lines)")):
+            with self.subTest(why=why):
+                got = self.five(*others, **over)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(said, got.detail)
+                low = self.five(*others, **over | {"m1": self.LOW | over.get("m1", {})})
+                self.assertEqual(low.verdict, "fail")
+
+    def test_g10_judges_only_members_there_and_alive_at_every_paid_kill(self):
+        got = self.five(m2=self.LOW | {"missed": 3})
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("4/4 inside 30-36%", got.detail)
+        self.assertEqual(self.five(m2={"missed": 3}, m3=self.LOW).verdict, "fail")
+        self.assertEqual(self.five(m2=self.LOW | {"missed": "?"}).verdict, "no data", "judged or left out, who knows")
+        self.assertEqual(self.five(**{f"m{m}": {"missed": 1} for m in range(1, 6)}).verdict, "no data")
+
+    def test_g10_needs_every_line_s_member(self):
+        """Coordinator, 2026-12-24, 19:00: no data, as #792 had it, where this test first read such lines as before. The
+        observer always writes the number now. A judged member out of the window still fails."""
+        for member in ("", " member=", " member=0", " member=EVIL", " member=-3"):
+            with self.subTest(member=member):
+                got = self.g10(member=member)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("xp lines for 0 of 5 members (5 lines)", got.detail)
+                self.assertEqual(self.g10("gained=330 gained5=299", member=member).verdict, "fail")
+                self.assertEqual(self.g10("gained=299 gained5=330", member=member).verdict, "no data", "paid")
+        old = "dojo_tott_stim name=xp level=81 gained=330 gained5={} needed=1000 missed=0 paying_kills=57".format
+        for share, want in ((330, "no data"), (299, "fail")):
+            for count in (1, 4, 5, 6):
+                self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": [old(share)] * count}), want, (share, count))
+
+    def test_g10_reads_a_damaged_share_of_five_as_na(self):
+        """It takes a pass away and never hides another member's fail."""
+        for torn in ("x", "", "-1", "33O", "330.5", None):
+            with self.subTest(torn=torn):
+                got = self.five(m2={"gained5": torn})
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no share of five in 1 of 5 lines", got.detail)
+                self.assertEqual(self.five(m2={"gained5": torn}, m3=self.LOW).verdict, "fail")
+
+    # What makes a line unreadable, or not the clear's at 81: (a field's good text, its torn one).
+    TORN = (("gained=560000", "gained=?"), ("needed=1704400", "needed=0"), ("level=81", "level=82"),
+            ("level=81", "level=x"), ("name=xp", "name=wipe"), ("gained=", "gained=1 gained="))
+
+    def test_g10_a_breach_fails_beside_another_line_that_cannot_be_read(self):
+        """Review r1 of #820, M5, as in the other judges: another member's share still counts."""
+        for good, torn in self.TORN:
+            for low, want in ((None, "no data"), (2, "no data"), (3, "fail")):
+                with self.subTest(torn=torn, low=low):
+                    xp = [line.replace("gained5=560000", "gained5=500000") if m == low else line
+                          for m, line in enumerate(STIMULI["xp"], 1)]
+                    self.assertIn(good, xp[1])
+                    xp[1] = xp[1].replace(good, torn)
+                    got = gates(stimuli={**STIMULI, "xp": xp})["G10"]
+                    self.assertEqual(got.verdict, want, got.detail)
+                    self.assertIn("xp lines for 4 of 5 members (4 lines)", got.detail)
+
+    def test_g10_a_line_too_many_that_cannot_be_read_is_no_data(self):
+        """Five good lines don't make up for it: it may be one of theirs, written twice with another number."""
+        for good, torn in self.TORN:
+            xp = [*STIMULI["xp"], STIMULI["xp"][1].replace(good, torn)]
+            self.assertEqual(gates(stimuli={**STIMULI, "xp": xp})["G10"].verdict, "no data", torn)
+
+    def test_g10_reads_a_field_after_a_stray_character(self):
+        """Review of #790, R2-1, which the Throne's judge never had: it takes the fields from the line's own parser."""
+        line = ("dojo_tott_stim name=xp member={} level=81 gained=330 gained5={} needed=1000 missed=0 "
+                "paying_kills=57").format
+        for name in ("gained5", "member", "missed", "paying_kills"):
+            for low, want in ((None, "pass"), (2, "fail"), (3, "fail")):
+                with self.subTest(name=name, low=low):
+                    rows = [line(m, 299 if m == low else 330) for m in range(1, 6)]
+                    rows[1] = rows[1].replace(f" {name}=", f" #{name}=")
+                    self.assertEqual(verdict("G10", stimuli={**STIMULI, "xp": rows}), want)
 
     def g10(self, *shares, rest="missed=0 paying_kills=57", member=" member={}"):
+        """These lines for the first members, and a good one for each of the five left."""
+        shares += ("gained=330 gained5=330",) * (5 - len(shares))
         return gates(stimuli={**STIMULI, "xp": [f"dojo_tott_stim name=xp{member.format(i)} level=81 {share} "
                                                 f"needed=1000 {rest}" for i, share in enumerate(shares, 1)]})["G10"]
 
-    def test_g10_reads_the_share_of_five_living_members_as_well(self):
-        """PM, 2026-12-24: the core pays the living more while a member is dead. The raw window stands, as on main, and
-        the share as if all five were alive must be inside it too, so this only ever tightens the verdict."""
+    def test_g10_judges_the_share_of_five_living_members_alone(self):
+        """Owner, 2026-12-24, 16:21: the core pays the living more while a member is dead, so what a member was paid is
+        printed and never judged."""
         for gained5, want in ((299, "fail"), (300, "pass"), (360, "pass"), (361, "fail")):
             self.assertEqual(self.g10(f"gained=330 gained5={gained5}").verdict, want, gained5)
+        for gained in (200, 370):
+            got = self.g10(f"gained={gained} gained5=330")
+            self.assertEqual(got.verdict, "pass", gained)
+            self.assertIn(f"paid {gained / 10:.3f}%", got.detail)
         lifted = self.g10("gained=305 gained5=290")
         self.assertEqual(lifted.verdict, "fail")
-        self.assertIn("1/1 inside 30-36%: 30.500%", lifted.detail)
-        self.assertIn("as if five were alive 0/1 inside 30-36%: 29.000%", lifted.detail)
-        self.assertEqual(self.g10("gained=370 gained5=330").verdict, "fail", "the raw window stands")
+        self.assertIn("4/5 inside 30-36%: 29.000%", lifted.detail)
         self.assertEqual(self.g10("gained=330 gained5=330", "gained=330 gained5=299").verdict, "fail", "one member")
 
     def test_g10_without_the_share_of_five_never_passes(self):
-        """A line from before it, one whose rate the observer could not read, or a torn one: no data. A known fail
+        """A line from before it, one whose rate the observer could not read, or a torn one: no data. A judged fail
         still fails, whatever else is missing."""
         damaged = ("", " gained5=na", " gained5=?", " gained5=EVIL", " gained5=", " gained5=-3")
-        for unread in (f"gained=330{share}" for share in damaged):
+        for unread in (f"gained={gained}{share}" for gained in (330, 299) for share in damaged):
             got = self.g10(unread)
             self.assertEqual(got.verdict, "no data", unread)
-            self.assertIn("no share of five in 1 of 1 lines", got.detail)
+            self.assertIn("no share of five in 1 of 5 lines", got.detail)
             self.assertEqual(self.g10(unread, "gained=330 gained5=330").verdict, "no data", unread)
             self.assertEqual(self.g10(unread, "gained=330 gained5=299").verdict, "fail", unread)
-            self.assertEqual(self.g10(unread, "gained=299 gained5=330").verdict, "fail", unread)
-        for unread in (f"gained=299{share}" for share in damaged):
-            self.assertEqual(self.g10(unread).verdict, "fail", "main fails it")
-        for rest in ("missed=0", "missed=0 paying_kills=?", "missed=? paying_kills=57"):
+        for rest in ("missed=0", "missed=0 paying_kills=?"):
             self.assertEqual(self.g10("gained=330 gained5=330", rest=rest).verdict, "no data", rest)
             self.assertEqual(self.g10("gained=330 gained5=299", rest=rest).verdict, "fail", rest)
-
-    def test_g10_needs_every_line_s_member(self):
-        """The line names its member, from 1. One that does not is no data, and never hides a fail."""
-        for member in ("", " member=", " member=0", " member=EVIL", " member=-3"):
-            with self.subTest(member=member):
-                got = self.g10("gained=330 gained5=330", member=member)
-                self.assertEqual(got.verdict, "no data")
-                self.assertIn("no member in 1 of 1 lines", got.detail)
-                self.assertEqual(self.g10("gained=330 gained5=330", "gained=330 gained5=299", member=member).verdict,
-                                 "fail")
-                self.assertEqual(self.g10("gained=299 gained5=330", member=member).verdict, "fail", "main fails it")
+        self.assertEqual(self.g10("gained=330 gained5=299", rest="missed=? paying_kills=57").verdict, "no data")
 
     def test_an_unreadable_new_reading_never_hides_a_stimulus_that_failed(self):
         stim = "dojo_tott_stim name={}".format
@@ -924,7 +1249,8 @@ class StimulusTest(unittest.TestCase):
                  ("G8", {"wipe": [stim("wipe gossip_back_ms=1000 phase2=1 left_over=?")]}, "no data"),
                  ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=0 forced=?")]}, "fail"),
                  ("G8", {"restart": [stim("restart ulthok_summoned=1 engaged=1 forced=?")]}, "no data"),
-                 ("G10", {"xp": [stim("xp level=81 gained=299 needed=1000 missed=?")]}, "fail"),
+                 ("G10", {"xp": [stim("xp level=81 gained=299 needed=1000 missed=?")]}, "no data"),
+                 ("G10", {"xp": [stim("xp level=81 gained=330 gained5=299 needed=1000 missed=0")]}, "fail"),
                  ("G10", {"xp": [stim("xp level=81 gained=330 needed=1000 missed=?")]}, "no data"),
                  ("C3", {"sentries": [stim("sentries door4_open=0 corruptions=0")],
                          "sentries-prep": [stim("sentries door4_open=0 corruptions=?")]}, "fail"),
@@ -941,7 +1267,7 @@ class StimulusTest(unittest.TestCase):
             self.assertEqual(alone[name], g[name], name)
 
     def test_xp_lines_come_from_the_runs(self):
-        [xp] = STIMULI["xp"]
+        xp = STIMULI["xp"][0]
         got, why = tott.xp_lines([run(extra=[xp])], cap=90)
         self.assertEqual((got, why), ([xp], ""))
         self.assertEqual(tott.xp_lines([run(extra=[xp])], cap=81)[0], [])

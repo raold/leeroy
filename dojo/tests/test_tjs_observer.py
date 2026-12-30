@@ -27,7 +27,7 @@ KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerR
 # Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24, and gate rule H's counts moved both.
 GOLDEN_SHA256 = {
     "brc_lines.jsonl": "261e57da0942c7c69805982357e9ebace249b23d66f4aee2f046e965daee50cb",
-    "tott_lines.jsonl": "d246589cf8ee5b1f887968c9fc6bebc7102f5e12d5d201da93810a24370a11e8",
+    "tott_lines.jsonl": "ee4182b0ee51461c7ea787c4725c0cd5e6ab972c43185d83934479128a65b1a4",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",
@@ -142,6 +142,34 @@ class ObserverSourceTest(unittest.TestCase):
         text = observer()
         self.assertTrue("Id::Map" in text, "filters on Id::Map")
         self.assertTrue("GetInstanceId() != 0" in text, "filters out the open world")
+
+    def test_each_boss_s_state_is_its_own(self):
+        """One boss's state read for all would open a pull for every boss at once, from the entry on."""
+        body = body_of(observer(), "States")
+        self.assertHas(body, r"for \(uint32 i = 0; i < BossCount; \+\+i\)\n"
+                             r"\s*states\[i\] = uint8\(script \? script->GetBossState\(i\) : TO_BE_DECIDED\);")
+
+    def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
+        """A pull begun before the first tick is this run's: the states at the entry are where it starts, and later
+        entries change nothing."""
+        body = body_of(observer(), "OpenRun")
+        self.assertHas(body, r"if \(runs\.count\(instance\)\)\n\s*return;\n"
+                             r"\s*runs\.emplace\(instance, Run\(instance, Now\(\)\)\)\.first->second"
+                             r"\.Baseline\(States\(ScriptOf\(map\)\)\);")
+        self.assertEqual(observer().count(".Baseline("), 1)
+
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number, XP line or hits; opened as the map is made, an instance
+        nobody enters would have a run."""
+        self.assertEqual(observer().count("OpenRun("), 2)  # its own definition, and the one call
+        entry = body_of(observer(), "OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
+    def test_a_member_on_a_far_teleport_still_counts_as_living(self):
+        """The script makes a Bounds' figments from the same list, so nothing else may thin it here."""
+        self.assertHas(body_of(observer(), "Living"),
+                       r"if \(player->IsAlive\(\) && !player->IsGameMaster\(\)\)\n\s*\+\+living;")
 
     def test_it_feeds_the_run_from_every_designed_hook(self):
         text = observer()

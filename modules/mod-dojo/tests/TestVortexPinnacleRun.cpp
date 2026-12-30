@@ -332,6 +332,34 @@ DOJO_TEST(VortexPinnacleRunWritesHowEachPullEnded)
     CHECK_EQ(rig.Mech({ "done_mask" }), std::string("1"));
 }
 
+DOJO_TEST(VortexPinnacleRunEndsAPullOnceTheWholePartyIsDead)
+{
+    auto const pulled = []
+    {
+        Rig rig;
+        rig.Set(Boss::Altairus, Enc::InProgress, 20000);
+        rig.world.bossHp[1] = 41.25;
+        rig.world.members = { Fallen(101), Fallen(102) };
+        rig.Tick(28000);
+        rig.world.bossHp[1] = 100.0;
+        rig.world.members = { On(101, Island::B), On(102, Island::B) };  // raised where they lay
+        rig.Tick(43000);
+        return rig;
+    };
+    Rig left = pulled();  // the encounter stayed on, and the party left it
+    left.Close(44000);
+    CHECK_EQ(left.closing, std::string("dojo_vp_fight boss=altairus pull=1 result=wipe ms=24000 tank_loss_pct_s=0.00\n"
+                                       "dojo_vp_end boss=altairus pull=1 result=wipe ms=8000 hp_pct=41.25 alive=0\n"));
+    Rig ended = pulled();  // it ended itself: still a wipe, at its own time
+    CHECK_EQ(ended.Set(Boss::Altairus, Enc::Fail, 44000),
+             std::string("dojo_vp_fight boss=altairus pull=1 result=wipe ms=24000 tank_loss_pct_s=0.00\n"
+                         "dojo_vp_end boss=altairus pull=1 result=wipe ms=24000 hp_pct=41.25 alive=0\n"));
+    Rig won = pulled();
+    CHECK_EQ(won.Set(Boss::Altairus, Enc::Done, 44000),
+             std::string("dojo_vp_fight boss=altairus pull=1 result=kill ms=24000 tank_loss_pct_s=0.00\n"
+                         "dojo_vp_end boss=altairus pull=1 result=kill ms=24000 hp_pct=100.00 alive=2\n"));
+}
+
 DOJO_TEST(VortexPinnacleRunCountsAKillPullsCastsOnly)
 {
     Rig rig;

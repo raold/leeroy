@@ -1,9 +1,9 @@
 """Named native booleans only; never infer a switch from a numeric config value.
 
-Leeroy keys come from GetOption<bool> and BoolSwitch (which reads an invalid value
-as off) in modules/mod-leeroy/src. Playerbots keys
-come from GetOption<bool> in the pinned mod-playerbots source and the reviewed
-raid additions queued with this console change (2026-11-22).
+Leeroy keys come from BoolSwitch, FeatureOn and GuardOn in modules/mod-leeroy/src
+(LeeroyConfigSwitch.h). An invalid value reads as off, a guard's as on. Playerbots keys
+come from GetOption<bool> in the pinned mod-playerbots source, and from
+SwitchOption (an invalid value reads as off) for those our patches add.
 Keep this allowlist when updating that pin; numeric modes, counts, identifiers,
 connection strings and arbitrary newly added keys are deliberately not exposed.
 This is a key catalogue, not evidence of the running binary or its defaults.
@@ -51,6 +51,16 @@ Leeroy.Strings.Enable
 Leeroy.Telemetry.Enable
 Leeroy.Training.Enable
 Leeroy.World.Enable
+""".split())
+
+# Read by GuardOn: an invalid value leaves these on, since off itself would let something happen that they are there
+# to prevent and that can't simply be taken back. A new one needs a ruling.
+LEEROY_GUARDS = frozenset("""
+Leeroy.CastGuard
+Leeroy.Enable
+Leeroy.ExcludeFromOllamaChat
+Leeroy.KeepCast
+Leeroy.QueueFence.Enable
 """.split())
 
 PLAYERBOTS = frozenset("""
@@ -102,7 +112,12 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcBeautySpreadNearTank
+Playerbots.BrcChainHealer
+Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
+Playerbots.BrcSkullcrackerQuickestWay
+Playerbots.BrcSpareKneelingZealots
 Playerbots.CollectDetailedQuestStats
 Playerbots.DeleteRandomBotAccounts
 Playerbots.DeleteRandomBotArenaTeams
@@ -191,5 +206,27 @@ Playerbots.ValithriaHealerFocus
 Playerbots.ValithriaPortalTurns
 Playerbots.ValithriaPortals
 Playerbots.botActiveAloneSmartScale
+""".split())
+
+# Added by our patches: an invalid value reads as off. For the others it is their compiled default.
+PLAYERBOTS_OURS = frozenset("""
+Playerbots.BrcBeautySpreadNearTank
+Playerbots.BrcChainHealer
+Playerbots.BrcSkullcrackerDefenses
+Playerbots.BrcSkullcrackerKeepRunning
+Playerbots.BrcSkullcrackerQuickestWay
+Playerbots.BrcSpareKneelingZealots
+Playerbots.LichKingMechanics
+Playerbots.RaidVehicleDiagnostics
+Playerbots.RaidVehicleSupport
+Playerbots.RandomBotJoinRaidBrowser
+Playerbots.SotaTactics
+Playerbots.TocWormSupport
+Playerbots.TwinValkyrInteractions
+Playerbots.ValithriaAdds
+Playerbots.ValithriaHealerFocus
+Playerbots.ValithriaPortalTurns
+Playerbots.ValithriaPortals
+Playerbots.YoggBrainSupport
 """.split())
 

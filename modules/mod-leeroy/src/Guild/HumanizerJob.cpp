@@ -2,9 +2,9 @@
 #include "HumanizerJob.h"
 #include "GuildPorts.h"
 #include "HazardJob.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyHumanizer.h"
-#include "LeeroySwitch.h"
 #include "Realm/RealmPorts.h"
 #include "Config.h"
 #include "Group.h"
@@ -125,15 +125,6 @@ std::uint64_t NowMs()
 }
 
 MapKey KeyOf(Player const* player) { return {player->GetMapId(), player->GetInstanceId()}; }
-
-// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
-// take `def` for it. A config value never holds a line break, so one stands for an unset key.
-SwitchValue BoolSwitch(char const* key, bool def)
-{
-    static std::string const unset = "\n";
-    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
-    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
-}
 
 // The switch's state; an invalid value is off and says so once per config load.
 bool SwitchOn(SwitchValue const& value, std::string_view key)

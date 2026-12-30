@@ -1,7 +1,6 @@
 """The Vortex Pinnacle's dojo lines: modules/mod-dojo/tests/fixtures/vp_lines.jsonl, which the C++ tests format byte
 for byte (TestVortexPinnacle.cpp), read back through the judge's own parsers (realm/vortex_pinnacle.py): every run line
-of the contract and every stimulus's, with R11's step line. dojo_vp_end is for a reader: the judge has no schema for it,
-so its schema is here."""
+of the contract and every stimulus's, with R11's step line."""
 
 import json
 import re
@@ -14,13 +13,11 @@ MOD_DOJO = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo"
 FIXTURE = MOD_DOJO / "tests" / "fixtures" / "vp_lines.jsonl"
 LINES_H = MOD_DOJO / "src" / "Lib" / "DojoVortexPinnacle.h"
 RUN_H = MOD_DOJO / "src" / "Lib" / "DojoVortexPinnacleRun.h"
-END = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count",
-       "hp_pct": "rate|na", "alive": "count|na"}
 TAGS = {"open": (vp.OPEN_TAG, vp.OPEN), "fight": (vp.FIGHT_TAG, vp.FIGHT), "island": (vp.ISLAND_TAG, vp.ISLAND),
         "port": (vp.PORT_TAG, vp.PORT), "land": (vp.LAND_TAG, vp.LAND), "back": (vp.BACK_TAG, vp.BACK),
         "currents": (vp.CURRENTS_TAG, vp.CURRENTS), "hit": (vp.HIT_TAG, vp.HIT), "loot": (vp.LOOT_TAG, vp.LOOT_LINE),
         "gold": (vp.GOLD_TAG, vp.GOLD), "xp": (vp.XP_TAG, vp.XP), "mech": (vp.MECH_TAG, vp.MECH),
-        "end": ("dojo_vp_end", END)}
+        "end": (vp.END_TAG, vp.END)}
 # Fields the judge has no bar on yet and skips, at the end of their line: read here only.
 UNREAD = {"wipe": {"summons_seen": "count"}}
 
@@ -74,7 +71,7 @@ class VortexPinnacleLinesGoldenTest(unittest.TestCase):
         which the member's own 86299 only calls (ert_edge_avoidable counts those casts)."""
         ids = {name: int(value) for name, value in re.findall(r"\b([A-Z]\w+) = (\d+)\b", RUN_H.read_text("utf-8"))}
         self.assertEqual({ids[name] for name in ("EdgeDamage", "CycloneShield", "LightningBlast", "BreathDamage",
-                                                 "Supremacy")}, vp.HIT_SPELLS)
+                                                 "Supremacy")}, set(vp.HIT_SPELLS))
         self.assertEqual((ids["EdgeDamage"], ids["EdgeStrike"]), (86309, 86299))
 
     def test_every_run_line_stimulus_and_step_has_a_line(self):

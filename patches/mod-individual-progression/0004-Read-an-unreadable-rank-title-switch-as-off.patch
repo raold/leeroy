@@ -1,0 +1,59 @@
+From 7f8882d3e58ab323576d185c3eb9848dfe60bff6 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:04:51 -0500
+Subject: [PATCH] Read an unreadable rank title switch as off
+
+GetOption<bool>(key, true) returns its default for a value it can't read,
+so "IndividualProgression.VanillaPvpRanks.Enable = disabled" left the rank
+titles on. An invalid value must mean off. A missing key takes the default,
+as before.
+---
+ src/IndividualProgression.cpp | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/IndividualProgression.cpp b/src/IndividualProgression.cpp
+index 66a051f..62b496d 100644
+--- a/src/IndividualProgression.cpp
++++ b/src/IndividualProgression.cpp
+@@ -5,6 +5,7 @@
+ #include "IndividualProgression.h"
+ #include "naxxramas_40.h"
+ #include "ReputationMgr.h"
++#include "StringConvert.h"
+ 
+ IndividualProgression* IndividualProgression::instance()
+ {
+@@ -1084,6 +1085,21 @@ void IndividualProgression::AwardEarnedVanillaPvpTitles(Player* player)
+         player->SetCurrentTitle(highestTitle);
+ }
+ 
++// A switch of ours. A missing key takes the default. A value the core can't read as a boolean means off, and the log says
++// so: GetOption<bool> would take the default for it.
++static bool SwitchOption(std::string const& key, bool def)
++{
++    // A config value never holds a line break, so one stands for a missing key.
++    std::string const missing = "\n";
++    std::string const value = sConfigMgr->GetOption<std::string>(key, missing, false);
++    if (value == missing)
++        return sConfigMgr->GetOption<bool>(key, def);
++    if (Optional<bool> const on = Acore::StringTo<bool>(value))
++        return *on;
++    LOG_ERROR("server.loading", "{} has a value that is neither on nor off, so it counts as off. Use 1 or 0.", key);
++    return false;
++}
++
+ class IndividualPlayerProgression_WorldScript : public WorldScript
+ {
+ private:
+@@ -1137,7 +1153,7 @@ private:
+         sIndividualProgression->VanillaPvpTitlesKeepPostVanilla = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpTitlesPersistAfterVanilla", true);
+         sIndividualProgression->VanillaPvpTitlesEarnPostVanilla = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpEarnTitlesAfterVanilla", false);
+         sIndividualProgression->VanillaPvpKeepAllEarnedTitles = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpKeepAllEarnedTitles", false);
+-        sIndividualProgression->VanillaPvpRanksEnable = sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpRanks.Enable", true);
++        sIndividualProgression->VanillaPvpRanksEnable = SwitchOption("IndividualProgression.VanillaPvpRanks.Enable", true);
+         sIndividualProgression->BotAccountsEarnPvPTitles = sConfigMgr->GetOption<bool>("IndividualProgression.BotAccountsEarnPvPTitles", false);
+         sIndividualProgression->DisableRDF = sConfigMgr->GetOption<bool>("IndividualProgression.DisableRDF", false);
+         sIndividualProgression->DisableQuestMarkers = sConfigMgr->GetOption<bool>("IndividualProgression.DisableQuestMarkers", true);
+-- 
+2.56.0.windows.2
+

@@ -1,8 +1,8 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LevelFollow.h"
 #include "GuildPorts.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyLevelFollowPolicy.h"
-#include "LeeroySwitch.h"
 #include "Realm/RealmPorts.h"
 
 #include "AiFactory.h"
@@ -24,7 +24,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -135,15 +134,6 @@ std::optional<std::vector<JournalRow>> ReadJournal()
                 fields[3].Get<uint64>()});
     } while (result->NextRow());
     return rows;
-}
-
-// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
-// take `def` for it. A config value never holds a line break, so one stands for an unset key.
-SwitchValue BoolSwitch(char const* key, bool def)
-{
-    static std::string const unset = "\n";
-    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
-    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
 }
 
 // The owner while the rule can apply to his group: in the world, grouped, on a listed map.

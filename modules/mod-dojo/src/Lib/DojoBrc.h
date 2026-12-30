@@ -67,6 +67,12 @@ inline constexpr uint32_t PupBreath = 76665;             // Little Big Flame Bre
 inline constexpr uint32_t CrepuscularVeil = 76189;  // on players, healing taken down; the shadows' 76190 stacks it
 inline constexpr uint32_t HeatWave = 75851;
 inline constexpr uint32_t Shadow = 40817;  // Obsidius' shadows
+// Beauty's puppies: Lucky, Spot and Buster, whom she calls into her fight, and Runty, whom she doesn't.
+inline constexpr uint32_t PupLucky = 40008;
+inline constexpr uint32_t PupSpot = 40011;
+inline constexpr uint32_t PupBuster = 40013;
+inline constexpr uint32_t Runty = 40015;
+inline constexpr std::array<uint32_t, 3> Pups = { PupLucky, PupSpot, PupBuster };
 // Round 3: Karsh's own cleave, and what Corla's beams come from (each zealot's nearest).
 inline constexpr uint32_t Cleave = 15284;
 inline constexpr uint32_t BeamSource = 39842;
@@ -207,9 +213,10 @@ inline constexpr uint8_t PlanChain = 2;
 inline constexpr uint8_t PlanSkull = 3;
 
 // The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE, which test_brc_ids.py keeps
-// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs). The blow itself
-// reaches 12 yd, 3D.
-inline constexpr float BotDangerYards = 17.0f;
+// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs), 0109 to 13 (PM ruling
+// 2026-12-25, before any run with it). The lines that count by it carry it as danger_yd. The blow itself reaches 12 yd,
+// 3D.
+inline constexpr float BotDangerYards = 13.0f;
 
 // A player's role as playerbots reads it (PlayerbotAI::IsTank, IsHeal), written t, h or d.
 enum class Role : uint8_t
@@ -337,7 +344,7 @@ struct SkullLine
     uint32_t alive;          // players alive
     uint32_t inReach;        // ...within the blow's reach (3D, centre to centre, as the core's area check)
     uint32_t rootedInReach;  // ...of which rooted
-    uint32_t inDanger;       // ...within the bots' 16 yd danger zone (2D, playerbots' SKULLCRACKER_SAFE)
+    uint32_t inDanger;       // ...within the bots' danger zone (BotDangerYards, 2D)
 };
 std::string FormatSkull(SkullLine const& line);
 
@@ -432,6 +439,7 @@ std::string FormatDeath(DeathLine const& line);
 // against these before it takes the lock or a member's role.
 bool CountsLaterSpell(uint32_t spell);
 bool CountsMemberAura(uint32_t spell);
+bool IsPup(uint32_t entry);  // one of Beauty's puppies that fight beside her: not Runty
 
 // Round 3's diagnosis (brc-diagnosis-session-design.md, registered 2026-12-24 before any run). No gate reads these lines.
 //   dojo_brc_stage  once, when the first member arrives at one of dungeon-clear's later starts
@@ -785,6 +793,13 @@ private:
     std::optional<std::pair<uint64_t, uint64_t>> pair;
 };
 
+// One of Beauty's puppies, alive as she is engaged.
+struct PupNow
+{
+    uint64_t guid;
+    bool fighting;
+};
+
 // A player as a Skullcracker finds it when it goes off.
 struct LandedPlayer
 {
@@ -857,6 +872,13 @@ public:
     void TrashHit(uint64_t guid, uint64_t nowMs);
     void TrashStanding(std::set<uint64_t> const& fighting);
     void TrashDied(uint64_t guid, uint64_t nowMs);
+    // Beauty's puppies, which she summons, so they are no trash of the dungeon's own: the living ones as she is
+    // engaged, read right after BossFights in the same ms; one entering combat; one's death; a member's damage on
+    // Runty.
+    void PupsAtEngage(std::vector<PupNow> const& living, uint64_t nowMs);
+    void PupFights(uint64_t pup);
+    void PupDied(uint64_t nowMs);
+    void RuntyHit() { pups.runtyHit = true; }
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
@@ -1092,6 +1114,12 @@ private:
         std::optional<PullNow> last;
         std::optional<double> bossPct;   // the last while he fought
         std::optional<uint64_t> linedMs;
+        struct Wipe
+        {
+            uint64_t ms = 0;
+            std::optional<double> bossPct;
+        };
+        std::optional<Wipe> wiped;  // the first that found the whole party dead, whoever stands up later
     };
     std::array<Reading, BossCount> readings{};
     // The trash in combat, its deaths since the last tick among it.
@@ -1167,6 +1195,16 @@ private:
         std::optional<uint64_t> lastHeatMs;
     };
     std::array<LaterPull, BossCount> laterPulls{};
+    // Beauty's puppies since her last pull ended. The reading as she is engaged starts the pull's own count; without
+    // one, all but a hit on Runty is unread.
+    struct PupsNow
+    {
+        std::optional<uint32_t> atEngage;
+        std::set<uint64_t> joined;
+        std::vector<uint64_t> diedAt;
+        bool runtyHit = false;
+    };
+    PupsNow pups;
     LaterPull& Later(Boss boss) { return laterPulls[static_cast<std::size_t>(boss)]; }
     uint64_t struckMs = 0;                                 // Twitchy's hits in that ms, by attacker and shadow
     std::set<std::pair<uint64_t, uint64_t>> struckNow;

@@ -203,6 +203,12 @@ private:
         bool sampled = false;
         std::optional<double> hp;
         std::set<uint32_t> living;
+        struct Wipe
+        {
+            uint64_t ms = 0;
+            std::optional<double> hp;
+        };
+        std::optional<Wipe> wiped;  // the first sample that found the whole party dead, whoever stands up later
     };
     struct OwedCurrents
     {

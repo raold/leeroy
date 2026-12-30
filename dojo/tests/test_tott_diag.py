@@ -28,20 +28,20 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "93bf43759ae17b030e35f02af8f8da9291c9050ee16ba9a405ae01bc522d572e",
+    "dojo/leeroy_dojo/realm/tott.py": "cd54a95df5d02654f81c7e43cf0e44f0f1917ba86b1dae68b31e47dd9c2c77c1",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
-        "574ebd1bd921879a74630d82f9894c2718abad74e651d5204c53a67570ac66a4",
+        "d9a7be0e780c1455c851933ace1336b360702a01f7f46185c6e5e3cb5b8a3c16",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "164928601b9b23893405a89412b251eb552d7f04699eeab2335f4bb445827bc4",
+        "8bd654cf0d1b232063aa69601ed09c5147e1dc28de80c2e208bf05fd7e8aa921",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
-    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
-    "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "e460fad4c04b8eabb6d27b1f8a5bb73b34b446bffbe3a5abca762af4856c0173",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "6d2d53e3fd13a8305d984e60c6031d4857e8ce3d78e5aebeb6c79502f2faf2ad",
+    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "f7b201a671b8c362292fb04aeba597b308765df4b8f6c126aa115c35ea94d36a",
+    "modules/mod-dojo/src/Lib/DojoTottStim.h": "56723a0cdf988db362ebdd2fed3a2c0311969fc4836c864500918c53bcef7af8",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "32a53a21cffe4dce212c4b4be6d301e15dbe93e33d6f79fd015822adf3c5f863",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "ffa301e2ccfe9b0efb59788b6108a0c64a8d901c35a81458035227013fa018ad",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104

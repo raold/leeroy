@@ -130,14 +130,14 @@ jobs:
             libreadline-dev libncurses-dev mysql-server libboost-all-dev
 
       # Each .cpp under the patched module's tests/ is a program of its own that needs neither the core nor a library.
-      # All of them run, so a patch that adds one needs no line here. Fewer than eight (those of 2026-12-24) means the
+      # All of them run, so a patch that adds one needs no line here. Fewer than nine (those of 2026-12-30) means the
       # series lost one: lower the number only in a pull request that says which test went and why.
       - name: Run the playerbots module's native tests
         shell: bash
         run: |
           mapfile -t tests < <(find core/modules/mod-playerbots/tests -name '*.cpp' | LC_ALL=C sort)
-          if ((${#tests[@]} < 8)); then
-            echo "::error::${#tests[@]} test program(s) in mod-playerbots/tests, at least 8 expected: ${tests[*]##*/}"
+          if ((${#tests[@]} < 9)); then
+            echo "::error::${#tests[@]} test program(s) in mod-playerbots/tests, at least 9 expected: ${tests[*]##*/}"
             exit 1
           fi
           failed=()

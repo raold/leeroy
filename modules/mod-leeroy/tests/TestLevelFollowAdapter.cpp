@@ -325,6 +325,7 @@ std::string NameOf(std::uint32_t guid) { return std::to_string(guid); }
 
 namespace
 {
+#include "BoolSwitch.inc"
 #include "LevelFollowRule.inc"
 
 // The commands are members of the command script. Its end and the namespace's are in the file.

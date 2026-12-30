@@ -9,6 +9,13 @@ connects to: newline-delimited JSON on `127.0.0.1:7878` (`Leeroy.Bridge.*`), one
   built in, must carry this repo's patches, or CMake stops with a message. Configure and build the core, then copy
   `conf/mod_leeroy.conf.dist` to `mod_leeroy.conf` in the server's `configs/modules/`; each key is
   explained there. A missing key uses its default.
+- **Switches.** Every boolean `Leeroy.*` key is read through `src/LeeroyConfigSwitch.h`, never by `GetOption<bool>`,
+  which takes the default for a value it can't read. `FeatureOn`: such a value is off, with one
+  `switch_invalid key= reason=switch_not_boolean state=off` line per config load (`BoolSwitch` is the same for a
+  switch that has a log code of its own). `GuardOn`: it stays on, with an error that says what it protects. The five
+  guards are `Leeroy.Enable`, `KeepCast`, `CastGuard`, `QueueFence.Enable` and `ExcludeFromOllamaChat`: off itself
+  would let something happen that they are there to prevent and that can't simply be taken back. 0 turns them off. A
+  new guard needs a ruling, and its name in the console's `native_switch_keys.py`.
 - **Check.** `tools/bridge_smoke.py` tests the bridge of a running server, while no mind is connected.
 - **Tests.** `tests/` holds the unit tests of the code that needs no game objects (`src/Lib`); CI runs
   them on every pull request.
@@ -2034,8 +2041,10 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
   ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
   (applying everyone online again) when it was on at start; turned on when it was off at start it logs
-  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and `BotHonorPercent`
-  (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number takes the default).
+  `pvp_standing_needs_restart`. A value that is not a boolean is off too, so one at a start costs the ranking until
+  the next restart, not only until it is corrected. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and
+  `BotHonorPercent` (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number
+  takes the default).
 - **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
   feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
   never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,
@@ -2050,7 +2059,8 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
   `OnPlayerMapChanged` skips `AwardEarnedVanillaPvpTitles` and `CleanUpVanillaPvpTitles` for everyone and nothing
   else changes: its equip check keeps reading the byte this feature sets, and `.ipp` works as before. At startup,
   with this feature on, `pvp_standing_ipp_ranks_still_on` (a warning, once) means that key still reads 1 or is
-  missing from its live conf. A missing patch cannot be detected this way.
+  missing from its live conf. An unreadable value is off here and, since that module's patch 0004, there. A missing
+  patch cannot be detected this way.
 
 **Native rebuild required.**
 
@@ -2322,6 +2332,9 @@ health ends at `half` in the next update, whoever hit them; the first line's `hp
   the ones that are not dead. Ozruk and Azil stand in the rows and come back 30 seconds after a win, as in CPP.
 - Millhouse and his two formations are found by entry, formation and spawn id, not by stored guids. At Corborus's
   intro they go for a week, and any that the map creates again after it go at once, also after a restart.
+- Millhouse's Doom at his last stand never goes off, unless he is attacked during it: 15 to 20 s into its 30 s cast he
+  breaks it off and begins again 3 s later. An attack starts his events afresh, and that cast runs on. CPP means the
+  same, but its event waits for the cast to end. The 15 to 20 s are CPP's; no data give them.
 - The two teleporters are area triggers (30002 at the entrance, 30003 in Slabhide's room) that answer once Slabhide is
   dead. CPP's teleporter creatures and their spell clicks are not in the rows.
 - No vehicles (3.3.5a has none of these). Ozruk's eight Bouncer Spikes stand 3 yd round him and follow him, and go

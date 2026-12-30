@@ -309,6 +309,21 @@ std::vector<ZealotSeen> ZealotsOf(Creature* corla)
     return zealots;
 }
 
+// Beauty's puppies, alive, as she is engaged. She summons them, and the map has none of its own.
+std::vector<PupNow> PupsOf(Unit* beauty)
+{
+    std::vector<PupNow> pups;
+    for (uint32 entry : Id::Pups)
+    {
+        std::list<Creature*> found;
+        beauty->GetCreatureListWithEntryInGrid(found, entry, SearchYards);
+        for (Creature* pup : found)
+            if (pup->IsAlive())
+                pups.push_back(PupNow{ pup->GetGUID().GetRawValue(), pup->IsInCombat() });
+    }
+    return pups;
+}
+
 // Round 3: a boss's pull as it stands. It only reads.
 PullNow PullOf(Map* map, InstanceScript* script, Boss which)
 {
@@ -856,7 +871,7 @@ public:
                 run->Healed(receiver->GetGUID().GetRawValue(), gain, Now());
         }
     }
-    // Round 3: a creature engaging, once a fight. A boss's own engage, to the ms; else a trash mob joining.
+    // Round 3: a creature engaging, once a fight. A boss's own engage, to the ms; else a puppy or a trash mob joining.
     void OnUnitEnterCombat(Unit* unit, Unit* /*victim*/) override
     {
         if (!unit || unit->IsPlayer() || !Brc(unit->FindMap()))
@@ -867,7 +882,13 @@ public:
             return;
         InstanceScript* script = ScriptOf(unit->GetMap());
         if (std::optional<Boss> const boss = BossOf(script, unit))
+        {
             run->BossFights(*boss, Now());
+            if (*boss == Boss::Beauty)  // the core comes here after her own script has called them into the fight
+                run->PupsAtEngage(PupsOf(unit), Now());
+        }
+        else if (IsPup(unit->GetEntry()))
+            run->PupFights(unit->GetGUID().GetRawValue());
         else if (Creature* mob = TrashOf(script, unit))
             run->TrashFights(mob->GetGUID().GetRawValue(), mob->GetSpawnId(), mob->GetEntry(), Now());
     }
@@ -892,6 +913,8 @@ public:
                 run->Spilled(victim->GetGUID().GetRawValue(), attacker->GetGUID().GetRawValue(),
                              player->GetGUID().GetRawValue(), RoleOf(player),
                              attacker != player ? attacker->GetEntry() : 0, damage, Now());
+            else if (victim->GetEntry() == Id::Runty)
+                run->RuntyHit();
             else if (Creature* mob = TrashOf(ScriptOf(victim->GetMap()), victim))  // round 3: what may have started it
                 run->TrashHit(mob->GetGUID().GetRawValue(), Now());
             return;
@@ -983,6 +1006,8 @@ public:
                                       OthersAlive(unit->GetMap(), unit), Now()));
             if (Creature* mob = TrashOf(ScriptOf(unit->GetMap()), unit))
                 run->TrashDied(mob->GetGUID().GetRawValue(), Now());
+            if (IsPup(unit->GetEntry()))
+                run->PupDied(Now());
             run->Died(WhoOf(unit), Now());
         }
     }
