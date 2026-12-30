@@ -103,6 +103,7 @@ Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
 Playerbots.BrcBeautySpreadNearTank
+Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay
 Playerbots.BrcSpareKneelingZealots
