@@ -60,11 +60,17 @@ for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
   are left out, since both are over in time. playerbots' `CanCastSpell` can't answer this: it leaves the spell's
   scripts unloaded, and the paladin's marks are checked there. A warrior who doesn't tank has nothing by this rule.
   Nor has a stunned member: the game would let a mage use Ice Block then, playerbots doesn't. Runes aren't asked for,
-  which concerns only Bone Shield, and that saves nobody from this blow.
+  which concerns only Bone Shield, and that saves nobody from this blow. A leap counts only if it ends out of the zone
+  from where the member stands. A mage with walls all round has no Blink, so another bot sees to it.
 - **With what,** in this order: a leap out of the zone, Deterrence, an immunity, Guardian Spirit, less damage. What
   only the bot itself can have goes first within a kind. Less damage is used only when the member survives with it,
   worked out from the most the blow can deal, its armour, its auras and its health now. The bot's glyphs count: Shield
   Wall takes off 40% with its glyph, not 60%. What a script adds, as to Icebound Fortitude, does not.
+- **What is on a member already** (an immunity, Guardian Spirit, less damage, Deterrence) counts only if it lasts until
+  the blow lands. A second Pain Suppression takes the first one's place, as the core keeps no two ranks of a spell and
+  no two of an exclusive `spell_group` on one target. So it saves nobody the first one doesn't. Different spells
+  multiply. Hand of Sacrifice moves 30% of the damage to the paladin. No bot uses it for this, and the sum leaves it
+  out, so a member under it may get help it didn't need.
 - **Never on a tank:** an immunity or a leap. He would turn to the others.
 - **How a spell is recognised:** by its data. It is instant, has a cooldown, ends by itself, goes on the caster or
   an ally, and leaps, deflects spells, gives immunity to physical damage or lessens it. Guardian Spirit (47788) is

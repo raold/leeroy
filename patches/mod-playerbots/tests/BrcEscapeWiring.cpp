@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "BRCDefenses.h"
 #include "BRCRules.h"
 
 namespace
@@ -664,6 +665,7 @@ namespace
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
 #include "BrcActsNow.inc"
+#include "BrcCountsAtBlow.inc"
 #include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
 #include "BrcImmuneToThisBlow.inc"

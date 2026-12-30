@@ -756,6 +756,7 @@ namespace
 #include "BrcCasterOf.inc"
 #include "BrcCastOf.inc"
 #include "BrcActsNow.inc"
+#include "BrcCountsAtBlow.inc"
 #include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
 #include "BrcImmuneToThisBlow.inc"
@@ -765,6 +766,9 @@ namespace
 #include "BrcBlowScene.inc"
 ;
 #include "BrcLeapsOut.inc"
+#include "BrcOnlyReplaces.inc"
+#include "BrcDoesItsWork.inc"
+#include "BrcDeflectsAtBlow.inc"
 #include "BrcWhoIsHit.inc"
 }  // namespace
 #include "BrcEngagedBoss.inc"
