@@ -620,15 +620,15 @@ def _paths(layout, table: Sets) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
 
 def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lambda plan: None,
             on_launch=lambda plan, run: None, on_stop=lambda plan: None, until=lambda plan, run: None) -> dict:
-    """One seed's plan: its id, its record (None if none came), manual, crashed (launched, no record, or `unsaved`: the
-    world ended before what its group wore was saved) and whether the world went down. ra() opens an RA session for each
-    command alone, never across the polls: the core serves RA one session at a time, and a session held through them
-    queues every other connection behind it. on_start(plan) runs once dungeon-clear accepts the plan, on_launch(plan,
-    run) once its run launched (the seed is the sample's from then on) and on_stop(plan) before a stop, so the caller
-    keeps each step before anything can cut it off. until(plan, run) is asked at each poll of a launched run: a reason
-    it gives ends the run there, its plan stopped and not manual. Raises PreLaunch when the plan ends, or the world goes
-    down, before a launch, no launch comes within LAUNCH_WAIT_S, or the launched run is a setup_fault. A table with
-    forces names the seed's variant first, in its own session."""
+    """One seed's plan: its id, its record (None if none came), manual, crashed (launched, no record) and whether the
+    world went down. ra() opens an RA session for each command alone, never across the polls: the core serves RA one
+    session at a time, and a session held through them queues every other connection behind it. on_start(plan) runs
+    once dungeon-clear accepts the plan, on_launch(plan, run) once its run
+    launched (the seed is the sample's from then on) and on_stop(plan) before a stop, so the caller keeps each step
+    before anything can cut it off. until(plan, run) is asked at each poll of a launched run: a reason it gives ends the
+    run there, its plan stopped and not manual. Raises PreLaunch when the plan ends, or the world goes down, before a
+    launch, no launch comes within LAUNCH_WAIT_S, or the launched run is a setup_fault. A table with forces names the
+    seed's variant first, in its own session."""
     def command(text):
         with ra() as client:
             return client.command(text)
@@ -663,10 +663,8 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
         if record is not None and (why := setup_fault(record)):
             raise PreLaunch(f"{label}: plan {plan}: {why}", record)
         worn, why = (None, None) if record is None else dressed(layout, spec, record)
-        if why and worn is None and (gone or not world.running(layout)):
-            return dict(plan=plan, record=record, gear=None, manual=manual, crashed=True, unsaved=why, world_gone=True)
-        if why:
-            raise world.WorldError(f"{label}: plan {plan} counts for nothing: {why}")
+        if why:  # _settle says what that makes of the run
+            raise world.WorldError(f"{label}: plan {plan}: {why}")
         return dict(plan=plan, record=record, gear=worn, manual=manual, crashed=record is None, world_gone=gone)
 
     for _ in range(int(HARD_CAP_S / POLL_S) + 2):
@@ -1658,11 +1656,6 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         keep_count()
         sessions.by_itself(*where(when))
 
-    def note_end() -> None:
-        """Keep the end of a world that is gone, where the runner stops for something else."""
-        if sessions.up and not world.running(layout):
-            keep_count()
-            sessions.note_end(where("at {}")[0])
 
     def planned(spec, seed) -> dict:
         return {} if table.variants is None else dict(variant=table.variants(spec, seed))
@@ -1784,7 +1777,6 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             by_itself("after {}")
     except VoidsUnread as error:  # nothing more starts, and no gate gives a verdict
         report["void_error"] = str(error)
-        note_end()  # the file says nothing of that
     except WorldEnded as error:
         report.update(error=str(error), paused=None)  # a plain resume would be refused
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
@@ -1801,7 +1793,11 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     finally:
         try:
             try:
-                note_end()  # Ctrl+C, or an error named nowhere above: the world is in a process group of its own
+                # A guard's file nobody can read says nothing of a dead world, Ctrl+C never takes one along (it is in a
+                # process group of its own), and an error may be named nowhere above.
+                if sessions.up and not world.running(layout):
+                    keep_count()
+                    sessions.note_end(where("at {}")[0])
             finally:
                 sessions.end()
         except Exception as error:  # the report is always written

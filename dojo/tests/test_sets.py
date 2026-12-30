@@ -1418,6 +1418,13 @@ class SetsTest(unittest.TestCase):
                 self.run_sets(resume=Path(report["out"]), reason="read its log")
                 self.assertEqual(self.seeds_started()[:4], [1, 2, 2, 3])
 
+    def test_nor_does_a_hold_of_a_plan_the_run_never_had(self):
+        self.dc.fall = {"tp-2"}
+        self.named_late("tp-2b", state=self.NOT_NOTED)
+        report = self.run_sets()
+        self.assertEqual(self.ends(report), [("after set A seed 2", None)])
+        self.assertIn("the world ended by itself after set A seed 2", report.get("error", ""))
+
     def test_before_a_plan_is_known_only_a_name_that_is_new_to_the_run_excuses_an_end(self):
         """Review M1: neither a hold taken long ago nor one of the attempt before that the guard names late."""
         self.ra_refused = {2}  # seed 2's start
@@ -3001,6 +3008,23 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual([g["seed"] for g in report["gear"]], [1, 3, 11, 12, 16])
                     kept = [r.lines for r in self.judged[0]["a"]]
                     self.assertEqual([bool(lines) for lines in kept], [True, False, True])  # no other run has its lines
+
+    def test_a_group_read_as_dressed_otherwise_stays_a_fault_though_its_world_ended(self):
+        """What it wore was saved, so the end cost the run nothing."""
+        self.dc.fall, self.wear = {"tp-2"}, {"tp-2": (196.0, 193.0)}
+        report = self.run_sets()
+        self.assertEqual((self.ends(report), [f["counted"] for f in report["failed_setups"]]),
+                         ([("after set A seed 2", None)], ["gear fault"]))
+        self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+
+    def test_a_group_that_cannot_be_read_is_no_crash_for_an_end_of_an_earlier_session(self):
+        self.dc.crash, self.wear = {"tp-1"}, {"tp-2": gear.Unread("1 of its 5 missing")}
+        out = Path(self.run_sets()["out"])
+        report = self.run_sets(resume=out, reason="read its log")
+        self.assertEqual([(f["seed"], f["counted"]) for f in report["failed_setups"]], [(2, "gear fault")])
+        self.run_sets(resume=out)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
 
     def test_every_run_keeps_what_its_group_wore(self):
         report = self.run_sets()

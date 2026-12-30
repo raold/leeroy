@@ -2558,8 +2558,8 @@ included, and the runner holds the realm between runs:
   many), and any other piece above the cap counts in full (`above`). The run's result plays no part, and
   `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
-  was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
-  same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
+  was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since its world ended
+  first is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
