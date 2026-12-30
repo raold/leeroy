@@ -3122,8 +3122,8 @@ class SetsTest(unittest.TestCase):
                     report = self.run_sets(resume=out)
                     self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
                     [listed] = report["failed_setups"]
-                    self.assertRegex(listed.pop("why"), "^its runner never closed its world, and nobody can read what its "
-                                                        "group wore: .*1 of its 5 characters still online$")
+                    self.assertEqual(listed.pop("why"), "its runner never closed its world, and what its group wore can't "
+                                                        "be read: 1 of its 5 characters still online")
                     self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
 
     def test_nor_does_that_hide_another_rest_setting(self):

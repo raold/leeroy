@@ -852,6 +852,27 @@ class ReadTest(unittest.TestCase):
                 self.assertEqual((t.fault5, t.fault1, t.harness), ("the server went down", None, []))
         self.assertEqual(read(rec=None, gone=True).look, [])  # and it explains why there is no record
 
+    def test_a_crash_hides_no_script_s_error_and_a_loss_beside_both_is_a_person_s(self):
+        script = (69, "Script: `spell_karsh_quicksilver_armor` Spell: `75854` AuraScript::GetTarget called in a hook")
+        for errors, settled in (([], "lost"), ([script], None), ([(70, SHUT[1])], None), (None, None)):
+            with self.subTest(errors=errors):
+                t = brc_diag.read_try(PARTS["karsh"], entry("karsh", record(), gone=True, unsaved="nobody can read it"),
+                                      [STAGE, *pull_lines("karsh", 77, "wipe")], [], errors)
+                self.assertEqual((t.pull, t.harness, brc_diag.settled(t)), ("lost", [], settled))
+                self.assertIn("the server went down", t.fault5)
+                self.assertEqual("Errors.log line 69" in t.fault5, errors == [script])
+
+    def test_only_a_loss_never_saved_is_settled_beside_a_crash(self):
+        lost = pull_lines("karsh", 77, "wipe")
+        for more, settled in ((dict(unsaved="nobody can read it"), "lost"), (dict(gone=True), None),
+                              (dict(gone=True, unsaved="nobody can read it"), "lost")):
+            for lines, rec, read_as in ((lost, record(), settled), (pull_lines("karsh", 77), KILLED, None),
+                                        ([], record(result="stalled_timeout", failReason="no path"), None)):
+                with self.subTest(more=more, read_as=read_as, lines=len(lines)):
+                    t = brc_diag.read_try(PARTS["karsh"], entry("karsh", rec, **more), [STAGE, *lines], [], [])
+                    self.assertEqual(brc_diag.settled(t), read_as)
+                    self.assertNotIn("kill", brc_diag.rulable(t))
+
     def test_a_script_s_error_is_fault_5_and_any_other_error_is_to_look_at(self):
         script = (69, "Script: `spell_karsh_quicksilver_armor` Spell: `75854` AuraScript::GetTarget called in a hook")
         t = read("karsh", errors=[script])
@@ -1814,7 +1835,10 @@ class SessionTest(unittest.TestCase):
         self.running = False
 
     def worn(self, layout, record, cap):
-        average, lowest = self.wear.get(record["planId"], (238.0, 236.0))
+        found = self.wear.get(record["planId"], (238.0, 236.0))
+        if callable(found):
+            found = found()
+        average, lowest = found
         return dict(average=average, lowest=lowest, looted=0, above=0, members=[])
 
     def owner_offline(self, layout, log=print, label=None):
@@ -2509,6 +2533,107 @@ class SessionTest(unittest.TestCase):
                 self.realm.plays = {}
                 report = self.diag(resume=out, only=("karsh",), reason="read its log")
                 self.assertEqual((report.get("error"), [s for _, s in self.ran()]), (None, [1, 2, 3, 4, 5]))
+
+    def test_a_try_whose_world_went_down_says_so_after_ctrl_c_too(self):
+        """PM, 2026-12-30: it read "cut off before its result", a harness fault."""
+        for error in (KeyboardInterrupt, KeyError):
+            with self.subTest(error):
+                self.setUp()
+                self.realm.plays = {("brc-karsh", 2): "hang"}
+                out, report = self.cut_off(2, error)
+                self.assertEqual(self.verdicts(report, "karsh"), ["kill", "fault 5: the server went down, to look at"])
+                self.assertEqual(self.boss(report, "karsh")["tries"][1]["harness"], [])
+                report = self.diag(resume=out, only=("karsh",), reason="read its log")
+                self.assertEqual(self.verdicts(report, "karsh")[1], "fault 5: the server went down, to look at")
+
+    def test_a_try_cut_off_in_a_world_that_runs_is_still_a_harness_fault(self):
+        self.realm.plays = {("brc-karsh", 2): "hang"}
+        _, report = self.cut_off(2, gone=False)
+        self.assertEqual(self.boss(report, "karsh")["tries"][1]["harness"], ["cut off before its result"])
+
+    UNSAVED = gear.Unread("1 of its 5 characters still online")
+
+    def never_saved(self, how, play, **rested):
+        """Karsh's seed 2 has its record, and nobody can read what its group wore: its world dies then (`dies`), Ctrl+C
+        comes on top (`stopped`), the runner is killed hard (`killed`), or the world hangs and ends by a person's hand
+        (`hangs`). The report of the resume."""
+        self.realm.plays, self.realm.rested = {("brc-karsh", 2): play}, rested
+        folders, kept, reason = self.root / "data/runs", {}, None if how in ("killed", "hangs") else "read its log"
+
+        def reads():
+            [out] = folders.iterdir()
+            kept.setdefault("state", (out / "state.json").read_bytes())
+            self.running = how == "hangs"
+            if how in ("stopped", "killed"):
+                raise KeyboardInterrupt if how == "stopped" else Killed()
+            raise self.UNSAVED
+        self.wear = {"tp-2": reads}
+        hangs = sets.world.WorldError("worldserver pid 1 still running 180 s after shutdown")
+        if how in ("stopped", "killed"):
+            with self.assertRaises((KeyboardInterrupt, Killed)):
+                self.diag(only=("karsh",))
+        else:
+            with patch.object(sets.world, "stop", side_effect=hangs if how == "hangs" else self.stop):
+                self.assertIn("still online", self.diag(only=("karsh",))["error"])
+        [out] = folders.iterdir()
+        if how == "killed":
+            (out / "state.json").write_bytes(kept["state"])  # a real kill leaves no time to write more
+
+        def unread():
+            raise self.UNSAVED
+        self.running, self.wear, self.realm.plays = False, {"tp-2": unread}, {}
+        return self.diag(resume=out, only=("karsh",), reason=reason)
+
+    def test_a_win_whose_group_was_never_saved_says_nothing_and_a_loss_stays_one(self):
+        """PM, 2026-12-30: nobody knows what they wore. Its seed never runs again."""
+        for how in ("dies", "stopped", "killed", "hangs"):
+            down = ["fault 5: the server went down"] * (how in ("dies", "stopped"))
+            for play in ("kill", "wipe"):
+                with self.subTest(how=how, play=play):
+                    self.setUp()
+                    report = self.never_saved(how, play)
+                    self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5])
+                    boss, shown = self.boss(report, "karsh"), self.boss(report, "karsh")["tries"][1]
+                    self.assertEqual((shown["result"], shown["faults"], boss["kills"]), (play, down, 4))
+                    self.assertEqual(boss["lost_pulls"], int(play == "wipe"))
+                    if play == "wipe":
+                        self.assertEqual((shown["verdict"], shown["harness"], shown["open"]),
+                                         ("; ".join(["lost pull", *down]), [], False))
+                    else:
+                        [why] = shown["harness"]
+                        self.assertRegex(why, "^a win, and what its group wore can't be read: .*still online$")
+                        self.assertEqual(shown["verdict"], "; ".join(["harness fault", *down]) + ", to look at")
+                    self.assertEqual(boss["to_look_at"], [2] * (play == "kill"))
+                    self.assertRegex(brc_diag.text(report), "seed 2.*what its group wore can't be read: .*still online")
+
+    def test_a_group_nobody_can_read_in_a_world_the_runner_closed_is_a_harness_fault_as_before(self):
+        for play in ("kill", "wipe"):
+            with self.subTest(play):
+                self.setUp()
+
+                def unread():
+                    raise self.UNSAVED
+                self.realm.plays, self.wear = {("brc-karsh", 2): play}, {"tp-2": unread}
+                report = self.diag(only=("karsh",))
+                self.assertEqual(self.verdicts(report, "karsh")[1], "harness fault, to look at")
+
+    def test_a_loss_never_saved_under_other_rest_settings_is_a_harness_fault(self):
+        for how in ("dies", "killed"):
+            for settings, harness in ((dict(restManaPct=0, restHealthPct=0, smartRest=False), 1), (None, 0)):
+                with self.subTest(how=how, settings=settings):
+                    self.setUp()
+                    report = self.never_saved(how, "wipe", **{"tp-2": dict(settings=settings)})
+                    said = self.boss(report, "karsh")["tries"][1]["harness"]
+                    self.assertEqual(["restManaPct 0, not 65" in why for why in said][-1:], [True] * harness)
+
+    def test_a_follower_check_whose_group_was_never_saved_is_no_data_though_it_passed(self):
+        def reads():
+            self.running = False
+            raise self.UNSAVED
+        self.wear = {"tp-1": reads}
+        report = self.diag(only=("follow",))
+        self.assertEqual({check["ok"] for check in report["follower"]["checks"].values()}, {True})
+        self.assertEqual((report["follower"]["verdict"], len(report["follower"]["harness"])), ("no data", 1))
 
     def test_ctrl_c_in_a_world_that_runs_is_no_crash(self):
         self.realm.plays = {("brc-karsh", 2): "hang"}
