@@ -126,27 +126,28 @@ members missing at a kill and its deaths.
 A bar on a fight or a door that a run may not reach reads the runs that reached it (rule E, the owner's decision of
 2026-12-24): G7's bars over every kill, G12, C4, C5 (the runs that engaged Ghur'sha), C2 (those that used the defense
 system) and C3 (those whose fourth sentry died). It needs REACHED_NEED of set A's ten, each of which has to meet the
-bar, and names the others for C2 and C3; with fewer it is no data. C1 reads every run: door 1's samples begin before the
-first boss. A run that got there without its reading is unread, never left out: one whose lines tell of that point or of
-anything behind it (COURSE, TOLD, a mob's entry by MET, four sentries' deaths; tests/test_judge_traces.py holds every
-line), or whose count of a later boss cannot be read, although the reading says it never came so far, one closed before
-the corruptions' 120 s reading after door 4 opened, one whose mask names an Ozumat kill without his lines, or, for a
-bar over a boss's kills, one that tells of his death, or of him while no encounter line does. So is one with any of
-these lines glued to other text or damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30).
+bar, and names the others for C2 and C3; with fewer it is no data. C1 reads every run: door 1's samples begin before
+the first boss. A run that got there without its reading is unread, never left out: one whose lines tell of that point
+or of anything behind it (COURSE, TOLD, a mob's entry by MET, four sentries' deaths; tests/test_judge_traces.py holds
+every line), or whose count of a later boss cannot be read, although the reading says it never came so far, one closed
+before the corruptions' 120 s reading after door 4 opened, one whose mask names an Ozumat kill without his lines, or,
+for a bar over a boss's kills, one that tells of his death, or of him while no encounter line does. So is one with any
+of these lines glued to other text or damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30).
 dungeon-clear's record tells of them too: the mobs that it names (gates.met, MET), and its bossesKilled (STEPS_DONE). A
 run that ended before Naz'jar has no encounter line. Every bar on a fight leaves it out, Naz'jar's own too (the owner's
 decision of 2026-12-30), and G5 reads it as a run that fought nobody, if both sources say so and every line of it can
 be read (PM, 2026-12-25 and 12-30): the record, whole and no success, names no boss and counts no more than the three
 objectives before her, and the log has the opening line and a whole mech line with every count of a fight or a step at
-0, and no line but those of the way to her (gates.leave_out_early). At most one of set A's ten is read so; if two ended
-there, both are unread. A crashed run has no line at all and is unread. A run whose lines a bar needs are unusable is
-unread the same way: G7 and G12 need the fight lines, since every kill-pull reading is written with its kill line. An
-unread run makes the bar no data, never a pass. A known fail beats no data (PM, 2026-12-21, #686 review r1): a count
-the unread runs could not rescue, a read run failing an every-run bar, at any count of runs, or one part of a bar
-failing while another has no data, fails it; a median bar (G4-G6) cannot know that and stays no data. The APART fields
-and the Enslave lines are read on their own: one that cannot be read takes a pass away and hides no fail that other
-lines show, but a run's Enslaves are read only up to its first bad Enslave line. A run's done_mask must name exactly
-the bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts only."""
+0, and no line but those of the way to her (gates.leave_out_early). At most one of set A's ten is read so, beside nine
+whose lines show Naz'jar and the end of each of her pulls; else it is unread. A crashed run has no line at all and is
+unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines, since every
+kill-pull reading is written with its kill line. An unread run makes the bar no data, never a pass. A known fail beats
+no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an every-run
+bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6)
+cannot know that and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be
+read takes a pass away and hides no fail that other lines show, but a run's Enslaves are read only up to its first bad
+Enslave line. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line for each
+engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -1023,7 +1024,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
     the installed rows' sizes the dry run printed (G1)."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
-    a = g.leave_out_early(a, _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
+    a = g.leave_out_early(a, BOSSES[0], _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
     gates = {

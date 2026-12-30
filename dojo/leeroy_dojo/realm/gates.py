@@ -237,12 +237,13 @@ def no_more(p, dungeon: str, early: re.Pattern, mobs) -> None:
                 raise Malformed("a line of its log tells of more")
 
 
-def leave_out_early(runs: list, early, parse) -> list:
+def leave_out_early(runs: list, first: str, early, parse) -> list:
     """Set A's parsed runs, with one that ended before the first boss read as a run that fought nothing. Every bar on a
     fight leaves it out, his own too: rule E for late bosses, the owner's decision of 2026-12-30 for the first one, on
     the same conditions (PM, 2026-12-25). Those over the whole run read it as it is, and in G2 it is a non-clear.
     early(p) raises Malformed for a run that doesn't prove it. At most one is read so, for nine of the ten have to have
-    reached him: with more, each stays unread for want of an encounter line."""
+    reached him, as their lines show with the end of each pull: else each stays unread for want of one."""
+    shows = lambda p: first in p.engaged | p.wiped | set(p.done) and first not in p.unended  # noqa: E731
     alone = []
     for i, p in enumerate(runs):
         if not p.no_encounter:
@@ -254,10 +255,14 @@ def leave_out_early(runs: list, early, parse) -> list:
             alone.append(i)
         except Malformed as e:
             p.bad["encounter"] += f" ({e})"
-    if len(alone) == 1:
-        return [parse(p, True) if i == alone[0] else p for i, p in enumerate(runs)]
+    if len(alone) > 1:
+        why = f"{len(alone)} runs ended before the first boss, at most 1 is left out"
+    elif blank := [i for i, p in enumerate(runs, 1) if i - 1 not in alone and not shows(p)]:
+        why = f"the lines of run {blank[0]} don't show {first} and the end of each pull"
+    else:
+        return [parse(p, True) if i in alone else p for i, p in enumerate(runs)]
     for i in alone:
-        runs[i].bad["encounter"] += f" ({len(alone)} runs ended before the first boss, at most 1 is left out)"
+        runs[i].bad["encounter"] += f" ({why})"
     return runs
 
 

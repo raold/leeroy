@@ -402,13 +402,14 @@ class EarlyCase:
         """The owner's condition for the first boss: nine of the ten reached him. A run that lost his lines doesn't
         show it, and G4 and G6 read kills alone, which would then be eight."""
         first = self.judge.BOSSES[0]
-        lost = {"log": [x for x in self.runs.run().lines if f"boss={first}" not in x]}
-        self.assertEqual(self.judged(lost)["G4"].verdict, "pass")
-        got = self.judged(self.clean()[0], lost)
-        for name in ("G4", "G6"):
-            with self.subTest(gate=name):
-                self.assertEqual(got[name].verdict, "no data", got[name].detail)
-                self.assertIn(f"run 2 has no line of {first}'s encounter", got[name].detail)
+        for gone in (f"boss={first}", f"{self.PREFIX}_encounter boss={first}", f"boss={first} event=done"):
+            lost = {"log": [x for x in self.runs.run().lines if gone not in x]}
+            self.assertEqual(self.judged(lost)["G4"].verdict, "pass")
+            got = self.judged(self.clean()[0], lost)
+            for name in ("G4", "G6"):
+                with self.subTest(gate=name, gone=gone):
+                    self.assertEqual(got[name].verdict, "no data", got[name].detail)
+                    self.assertIn(f"the lines of run 2 don't show {first} and the end of each pull", got[name].detail)
 
     def test_a_breach_still_fails(self):
         early = self.clean()[0]
