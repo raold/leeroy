@@ -159,6 +159,67 @@ class PuppiesTest(unittest.TestCase):
         self.assertEqual(self.read(ONE_LEFT, start="other").counted, "kill")
 
 
+class GivenUpTest(unittest.TestCase):
+    """PM, 2026-12-30: whether a pull that the tank gave up before Rom'ogg brought him along. dungeon-clear has no record
+    field for it; the lines are its own words (DcPullActions, DcFirstContact, DungeonClearRoomTrashValue)."""
+    START = ("TESTPLAN START tp-1 dungeon=brc total=1", "TESTRUN START tr-tp-1 dungeon=brc map=645",
+             "TESTRUN tr-tp-1 provisioned Melelor (bear pve tank, level 82, gear <= ilvl 245 quality epic)",
+             "TESTRUN tr-tp-1 provisioned Irnath (holy pve heal, level 82, gear <= ilvl 245 quality epic)",
+             "TESTRUN tr-tp-1 running: instance 77 with 5 bosses/objectives")
+    END = ("TESTRUN END tr-tp-1 result=wipe", "TESTPLAN END tp-1 result=completed")
+    UP = "[DC:Melelor] advanced-pull: tag timed out (target Creature-1 at 31.2yd) -> normal engage"
+    ROOM = "[DC:Melelor] room-clear gave up on Rom'ogg Bonecrusher (3 left after 180s) -> pulling boss"
+
+    @staticmethod
+    def kept(n):
+        return f"[DC:Melelor] room-trash Rom'ogg Bonecrusher: kept={n} of cand=87 (boss 39665 r=81.0 sphere=8.0 atBoss=0)"
+
+    @staticmethod
+    def he(who="Melelor", fighting=0, name="Rom'ogg Bonecrusher [OBJECTIVE]"):
+        return (f"[DC:{who}] first contact: {name} (entry 39665) at 29.3yd, 0.0yd from its spawn, refs=1 | "
+                f"party already fighting: {fighting} | pull phase 0 camp none stage -1")
+
+    def read(self, *lines, before=(), after=None):
+        return brc_rounds._given_up([f"2026-12-30 15:00:00 {line}" for line in
+                                     (*before, *self.START, *lines, *(self.END if after is None else after))], "tr-tp-1")
+
+    def test_all_four_ways_to_give_a_pull_up_count(self):
+        ways = (self.UP, "[DC:Melelor] advanced-pull: Creature-1 kept walking away from the spot we planned the pull against "
+                         "(41.0yd out) -> normal engage",
+                "[DC:Melelor] advanced-pull: tag navmesh-wedged (30.1yd to target, 4.2yd short of the aim point) -> normal "
+                "engage",
+                "[DC:Melelor] advanced-pull: pull of Creature-1 fizzled 2x (alive and idle after the camp fight, 100% hp, "
+                "33.0yd) -> handing to normal engage")
+        self.assertEqual(self.read(*ways), dict(times=4, named=False, joined=None))
+        other = "[DC:Melelor] pull trigger: target Creature-1 is the abort target -> defer to normal engage"
+        self.assertEqual(self.read(other), dict(times=0, named=False, joined=None))
+
+    def test_he_was_named_only_if_all_three_lines_say_so(self):
+        for name, lines, named, joined in (
+                ("all three", (self.UP, self.kept(9), self.he()), True, None),
+                ("the count came before", (self.kept(9), self.UP, self.he()), True, None),
+                ("the last count is empty", (self.UP, self.kept(9), self.kept(0), self.he()), False, None),
+                ("no count", (self.UP, self.he()), False, None),
+                ("the room was given up", (self.UP, self.kept(3), self.ROOM, self.he()), False, None),
+                ("the room was given up before", (self.ROOM, self.UP, self.kept(3), self.he()), True, None),
+                ("another member", (self.UP, self.kept(9), self.he("Irnath")), False, None),
+                ("a mob of the room", (self.UP, self.kept(9), self.he(name="Twilight Flame Caller")), False, None),
+                ("he joined a fight", (self.UP, self.kept(9), self.he(fighting=3)), False, 3),
+                ("no pull was given up", (self.kept(9), self.he()), False, None),
+                ("given up after him", (self.kept(9), self.he(), self.UP), False, None)):
+            with self.subTest(name=name):
+                self.assertEqual({k: v for k, v in self.read(*lines).items() if k != "times"}, dict(named=named, joined=joined))
+
+    def test_only_the_try_s_own_lines_count(self):
+        """The log is appended across worlds, and a crashed run has no END."""
+        others = (self.UP, self.kept(9), self.he())
+        self.assertEqual(self.read(before=others), dict(times=0, named=False, joined=None))
+        for end in (self.END, ()):
+            later = (*end, "TESTPLAN START tp-2 dungeon=brc total=1", *others)
+            self.assertEqual(self.read(after=later), dict(times=0, named=False, joined=None))
+        self.assertIsNone(brc_rounds._given_up(["2026-12-30 15:00:00 " + self.UP], "tr-tp-1"))
+
+
 class Realm(diag.FakeRealm):
     """The diagnosis' realm on the new build: Beauty's record tells of her puppies (`rooms`, by seed), and seed 47 from
     the entrance plays to the end, five bosses dead or lost at `lost_at`."""
@@ -167,6 +228,7 @@ class Realm(diag.FakeRealm):
         super().__init__(test)
         self.rooms, self.lost_at, self.extra, self.took = {}, None, [], 1800
         self.engaged, self.counted = True, None  # the boss he lost at was pulled; the record's own number of the dead
+        self.said = {}  # by seed, what dungeon-clear's log holds of a run beside its frame
         self.plays[("brc", 47)] = "hang"
 
     def tick(self):
@@ -187,6 +249,9 @@ class Realm(diag.FakeRealm):
 
     def end(self, plan, **fields):
         p = self.plans[plan]
+        self.dc(f"TESTRUN tr-{plan} provisioned Melelor (bear pve tank, level 82, gear <= ilvl 245 quality epic)")
+        for line in self.said.get(p["seed"], ()):
+            self.dc(line)
         if p["token"] == "brc-beauty":
             fields.setdefault("extras", self.rooms.get(p["seed"], ALONE))
         super().end(plan, **fields)
@@ -304,6 +369,19 @@ class SessionTest(Base):
         report = self.play()
         self.assertEqual((self.seeds("brc-beauty"), self.round(report, "beauty")["wins"]), ([42, 43, 44, 45], 3))
         self.assertRegex(brc_rounds.text(report), r"seed 42.*1 of her puppies was alive")
+
+    def test_the_report_counts_the_given_up_pulls_of_every_try_at_him(self):
+        self.realm.said = {2: (GivenUpTest.UP, GivenUpTest.kept(9), GivenUpTest.he()),
+                           33: (GivenUpTest.UP, GivenUpTest.UP, GivenUpTest.kept(9), GivenUpTest.he(fighting=2))}
+        report = self.play()
+        said = brc_rounds.text(report)
+        for line in ("seed 1: 0 pulls given up", "seed 2: 1 pull given up, Rom'ogg was named after it",
+                     "seed 33: 2 pulls given up, Rom'ogg was not named, but he came with 2 already fighting",
+                     "seed 41: 0 pulls given up"):
+            self.assertIn(f"  {line}\n", said)
+        self.assertEqual(said.count("given up"), 5 + 10 + 1)  # his tries alone, and the first line
+        self.assertIn("Rom'ogg was named after a given-up pull in seed 2, for the PM", said.splitlines()[0])
+        self.assertEqual(report["may_start"], "yes")
 
     def test_the_report_shows_her_room_as_the_record_has_it(self):
         """Whether 0039 took effect is a person's to say (PM, 2026-12-30): each puppy with boss=0, she with left=0."""

@@ -130,6 +130,10 @@ def _puppies(room: dict) -> tuple[int | None, str | None]:
     return left, None if left is not None else "no room pull has her in it"
 
 
+def _given_up(dc, run: str) -> dict | None:
+    return None
+
+
 def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
     """The diagnosis' reading of a try, and Beauty's rule. A full run is only opened: `full_report` reads it."""
     if not part.boss:
