@@ -1698,6 +1698,18 @@ calls, and its native tests pin them. Since 2026-12-24 the thing under test goin
 is Obsidius missing or not back after S1's wipe, missing after S2's restart, and, after S4's first wipe, Lucky missing,
 not home, or not answering the second pull.
 
+A stimulus that ends so twice in a row on one build is not run a third time (PM, 2026-12-30), or a setup fault would be
+a way to repeat a stimulus until it passes: `realm <key>-stim` refuses while the last two runs that began the same
+stimulus (a quick kill's boss included, and a run's second restart apart from its first) both ended it on a fault with
+no line for its gate, and names both. One cut off by a crash or a lost connection has no reading either (`cut off in
+<state>`). A void stimulus or a run with a `guard-void.json` counts neither way, and other commits are another build.
+Only a person lets one more run go, with an `again.json` in the folder of the build's newest stimulus run that names the
+two runs, the earlier first (`runs`), the `reason` and who says so (`by`). The next run uses it up, a held one too. The
+file names one pair of runs, so when two stimuli are stopped over different pairs, no file serves both: only a build of
+new commits does. A run whose `report.json` and `progress.json` are there but can both not be read may hide a fault:
+nothing starts over it until a person has cleared it in its `cleared.json`, the same word the sets take (`run`,
+`reason`, `by`).
+
 A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon used before the Vortex Pinnacle:
 
 - **`log_tags`**, the words its judge reads lines by. A stimulus's lines are then those of its own boot's kept
@@ -2030,8 +2042,10 @@ Each goes through the native `dojo tott start <stimulus> <token> [boss | instanc
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
 gates its lines allow. When the thing a stimulus tests goes wrong, it writes the failing line; only a fault of its own
 setup ends without one: S1's second attempt does not start or last, or Neptulon never offers his gossip again; Ulthok
-is gone before S2's pull; door 4 stays shut on the fourth sentry in S4's prep, whose line C3 reads in this run's own
-report only (the sets don't, see above); S6's elevator
+is gone before S2's pull; the fixture dies before S2's or S3's pull is read, `fixture_died by=<entry> spell=<id>
+at_ms=<ms>` with its killer, the last blow's spell (0 for a swing) and the stimulus's own clock, unless Ulthok or one he
+summoned killed him in S2, whose line then reads `engaged=1`, for that fight had begun; door 4 stays shut on the fourth
+sentry in S4's prep, whose line C3 reads in this run's own report only (the sets don't, see above); S6's elevator
 leaves the leader below. S1 also reads whether the wiped attempt's Ozumat is still alive as the second one starts
 (`left_over`): his phase 2 then reads nothing. A stimulus has 480 s (S1 reaches Ozumat's phase 2 twice, 96 s into each
 pull) before `dojo tott abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4
