@@ -575,6 +575,70 @@ LEEROY_TEST(TjsPolicy_FigmentsOnlyForLivingMembers)
     CHECK_EQ(FigmentCount({}), 0u);
 }
 
+// The last figment's death ends the Bounds, once.
+LEEROY_TEST(TjsPolicy_BoundsEndWithTheirLastFigment)
+{
+    BoundsWave wave;
+    wave.Begin(3);
+    std::uint32_t const now = wave.Generation();
+    CHECK(!wave.AuraUp());
+    CHECK(!wave.FigmentDied(now));
+    CHECK(!wave.FigmentDied(now));
+    CHECK(wave.FigmentDied(now));
+    CHECK(!wave.AuraGone());
+    CHECK(!wave.FigmentDied(now));
+}
+
+// 117665 is channeled: its aura goes up an update after the cast, and the figments can all be dead by then.
+LEEROY_TEST(TjsPolicy_BoundsEndAsTheyGoUpWithEveryFigmentDead)
+{
+    BoundsWave wave;
+    wave.Begin(2);
+    CHECK(!wave.FigmentDied(wave.Generation()));
+    CHECK(!wave.FigmentDied(wave.Generation())); // no aura to take off yet
+    CHECK(wave.AuraUp());
+    CHECK(!wave.AuraGone());
+
+    wave.Begin(2);
+    CHECK(!wave.FigmentDied(wave.Generation()));
+    CHECK(!wave.AuraUp());
+    CHECK(wave.FigmentDied(wave.Generation()));
+}
+
+// Bounds that run out do it once, and a figment's death after that ends nothing. Without a figment they run out too.
+LEEROY_TEST(TjsPolicy_BoundsRunOut)
+{
+    BoundsWave wave;
+    wave.Begin(2);
+    CHECK(!wave.AuraUp());
+    CHECK(!wave.FigmentDied(wave.Generation()));
+    CHECK(wave.AuraGone());
+    CHECK(!wave.AuraGone());
+    CHECK(!wave.FigmentDied(wave.Generation()));
+
+    wave.Begin(0);
+    CHECK(!wave.AuraUp());
+    CHECK(wave.AuraGone());
+}
+
+// He dies or evades between the cast and the aura: neither the aura nor a figment ends anything after that.
+LEEROY_TEST(TjsPolicy_ClearedBoundsEndNothing)
+{
+    BoundsWave wave;
+    wave.Begin(1);
+    std::uint32_t const old = wave.Generation();
+    wave.Clear();
+    CHECK(!wave.FigmentDied(old));
+    CHECK(!wave.AuraUp());
+    CHECK(!wave.AuraGone());
+
+    wave.Begin(1);
+    CHECK(wave.Generation() != old);
+    CHECK(!wave.AuraUp());
+    CHECK(!wave.FigmentDied(old));
+    CHECK(wave.FigmentDied(wave.Generation()));
+}
+
 // Finding 11: the dry walkway at 174.698 and its slopes to 174.74 are spared; the pools are not.
 LEEROY_TEST(TjsPolicy_WashAwaySparesTheWalkway)
 {
