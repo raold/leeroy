@@ -5,6 +5,7 @@ their lines."""
 
 import json
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -357,6 +358,96 @@ class RunTest(unittest.TestCase):
         self.assertTrue(report["stopped"])
         self.assertEqual(list(report["native_logs"]), SESSIONS[:2])
 
+    DIED = "fixture_died by=40577 spell=0 at_ms=14350"
+
+    def ran(self, stamp, *stimuli, commits="a", file="report.json"):
+        """An earlier stimulus run's folder, named by its time: each stimulus's name, argument, failure and lines."""
+        folder = self.layout.data / "runs" / f"202612{stamp}_120000-tott-stim-0000{stamp}"
+        folder.mkdir(parents=True)
+        cases = [dict(name=name, arg=arg, observation=dict(failure=failure, lines=list(lines)), **more)
+                 for name, arg, failure, lines, more in ((*s, {})[:5] for s in stimuli)]
+        (folder / file).write_text(json.dumps(dict(kind="dojo-tott-stim", source=self.source(commits), stimuli=cases)),
+                                   encoding="utf-8")
+        return folder
+
+    def source(self, commits):
+        return dict(revisions=dict(source=commits * 40))
+
+    def booted(self):
+        """Whether a run started its world: its refusal is the test's to read."""
+        self.calls.clear()
+        self.native = FakeNative()
+        tott_stim.raids.provenance.return_value = self.source("a")
+        try:
+            self.assertTrue(self.report()["ok"])
+        except LayoutError as refused:
+            self.assertNotIn(("start",), self.calls)
+            return str(refused)
+        return None
+
+    def cleared(self):
+        for folder in (self.layout.data / "runs").glob("*"):
+            shutil.rmtree(folder)
+
+    def test_a_stimulus_without_a_reading_twice_in_a_row_stops_the_third_run(self):
+        """PM, 2026-12-30: a setup fault must not be run again until it passes. The restart's argument is each run's own
+        instance, and a run that never began it, or was cut short before its report, changes nothing."""
+        once, again = ("restart", 7, self.DIED, ()), ("restart", 9, "ulthok_trigger_not_entered", ())
+        for name, runs in (("a row", (dict(stimuli=[once]), dict(stimuli=[again]))),
+                           ("one between that never began it",
+                            (dict(stimuli=[once]), dict(stimuli=[("wipe", None, "", LINES["wipe"])]),
+                             dict(stimuli=[again]))),
+                           ("the last cut short", (dict(stimuli=[once]), dict(stimuli=[again], file="progress.json"))),
+                           ("a boss", (dict(stimuli=[("quickkill", "ulthok", self.DIED, ())]),) * 2)):
+            with self.subTest(name):
+                self.cleared()
+                folders = [self.ran(f"{20 + n}", *run.pop("stimuli"), **run) for n, run in
+                           enumerate(dict(run) for run in runs)]
+                refused = self.booted()
+                self.assertIsNotNone(refused, "a third run started")
+                self.assertIn("quickkill-ulthok" if name == "a boss" else "restart", refused)
+                for folder in (folders[0], folders[-1]):
+                    self.assertIn(folder.name, refused)
+                self.assertIn("again.json", refused)
+
+    def test_only_the_same_stimulus_of_one_build_in_a_row_stops_a_run(self):
+        fault, read = ("restart", 7, self.DIED, ()), ("restart", 8, "", LINES["restart"])
+        failing = ("restart", 9, "late", ("dojo_tott_stim name=restart ulthok_summoned=1 engaged=0 forced=1",))
+        for name, runs in (("once", ([fault],)), ("a reading between", ([fault], [read], [fault])),
+                           ("a reading since", ([fault], [fault], [read])),
+                           ("two steps", ([fault], [("wipe", None, "neptulon_missing", ())])),
+                           ("two bosses", ([("quickkill", "ulthok", "a", ())], [("quickkill", "nazjar", "a", ())])),
+                           ("its line beside the fault", ([fault], [failing])),
+                           ("a void one", ([fault], [(*fault, dict(void="the owner came online"))]))):
+            with self.subTest(name):
+                self.cleared()
+                for n, stimuli in enumerate(runs):
+                    self.ran(f"{20 + n}", *stimuli)
+                self.assertIsNone(self.booted())
+        with self.subTest("another build"):
+            self.cleared()
+            self.ran("20", fault, commits="b")
+            self.ran("21", fault)
+            self.assertIsNone(self.booted())
+
+    def test_only_a_written_word_in_the_last_of_the_two_lets_it_run_again(self):
+        def word(folder, **changed):
+            said = dict(run=folder.name, by="PM", reason="the sentinel's path is moved") | changed
+            (folder / "again.json").write_text(json.dumps(said), encoding="utf-8")
+
+        first, last = (self.ran(day, ("restart", 7, self.DIED, ())) for day in ("20", "21"))
+        word(first)
+        self.assertIsNotNone(self.booted(), "a word in the older run")
+        for name, changed in (("another run", dict(run=first.name)), ("no reason", dict(reason=" ")),
+                              ("nobody's", dict(by=None))):
+            with self.subTest(name):
+                word(last, **changed)
+                self.assertIsNotNone(self.booted())
+        (last / "again.json").write_text("yes", encoding="utf-8")
+        self.assertIsNotNone(self.booted(), "a file that can't be read")
+        word(last)
+        self.assertIsNone(self.booted())
+
 
 class ReceiveLoopPinTest(unittest.TestCase):
     """S6 replays the receive loop's in-world calls on a socketless session (CanPacketReceive, then the opcode's
@@ -576,6 +667,38 @@ class NativeStimulusTest(unittest.TestCase):
         for name in ("Wipe", "GossipBack", "Cleanup"):
             with self.subTest(name=name):
                 self.assertNotIn("StartHeld(", self.method(name))
+
+    def test_a_fixture_dead_before_the_pull_is_read_names_its_killer(self):
+        """On 2026-12-30 S2's fixture waited 11.5 s for Ulthok without healing, and one dead beside him read as an
+        Ulthok who answers nobody (G8). Each step asks first, before a boss that killed him and left reads as gone."""
+        for name in ("UlthokWait", "Beside", "Engage"):
+            with self.subTest(name=name):
+                self.assertTrue(self.method(name).startswith("        if (FixtureLost(player))\n            return;\n"))
+        for name in ("UlthokWait", "Engage"):
+            with self.subTest(name=name):
+                self.assertEqual(self.method(name).count("player->SetFullHealth();"), 1)
+        lost = re.search(r"^    bool FixtureLost\(Player\* player\)\n    \{\n(.*?)^    \}$", self.native(), re.M | re.S)
+        self.assertIsNotNone(lost, "one FixtureLost(player)")
+        lost = lost.group(1)
+        self.assertTrue(lost.startswith("        if (player->IsAlive())\n            return false;\n"))
+        self.assertIn("if (start.kind == S::Kind::Restart && S::FightBegan(death))", lost)
+        self.assertIn("Line(Dojo::Tott::FormatRestartStim(summoned, true, forced));", lost)
+        self.assertIn("Fail(S::FixtureDied(death));", lost)
+        self.assertEqual(self.native().count("FormatRestartStim(summoned, true,"), 1)
+
+    def test_the_killer_is_the_fixture_s_own_and_the_spell_his_last_blow_s(self):
+        text = self.native()
+        watch = re.search(r"^class FixtureWatch : public UnitScript\n\{\n(.*?)^\};$", text, re.M | re.S)
+        self.assertIsNotNone(watch, "one FixtureWatch")
+        watch = watch.group(1)
+        for hook in ("UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN", "UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK",
+                     "UNITHOOK_MODIFY_MELEE_DAMAGE", "UNITHOOK_ON_UNIT_DEATH"):
+            self.assertIn(hook, watch)
+        self.assertEqual(watch.count("Struck("), 3)
+        self.assertIn("GetSummonerUnit()", text)
+        self.assertIn("new FixtureWatch();", text)
+        self.assertIn("WatchFixture(player->GetGUID());", self.method("Login"))
+        self.assertIn("WatchFixture(ObjectGuid::Empty);", self.method("Cleanup"))
 
     def test_a_blow_that_landed_with_no_release_after_is_a_lost_release(self):
         """Erunak's late first Reset clears the release his blow set: erunak_release_lost only when that is what the

@@ -148,6 +148,19 @@ std::string_view ReleaseFailure(ReleaseMoment const& moment);
 // S2's case: the fixture inside Ulthok's summon trigger. Outside its box the handler drops the packet unread
 // (ulthok_trigger_not_entered: a setup fault, no reading).
 std::string_view UlthokTriggerFailure(bool inTrigger);
+// The fixture dead before a pull was read: who killed him, by creature entry (0 for none), who had summoned that one (0
+// for nobody), the spell that struck him last (0 for a swing) and when, in ms of the stimulus. S2 reads a death by
+// Ulthok, or by one he summoned, as a fight begun. Any other is the stimulus's own fault, with no reading (PM,
+// 2026-12-30): without this it read as an Ulthok who answers nobody.
+struct FixtureDeath
+{
+    uint32_t by = 0;
+    uint32_t summoner = 0;
+    uint32_t spell = 0;
+    uint64_t atMs = 0;
+};
+bool FightBegan(FixtureDeath const& death);
+std::string FixtureDied(FixtureDeath const& death);  // fixture_died by=<entry> spell=<id> at_ms=<ms>
 // S2's prep opens the defense system as a 3.3.5 client does. Its template carries lock 81 (Quick Open), and the core's
 // use handler drops a bare CMSG_GAMEOBJ_USE on a locked object (CanBeUsedDirectlyBy), so a client casts the lock's open
 // spell at it. The runtime asks the object which (GameObject::GetSpellForLock: 6247 Opening) and replays this
