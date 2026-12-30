@@ -189,6 +189,8 @@ std::string_view UlthokTriggerFailure(bool inTrigger)
     return inTrigger ? std::string_view() : "ulthok_trigger_not_entered";
 }
 
+bool FightBegan(FixtureDeath const& death) { return Dungeon::KilledBy(death, { Tott::Id::Ulthok }); }
+
 std::vector<uint8_t> OpenLockCast(uint8_t castCount, uint32_t spell, uint64_t gameObjectGuid)
 {
     std::vector<uint8_t> body{ castCount };

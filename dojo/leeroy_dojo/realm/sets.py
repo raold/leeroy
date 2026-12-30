@@ -84,7 +84,7 @@ from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import LEEROY, STAMP, missing_rows, sql_path, stimuli_of, undated, unjudged
+from .stim import CLEARED_FILE, LEEROY, STAMP, VOID_FILE, missing_rows, sql_path, stimuli_of, undated, unjudged
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
@@ -108,12 +108,10 @@ SETUP_FAULTS = dict(spawning_bots=True, provisioning=True, grouping=True,
 OLD_SEEDS = dict(A=[*range(1, 11)], B=[*range(11, 16)], S5=[16])  # every table's, before state.json named its seeds
 SAVE_TRIES = 5  # Windows refuses to replace a file while another process reads it: tried again SAVE_RETRY_S apart
 SAVE_RETRY_S = 1
-VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 VOID_NOT_NOTED = "plan started, not in state.json"  # its word for a plan it read in the world's log alone
 DC_CONF, PAUSE_KEY = "modules/mod_dungeon_clear.conf", "DungeonClear.TestRun.PauseGraceS"
 VOIDS_PER_SEED = 3  # void attempts of one seed stop the sets, for the PM
 VOID_LOSSES = ("lost", "crashed", "manual")  # a void attempt's result in the report: these, clear, fault or unread
-CLEARED_FILE = "cleared.json"  # a person's word, in a stimulus run's folder, that its unread lines fail nothing
 NOTES_FILE = "guard-notes.json"  # what brc_void.py makes, after a run, of an older guard's log
 LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides of where records and plans go
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)

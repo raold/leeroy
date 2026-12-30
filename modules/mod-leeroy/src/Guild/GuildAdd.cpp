@@ -10,6 +10,7 @@
 #include "Realm/RealmModule.h"
 #include "Realm/RealmPorts.h"
 #include "Realm/DayPlans.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyGuildAddPolicy.h"
 #include "LeeroyMemberDungeon.h"
 #include "LeeroyDayPlan.h"
@@ -17,7 +18,6 @@
 #include "AiFactory.h"
 #include "Chat.h"
 #include "ChatCommand.h"
-#include "Config.h"
 #include "DBCStores.h"
 #include "Group.h"
 #include "InstanceSaveMgr.h"
@@ -650,7 +650,7 @@ bool GuildAddBring(Player* bot, Player* human) { return Bring(bot, human, 0, 1);
 
 void RegisterGuildAddRosterHandler() { RegisterCommand(std::string(kGuildAddRosterType), HandleGuildAddRoster); }
 
-void ReloadGuildAdd() { followRoster = sConfigMgr->GetOption<bool>("Leeroy.GuildAdd.FollowRoster", true); }
+void ReloadGuildAdd() { followRoster = FeatureOn("Leeroy.GuildAdd.FollowRoster", true); }
 
 void AddGuildAddScripts()
 {

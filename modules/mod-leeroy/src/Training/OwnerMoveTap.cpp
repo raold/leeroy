@@ -1,9 +1,9 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyCommands.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyModule.h"
 #include "LeeroyOwnerMove.h"
 #include "LeeroyProtocol.h"
-#include "LeeroySwitch.h"
 
 #include "Config.h"
 #include "Log.h"
@@ -62,15 +62,6 @@ std::uint64_t SteadyMs()
 {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
-// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
-// take `def` for it. A config value never holds a line break, so one stands for an unset key.
-SwitchValue BoolSwitch(char const* key, bool def)
-{
-    static std::string const unset = "\n";
-    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
-    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
 }
 
 // The spell on his cast bar or channel: a finished one still in flight (a Fireball's missile) is no longer his cast.

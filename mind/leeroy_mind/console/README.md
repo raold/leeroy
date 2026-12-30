@@ -134,10 +134,11 @@ Ops → Feature switchboard also has collapsible native sections for the install
 They show only catalogued boolean keys, including Leeroy's feature enables and
 Playerbots' raid switches. Counts, modes, database strings and unknown keys are
 excluded. The source is explicit; tracked `config/` files are never a fallback.
-`unset` means the key is absent in that file, not off. `invalid` means off for the
-switches our playerbots patches add (patch 0117) and for those mod-leeroy reads
-with `BoolSwitch`; any other falls back to its compiled default. The first
-assignment wins as in the native parser. Missing/unreadable files show unknown values.
+`unset` means the key is absent in that file, not off. The row of an `invalid` value
+says what the server reads it as: off for mod-leeroy's switches and for those our
+playerbots patches add (patch 0117), on for mod-leeroy's five guards (`LEEROY_GUARDS`
+in `native_switch_keys.py`), and the compiled default for stock playerbots' own. The
+first assignment wins as in the native parser. Missing/unreadable files show unknown values.
 
 These are configured file values, not observed server state. A different build,
 alternate config path, environment override or unapplied edit can change what
@@ -145,8 +146,8 @@ runs. The panel neither reads those overrides nor controls native. Follow each
 feature's reload instructions, then verify its fresh greeting or receipt; apply
 restart-only changes at an approved native restart. Reading this panel never
 enables day plans, heroics or any other switch. Update `native_switch_keys.py`
-from the actual `GetOption<bool>`, `BoolSwitch` and `SwitchOption` declarations when updating the
-native/playerbots pin.
+from the actual declarations when updating the native/playerbots pin: `BoolSwitch`, `FeatureOn` and
+`GuardOn` in mod-leeroy, `GetOption<bool>` and `SwitchOption` in playerbots.
 
 Disablement closes proposals and requests cleanup for entered runs. Preserve the original start ID and first terminal. A cleanup-failed result can appear after 60 seconds. At least 600 seconds after the verified failure report, the shared slot can release if native no longer holds a member. A disjoint roster may then run. The original five stay fenced until exact handback is verified, including in a build without DungeonClear. After a crash at the first group-creation intent, the connected leader's independent ownership, group absence, original live position, difficulties, leader flag and matching stored character state can prove handback without any physical restoration. An old character row alone cannot.
 

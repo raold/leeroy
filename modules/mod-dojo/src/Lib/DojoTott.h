@@ -373,6 +373,13 @@ private:
     struct PullCounts
     {
         std::optional<double> bossPct;  // the boss's health when last read
+        uint64_t engaged = 0;
+        struct Wipe
+        {
+            uint64_t ms = 0;
+            std::optional<double> bossPct;
+        };
+        std::optional<Wipe> wiped;  // the first reading that found the whole party dead, whoever stands up later
         uint32_t shields = 0;
         uint32_t geyserCasts = 0;
         uint32_t geyserHits = 0;

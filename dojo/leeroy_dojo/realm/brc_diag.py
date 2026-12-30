@@ -1205,7 +1205,8 @@ def _session_text(report: dict, label: str) -> list[str]:
 
 def _voids_text(report: dict) -> list[str]:
     return ["Paused by the machine's guard, so void; the seed runs again: " + "; ".join(
-        f"{v['set']} seed {v['seed']} (plan {v['plan']}, {v['void']})" for v in report["voids"])] * bool(report["voids"])
+        f"{v['set']} seed {v['seed']} (plan {v['plan']}, {v['void']}{', read as: ' + v['read'] if 'read' in v else ''})"
+        for v in report["voids"])] * bool(report["voids"])
 
 
 def _tries_text(boss: dict) -> list[str]:
@@ -1290,6 +1291,7 @@ class Found:
     checks: list[dict]  # the follower check's runs, without the void ones: one, or two where the first read "no data"
     voids: dict[str, dict]
     unread: str | None  # why the guard's file can't be used
+    held: dict[str, Try] = field(default_factory=dict)  # by plan, how a void try reads: it counts for nothing
 
 
 class Diagnosis:
@@ -1315,6 +1317,10 @@ class Diagnosis:
     def notice(self) -> dict:
         """The report's first key: what it is."""
         return dict(diagnosis=NOTICE)
+
+    def held(self, out: Path, state: dict, t: Try | None) -> dict:
+        """What the report says of a void try beside its plan and why it is void."""
+        return {}
 
     def findings(self, out: Path, state: dict, found: Found, ended: list[str], left: list[str]) -> dict:
         """The report's own part. `ended`: how the last session went wrong; `left`: the parts with something to run."""
@@ -1360,10 +1366,11 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
     runs: dict[str, Try | None] = {}
     for i, entry in enumerate(state["runs"]):
         runs[entry["plan"]] = None
-        if entry["plan"] in found.voids:
-            continue
         log = logs[entry["session"]]
         part = next(part for part in game.parts if part.name == entry["set"])
+        if void := entry["plan"] in found.voids:
+            if part is FOLLOWER:
+                continue
         after = next((e["errors_from"] for e in state["runs"][i + 1:] if e["session"] == entry["session"]), None)
         errors = None if log["errors"] is None else list(enumerate(log["errors"], 1))[entry["errors_from"]:after]
         if part is FOLLOWER:
@@ -1374,6 +1381,9 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
             found.checks.append(check)
             continue
         t = game.read_try(part, entry, log["server"], log["dc"], errors)
+        if void:
+            found.held[entry["plan"]] = t
+            continue
         runs[entry["plan"]] = t if part.boss else None  # a full run is no try at a boss
         if found.unread:  # it may have been paused: no fault 1, not disturbed, no kill or loss until a person rules
             t.fault1, t.named, t.died, t.spoiled = None, [], None, None
@@ -1600,8 +1610,9 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict, game: 
     ended += [found.unread] if found.unread else []
     report.update(finished=not left and not any(k in report for k in ERRORS), left=left,
                   never_launched=sum(fault["plan"] not in found.voids for fault in state["faults"]),
-                  voids=[dict(plan=plan, set=v["set"], seed=v["seed"], void=v["void"])
-                         for plan, v in found.voids.items()], **game.findings(out, state, found, ended, left))
+                  voids=[dict(plan=plan, set=v["set"], seed=v["seed"], void=v["void"],
+                              **game.held(out, state, found.held.get(plan))) for plan, v in found.voids.items()],
+                  **game.findings(out, state, found, ended, left))
 
 
 def _blank(state: dict, out: Path, game: Diagnosis) -> dict:
