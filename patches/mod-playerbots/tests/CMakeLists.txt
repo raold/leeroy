@@ -179,6 +179,7 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerRunAgain(Player*" B
 extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerRunOrdered(Player*" BrcSkullcrackerRunOrdered)
 extract_method("${brc}/BRCTriggers.cpp" "bool FreeInBlast(Player*" BrcFreeInBlast)
 extract_method("${brc}/BRCTriggers.cpp" "bool ImmuneToBlow(Player*" BrcImmuneToBlow)
+extract_method("${brc}/BRCTriggers.cpp" "bool ImmuneToThisBlow(Player*" BrcImmuneToThisBlow)
 extract_method("${brc}/BRCTriggers.cpp" "std::optional<CurrentSpellTypes> CastOf(Player*" BrcCastOf)
 extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerWake(Player*" BrcSkullcrackerWake)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"

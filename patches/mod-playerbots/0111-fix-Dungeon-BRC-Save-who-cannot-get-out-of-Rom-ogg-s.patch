@@ -1,6 +1,6 @@
-From 4a6ef4ed4a0f4de8d2d6265a753461e75447b495 Mon Sep 17 00:00:00 2001
+From de1c2ec34c315af1a5fc7ef688f0e67c4137d175 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 12:47:03 -0500
+Date: Wed, 30 Dec 2026 13:07:22 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Save who cannot get out of Rom'ogg's blast
 
 A member still rooted when The Skullcracker lands takes 57,000 to 63,000
@@ -18,6 +18,7 @@ way to the blow's edge takes. A free bot that can still make it runs on.
 - Ready means that the game would let it: no cooldown, the stance, the
   shield, the mana, no Forbearance. playerbots' own check leaves a
   spell's scripts out, so it says yes to a paladin with Forbearance.
+  A stunned member has nothing ready: its bot can use nothing then.
 - A leap out (Blink works while rooted), Deterrence, an immunity,
   Guardian Spirit, or less damage if the member survives with it.
 - Never an immunity or a leap on a tank: he would turn to the others.
@@ -29,7 +30,9 @@ while it is up. No world has shown that yet, so it counts as safe nowhere.
 
 A cast in the way is cut 3.9 s and 2.4 s before the end, only for a bot
 with something to use, which then decides at once. One that is immune
-until the blow has landed keeps its cast. An immunity ends with the blow.
+until the blow has landed keeps its cast and isn't woken, but its way out
+is searched, since it runs once it decides. An immunity ends with the
+blow.
 
 Avenging Wrath no longer waits for a chain (0098, 0104). For 30 s after
 it the game refuses a paladin its own shields and Hand of Protection, and
@@ -52,16 +55,16 @@ switch.
  src/Ai/Dungeon/BRC/BRCActionContext.h  |   2 +
  src/Ai/Dungeon/BRC/BRCActions.cpp      |  27 ++
  src/Ai/Dungeon/BRC/BRCActions.h        |   8 +
- src/Ai/Dungeon/BRC/BRCDefenses.h       | 347 +++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCDefenses.h       | 347 ++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCRules.h          |   4 +-
  src/Ai/Dungeon/BRC/BRCScripts.cpp      |  80 +++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp     |   7 +-
  src/Ai/Dungeon/BRC/BRCTriggerContext.h |   2 +
- src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 415 ++++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp     | 426 ++++++++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCTriggers.h       |  51 +++
  src/PlayerbotAIConfig.cpp              |   1 +
  src/PlayerbotAIConfig.h                |   1 +
- 13 files changed, 938 insertions(+), 12 deletions(-)
+ 13 files changed, 948 insertions(+), 13 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCDefenses.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -675,7 +678,7 @@ index e274372f..9b9ca4c4 100644
      static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
      static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 85d2b529..65077179 100644
+index 85d2b529..0aeb1d51 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -22,6 +22,7 @@
@@ -686,7 +689,7 @@ index 85d2b529..65077179 100644
  #include "SpellInfo.h"
  #include "SpellMgr.h"
  #include "Timer.h"
-@@ -595,17 +596,37 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+@@ -595,19 +596,45 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
      return escape;
  }
  
@@ -703,7 +706,6 @@ index 85d2b529..65077179 100644
          return false;
 -    return bot->IsAlive() && botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT) && !Rooted(bot) &&
 -           romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) &&
--           bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
 +    return bot->IsAlive() && botAI->HasStrategy("cata-brc", BOT_STATE_COMBAT);
 +}
 +
@@ -720,17 +722,25 @@ index 85d2b529..65077179 100644
 +    return false;
 +}
 +
-+// Whether the blow comes for the bot, and it is free to leave. One that is immune keeps its cast: the immunity itself
-+// took its root off.
++// Whether the blow comes for the bot, and it is free to leave.
 +bool FreeInBlast(Player* bot, Creature* romogg)
 +{
-+    Spell* cast = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER);
-+    return cast && ActsNow(bot, romogg) && !Rooted(bot) && bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE &&
-+           !ImmuneToBlow(bot, cast->GetCastTimeRemaining());
++    return romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER) && ActsNow(bot, romogg) && !Rooted(bot) &&
+            bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
  }
  
++// Patch 0111: whether an immunity keeps the blow that is coming off the bot. It still runs once it decides, so its way
++// out is searched, but nothing cuts its cast or wakes it for that. The immunity itself took its root off.
++bool ImmuneToThisBlow(Player* bot, Creature* romogg)
++{
++    Spell* cast = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER);
++    return cast && ImmuneToBlow(bot, cast->GetCastTimeRemaining());
++}
++
  // The cast that keeps a bot from running, the one its AI's own request would cut: one still being prepared, else a
-@@ -623,12 +644,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
+ // channel.
+ std::optional<CurrentSpellTypes> CastOf(Player* bot)
+@@ -623,12 +650,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
  
  void BrcSkullcrackerCastStarts(Creature* romogg)
  {
@@ -752,11 +762,28 @@ index 85d2b529..65077179 100644
 +            BrcSkullcrackerWake(player, romogg, true);
 +            continue;
 +        }
-+        if (!BrcSkullcrackerEscapeNow(player, romogg))
++        if (!BrcSkullcrackerEscapeNow(player, romogg) || ImmuneToThisBlow(player, romogg))
              continue;
          // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
          // Cut here, a tick sooner than its AI would: this runs in Rom'ogg's cast, on his map's thread, which updates
-@@ -757,3 +789,370 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
+@@ -659,14 +697,14 @@ void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts)
+     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+     if (!sPlayerbotAIConfig.BrcSkullcrackerKeepRunning)
+     {
+-        if (BrcSkullcrackerEscapeNow(bot, romogg))
++        if (BrcSkullcrackerEscapeNow(bot, romogg) && !ImmuneToThisBlow(bot, romogg))
+             botAI->RequestSpellInterrupt();
+         return;
+     }
+     BrcRules::Caster const caster = CasterOf(romogg);
+     bool const searches = BrcRules::Escapes().MaySearch(
+         bot->GetGUID().GetRawValue(), caster, BrcRules::Escapes().Current(caster), GameTime::GetGameTimeMS().count());
+-    if (searches && !BrcSkullcrackerEscapeNow(bot, romogg))
++    if (searches && (!BrcSkullcrackerEscapeNow(bot, romogg) || ImmuneToThisBlow(bot, romogg)))
+         return;
+     std::optional<CurrentSpellTypes> const cast = CastOf(bot);
+     if (searches && (cuts || !cast))
+@@ -757,3 +795,373 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
                   caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
                   moving ? 1 : 0, casting);
  }
@@ -830,6 +857,7 @@ index 85d2b529..65077179 100644
 +// Whether the game would let the member use this on the target, once its cast and its global cooldown are out of the
 +// way: stance, shield, Forbearance, mana. playerbots' own check leaves the spell's scripts out, and Avenging Wrath's
 +// ban on a paladin's three is only there. The power is asked for here, since a spell knows its cost only in a cast.
++// Runes aren't: of all these only Bone Shield costs any, and it saves nobody from this blow.
 +bool GameAllows(Player* member, uint32 spellId, Player* target)
 +{
 +    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
@@ -885,9 +913,10 @@ index 85d2b529..65077179 100644
 +        member.safe = ImmuneToBlow(player, leftMs) || player->HasAura(BrcRules::GUARDIAN_SPIRIT) ||
 +                      BrcRules::Outlives(member.blow, member.health);
 +        member.deflects = player->HasAuraType(SPELL_AURA_DEFLECT_SPELLS);
-+        // Only a bot's own counts: whether a person presses theirs is not for a bot to say.
++        // Only a bot's own counts: whether a person presses theirs is not for a bot to say. And none while it is
++        // stunned or the like: the game would let a mage use Ice Block then, playerbots' CanCastSpell doesn't.
 +        auto const allowed = [player](BrcRules::Defense const& defense)
-+        { return GameAllows(player, defense.spell, player); };
++        { return !player->HasUnitState(UNIT_STATE_LOST_CONTROL) && GameAllows(player, defense.spell, player); };
 +        member.ownDefense =
 +            !member.self && ActsNow(player, romogg) && BrcRules::HasOwnDefense(ReadyDefenses(player), member, allowed);
 +        scene.players.push_back(player);
@@ -1075,7 +1104,8 @@ index 85d2b529..65077179 100644
 +
 +void BrcRootEnded(Player* bot, Creature* romogg)
 +{
-+    if (!FreeInBlast(bot, romogg))
++    // An immunity that took the root off is no way out of the chain, so nothing is timed from there.
++    if (!FreeInBlast(bot, romogg) || ImmuneToThisBlow(bot, romogg))
 +        return;
 +    BrcRules::Caster const caster = CasterOf(romogg);
 +    int const left = romogg->FindCurrentSpellBySpellId(SPELL_THE_SKULLCRACKER)->GetCastTimeRemaining();

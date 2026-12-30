@@ -709,6 +709,7 @@ namespace
 #include "BrcActsNow.inc"
 #include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
+#include "BrcImmuneToThisBlow.inc"
 #include "BrcGameAllows.inc"
 #include "BrcDefenseOf.inc"
 #include "BrcReadyDefenses.inc"

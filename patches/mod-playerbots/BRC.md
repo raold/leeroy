@@ -59,6 +59,8 @@ for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
   mana, no Forbearance (25771) and no mark of Avenging Wrath (61987). Only the global cooldown and a cast of its own
   are left out, since both are over in time. playerbots' `CanCastSpell` can't answer this: it leaves the spell's
   scripts unloaded, and the paladin's marks are checked there. A warrior who doesn't tank has nothing by this rule.
+  Nor has a stunned member: the game would let a mage use Ice Block then, playerbots doesn't. Runes aren't asked for,
+  which concerns only Bone Shield, and that saves nobody from this blow.
 - **With what,** in this order: a leap out of the zone, Deterrence, an immunity, Guardian Spirit, less damage. What
   only the bot itself can have goes first within a kind. Less damage is used only when the member survives with it,
   worked out from the most the blow can deal, its armour, its auras and its health now. The bot's glyphs count: Shield
@@ -75,12 +77,14 @@ for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
 - **Deterrence** turns the blow aside only from the front, by the core's code. The bot turns to him and keeps facing
   him for the last 2.5 s. No world has shown yet that it works, so it counts as safe nowhere.
 - **A cast in the way** is cut 3.9 s and 2.4 s before the end, only for a bot with something to use, and that bot
-  decides at once. A bot immune until the blow has landed keeps its cast. It still runs out at its next turn, since no
-  world has shown yet that the immunity holds.
+  decides at once. A bot immune until the blow has landed keeps its cast and isn't woken. Its way out is searched all
+  the same, since it runs out at its next turn: no world has shown yet that the immunity holds. A channel isn't kept,
+  since a bot that channels goes on deciding.
 - **Avenging Wrath no longer waits for a chain** (it did since 0098, and 0104 cast it at the first hit on one). Its
   mark keeps Divine Shield, Divine Protection and Hand of Protection off the paladin for 30 s, and the blow lands
-  within 15 s of a chain. Cast at the pull, it is over before the first one (45 s in). Cast again later it can still
-  fall into one, since it then goes off when it is ready.
+  within 15 s of a chain. Cast at the pull, it is over before the first one (45 s in). A second one, after the first
+  blow, nearly always blocks them, since it goes off as soon as it is ready. That matters only in fights over about
+  2.5 minutes.
 
 `Playerbots.BrcSkullcrackerDefenses = 0` turns all of it off. Three lines about it go to `Playerbots.log`, and a fourth,
 with the switch off too, tells how long a bot stood after its root dropped:
