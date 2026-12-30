@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1307,6 +1308,12 @@ class SetsTest(unittest.TestCase):
         source = source if isinstance(source, dict) else dict(source=source)
         (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
                                        encoding="utf-8")
+        self.date(d / "report.json")
+
+    def date(self, path):
+        """A stimulus run's file as old as its folder's name says, since the runner's clock stands at 12:00 there."""
+        at = datetime.strptime(path.parent.name[:15], "%Y%m%d_%H%M%S").timestamp()
+        os.utime(path, (at, at))
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -1418,6 +1425,7 @@ class SetsTest(unittest.TestCase):
         cut = self.root / "data/runs/20261222_093000-brc-stim-cut"
         cut.mkdir()
         (cut / "report.json").write_text('{"kind": "dojo-brc-stim", "sou', encoding="utf-8")
+        self.date(cut / "report.json")
         self.stim("20261222_094000", "foreign", source="other", gates=self.read_gates(G8="fail"))
         self.stim("20261222_094500", "kind", kind="dojo-other-stim", gates=self.read_gates(G8="fail"))
         (self.root / "data/runs/20261222_095000-tott-stim-another").mkdir()
@@ -2993,7 +3001,9 @@ class SetsTest(unittest.TestCase):
 
     def note_stim(self, name, **hold):
         """A hold during a stimulus run: one attempt, named by its folder."""
-        self.note(self.root / "data/runs" / name, dict(plan=name, set=None, seed=None, state="stimuli"), **hold)
+        folder = self.root / "data/runs" / name
+        self.note(folder, dict(plan=name, set=None, seed=None, state="stimuli"), **hold)
+        self.date(folder / "guard-void.json")
 
     def set_folders(self):
         return sorted((self.root / "data/runs").glob(f"*-{self.table.key}-sets-*/state.json"))
@@ -3288,6 +3298,7 @@ class SetsTest(unittest.TestCase):
         report = self.root / "data/runs" / self.HELD / "report.json"
         if left == "cut short":
             report.write_text(report.read_text(encoding="utf-8")[:40], encoding="utf-8")
+            self.date(report)
         if left == "none":
             report.unlink()
         self.note_stim(self.HELD, reason=reason)

@@ -1546,7 +1546,14 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `dojo_brc_beauty`: `splash_hits`, Magma Blast (76070, what each Magma Spit missile triggers, cast by the Spit's
     target) on a member other than that target; `roar_fears` and `roar_fears_t`, Terrifying Roar (76028) on members
     and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the
-    pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs.
+    pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs. Then her puppies, which no
+    `dojo_brc_trash` line tells of, since she summons them: `pups_at_engage`, how many of Lucky, Spot and Buster
+    (40008, 40011, 40013) are alive as she is engaged (on heroic she has no Buster, so 2 are all of them);
+    `pups_joined`, how many were in her fight; `pup_deaths_ms`, when each died in her pull, `none` without a death;
+    `runty_hit`, 1 once a member or its pet has damaged Runty (40015) since her last pull ended. Without a reading as
+    she is engaged they are `na`, but a hit seen on Runty is 1. `pups_at_engage=0 pups_joined=0` says that they died
+    before her, not that they came one at a time, and a party that dies to the puppies alone has no line of hers at
+    all: for that also read dungeon-clear's `first contact:` and `late joiner:` lines.
   - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, hits with damage worked out on a shadow (40817) by a
     member or its pet, by the member's role, one per attacker (a pet its own), shadow and game-time ms (a player's
     swing works out two damage parts). They are counted before the shadows' absorb (76164 takes all damage, so none
@@ -1700,7 +1707,8 @@ A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon use
   finished run.
 - **A failing line in a stimulus the log voided doesn't count by itself**, because the runner can't tell which of its
   fields rest on the log. A person decides: the report is refused, the lines are printed, and the PM reads them. If the
-  line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't.
+  line fails by its own fields, the build is held, and only a build of new commits clears it: a later clean run doesn't.
+  Until the PM has cleared the run in writing, no set starts ("The stimuli", under the sets).
 - **`carry`**, one word of numbers between commas (at most 500 characters) that the prep reports in `facts.carry`. It
   follows the instance in the restart's command. A prep without a sound one is never restarted into.
 
@@ -2239,7 +2247,9 @@ writes the judge's TJS lines through `DojoTjs.h`'s formatters, on the pull track
 Throne of the Tides share. `src/Runtime/DojoTjsObserver.cpp` (training builds with offline acceptance, registered beside
 ToT's observer) feeds it from the core's hooks and writes its lines to `Server.log` under `module.dojo`. As ToT's does,
 it opens a run for each map 960 instance on the first player entering, with `dojo_tjs_open instance=<id>
-forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. Each second it reads
+forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. It reads the
+encounter states at that first entry too, so a pull begun before the first tick and still going on at it is the run's,
+from that tick on; its engage is still read there, up to a second late. Later entries change nothing. Each second it reads
 the four encounter states and a sample: Lorewalker's told story, the script's Hydrolance volley, Wash Away and Corrupted
 Waters counts, Mari's Water Bubble, Wash Away and reach, Liu's health and Jade Essence, Yu'lon present and beaten
 (NON_ATTACKABLE), the selectable suns, any figment with Gathering Doubt, the five doors (kept by guid as they load,
@@ -2606,7 +2616,8 @@ included, and the runner holds the realm between runs:
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
   - It calls `sets.failing` for the report's build too, and refuses over a failing stimulus line that the report's
     `attempts` don't count: one they don't list, or one they list for a run with `voids` or `void_error` beside it, for
-    the guard's file may have been put right since.
+    the guard's file may have been put right since. The same goes for `sets.uncleared`: any run it names refuses the
+    release.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
     attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
@@ -2621,20 +2632,49 @@ included, and the runner holds the realm between runs:
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
     was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
     and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run. A run
-    named ahead of the PC's clock stays the last until the clock has passed that name, so a new run doesn't help; the
-    refusal then names the folder and the clock.
+    named ahead of the PC's clock stays the last until the clock has passed that name, and one whose files are dated
+    ahead leaves the last unknown until then. So a new run doesn't help, and the refusal names the folder and the clock
+    instead. Nor does a stimulus run start while a folder of its dungeon is named ahead: the sets would go on with the
+    older run, however the new one ended. The clock never passes a name such as `backup-...`, which has no date in
+    front and sorts after every date, so there the refusals ask for the folder's old name back.
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
-    neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
-    each line is also judged by itself.
-  - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
-    Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
-    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
-    run of the same build under another configuration with `other_config`.
+    neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
+    too, since each line is also judged by itself.
+  - **For a failing line a build is its commits** (`revisions`, which `raids.provenance` takes from clean checkouts
+    only). Building them again clears none, though the worldserver's hash may differ, and neither does another overlay,
+    layout or config, or a corrected world row by itself. If a build itself was broken, the PM decides. For the passes
+    the whole `source` counts, the binary, the layout and the configs included. `attempts` marks a run of the same
+    commits under another binary or configuration with `other_config`.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
-  - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
-    failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
+  - **A stimulus nobody could judge holds the sets too.** In a dungeon with `log_tags` that is one the log made void,
+    one whose logs couldn't be read, or one of a run killed before they were. In a dungeon with `live_guards` it is one
+    that the runner's own guard stopped without an answer, and in any dungeon all those of a run whose `progress.json`
+    can't be read. The line it reported may be a failing one, and one that began and reported nothing may have left a
+    line in the log that nobody saw. A stimulus refused at its start holds nothing, and neither does a run the guard
+    held.
+    - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
+      stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
+      with or without `log_tags`, and they hold nothing. A game is only what the check names: it says "busy" too when it
+      can't read the process list. If the guard had no answer, nobody knows whether anything disturbed the stimulus.
+    - The refusal and the report's `attempts` (`unread_lines`) list what each of them reported. No set starts, and no
+      report judged from then on is `ok`. One from before keeps what it says until it is judged again; a refused
+      `--judge` names the runs that came since.
+    - Only a person clears a run, after reading its lines, with a `cleared.json` in the stimulus run's folder that names
+      the run, why in words, and who says so. Each run needs its own, and every report prints it (`clearing`):
+
+      ```json
+      {"run": "<the stimulus run's folder>", "reason": "killed=0 is the log's own count", "by": "PM"}
+      ```
+
+    - Without a reason or a name, for another run or unreadable, it clears nothing, and the refusal says why. It never
+      clears a line that was judged, and it doesn't make the run sound: the stimuli still have to run again.
+  - A stimulus run writes what it has to `progress.json` as each stimulus begins and ends, so one killed before its
+    report still tells its failing lines and the stimulus it was in. `report.json` comes at the end only, since the
+    machine's guard takes it for the end of the run. If `progress.json` is there but can't be read, and no report tells
+    more, nobody knows the run's build either, so it holds the sets of every build until a person clears the run. A run
+    from before 2026-12-24 has none and holds nothing by that.
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
@@ -2955,6 +2995,16 @@ protected folders; a module set other than playerbots and dojo (plus listed
 experiment modules); a module whose `.cmake` or `Add<dir>Scripts()` loader does
 not follow its folder name (CMake would skip the one silently and the link
 would miss the other), or a `mod-dojo` that does not ship `Dojo.Enable = 0`;
+a module linked anywhere but to its place (the playerbots and dungeon-clear
+roots, for any other the source's `modules/<name>`);
+a file git ignores where the build or the database updater would read it (below
+`src`, `conf`, `deps` or `data/sql` or a CMake file, in the core, playerbots,
+dungeon-clear and each of the source's modules, and anything in the core's
+`modules/` that is not behind a link), since a plain `git status` is silent
+about it and the checkout counts as clean: AzerothCore ignores
+`src/server/scripts/Custom/*`, `conf/*`, `data/sql/custom/*` and `modules/*`
+(`.rej`, `.orig` and `.pyc` may stay; a tracked file marked `assume-unchanged`
+or `skip-worktree`, and a folder git cannot open, are not seen);
 a junction or symlink that leaves the isolated checkouts,
 including one nested anywhere inside the core or a module; a missing or
 mismatched marker; a training database that is not on loopback, names a live
@@ -3066,7 +3116,16 @@ the build running. It then checks the link, not just the exit code:
 `Addmod_playerbotsScripts`, `worldserver.pdb` names them,
 `worldserver.exe` carries the configured variant's tag and not the other's,
 and the copied `mod_dojo.conf.dist` keeps `Dojo.Enable = 0`. Its receipt goes
-to the build root's `dojo-build.json` and to the data root's `builds/`.
+to the build root's `dojo-build.json` and to the data root's `builds/`; its
+`compilers` are the path and file version of each `cl.exe` seen running in the
+build (sampled every 3 s) and, when it kept objects, those of the receipt before
+it, for a Visual Studio update changes the server of the same commits.
+`compilers_note` says when objects were kept from a build whose receipt names
+none. A `cl.exe` that ran and can't be named, or has no version, is a problem.
+`build.ps1` looks for ignored files (as the preflight does, above) in every root
+of the layout before it starts, and stops there if it finds one. It looks again
+when it is done, and one found then is a problem in the receipt. One that came
+and went in between is not seen.
 Building starts nothing: running the worldserver needs the training realm and
 its configuration.
 
