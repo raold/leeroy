@@ -227,9 +227,15 @@ std::string FormatMech(uint32_t instance, Mech const& mech);
 
 // S1-S3: the forced wipe, then the boss back at home and killed. The Supremacy is read at Asaad's wipe and printed na
 // at the others'; forced says the fixture had to start the pull after the return itself.
+enum class WipeBy : uint8_t
+{
+    Blow,  // the stimulus's own
+    Boss   // he was quicker
+};
 struct WipeStim
 {
     Boss boss = Boss::Ertan;
+    std::optional<WipeBy> by;  // na: he left before anybody died
     uint32_t intoMs = 0;
     bool inSupremacy = false;
     uint32_t supremacyHits = 0;
