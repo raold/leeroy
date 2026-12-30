@@ -2,6 +2,8 @@
 
 #include "DojoTottHall.h"
 
+#include <algorithm>
+
 namespace Dojo::Tott
 {
 std::string FormatHall(HallLine const& line)
@@ -24,12 +26,22 @@ std::string FormatHall(HallLine const& line)
            " absent=" + std::to_string(Id::HallSpawns.size() - alive - dead) + " living=" + living;
 }
 
-void HallWatch::Died(uint32_t /*spawn*/) { }
+void HallWatch::Died(uint32_t spawn)
+{
+    if (std::find(Id::HallSpawns.begin(), Id::HallSpawns.end(), spawn) != Id::HallSpawns.end())
+        died.insert(spawn);
+}
 
-void HallWatch::Left() { }
+void HallWatch::Left()
+{
+    pulls = 0;
+    on = false;
+}
 
 std::optional<std::string> HallWatch::Read(bool fighting, std::set<uint32_t> const& living)
 {
+    for (uint32_t const spawn : living)
+        died.erase(spawn);
     bool const begins = fighting && !on;
     on = fighting;
     if (!begins)

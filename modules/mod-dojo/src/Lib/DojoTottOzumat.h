@@ -212,6 +212,7 @@ private:
         std::map<std::tuple<OzumatPhase, uint64_t, uint32_t>, Tally> dealt;
         std::map<uint64_t, Pace> pace;
         std::set<uint64_t> acted;            // since the last reading
+        std::set<uint64_t> busy;             // with a cast or the global cooldown, at the last reading
         std::optional<uint64_t> sappersMs;   // when the living ones' health was last written, or first read
     };
     struct Note

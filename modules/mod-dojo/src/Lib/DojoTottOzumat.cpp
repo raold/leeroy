@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <utility>
 
 namespace Dojo::Tott
 {
 namespace
 {
 constexpr uint64_t SappersEveryMs = 10000;
+constexpr int32_t BlightFreshMs = 600;  // a hit every 500, and the map's next update to bring it
 
 uint64_t Into(uint64_t since, uint64_t nowMs) { return nowMs >= since ? nowMs - since : 0; }
 
@@ -28,7 +30,9 @@ std::string OrNa(std::optional<T> const& value)
 
 std::string Name(After const& after)
 {
-    return after.kind == AfterKind::Player ? std::to_string(after.player) : "na";
+    if (after.kind == AfterKind::Player)
+        return std::to_string(after.player);
+    return after.kind == AfterKind::Pet ? "pet" : after.kind == AfterKind::Npc ? "npc" : "na";
 }
 }  // namespace
 
@@ -75,9 +79,13 @@ std::string FormatPuddle(uint32_t instance, uint32_t pull, uint64_t player, uint
     return Start("puddle", instance, pull) + " player=" + std::to_string(player) + " s=" + std::to_string(seconds);
 }
 
-std::string FormatDeath(DeathLine const& /*line*/) { return {}; }
+std::string FormatDeath(DeathLine const& line)
+{
+    return Start("death", line.instance, line.pull) + " phase=" + std::to_string(static_cast<uint32_t>(line.phase)) +
+           " player=" + std::to_string(line.player) + " ms=" + std::to_string(line.ms);
+}
 
-bool FreshFromBlight(int32_t maxMs, int32_t /*leftMs*/) { return maxMs > 0; }
+bool FreshFromBlight(int32_t maxMs, int32_t leftMs) { return maxMs > 0 && maxMs - leftMs <= BlightFreshMs; }
 
 std::vector<std::string> OzumatWatch::Read(bool fighting, OzumatNow const& now, uint64_t nowMs)
 {
@@ -101,15 +109,21 @@ std::vector<std::string> OzumatWatch::Read(bool fighting, OzumatNow const& now, 
     }
     for (uint64_t const player : now.inBlight)
         ++pull.blightS[player];
+    std::set<uint64_t> busy;
+    for (auto const& [player, member] : now.members)
+        if (member.casting || member.recovering)
+            busy.insert(player);
     if (pull.phase == OzumatPhase::Two)
         for (auto const& [player, member] : now.members)
         {
             Pace& pace = pull.pace[player];
             ++pace.seconds;
             pace.moving += member.moving ? 1 : 0;
-            pace.idle += (member.casting || pull.acted.count(player)) ? 0 : 1;
+            // What was on at the last reading went on into this second.
+            pace.idle += (busy.count(player) || pull.busy.count(player) || pull.acted.count(player)) ? 0 : 1;
         }
     pull.acted.clear();
+    pull.busy = std::move(busy);
 
     std::vector<std::string> lines;
     uint64_t const ms = Into(pull.since, nowMs);
@@ -216,7 +230,12 @@ std::vector<std::string> OzumatWatch::Died(uint64_t guid, uint32_t entry, uint64
                            static_cast<uint32_t>(pull.beasts.size()), ms }) };
 }
 
-std::vector<std::string> OzumatWatch::MemberDied(uint64_t /*player*/, uint64_t /*nowMs*/) { return {}; }
+std::vector<std::string> OzumatWatch::MemberDied(uint64_t player, uint64_t nowMs)
+{
+    if (!open)
+        return {};
+    return { FormatDeath({ instance, pulls, open->phase, player, Into(open->since, nowMs) }) };
+}
 
 void OzumatWatch::Count(Tally& tally, uint32_t damage, uint32_t health)
 {
@@ -225,7 +244,12 @@ void OzumatWatch::Count(Tally& tally, uint32_t damage, uint32_t health)
     tally.hitMax = std::max(tally.hitMax, damage);
 }
 
-std::vector<std::string> OzumatWatch::Close(uint64_t nowMs) { return End(nowMs); }
+std::vector<std::string> OzumatWatch::Close(uint64_t nowMs)
+{
+    std::vector<std::string> const lines = End(nowMs);
+    pulls = 0;
+    return lines;
+}
 
 std::vector<std::string> OzumatWatch::End(uint64_t nowMs)
 {

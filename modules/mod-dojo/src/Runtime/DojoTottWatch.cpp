@@ -19,7 +19,10 @@
 #include "Map.h"
 #include "Player.h"
 #include "Spell.h"
+#include "SpellAuras.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "UnitScript.h"
 
 #include <list>
@@ -44,12 +47,13 @@ struct Watches
     explicit Watches(uint32 instance) : ozumat(instance), hall(instance) { }
     OzumatWatch ozumat;
     HallWatch hall;
+    bool party = false;  // a player is in there
     uint32 sinceTick = 0;
 };
 
 // Map threads and the world thread both reach the watches.
 std::recursive_mutex watching;
-std::map<uint32, Watches> watches;  // by instance, from its first player entering to its last one leaving
+std::map<uint32, Watches> watches;  // by instance, from its first player entering until its map goes
 
 uint64 Now() { return uint64(GameTime::GetGameTimeMS().count()); }
 
@@ -86,6 +90,32 @@ bool Fighting(InstanceScript* script, Boss boss)
     return script && script->GetBossState(static_cast<uint32>(boss)) == IN_PROGRESS;
 }
 
+After AfterOf(Unit* victim)
+{
+    if (!victim)
+        return {};
+    if (victim->IsPlayer())
+        return { AfterKind::Player, victim->GetGUID().GetRawValue() };
+    return { victim->GetCharmerOrOwnerPlayerOrPlayerItself() ? AfterKind::Pet : AfterKind::Npc, 0 };
+}
+
+bool OnGlobalCooldown(Player* player)
+{
+    SpellInfo const* any = sSpellMgr->GetSpellInfo(Id::Fireball);
+    return any && player->GetSpellHistory()->HasGlobalCooldown(any);
+}
+
+// Each Blight of Ozumat leaves an aura of its own on whoever stands in it.
+bool StandsInBlight(Player* player)
+{
+    auto const range = player->GetAppliedAuras().equal_range(Id::BlightPuddle);
+    for (auto it = range.first; it != range.second; ++it)
+        if (Aura const* aura = it->second->GetBase())
+            if (FreshFromBlight(aura->GetMaxDuration(), aura->GetDuration()))
+                return true;
+    return false;
+}
+
 // Ozumat's fight this second. The Sappers and the Beasts are Neptulon's summons, so no spawn id finds them.
 OzumatNow OzumatNowOf(Map* map, InstanceScript* script)
 {
@@ -105,25 +135,23 @@ OzumatNow OzumatNowOf(Map* map, InstanceScript* script)
         neptulon->GetCreatureListWithEntryInGrid(beasts, Id::BlightBeast, SearchYards);
         for (Creature* beast : beasts)
             if (beast->IsAlive())
-            {
-                Unit* const after = beast->GetVictim();
-                now.beasts[beast->GetGUID().GetRawValue()] =
-                    after && after->IsPlayer() ? After{ AfterKind::Player, after->GetGUID().GetRawValue() } : After{};
-            }
+                now.beasts[beast->GetGUID().GetRawValue()] = AfterOf(beast->GetVictim());
     }
     map->DoForAllPlayers([&](Player* player) {
         if (!player->IsAlive())
             return;
         uint64_t const guid = player->GetGUID().GetRawValue();
         // An auto shot stays on while its hunter runs and shoots nothing: OnSpellCast tells the shots.
-        now.members[guid] = MemberNow{ player->isMoving(), player->IsNonMeleeSpellCast(false, false, true), false };
-        if (player->HasAura(Id::BlightPuddle))
+        now.members[guid] = MemberNow{ player->isMoving(), player->IsNonMeleeSpellCast(false, false, true),
+                                      OnGlobalCooldown(player) };
+        if (StandsInBlight(player))
             now.inBlight.insert(guid);
     });
     return now;
 }
 
-// The living ones of the hall's ten.
+// The living ones of the hall's ten. A body says nothing: it goes, and a mob that despawns alive leaves one for a
+// moment too.
 std::set<uint32_t> HallLiving(Map* map)
 {
     std::set<uint32_t> living;
@@ -138,13 +166,15 @@ std::set<uint32_t> HallLiving(Map* map)
     return living;
 }
 
-void Close(uint32 instance)
+// The last player has left. What died in the hall stays dead for whoever comes back.
+void Left(uint32 instance)
 {
     auto const it = watches.find(instance);
     if (it == watches.end())
         return;
     Write(it->second.ozumat.Close(Now()));
-    watches.erase(it);
+    it->second.hall.Left();
+    it->second.party = false;
 }
 
 // A member's own swing or cast.
@@ -178,7 +208,7 @@ public:
         if (!Tott(map))
             return;
         std::lock_guard<std::recursive_mutex> guard(watching);
-        watches.try_emplace(map->GetInstanceId(), map->GetInstanceId());
+        watches.try_emplace(map->GetInstanceId(), map->GetInstanceId()).first->second.party = true;
     }
     void OnPlayerLeaveAll(Map* map, Player* player) override
     {
@@ -192,14 +222,15 @@ public:
         if (OthersRemain(present, player->GetGUID().GetRawValue()))
             return;
         std::lock_guard<std::recursive_mutex> guard(watching);
-        Close(map->GetInstanceId());
+        Left(map->GetInstanceId());
     }
     void OnDestroyMap(Map* map) override
     {
         if (!Tott(map))
             return;
         std::lock_guard<std::recursive_mutex> guard(watching);
-        Close(map->GetInstanceId());
+        Left(map->GetInstanceId());
+        watches.erase(map->GetInstanceId());
     }
     void OnMapUpdate(Map* map, uint32 diff) override
     {
@@ -211,9 +242,9 @@ public:
             return;
         found->sinceTick = 0;
         InstanceScript* script = ScriptOf(map);
-        bool const ozumat = Fighting(script, Boss::Ozumat);
+        bool const ozumat = found->party && Fighting(script, Boss::Ozumat);
         Write(found->ozumat.Read(ozumat, ozumat ? OzumatNowOf(map, script) : OzumatNow{}, Now()));
-        bool const ghursha = Fighting(script, Boss::Ghursha);
+        bool const ghursha = found->party && Fighting(script, Boss::Ghursha);
         if (std::optional<std::string> const line =
                 found->hall.Read(ghursha, HallLiving(map)))
             Write({ *line });
@@ -260,11 +291,19 @@ public:
     }
     void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
     {
-        if (!unit || unit->IsPlayer() || !Tott(unit->FindMap()))
+        if (!unit || !Tott(unit->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(watching);
-        if (OzumatWatch* watch = OzumatWatchOf(unit->FindMap()))
-            Write(watch->Died(unit->GetGUID().GetRawValue(), unit->GetEntry(), Now()));
+        Watches* found = WatchesOf(unit->FindMap());
+        if (!found)
+            return;
+        if (unit->IsPlayer())
+            Write(found->ozumat.MemberDied(unit->GetGUID().GetRawValue(), Now()));
+        else if (Creature* creature = unit->ToCreature())
+        {
+            found->hall.Died(creature->GetSpawnId());
+            Write(found->ozumat.Died(creature->GetGUID().GetRawValue(), creature->GetEntry(), Now()));
+        }
     }
 };
 
