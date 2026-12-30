@@ -4,6 +4,8 @@
 // dojo/tests/test_tott_lines_golden.py reads back through the judge) and the run each map 643 instance keeps.
 
 #include "DojoTott.h"
+#include "DojoTottHall.h"
+#include "DojoTottOzumat.h"
 #include "TestHarness.h"
 
 #include <nlohmann/json.hpp>
@@ -128,6 +130,60 @@ std::string TottFormat(nlohmann::json const& c)
                            : f.at("event") == "died" ? TrashEvent::Died : TrashEvent::Left,
                            { f.at("entry").get<uint32_t>(), f.at("spawn").get<uint64_t>() },
                            f.at("ms").get<uint64_t>());
+    if (kind == "hurt")
+        return FormatHurt({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            static_cast<OzumatPhase>(f.at("phase").get<int>()), f.at("player").get<uint64_t>(),
+                            f.at("from").get<uint32_t>(),
+                            f.at("spell").is_null() ? std::nullopt
+                                                    : std::optional<uint32_t>(f.at("spell").get<uint32_t>()),
+                            f.at("hits").get<uint32_t>(), f.at("damage").get<uint64_t>(),
+                            f.at("hit_max").get<uint32_t>() });
+    if (kind == "dealt")
+        return FormatDealt({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             static_cast<OzumatPhase>(f.at("phase").get<int>()), f.at("player").get<uint64_t>(),
+                             f.at("to").get<uint32_t>(), f.at("hits").get<uint32_t>(), f.at("damage").get<uint64_t>(),
+                             f.at("hit_max").get<uint32_t>() });
+    if (kind == "pace")
+        return FormatPace({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            f.at("player").get<uint64_t>(), f.at("s").get<uint32_t>(), f.at("moving").get<uint32_t>(),
+                            f.at("idle").get<uint32_t>() });
+    if (kind == "hall")
+    {
+        // The line counts the ten: those in `living` live, the first of the others are absent, the rest dead.
+        HallLine line{ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), {}, {} };
+        std::set<uint32_t> const living = f.at("living").get<std::set<uint32_t>>();
+        uint32_t absent = f.at("absent").get<uint32_t>();
+        for (uint32_t const spawn : Id::HallSpawns)
+            if (living.count(spawn))
+                line.living.insert(spawn);
+            else if (absent)
+                --absent;
+            else
+                line.died.insert(spawn);
+        return FormatHall(line);
+    }
+    if (kind == "sapper")
+        return FormatSapper({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                              f.at("sapper").get<uint32_t>(), f.at("event") == "died", f.at("pct").get<double>(),
+                              f.at("ms").get<uint64_t>() });
+    if (kind == "beast" || kind == "beast_other")
+        return FormatBeast({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             f.at("beast").get<uint32_t>(),
+                             f.at("event") == "comes" ? BeastEvent::Comes
+                             : f.at("event") == "turns" ? BeastEvent::Turns
+                             : f.at("event") == "died" ? BeastEvent::Died : BeastEvent::Gone,
+                             f.at("after").is_null()  ? After{}
+                             : f.at("after") == "pet" ? After{ AfterKind::Pet, 0 }
+                             : f.at("after") == "npc" ? After{ AfterKind::Npc, 0 }
+                                                      : After{ AfterKind::Player, f.at("after").get<uint64_t>() },
+                             f.at("alive").get<uint32_t>(), f.at("ms").get<uint64_t>() });
+    if (kind == "death")
+        return FormatDeath({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             static_cast<OzumatPhase>(f.at("phase").get<uint32_t>()), f.at("player").get<uint64_t>(),
+                             f.at("ms").get<uint64_t>() });
+    if (kind == "puddle")
+        return FormatPuddle(f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            f.at("player").get<uint64_t>(), f.at("s").get<uint32_t>());
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -135,7 +191,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(31));
+    CHECK_EQ(cases.size(), std::size_t(48));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
