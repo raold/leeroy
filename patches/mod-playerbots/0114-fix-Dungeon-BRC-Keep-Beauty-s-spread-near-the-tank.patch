@@ -1,0 +1,130 @@
+From 201fa078a9b7b2bddbf22b73b67851e7b18caacf Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:59:46 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Keep Beauty's spread near the tank
+
+Stub: the new names with today's behaviour, for the red tests.
+---
+ src/Ai/Dungeon/BRC/BRCBeautySpread.h | 66 ++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp   | 11 +++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h     |  5 +++
+ 3 files changed, 82 insertions(+)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCBeautySpread.h
+
+diff --git a/src/Ai/Dungeon/BRC/BRCBeautySpread.h b/src/Ai/Dungeon/BRC/BRCBeautySpread.h
+new file mode 100644
+index 00000000..49c25528
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCBeautySpread.h
+@@ -0,0 +1,66 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCBEAUTYSPREAD_H
++#define PLAYERBOTS_BRCBEAUTYSPREAD_H
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++#include "BRCRules.h"
++
++// Patch 0114: where a ranged bot or a healer steps at Beauty while somebody is too close to it. No game objects here, so
++// that the tests can run it.
++namespace BrcRules
++{
++constexpr float SPREAD_GAP = 8.0f;  // nearer than this is too close
++
++struct SpreadMember
++{
++    Point at;
++    std::uint64_t guid = 0;
++    bool heals = false;
++    bool tank = false;        // a tank, in sight of the bot
++    bool goesItself = false;  // a bot that deals damage from range: it makes room, so a healer beside it can stay
++};
++
++struct SpreadScene
++{
++    SpreadMember bot;
++    std::vector<SpreadMember> others;  // everyone else alive on the map
++    std::optional<Point> beauty;
++    float healRange = 0.0f;
++};
++
++struct SpreadSpot
++{
++    Point at;
++    float gap = 0.0f;      // from there to the nearest member
++    float tankYd = -1.0f;  // from there to the tank; -1 without one
++};
++
++// The spots the bot can step to, the best first.
++inline std::vector<SpreadSpot> BeautySpots(SpreadScene const& scene)
++{
++    Point sum = { 0.0f, 0.0f };
++    float nearest = SPREAD_GAP;
++    for (SpreadMember const& other : scene.others)
++    {
++        sum = { sum.x + other.at.x, sum.y + other.at.y };
++        nearest = (std::min)(nearest, Distance(other.at, scene.bot.at));
++    }
++    if (nearest >= SPREAD_GAP)
++        return {};
++    float const count = static_cast<float>(scene.others.size());
++    float const away = std::atan2(scene.bot.at.y - sum.y / count, scene.bot.at.x - sum.x / count);
++    return { { Around(scene.bot.at, away, SPREAD_GAP - nearest) } };
++}
++}  // namespace BrcRules
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index a8233561..7c04766c 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -447,6 +447,17 @@ bool BrcBeautyCrowded(Player* bot)
+     return false;
+ }
+ 
++BrcRules::SpreadScene BrcBeautyScene(Player* /*bot*/)
++{
++    return {};
++}
++
++bool BrcFreeSpot(Player* bot, BrcRules::Point spot, Position& to)
++{
++    to = Position(spot.x, spot.y, bot->GetPositionZ());
++    return true;
++}
++
+ Unit* BrcShadowOnBot(Player* bot)
+ {
+     if (!BrcEngagedBoss(bot, NPC_ASCENDANT_LORD_OBSIDIUS))
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 3fcd921a..b0833b91 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -7,6 +7,7 @@
+ #ifndef PLAYERBOTS_BRCTRIGGERS_H
+ #define PLAYERBOTS_BRCTRIGGERS_H
+ 
++#include "BRCBeautySpread.h"
+ #include "BRCRules.h"
+ #include "Position.h"
+ #include "Trigger.h"
+@@ -96,6 +97,10 @@ bool BrcHoldsKarsh(Player* bot);
+ bool BrcTooCloseToLava(Player* bot);
+ // Beauty: a ranged bot or healer has somebody within 8 yd.
+ bool BrcBeautyCrowded(Player* bot);
++// Patch 0114. Beauty: what the choice of its spot looks at.
++BrcRules::SpreadScene BrcBeautyScene(Player* bot);
++// Whether the bot can walk there; `to` is the spot made walkable.
++bool BrcFreeSpot(Player* bot, BrcRules::Point spot, Position& to);
+ // Obsidius: a shadow that follows the bot and is close to it.
+ Unit* BrcShadowOnBot(Player* bot);
+ 
