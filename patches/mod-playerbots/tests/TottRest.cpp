@@ -260,8 +260,44 @@ int main()
         nowMs += 500;
         check(!goesUp(), "R13: and doesn't get up again while it rests there");
     }
+    auto const comesDown = [&](bool down)
+    {
+        leader.moving = down;
+        leader.facing = down ? TottRules::HALF_TURN : 0.0f;
+    };
+    // The way briefly not free: it would swing between going up and drinking if that began a new way up.
+    nowMs += 500;
+    comesDown(true);
+    check(!goesUp(), "R13: nor does it with its leader on the way down");
+    nowMs += 500;
+    comesDown(false);
+    check(!goesUp(), "R13: given up, it rests on when its leader only paced about above");
+    ai.context.hostile.value = {{1}};
+    nowMs += 500;
+    check(!goesUp(), "R13: nor does it with a hostile creature in the way");
+    ai.context.hostile.value.clear();
+    nowMs += 500;
+    check(!goesUp(), "R13: and it rests on when that one has only walked by");
     nowMs += 10500;
     check(goesUp(), "R13: once it has rested, its next way up is a new one");
+    check(restsAfter([](uint32) {}) == 10000, "R13: which ends as the first did");
+    elevator = 0;
+    check(!goesUp(), "R13: with its leader on its floor again it rests there");
+    elevator = AREATRIGGER_TOTT_ELEVATOR_UP;
+    check(goesUp(), "R13: and goes up when the leader does so once more");
+    // Held fast under a leader who paces about: each stretch in which the way is free is too short to give up in.
+    nowMs += 60000;
+    bot.at = {-255.3f, 806.2f, 258.0f};
+    uint32 lastUp = 0;
+    for (uint32 ms = 500; ms <= 60000; ms += 500)
+    {
+        nowMs += 500;
+        comesDown(ms / 4000 % 2 == 1);
+        if (goesUp())
+            lastUp = ms;
+    }
+    comesDown(false);
+    check(lastUp > 10000 && lastUp <= 20000, "R13: it gives up all the same, after 10 s in all of a free way");
     check(restsAfter([&](uint32 ms) { leader.alive = ms < 4000; }) == 4000, "R13: it rests as the leader above dies");
     leader.alive = true;
     check(restsAfter(

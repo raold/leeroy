@@ -320,17 +320,38 @@ int main()
           "R13: on the platform the way is one spot");
     // R13: a tired bot's way up ends once it has come no nearer to the elevator, by 2 yd, for 10 s.
     Climb climb;
-    check(climb.GoesOn(40.0f, 1000) && climb.GoesOn(40.0f, 10999), "R13: it has 10 s to get anywhere");
-    check(!climb.GoesOn(40.0f, 11000), "R13: and no more");
-    check(!climb.GoesOn(39.0f, 15000), "R13: a yard is no way, it may just be pushed about");
-    check(climb.GoesOn(38.0f, 16000), "R13: two are");
-    check(climb.GoesOn(60.0f, 20000) && climb.GoesOn(40.0f, 25000) && !climb.GoesOn(38.0f, 26000),
-          "R13: a way in circles gets nowhere");
-    check(!climb.GoesOn(38.0f, 36000), "R13: given up, it stays so while the bot is asked");
-    check(climb.GoesOn(90.0f, 46001), "R13: asked after more than 10 s it begins anew, from wherever it is");
-    check(!climb.GoesOn(90.0f, 56001), "R13: with 10 s again");
+    check(climb.GoesOn(40.0f, 1000) && climb.GoesOn(39.0f, 10999), "R13: it has 10 s to get anywhere");
+    check(!climb.GoesOn(39.0f, 11000), "R13: and no more: a yard is no way, it may just be pushed about");
+    // Given up, it stays so until the bot has rested, or it would swing between going up and drinking.
+    check(!climb.GoesOn(30.0f, 16000), "R13: given up, it stays so, nearer or not");
+    climb.Waits(17000);
+    check(!climb.GoesOn(30.0f, 18000), "R13: and when the way was not free for a moment");
+    climb.Waits(27000);
+    climb.Waits(36000);
+    check(!climb.GoesOn(30.0f, 45000), "R13: or for longer, while the bot is asked");
+    check(climb.GoesOn(90.0f, 55001), "R13: asked after more than 10 s it begins anew, from wherever it is");
+    check(!climb.GoesOn(90.0f, 65001), "R13: with 10 s again");
+    climb.Waits(65002);
+    climb.Waits(75003);
+    check(climb.GoesOn(90.0f, 75004), "R13: also if the way isn't free at the first question");
+    check(!climb.GoesOn(90.0f, 85004), "R13: and again with 10 s");
     climb.End();
-    check(climb.GoesOn(90.0f, 56002), "R13: and it begins anew once something else has ended it");
+    check(climb.GoesOn(90.0f, 85005), "R13: and it begins anew once there was no way up to take");
+    climb.End();
+    check(climb.GoesOn(40.0f, 100000) && climb.GoesOn(38.0f, 109000) && climb.GoesOn(38.0f, 118999) &&
+              !climb.GoesOn(38.0f, 119000),
+          "R13: two yards nearer give it 10 s more");
+    climb.End();
+    check(climb.GoesOn(40.0f, 200000) && climb.GoesOn(60.0f, 204000) && climb.GoesOn(40.0f, 209000) &&
+              !climb.GoesOn(40.0f, 210000),
+          "R13: a way in circles gets nowhere");
+    // A leader who paces about above makes the way free by turns, each time for less than 10 s.
+    climb.End();
+    check(climb.GoesOn(40.0f, 300000) && climb.GoesOn(40.0f, 306000), "R13: six seconds without getting anywhere");
+    climb.Waits(306500);
+    climb.Waits(312000);
+    check(climb.GoesOn(40.0f, 313000), "R13: the time in which the way is not free doesn't count");
+    check(climb.GoesOn(40.0f, 316999) && !climb.GoesOn(40.0f, 317000), "R13: but the six seconds before it do");
     climb.End();
     check(climb.GoesOn(40.0f, 0xFFFFF000u) && climb.GoesOn(40.0f, 5903) && !climb.GoesOn(40.0f, 5904),
           "R13: the clock may start over meanwhile");

@@ -986,6 +986,8 @@ foreach(engine Engine ReactionEngine)
         "hasForcedTarget |= strategy->HasForcedTarget();")
 endforeach()
 require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_COMBAT]->HasForcedTarget()")
+# Patch 0119's flag, without which no bot that already sits is ever asked.
+require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "mayEndRest |= strategy->MayEndRest();")
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
 # Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
