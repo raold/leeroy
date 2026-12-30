@@ -171,7 +171,7 @@ int main()
             check(own.count(name) || base.count(name), folder + " has no action \"" + name + "\"");
             ++shots;
         }
-        // Patch 0110: what a healer hits it with is an attack of its own class, and a druid can leave its tree.
+        // Patch 0116: what a healer hits it with is an attack of its own class, and a druid can leave its tree.
         for (char const* name : BrcRules::ChainHealerShots(std::uint8_t(playerClass)))
         {
             check(own.count(name), folder + " has no action \"" + name + "\"");
@@ -234,7 +234,11 @@ int main()
                            R"re(\s*ACTION_RAID \+ 1\))re");
     check(std::regex_search(strategy, burst), "the strategy fires \"brc chain burst\" just below the chain's attack");
 
-    // Patch 0110: the strategy asks the healer, at the priority the escape priority test reads.
+    // Patch 0112: a bot leaves a kneeling zealot after its walk to a beam post and before any stock pick of a target.
+    std::regex const zealot(R"re(TriggerNode\(\s*"brc leave zealot"\s*,\s*\{\s*NextAction\(\s*"brc leave zealot"\s*,)re"
+                            R"re(\s*ACTION_RAID\)\s*\}\))re");
+    check(std::regex_search(strategy, zealot), "the strategy fires \"brc leave zealot\" just below the beam posts");
+    // Patch 0116: the strategy asks the healer, at the priority the escape priority test reads.
     check(triggers.count("brc chain healer") && actions.count("brc chain healer") &&
               strategy.find("new TriggerNode(\"brc chain healer\", { NextAction(\"brc chain healer\", ") !=
                   std::string::npos,
@@ -253,10 +257,10 @@ int main()
     };
     check(registered("BrcEvolutionSpellListenerScript"),
           "the listener that cuts casts in Corla's beams is registered");
-    // Patch 0111: without these two no cast is cut for a defense, and its lines are never written.
+    // Patch 0115: without these two no cast is cut for a defense, and its lines are never written.
     check(registered("BrcSkullcrackerDefenseListenerScript"), "the listener on The Skullcracker's blow is registered");
     check(registered("BrcFirstStepListenerScript"), "the listener that times a bot's first step is registered");
-    // Patch 0110: its two listeners, by its own file's one entry.
+    // Patch 0116: its two listeners, by its own file's one entry.
     std::ifstream healerFile(brc / "BRCChainHealer.cpp");
     std::stringstream healerText;
     healerText << healerFile.rdbuf();

@@ -1,10 +1,10 @@
-// Patch 0100: The Skullcracker's escape comes ahead of every other action. Since patch 0111 one comes ahead of it: what
+// Patch 0100: The Skullcracker's escape comes ahead of every other action. Since patch 0115 one comes ahead of it: what
 // a bot uses when it cannot run out in time. Every priority any strategy registers
 // (`NextAction("name", priority)` anywhere in the applied module's source, a superset of what a Blackrock Caverns bot
 // carries) is evaluated, and the escape's must be the highest. An expression it cannot evaluate fails the test, so an
 // upstream change is read before it can outrank the escape.
 //
-// Patch 0110: a healer's hit on Rom'ogg's chain stands between two kinds of heals, in each healer's own strategy: above
+// Patch 0116: a healer's hit on Rom'ogg's chain stands between two kinds of heals, in each healer's own strategy: above
 // those for a member that is almost whole, below the first for one that isn't. So a real heal goes first, whatever the
 // hit's own rule says.
 //
@@ -194,9 +194,9 @@ int main()
                                 ") outranks every other action; \"" + highestName + "\" is at " +
                                 std::to_string(highest));
     check(defenses == 1 && defense > escape,
-          "patch 0111: what a bot uses when it cannot run out in time is registered once, ahead of the escape");
+          "patch 0115: what a bot uses when it cannot run out in time is registered once, ahead of the escape");
 
-    // Patch 0110. `TriggerNode("party member medium health", { NextAction(...), ... })`, read node by node.
+    // Patch 0116. `TriggerNode("party member medium health", { NextAction(...), ... })`, read node by node.
     check(chainHealers == 1, "a healer's hit on the chain is registered once");
     std::regex const node(R"re(TriggerNode\(\s*"party member (almost full|medium|low|critical) health"\s*,([^;]*);)re");
     int strategies = 0;

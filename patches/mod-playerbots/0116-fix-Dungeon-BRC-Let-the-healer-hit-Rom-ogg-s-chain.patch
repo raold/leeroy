@@ -1,6 +1,6 @@
-From 12074ec123ecfeebe59fce1809b327356bd302a9 Mon Sep 17 00:00:00 2001
+From c20ba9ed1c7e563b266196c45f5fb3dc1b932bfb Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 14:16:39 -0500
+Date: Wed, 30 Dec 2026 14:37:05 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Let the healer hit Rom'ogg's chain
 
 Rom'ogg's chain roots the group until it is dead, and whoever is still
@@ -48,7 +48,7 @@ Playerbots.BrcChainHealer = 0 leaves it to stock's rule.
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealerRules.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index 19813204..418616e2 100644
+index a1fc1fee..d3e9e14b 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
 @@ -531,6 +531,11 @@ Playerbots.ValithriaPortalTurns = 1
@@ -64,7 +64,7 @@ index 19813204..418616e2 100644
  # takes it to its target (Demon Charge, Intercept, Killing Spree) or leaps away from another one than him (Blink,
  # Disengage), its run out of the blast is ordered again once it stands still or gets nowhere, and one whose root drops
 diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
-index 946ef683..4644ae88 100644
+index fac52d0a..0ebdcbba 100644
 --- a/src/Ai/Dungeon/BRC/BRCActionContext.h
 +++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
 @@ -8,6 +8,7 @@
@@ -75,7 +75,7 @@ index 946ef683..4644ae88 100644
  #include "NamedObjectContext.h"
  
  class CataDungeonBrcActionContext : public NamedObjectContext<Action>
-@@ -22,6 +23,7 @@ public:
+@@ -24,6 +25,7 @@ public:
          creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
          creators["brc beauty spread"] = &CataDungeonBrcActionContext::beauty_spread;
          creators["brc obsidius shadow"] = &CataDungeonBrcActionContext::obsidius_shadow;
@@ -83,7 +83,7 @@ index 946ef683..4644ae88 100644
          creators["brc chain ranged"] = &CataDungeonBrcActionContext::chain_ranged;
          creators["brc chain burst"] = &CataDungeonBrcActionContext::chain_burst;
      }
-@@ -34,6 +36,7 @@ private:
+@@ -38,6 +40,7 @@ private:
      static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
      static Action* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadAction(botAI); }
      static Action* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowAction(botAI); }
@@ -289,7 +289,7 @@ index 00000000..bdf07001
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.h b/src/Ai/Dungeon/BRC/BRCChainHealer.h
 new file mode 100644
-index 00000000..b1c3ff0e
+index 00000000..4144e38b
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCChainHealer.h
 @@ -0,0 +1,32 @@
@@ -305,7 +305,7 @@ index 00000000..b1c3ff0e
 +#include "Action.h"
 +#include "Trigger.h"
 +
-+// Patch 0110. Rom'ogg: a rooted healer hits its chain while no other mob attacks the group (BRCChainHealerRules.h).
++// Patch 0116. Rom'ogg: a rooted healer hits its chain while no other mob attacks the group (BRCChainHealerRules.h).
 +class BrcChainHealerTrigger : public Trigger
 +{
 +public:
@@ -327,7 +327,7 @@ index 00000000..b1c3ff0e
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCChainHealerRules.h b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
 new file mode 100644
-index 00000000..e1c0e0fa
+index 00000000..ace61637
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
 @@ -0,0 +1,188 @@
@@ -348,7 +348,7 @@ index 00000000..e1c0e0fa
 +
 +#include "BRCRules.h"
 +
-+// Patch 0110. Rom'ogg's chain roots the group until it is dead, and whoever is still rooted when The Skullcracker lands
++// Patch 0116. Rom'ogg's chain roots the group until it is dead, and whoever is still rooted when The Skullcracker lands
 +// dies. A rooted healer hits it as well, as long as no other mob attacks the group: he himself swings at nobody while
 +// he casts, which is nearly all of a chain's time, and his blow kills whatever a member's health is.
 +//
@@ -520,7 +520,7 @@ index 00000000..e1c0e0fa
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
-index de4bea58..235d1238 100644
+index 5d60cc16..a5ef19ef 100644
 --- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
 @@ -5,6 +5,7 @@
@@ -531,7 +531,7 @@ index de4bea58..235d1238 100644
  #include "BRCTriggers.h"
  #include "Map.h"
  #include "Playerbots.h"
-@@ -91,6 +92,7 @@ public:
+@@ -169,6 +170,7 @@ public:
  
  void AddSC_BlackrockCavernsBotScripts()
  {
@@ -540,22 +540,22 @@ index de4bea58..235d1238 100644
      new BrcSkullcrackerSpellListenerScript();
      new BrcSkullcrackerRootListenerScript();
 diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
-index 5d6fa379..7f72f2d4 100644
+index 8010d777..b903adbc 100644
 --- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
-@@ -24,6 +24,10 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+@@ -27,6 +27,10 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
      triggers.push_back(new TriggerNode("brc chain ranged", { NextAction("brc chain ranged", ACTION_RAID + 2) }));
      // Patch 0104: below the attack on the chain, which picks the target; above every rotation.
      triggers.push_back(new TriggerNode("brc chain burst", { NextAction("brc chain burst", ACTION_RAID + 1) }));
-+    // Patch 0110: above what tops somebody up (13 at most), below every real heal (16 and more): the escape priority
++    // Patch 0116: above what tops somebody up (13 at most), below every real heal (16 and more): the escape priority
 +    // test reads both from the healers' own strategies.
 +    triggers.push_back(
 +        new TriggerNode("brc chain healer", { NextAction("brc chain healer", ACTION_LIGHT_HEAL + 3.5f) }));
      triggers.push_back(new TriggerNode("brc corla beam", { NextAction("brc corla beam", ACTION_RAID + 1) }));
-     triggers.push_back(new TriggerNode("brc karsh tank", { NextAction("brc karsh tank", ACTION_RAID + 1) }));
-     triggers.push_back(new TriggerNode("brc karsh lava", { NextAction("brc karsh lava", ACTION_RAID + 1) }));
+     // Patch 0112: below the walk to a beam post, above every stock pick of a target.
+     triggers.push_back(new TriggerNode("brc leave zealot", { NextAction("brc leave zealot", ACTION_RAID) }));
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
-index e274372f..1fe3ea68 100644
+index 1d12e71d..aa91b866 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
 @@ -7,6 +7,7 @@
@@ -566,7 +566,7 @@ index e274372f..1fe3ea68 100644
  #include "BRCTriggers.h"
  #include "NamedObjectContext.h"
  
-@@ -22,6 +23,7 @@ public:
+@@ -24,6 +25,7 @@ public:
          creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
          creators["brc beauty spread"] = &CataDungeonBrcTriggerContext::beauty_spread;
          creators["brc obsidius shadow"] = &CataDungeonBrcTriggerContext::obsidius_shadow;
@@ -574,7 +574,7 @@ index e274372f..1fe3ea68 100644
          creators["brc chain ranged"] = &CataDungeonBrcTriggerContext::chain_ranged;
          creators["brc chain burst"] = &CataDungeonBrcTriggerContext::chain_burst;
      }
-@@ -34,6 +36,7 @@ private:
+@@ -38,6 +40,7 @@ private:
      static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
      static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
      static Trigger* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowTrigger(botAI); }
@@ -583,10 +583,10 @@ index e274372f..1fe3ea68 100644
      static Trigger* chain_burst(PlayerbotAI* botAI) { return new BrcChainBurstTrigger(botAI); }
  };
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 50c145c4..7887ffd9 100644
+index bbd38476..705ca5d2 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -319,6 +319,7 @@ bool PlayerbotAIConfig::Initialize()
+@@ -323,6 +323,7 @@ bool PlayerbotAIConfig::Initialize()
      ValithriaPortals = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortals", true);
      ValithriaAdds = sConfigMgr->GetOption<bool>("Playerbots.ValithriaAdds", true);
      ValithriaPortalTurns = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortalTurns", true);
@@ -595,10 +595,10 @@ index 50c145c4..7887ffd9 100644
      BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
      BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerQuickestWay", true);
 diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
-index e372573b..6f3618d0 100644
+index f8ca8470..08cb6fd5 100644
 --- a/src/PlayerbotAIConfig.h
 +++ b/src/PlayerbotAIConfig.h
-@@ -112,6 +112,7 @@ public:
+@@ -113,6 +113,7 @@ public:
      bool ValithriaPortals;
      bool ValithriaAdds;
      bool ValithriaPortalTurns;

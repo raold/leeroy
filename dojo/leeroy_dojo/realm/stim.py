@@ -13,6 +13,7 @@ fixture or a boot, where it would otherwise fail at the first stimulus."""
 import contextlib
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
@@ -26,7 +27,10 @@ from .layout import LayoutError, read_conf
 from .ra import RaError
 
 LEEROY = "modules/mod_leeroy.conf"
+STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins, by this PC's clock
+DATED = re.compile(r"\d{8}_\d{6}-")  # a name that begins so
 ABORT_WAIT_S = 60
+LIVE_REALM = "the live realm: "  # before its reason, where the runner's own guard stops a run over it
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
 CARRY, CARRY_MAX = re.compile(r"[0-9]+(?:,[0-9]+)*"), 500  # the characters a native's command may well take
 # What a native writes to Server.log under log_tags: once as each stimulus starts, and once on every way out of it, an
@@ -200,11 +204,21 @@ def abort_past_deadline(client, label, token, case, d):
     raise world.WorldError(f"{label}: the stimulus ran past its deadline")
 
 
-def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None, carry=None):
+def guard_voids(case, why):
+    """The runner's own guard stopped this stimulus: it is void. `by_guard` says that a game or the owner was there,
+    which counts as a hold by the machine's guard (PM, 2026-12-24). A guard without an answer stops it too, but then
+    nobody knows whether anything disturbed it."""
+    case["void"] = why
+    if why in (fggame.BUSY, f"{LIVE_REALM}{presence.ONLINE}"):
+        case["by_guard"] = True
+
+
+def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None, carry=None, began=lambda: None):
     """One `dojo <key>` stimulus to its end, within `seconds` (the table's deadline when None). A refused start, a lost
     token, a deadline or an unproved cleanup raise: the fixture is then not known to be clean for the next one. A
     failure inside the stimulus (no line) does not. `guard`, read at each of its RA polls (design §2, r1 M-4), answers
-    why the run must stop: the stimulus is aborted, void. `carry` is the prep's word, after the restart's instance."""
+    why the run must stop: the stimulus is aborted, void. `carry` is the prep's word, after the restart's instance.
+    `began` is called once the stimulus stands among the `cases`, before it is started."""
     label = name + (f"-{arg}" if arg is not None else "")
     token = f"{d.key}-{label}-{uuid.uuid4().hex[:12]}"
     case = dict(name=name, arg=arg, token=token, observation=None)
@@ -213,6 +227,7 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
     if carry is not None:
         case["carry"] = carry
     cases.append(case)
+    began()
     reply = client.command(f"dojo {d.key} start {name} {token}" + "".join(f" {word}" for word in (arg, carry)
                                                                           if word is not None))
     if f"dojo {d.key}: started" not in reply:
@@ -233,7 +248,7 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
                 break
             if guard is not None:
                 if why := guard():
-                    case["void"] = why
+                    guard_voids(case, why)
                     client.command(f"dojo {d.key} abort")
                     await_abort(client, token, case, d)
                     raise world.WorldError(f"{label}: void, {why}")
@@ -248,13 +263,32 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
     return case
 
 
+def named_ahead(layout, d):
+    """The dungeon's stimulus folder that is named ahead of this PC's clock, or None. The sets take the last by its name
+    (sets.stim_report), so a new run would come before it, and one that ends badly would go unseen."""
+    now = time.strftime(STAMP)
+    last = max((path.name for path in (layout.data / "runs").glob(f"*-{d.key}-stim-*")), default="")
+    return last if last[:len(now)] > now else None
+
+
+def undated(name):
+    """Why no new run can come after a folder of this name, which sorts after the clock, if it begins with no date;
+    None if it does. Its lines count for the build as long as it is there, so it is never to be taken away."""
+    if DATED.match(name):
+        return None
+    return f"{name} begins with no date, so every new run would come before it by its name: give it back its old name"
+
+
 def save_progress(out, report):
-    """What a run killed before its report leaves of it: its build and its finished stimuli, whose failing lines count
-    (sets.py). report.json comes at the end only: the machine's guard takes it for the end of the run."""
+    """What a run killed before its report leaves of it: its build and the stimuli it began, whose failing lines count
+    (sets.py); of the one under way only that it began. report.json comes at the end only: the machine's guard takes it
+    for the end of the run."""
     written = out / "progress.json.tmp"
     with contextlib.suppress(OSError):  # a file another process holds open costs no run
         written.write_text(json.dumps({key: report[key] for key in ("kind", "source", "stimuli")}, indent=2) + "\n",
                            encoding="utf-8")
+        with written.open("rb+") as kept:  # on the disk first, so that a power loss leaves one of the two whole
+            os.fsync(kept.fileno())
         written.replace(out / "progress.json")
 
 
@@ -390,7 +424,7 @@ def guards_stop(layout, log, d):
     if why := fg_game_busy():
         return why
     if stopped := presence.owner_offline(layout, log, label=f"{d.label} stimuli"):
-        return f"the live realm: {stopped}"
+        return f"{LIVE_REALM}{stopped}"
     return None
 
 
@@ -410,6 +444,12 @@ def run(layout, d, log=print):
     configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
     if not configured.get("offline_acceptance"):
         raise LayoutError(f"the {d.label} stimuli require the OfflineAcceptance build (its human fixture)")
+    if ahead := named_ahead(layout, d):
+        if why := undated(ahead):
+            raise LayoutError(f"{why}; no {d.label} stimuli start before that")
+        raise LayoutError(f"{ahead} is named ahead of this PC's clock ({time.strftime(STAMP)}), so the sets would not "
+                          f"see a new run as the last: check the clock; the {d.label} stimuli start once it has passed "
+                          "that name")
     owner_offline(layout, log, d)
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
@@ -459,12 +499,13 @@ def run(layout, d, log=print):
                 for name, arg in stimuli:
                     case = run_stimulus(client, name, instance if arg == PREPARED else arg, out, report["stimuli"],
                                         log, d, deadline_s(d, name, arg), guard=fg_game_busy if d.live_guards else None,
-                                        carry=carry if arg == PREPARED else None)
+                                        carry=carry if arg == PREPARED else None,
+                                        began=lambda: save_progress(out, report))
+                    save_progress(out, report)  # before the guard, which may wait long for the live realm
                     if d.live_guards and (why := guards_stop(layout, log, d)):
-                        case["void"] = why
+                        guard_voids(case, why)
                         label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
                         raise world.WorldError(f"{label}: void, {why}")
-                    save_progress(out, report)
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:

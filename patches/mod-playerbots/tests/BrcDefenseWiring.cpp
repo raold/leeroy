@@ -1,4 +1,4 @@
-// Patch 0111: what a member uses against Rom'ogg's The Skullcracker when it cannot get out of its reach. The real
+// Patch 0115: what a member uses against Rom'ogg's The Skullcracker when it cannot get out of its reach. The real
 // functions (BRCTriggers.cpp, BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as the escape's
 // wiring test does. The spells carry what the client's Spell.dbc gives each (read on 2026-12-25). Every case is read
 // before the program fails.
@@ -212,12 +212,24 @@ struct SpellInfo
     int32 GetMaxDuration() const { return duration; }
     float GetMaxRange(bool /*positive*/ = false) const { return range; }
     SpellInfo const* GetNextRankSpell() const;
+    bool IsRankOf(SpellInfo const* other) const;
     SpellSchoolMask GetSchoolMask() const { return SPELL_SCHOOL_MASK_NORMAL; }
     int32 CalcPowerCost(Player const* /*caster*/, SpellSchoolMask /*school*/) const { return cost; }
+};
+enum SpellGroupStackRule
+{
+    SPELL_GROUP_STACK_RULE_DEFAULT,
+    SPELL_GROUP_STACK_RULE_EXCLUSIVE
 };
 struct SpellMgr
 {
     std::map<uint32, SpellInfo> spells;
+    std::set<uint32> group;  // one group of spells of which only one stands on a target
+    SpellGroupStackRule CheckSpellGroupStackRules(SpellInfo const* one, SpellInfo const* other) const
+    {
+        return group.count(one->Id) && group.count(other->Id) ? SPELL_GROUP_STACK_RULE_EXCLUSIVE
+                                                              : SPELL_GROUP_STACK_RULE_DEFAULT;
+    }
     SpellInfo const* GetSpellInfo(uint32 id) const
     {
         auto const it = spells.find(id);
@@ -227,6 +239,16 @@ struct SpellMgr
 SpellMgr spellMgr;
 #define sSpellMgr (&spellMgr)
 SpellInfo const* SpellInfo::GetNextRankSpell() const { return spellMgr.GetSpellInfo(next); }
+bool SpellInfo::IsRankOf(SpellInfo const* other) const
+{
+    for (SpellInfo const* rank = this; rank; rank = rank->GetNextRankSpell())
+        if (rank->Id == other->Id)
+            return true;
+    for (SpellInfo const* rank = other; rank; rank = rank->GetNextRankSpell())
+        if (rank->Id == Id)
+            return true;
+    return false;
+}
 
 struct Config
 {
@@ -286,8 +308,11 @@ struct AuraEffect
 {
     int32 misc = 0;
     HeldAura* base = nullptr;
+    int32 amount = 0;
     int32 GetMiscValue() const { return misc; }
+    int32 GetAmount() const { return amount; }
     HeldAura* GetBase() const { return base; }
+    SpellInfo const* GetSpellInfo() const { return spellMgr.GetSpellInfo(base->spell); }
 };
 struct DroppedAura
 {
@@ -470,7 +495,7 @@ struct Player : Unit
     float speed = 7.0f;
     uint32 health = 25000;
     float armor = 1.0f;   // what its armour lets through
-    float takes = 1.0f;   // what its auras let through
+    float takes = 1.0f;   // what auras of its that never end let through; those it holds come on top
     std::set<uint32> misfits;   // the spells its stance, or a missing shield, keeps it from
     bool forbearance = false;   // a paladin's three are refused on it, by their script
     uint32 power = 10000;
@@ -505,17 +530,27 @@ struct Player : Unit
         return it != spells.end() && it->second->Active;
     }
     SpellHistory* GetSpellHistory() { return &history; }
-    // The spell's auras land on it, for their whole time unless a test says otherwise.
+    // The spell's auras land on it, for their whole time unless a test says otherwise. They take the place of the same
+    // spell's or another rank's, whoever cast it, and of one from a group that bears only one (Aura::CanStackWith).
     void Hold(uint32 id, std::optional<int32> lasts = std::nullopt)
     {
         SpellInfo const& spell = spellMgr.spells.at(id);
+        std::vector<uint32> gone;
+        for (HeldAura const& aura : held)
+        {
+            SpellInfo const* there = spellMgr.GetSpellInfo(aura.spell);
+            if (spell.IsRankOf(there) || spellMgr.CheckSpellGroupStackRules(&spell, there))
+                gone.push_back(aura.spell);
+        }
+        for (uint32 there : gone)
+            RemoveAurasDueToSpell(there);
         held.push_back({ id, lasts.value_or(spell.duration) });
         bool immune = false;
         for (SpellEffectInfo const& effect : spell.Effects)
         {
             if (!effect.IsEffect(SPELL_EFFECT_APPLY_AURA))
                 continue;
-            parts.push_back({ effect.MiscValue, &held.back() });
+            parts.push_back({ effect.MiscValue, &held.back(), effect.CalcValue() });
             effects[effect.ApplyAuraName].push_back(&parts.back());
             immune = immune || (effect.ApplyAuraName == SPELL_AURA_SCHOOL_IMMUNITY &&
                                 (effect.MiscValue & SPELL_SCHOOL_MASK_NORMAL));
@@ -539,6 +574,11 @@ struct Player : Unit
     {
         return std::any_of(held.begin(), held.end(), [id](HeldAura const& aura) { return aura.spell == id; });
     }
+    HeldAura const* GetAura(uint32 id) const
+    {
+        auto const it = std::find_if(held.begin(), held.end(), [id](HeldAura const& aura) { return aura.spell == id; });
+        return it == held.end() ? nullptr : &*it;
+    }
     std::vector<AuraEffect*> const& GetAuraEffectsByType(AuraType type) const
     {
         static std::vector<AuraEffect*> const none;
@@ -552,7 +592,16 @@ struct Player : Unit
     {
         check(type == SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN && mask == SPELL_SCHOOL_MASK_NORMAL,
               "what auras take off the blow is asked for physical damage taken");
-        return takes;
+        return GetTotalAuraMultiplier(type, [mask](AuraEffect const* effect) { return effect->misc & int32(mask); });
+    }
+    float GetTotalAuraMultiplier(AuraType type, std::function<bool(AuraEffect const*)> const& counts) const
+    {
+        check(type == SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, "what auras take off the blow is asked for damage taken");
+        float all = takes;
+        for (AuraEffect const* effect : GetAuraEffectsByType(type))
+            if (counts(effect))
+                all *= static_cast<float>(100 + effect->amount) / 100.0f;
+        return all;
     }
     float GetSpeed(UnitMoveType /*type*/) const { return speed; }
     uint32 GetHealth() const { return health; }
@@ -707,6 +756,7 @@ namespace
 #include "BrcCasterOf.inc"
 #include "BrcCastOf.inc"
 #include "BrcActsNow.inc"
+#include "BrcCountsAtBlow.inc"
 #include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
 #include "BrcImmuneToThisBlow.inc"
@@ -715,8 +765,11 @@ namespace
 #include "BrcReadyDefenses.inc"
 #include "BrcBlowScene.inc"
 ;
-#include "BrcWhoIsHit.inc"
 #include "BrcLeapsOut.inc"
+#include "BrcOnlyReplaces.inc"
+#include "BrcDoesItsWork.inc"
+#include "BrcDeflectsAtBlow.inc"
+#include "BrcWhoIsHit.inc"
 }  // namespace
 #include "BrcEngagedBoss.inc"
 #include "BrcPlanDefense.inc"
@@ -805,7 +858,7 @@ SpellEffectInfo Aura(uint32 aura, int32 misc, int32 value, uint32 target = TARGE
     return { SPELL_EFFECT_APPLY_AURA, aura, misc, value - 1, { target }, 1 };
 }
 
-// Spell.dbc's rows, as far as 0111 reads them.
+// Spell.dbc's rows, as far as 0115 reads them.
 void TeachTheClient()
 {
     auto const add = [](uint32 id, std::vector<SpellEffectInfo> effects, uint32 recovery, int32 duration, float range)
@@ -846,6 +899,9 @@ void TeachTheClient()
     add(90001, { Aura(39, 1, 0, ally) }, 1000, 1000, 40.0f);
     spellMgr.spells[90001].castTime = 1500;
     add(90002, { Aura(39, 1, 0), Aura(87, 127, -50) }, 1000, 1000, 0.0f);
+    // And two that lessen damage: one only magic, one in a group with Pain Suppression.
+    add(90003, { Aura(87, 126, -90) }, 1000, 8000, 0.0f);
+    add(90004, { Aura(87, 127, -40) }, 1000, 8000, 0.0f);
 }
 
 Map room;
@@ -1144,6 +1200,32 @@ int main()
         check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &mage.player), "without the mana for it, it is none");
     }
     {
+        // A leap counts only if it ends outside his zone, from where the mage stands: walls 12 yd from him all round,
+        // which stop nobody who is past them already.
+        auto const walls = [](float& x, float& y)
+        {
+            float const bearing = std::atan2(y - 200.0f, x - 100.0f);
+            if (std::hypot(x - 100.0f, y - 200.0f) > 26.0f)
+                return true;
+            x = 100.0f + 12.0f * std::cos(bearing);
+            y = 200.0f + 12.0f * std::sin(bearing);
+            return true;
+        };
+        Actor mage(11, ROLE_DAMAGE, { BLINK });
+        Actor paladin(14, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        paladin.player.rooted = false;
+        Begin({ &paladin, &mage });
+        room.ground = walls;
+        check(!mage.Turn(2000), "a mage whose Blink would end at a wall in his zone has none");
+        check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &mage.player), "so it gets Hand of Protection");
+        Actor other(30, ROLE_DAMAGE, { BLINK, ICE_BLOCK });
+        Actor holy(31, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        holy.player.rooted = false;
+        Begin({ &holy, &other });
+        room.ground = walls;
+        check(!holy.Turn(2000), "one with Ice Block ready as well needs nobody");
+    }
+    {
         Actor mage(11, ROLE_DAMAGE, { BLINK, ICE_BLOCK });
         mage.player.power = 799;
         Begin({ &mage });
@@ -1238,6 +1320,43 @@ int main()
         check(!uses(PROTECTION, 2001) && !uses(PROTECTION, -1), "an immunity that lasts until the blow, or for good");
         check(uses(PROTECTION, 2000) && uses(PROTECTION, 500), "one that is over by then helps nobody");
         check(uses(48707, 5000), "nor does one against magic only");
+        check(!uses(47788, 2001) && !uses(47788, -1), "Guardian Spirit that lasts until the blow is enough");
+        check(uses(47788, 2000) && uses(47788, 1000), "one that is over by then is not");
+        check(!uses(47585, 2001) && !uses(47585, -1), "so is 90% less damage that lasts until the blow");
+        check(uses(47585, 2000) && uses(47585, 1000), "and 90% less that is over by then is not");
+        check(uses(90003, 8000), "nor less magic damage");
+    }
+
+    // Pain Suppression on one that has it already takes the first one's place: 40% less, as before, not 64%.
+    {
+        auto const saves = [](uint32 there, int32 lasts, uint32 health)
+        {
+            Actor priest(16, ROLE_HEALER, { 33206 }, 120.0f);
+            priest.player.rooted = false;
+            Actor rogue(26, ROLE_DAMAGE, {});
+            rogue.player.health = health;
+            Begin({ &priest, &rogue });
+            rogue.player.Hold(there, lasts);
+            return priest.Turn(2000) && priest.Cast(33206, &rogue.player);
+        };
+        check(!saves(33206, 8000, 25000) && !saves(33206, 2001, 25000), "a second Pain Suppression saves nobody");
+        check(saves(33206, 2000, 38000), "it does when the first is over before the blow");
+        check(!saves(33206, 2000, 37000), "with 40% off then, not 64%");
+        check(saves(BARKSKIN, 8000, 31000), "on top of a druid's Barkskin it counts in full");
+        spellMgr.group = { 33206, 90004 };
+        check(!saves(90004, 8000, 25000), "a spell of a group that bears only one is no better than the same one");
+        spellMgr.group.clear();
+        check(saves(90004, 8000, 25000), "with no such group both count");
+    }
+    {
+        // The same when it is asked what a member could do for itself.
+        Actor priest(16, ROLE_HEALER, { 33206 });
+        Actor paladin(14, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        paladin.player.rooted = false;
+        Begin({ &paladin, &priest });
+        priest.player.Hold(33206);
+        check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &priest.player),
+              "a priest under another's Pain Suppression has none of its own to add");
     }
 
     // One with Deterrence up comes after those with nothing, and whoever saves another runs on.
@@ -1252,6 +1371,18 @@ int main()
         check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &rogue.player),
               "Hand of Protection goes to one with nothing before a hunter with Deterrence up");
         check(paladin.player.stops == 0 && paladin.player.moving, "and the paladin's own run out goes on");
+    }
+    {
+        Actor hunter(12, ROLE_DAMAGE, {});
+        hunter.player.facing = 0.0f;
+        hunter.player.Hold(DETERRENCE, 2000);
+        Actor rogue(26, ROLE_DAMAGE, {});
+        Actor paladin(14, ROLE_DAMAGE, { PROTECTION }, 120.0f);
+        paladin.player.rooted = false;
+        Begin({ &paladin, &hunter, &rogue });
+        check(!hunter.Turn(2000) && same(hunter.player.facing, 0.0f),
+              "Deterrence that is over before the blow turns nothing aside: the hunter goes on with its turn");
+        check(paladin.Turn(2000) && paladin.Cast(PROTECTION, &hunter.player), "nor does it put the hunter last");
     }
     {
         Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });

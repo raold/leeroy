@@ -102,10 +102,12 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
 Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay
+Playerbots.BrcSpareKneelingZealots
 Playerbots.CollectDetailedQuestStats
 Playerbots.DeleteRandomBotAccounts
 Playerbots.DeleteRandomBotArenaTeams

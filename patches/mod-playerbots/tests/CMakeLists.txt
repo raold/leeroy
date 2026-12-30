@@ -178,6 +178,7 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsCharge(Player*" BrcHoldsCh
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerRunAgain(Player*" BrcSkullcrackerRunAgain)
 extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerRunOrdered(Player*" BrcSkullcrackerRunOrdered)
 extract_method("${brc}/BRCTriggers.cpp" "bool FreeInBlast(Player*" BrcFreeInBlast)
+extract_method("${brc}/BRCTriggers.cpp" "bool CountsAtBlow(AuraEffect const*" BrcCountsAtBlow)
 extract_method("${brc}/BRCTriggers.cpp" "bool ImmuneToBlow(Player*" BrcImmuneToBlow)
 extract_method("${brc}/BRCTriggers.cpp" "bool ImmuneToThisBlow(Player*" BrcImmuneToThisBlow)
 extract_method("${brc}/BRCTriggers.cpp" "std::optional<CurrentSpellTypes> CastOf(Player*" BrcCastOf)
@@ -191,7 +192,7 @@ target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINAR
 add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
 target_compile_definitions(brc_escape_priority_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
 # Patch 0105: Corla's beam posts held in turns, the pure ledger on a simulated fight and the wiring around it.
-# Patch 0111: what a member uses against The Skullcracker when it cannot get out of its reach.
+# Patch 0115: what a member uses against The Skullcracker when it cannot get out of its reach.
 add_executable(brc_defenses_test BrcDefenses.cpp)
 target_include_directories(brc_defenses_test PRIVATE "${brc}")
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Defense DefenseOf(SpellInfo const*" BrcDefenseOf)
@@ -200,6 +201,9 @@ extract_method("${brc}/BRCTriggers.cpp" "bool GameAllows(Player*" BrcGameAllows)
 extract_method("${brc}/BRCTriggers.cpp" "struct BlowScene" BrcBlowScene)
 extract_method("${brc}/BRCTriggers.cpp" "BlowScene WhoIsHit(Player*" BrcWhoIsHit)
 extract_method("${brc}/BRCTriggers.cpp" "bool LeapsOut(Player*" BrcLeapsOut)
+extract_method("${brc}/BRCTriggers.cpp" "bool OnlyReplaces(SpellInfo const*" BrcOnlyReplaces)
+extract_method("${brc}/BRCTriggers.cpp" "bool DoesItsWork(BrcRules::Defense const&" BrcDoesItsWork)
+extract_method("${brc}/BRCTriggers.cpp" "bool DeflectsAtBlow(Player*" BrcDeflectsAtBlow)
 extract_method("${brc}/BRCTriggers.cpp" "bool ActsNow(Player*" BrcActsNow)
 extract_method("${brc}/BRCTriggers.cpp" "BrcDefensePlan BrcPlanDefense(Player*" BrcPlanDefense)
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcDeflectsBlow(Player*" BrcDeflectsBlow)
@@ -220,7 +224,7 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcFirstStepListenerScript : publi
 add_executable(brc_defense_wiring_test BrcDefenseWiring.cpp)
 target_include_directories(brc_defense_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 
-# Patch 0110: the healer hits Rom'ogg's chain while nobody attacks the group. The chain and the healer's guard are
+# Patch 0116: the healer hits Rom'ogg's chain while nobody attacks the group. The chain and the healer's guard are
 # patch 0098's, extracted above.
 add_executable(brc_chain_healer_test BrcChainHealer.cpp)
 target_include_directories(brc_chain_healer_test PRIVATE "${brc}")
@@ -268,6 +272,29 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : 
     BrcEvolutionListener)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
+# that takes a bot off one.
+extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionType type)" BrcGatherExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "Unit* TargetValue::FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions)" BrcFindTarget)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnKneelingZealot(Player* bot, Unit* target)" BrcOnKneelingZealot)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcLeaveZealotTrigger::IsActive()" BrcLeaveZealotTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcLeaveZealotAction::Execute(Event /*event*/)" BrcLeaveZealotExecute)
+add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
+target_include_directories(brc_zealot_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0114: Beauty's spread, the choice of a spot without game objects and then its wiring.
+add_executable(brc_beauty_spread_test BrcBeautySpread.cpp)
+target_include_directories(brc_beauty_spread_test PRIVATE "${brc}")
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeautyCrowded(Player* bot)" BrcBeautyCrowded)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::SpreadScene BrcBeautyScene(" BrcBeautyScene)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcFreeSpot(Player* bot, BrcRules::Point spot, Position& to)"
+    BrcBeautyFreeSpot)
+extract_method("${brc}/BRCActions.cpp" "bool BrcMovementAction::MoveToSpot(Position const& to)" BrcMoveToSpot)
+extract_method("${brc}/BRCActions.cpp" "bool BrcBeautySpreadAction::Execute(Event /*event*/)" BrcBeautySpreadExecute)
+add_executable(brc_beauty_wiring_test BrcBeautyWiring.cpp)
+target_include_directories(brc_beauty_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -940,11 +967,30 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
-# ... and patch 0111's.
+# ... and patch 0112's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSpareKneelingZealots\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
+# Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "FindTankTargetSmartStrategy strategy(botAI);\n    return FindTarget(&strategy, exclusions);")
+foreach(pick Tank Dps)
+    file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/${pick}TargetValue.cpp" content)
+    if(content MATCHES "FindTarget\\(&strategy\\)")
+        message(FATAL_ERROR "A pick in ${pick}TargetValue.cpp asks no strategy which units are no target")
+    endif()
+endforeach()
+# So is patch 0114's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcBeautySpreadNearTank = sConfigMgr->GetOption<bool>(\"Playerbots.BrcBeautySpreadNearTank\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcBeautySpreadNearTank = 1\n")
+# ... and patch 0115's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerDefenses\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerDefenses = 1\n")
-# And patch 0110's.
+# And patch 0116's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcChainHealer = sConfigMgr->GetOption<bool>(\"Playerbots.BrcChainHealer\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
@@ -972,6 +1018,9 @@ add_test(NAME brc_defenses_test COMMAND brc_defenses_test)
 add_test(NAME brc_defense_wiring_test COMMAND brc_defense_wiring_test)
 add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
+add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
+add_test(NAME brc_beauty_spread_test COMMAND brc_beauty_spread_test)
+add_test(NAME brc_beauty_wiring_test COMMAND brc_beauty_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)

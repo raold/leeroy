@@ -187,7 +187,7 @@ int main()
     for (char const* left : { "killing spree", "bladestorm", "army of the dead", "evocation", "summon imp",
                               "summon felguard" })
         check(!HeldForChain(left), "the ones left out never wait");
-    // Since patch 0111: its marker (61987, 30 s) keeps Divine Shield, Divine Protection and Hand of Protection off the
+    // Since patch 0115: its marker (61987, 30 s) keeps Divine Shield, Divine Protection and Hand of Protection off the
     // paladin, and the blow lands within 15 s of a chain. Cast at the pull it is over in time.
     check(!HeldForChain("avenging wrath"), "nor does Avenging Wrath, which would lock a paladin's own shields");
     check(!HeldForChain("shoot") && !HeldForChain("frostbolt") && !HeldForChain("") && !HeldForChain("Bloodlust"),

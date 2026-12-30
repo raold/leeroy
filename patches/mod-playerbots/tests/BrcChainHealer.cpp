@@ -1,4 +1,4 @@
-// Patch 0110: whether a rooted healer hits Rom'ogg's chain, with what, and what is kept of it for the log. Pure rules
+// Patch 0116: whether a rooted healer hits Rom'ogg's chain, with what, and what is kept of it for the log. Pure rules
 // (BRCChainHealerRules.h). Every case is read before the program fails.
 #include <algorithm>
 #include <cstdint>

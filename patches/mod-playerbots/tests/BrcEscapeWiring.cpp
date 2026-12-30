@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "BRCDefenses.h"
 #include "BRCRules.h"
 
 namespace
@@ -664,6 +665,7 @@ namespace
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
 #include "BrcActsNow.inc"
+#include "BrcCountsAtBlow.inc"
 #include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
 #include "BrcImmuneToThisBlow.inc"
@@ -921,7 +923,7 @@ int main()
     held.removing = false;
     check(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
           "out of the world, teleporting, logging out or being removed: no search and no cut");
-    // Patch 0111: Hand of Protection takes the root off, and the blow does nothing to who is under it: its heal goes
+    // Patch 0115: Hand of Protection takes the root off, and the blow does nothing to who is under it: its heal goes
     // on. It runs at its next decision all the same, so its way out is searched.
     HeldAura hand{ 2001 };
     AuraEffect shield{ 1, &hand };
@@ -1489,7 +1491,7 @@ int main()
         expect(ai.delay == 0, "its root drops 12.5 yd out: it decides at once");
     }
     {
-        // Patch 0111: immune until the blow has landed. Its way out is known for when it next decides, but nothing
+        // Patch 0115: immune until the blow has landed. Its way out is known for when it next decides, but nothing
         // hurries it.
         PlayerbotAI ai;
         Player safe = Bot(instance, ai, 59, 105.0f);

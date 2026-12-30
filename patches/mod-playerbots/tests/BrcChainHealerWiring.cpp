@@ -1,4 +1,4 @@
-// Patch 0110: the wiring around a healer that hits Rom'ogg's chain. The real functions (BRCChainHealer.cpp) and patch
+// Patch 0116: the wiring around a healer that hits Rom'ogg's chain. The real functions (BRCChainHealer.cpp) and patch
 // 0098's own (BRCTriggers.cpp: which chain, the healer's guard) are compiled against fake game objects. Every case is
 // read before the program fails.
 #include <algorithm>
