@@ -137,7 +137,7 @@ def test_first_refresh_costs_the_same_with_60000_messages_as_with_none_and_stays
     import time
     from contextlib import closing
     from conftest import Store, open_migrated
-    from leeroy_mind.server.seats import refresh_seats
+    from leeroy_mind.server.seats import read_seats, refresh_seats
     monkeypatch.setattr('leeroy_mind.server.seats.VOICE_SHARE',1)
     queries=[]
     def first_refresh(name,messages):
@@ -153,9 +153,13 @@ def test_first_refresh_costs_the_same_with_60000_messages_as_with_none_and_stays
             store.conn.set_progress_handler(lambda:steps.append(1),1)
             started=time.perf_counter()
             refresh_seats(app,app.clock.now())
-            return len(steps),(time.perf_counter()-started)*1000
+            count,ms=len(steps),(time.perf_counter()-started)*1000
+            # A tick that returns early takes equally few steps with and without messages, too.
+            rooms=read_seats(store.conn,app.clock.now())['rooms']
+            assert {g for guids in rooms.values() for g in guids}=={101,102,103,104,105}
+            return count,ms
     empty,_=first_refresh('empty',0)
-    # A store and an app of its own each time: what only the first refresh pays is in all five.
+    # A store and an app of its own each time: what a store or an app pays only once is in all five.
     full=[first_refresh(f'full{i}',60000) for i in range(5)]
     best_ms=min(ms for _,ms in full)
     print(f'SEAT_REFRESH_60000 steps={[n for n,_ in full]} without_messages={empty} best_ms={best_ms:.3f}')
