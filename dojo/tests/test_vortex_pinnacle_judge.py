@@ -1333,8 +1333,9 @@ class TrashTest(GateCase):
         lines = run_lines(skip=("altairus", "asaad"), mech={k: "na" for k in KILL["ertan"]} | dict(done_mask=0))
         self.check("no data", log=[*lines, enc("ertan", "done", 1000)])
 
-    def test_a_line_for_a_boss_still_standing_is_malformed(self):
-        self.check("no data", skip=("asaad",), at={"end": [back("asaad")]})
+    def test_a_line_for_a_boss_without_his_done_is_a_breach(self):
+        """The observer writes it only after he died: his lines are lost, and a creature did come back."""
+        self.check("fail", skip=("asaad",), at={"end": [back("asaad")]})
 
     def test_a_creature_back_fails_in_a_run_without_its_mech_line(self):
         self.check("fail", mech=False, at={"end": [back("ertan")]})

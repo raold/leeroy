@@ -85,15 +85,17 @@ class ThroneTraceTest(unittest.TestCase):
 
 
 class BlackrockTraceTest(unittest.TestCase):
-    # The bar that leaves out a run ended before the boss, and the first boss that the run lacks. The adds are the
-    # evolved zealots of Corla's fight and Obsidius's shadows.
-    NAMES = {39679: "corla", 39987: "corla", 39698: "karsh", 39700: "beauty", 39705: "obsidius", 40817: "obsidius"}
+    # The bar that leaves out a run ended before the boss, and the first boss that the run lacks. The adds are Corla's
+    # kneeling zealots and Karsh's Bound Flames.
+    NAMES = {39679: "corla", 50284: "corla", 39698: "karsh", 50417: "karsh", 39700: "beauty", 39705: "obsidius"}
+    # Rom'ogg, a trash mob, and those that can be fought without their boss: an evolved zealot, a shadow and a puppy.
+    OTHERS = (39665, 39978, 39987, 40817, 40011)
 
     def test_a_mob_that_the_record_names_says_how_far_the_run_got(self):
         for entry, boss in self.NAMES.items():
             gate, before = traces.BlackrockTest.BEFORE[boss]
             early = brc_runs.ended(before)
-            for named, want in ((entry, "no data"), (39665, "pass"), (39978, "pass")):  # Rom'ogg, and a trash mob
+            for named, want in ((entry, "no data"), *((other, "pass") for other in self.OTHERS)):
                 for field, rec in naming(named, early["killed"], "brc"):
                     if field == "bossTimeline" and named != entry:
                         continue  # a kill that the lines lack
@@ -386,13 +388,13 @@ class ThroneEarlyTest(EarlyCase, unittest.TestCase):
     UNREAD = ("G4", "G5", "G6", "G7", "G12", "C2", "C3", "C4", "C5", "C7")
     BREACH = (("G7", {"mech": {"geyser_hits": 1}}), ("C2", {"mech": {"ulthok_after_defense_ms": 60001}}),
               ("C3", {"mech": {"corruptions_65s": 1}}), ("G12", {"mech": {"p3_ms": 90001}}))
-    BOSSES = (40586, 40633, 44404, 40765, 40925, 40788, 40825, 44566, 44752)
+    BOSSES = tuple(tott.MET)
     ZERO = {**dict.fromkeys(tott.MECH, 0), "door1_samples": 305, "stall_samples": 120, "corruptions_before_max": 6}
     WAY = ("door1_samples", "corruptions_before_max", "stall_samples", "door1_shut")
     EVER = {"dojo_tott_open", "dojo_tott_mech", "dojo_tott_trash", "tott_progress"}
     NEEDED = ("dojo_tott_open", "dojo_tott_mech")
     TELLS = ("tott_progress from=2 to=3", "tott_progress from=1", "tott_progress", "dojo_tott_open instance=7",
-             *(f"dojo_tott_trash instance=7 event=join entry={x} spawn=5401140 ms=61000" for x in BOSSES[:7]),
+             *(f"dojo_tott_trash instance=7 event=join entry={x} spawn=5401140 ms=61000" for x in BOSSES),
              "dojo_tott_trash instance=7 event=join", "dojo_tott_trash instance=7 event=join entry=")
     # The four recorded set runs that ended in Naz'jar's gauntlet (sets of 2026-12-22 and 12-23): their timelines, the
     # mobs of their pulls and their samples of door 1. Their build's mech line lacked the counts added since.
@@ -438,7 +440,7 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
     UNREAD = ("G4", "G5", "G6", "G7", "C3", "C5", "C9")  # C2 wants eight of the ten, which nine good ones have
     BREACH = (("G7", {"mech": {"skull_hits": 1}}), ("C3", {"mech": {"wardens_dead_at_engage": 6}}),
               ("C9", {"mech": {"beam_on_player": 0}}))
-    BOSSES = (39665, 39679, 39987, 39698, 39700, 39705, 40817)
+    BOSSES = tuple(brc.MET) + (39987, 40008, 40011, 40013, 40015, 40817)  # and the mobs behind him that prove no boss
     ZERO = {**dict.fromkeys(brc.MECH, 0), "stall_samples": 60, "raz_near_samples": 4}
     WAY = ("raz_stall_near", "raz_near_samples", "stall_samples")
     EVER = {"dojo_brc_pool", "dojo_brc_mech"}
@@ -447,7 +449,7 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
              "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39994 spawn=1 reason=hit",
              "dojo_brc_flat spell=76561 amount=4000", "dojo_brc_flat spell=76478", "dojo_brc_flat spell=76478 amount=",
              "dojo_brc_flat spell=764780 amount=750", death(pull=1), death().rsplit(" ", 1)[0], death(boss="romogg"),
-             *(death(killer=x) for x in (39665, 39679, 39987, 39698, 39700, 39705, 40817)))
+             *(death(killer=x) for x in BOSSES))
 
     def gates(self, runs):
         return brc_runs.gates(set_82=runs)

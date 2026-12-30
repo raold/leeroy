@@ -135,7 +135,12 @@ STAR_DUE_MS = 12000  # C5: Asaad's first Skyfall Star comes 10 s into his pull
 PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "asaad": ((87474,),)}
 # The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
 # own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
-HIT_SPELLS = frozenset((86309, 86292, 88357, 88308, 87553))
+HIT_SPELLS = {86309: "ertan", 86292: "ertan", 88357: "altairus", 88308: "altairus", 87553: "asaad"}
+# The bosses' entries: a line with one of them tells of him. No other mob is known to be fought in his pull alone
+# (NO_PROOF in tests/test_judge_traces.py). The Air Currents' line is of Altairus's pulls.
+ENTRIES = {"ertan": 43878, "altairus": 43873, "asaad": 43875}
+MET = {entry: boss for boss, entry in ENTRIES.items()}
+OWN_LINES = {"altairus": "dojo_vp_currents"}
 
 ROLES = ("tank", "healer", "dps")
 STEP = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -657,6 +662,8 @@ class _Parsed:
     xp: list[dict] = field(default_factory=list)
     xp_torn: list[str] = field(default_factory=list)  # why each xp line that could not be read could not
     hits: list[dict] = field(default_factory=list)
+    told: set[str] = field(default_factory=set)  # the bosses that any line tells of, torn or not
+    dead: set[str] = field(default_factory=set)  # those whose death one tells of
 
     @classmethod
     def of(cls, run: Run, label: str = "") -> "_Parsed":
@@ -672,6 +679,8 @@ class _Parsed:
             except Malformed as e:
                 p.bad[kind] = str(e)
         p.unended = g.unended(run.lines, ENCOUNTER_TAG, FIGHT_TAG)
+        p.told = g.told(run.lines, "vp", MET, HIT_SPELLS, OWN_LINES)
+        p.dead = g.dead(run.lines, "vp", ENTRIES, {"altairus": "currents"})
         return p
 
     def _rows(self, tag: str, schema: dict) -> list[dict]:
@@ -835,14 +844,17 @@ class _Parsed:
 
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
-        there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line."""
+        there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line. So it is
+        beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
+        does: a run that fought him and never killed him has those."""
         mask = self._sound_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) for i, b in enumerate(BOSSES)
-                if b not in self.done and (mask is None or mask >> i & 1)}
+        return {b: why.format(b) if mask is None or mask >> i & 1 else f"{b}'s encounter lines are lost"
+                for i, b in enumerate(BOSSES) if b not in self.done and (
+                    mask is None or mask >> i & 1 or b in self.dead or b in self.told and not self.pulled[b])}
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""

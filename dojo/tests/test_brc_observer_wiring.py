@@ -6,6 +6,8 @@ import re
 import unittest
 from pathlib import Path
 
+from leeroy_dojo.realm import brc
+
 REPO = Path(__file__).resolve().parents[2]
 RUNTIME = REPO / "modules" / "mod-dojo" / "src" / "Runtime"
 OBSERVER = (RUNTIME / "DojoBrcObserver.cpp").read_text(encoding="utf-8")
@@ -418,10 +420,8 @@ class BrcObserverWiringTest(unittest.TestCase):
         self.assertEqual(death.count("return;"), 1)
 
     def test_an_empty_beam_is_told_past_the_judge_s_own_15_s(self):
-        judge = (REPO / "dojo" / "leeroy_dojo" / "realm" / "brc.py").read_text(encoding="utf-8")
-        [limit] = re.findall(r'"zealot_unbeamed_s_max"\) > (\d+)\)', judge)
         [told] = re.findall(r"uint64_t UnbeamedMs = (\d+);", (LIB / "DojoBrc.h").read_text(encoding="utf-8"))
-        self.assertEqual(int(told), int(limit) * 1000)
+        self.assertEqual(int(told), brc.UNBEAMED_S * 1000)
 
     def test_only_a_stage_touches_the_instance(self):
         """The condition on carrying the diagnosis in round 3's build: a party from the entrance meets no change. The

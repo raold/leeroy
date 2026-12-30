@@ -592,13 +592,18 @@ class LateFightTest(unittest.TestCase):
                 self.assertEqual(verdict("C4", set_82=late), "fail")
 
     def test_an_end_line_alone_names_a_kill_but_not_a_lost_pull_s(self):
-        """A run that ended at the boss has no kill to read; one whose end line says kill lost its lines."""
+        """A run that ended at the boss has no kill to read, and its encounter lines tell of the pull. One whose end
+        line says kill, or whose encounter lines know nothing of the pull that ended, lost lines."""
         end = "dojo_brc_end instance=7 pull=1 boss={} result={} ms=21500 boss_pct=0.00 alive=5 raz=1"
+        engage = "brc_encounter boss={} event=engage ms=0 alive=5 deaths=0"
         for name, boss, _ in self.BARS:
             if boss and name != "C3":
-                for result, want in (("kill", "no data"), ("reset", "pass")):
-                    with self.subTest(name=name, boss=boss, result=result):
-                        over = ended(boss) | {"extra": [end.format(boss, result)]}
+                for result, first, want in (("kill", (), "no data"), ("kill", (engage,), "no data"),
+                                            ("reset", (), "no data"), ("reset", (engage,), "pass")):
+                    if boss == "romogg" and result == "reset":
+                        want = "pass"  # his encounter lines tell of a wipe
+                    with self.subTest(name=name, boss=boss, result=result, engaged=bool(first)):
+                        over = ended(boss) | {"extra": [x.format(boss, result) for x in (*first, end)]}
                         got = gates(set_82=mixed(over, 1))[name]
                         self.assertEqual(got.verdict, want, got.detail)
 
