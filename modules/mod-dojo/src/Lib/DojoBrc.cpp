@@ -632,6 +632,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             bool const anyAlive = reading.last && std::any_of(reading.last->members.begin(), reading.last->members.end(),
                                                               [](MemberNow const& member) { return member.alive; });
             PullResult const result = event == BossEvent::Kill ? PullResult::Kill
+                                      : reading.wiped          ? PullResult::Wipe
                                       : !reading.last          ? PullResult::Unknown
                                       : anyAlive               ? PullResult::Reset
                                                                : PullResult::Wipe;
@@ -704,6 +705,9 @@ std::vector<std::string> Run::See(Boss boss, PullNow const& now, uint64_t nowMs,
     reading.last->zealots = zealots;  // they go with her: her end line tells what they were while she fought
     if (now.fighting && now.bossPct)
         reading.bossPct = now.bossPct;
+    if (!reading.wiped && !now.members.empty() &&
+        std::none_of(now.members.begin(), now.members.end(), [](MemberNow const& member) { return member.alive; }))
+        reading.wiped = Reading::Wipe{ nowMs, reading.bossPct };
     if (!due)
         return {};
     reading.linedMs = nowMs;
@@ -752,7 +756,12 @@ std::vector<std::string> Run::EndLines(Boss boss, FightLine const& line, PullRes
                                                     [](MemberNow const& member) { return member.alive; }));
         lines.push_back(FormatState({ instance, line.pull, boss, stateMs, At::End, *reading.last }));
     }
-    lines.push_back(FormatEnd({ instance, line.pull, boss, result, line.ms, reading.bossPct, alive, reading.razArea }));
+    if (result == PullResult::Wipe && reading.wiped)
+        lines.push_back(FormatEnd({ instance, line.pull, boss, result, line.ms, reading.wiped->bossPct, 0u,
+                                    reading.razArea }));
+    else
+        lines.push_back(FormatEnd({ instance, line.pull, boss, result, line.ms, reading.bossPct, alive,
+                                    reading.razArea }));
     return lines;
 }
 
@@ -1702,7 +1711,13 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
                 std::vector<std::string> const hers = CorlaEnded(nowMs);
                 lines.insert(lines.end(), hers.begin(), hers.end());
             }
-            std::vector<std::string> const endLines = EndLines(static_cast<Boss>(i), *line, PullResult::Lost, stateMs);
+            // The encounter may stay on until the party, raised, has left: a wipe then ended with its last death.
+            FightLine ended = *line;
+            std::optional<Reading::Wipe> const& wiped = readings[i].wiped;
+            if (wiped)
+                ended.ms -= std::min(ended.ms, nowMs - std::min(nowMs, wiped->ms));
+            std::vector<std::string> const endLines =
+                EndLines(static_cast<Boss>(i), ended, wiped ? PullResult::Wipe : PullResult::Lost, stateMs);
             lines.insert(lines.end(), endLines.begin(), endLines.end());
         }
     }

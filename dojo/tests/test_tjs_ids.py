@@ -176,7 +176,7 @@ class TjsIdsTest(unittest.TestCase):
         """HitBoss covers the judge's HIT_SPELLS exactly, each with the boss whose pull it is timed from (Q16)."""
         got = hit_bosses()
         self.assertEqual({boss: set(spells) for boss, spells in HIT_BOSSES.items()}, got)
-        self.assertEqual(set().union(*got.values()) if got else set(), set(tjs.HIT_SPELLS))
+        self.assertEqual({spell: boss.lower() for boss, spells in got.items() for spell in spells}, tjs.HIT_SPELLS)
 
     def test_the_bosses_are_in_the_instance_s_order(self):
         found = re.search(r"enum class Boss : uint8_t\s*\{([^}]*)\}", TJS_LIB.read_text(encoding="utf-8"))

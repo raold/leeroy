@@ -2,13 +2,13 @@
 
 #include "Lead.h"
 #include "GuildPorts.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyInviteSpots.h"
 #include "LeeroyLead.h"
 #include "Realm/RealmModule.h"
 #include "Realm/RealmPorts.h"
 
 #include "AiObjectContext.h"
-#include "Config.h"
 #include "Group.h"
 #include "LFGMgr.h"
 #include "Log.h"
@@ -510,7 +510,7 @@ void TickActive()
 }
 }
 
-void ReloadLead() { enabled = sConfigMgr->GetOption<bool>("Leeroy.Lead.Enable", true); }
+void ReloadLead() { enabled = FeatureOn("Leeroy.Lead.Enable", true); }
 
 void RegisterLeadHandler() { RegisterCommand(std::string(kLeadDoType), HandleLeadDo); }
 

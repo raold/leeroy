@@ -6,6 +6,9 @@
 # Leeroy.Bridge.Host, Leeroy.Bridge.Port and Leeroy.WaterElemental.Range need a worldserver restart;
 # every other key applies on `.reload config`, except turning Leeroy.PvpStanding.Enable on after a start
 # with it off, which needs a restart too.
+# A switch whose value is not a boolean (1/0, yes/no, on/off, true/false) is off, with one switch_invalid key= line (or
+# one of the switch's own) per config load. Five guards stay on instead, with an error that says what they protect:
+# Leeroy.Enable, KeepCast, CastGuard, QueueFence.Enable and ExcludeFromOllamaChat. 0 turns them off.
 
 # Master switch for the module (1 = on, 0 = off).
 Leeroy.Enable = 1
@@ -293,7 +296,8 @@ Leeroy.ArenaSignup.Enable = 1
 # bots play battlegrounds around the clock; 33 is as if they played 8 hours a day); everyone else counts it whole.
 # Kills are never scaled. The ledger keeps raw honor, so a change rescales the whole window at the next ranking;
 # 100 ranks as before.
-# Enable applies on .reload config when it was on at start (turning it on otherwise needs a restart);
+# Enable applies on .reload config when it was on at start (turning it on otherwise needs a restart, also after a
+# start with a value that is not a boolean, which is off);
 # MinKills (1-1000), WindowDays (1-60), ResetHour (0-23) and BotHonorPercent (1-100) apply on .reload config from
 # the next ranking.
 Leeroy.PvpStanding.Enable = 1

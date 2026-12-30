@@ -1,10 +1,10 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "OwnerAuras.h"
 #include "GuildPorts.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyOwnerAuras.h"
 #include "LeeroyOwnerBolts.h"
 #include "LeeroyOwnerPet.h"
-#include "LeeroySwitch.h"
 #include "CharmInfo.h"
 #include "Config.h"
 #include "Creature.h"
@@ -31,9 +31,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -362,15 +360,6 @@ enum BoltsLog : std::uint32_t { BoltsApplied, BoltsRemovedOff, BoltsRemovedNotMa
 std::mutex boltsStrayLock;
 std::vector<ObjectGuid> boltsStrays;
 std::atomic<bool> boltsStrayQueued{false};
-
-// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
-// take `def` for it. A config value never holds a line break, so one stands for an unset key.
-SwitchValue BoolSwitch(char const* key, bool def)
-{
-    static std::string const unset = "\n";
-    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
-    return ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
-}
 
 void ReloadInstantBolts()
 {
