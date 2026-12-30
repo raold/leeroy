@@ -884,6 +884,111 @@ class NativeStimulusTest(unittest.TestCase):
                      "T::FormatFigmentsStim("):
             self.assertIn(word, text)
 
+    def test_s5_ends_the_first_bounds_by_its_figments(self):
+        """A30: the last figment is kept whole until its turn, and what is read against the Sha is written, whatever it
+        is, before a death can end the case."""
+        case = " ".join(self.method("FirstBounds").split())
+        self.assertIn("seen.auraUp = sha->HasAura(BoundsOfReality); seen.figmentsAlive = uint32(own.size()); "
+                      "seen.figmentsMade = figments.Made(); seen.lost = !player->IsAlive();", case)
+        self.assertIn("Player* bot = Member(i); seen.lost |= !bot || !bot->IsAlive();", case)
+        self.assertIn("switch (boundsEnd.Next(elapsed, seen))", case)
+        self.assertIn("case S::BoundsEnd::Step::KillAllButOne: for (std::size_t i = 1; i < own.size(); ++i) "
+                      "Unit::Kill(player, own[i]); break;", case)
+        self.assertIn("figment->SetFullHealth();", case)
+        line = case.index("if (boundsEnd.Settled()) Line(T::FormatBoundsStim(figments.Living(), figments.Made(), "
+                          "boundsEnd.Held(), boundsEnd.BackMs(), boundsEnd.FightsMs(), "
+                          "S::ReasonName(boundsEnd.Reason())));")
+        for why in ("fixture_died", "party_lost"):
+            self.assertLess(line, case.index(f'Fail("{why}")'), why)
+        figments = " ".join(self.method("Figments").split())
+        self.assertLess(figments.index("figments.Figment("), figments.index("FirstBounds(player, sha);"))
+        self.assertLess(figments.index("sha->SetFullHealth();"), figments.index("FirstBounds(player, sha);"))
+
+    def test_s5_reads_his_return_in_the_tick_of_the_last_kill(self):
+        """His script ends the Bounds within the kill: read a tick later, a slow tick would count against him."""
+        self.assertIn("case S::BoundsEnd::Step::KillLast: { for (Creature* figment : own) Unit::Kill(player, figment); "
+                      "S::BoundsSeen after; after.auraUp = sha->HasAura(BoundsOfReality); "
+                      "after.figmentsMade = figments.Made(); boundsEnd.Next(elapsed, after); break; }",
+                      " ".join(self.method("FirstBounds").split()))
+
+    def test_s5_hears_why_the_bounds_ended(self):
+        """A30's reason: his evade and the aura's running out come from their hooks, his own only, and are read with
+        the tick that sees the aura and the figments gone. How the aura went doesn't show an evade: his cleanup takes
+        it off as his script's end does."""
+        case = " ".join(self.method("FirstBounds").split())
+        heard = ("for (Heard const& e : fresh) { if (e.unit != sha->GetGUID()) continue; "
+                 "seen.evaded |= e.seen == Seen::Evade; "
+                 "seen.expired |= e.seen == Seen::AuraExpire && e.spell == BoundsOfReality; "
+                 "seen.fought |= e.seen == Seen::Blow && IsMember(e.other, player); }")
+        self.assertIn(heard, case)
+        self.assertLess(case.index(heard), case.index("switch (boundsEnd.Next("))
+        text = " ".join(self.native().split())
+        for hook in ("UNITHOOK_ON_AURA_REMOVE", "UNITHOOK_ON_UNIT_ENTER_EVADE_MODE"):
+            self.assertIn(hook, text)
+        self.assertIn("void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override { "
+                      "if (!listening.load(std::memory_order_acquire) || mode != AURA_REMOVE_BY_EXPIRE || "
+                      "!application || !application->GetBase() || application->GetBase()->GetId() != BoundsOfReality "
+                      "|| !InTemple(unit)) return; "
+                      "Record({ Seen::AuraExpire, BoundsOfReality, unit->GetGUID(), ObjectGuid::Empty, 0 }); }", text)
+        self.assertIn("void OnUnitEnterEvadeMode(Unit* unit, uint8 /*evadeReason*/) override { "
+                      "if (!listening.load(std::memory_order_acquire) || !unit || "
+                      "unit->GetEntry() != L::NPC_SHA_OF_DOUBT || !InTemple(unit)) return; "
+                      "Record({ Seen::Evade, 0, unit->GetGUID(), ObjectGuid::Empty, 0 }); }", text)
+
+    def test_s5_goes_on_when_another_hand_killed_the_figments(self):
+        """Nothing is read of that Bounds, and nothing is wrong with the second: its reading (C4, C8) goes on, and the
+        report says why the first has no line."""
+        case = " ".join(self.method("FirstBounds").split())
+        self.assertIn('else if (boundsEnd.Gone()) facts["first_bounds"] = "figments_gone";', case)
+        self.assertNotIn('Fail("figments_gone")', case)
+        self.assertIn("if (firstBoundsMs && !boundsEnd.Settled() && !boundsEnd.Gone()) { FirstBounds(player, sha); "
+                      "if (!failure.empty()) return; }", " ".join(self.method("Figments").split()))
+
+    def test_each_s5_reads_its_own_first_bounds(self):
+        self.assertIn("figments = S::BoundsFigments(); boundsEnd = S::BoundsEnd();", " ".join(self.native().split()))
+
+    def test_wither_will_is_his_own_spell(self):
+        script = WISE_MARI.with_name("ShaOfDoubt.cpp").read_text(encoding="utf-8")
+        his, = re.findall(r"SPELL_WITHER_WILL = (\d+),", script)
+        self.assertIn(f"constexpr uint32 WitherWill = {his};", self.native())
+
+    def test_the_sha_s_blows_and_wither_will_are_heard(self):
+        """What counts as fighting again: a blow at a member, or Wither Will begun on one. Touch of Nothingness is put
+        on with AddAura, never cast, and doesn't count."""
+        text = " ".join(self.native().split())
+        self.assertIn("UNITHOOK_MODIFY_MELEE_DAMAGE", text)
+        hook, = re.findall(r"void ModifyMeleeDamage\(.*?\n    \}\n", self.native(), re.S)
+        flat = " ".join(hook.split())
+        self.assertIn("attacker->GetEntry() != L::NPC_SHA_OF_DOUBT", flat)
+        self.assertIn("!target->IsPlayer()", flat)
+        self.assertIn("Record({ Seen::Blow, 0, attacker->GetGUID(), target->GetGUID(), 0 });", flat)
+        begun, = re.findall(r"void OnSpellPrepare\(.*?\n    \}\n", self.native(), re.S)
+        self.assertIn("if (info->Id == WitherWill) { Unit* target = spell->m_targets.GetUnitTarget(); "
+                      "Record({ Seen::Blow, info->Id, caster->GetGUID(), "
+                      "target ? target->GetGUID() : ObjectGuid::Empty, 0 }); return; }", " ".join(begun.split()))
+
+    def test_s5_s_figments_belong_to_the_cast_that_made_them(self):
+        """#818 review I2: 117665 is channeled, so its aura goes up an update after its figments are made. Its cast's
+        start, heard with the living then, opens the wave; the aura only makes it a Bounds."""
+        hook, = re.findall(r"void OnSpellPrepare\(.*?\n    \}\n", self.native(), re.S)
+        flat = " ".join(hook.split())
+        self.assertIn("(info->Id != BubbleBurst && info->Id != BoundsOfReality && info->Id != WitherWill) || "
+                      "!InTemple(caster)", flat)
+        self.assertIn("info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u", flat)
+        living, = re.findall(r"\nuint32 LivingPlayers\(Map\* map\)\n\{\n(.*?)\n\}\n", self.native(), re.S)
+        self.assertIn("if (p->IsAlive() && !p->IsGameMaster()) ++living;", " ".join(living.split()))
+        case = " ".join(self.method("Figments").split())
+        self.assertIn("if (e.spell != BoundsOfReality || e.unit != sha->GetGUID()) continue; "
+                      "if (e.seen == Seen::Prepare) figments.Cast(e.value); "
+                      "else if (e.seen == Seen::AuraApply) figments.Up();", case)
+        self.assertIn("if (figments.Count() && !firstBoundsMs) firstBoundsMs = elapsed; "
+                      "else if (figments.Count() > 1 && !secondBoundsMs)", case)
+        self.assertIn("partyLost = !player->IsAlive();", case)
+        self.assertIn("if ((!bot || !bot->IsAlive()) && party[i] != killedGuid) partyLost = true;", case)
+        self.assertLess(case.index("figments.Cast("), case.index("figments.Figment("))
+        self.assertIn("T::FormatFigmentsStim(figments.Living(), figments.Made(),", case)
+        self.assertNotIn("BoundsSeen(", case)
+
     def test_s5_s_party_gathers_in_his_room_before_the_pull(self):
         """A25: his door shuts at the pull, and a member outside drew him past his leash. The fixture goes in first,
         out of his aggro; the four are teleported to it; then he is pulled."""

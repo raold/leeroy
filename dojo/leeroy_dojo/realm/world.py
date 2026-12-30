@@ -25,6 +25,10 @@ class WorldError(Exception):
     pass
 
 
+class StartExited(WorldError):
+    """The worldserver ended while it started."""
+
+
 class FgGameBusy(WorldError):
     """The foreground-game check refused a boot: busy at its cap or no answer; the message names fg_game."""
 
@@ -229,7 +233,7 @@ def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = F
                 pass
         if not mysql.pid_alive(p):
             clean_tmp(layout)
-            raise WorldError(f"worldserver exited during start; see {norm(stdout)} and {norm(layout.logs)}")
+            raise StartExited(f"worldserver exited during start; see {norm(stdout)} and {norm(layout.logs)}")
         time.sleep(2)
     raise WorldError(f"worldserver did not open RA within {timeout:.0f} s")
 

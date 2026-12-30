@@ -28,20 +28,20 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "1501e448d8d229fe1962502ec3362d56af0313be0d0ed439bc318829a577f928",
+    "dojo/leeroy_dojo/realm/tott.py": "b919c6f92f3096b302a5bd03c43431882dbf76e74faa2ef2818c6a345a9fbe32",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "574ebd1bd921879a74630d82f9894c2718abad74e651d5204c53a67570ac66a4",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "acfe322dc29186a44239ce4a644e4a3c95ccb948bb0fd650015e68d038ca9b1b",
+        "8bd654cf0d1b232063aa69601ed09c5147e1dc28de80c2e208bf05fd7e8aa921",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
     "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
     "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "ede8e90b025067cf0f01db8cf8d2ea4019ff46ed99c5d12bb84474e4bb97613f",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "9604c23ad798bf0f40ec9e08ba2383001e47b06354a58fd69e581471e8463832",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "c4cd9aa76d437d35767e6892229fdf77adf87951f4bf280e8233f1c5046acecc",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "3a55508e348c45bf3ff5ca53d0797bf1851403ddc38728198e3d8b70b514191a",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104

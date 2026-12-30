@@ -1092,7 +1092,7 @@ index 521c669..aadc7f1 100644
  
      // The ceilings worth offering for a run of `mapId` at `runLevel`.
 diff --git a/t/TestDungeonEvent.cpp b/t/TestDungeonEvent.cpp
-index 502e29a..7407a74 100644
+index 502e29a..9f39e34 100644
 --- a/t/TestDungeonEvent.cpp
 +++ b/t/TestDungeonEvent.cpp
 @@ -7,7 +7,12 @@
@@ -1160,8 +1160,8 @@ index 502e29a..7407a74 100644
  }
  
  // --- EventBuilder ---------------------------------------------------------
-@@ -311,6 +361,370 @@ TEST(DungeonEventAdvance, FailedRequiredStallsOptionalSkips)
-               EventDriveOutcome::Skipped);
+@@ -144,6 +194,370 @@ TEST(EventBuilderTest, EscortCreatureCarriesEscorteeAndCompletionGate)
+     EXPECT_FLOAT_EQ(s.radius, 80.0f);
  }
  
 +// --- The step lines: every step names where it stopped ---------------------
@@ -1528,9 +1528,9 @@ index 502e29a..7407a74 100644
 +    EXPECT_EQ(Count(code, "WhyName(end, prog.lastFail, prog.lastCause)"), 1u) << "the end line's why";
 +}
 +
- // --- DungeonEventRegistry (shipped table) ---------------------------------
+ // --- DungeonEventExecutor::Advance (pure) ---------------------------------
  
- TEST(DungeonEventRegistryTest, FindAndHasEvents)
+ TEST(DungeonEventAdvance, EmptyEventCompletes)
 diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
 index a64bd8a..0a5b717 100644
 --- a/t/TestEventRegistry.cpp

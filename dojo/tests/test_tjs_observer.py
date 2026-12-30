@@ -23,10 +23,10 @@ FIXTURES = RUNTIME / "DojoFixtures.cpp"
 GOLDEN = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures"
 KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerRewardKillRewarder\s*\(")
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
-# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24.
+# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24, and gate rule H's counts moved both.
 GOLDEN_SHA256 = {
-    "brc_lines.jsonl": "569ca9fb2759857c3b5925ebc82c7321e4d4a79ab58e53d058938aef7ba86ce0",
-    "tott_lines.jsonl": "0181042ae3f040733ba40f7d1eb3bad924515eee4bf97fd84c207a69cb369509",
+    "brc_lines.jsonl": "261e57da0942c7c69805982357e9ebace249b23d66f4aee2f046e965daee50cb",
+    "tott_lines.jsonl": "ee4182b0ee51461c7ea787c4725c0cd5e6ab972c43185d83934479128a65b1a4",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",
@@ -142,11 +142,52 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertTrue("Id::Map" in text, "filters on Id::Map")
         self.assertTrue("GetInstanceId() != 0" in text, "filters out the open world")
 
+    def test_each_boss_s_state_is_its_own(self):
+        """One boss's state read for all would open a pull for every boss at once, from the entry on."""
+        body = body_of(observer(), "States")
+        self.assertHas(body, r"for \(uint32 i = 0; i < BossCount; \+\+i\)\n"
+                             r"\s*states\[i\] = uint8\(script \? script->GetBossState\(i\) : TO_BE_DECIDED\);")
+
+    def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
+        """A pull begun before the first tick is this run's: the states at the entry are where it starts, and later
+        entries change nothing."""
+        body = body_of(observer(), "OpenRun")
+        self.assertHas(body, r"if \(runs\.count\(instance\)\)\n\s*return;\n"
+                             r"\s*runs\.emplace\(instance, Run\(instance, Now\(\)\)\)\.first->second"
+                             r"\.Baseline\(States\(ScriptOf\(map\)\)\);")
+        self.assertEqual(observer().count(".Baseline("), 1)
+
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number, XP line or hits; opened as the map is made, an instance
+        nobody enters would have a run."""
+        self.assertEqual(observer().count("OpenRun("), 2)  # its own definition, and the one call
+        entry = body_of(observer(), "OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
+    def test_a_member_on_a_far_teleport_still_counts_as_living(self):
+        """The script makes a Bounds' figments from the same list, so nothing else may thin it here."""
+        self.assertHas(body_of(observer(), "Living"),
+                       r"if \(player->IsAlive\(\) && !player->IsGameMaster\(\)\)\n\s*\+\+living;")
+
     def test_it_feeds_the_run_from_every_designed_hook(self):
         text = observer()
         for hook in HOOKS:
             with self.subTest(hook=hook):
                 self.assertHas(text, rf"void {hook}\(")
+
+    def test_a_bounds_is_told_with_the_living_at_its_cast(self):
+        """#818 review N3, N4: the living are counted at the Bounds' cast alone, and nobody can forget to say them."""
+        text = observer()
+        hooks = {}
+        for hook in ("OnSpellPrepare", "OnAuraApply"):
+            body, = re.findall(rf"void {hook}\(.*?\n    \}}\n", text, re.S)
+            hooks[hook] = " ".join(body.split())
+        self.assertIn("run->Prepared(caster->GetEntry(), spellInfo->Id, Now(), "
+                      "spellInfo->Id == Id::Bounds ? Living(caster->FindMap()) : 0);", hooks["OnSpellPrepare"])
+        self.assertNotIn("Living(", hooks["OnAuraApply"])
+        header = (ROOT / "modules/mod-dojo/src/Lib/DojoTjsRun.h").read_text(encoding="utf-8")
+        self.assertIn("void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living);", header)
 
     def test_it_classes_a_hit_by_the_floor_under_the_victim(self):
         """C6 reads the collision floor at the victim's x, y, searched down from its z + 2, never the victim's own z
