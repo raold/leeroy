@@ -35,13 +35,14 @@ from dataclasses import dataclass, field
 
 from .gates import COUNT, Malformed, Run
 from .gates import raw as _raw
+from .rest import GATE
 
 SPLIT = "split: the party left the map and came back"
 KILLAT = "dojo_killat"
 KILLAT_STATES = ("placing", "strike", "struck", "failed")
 KILLED = "the harness killed a member"
 ANY = 0  # no instance has this id
-PAUSE_GRACE_S = 60  # the seconds after which a paused test run gives up: dungeon-clear's own default
+PAUSE_GRACE_S = GATE["pauseGraceS"]  # the seconds after which a paused test run gives up: dungeon-clear's own default
 
 
 @dataclass

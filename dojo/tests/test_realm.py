@@ -363,11 +363,12 @@ class RulesTest(unittest.TestCase):
             self.assertIn("Errors", routes.split(), logger)
         self.assertNotIn("Logger.sql.sql", world)
 
-    def test_the_dungeon_gate_overlay_changes_only_the_cap_the_pool_and_g1_s_logging(self):
+    def test_the_dungeon_gate_overlay_changes_only_the_cap_the_pool_g1_s_logging_and_the_rest(self):
         """brc-dojo-gate D1, D3 and 2c (2026-12-22), shared with Throne of the Tides' gate: the sets run `.dc test plan`
         at live's cap 90, dungeon-clear draws each party from playerbots' add-class pool, and G1's warnings go to
-        Errors.log; nothing else changes. It names no mod_leeroy.conf, so mod-leeroy stays off and both dungeons'
-        stimuli (`realm brc-stim`, `realm tott-stim`) run under the same overlay."""
+        Errors.log. Since 2026-12-25 03:08 its groups drink up to 65 % mana. Nothing else changes. It names no
+        mod_leeroy.conf, so mod-leeroy stays off and both dungeons' stimuli (`realm brc-stim`, `realm tott-stim`) run
+        under the same overlay."""
         base = conf.load_rules(RULES)
         gate = conf.load_rules(RULES, "dungeon-gate")
         self.assertEqual(gate["worldserver.conf"].training["MaxPlayerLevel"], "90")
@@ -382,7 +383,8 @@ class RulesTest(unittest.TestCase):
             changed = {k for k in set(b.training) | set(after.training) if b.training.get(k) != after.training.get(k)}
             changed |= set(b.ordinary) - set(after.ordinary)
             self.assertEqual(changed, expected.get(name, set()), name)
-        self.assertEqual(conf.overlay_extras(RULES, "dungeon-gate"), {})
+        self.assertEqual(conf.overlay_extras(RULES, "dungeon-gate"),
+                         {"modules/mod_dungeon_clear.conf": {"DungeonClear.RestManaPct": "65"}})
 
     def test_pve_corpse_reclaim_delay_is_live_s_and_the_stock_one_is_refused(self):
         """Core #28716 holds a rez accept for the corpse-reclaim delay; the dojo runs live's PvE 0 so a rez gate sees
@@ -526,7 +528,9 @@ class LogProvisionTest(unittest.TestCase):
             (dist_dir / "modules/mod_dungeon_clear.conf.dist").write_text(
                 'DungeonClear.TestRun.DriverCharacter = ""\nDungeonClear.TestRun.DriverAccount = ""\n'
                 'DungeonClear.OfflineValithria = "1"\nAppender.DungeonClear = "2,4,0,DungeonClear.log"\n'
-                'Logger.playerbots.dungeonclear = "4,DungeonClear"\n', encoding="utf-8")
+                'Logger.playerbots.dungeonclear = "4,DungeonClear"\nDungeonClear.RestManaPct = 0\n'
+                "DungeonClear.RestHealthPct = 0\nDungeonClear.SmartRest = 0\nDungeonClear.TestRun.PauseGraceS = 60\n",
+                encoding="utf-8")
             (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
                 json.dumps({"raid_acceptance": False, "offline_acceptance": True}), encoding="utf-8")
             # A full provision writes modules/playerbots.conf first, which makes the folder; this one writes two files.
@@ -546,6 +550,7 @@ class LogProvisionTest(unittest.TestCase):
             self.assertEqual(world_text.count("Logger.playerbots.dungeonclear.pull ="), 1)
             self.assertEqual(conf.check(rules, world, conf.parse(original)), [])
             self.assertEqual(dc["Appender.DungeonClear"], "2,6,1,DungeonClear.log")
+            self.assertEqual(dc["DungeonClear.RestManaPct"], "65")
             routed = {}
             for name, parsed in (("worldserver.conf", world), ("modules/mod_dungeon_clear.conf", dc)):
                 for key, value in parsed.items():
@@ -926,6 +931,22 @@ class ExeConfigsTest(unittest.TestCase):
         with self.assertRaisesRegex(layout.LayoutError, "inside the live"):
             provision.link_exe_configs(live, log=lambda _: None)
         self.assertFalse((live.bin / "configs").exists())
+
+    def test_a_worldserver_that_ends_while_it_starts_is_told_from_one_that_only_takes_too_long(self):
+        self.lay.bin.mkdir(parents=True)
+        (self.lay.bin / "worldserver.exe").write_bytes(b"staged")
+        for alive, timeout, kind, says in ((False, 900, "StartExited", "exited during start"),
+                                           (True, 0, "WorldError", "did not open RA")):
+            with self.subTest(alive=alive), mock.patch.object(world, "preflight", return_value={"ok": True}), \
+                    mock.patch.object(world.fggame, "watch", return_value=None), \
+                    mock.patch.object(world, "_require_mysql"), mock.patch.object(world, "_ports_free"), \
+                    mock.patch.object(mysql, "spawn_detached", return_value=4242), \
+                    mock.patch.object(mysql, "port_listening", return_value=False), \
+                    mock.patch.object(mysql, "pid_alive", return_value=alive):
+                with self.assertRaisesRegex(world.WorldError, says) as caught:
+                    world.start(self.lay, timeout=timeout, log=lambda _: None)
+                self.assertEqual(type(caught.exception).__name__, kind)
+        unlink_dir(self.link)
 
     def test_world_start_and_dry_run_link_before_the_worldserver_runs(self):
         self.lay.bin.mkdir(parents=True)

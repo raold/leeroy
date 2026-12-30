@@ -233,7 +233,8 @@ class FakeRealm:
         p = self.plans[plan]
         p["over"] = p["ending"] = True
         found = lines_of.record(planId=plan, runId=f"tr-{plan}", instanceId=p["instance"], compSeed=p["seed"], level=82,
-                                gearIlvl=245, regroups=p.get("regroups") or [],
+                                gearIlvl=245, gearQuality=4, regroups=p.get("regroups") or [],
+                                settings=dict(restManaPct=65, restHealthPct=0, smartRest=False),
                                 watchdog=dict(pauseGraceS=self.said or self.grace[-1]), **fields)
         if p["play"] != "norecord" or p["case"] is None:
             with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
@@ -266,7 +267,8 @@ class SessionTest(unittest.TestCase):
                 (sets.world, "running", lambda _: self.running), (sets.world, "preflight", lambda _: {"ok": True}),
                 (sets.world, "start", self.start), (sets.world, "stop", self.stop), (sets.world, "ra", self.ra),
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
-                (sets.raids, "provenance", lambda _: self.source),
+                (sets.basis, "read", lambda _: (self.source, {})), (sets.basis, "rows", lambda _: {}),
+                (sets.gear, "worn", lambda *_: dict(average=238.0, lowest=236.0, looted=0, above=0, members=[])),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}),
@@ -367,7 +369,8 @@ class RunTest(SessionTest):
 
     def test_the_run_is_the_registered_one(self):
         self.scenarios(only=("R1",))
-        self.assertEqual(self.realm.sent[0], ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1")
+        self.assertEqual(self.realm.sent[0], ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 "
+                                                 "quality=epic seed=1")
 
     def test_why_a_run_was_ended_is_kept_before_its_plan_is_stopped(self):
         """#815's review, I2: a runner that dies in the stop must not leave a run that looks like a crash."""

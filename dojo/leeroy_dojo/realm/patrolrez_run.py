@@ -40,7 +40,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import brc_diag, falls, gates, mysql, offline, patrolrez, presence, runs, sets, world
+from . import brc_diag, falls, gates, mysql, offline, patrolrez, presence, rest, runs, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -54,6 +54,9 @@ SPOTS = (falls.CONTROL_SPOT, falls.CONTROL_HIGH)
 READ_BACK = "read-back"
 CONF, KEY, JUDGED_S = sets.DC_CONF, sets.PAUSE_KEY, runs.PAUSE_GRACE_S
 SCENARIO_S = 300
+SCENARIOS = replace(TABLE, rest=dict(rest.GATE, pauseGraceS=SCENARIO_S))
+# _read_back reports the pause it finds, so run_one measures only the rest of its settings.
+AFTER = replace(TABLE, rest={name: want for name, want in rest.GATE.items() if name != "pauseGraceS"})
 IN_A_ROW = 2  # attempts at a case without data, for a person
 GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
 REFUSALS = ("busy", "no such case", "no such instance", "bad_spot", "no_player", "not_a_bot", "not_in_a_dungeon",
@@ -247,8 +250,9 @@ def _run(layout, out: Path, state: dict, sessions, name: str, until, log) -> tup
 
     record = fault = None
     try:
-        record = sets.run_one(lambda: world.ra(layout), layout, TABLE, sets.SetSpec(name, LEVEL, ILVL, SEED, 1), SEED,
-                              log, on_start=started, on_launch=launched, until=until, on_end=ending)["record"]
+        record = sets.run_one(lambda: world.ra(layout), layout, AFTER if name == READ_BACK else SCENARIOS,
+                              sets.SetSpec(name, LEVEL, ILVL, SEED, 1), SEED, log, on_start=started,
+                              on_launch=launched, until=until, on_end=ending)["record"]
     except sets.PreLaunch as error:
         fault = str(error)
     except (RaError, OSError):  # a world that goes down under one of the runner's own commands
@@ -362,8 +366,9 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
         raise LayoutError(f"{waits}. Once a person has read why, --go-on \"<the reason>\" goes on")
     out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{NAME}-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True)
-    state = dict(kind=KIND, format=1, source=checked.source, overlay=layout.rules_overlay, go_on=go_on, sessions=[],
-                 runs=[], faults=[], inflight=None, stopped="its runner died before it was done")
+    state = dict(kind=KIND, format=1, source=checked.source, rows=checked.rows, overlay=layout.rules_overlay,
+                 go_on=go_on, sessions=[], runs=[], faults=[], inflight=None,
+                 stopped="its runner died before it was done")
     sets._save(out, state)
     before = [a for folder in earlier for a in folder["attempts"]]
     said = 0 if go_on is None else len(earlier)  # the first folder after a person's last word

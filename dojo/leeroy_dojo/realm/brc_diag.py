@@ -53,7 +53,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import brc, gates, mysql, presence, runs, sets, world
+from . import brc, gates, gear, mysql, presence, rest, runs, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -114,9 +114,10 @@ OWN_LINES = dict(  # of his pulls, without his name
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
-                                       "skull_hits", "chain_bots", "run_bots", "stuck_bots")),
+                                       "skull_hits", "chain_bots", "run_bots", "stuck_bots", "danger_yd")),
     "karsh": ("dojo_brc_karsh", ("cleave_nontank",), ("reheat_stacks",)),
-    "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d")),
+    "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d", "pups_at_engage",
+                                                     "pups_joined", "pup_deaths_ms", "runty_hit")),
     "obsidius": ("dojo_brc_obsidius", ("twitchy_h", "twitchy_d", "veil_max_h", "veil_max_d"), ())}
 # (boss, seconds, line, fields, what): fields that are all 0 or none though the pull lasted that long. The bosses'
 # timers in mod-leeroy's BlackrockCaverns scripts, and a margin; the lava and plan times are the runner's own.
@@ -440,7 +441,8 @@ def _number(text: str) -> float | None:
 
 
 def members(text: str) -> list[dict]:
-    """A state line's `m`: guid/role/health/mana/yards/z/rooted/target of each member. A dead one shows 0 health."""
+    """A state line's `m`: guid/role/health/mana/yards/z/rooted/target of each member. A dead one shows 0 health. The
+    target is `boss`, `chain`, `none` or a mob's entry, for which a log from before 2026-12-25 says `trash`."""
     out = []
     for member in [] if text == "none" else text.split(";"):
         fields = member.split("/")
@@ -655,6 +657,8 @@ def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine:
     record = entry["record"] or {}
     if entry.get("mismatch"):
         return [f"its record is not the seed's run: {entry['mismatch']}"]
+    if wrong := [entry[key] for key in ("gear_fault", "rest_fault") if entry.get(key)]:
+        return wrong
     if entry.get("gone"):
         return []
     if record.get("result") == sets.SETUP_FAILED:  # at any stage: nobody pulled, whoever died there
@@ -1090,6 +1094,21 @@ def _table(rows: list[list[str]], indent: str) -> list[str]:
     return [indent + " | ".join(cell.ljust(w) for cell, w in zip(cells, wide)).rstrip() for cells in rows]
 
 
+def _zone_note(boss: dict) -> list[str]:
+    """Rom'ogg's `run_bots` and `stuck_bots` count to the edge of the bots' danger zone, which has moved twice."""
+    zones = {}
+    for row in boss["tries"]:
+        if boss["boss"] == "romogg" and any(value is not None for value in row["counted"].values()):
+            zones.setdefault(row["counted"]["danger_yd"], []).append(row["seed"])
+    if len(zones) < 2:
+        return []
+    said = [f"{zone} yd in {_seeds(zones[zone])}" for zone in sorted(zone for zone in zones if zone is not None)]
+    if None in zones:
+        said.append(f"not on the line in {_seeds(zones[None])} (17 yd, or 16 in rounds 0 and 1)")
+    return [f"  run_bots and stuck_bots count the bots in his danger zone, and that differs: {', '.join(said)}. They "
+            "compare only where it is the same."]
+
+
 def _beam_notes(boss: dict) -> list[str]:
     """Each of Corla's fights with its leaves and the two answers, then one line over them all."""
     out, total = [], boss["beams"]
@@ -1141,6 +1160,8 @@ def text(report: dict) -> str:
              f"paused: {report['paused']}" if report.get("paused") else
              "finished" if report["finished"] else "not finished")
     out = [report["diagnosis"], "", f"{LABEL}: {state} ({report['out']})"]
+    rested = report.get("settings", "not measured")
+    out.append("Rest settings: " + (rested if isinstance(rested, str) else ", ".join(f"{k} {v}" for k, v in rested.items())))
     if "shutdown_error" in report:
         out.append("Its world may still run: `realm world-stop` ends it")
     if report["left"]:
@@ -1179,6 +1200,7 @@ def text(report: dict) -> str:
         out += _table([head] + [_cells(row, boss["boss"]) for row in boss["tries"]], "  ")
         limits = sorted({str(row.get("pause_s")) for row in boss["tries"]})
         out.append(f"  a paused run gives up after, by the records: {', '.join(limits)} s")
+        out += _zone_note(boss)
         out += [f"  {note}" for row in boss["tries"] for note in _notes(row)]
         if "beams" in boss:
             out += _beam_notes(boss)
@@ -1393,9 +1415,16 @@ def _settle(layout, out: Path, state: dict) -> None:
             entry["record"] = record = sets.find_record(layout, entry["plan"])
             if record is None:
                 entry["cut"] = not entry.get("gone")
-            elif record.get("result") != sets.SETUP_FAILED and (
-                    why := sets.mismatch(record, TABLE, _spec(entry["set"]), entry["seed"])):
-                entry["mismatch"] = why
+            elif record.get("result") != sets.SETUP_FAILED:
+                spec = _spec(entry["set"])
+                if why := sets.mismatch(record, TABLE, spec, entry["seed"]):
+                    entry["mismatch"] = why
+                else:
+                    entry["gear"], why = sets.dressed(layout, spec, record)
+                    if why:
+                        entry["gear_fault"] = why
+                    if why := sets.rested(TABLE, record):
+                        entry["rest_fault"] = why
 
 
 def _spec(name: str) -> sets.SetSpec:
@@ -1415,10 +1444,13 @@ def _state(out: Path) -> dict:
 def _resumed(layout, out: Path, checked: sets.Checked) -> dict:
     state = _state(out)
     if state.get("source") != checked.source:
-        raise LayoutError("the diagnosis to resume is another build's; start a new one (--report still reads it)")
+        raise LayoutError("the diagnosis to resume is another build's or another commit's, or its rows changed; start "
+                          "a new one (--report still reads it)")
     now = dict(sql=checked.sql, cap=checked.cap, overlay=layout.rules_overlay)
     if changed := [name for name, value in now.items() if state.get(name) != value]:
         raise LayoutError(f"the realm's {', '.join(changed)} changed since the run began; start a new one")
+    if why := gear.refuse_older(state) or rest.refuse_older(state, TABLE.rest):
+        raise LayoutError(f"the diagnosis can't be resumed: {why}")
     died = [session for session in state["sessions"][-1:] if "native_logs" not in session]
     sets._recover_logs(layout, out, state)
     for session in died:  # its runner died before it kept the logs; none are kept of another world's
@@ -1467,7 +1499,8 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> Non
 
 def _blank(state: dict, out: Path) -> dict:
     return dict(diagnosis=NOTICE, kind=KIND, format=1, out=str(out), source=state["source"], sql=state["sql"],
-                overlay=state["overlay"], paused=None)
+                overlay=state["overlay"], rows=state.get("rows"), settings=state.get("settings", "not measured"),
+                paused=None)
 
 
 def reread(out) -> dict:
@@ -1502,8 +1535,9 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         state = _resumed(layout, out, checked)
     else:
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-brc-diag-" + uuid.uuid4().hex[:8])
-        state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap,
-                     overlay=layout.rules_overlay, sessions=[], runs=[], faults=[], inflight=None)
+        state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap, rows=checked.rows,
+                     overlay=layout.rules_overlay, quality=gear.QUALITY, settings=dict(TABLE.rest), sessions=[],
+                     runs=[], faults=[], inflight=None)
     _follow_at(state, follow)
     rulings = read_rulings(out)
     found = _read(out, state, rulings)  # a ruling that fits no try is refused before anything starts
@@ -1579,7 +1613,8 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
             else:
                 faults_in_row = 0
                 sessions.last_plan = result["plan"]
-                entry.update(record=result["record"], manual=result["manual"], gone=result["world_gone"])
+                entry.update(record=result["record"], gear=result["gear"], manual=result["manual"],
+                             gone=result["world_gone"])
                 entry.pop("pending")
                 sets._save(out, state)
             if world.running(layout) and (why := presence.owner_offline(layout, log, label=LABEL)):
