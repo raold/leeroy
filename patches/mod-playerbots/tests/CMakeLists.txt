@@ -156,6 +156,8 @@ target_include_directories(brc_chain_burst_test PRIVATE "${CMAKE_CURRENT_BINARY_
 # Patch 0100: The Skullcracker's escape, searched once per bot per cast, and its priority over every other action.
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Caster CasterOf(Creature* romogg)" BrcCasterOf)
 extract_method("${brc}/BRCTriggers.cpp" "bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)" BrcInLavaOrSlime)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::EscapePath WayOnFloor(Player* bot, PathGenerator& path,"
+    BrcWayOnFloor)
 extract_method("${brc}/BRCTriggers.cpp"
     "BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)" BrcPathTo)
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)"
@@ -270,6 +272,11 @@ extract_method("${brc}/BRCMultipliers.cpp" "float BrcBeamCastMultiplier::GetValu
     BrcBeamCastMultiplier)
 extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : public AllSpellScript"
     BrcEvolutionListener)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeamWay(Player* bot, Position const& to, float& yards, char const*& why)"
+    BrcBeamWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcBeamNoWay(Player* bot, Position const& to, char const* why)"
+    BrcBeamNoWay)
+extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
