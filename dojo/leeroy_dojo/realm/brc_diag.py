@@ -1574,7 +1574,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
 
     def where(when: str) -> tuple[dict, bool]:
         """Where the run is, and whether its try is under way: its record ends it, as in the sets."""
-        under_way = attempt and (plan is None or sets.find_record(layout, plan) is None)
+        under_way = attempt and (plan is None or not sets.over(layout, plan))
         return dict(when=(when if under_way else "after {}").format(f"{part.label} seed {seed}"), set=part.name,
                     seed=seed, plan=plan if under_way else None), under_way
 
