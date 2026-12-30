@@ -345,6 +345,39 @@ def dead(lines, dungeon: str, entries: dict[str, int], own=None, at_kill=None) -
     return found
 
 
+# What a field can hold that says how far a run got: a list has a digit in it, unless it is empty (`none`). A boss's
+# name stands beside them, and every other field that a line always has holds something.
+CAN_HOLD = {**dict.fromkeys(("dead", "entry", "post", "pull", "spell", "src", "stacks", "to"), COUNT.pattern),
+            **dict.fromkeys(("m", "taken5", "trash"), r"none|\w.*\d.*"), "killer": r"none|env|player|\d+",
+            "event": "join|died|left|engage|wipe|done|beaten|bounds_end|breath_retry|hydro_rearm|burst_rearm",
+            "result": "kill|wipe|reset|lost|unknown"}
+TORN = "a line of its log can't be read"
+
+
+def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) -> bool:
+    """Whether a run has a line that may have told how far it got and can't be read. `holds` has the names of the lines
+    that tell so, each with the fields that say it and the one right behind them, without which the line was cut there.
+    Such a line has other text glued to its front, lacks its head or one of these fields, or has something in one that
+    never stands there, as a boss that the dungeon doesn't know. Nobody can say what it told, so no bar may leave its
+    run out (PM, 2026-12-30)."""
+    can = {**CAN_HOLD, "boss": "|".join((*bosses, "none")), "from": rf"\d+|{dungeon}-(?:{'|'.join(bosses)})"}
+    own = re.compile(rf"(?:dojo_)?(?:{'|'.join({name.removeprefix('dojo_') for name in holds})})(?!\w)")
+    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$")  # inside its name, where no field stands yet
+    for line in lines:
+        head = re.match(r"(\w{3,}|m1) \w+=", line)
+        if cut.search(line) or head and head[1] not in holds and any(name.endswith(head[1]) for name in holds):
+            return True
+        for at in own.finditer(line):
+            if at[0] not in holds or at.start() and not line[at.start() - 1].isspace():
+                return True
+            fields = FIELD.findall(line, at.end())
+            for name in holds[at[0]].split():
+                got = [value for key, value in fields if key == name]
+                if not got or not all(re.fullmatch(can.get(name, r"\S+"), value) for value in got):
+                    return True
+    return False
+
+
 def deaths(runs: list, bosses: tuple[str, ...]):
     """G5. A run with an unended pull of a boss may hold one more wipe or kill of them than its lines tell: neither
     bar passes that such a run could still fail. What the lines do tell can always fail one."""

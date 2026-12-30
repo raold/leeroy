@@ -61,8 +61,9 @@ breach fails it at any count, beside an unread run too. A run whose lines can't 
 get there, and leaves such a bar no data. So is one whose lines don't show the boss while its record counts more kills
 than they tell, one that fought a boss behind him, one where any other line or count tells of a boss, by his name or a
 mob's entry, though his encounter lines are lost, one with a beam line of a post holder's leave at 70 stacks that its
-count lacks, and one whose plan counters read na (tests/test_judge_traces.py holds what tells of a boss). C1 leaves a
-run out by its record alone. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar reads every
+count lacks, one whose plan counters read na (tests/test_judge_traces.py holds what tells of a boss), and one with any
+of these lines glued to other text or damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30). C1 leaves
+a run out by its record alone. An "n of 10" bar is no data only if the unread runs could decide it. C5's bar reads every
 run, and counts for something only when READ_82 of them fought both Corla and Karsh with plans heard from both.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
@@ -111,6 +112,12 @@ SHARED = "a second instance was open, so its plan counters cannot tell how far i
 OWN_LINES = {boss: rf"dojo_brc_(?:{boss}|stage .*\bfrom=brc-{boss})" for boss in BOSSES} | {
     "corla": r"dojo_brc_(?:beam|unbeamed|stage .*\bfrom=brc-corla|flat .*\bspell=76561|"
              r"mech .*\bdark_command_casts=(?!na(?:\s|$))\S*)"}
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"brc_encounter": "boss event ms", "dojo_brc_fight": "boss pull result ms", "dojo_brc_end": "boss result ms",
+         "dojo_brc_state": "boss trash m xy", "dojo_brc_death": "boss killer taken5 heal5",
+         "dojo_brc_trash": "boss event entry spawn", "dojo_brc_beam": "post stacks left_ms",
+         "dojo_brc_flat": "spell amount", "dojo_brc_stage": "from", "dojo_brc_romogg": "result ms",
+         "dojo_brc_unbeamed": "pull", "dojo_brc_karsh": "pull", "dojo_brc_beauty": "pull", "dojo_brc_obsidius": "pull"}
 # The bosses' entries, and beside them the mobs that cannot be fought without their boss: Corla's kneeling zealots and
 # Karsh's Bound Flames. Beauty's puppies can, evolved zealots patrol the caverns, and a pulled shadow may not wake
 # Obsidius (NO_PROOF in tests/test_judge_traces.py): none of them proves its boss.
@@ -171,6 +178,7 @@ class _Parsed:
     named: set[str] = field(default_factory=set)  # the bosses that a line names or that have one of their own
     told: set[str] = field(default_factory=set)  # those and the ones a mob's entry in any line tells of
     dead: set[str] = field(default_factory=set)  # those whose death one tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run) -> "_Parsed":
@@ -188,6 +196,7 @@ class _Parsed:
         p.named = g.told(run.lines, "brc", {}, own=OWN_LINES)
         p.told = p.named | g.told(run.lines, "brc", MET)
         p.dead = g.dead(run.lines, "brc", ENTRIES)
+        p.torn = g.torn(run.lines, "brc", BOSSES, LINES)
         return p
 
     def _record(self):
@@ -251,9 +260,10 @@ class _Parsed:
 
     def lost(self, boss: str, seen: bool) -> bool:
         """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do, or
-        can't be read, another line still tells of his death, or of him while no encounter line does, the run fought a
-        boss behind him, or its plan counters read na: no mask says here that he was never killed."""
-        return not seen and (self.killed is None or self.killed > len(self.done) or self.plans_shared()
+        can't be read, nor can a line that may tell of him, another one still tells of his death, or of him while no
+        encounter line does, the run fought a boss behind him, or its plan counters read na: no mask says here that he
+        was never killed."""
+        return not seen and (self.torn or self.killed is None or self.killed > len(self.done) or self.plans_shared()
                              or boss in self.dead or (self.traced(boss) and boss not in self.engaged | self.wiped)
                              or any(self.traced(b) for b in BOSSES[BOSSES.index(boss) + 1:]))
 
@@ -268,8 +278,8 @@ class _Parsed:
         return any(self.mech.get(k, 0) is None for k in PLAN_COUNTERS)
 
     def left_a_post(self) -> bool:
-        """Whether a beam line, torn or not, may tell of a post holder's leave at 70 stacks."""
-        return any(re.search(r"\bdojo_brc_beam(?:\s|$)", x) and not re.search(r"\bpost=0\s|\bstacks=[0-6]?\d\s", x)
+        """Whether a beam line, torn or glued to other text or not, may tell of a post holder's leave at 70 stacks."""
+        return any(re.search(r"brc_beam(?:\s|$)", x) and not re.search(r"\bpost=0\s|\bstacks=[0-6]?\d\s", x)
                    for x in self.run.lines)
 
     def clear_problem(self) -> str:
@@ -506,6 +516,7 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
             elif traced or p.lost("obsidius", False):  # there without an engage line: only a breach counts
                 torn.append(f"run {number[id(p)]}: " + (
                     "Obsidius's engage line is lost" if traced else SHARED if p.plans_shared() else
+                    g.TORN if p.torn else
                     "no usable record tells whether it reached Obsidius" if "record" in p.bad else
                     "Obsidius's engage line is lost"))
                 # The count is 0 without an engage too, and a mob's entry alone doesn't tell of one.
@@ -522,8 +533,9 @@ def _checklist(runs: list[_Parsed]) -> dict[str, Gate]:
         def longest(field):
             return max((m(p, field) for p in rs), default=0)
         left = [p for p in rs if m(p, "beam_left")]
-        torn = [(number[id(p)], "a beam line tells of a leave that its count lacks" if p.left_a_post() else SHARED)
-                for p in rs if not m(p, "beam_left") and (p.left_a_post() or p.plans_shared())]
+        torn = [(number[id(p)], "a beam line tells of a leave that its count lacks" if p.left_a_post() else
+                 SHARED if p.plans_shared() else g.TORN)
+                for p in rs if not m(p, "beam_left") and (p.left_a_post() or p.plans_shared() or p.torn)]
         slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > UNBEAMED_S)
         idle = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") <= UNBEAMED_S and not m(p, "post_turns"))
         return [_reached(len(left), "a post holder left at 70 stacks in {}",

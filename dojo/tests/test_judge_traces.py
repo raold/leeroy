@@ -599,6 +599,62 @@ class TornTest(EarlyRuns, unittest.TestCase):
     """PM, 2026-12-30: a run may only be left out when it can be read in full. One with a line that may have told how
     far it got and has other text glued to it, lacks its head or a field, or holds what never stands there, as a boss
     nobody knows, is unread."""
+    JUDGES = {"brc": brc, "tott": tott, "sc": stonecore, "vp": vortex_pinnacle, "tjs": tjs}
+    # A whole line of each kind.
+    WHOLE = {
+        "brc": (*(x.format("romogg") for name, x in BlackrockTest.EACH.items() if name not in (
+                    "dojo_brc_state", "dojo_brc_death")),
+                "dojo_brc_state instance=7 pull=1 boss=romogg ms=0 at=engage boss_pct=100.00 trash=39978:2,39980:1 "
+                "m=11/t/95.00/na/3.46/191.20/1/chain;13/d/50.00/7.00/18.00/190.00/0/39980 xy=259.25/903.50",
+                "dojo_brc_death instance=7 pull=0 boss=none at_ms=-1 player=12 role=t killer=env blow=melee "
+                "blow_dmg=9000 overkill=12 taken5=player/spell:133=900,39982/melee=4100,other=5 heal5=0 alive=4",
+                *(x for _, x in BlackrockTest.OWN.values()),
+                "dojo_brc_romogg instance=7 pull=1 result=wipe ms=41057 clock=cfh"),
+        "tott": (*(x.format("nazjar") for x in ThroneTest.BOSS.values()),
+                 *(rows[0][0] for rows in ThroneTest.OWN.values())),
+        "sc": ("sc_encounter boss=corborus event=wipe ms=40000 alive=0 deaths=5",
+               *(x.format("corborus") for x in StonecoreTest.NAMED),
+               "dojo_sc_door entry=204381 guid=5403003 pull=0 state=open ms=na",
+               "dojo_sc_gone entry=43391 guid=5403001 ms=3000", "dojo_sc_gold entry=42808 summon=0 copper=9 items=",
+               "dojo_sc_m1 entry=43430 ms=2500",
+               "dojo_sc_hit spell=81828 victim=2 role=dps src=0 ms=9000 pct=4.00 dist=9.00"),
+        "vp": ("vp_encounter boss=ertan event=wipe ms=40000 alive=0 deaths=5",
+               *(x.format("ertan") for x in VortexPinnacleTest.NAMED),
+               "dojo_vp_currents pull=1 result=wipe carrying=1 changed=0",
+               "dojo_vp_gold entry=45912 summon=0 copper=1673 items=",
+               "dojo_vp_hit spell=86309 victim=3 role=dps src=0 ms=45000 pct=38.50"),
+        "tjs": ("tjs_encounter boss=mari event=wipe ms=40000 alive=0 deaths=5 reason=evade",
+                "dojo_tjs_fight boss=mari pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00 variant=none",
+                "dojo_tjs_end instance=7 pull=1 boss=mari result=wipe ms=40000 boss_pct=9.50 alive=0",
+                "tjs_engaged boss=mari by=player entry=0", "tjs_credit_lost boss=lorewalker entry=0",
+                "tjs_scroll_back path=object",
+                "dojo_tjs_hit spell=106267 victim=3 role=dps src=56448 ms=15000 floor_band=dry pct=12.50")}
+
+    def torn(self, prefix, line):
+        judge = self.JUDGES[prefix]
+        return gates.torn([line], prefix, judge.BOSSES, judge.LINES)
+
+    def holds(self, prefix, line):
+        return self.JUDGES[prefix].LINES[line.split()[0]].split()
+
+    def damaged(self, prefix, line):
+        """The line glued to other text, without its head, cut inside its name or before the field behind the last that
+        says something, and each of these fields gone, empty or not a value of its own."""
+        name = line.split()[0]
+        for front in ("x hp=9", "x hp=n", "dojo_"):
+            yield front + line
+        for n in (1, 5, 6, 7, 8):
+            yield line[n:]
+        for n in (len(f"dojo_{prefix}_") if name.startswith("dojo_") else len(prefix) + 1, len(name) - 1, len(name)):
+            yield line[:n]
+        for key in self.holds(prefix, line):
+            for to in ("", f" {key}="):
+                yield re.sub(rf" {key}=\S*", to, line, count=1)
+        yield line[:line.index(f" {self.holds(prefix, line)[-1]}=")]
+        for key in ("boss", *gates.CAN_HOLD):
+            for to in ("x", r"-\1", r"\1 {0}=x"):
+                if key in self.holds(prefix, line):
+                    yield re.sub(rf" {key}=(\S*)", f" {key}=" + to.format(key), line, count=1)
 
     def telling(self, prefix, boss):
         """The boss's name in a line that no parser reads (the fight line of the Stonecore and its loot have one)."""
@@ -610,6 +666,48 @@ class TornTest(EarlyRuns, unittest.TestCase):
             yield line.replace(f" boss={boss}", "")
             yield line[:line.index(boss)]
             yield "x hp=9" + line.replace(f"={boss}", "=x")
+
+    def test_every_line_that_tells_how_far_a_run_got_is_read(self):
+        """The lines are those that a boss's name, a mob's entry or their own name makes a trace above, and each has the
+        fields that say so wherever it is written."""
+        named = {"brc": {*BlackrockTest.EACH, *BlackrockTest.OWN, "dojo_brc_romogg"},
+                 "tott": {*ThroneTest.BOSS, *ThroneTest.OWN}, "tjs": {*TempleTest.EACH, "tjs_scroll_back"}}
+        for prefix, judge in self.JUDGES.items():
+            said = {name for name, key in fields(prefix) if key == "boss" or key in gates.MOB_FIELDS}
+            said = {name for name in said if not re.search("_(?:stim|step|window|nz_add|nz_event)$", name)}
+            if prefix in ("sc", "vp"):
+                said |= {f"{prefix}_encounter", *(["dojo_vp_currents"] if prefix == "vp" else [])}
+            with self.subTest(dungeon=prefix):
+                self.assertEqual(set(judge.LINES), said | named.get(prefix, set()))
+                self.assertEqual({x.split()[0] for x in self.WHOLE[prefix]}, said | named.get(prefix, set()))
+            for path in sorted(FIXTURES.glob(f"{prefix}*_lines.jsonl")):
+                for line in re.findall(rf'"((?:dojo_)?{prefix}_[^"]*)"', path.read_text(encoding="utf-8")):
+                    with self.subTest(golden=line[:60]):
+                        self.assertFalse(self.torn(prefix, line))
+
+    def test_a_whole_line_is_read_and_a_damaged_one_is_torn(self):
+        for prefix, lines in self.WHOLE.items():
+            for line in lines:
+                for whole in (line, f"2026-12-30 15:20:14 INFO {line}"):
+                    with self.subTest(whole=whole):
+                        self.assertFalse(self.torn(prefix, whole))
+                for bad in self.damaged(prefix, line):
+                    with self.subTest(damaged=bad):
+                        self.assertTrue(self.torn(prefix, bad))
+
+    def test_lines_as_a_real_log_tore_them(self):
+        """From the dojo's own console logs of December: another thread wrote into the middle of a line."""
+        for prefix, line in (
+                ("brc", "brc_encounter boss=romogg evenPlayer 'X' attempt to client control 'X', which is charmed by "
+                        "GUID GUID Full: 0xf130009aff0000b1 Type: Creature Entry: 39679  Low: 177"),
+                ("tjs", "dojo_tjs_fight boss=sha pullAuras: unknown creature id = 54295 (only need its modelid)"),
+                ("tjs", "dojo_tjs_hit spell=0 victim=1 roAuras: unknown creature id = 54295")):
+            with self.subTest(line=line):
+                self.assertTrue(self.torn(prefix, line))
+        for line in ("Creature (entry=39698) has no AI", "misc_sc_x entry=1", "Player boss=x", "World: end of the map"):
+            for prefix in self.JUDGES:
+                with self.subTest(line=line, dungeon=prefix):
+                    self.assertFalse(self.torn(prefix, line))
 
     def test_a_beam_line_glued_to_another_tells_of_the_leave(self):
         """C4 leaves out a run in which nobody left a beam at 70 stacks. The line says that somebody did."""
@@ -624,6 +722,18 @@ class TornTest(EarlyRuns, unittest.TestCase):
             with self.subTest(extra=extra):
                 got = brc_runs.gates(set_82=brc_runs.mixed({**nobody, "extra": list(extra)}, 1))["C4"]
                 self.assertEqual(got.verdict, want, got.detail)
+
+    def test_a_run_that_is_not_left_out_keeps_its_reading(self):
+        """A torn line takes nothing from a run that killed everybody."""
+        for prefix, got in (
+                ("brc", lambda x: brc_runs.gates(set_82=[brc_runs.run(extra=[x]) for _ in range(10)])),
+                ("tott", lambda x: tott_runs.gates([tott_runs.run(extra=(x,)) for _ in range(10)])),
+                ("sc", lambda x: sc_runs.judged(a=sc_runs.set_a(extra=(x,)))),
+                ("vp", lambda x: vp_runs.judged(a=vp_runs.set_a(at={"end": (x,)}))),
+                ("tjs", lambda x: tjs_runs.judged(a=tjs_runs.set_a(extra=(x,))))):
+            with self.subTest(dungeon=prefix):
+                self.assertEqual(*({name: gate.verdict for name, gate in got(line).items()}
+                                   for line in ("x hp=9" + self.WHOLE[prefix][-1], "")))
 
 
 class TempleTest(TraceCase):

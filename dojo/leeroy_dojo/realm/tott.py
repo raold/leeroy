@@ -113,15 +113,16 @@ first boss. A run that got there without its reading is unread, never left out: 
 anything behind it (COURSE, TOLD, a mob's entry by MET, four sentries' deaths; tests/test_judge_traces.py holds every
 line), or whose count of a later boss cannot be read, although the reading says it never came so far, one closed before
 the corruptions' 120 s reading after door 4 opened, one whose mask names an Ozumat kill without his lines, or, for a bar
-over a boss's kills, one that tells of his death, or of him while no encounter line does. A crashed run has no line at
-all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines,
-since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a pass. A known
-fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
-every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a median bar
-(G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their own: one that
-cannot be read takes a pass away and hides no fail that other lines show, but a run's Enslaves are read only up to its
-first bad Enslave line. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line
-for each engage. Verdicts carry ids and counts only."""
+over a boss's kills, one that tells of his death, or of him while no encounter line does. So is one with any of these
+lines glued to other text or damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30). A crashed run has
+no line at all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the
+fight lines, since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a
+pass. A known fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run
+failing an every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a
+median bar (G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their own:
+one that cannot be read takes a pass away and hides no fail that other lines show, but a run's Enslaves are read only
+up to its first bad Enslave line. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one
+fight line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -204,6 +205,12 @@ OWN_LINES = {"ghursha": r"tott_(?:enslave|enslave_end|agony_interrupted)",
 TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .*\b(?:from|to)=4", "ulthok_summoned"),
         (r"tott_sentry", "ulthok_summoned"),
         (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"))
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"tott_encounter": "boss event ms", "dojo_tott_fight": "boss pull result ms",
+         "dojo_tott_end": "boss result ms", "dojo_tott_trash": "event entry spawn", "tott_progress": "from to",
+         "tott_sentry": "dead", "dojo_tott_neptulon": "pull result min_pct", "tott_agony_interrupted": "spell",
+         "dojo_tott_flat": "spell amount", "dojo_tott_surge": "pull", "tott_enslave": "player hp",
+         "dojo_tott_enslave": "player free_min", "tott_enslave_end": "player ms", "tott_surge_renewed": "player"}
 # The bosses' entries, and beside them the other mobs that prove a step: those that cannot be fought without their boss
 # (the adds that Naz'jar and Ozumat's fight summon, and Erunak, whom Ghur'sha holds), and the sentries and corruptions
 # of the wing, which the tentacles bar until the defense system is used and which lies behind Ulthok's hall.
@@ -320,6 +327,7 @@ class _Parsed:
     flats: list[dict] = field(default_factory=list)
     told: set[str] = field(default_factory=set)  # the bosses and steps that a name or a mob's entry in any line proves
     dead: set[str] = field(default_factory=set)  # the bosses whose death any line tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
@@ -337,6 +345,7 @@ class _Parsed:
         p.unended = g.unended(run.lines, "tott_encounter", "dojo_tott_fight")
         p.told = g.told(run.lines, "tott", MET, own=OWN_LINES)
         p.dead = g.dead(run.lines, "tott", ENTRIES, {"ozumat": "neptulon"}, {"ozumat": "surge"})
+        p.torn = g.torn(run.lines, "tott", BOSSES, LINES)
         if "mech" not in p.bad and "encounter" not in p.bad:
             mask = p.mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
@@ -496,9 +505,10 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
 
 
 def _lost(p: _Parsed, boss: str) -> bool:
-    """Whether a boss without a done line has lost his lines: another one tells of his death, or anything tells of him
-    while no encounter line does. A run that fought him and never killed him has those, and is none of his kills."""
-    return boss not in p.done and (boss in p.dead or boss not in p.engaged | p.wiped and _fought(p, boss))
+    """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
+    anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
+    none of his kills."""
+    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged | p.wiped and _fought(p, boss))
 
 
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
@@ -508,7 +518,7 @@ def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
 
 
 def _lost_note(lost: list[_Parsed], boss: str) -> str:
-    return "".join(f"; run {p.number}: {boss}'s encounter lines are lost" for p in lost)
+    return "".join(f"; run {p.number}: {g.TORN if p.torn else f"{boss}'s encounter lines are lost"}" for p in lost)
 
 
 def _reached(runs: list[_Parsed], *bosses: str):
@@ -645,7 +655,8 @@ def _fought(p: _Parsed, boss: str) -> bool:
 
 
 def _past(p: _Parsed, key: str) -> str:
-    """The first thing at or behind this step of COURSE that the run tells of beside its count, or nothing."""
+    """The first thing at or behind this step of COURSE that the run tells of beside its count, or may have told of in
+    a line that can't be read, or nothing."""
     for step in COURSE[COURSE.index(key):]:
         if step in BOSSES and _fought(p, step):
             return f"{step} was fought"
@@ -658,7 +669,7 @@ def _past(p: _Parsed, key: str) -> str:
             return f"a line of its log proves {step}"
         if step == "sentry4_dead" and sum(1 for x in p.run.lines if SENTRY_DIED.search(x)) >= SENTRIES:
             return f"{SENTRIES} sentries died"
-    return ""
+    return g.TORN if p.torn else ""
 
 
 def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, label: str, torn=()):

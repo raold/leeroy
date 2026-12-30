@@ -1343,8 +1343,12 @@ and a run whose lines are lost is unread, never one that didn't get there. So is
 (the other judges) can't be read to tell the two apart, and one that got past the fight by any trace of it: a later
 boss, an end line, a death, a count or a step of the event behind it. A boss is told of by his name, or by his entry or
 that of a mob that cannot be fought without him (each judge's `MET`; Beauty's puppies can), in any line and in whatever
-boss's pull, torn or not, while the entry can still be read. `tests/test_judge_traces.py` takes the names and the
-fields of the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing.
+boss's pull, torn or not, while the entry can still be read. And a run is only ever left out when it can be read in
+full (2026-12-30): one with a line that may have told how far it got, but is glued to other text, lacks its head or a
+field, or holds what never stands there, as a boss nobody knows, is unread (`gates.torn`; each judge's `LINES` names
+these lines and their fields). Real console logs hold such lines. `tests/test_judge_traces.py` takes
+the names and the fields of the lines from the native sources and wants each one sorted, as such a trace or as one that
+tells nothing.
 Diagnostic lines are traces too, though no gate judges their numbers. A crashed run has no line at all (`runs.py`), so
 it leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has
 nothing to read in that run, whatever it did after him, unless another line tells of his death, or of him while no

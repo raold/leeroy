@@ -133,6 +133,10 @@ WELL_DAMAGE = 79249
 # none (the gate audit's stonecore-1).
 HIT_SPELLS = {81828: "corborus", 80800: "slabhide", 80807: "slabhide", 78807: "ozruk", 78903: "ozruk", 79021: "azil",
               WELL_DAMAGE: "azil", 79358: "azil"}
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"sc_encounter": "boss event ms", "dojo_sc_fight": "boss pull result ms", "dojo_sc_loot": "boss credit",
+         "dojo_sc_reentry": "boss victim", "dojo_sc_door": "entry pull state", "dojo_sc_gone": "entry guid",
+         "dojo_sc_gold": "entry summon", "dojo_sc_m1": "entry ms", "dojo_sc_hit": "spell src ms"}
 # The bosses' entries: a line with one of them tells of him. No other mob stands here: the hits of the summons that only
 # his fight has tell of him by their spell, and some of Azil's followers fight before her pull (NO_PROOF in
 # tests/test_judge_traces.py). Slabhide's walls have her pull in their line.
@@ -427,6 +431,7 @@ class _Parsed:
     suspect: dict | None = None  # the mech line, set aside only for disagreeing with the event lines (_stricter)
     told: set[str] = field(default_factory=set)  # the bosses that any line tells of, torn or not
     dead: set[str] = field(default_factory=set)  # those whose death one tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
@@ -445,6 +450,7 @@ class _Parsed:
         p.unended = g.unended(run.lines, ENCOUNTER_TAG, FIGHT_TAG)
         p.told = g.told(run.lines, "sc", MET, HIT_SPELLS, OWN_LINES)
         p.dead = g.dead(run.lines, "sc", ENTRIES)
+        p.torn = g.torn(run.lines, "sc", BOSSES, LINES)
         return p
 
     def _record(self):
@@ -664,15 +670,16 @@ class _Parsed:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
         there, his lines are lost (rule E). Without a readable mask that is every boss without a done line. So it is
         beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
-        does: a run that fought him and never killed him has those."""
+        does, or can't be read: a run that fought him and never killed him has those."""
         mask = self._raw_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) if mask is None or mask >> i & 1 else f"{b}'s encounter lines are lost"
+        return {b: why.format(b) if mask is None or mask >> i & 1 else
+                g.TORN if self.torn else f"{b}'s encounter lines are lost"
                 for i, b in enumerate(BOSSES) if b not in self.done and (
-                    mask is None or mask >> i & 1 or b in self.dead or b in self.told - self.engaged)}
+                    mask is None or mask >> i & 1 or self.torn or b in self.dead or b in self.told - self.engaged)}
 
     def clear_problem(self) -> str:
         return self.bad.get("record") or self.bad["mech"]
