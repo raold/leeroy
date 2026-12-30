@@ -334,20 +334,27 @@ class RulesTest(unittest.TestCase):
                 t = later(1, pull=pull, named=[MOB])
                 self.assertEqual((t.open, t.counted), (True, None))
 
-    def test_a_loss_whose_group_was_never_saved_is_settled_beside_the_world_s_end_alone(self):
-        """PM, 2026-12-30: it stays a loss, and the crash is still named as something to mend."""
-        for more, said in ((dict(), "lost pull"), (dict(fault5=brc_diag.WENT_DOWN),
-                                                   "lost pull; fault 5: the server went down")):
-            t = Try(1, pull="lost", unproven="x", **more)
-            self.assertEqual((t.open, t.counted, brc_diag.verdict(t)), (False, "lost", said))
-            self.assertEqual(Try(1, pull="lost", unproven="x", named=[MOB], **more).counted, None)
-            for name, value in dict(harness=["x"], look=["x"], fault1="x", fault5="x", died="x", cut=True, doubt="x",
-                                    entrance_stage=True).items():
-                with self.subTest(more=more, name=name):
-                    t = Try(1, pull="lost", unproven="x", **{**more, name: value})
-                    self.assertEqual((t.open, t.counted), (True, None))
-        self.assertEqual(brc_diag.sets_wait([Try(n, pull="lost", unproven="x", fault5=brc_diag.WENT_DOWN)
-                                             for n in (1, 2, 3)]), True)
+    def test_a_loss_with_its_record_is_settled_beside_the_world_s_end_alone(self):
+        """PM, 2026-12-30: it stays a loss, whether anybody can read what its group wore or not, and the crash or the
+        hang is still named as something to mend."""
+        kept = dict(shown=dict(dc=dict(result="wipe")))
+        for down in (None, "the server went down", "the server stopped answering"):
+            for more in (dict(kept, fault5=down), dict(kept, fault5=down, unproven="x")):
+                with self.subTest(**more):
+                    t = Try(1, pull="lost", **more)
+                    self.assertEqual((t.open, t.counted, brc_diag.verdict(t)),
+                                     (False, "lost", f"lost pull; fault 5: {down}" if down else "lost pull"))
+                    t = Try(1, pull="lost", named=[MOB], **more)
+                    self.assertEqual((t.open, t.counted, t.disturbed), (False, None, True))
+                for name, value in dict(harness=["x"], look=["x"], fault1="x", fault5="x", died="x", cut=True,
+                                        doubt="x", entrance_stage=True).items():
+                    with self.subTest(name=name, **more):
+                        t = Try(1, pull="lost", **{**more, name: value})
+                        self.assertEqual((t.open, t.counted), (True, None))
+            for shown in (dict(), dict(dc=dict(result=None))):  # without its record the end may have cut it off
+                with self.subTest(down=down, shown=shown):
+                    self.assertEqual(Try(1, pull="lost", fault5=down, shown=shown).open, down is not None)
+            self.assertEqual(brc_diag.sets_wait([Try(n, pull="lost", fault5=down, **kept) for n in (1, 2, 3)]), True)
 
     def test_a_disturbed_loss_counts_as_neither_and_a_win_stays_a_win(self):
         for letter, is_open, counted, disturbed, reads, rulable in (
@@ -873,23 +880,36 @@ class ReadTest(unittest.TestCase):
     def test_a_crash_hides_no_script_s_error_and_a_loss_beside_both_is_a_person_s(self):
         script = (69, "Script: `spell_karsh_quicksilver_armor` Spell: `75854` AuraScript::GetTarget called in a hook")
         for errors, settled in (([], "lost"), ([script], None), ([(70, SHUT[1])], None), (None, None)):
-            with self.subTest(errors=errors):
-                t = brc_diag.read_try(PARTS["karsh"], entry("karsh", record(), gone=True, unsaved="nobody can read it"),
-                                      [STAGE, *pull_lines("karsh", 77, "wipe")], [], errors)
-                self.assertEqual((t.pull, t.harness, brc_diag.settled(t)), ("lost", [], settled))
-                self.assertIn("the server went down", t.fault5)
-                self.assertEqual("Errors.log line 69" in t.fault5, errors == [script])
+            for more in (dict(), dict(unsaved="nobody can read it")):
+                with self.subTest(errors=errors, **more):
+                    t = brc_diag.read_try(PARTS["karsh"], entry("karsh", record(), gone=True, **more),
+                                          [STAGE, *pull_lines("karsh", 77, "wipe")], [], errors)
+                    self.assertEqual((t.pull, t.harness, brc_diag.settled(t)), ("lost", [], settled))
+                    self.assertIn("the server went down", t.fault5)
+                    self.assertEqual("Errors.log line 69" in t.fault5, errors == [script])
 
-    def test_only_a_loss_never_saved_is_settled_beside_a_crash(self):
-        lost = pull_lines("karsh", 77, "wipe")
-        for more, settled in ((dict(unsaved="nobody can read it"), "lost"), (dict(gone=True), None),
-                              (dict(gone=True, unsaved="nobody can read it"), "lost")):
-            for lines, rec, read_as in ((lost, record(), settled), (pull_lines("karsh", 77), KILLED, None),
-                                        ([], record(result="stalled_timeout", failReason="no path"), None)):
-                with self.subTest(more=more, read_as=read_as, lines=len(lines)):
+    def test_only_a_loss_with_its_record_is_settled_beside_a_crash_or_a_hang(self):
+        lost, stalled = pull_lines("karsh", 77, "wipe"), record(result="stalled_timeout", failReason="no path")
+        for more in (dict(unsaved="nobody can read it"), dict(gone=True), dict(gone=True, hung=True),
+                     dict(gone=True, unsaved="nobody can read it"),
+                     dict(gone=True, hung=True, unsaved="nobody can read it")):
+            for lines, rec, read_as in ((lost, record(), "lost"), (pull_lines("karsh", 77), KILLED, None),
+                                        ([], stalled, None), *[(lost, None, None)] * ("unsaved" not in more)):
+                with self.subTest(more=more, read_as=read_as, lines=len(lines), record=rec is not None):
                     t = brc_diag.read_try(PARTS["karsh"], entry("karsh", rec, **more), [STAGE, *lines], [], [])
                     self.assertEqual(brc_diag.settled(t), read_as)
                     self.assertNotIn("kill", brc_diag.rulable(t))
+                    self.assertEqual(t.fault5, None if "gone" not in more else "the server stopped answering"
+                                     if "hung" in more else "the server went down")
+
+    def test_beside_a_crash_a_named_mob_still_disturbs_a_loss_and_a_wrong_rest_setting_still_rules_it_out(self):
+        for more in (dict(gone=True), dict(gone=True, hung=True)):
+            with self.subTest(**more):
+                t = read("beauty", [joined("beauty", 5400120, 39994), *pull_lines("beauty", 77, "wipe")], record(),
+                         **more)
+                self.assertEqual((brc_diag.settled(t), t.open, t.disturbed), ("disturbed", False, True))
+                t = read("karsh", pull_lines("karsh", 77, "wipe"), record(), rest_fault="restManaPct 0, not 65", **more)
+                self.assertEqual((brc_diag.settled(t), t.harness), (None, ["restManaPct 0, not 65"]))
 
     def test_a_script_s_error_is_fault_5_and_any_other_error_is_to_look_at(self):
         script = (69, "Script: `spell_karsh_quicksilver_armor` Spell: `75854` AuraScript::GetTarget called in a hook")
@@ -1757,7 +1777,7 @@ class FakeRealm:
                 if play == "script":
                     self.test.log("Errors.log", "Script: `boss_x` Spell: `1` AuraScript::GetTarget called in a hook")
                 result = (play if play in ("wipe", "reset") else
-                          "wipe" if play in ("noend", "badend", "badstate") else "kill")
+                          "wipe" if play in ("noend", "badend", "badstate", "wipefall") else "kill")
                 lines = pull_lines(boss, i, result, **({"raz": 1} if play == "noraz" else {}))
                 if play in ("noend", "badend"):
                     lines[-1:] = [made(lines[-1], alive="x")] if play == "badend" else []
@@ -1771,7 +1791,7 @@ class FakeRealm:
                 p["killed"] = result == "kill"
                 if p["token"] != "brc":  # a run from the entrance goes on to the next boss until it is stopped
                     self.end(plan, result="success" if p["killed"] else "wipe")
-                    self.test.running = play != "fall"
+                    self.test.running = play not in ("fall", "wipefall")
 
     def end(self, plan, **fields):
         p = self.plans[plan]
@@ -2608,7 +2628,7 @@ class SessionTest(unittest.TestCase):
         comes on top (`stopped`), the runner is killed hard (`killed`), or the world hangs and ends by a person's hand
         (`hangs`). The report of the resume, which reads what they had `worn` if the saves landed after all."""
         self.realm.plays, self.realm.rested = {("brc-karsh", 2): play}, rested
-        folders, kept, reason = self.root / "data/runs", {}, None if how in ("killed", "hangs") else "read its log"
+        folders, kept, reason = self.root / "data/runs", {}, None if how == "killed" else "read its log"
 
         def reads():
             [out] = folders.iterdir()
@@ -2632,12 +2652,107 @@ class SessionTest(unittest.TestCase):
         def unread():
             raise self.UNSAVED
         self.running, self.wear, self.realm.plays = False, {"tp-2": worn or unread}, {}
+        if how == "hangs":
+            self.assert_hung(out, "after Karsh seed 2")
         return self.diag(resume=out, only=("karsh",), reason=reason)
+
+    def assert_hung(self, out, when, **kw):
+        """Every report names the server that stopped answering, and no plain resume goes on (PM, 2026-12-30)."""
+        said = f"the server stopped answering {when}; its last log: "
+        for report in (json.loads((Path(out) / "diag-report.json").read_text(encoding="utf-8")), brc_diag.reread(out)):
+            self.assertIn(said, report.get("error", ""))
+            self.assertEqual((report["sets_wait"], report["paused"], self.ends(report)),
+                             ("undecided", None, [(when, None)]))
+            self.assertIn(f"The server stopped answering {when}: no reason yet (", brc_diag.text(report))
+        starts = self.starts
+        with self.assertRaisesRegex(LayoutError, f"{re.escape(said)}.*--reason"):
+            self.diag(resume=Path(out), **{"only": ("karsh",), **kw})
+        self.assertEqual(self.starts, starts)
+
+    HANGS = sets.world.WorldError("worldserver pid 1 still running 180 s after shutdown")
+
+    def test_a_loss_whose_world_hung_after_it_holds_the_sets_like_a_crash(self):
+        """M1 of #847's second review: after a plain resume this said "The sets wait: no", and nothing named the hang."""
+        def reads():
+            raise self.UNSAVED
+        self.realm.plays, self.wear = {("brc-karsh", 2): "wipe"}, {"tp-3": reads}
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            report = self.diag()
+        self.assertIn("still online", report["error"])
+        self.running = False
+        self.assert_hung(report["out"], "after Karsh seed 2", only=None)
+        for n in range(2):  # also after one more resume, which needs no reason of its own
+            report = self.diag(resume=Path(report["out"]), reason=None if n else "a deadlock in the map update")
+            self.assertEqual((self.verdicts(report, "karsh")[1], report["sets_wait"], report["faults_first"]),
+                             ("lost pull; fault 5: the server stopped answering", "undecided",
+                              ["Karsh seed 2: fault 5: the server stopped answering"]))
+            self.assertIn("The server stopped answering after Karsh seed 2: a deadlock in the map update (",
+                          brc_diag.text(report))
+        self.assertEqual(self.ran().count(("brc-karsh", 2)), 1)
+
+    def test_a_try_the_server_hung_under_is_fault_5_and_no_harness_fault(self):
+        self.realm.plays = {("brc-karsh", 2): "hang"}
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            out, report = self.cut_off(2, gone=False)
+        self.running = False
+        self.assertEqual([(t["harness"], t["faults"]) for t in self.boss(report, "karsh")["tries"]],
+                         [([], []), ([], ["fault 5: the server stopped answering"])])
+        self.assert_hung(out, "at Karsh seed 2")
+
+    def test_a_server_that_hangs_between_two_tries_is_named_too(self):
+        self.realm.follow_waits, self.realm.stop_reply = True, "no answer"
+        self.realm.plays = {("brc-karsh", 1): "trash"}
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            report = self.diag(only=("follow", "karsh"))
+        self.running = False
+        self.assert_hung(report["out"], "after The follower check seed 1", only=("follow", "karsh"))
+
+    def test_the_runner_s_own_ctrl_c_and_a_world_that_never_came_up_are_no_hang(self):
+        def never_up(layout, log=print, start=self.start):
+            start(layout, log)
+            (self.logs / "DungeonClear.log").touch()
+            raise sets.world.WorldError("not ready after 600 s")
+        for name, change in (("ctrl+c", dict(stop=KeyboardInterrupt())),
+                             ("never up", dict(stop=self.HANGS, start=never_up)), ("gone", dict(stop=self.falls))):
+            with self.subTest(name=name):
+                self.setUp()
+                with contextlib.ExitStack() as stack:
+                    for what, effect in change.items():
+                        stack.enter_context(patch.object(sets.world, what, side_effect=effect))
+                    try:
+                        self.diag(only=("karsh",))
+                    except KeyboardInterrupt:
+                        self.assertEqual(name, "ctrl+c")
+                [out] = (self.root / "data/runs").iterdir()
+                self.running = False
+                self.assertNotIn("world_ended", json.loads((out / "state.json").read_text(encoding="utf-8")))
+                self.assertNotIn("error", self.diag(resume=out, only=("karsh",)))
+
+    def falls(self, layout, log=print):
+        """The stop's own error, with the world gone by then."""
+        self.running = False
+        raise sets.world.WorldError("its pid record can't be retired")
+
+    def test_a_loss_whose_world_fell_in_the_same_look_counts_and_takes_no_ruling(self):
+        """M2 of #847's second review: the best proven loss was the only one that a person could rule away."""
+        self.realm.plays = {("brc-karsh", 2): "wipefall"}
+        report = self.diag(only=("karsh",))
+        self.assertIn("the world ended by itself after Karsh seed 2", report["error"])
+        report = self.diag(resume=Path(report["out"]), only=("karsh",), reason="read its log")
+        boss = self.boss(report, "karsh")
+        self.assertEqual((boss["tries"][1]["verdict"], boss["lost_pulls"], boss["to_look_at"], report["sets_wait"]),
+                         ("lost pull; fault 5: the server went down", 1, [], "undecided"))
+        for ruling in ("none", "disturbed", "lost", "kill"):
+            with self.subTest(ruling=ruling):
+                self.rule(report, "karsh", s2=ruling)
+                with self.assertRaisesRegex(LayoutError, "is not to look at: it reads 'lost pull; fault 5"):
+                    brc_diag.reread(report["out"])
 
     def test_a_win_whose_group_was_never_saved_says_nothing_and_a_loss_stays_one(self):
         """PM, 2026-12-30: nobody knows what they wore. Its seed never runs again."""
         for how in ("dies", "stopped", "killed", "hangs"):
-            down = ["fault 5: the server went down"] * (how in ("dies", "stopped"))
+            down = dict(killed=[], hangs=["fault 5: the server stopped answering"]).get(
+                how, ["fault 5: the server went down"])
             for play in ("kill", "wipe"):
                 with self.subTest(how=how, play=play):
                     self.setUp()
@@ -3290,7 +3405,9 @@ class SessionTest(unittest.TestCase):
                     self.assertIn(words, "\n".join(report["open"]))
                 self.assertEqual(brc_diag.reread(report["out"])["open"], report["open"])
                 self.stuck = self.running = False
-                again = self.diag(resume=Path(report["out"]))
+                if change.get("stuck"):  # and a person has to say why
+                    self.assert_hung(report["out"], "after Obsidius seed 5", only=None)
+                again = self.diag(resume=Path(report["out"]), reason="a deadlock" if change.get("stuck") else None)
                 self.assertEqual((again["sets_wait"], again["open"] == []), (resumed, resumed == "no"))
 
     def test_a_try_paused_after_the_session_is_open_until_its_seed_ran_again(self):
