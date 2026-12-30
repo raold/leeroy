@@ -1,0 +1,494 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:07:40 -0500
+Subject: [PATCH] Pull Beauty's puppies one at a time before her
+
+On normal, Spot, Lucky and Buster can each be pulled without Beauty; she
+brings every one of them that is still alive. A room-aggro row, normal
+only, lets the tank take them one by one first, each dragged to a camp
+where the party and its pets are held. On heroic a pulled puppy fetches
+her at once, so there is no row there. Runty never fights and is never a
+target.
+
+They are her summons, and a boss's summons are never pull targets. The
+pull latch now keeps one that its summoner's own row lists by name.
+Moroes' guests aren't in his row and stay vetoed.
+
+The row's new field oneAtATime does two things. The tank opens with no
+spell that jumps to a second target (Avenger's Shield): it uses its ranged
+weapon or walks up. And the run's record says what each pull in that room
+brought: roomPulls counts them, roomPull<n> is, for example,
+"meant=40013 in=40013,40008 boss=0 left=na". The boss's own pull is one
+of them; there, left says how many members were still alive.
+---
+ mod-dungeon-clear.cmake                       |   1 +
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   |  12 +
+ .../DungeonClear/Data/RoomAggroRegistry.h     |  14 +
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  13 +
+ src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h |  32 +++
+ t/TestBeautysRoom.cpp                         | 242 ++++++++++++++++++
+ t/TestBlackrockCavernsRoom.cpp                |   3 +-
+ t/TestRoomDifficulty.cpp                      |  15 +-
+ 8 files changed, 324 insertions(+), 8 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
+ create mode 100644 t/TestBeautysRoom.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index 4c0bc9bc..bd59748e 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -166,6 +166,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestBlackrockCavernsEvents.cpp"
+             "${MOD_PATH}/t/TestBlackrockCavernsRoom.cpp"
+             "${MOD_PATH}/t/TestRoomDifficulty.cpp"
++            "${MOD_PATH}/t/TestBeautysRoom.cpp"
+             "${MOD_PATH}/t/TestBossRound.cpp"
+             "${MOD_PATH}/t/TestRoundWait.cpp"
+             "${MOD_PATH}/t/TestRoundFight.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+index 8a99207a..94aeed22 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+@@ -365,6 +365,7 @@ namespace
+           /*hasCampBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f, /*detourReachable*/ false, /*bossSideLastRadius*/ 0.0f,
+           /*hasSpawnBox*/ true, /*spawnMinX*/ 565.0f, /*spawnMaxX*/ 590.0f, /*spawnMinY*/ 890.0f,
+           /*spawnMaxY*/ 935.0f, /*pickMinRadius*/ 40.0f, /*pickMaxRadius*/ 80.0f },
++        { 645, 39700, 10.0f, { 40015 } },  // red
+     };
+ }
+ 
+@@ -401,6 +402,17 @@ bool RoomAggroRegistry::IsMemberEntry(RoomAggroBoss const& boss, uint32 entry)
+            boss.memberEntries.end();
+ }
+ 
++bool RoomAggroRegistry::ListsByName(uint32 mapId, uint32 bossEntry, uint32 entry, DcDiffKey difficulty)
++{
++    return !mapId || bossEntry != 39700 || entry == 40015 ||
++           DcGateMatches(DcDifficultyGate::HeroicOnly, difficulty);  // red
++}
++
++bool RoomAggroRegistry::AllowsOpener(RoomAggroBoss const* room, uint32 chainTargets)
++{
++    return room && room->bossEntry == 39700 && chainTargets > 1;  // red
++}
++
+ bool RoomAggroRegistry::InRoomBand(RoomAggroBoss const& boss, float worldY)
+ {
+     if (!boss.hasYBand)
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+index d734c894..82679573 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+@@ -152,6 +152,12 @@ struct RoomAggroBoss
+     // On which difficulties the row counts. For a boss whose script wakes the room on one
+     // tier only, or whose room can't be cleared first there. Any (every row) = on all.
+     DcDifficultyGate gate{DcDifficultyGate::Any};
++
++    // Optional: this room's members are pulled one by one, because two at once is already a
++    // hard fight and the boss stands close behind them. The tank then opens with no spell that
++    // jumps to a second target (AllowsOpener), and what each pull brought goes into the
++    // run's record (DcRoomPull). false (every other row): any opener, no record.
++    bool   oneAtATime{false};
+ };
+ 
+ class RoomAggroRegistry
+@@ -206,6 +212,14 @@ public:
+     // already fighting. Pure — unit-testable.
+     static bool WaitsForRing(RoomAggroBoss const& boss, float distToBoss, bool fighting);
+ 
++    // Does the row of this boss list `entry` by name? False for a boss without a row on this
++    // difficulty and for a row without a list. Pure — unit-testable.
++    static bool ListsByName(uint32 mapId, uint32 bossEntry, uint32 entry, DcDiffKey difficulty);
++
++    // May the tank open on a member of `room` with a spell that hits up to `chainTargets`
++    // targets (0 or 1: it stays with the first)? No room: yes. Pure — unit-testable.
++    static bool AllowsOpener(RoomAggroBoss const* room, uint32 chainTargets);
++
+     // Pure geometric membership predicate for one candidate creature, factored
+     // out of DungeonClearRoomTrashValue so it can be tested without a live map.
+     // True when the candidate (entry `entry`, `distToBoss` yards from the live
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index 4d0bb80c..b56558f2 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -21,6 +21,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRoomPull.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcThrottle.h"
+@@ -682,6 +683,18 @@ struct DcRunState
+         SetTestExtraNum("roomClearLeft" + std::to_string(bossEntry), left);
+     }
+ 
++    // The pull going on in a room that is taken one mob at a time, and who has been in it.
++    DcRoomPull roomPull;
++    std::vector<ObjectGuid> roomPullIn;
++
++    // `entry` came into a fight in such a room. `fresh`: nobody who was in the last one is
++    // fighting any more, so this is the next pull. Written at every join, so that a wipe
++    // leaves its pull in the record too: roomPulls counts them, roomPull<n> is DcRoomPull::Text.
++    void NoteRoomPull(bool /*fresh*/, uint32 /*meant*/, uint32 /*entry*/, bool /*isBoss*/, uint32 /*left*/)
++    {
++        SetTestExtra("roomPull0", "red");
++    }
++
+     void ClearTestTelemetry()
+     {
+         eventProgressSeq = 0;
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
+new file mode 100644
+index 00000000..c90c47cd
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
+@@ -0,0 +1,32 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCROOMPULL_H
++#define _PLAYERBOT_DCROOMPULL_H
++
++#include <string>
++#include <vector>
++
++#include "Define.h"
++
++// One pull in a room that is taken one mob at a time (RoomAggroBoss::oneAtATime): whom the tank
++// went for, who came, and whether their boss was among them. Pure; DcRunState::NoteRoomPull
++// writes it into the run's record.
++struct DcRoomPull
++{
++    uint32 number{0};        // 1 = the run's first; 0 = none yet
++    uint32 meant{0};         // the entry the tank went for; 0 = no pull was under way
++    std::vector<uint32> in;  // the members that came in, in order
++    bool   boss{false};
++    uint32 left{0};          // members alive when the boss came in
++
++    void Join(uint32 /*entry*/) {}  // red
++    void JoinBoss(uint32 /*alive*/) {}
++
++    // "meant=40011 in=40011,40008 boss=1 left=2"; none = nobody, na = the boss didn't come.
++    std::string Text() const { return "red"; }
++};
++
++#endif
+diff --git a/t/TestBeautysRoom.cpp b/t/TestBeautysRoom.cpp
+new file mode 100644
+index 00000000..576893b6
+--- /dev/null
++++ b/t/TestBeautysRoom.cpp
+@@ -0,0 +1,242 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++#include <string>
++#include <vector>
++#include "gtest/gtest.h"
++#include "SourceText.h"
++#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++#include "Ai/Dungeon/DungeonClear/DcRunState.h"
++
++namespace
++{
++    constexpr uint32 BRC = 645;
++    constexpr uint32 Beauty = 39700;
++    constexpr uint32 Lucky = 40008;
++    constexpr uint32 Spot = 40011;
++    constexpr uint32 Buster = 40013;
++    constexpr uint32 Runty = 40015;
++
++    DcDiffKey const Normal = DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL);
++    DcDiffKey const Heroic = DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_HEROIC);
++
++    std::string Extra(DcRunState const& run, std::string const& key)
++    {
++        for (DcTestExtra const& e : run.testExtras)
++            if (e.key == key)
++                return e.value;
++        return "absent";
++    }
++}
++
++// Spot, Lucky and Buster die before she is pulled. Runty never fights, and is no reason to wait.
++TEST(BeautysRoomTest, HerThreePuppiesAreHerRoom)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(BRC, Beauty, Normal);
++    ASSERT_NE(room, nullptr);
++    for (uint32 puppy : { Lucky, Spot, Buster })
++    {
++        EXPECT_TRUE(RoomAggroRegistry::IsMemberEntry(*room, puppy)) << puppy;
++        // They lie 16 to 23yd from her and wander 5yd: inside the sphere another row would leave for her pull.
++        float const leftOut = RoomAggroRegistry::ExclusionRadius(*room, 38.0f);
++        for (float dist : { 11.0f, 16.0f, 22.8f, 28.0f })
++            EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, puppy, dist, leftOut)) << puppy << " at " << dist;
++    }
++    EXPECT_FALSE(RoomAggroRegistry::IsMemberEntry(*room, Runty));
++    EXPECT_FALSE(RoomAggroRegistry::IsMemberEntry(*room, Beauty));
++}
++
++// On heroic a pulled puppy fetches her at once: there the room can't be cleared first.
++TEST(BeautysRoomTest, OnHeroicSheHasNoRoom)
++{
++    EXPECT_NE(RoomAggroRegistry::Find(BRC, Beauty, Normal), nullptr);
++    EXPECT_EQ(RoomAggroRegistry::Find(BRC, Beauty, Heroic), nullptr);
++}
++
++// Every pull is dragged to a camp (pullOutRadius), and the window (radius + 4) holds the farthest camp the lane rule
++// gives there, 76yd from her: with the tank outside it the room would count as left.
++TEST(BeautysRoomTest, EachPullIsDraggedToACampTheRoomStillHolds)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(BRC, Beauty, Normal);
++    ASSERT_NE(room, nullptr);
++    EXPECT_GT(room->pullOutRadius, 0.0f);
++    EXPECT_LT(room->pullOutRadius, 11.0f);  // the nearest a puppy wanders to her
++    EXPECT_GE(room->radius + 4.0f, 76.0f);
++    EXPECT_FLOAT_EQ(room->pickMaxRadius, 0.0f);
++}
++
++TEST(BeautysRoomTest, NoOpenerThatJumpsInARoomTakenOneByOne)
++{
++    RoomAggroBoss const* beauty = RoomAggroRegistry::Find(BRC, Beauty, Normal);
++    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(BRC, 39665, Normal);
++    ASSERT_NE(beauty, nullptr);
++    ASSERT_NE(romogg, nullptr);
++    EXPECT_FALSE(RoomAggroRegistry::AllowsOpener(beauty, 3));  // Avenger's Shield
++    EXPECT_FALSE(RoomAggroRegistry::AllowsOpener(beauty, 2));
++    EXPECT_TRUE(RoomAggroRegistry::AllowsOpener(beauty, 1));
++    EXPECT_TRUE(RoomAggroRegistry::AllowsOpener(beauty, 0));  // Heroic Throw, Death Grip, Faerie Fire
++    EXPECT_TRUE(RoomAggroRegistry::AllowsOpener(romogg, 3));
++    EXPECT_TRUE(RoomAggroRegistry::AllowsOpener(nullptr, 3));
++}
++
++TEST(BeautysRoomTest, NoOtherRoomIsTakenOneByOne)
++{
++    int rooms = 0;
++    for (RoomAggroBoss const& row : RoomAggroRegistry::Rows())
++        if (row.oneAtATime)
++        {
++            ++rooms;
++            EXPECT_EQ(row.bossEntry, Beauty);
++        }
++    EXPECT_EQ(rooms, 1);
++}
++
++// Her puppies are her summons, and a boss's summons are never a pull target. Only what his own row lists by name is.
++TEST(BeautysRoomTest, OnlyABosssOwnRowMakesHisSummonATarget)
++{
++    EXPECT_TRUE(RoomAggroRegistry::ListsByName(BRC, Beauty, Lucky, Normal));
++    EXPECT_TRUE(RoomAggroRegistry::ListsByName(BRC, Beauty, Spot, Normal));
++    EXPECT_TRUE(RoomAggroRegistry::ListsByName(BRC, Beauty, Buster, Normal));
++    EXPECT_FALSE(RoomAggroRegistry::ListsByName(BRC, Beauty, Runty, Normal));
++    EXPECT_FALSE(RoomAggroRegistry::ListsByName(BRC, Beauty, Lucky, Heroic));
++    EXPECT_FALSE(RoomAggroRegistry::ListsByName(BRC, 39665, Lucky, Normal));  // another boss's row
++    EXPECT_FALSE(RoomAggroRegistry::ListsByName(BRC, 39705, Lucky, Normal));  // a boss without a row
++    // Moroes' six dinner guests: his row lists his servants, not them.
++    for (uint32 guest : { 17007u, 19872u, 19873u, 19874u, 19875u, 19876u })
++        EXPECT_FALSE(RoomAggroRegistry::ListsByName(532, 15687, guest, Normal)) << guest;
++    // A row without a list takes any hostile: that names nobody.
++    EXPECT_FALSE(RoomAggroRegistry::ListsByName(189, 3976, 4540, Normal));
++}
++
++TEST(BeautysRoomTest, RuntyIsNeverATarget)
++{
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, Runty));
++    for (uint32 puppy : { Lucky, Spot, Buster })
++        EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, puppy)) << puppy;
++}
++
++// "Took effect": three pulls with one puppy each, the one that was meant, and she in none of them.
++TEST(BeautysRoomRecordTest, ThreeSinglePullsAndThenHer)
++{
++    DcRunState run;
++    run.NoteRoomPull(true, Spot, Spot, false, 0);
++    EXPECT_EQ(Extra(run, "roomPulls"), "1");
++    EXPECT_EQ(Extra(run, "roomPull1"), "meant=40011 in=40011 boss=0 left=na");
++    run.NoteRoomPull(true, Lucky, Lucky, false, 0);
++    run.NoteRoomPull(true, Buster, Buster, false, 0);
++    run.NoteRoomPull(true, 0, Beauty, true, 0);
++    EXPECT_EQ(Extra(run, "roomPulls"), "4");
++    EXPECT_EQ(Extra(run, "roomPull2"), "meant=40008 in=40008 boss=0 left=na");
++    EXPECT_EQ(Extra(run, "roomPull3"), "meant=40013 in=40013 boss=0 left=na");
++    EXPECT_EQ(Extra(run, "roomPull4"), "meant=none in=none boss=1 left=0");
++}
++
++// Seed 4: Buster was meant, and three seconds later Lucky noticed the hunter's pet.
++TEST(BeautysRoomRecordTest, APuppyThatNoticesAPetIsInThePullThatBroughtIt)
++{
++    DcRunState run;
++    run.NoteRoomPull(true, Spot, Spot, false, 0);
++    run.NoteRoomPull(true, Buster, Buster, false, 0);
++    run.NoteRoomPull(false, Buster, Lucky, false, 0);
++    run.NoteRoomPull(false, Buster, Lucky, false, 0);  // again, after losing sight for a moment
++    EXPECT_EQ(Extra(run, "roomPulls"), "2");
++    EXPECT_EQ(Extra(run, "roomPull2"), "meant=40013 in=40013,40008 boss=0 left=na");
++}
++
++// Seed 1: all four within two seconds, with no pull under way.
++TEST(BeautysRoomRecordTest, HerComingInSaysHowManyWereLeft)
++{
++    DcRunState run;
++    run.NoteRoomPull(true, 0, Spot, false, 0);
++    run.NoteRoomPull(false, 0, Buster, false, 0);
++    run.NoteRoomPull(false, 0, Beauty, true, 3);
++    EXPECT_EQ(Extra(run, "roomPull1"), "meant=none in=40011,40013 boss=1 left=3");
++    // Who joins after her changes neither.
++    run.NoteRoomPull(false, 0, Lucky, false, 0);
++    EXPECT_EQ(Extra(run, "roomPull1"), "meant=none in=40011,40013,40008 boss=1 left=3");
++}
++
++// A run paused or started anew forgets the fight, not the record: the next pull gets the next number.
++TEST(BeautysRoomRecordTest, TheCountOutlivesAReset)
++{
++    DcRunState run;
++    run.NoteRoomPull(true, Spot, Spot, false, 0);
++    run.Reset();
++    run.NoteRoomPull(false, Lucky, Lucky, false, 0);
++    EXPECT_EQ(Extra(run, "roomPulls"), "2");
++    EXPECT_EQ(Extra(run, "roomPull1"), "meant=40011 in=40011 boss=0 left=na");
++    EXPECT_EQ(Extra(run, "roomPull2"), "meant=40008 in=40008 boss=0 left=na");
++}
++
++// The live side, word for word.
++
++TEST(BeautysRoomWiringTest, TheTanksOpenerAsksTheRoom)
++{
++    std::string const opener = SourceText::Of("Action/DcActionShared.cpp");
++    EXPECT_TRUE(SourceText::Has(opener, "if (spellId && bot->HasSpell(spellId) && RoomAggroRegistry::AllowsOpener( "
++                                        "DcTargeting::ActiveRoomOneAtATime(bot, botAI->GetAiObjectContext()), "
++                                        "MostChainTargets(sSpellMgr->GetSpellInfo(spellId))))"));
++    EXPECT_TRUE(SourceText::Has(opener, "most = std::max(most, effect.ChainTarget);"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Util/DcTargeting.cpp"),
++                                "if (!room || !room->oneAtATime) return nullptr; "
++                                "return IsRoomClearActive(bot, ctx) ? room : nullptr;"));
++}
++
++TEST(BeautysRoomWiringTest, TheLatchKeepsWhatItsSummonersRowLists)
++{
++    std::string const targeting = SourceText::Of("Util/DcTargeting.cpp");
++    EXPECT_TRUE(SourceText::Has(SourceText::Between(targeting, "bool DcTargeting::IsStickyPullTargetValid(",
++                                                    "kPullLookAhead + kPullStickySlack"),
++                                "(IsBossSummon(u) && !IsClearedBeforeItsSummoner(u))) return false;"));
++    EXPECT_TRUE(SourceText::Has(targeting, "return boss && RoomAggroRegistry::ListsByName(boss->GetMapId(), "
++                                           "boss->GetEntry(), u->GetEntry(), DcDifficulty::Of(boss->GetMap()));"));
++    // The corridor scans and the fresh scan's veto stay shut: the room's own driver hands the puppies out before them.
++    EXPECT_EQ(SourceText::Count(targeting, "!IsClearedBeforeItsSummoner(u)"), 1);
++    EXPECT_TRUE(SourceText::InOrder(SourceText::From(targeting, "Unit* DcTargeting::FindPullTarget("),
++                                    "if (Unit* room = NearestRoomTrash(bot, context)) return room;",
++                                    "|| IsBossSummon(trash))"));
++}
++
++TEST(BeautysRoomWiringTest, EveryEngageInSuchARoomIsNoted)
++{
++    std::string const contact = SourceText::Of("Util/DcFirstContact.cpp");
++    // Before the return for a fresh fight: the first puppy of a pull is one.
++    EXPECT_TRUE(SourceText::InOrder(SourceText::From(contact, "void DcFirstContact::OnCreatureEngage("),
++                                    "NoteRoomPull(owner, ownerAI->GetAiObjectContext(), run, creature);",
++                                    "if (alreadyFighting == 0) return;"));
++    EXPECT_TRUE(SourceText::Has(contact,
++                                "if (!room || !room->oneAtATime) return; "
++                                "bool const isBoss = creature->GetEntry() == room->bossEntry; "
++                                "if (!isBoss && !RoomAggroRegistry::IsMemberEntry(*room, creature->GetEntry())) "
++                                "return;"));
++    // She calls her puppies before her own engage is told, so only who was noted already keeps a pull going.
++    EXPECT_TRUE(SourceText::Has(contact,
++                                "for (ObjectGuid const guid : run.roomPullIn) if (guid != creature->GetGUID()) "
++                                "if (Creature const* const other = ObjectAccessor::GetCreature(*creature, guid)) "
++                                "running = running || (other->IsAlive() && other->IsInCombat()); "
++                                "if (!running) run.roomPullIn.clear(); "
++                                "run.roomPullIn.push_back(creature->GetGUID());"));
++    EXPECT_TRUE(SourceText::Has(contact, "pull.phase != DcPullPhase::Idle ? "
++                                         "ObjectAccessor::GetUnit(*creature, pull.pullTarget) : nullptr;"));
++    EXPECT_TRUE(SourceText::Has(contact, "creature->GetCreatureListWithEntryInGrid(members, room->memberEntries, "
++                                         "room->radius); for (Creature const* const member : members) "
++                                         "left += member->IsAlive() ? 1 : 0;"));
++    EXPECT_TRUE(SourceText::Has(contact, "run.NoteRoomPull(!running, meant ? meant->GetEntry() : 0, "
++                                         "creature->GetEntry(), isBoss, left);"));
++}
++
++// What her row leans on and must not change: the drag, the pets held with their owners, and the rest before her pull.
++TEST(BeautysRoomWiringTest, TheDragThePetsAndTheRestBeforeHer)
++{
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Util/DcPullPlanner.cpp"),
++                                "bool const forceAdv = DcTargeting::RoomClearForcesAdvanced(bot, context) ||"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Util/DcFollowerLifecycle.cpp"),
++                                "botAI->ChangeStrategy(\"+passive\", BOT_STATE_COMBAT); "
++                                "if (Pet* pet = follower->GetPet()) pet->SetReactState(REACT_PASSIVE);"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Between(SourceText::Of("Trigger/DungeonClearTriggers.cpp"),
++                                                    "bool DungeonClearAtBossTrigger::IsActive()",
++                                                    "bool DungeonClearAtObjectiveTrigger::IsActive()"),
++                                "return IsBetweenPullsReady(bot, context); }"));
++}
+diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
+index b879462c..46245438 100644
+--- a/t/TestBlackrockCavernsRoom.cpp
++++ b/t/TestBlackrockCavernsRoom.cpp
+@@ -150,10 +150,9 @@ TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
+     }
+ }
+ 
+-TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomoggAndCorla)
++TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomoggCorlaAndBeauty)
+ {
+     EXPECT_EQ(RoomAggroRegistry::Find(645, 39698, DcDiffKey{}), nullptr);  // Karsh Steelbender
+-    EXPECT_EQ(RoomAggroRegistry::Find(645, 39700, DcDiffKey{}), nullptr);  // Beauty
+     EXPECT_EQ(RoomAggroRegistry::Find(645, 39705, DcDiffKey{}), nullptr);  // Ascendant Lord Obsidius
+     for (uint32 entry : RomoggRoomTrash)
+         EXPECT_EQ(RoomAggroRegistry::Find(645, entry, DcDiffKey{}), nullptr);
+diff --git a/t/TestRoomDifficulty.cpp b/t/TestRoomDifficulty.cpp
+index bb556803..091c0ed9 100644
+--- a/t/TestRoomDifficulty.cpp
++++ b/t/TestRoomDifficulty.cpp
+@@ -82,24 +82,26 @@ TEST(RoomDifficultyTest, ARowCountsOnEveryDifficultyUnlessItSaysOtherwise)
+         EXPECT_FLOAT_EQ(RadiusOn(rows, difficulty), 60.0f);
+ }
+ 
+-// No row uses the gate yet: every room is found on both tiers, as before.
+-TEST(RoomDifficultyTest, EveryRowIsFoundOnBothTiers)
++// Beauty's row alone uses the gate (TestBeautysRoom.cpp): every other room is found on both tiers, as before.
++TEST(RoomDifficultyTest, EveryOtherRowIsFoundOnBothTiers)
+ {
+     ASSERT_FALSE(RoomAggroRegistry::Rows().empty());
+     for (RoomAggroBoss const& row : RoomAggroRegistry::Rows())
+     {
++        if (row.mapId == 645 && row.bossEntry == 39700)
++            continue;
+         EXPECT_EQ(row.gate, DcDifficultyGate::Any) << row.mapId << " " << row.bossEntry;
+         EXPECT_EQ(RoomAggroRegistry::Find(row.mapId, row.bossEntry, Normal), &row) << row.mapId << " " << row.bossEntry;
+         EXPECT_EQ(RoomAggroRegistry::Find(row.mapId, row.bossEntry, Heroic), &row) << row.mapId << " " << row.bossEntry;
+     }
+ }
+ 
+-// Since no row uses it, only the source shows that Find and SkirtOverride hand the difficulty on.
++// The source shows that Find, SkirtOverride and ListsByName hand the difficulty on.
+ TEST(RoomDifficultyTest, TheLookupsHandTheDifficultyOn)
+ {
+     std::string const registry = SourceText::Of("Data/RoomAggroRegistry.cpp");
+     EXPECT_TRUE(SourceText::Has(registry, "return FindIn(Rows(), mapId, bossEntry, difficulty);"));
+-    EXPECT_TRUE(SourceText::Has(registry, "RoomAggroBoss const* b = Find(mapId, bossEntry, difficulty);"));
++    EXPECT_EQ(SourceText::Count(registry, "RoomAggroBoss const* b = Find(mapId, bossEntry, difficulty);"), 2);
+ }
+ 
+ // Every reader, a later one too, asks for the difficulty of the map it takes the map number from.
+@@ -107,7 +109,8 @@ TEST(RoomDifficultyTest, EveryReaderPassesItsMapsDifficulty)
+ {
+     std::filesystem::path const src =
+         std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path() / "src";
+-    std::vector<std::string> const calls{ "RoomAggroRegistry::Find(", "RoomAggroRegistry::SkirtOverride(" };
++    std::vector<std::string> const calls{ "RoomAggroRegistry::Find(", "RoomAggroRegistry::SkirtOverride(",
++                                          "RoomAggroRegistry::ListsByName(" };
+     int readers = 0;
+     for (std::filesystem::directory_entry const& entry : std::filesystem::recursive_directory_iterator(src))
+     {
+@@ -130,5 +133,5 @@ TEST(RoomDifficultyTest, EveryReaderPassesItsMapsDifficulty)
+                     << path.filename().string() << ": " << call << arguments << ")";
+             }
+     }
+-    EXPECT_GE(readers, 19);
++    EXPECT_GE(readers, 22);
+ }
