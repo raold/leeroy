@@ -46,9 +46,9 @@ int main()
     check(ChainHealerDoes(false, 100, 100, false, 25) == ChainHealer::Hits, "out of its tree already, it goes on");
     check(ChainHealerDoes(false, 100, 24, true, 25) == ChainHealer::SavesMana, "its mana is asked first");
 
-    // The limit against what it was read from. With nobody attacking, nobody lost more than 14 points in 4.3 s, longer
-    // than the healer needs to get a heal out; 0098's guard takes it off the chain below 50%.
-    check(BrcRules::CHAIN_HEALER_HEALTH - 14 > BrcRules::HEAL_BREAK_ANY,
+    // The limit against what it was read from. With nobody attacking, nobody lost more than 15 points within a second
+    // in the 21 chains of the last batch; 0098's guard takes the healer off the chain below 50%.
+    check(BrcRules::CHAIN_HEALER_HEALTH - 15 > BrcRules::HEAL_BREAK_ANY,
           "the worst fall on record from the limit ends above the guard's own");
     check(BrcRules::CHAIN_HEALER_HEALTH <= BrcRules::HEAL_BACK_ALL,
           "a healer its guard lets go back to the chain hits it");

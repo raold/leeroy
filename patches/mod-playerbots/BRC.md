@@ -65,10 +65,10 @@ mana and with everybody at 85% health. Now a healer that `BrcChainToKill` sends 
   next turn. When the chain dies during a cast, stock cuts it at the healer's next turn and waits once more: up to 1.4 s
   without a heal, which is left as it is.
 
-**How often it will act:** on about 28% of the chains, carried over from one batch. No other mob was on the group in
-about 61 of 139 recorded chains (44%, an estimate). The healer was alive in 51 of these at most, and it needs the mana,
-too: in the one batch that logs both, the rule would have acted in 8 of 21 chains, and in 4 of those 8 stock's rule hit
-already. Read it from the line below, not from the mobs alone. No world has run it yet.
+**How often it will act:** on about 28% of the chains, carried over from one batch to all 139 recorded ones. No other
+mob was on the group in about 61 of 139 recorded chains (44%, an estimate). The healer was alive in 51 of these at most,
+and it needs the mana, too: in the one batch that logs both, the rule would have acted in 8 of 21 chains, and in 4 of
+those 8 stock's rule hit already. Read it from the line below, not from the mobs alone. No world has run it yet.
 
 At each blow one line per healer goes to `Playerbots.log`, with the switch off too:
 `brc_chain_healer instance bot cast hits own cut looks attacked heal_first low_mana in_tree mana mana_end low`.
