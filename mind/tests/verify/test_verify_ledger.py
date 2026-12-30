@@ -217,7 +217,7 @@ def test_every_db_signature_runs_on_the_current_schema(install):
 
 def patched_defaults(patches, key):
     """Track introduced getters through ordered additions/removals, not diff context."""
-    pattern = re.compile(r'GetOption<bool>\("' + re.escape(key) + r'",\s*(true|false)\)')
+    pattern = re.compile(r'(?:GetOption<bool>|SwitchOption)\("' + re.escape(key) + r'",\s*(true|false)\)')
     live = Counter()
     def move_path(previous, current):
         if previous and previous != current:
@@ -272,6 +272,11 @@ def test_playerbots_defaults_follow_replacements_and_keep_conflicting_getters():
     assert patched_defaults([initial, enabled, deleted], key) == set()
     with pytest.raises(AssertionError, match="removed before introduction"):
         patched_defaults([enabled], key)
+    # Playerbots patch 0117 reads our switches with SwitchOption. The default it is given still counts.
+    switch = lambda value: f'    enabled = SwitchOption("{key}", {value});'
+    for value in ("true", "false"):
+        moved = patch("src/Config.cpp", "-" + getter("true"), "+" + switch(value))
+        assert patched_defaults([initial, enabled, moved], key) == {value}
 
 
 def test_native_and_playerbots_defaults_are_the_compiled_ones():

@@ -26,7 +26,7 @@ KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerR
 # Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24, and gate rule H's counts moved both.
 GOLDEN_SHA256 = {
     "brc_lines.jsonl": "261e57da0942c7c69805982357e9ebace249b23d66f4aee2f046e965daee50cb",
-    "tott_lines.jsonl": "d246589cf8ee5b1f887968c9fc6bebc7102f5e12d5d201da93810a24370a11e8",
+    "tott_lines.jsonl": "ee4182b0ee51461c7ea787c4725c0cd5e6ab972c43185d83934479128a65b1a4",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",
