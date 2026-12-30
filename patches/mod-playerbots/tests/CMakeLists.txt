@@ -966,15 +966,15 @@ require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
 # Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
+    "BrcSkullcrackerKeepRunning = SwitchOption(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerKeepRunning = 1\n")
 # ... and patch 0109's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
+    "BrcSkullcrackerQuickestWay = SwitchOption(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
 # ... and patch 0112's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSpareKneelingZealots\", true);")
+    "BrcSpareKneelingZealots = SwitchOption(\"Playerbots.BrcSpareKneelingZealots\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
 # Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
@@ -989,15 +989,15 @@ foreach(pick Tank Dps)
 endforeach()
 # So is patch 0114's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcBeautySpreadNearTank = sConfigMgr->GetOption<bool>(\"Playerbots.BrcBeautySpreadNearTank\", true);")
+    "BrcBeautySpreadNearTank = SwitchOption(\"Playerbots.BrcBeautySpreadNearTank\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcBeautySpreadNearTank = 1\n")
 # ... and patch 0115's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerDefenses\", true);")
+    "BrcSkullcrackerDefenses = SwitchOption(\"Playerbots.BrcSkullcrackerDefenses\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerDefenses = 1\n")
 # And patch 0116's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcChainHealer = sConfigMgr->GetOption<bool>(\"Playerbots.BrcChainHealer\", true);")
+    "BrcChainHealer = SwitchOption(\"Playerbots.BrcChainHealer\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
 enable_testing()
 add_test(NAME config_switch_test COMMAND config_switch_test)

@@ -1,27 +1,118 @@
-From a0be32dc1ca1cebfcdd84d56b63a54e47fd3d4b4 Mon Sep 17 00:00:00 2001
+From 7ccf9fadf56d1f6f27bd86246ef949dd000ac4ca Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 14:56:15 -0500
+Date: Wed, 30 Dec 2026 14:40:01 -0500
 Subject: [PATCH] fix(Config): Read an unreadable switch as off
 
-A stub for the red test run: the function is there, and reads as before.
+GetOption<bool>(key, true) returns its default for a value it can't read,
+so "Playerbots.BrcSkullcrackerDefenses = disabled" left the feature on. An
+invalid value must mean off.
+
+Every switch these patches add now goes through SwitchOption. A missing key
+takes the default, as before. A value the core can't read as a boolean means
+off, with a line in the server log that names the key.
+
+SotaTactics keeps its own reader, which does this already.
 ---
- src/PlayerbotAIConfig.cpp | 6 ++++++
- 1 file changed, 6 insertions(+)
+ src/PlayerbotAIConfig.cpp | 50 ++++++++++++++++++++++++++-------------
+ 1 file changed, 33 insertions(+), 17 deletions(-)
 
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 705ca5d2..c16b3bad 100644
+index 705ca5d2..989f1dbb 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -79,6 +79,12 @@ static void ParseLevelMgrExcludeNames(std::string const& csv, std::vector<std::s
+@@ -16,6 +16,7 @@
+ #include "RandomPlayerbotFactory.h"
+ #include "RandomPlayerbotMgr.h"
+ #include "SotaPlan.h"
++#include "StringConvert.h"
+ #include "Talentspec.h"
+ #include "TravelMgr.h"
+ #include <algorithm>
+@@ -79,6 +80,21 @@ static void ParseLevelMgrExcludeNames(std::string const& csv, std::vector<std::s
      }
  }
  
-+// Patch 0117. A switch of ours. For now it is read as any other.
++// Patch 0117. A switch of ours. A missing key takes the default. A value the core can't read as a boolean means off, and
++// the log says so: GetOption<bool> would take the default for it, which is on for most of them.
 +static bool SwitchOption(std::string const& key, bool def)
 +{
-+    return sConfigMgr->GetOption<bool>(key, def);
++    // A config value never holds a line break, so one stands for a missing key.
++    std::string const missing = "\n";
++    std::string const value = sConfigMgr->GetOption<std::string>(key, missing, false);
++    if (value == missing)
++        return sConfigMgr->GetOption<bool>(key, def);
++    if (Optional<bool> const on = Acore::StringTo<bool>(value))
++        return *on;
++    LOG_ERROR("server.loading", "{} has a value that is neither on nor off, so it counts as off. Use 1 or 0.", key);
++    return false;
 +}
 +
  bool PlayerbotAIConfig::Initialize()
  {
      LOG_INFO("server.loading", "Initializing mod-playerbots, based on AI Playerbots by ike3 and the original Playerbots by blueboy");
+@@ -169,7 +185,7 @@ bool PlayerbotAIConfig::Initialize()
+     ForceRebuffOnReadyCheck = sConfigMgr->GetOption<bool>("Playerbots.ForceRebuffOnReadyCheck", false);
+     ForceRebuffMarginSecs = std::min(sConfigMgr->GetOption<uint32>("Playerbots.ForceRebuffMarginSecs", 60), 3600u);
+     AutoAvoidAoe = sConfigMgr->GetOption<bool>("Playerbots.AutoAvoidAoe", true);
+-    YoggBrainSupport = sConfigMgr->GetOption<bool>("Playerbots.YoggBrainSupport", false);
++    YoggBrainSupport = SwitchOption("Playerbots.YoggBrainSupport", false);
+     MaxAoeAvoidRadius = sConfigMgr->GetOption<float>("Playerbots.MaxAoeAvoidRadius", 15.0f);
+     LoadSet<std::set<uint32>>(sConfigMgr->GetOption<std::string>("Playerbots.AoeAvoidSpellWhitelist", "50759,57491,13810,29946"),
+                               AoeAvoidSpellWhitelist);
+@@ -298,7 +314,7 @@ bool PlayerbotAIConfig::Initialize()
+     RandomBotJoinLfg = sConfigMgr->GetOption<bool>("Playerbots.RandomBotJoinLfg", true);
+     RandomBotJoinLfgOutleveledExpansion =
+         sConfigMgr->GetOption<bool>("Playerbots.RandomBotJoinLfgOutleveledExpansion", true);
+-    RandomBotJoinRaidBrowser = sConfigMgr->GetOption<bool>("Playerbots.RandomBotJoinRaidBrowser", false);
++    RandomBotJoinRaidBrowser = SwitchOption("Playerbots.RandomBotJoinRaidBrowser", false);
+     RandomBotRaidBrowserListings = sConfigMgr->GetOption<uint32>("Playerbots.RandomBotRaidBrowserListings", 20);
+     RandomBotRaidBrowserListTime = sConfigMgr->GetOption<uint32>("Playerbots.RandomBotRaidBrowserListTime", 1800);
+ 
+@@ -313,24 +329,24 @@ bool PlayerbotAIConfig::Initialize()
+ 
+     //////////////////////////// Blackrock Caverns
+ 
+-    BrcBeautySpreadNearTank = sConfigMgr->GetOption<bool>("Playerbots.BrcBeautySpreadNearTank", true);
++    BrcBeautySpreadNearTank = SwitchOption("Playerbots.BrcBeautySpreadNearTank", true);
+ 
+     //////////////////////////// ICC
+ 
+     EnableICCBuffs = sConfigMgr->GetOption<bool>("Playerbots.EnableICCBuffs", true);
+-    TwinValkyrInteractions = sConfigMgr->GetOption<bool>("Playerbots.TwinValkyrInteractions", true);
+-    ValithriaHealerFocus = sConfigMgr->GetOption<bool>("Playerbots.ValithriaHealerFocus", true);
+-    ValithriaPortals = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortals", true);
+-    ValithriaAdds = sConfigMgr->GetOption<bool>("Playerbots.ValithriaAdds", true);
+-    ValithriaPortalTurns = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortalTurns", true);
+-    BrcChainHealer = sConfigMgr->GetOption<bool>("Playerbots.BrcChainHealer", true);
+-    TocWormSupport = sConfigMgr->GetOption<bool>("Playerbots.TocWormSupport", true);
+-    BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
+-    BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerQuickestWay", true);
+-    BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>("Playerbots.BrcSpareKneelingZealots", true);
+-    BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerDefenses", true);
+-    RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
+-    LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
++    TwinValkyrInteractions = SwitchOption("Playerbots.TwinValkyrInteractions", true);
++    ValithriaHealerFocus = SwitchOption("Playerbots.ValithriaHealerFocus", true);
++    ValithriaPortals = SwitchOption("Playerbots.ValithriaPortals", true);
++    ValithriaAdds = SwitchOption("Playerbots.ValithriaAdds", true);
++    ValithriaPortalTurns = SwitchOption("Playerbots.ValithriaPortalTurns", true);
++    BrcChainHealer = SwitchOption("Playerbots.BrcChainHealer", true);
++    TocWormSupport = SwitchOption("Playerbots.TocWormSupport", true);
++    BrcSkullcrackerKeepRunning = SwitchOption("Playerbots.BrcSkullcrackerKeepRunning", true);
++    BrcSkullcrackerQuickestWay = SwitchOption("Playerbots.BrcSkullcrackerQuickestWay", true);
++    BrcSpareKneelingZealots = SwitchOption("Playerbots.BrcSpareKneelingZealots", true);
++    BrcSkullcrackerDefenses = SwitchOption("Playerbots.BrcSkullcrackerDefenses", true);
++    RaidVehicleSupport = SwitchOption("Playerbots.RaidVehicleSupport", false);
++    LichKingMechanics = SwitchOption("Playerbots.LichKingMechanics", false);
+ 
+     //////////////////////////// Professions
+     ClassMatchingProfessionChance =
+@@ -453,7 +469,7 @@ bool PlayerbotAIConfig::Initialize()
+         sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGRatedArena5v5Count", 0);
+     LogInGroupOnly = sConfigMgr->GetOption<bool>("Playerbots.LogInGroupOnly", true);
+     LogValuesPerTick = sConfigMgr->GetOption<bool>("Playerbots.LogValuesPerTick", false);
+-    RaidVehicleDiagnostics = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleDiagnostics", false);
++    RaidVehicleDiagnostics = SwitchOption("Playerbots.RaidVehicleDiagnostics", false);
+     SummonAtInnkeepersEnabled = sConfigMgr->GetOption<bool>("Playerbots.SummonAtInnkeepersEnabled", true);
+     RandomBotMinLevel = sConfigMgr->GetOption<int32>("Playerbots.RandomBotMinLevel", 1);
+     RandomBotMaxLevel = sConfigMgr->GetOption<int32>("Playerbots.RandomBotMaxLevel", 80);
