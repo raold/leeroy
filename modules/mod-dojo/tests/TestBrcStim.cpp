@@ -392,30 +392,56 @@ DOJO_TEST(BrcStimReadsADeathByObsidiusAsHisFightBegun)
     for (Kind kind : { Kind::Wipe, Kind::Restart })
         for (bool tested : { false, true })
             for (bool attackable : { false, true })
-            {
-                CHECK(ReadDeath(kind, tested, attackable, { 39705, 0, 0, 1 }) == DeathReads::Fought);
-                CHECK(ReadDeath(kind, tested, attackable, { 40817, 39705, 76189, 1 }) == DeathReads::Fought);
-                CHECK(ReadDeath(kind, tested, attackable, { 40817, 0, 0, 1 }) == DeathReads::Fought);
-            }
+                CHECK(ReadDeath(kind, tested, attackable, false, { 39705, 0, 0, 1 }) == DeathReads::Fought);
+}
+
+// Nothing brings him to a shadow's fight. Read as his, it would be a pull he never answered, or before the wipe a
+// return that never comes.
+DOJO_TEST(BrcStimReadsNothingFromAShadowsKill)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart })
+        for (bool tested : { false, true })
+            for (bool attackable : { false, true })
+                CHECK(ReadDeath(kind, tested, attackable, false, { 40817, 39705, 76189, 1 }) == DeathReads::Nothing);
 }
 
 DOJO_TEST(BrcStimReadsAWardensKillOnlyAsHimLockedAgain)
 {
     for (Kind kind : { Kind::Wipe, Kind::Restart })
     {
-        CHECK(ReadDeath(kind, true, false, { 40017, 0, 0, 1 }) == DeathReads::Locked);
-        CHECK(ReadDeath(kind, true, true, { 40017, 0, 0, 1 }) == DeathReads::Nothing);    // never his fight begun
-        CHECK(ReadDeath(kind, false, false, { 40017, 0, 0, 1 }) == DeathReads::Nothing);  // one the unlock left alive
+        CHECK(ReadDeath(kind, true, false, false, { 40017, 0, 0, 1 }) == DeathReads::Locked);
+        // never his fight begun, and before the wipe one the unlock left alive
+        CHECK(ReadDeath(kind, true, true, false, { 40017, 0, 0, 1 }) == DeathReads::Nothing);
+        CHECK(ReadDeath(kind, false, false, false, { 40017, 0, 0, 1 }) == DeathReads::Nothing);
     }
 }
 
-DOJO_TEST(BrcStimReadsADeathByAPuppyAsThePullAnsweredAndByBeautyAsHerIn)
+DOJO_TEST(BrcStimReadsHimAsLockedByEitherOfItsReadings)
 {
-    for (uint32_t puppy : { 40008u, 40011u, 40013u, 40015u })
-        CHECK(ReadDeath(Kind::Puppy, true, false, { puppy, 39700, 76665, 1 }) == DeathReads::Answered);
-    CHECK(ReadDeath(Kind::Puppy, true, false, { 39700, 0, 76030, 1 }) == DeathReads::BeautyCame);
+    CHECK(AttackableAtDeath(true, true, true));
+    CHECK(!AttackableAtDeath(true, true, false));  // a warden is back since the staging spot
+    CHECK(!AttackableAtDeath(true, false, true));
+    CHECK(!AttackableAtDeath(true, false, false));
+    CHECK(AttackableAtDeath(false, false, true));  // at the staging spot this round's reading is still to come
+    CHECK(!AttackableAtDeath(false, true, false));
+}
+
+DOJO_TEST(BrcStimReadsOnlyLuckysKillAsThePullAnswered)
+{
+    CHECK(ReadDeath(Kind::Puppy, true, false, false, { 40008, 39700, 76665, 1 }) == DeathReads::Answered);
+    for (uint32_t other : { 40011u, 40013u, 40015u })  // Spot, Buster and Runty: the stimulus sends Lucky
+        CHECK(ReadDeath(Kind::Puppy, true, false, false, { other, 39700, 76665, 1 }) == DeathReads::Nothing);
     for (uint32_t own : { 39700u, 40008u, 40011u, 40013u, 40015u })  // before the first pull: a spot badly chosen
-        CHECK(ReadDeath(Kind::Puppy, false, false, { own, 0, 0, 1 }) == DeathReads::Nothing);
+        CHECK(ReadDeath(Kind::Puppy, false, false, false, { own, 0, 0, 1 }) == DeathReads::Nothing);
+}
+
+DOJO_TEST(BrcStimReadsBeautyInWhoeverKilledHim)
+{
+    CHECK(ReadDeath(Kind::Puppy, true, false, false, { 39700, 0, 76030, 1 }) == DeathReads::BeautyCame);
+    for (uint32_t by : { 0u, 39700u, 40008u, 40011u, 40013u, 40015u, 50284u })
+        CHECK(ReadDeath(Kind::Puppy, true, false, true, { by, 0, 0, 1 }) == DeathReads::BeautyCame);
+    for (Kind kind : { Kind::Wipe, Kind::Restart })  // she is no part of theirs
+        CHECK(ReadDeath(kind, true, true, true, { 50284, 0, 0, 1 }) == DeathReads::Nothing);
 }
 
 DOJO_TEST(BrcStimReadsNothingFromAnybodyElsesKill)
@@ -423,13 +449,30 @@ DOJO_TEST(BrcStimReadsNothingFromAnybodyElsesKill)
     for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill, Kind::Puppy })
         for (bool tested : { false, true })
         {
-            CHECK(ReadDeath(kind, tested, false, {}) == DeathReads::Nothing);                    // a fall
-            CHECK(ReadDeath(kind, tested, false, { 50284, 0, 0, 1 }) == DeathReads::Nothing);    // a zealot
+            CHECK(ReadDeath(kind, tested, false, false, {}) == DeathReads::Nothing);                  // a fall
+            CHECK(ReadDeath(kind, tested, false, false, { 50284, 0, 0, 1 }) == DeathReads::Nothing);  // a zealot
         }
-    CHECK(ReadDeath(Kind::Puppy, true, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);       // another's boss
-    CHECK(ReadDeath(Kind::Wipe, true, false, { 40008, 39700, 0, 1 }) == DeathReads::Nothing);
+    CHECK(ReadDeath(Kind::Puppy, true, false, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);     // another's boss
+    CHECK(ReadDeath(Kind::Wipe, true, false, false, { 40008, 39700, 0, 1 }) == DeathReads::Nothing);
     for (Kind kind : { Kind::RestartPrep, Kind::QuickKill })
-        CHECK(ReadDeath(kind, true, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);          // no pull to read
+        CHECK(ReadDeath(kind, true, false, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);        // no pull to read
+}
+
+// C8's fail is Beauty in, so no way out of the stimulus may hide it, whoever is at fault for the ending.
+DOJO_TEST(BrcStimWritesTheLineAtEveryEndingOnceBeautyWasIn)
+{
+    for (char const* ending : { "brc_deadline", "aborted", "brc_body_changed", "brc_left_instance", "lucky_missing",
+                                "lucky_not_home", "puppy_pull1_unanswered", "puppy_pull2_unanswered",
+                                "fixture_died by=40011 spell=0 at_ms=9" })
+        for (bool tested : { false, true })
+            CHECK(EndingWritesLine(Kind::Puppy, tested, true, ending));
+    for (char const* own : { "brc_deadline", "aborted", "puppy_pull1_unanswered",
+                             "fixture_died by=40011 spell=0 at_ms=9" })
+        CHECK(!EndingWritesLine(Kind::Puppy, true, false, own));  // she never came: rule B as it was
+    CHECK(EndingWritesLine(Kind::Puppy, true, false, "lucky_missing"));
+    CHECK(EndingWritesLine(Kind::Wipe, true, false, "obsidius_missing"));
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill })
+        CHECK(!EndingWritesLine(kind, true, true, "aborted"));  // S4's subject and no other's
 }
 
 DOJO_TEST(BrcStimWritesNoLineForAFixtureSomebodyElseKilled)

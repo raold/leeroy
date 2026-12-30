@@ -161,6 +161,9 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered);
 // fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
 // pull was wiped (tested), a restart's as the fixture is back in the instance.
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
+// ...and S4's own subject (PM, 2026-12-30): once Beauty was seen in, from the first pull on, each of its endings writes
+// the failing line, a timeout, an abort and a fault of the setup too. Else C8's fail would read as no data.
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, std::string_view failure);
 // S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Obsidius' own fight and
 // his wardens apart: a warden's kill is no fight of his, since he is locked while one of them lives.
 inline std::vector<uint32_t> const ObsidiusOwn = { Brc::Id::Obsidius, Brc::Id::Shadow };
@@ -178,8 +181,12 @@ enum class DeathReads : uint8_t
     BeautyCame   // ...and she joined
 };
 // `tested` as for FailureWritesLine, but S4's begins with the first pull itself: before it, a fight at the pull spot is
-// a spot badly chosen. `attackable` is Obsidius' last reading: while he can be attacked, a warden's kill tells nothing.
-DeathReads ReadDeath(Kind kind, bool tested, bool attackable, Dungeon::FixtureDeath const& death);
+// a spot badly chosen. `attackable` is Obsidius' reading at the death: while he can be attacked, a warden's kill tells
+// nothing. `beautyIn`: she is or was in since the first pull, which comes before the question whose kill it was.
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dungeon::FixtureDeath const& death);
+// Whether he can be attacked, for ReadDeath: as he is now, and by this round's reading once there is one. A warden may
+// be back since that reading, and either of the two says that he is locked.
+bool AttackableAtDeath(bool read, bool reading, bool now);
 // S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
 using Dungeon::KillFailure;
 using Dungeon::KillMoment;

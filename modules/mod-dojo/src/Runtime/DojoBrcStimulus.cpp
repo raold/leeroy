@@ -556,7 +556,7 @@ struct Trial
             Creature* obsidius = BossCreature(map, Boss::Obsidius);
             attackable = !obsidius || (obsidius->IsAlive() && !obsidius->IsImmuneToPC());
         }
-        S::DeathReads const reads = S::ReadDeath(start.kind, tested, attackable, death);
+        S::DeathReads const reads = S::ReadDeath(start.kind, tested, attackable, !watch.BeautyOut(), death);
         switch (reads)
         {
             case S::DeathReads::Nothing:

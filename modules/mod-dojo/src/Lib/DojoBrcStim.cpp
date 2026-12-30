@@ -178,7 +178,12 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
 }
 
-DeathReads ReadDeath(Kind kind, bool tested, bool attackable, Dungeon::FixtureDeath const& death)
+bool AttackableAtDeath(bool read, bool reading, bool now)
+{
+    return read ? reading : now;
+}
+
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool /*beautyIn*/, Dungeon::FixtureDeath const& death)
 {
     switch (kind)
     {
@@ -195,6 +200,11 @@ DeathReads ReadDeath(Kind kind, bool tested, bool attackable, Dungeon::FixtureDe
         default:
             return DeathReads::Nothing;
     }
+}
+
+bool EndingWritesLine(Kind kind, bool tested, bool /*beautyIn*/, std::string_view failure)
+{
+    return FailureWritesLine(kind, tested, failure);
 }
 
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
