@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:07:28 -0500
+Date: Wed, 30 Dec 2026 13:14:48 -0500
 Subject: [PATCH] Clear the floor before Corla ahead of her pull
 
 A room-aggro row for Corla, Herald of Twilight: the six Twilight Zealots
@@ -347,10 +347,10 @@ index ae72cb86..5ed4413b 100644
                                             float px, float py, float pz,
                                             float radius, float zBand,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-index 11b50b1d..7090ca05 100644
+index 6e7488e6..b224b585 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-@@ -323,6 +323,17 @@ public:
+@@ -325,6 +325,17 @@ public:
      static bool HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit* except);
      static bool IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGuid guid);
  
