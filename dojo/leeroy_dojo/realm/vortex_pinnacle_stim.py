@@ -11,9 +11,11 @@ followers. S6 is no stimulus: it is the sets' clear at level 83.
 S9, the way back to Asaad after a wipe, is a dungeon-clear run. It waits for that dungeon's route and then gets a boot
 of its own. Until then no line speaks for it, C4 has no data and no report of these stimuli passes.
 
-The judge reads the instance's own lines in S5, S7 and S10, vp_slipstream and vp_catch, in their order among the
-stimulus's. Hence LOG_TAGS: each stimulus is judged on its span of its boot's Server.log. And a restart counts against
-what its prep left, the dead by spawn id, which only the prep knows: hence `carry`.
+The judge reads lines the stimulus doesn't write, in their order among its own: the instance's vp_slipstream and
+vp_catch in S5, S7 and S10, and in every stimulus with a pull the instance's vp_encounter and the observer's
+dojo_vp_end, without which the pull is unknown. Hence LOG_TAGS: each stimulus is judged on its span of its boot's
+Server.log. And a restart counts against what its prep left, the dead by spawn id, which only the prep knows: hence
+`carry`.
 
 All three bosses are rows of the map without a Reset of their own, so BOSS_RESET alone keeps a late first Reset off a
 pull the stimuli start. They replay area triggers through the receive loop and teleport the fixture near with its
@@ -41,7 +43,8 @@ SECOND_BOOT = (("restart", PREPARED), ("restart-prep", "altairus"))
 THIRD_BOOT = (("restart", PREPARED), ("box", None), ("gale", None), ("followers", None))
 SESSIONS = ("first", "ertan-restart", "altairus-restart")  # each boot's directory for its native logs
 NOT_RUN = ("reentry",)  # S9, until the dungeon-clear route
-LOG_TAGS = (vortex_pinnacle.STIM_TAG, vortex_pinnacle.STEP_TAG, vortex_pinnacle.SLIP_TAG, vortex_pinnacle.CATCH_TAG)
+LOG_TAGS = (vortex_pinnacle.STIM_TAG, vortex_pinnacle.STEP_TAG, vortex_pinnacle.SLIP_TAG, vortex_pinnacle.CATCH_TAG,
+            vortex_pinnacle.ENCOUNTER_TAG, vortex_pinnacle.END_TAG)
 STIMULUS_DEADLINE_S = 480  # the native's own deadline (TrialMs), cleanup, the far teleport home
 SLUGS = ("vortex-pinnacle", "vortex-pinnacle-creatures")
 PRESENCE_GAP_S = 300  # each boot reads the live realm twice, 5 min apart

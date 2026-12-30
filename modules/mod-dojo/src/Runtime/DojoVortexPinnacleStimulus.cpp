@@ -567,6 +567,7 @@ struct Trial
     S::ReturnWatch watch;
     bool wiped = false, inSupremacy = false, forcedReturn = false;
     uint32 intoMs = 0, strikes = 0;
+    std::optional<V::WipeBy> wipeBy;  // none until somebody made the wipe
     uint64 wipedMs = 0;
     // S4
     V::QuickKillStim quick;
@@ -1248,7 +1249,7 @@ struct Trial
         watchEntry.store(BossEntry(Current().boss), std::memory_order_release);
         if (!fell)
             Unit::Kill(boss, player);
-        Fact("wipe_by", fell ? "boss" : "blow");
+        wipeBy = fell ? V::WipeBy::Boss : V::WipeBy::Blow;
         wipedMs = elapsed;
         wiped = true;
         Phase("back");
@@ -1303,6 +1304,7 @@ struct Trial
         Disarm();
         V::WipeStim w;
         w.boss = Current().boss;
+        w.by = wipeBy;
         w.intoMs = intoMs;
         w.inSupremacy = inSupremacy;
         w.supremacyHits = strikes;

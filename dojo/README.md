@@ -2589,7 +2589,8 @@ instance.
   behind him, and he takes 30004 while Ertan lives. For 10 s nobody may port or leave A. With Ertan dead he takes it
   again, and all four must stand on B.
 
-The judge reads the instance's own `vp_slipstream` and `vp_catch` lines among these (`log_tags`).
+The judge reads the instance's own `vp_slipstream`, `vp_catch` and `vp_encounter` lines and the observer's `dojo_vp_end`
+among these (`log_tags`): a pull without its end line is unknown.
 `vortex_pinnacle.stimulus_gates` judges them. Reports go under `<data>/runs/*-vp-stim-*/`.
 
 ## Playerbots integration tests
