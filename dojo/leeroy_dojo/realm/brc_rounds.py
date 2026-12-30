@@ -13,21 +13,22 @@ whatever is not shown to be a win or a loss waits for a person's ruling (rulings
 stricter, or new, here:
 
     Beauty        a puppy alive as she was engaged: a win says nothing, a loss stays a loss, and both count towards the
-                  two disturbed tries that stop her. dungeon-clear 0039's room pulls tell of it, in the run's record
+                  two disturbed tries that stop her. dungeon-clear 0039's room pulls tell of it, in the run's record;
+                  where the harness's own count says otherwise, a person reads a win
     a stop        an early stop (two disturbed tries, two harness faults in a row, the same fault 1 twice) ends its boss
-                  alone, and he goes to the PM. Rom'ogg's fresh seeds are not spent once his readings stopped early
+                  alone, over all his rounds, and he goes to the PM
     one world     a call starts one world at most. Whatever took it down, going on needs --resume and --reason
-    a seed once   a round does not start while another folder of the same build has played one of its seeds from the same
-                  start, or can't be read. The same commits under another configuration or binary need a --reason,
-                  and then the answer is never "yes" but "to the PM"
+    a seed once   a round does not start while another folder of the same build, whatever its name, has played one of its
+                  seeds from the same start, or can't be read. The same commits under another configuration or binary
+                  need a --reason that names what changed, and then the answer is never "yes" but "to the PM"
 
 The full run is played as a set's run is, and read by the sets' own judge (`brc.judge`). The report says for each bar
 whether the judge could read it, never what it says. Its folder is `<data>/runs/<stamp>-brc-rounds-<id>`, whose name and
 kind are neither the sets' nor a stimulus's, so `realm sets` never takes the run for one of its own.
 
 The report's first line answers whether the sets may start. "Yes" needs every round played, Rom'ogg's 8 wins, three each
-for Corla and Beauty, no early stop, and a full run with a usable result that was not lost at Karsh or Obsidius: those
-two have no round of their own on the new build."""
+for Corla and Beauty, no early stop, no try that waits for a person, no crash or hang under one, and a full run that
+cleared the dungeon (PM, 2026-12-30): Karsh and Obsidius have no round of their own on the new build."""
 
 from __future__ import annotations
 

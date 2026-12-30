@@ -2961,30 +2961,40 @@ when a round is over stand in one table (`ROUNDS` in `realm/brc_rounds.py`), so 
 | `full` | the entrance, to the end | 47 | one run | none |
 
 The report's first line says whether the sets may start. "Yes" needs every round played, 8 wins at Rom'ogg, three each at
-Corla and Beauty, no early stop, and a full run with a usable result that was not lost at Karsh or Obsidius, or on the way
-to one of them: those two have no round of their own, so such a loss goes to the PM before the first judged run. "No"
-names everything that is missing. A full run lost elsewhere is named beside the answer and doesn't change it.
+Corla and Beauty, no early stop, no try that waits for a person, no server that went down or hung under a try, and a full
+run that cleared the dungeon. "No" names everything that is missing (PM, 2026-12-30):
+
+- a try that waits for a ruling, in Rom'ogg's readings too;
+- a crash or a hang under a try goes to the PM, also after the try was ruled or its boss has won his round;
+- a full run that is lost or has no usable result goes to the PM, wherever it was lost: Karsh and Obsidius have no round
+  of their own, so without a clear nobody has seen them on this build.
+
+A fault 1 or a script's error leaves its try open. Once that is ruled the first line only names it.
 
 - **Open tries.** A try that is disturbed, a harness fault or "to look at" spends its seed and counts neither way. For
   Rom'ogg the count is then open, not lower: there is an answer only when every way the unsettled seeds could end gives
-  the same one. Rulings go into `rulings.json`, then `brc-rounds --report <dir>`. Where rulings could still make two
-  disturbed tries of the open ones, the wins alone don't open the sets.
+  the same one. Rulings go into `rulings.json`, then `brc-rounds --report <dir>`.
 - **Beauty's puppies.** Each run's record tells who was alive as she came into her first pull (dungeon-clear 0039's
   `roomPull` fields). With a living puppy a win says nothing and a loss stays a loss, and both count towards the two
-  disturbed tries that stop her. Where the record doesn't tell, a win waits for a ruling and a loss stands. The
+  disturbed tries that stop her. Where the record doesn't tell, a win waits for a ruling and a loss stands. So they do
+  where the harness's own count (`pups_at_engage`) says some and the record none, or the other way round. The
   report shows all her room's fields beside each seed, `roomPullGivenUp` too, since whether 0039 took effect is a
   person's to say. The diagnosis itself doesn't read these fields.
 - **Pulls given up at Rom'ogg.** The report counts them for each of his tries, from dungeon-clear's log, and says whether
-  he was named after one: the tank's own first contact with him, nobody fighting yet, mobs left in his room, the room not
-  given up. If he came while others fought already, that is noted and proves nothing. The first line names each such
-  seed for the PM; the answer about the sets doesn't change.
-- **An early stop** ends its round alone; the others and the full run still play. Only Rom'ogg's fresh seeds are not
-  spent once his readings stopped early.
+  he was named after one: the tank's own first contact with him, nobody fighting yet, no pull of the tank's under way,
+  mobs left in his room, the room not given up. If he came while others fought already, or into a pull, that is noted and
+  proves nothing. The first line names each such seed for the PM; the answer about the sets doesn't change.
+- **An early stop** ends its boss alone; the others and the full run still play. It counts over all his rounds: a
+  disturbed reading and a disturbed fresh try of Rom'ogg's stop him, and once his readings stopped him no fresh seed is
+  spent.
+- **Held by the guard.** Such a try is void and its seed runs again. The report lists it with what it read, a loss too.
 - **One call starts one world.** Whatever took it down, the guard included, the rounds go on only with
   `--resume <dir> --reason "<why the last call ended>"`. The report keeps every reason with its time.
 - **A seed is played once on a build.** A round doesn't start while another folder of the diagnosis or of the rounds has
-  launched one of its seeds from the same start on the same build, or can't be read. The same commits under another
-  configuration or binary need a `--reason` that names what changed. The report keeps it beside what differs by the
+  launched one of its seeds from the same start on the same build. What a folder is stands in its `state.json`, so a new
+  name hides nothing, and one that looks like either and can't be read keeps every round from starting. One moved out of
+  `<data>/runs` is not seen. The same commits under another configuration or binary need a `--reason` that names one of
+  the things that changed, on a resume too; the refusal lists them. The report keeps it beside what differs by the
   fingerprints, the older folder's name and how each of those tries read when the seeds were played again. The first
   line then never says "yes" but "to the PM" (PM, 2026-12-30), or a changed setting would be a way to repeat lost tries.
   Seeds of a build of other commits are free.
@@ -2993,7 +3003,7 @@ names everything that is missing. A full run lost elsewhere is named beside the 
   the one run taken as often as a set has runs. A setup that failed, gear that is wrong or that nobody can read, wrong
   rest settings, a crash or a hang, a missing record, or a record that counts other bosses than the lines is "no usable
   result", whether the run was won or lost. The run doesn't start again by itself, and no ruling changes it. A script's
-  error in it is listed and doesn't keep the sets from starting.
+  error in it, or anything else to look at, is named in the first line and doesn't keep the sets from starting.
 
 `--only <round>` plays only the rounds named. The answer needs all of them in one folder, so the rest is played by a
 resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and `rounds-report.json`; its
