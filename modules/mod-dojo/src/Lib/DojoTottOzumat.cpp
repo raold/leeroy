@@ -76,7 +76,7 @@ std::vector<std::string> OzumatWatch::Read(bool fighting, OzumatNow const& now, 
         return End(nowMs);
     if (!open)
     {
-        open.emplace();
+        open = Pull{};  // clang refuses emplace() for a nested type with its own defaults
         open->since = nowMs;
         ++pulls;
     }
