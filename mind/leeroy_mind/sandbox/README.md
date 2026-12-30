@@ -187,7 +187,7 @@ sampling is not seeded, so compare several runs rather than one.
 
 ## Replaying a recorded episode
 
-Every reply prompt the live mind sends is kept in `bakeoff_turn` for 14 days. `sandbox replay`
+Every reply prompt the live mind sends is kept in `bakeoff_turn` for 90 days. `sandbox replay`
 takes one (`--turn`, its id; or `--line`, a member's chat line: the captured turn whose lines
 hold it), rebuilds the episode around it from the live mind.db (read only) and plays it into a
 running sandbox, normally one started with `--fake-llm --online --fast`:

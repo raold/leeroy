@@ -2591,8 +2591,9 @@ included, and the runner holds the realm between runs:
   many), and any other piece above the cap counts in full (`above`). The run's result plays no part, and
   `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
-  was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
-  same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
+  was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since its world ended
+  first is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too; there the run is a
+  harness fault like any other, no try, and its seed does not run again.
 - **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone
   has 65 % mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group
   up. The gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's
@@ -2627,8 +2628,8 @@ included, and the runner holds the realm between runs:
   goes down before the launch, or no launch within 600 s (the plan is stopped) is a fault. So is, in every table, a
   launched run whose record's `result` is `setup_failed` at a `setupStage` in which nobody of the party can be in the
   instance: `spawning_bots`, `provisioning` or `grouping`. The fault is kept in `state.json`, and the seed runs again,
-  on a new boot if the world went down. Two faults in a row stop the sets with the seed left to run, so a systematic
-  fault burns no seeds.
+  after a resume with a reason if the world went down by itself (below). Two faults in a row stop the sets with the seed
+  left to run, so a systematic fault burns no seeds; the first still counts after such a resume, until a run launches.
 - **A setup that failed later is a lost run** (PM, 2026-12-24): it never runs again, and proof mode counts it as lost
   even where the table can't read it. In `teleporting` the tank stands in the instance alone before the others are sent,
   and in `starting` `dc on` is refused while a member is dead, so a death may be why. `monitoring`, `lab`,
@@ -2730,11 +2731,36 @@ included, and the runner holds the realm between runs:
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
-  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
-  and the next boot goes on at the next seed. A world found down between runs is booted again at the next seed. A
+  again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A
   session's native logs are kept when its world stops, even when the stop fails. If the runner died before keeping
   them, `--resume` keeps them before its first boot, but only if that session's boot log still heads `Server.log`
   (otherwise they are another world's, and the session records them as lost).
+- **A world that ends by itself stops the sets** (PM, 2026-12-24), whether under a run, before a launch, between two
+  runs or under one of the runner's commands. The `error` says `the world ended by itself`, with the seed and the path of
+  its last `Server.log`; the report lists it in `world_ended`, and nothing is judged. A crashed run stays lost and a seed
+  that never launched runs again, so no bar gets looser. Only `--resume <run dir> --reason "<why it ended>"` goes on, and
+  every later report keeps the reason; without one, `--resume` and `--judge` refuse. The runner's own stops (proof's, a
+  session's end) are none of these, and neither is Ctrl+C in a world that runs. Ctrl+C after the world is gone, or an
+  error nobody foresaw, hides nothing: the runner looks once more before it closes the session.
+  - **A record without its characters** (PM, 2026-12-30): if the world ends before a run's characters are saved, nobody
+    can read what its group wore. That is a crash and no harness fault: the run stays lost whatever its result, and its
+    seed never runs again. `failed_setups` lists it as a lost run, with the record's result. So is one whose record
+    doesn't name how the group rested. Only a record that names another rest setting than registered is still a harness
+    fault: that proof was saved, so the run says nothing either way and its seed runs again.
+  - **New sets instead of a resume** ask for no reason, since a person starts them. Every report of theirs names each
+    earlier folder of the build whose world ended by itself, with the place and the time (`earlier_ends`; whole in
+    `attempts`).
+  - **A hold of the guard's excuses the end of the attempt it names**, and of no other: its file is read again 10 s
+    after the world is gone (`GUARD_WAIT_S`), and if it names the attempt by then, the end is listed with the reason
+    `held by the guard (<why>)` and the next boot goes on. Once the attempt is over, no hold excuses anything (PM,
+    2026-12-25): the guard ends the runner before it shuts a world down. The run's record is its end, also when the
+    runner finds both in the same look.
+  - **A file that cannot be read** is a `void_error`, and the end stays to be explained unless the mended file names the
+    attempt it was under. If the runner never learned that attempt's plan, no hold explains it later: `--resume`
+    asks for a person's reason then.
+  - **A world that ends while it starts** stops the sets with its own error. The report lists it, and no reason is asked.
+  - **Not seen:** a world that ends after the runner's last look at it or during its own shutdown (no run was in it), and
+    one that ends while no runner is left to look.
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
   `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
   `MaxPlayerLevel`. `--only A`
