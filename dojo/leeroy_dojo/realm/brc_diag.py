@@ -1546,16 +1546,21 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     report = dict(_blank(state, out), preflight=checked.preflight)
     sessions = Sessions(layout, out, state, LABEL, log)
 
-    def where(when: str) -> dict:
-        return dict(when=when.format(f"{part.label} seed {seed}"), set=part.name, seed=seed,
-                    plan=plan if attempt else None)
+    def where(when: str) -> tuple[dict, bool]:
+        """Where the run is, and whether its try is under way: its record ends it, as in the sets."""
+        under_way = attempt and (plan is None or sets.find_record(layout, plan) is None)
+        return dict(when=(when if under_way else "after {}").format(f"{part.label} seed {seed}"), set=part.name,
+                    seed=seed, plan=plan if under_way else None), under_way
+
+    def keep_count() -> None:
+        if 0 < faults_in_row < sets.FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
+            state["faults_in_row"] = faults_in_row
 
     def by_itself(when: str) -> None:
         """The world is gone, and the runner did not stop it: the sets' own rule."""
         log(f"{LABEL}: the world went down")
-        if 0 < faults_in_row < sets.FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
-            state["faults_in_row"] = faults_in_row
-        sessions.by_itself(where(when), attempt)
+        keep_count()
+        sessions.by_itself(*where(when))
 
     def keep_not_noted() -> None:
         """A plan the guard held before the runner noted goes to the faults, as in the sets. Known by name, it excuses
@@ -1663,24 +1668,32 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     except sets.VoidsUnread as error:
         report.update(error=str(error), paused=None)
         if sessions.up and not world.running(layout):  # the file says nothing of that
-            end = sessions.note_end(where("at {}" if attempt else "after {}"))
+            keep_count()
+            end = sessions.note_end(where("at {}")[0])
             report["error"] = f"{sets._ended_text(end)} ({error})"
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
         if isinstance(error, world.StartExited):  # no try was in it
-            sessions.note_end(where("while it started for {}"), reason="it never came up; no reason asked")
+            sessions.note_end(where("while it started for {}")[0], reason="it never came up; no reason asked")
         if state["runs"] and state["runs"][-1].get("pending") and not world.running(layout):
             state["runs"][-1]["gone"] = True
         if sessions.up and not world.running(layout):  # it died under one of the runner's commands
             try:
-                by_itself("at {}" if attempt else "after {}")
+                by_itself("at {}")
             except sets.WorldEnded as ended:
                 report["error"] = f"{ended} ({report['error']})"
             except sets.VoidsUnread as unread:
                 report["error"] = f"{sets._ended_text(sets._no_reason_yet(state))} ({report['error']}; {unread})"
     finally:
         try:
-            sessions.end()
+            try:
+                # Ctrl+C never takes the world along (it is in a process group of its own), and an error may be named
+                # nowhere above: look once more, or its end is hidden.
+                if sessions.up and not world.running(layout):
+                    keep_count()
+                    sessions.note_end(where("at {}")[0])
+            finally:
+                sessions.end()
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         report.update(finished=False, left=[part.name for part in parts], sessions=len(state["sessions"]),

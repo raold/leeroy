@@ -2855,9 +2855,10 @@ counts on after the resume: two such plans in a row stop the diagnosis.
 `--report` shows an end that nobody has explained yet and returns 1 for it, but asks for no reason.
 
 The rest is the sets' own rule too: only a hold of the guard's that names the try the world ended under excuses it, and
-the end is listed with that reason; a world that ends while it starts is listed and needs none. Not seen is an end after
-the runner's last look, as in a crash that is still writing its dump, or with no runner left: such a try reads as cut
-off before its result.
+the end is listed with that reason; a try whose record is there is over, also when both come in the same look. Ctrl+C
+after the world is gone hides no end. A world that ends while it starts is listed and needs no reason. Not seen is an
+end after the runner's last look, as in a crash that is still writing its dump, or with no runner left: such a try reads
+as cut off before its result.
 
 For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none

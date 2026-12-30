@@ -2628,14 +2628,15 @@ class SessionTest(unittest.TestCase):
             report = self.diag(only=("karsh",))
         self.assertEqual((report["error"], report.get("world_ended")), ("it did not start", None))
 
-    def test_ctrl_c_is_no_crash_though_it_takes_the_world_along(self):
+    def test_ctrl_c_before_a_plan_is_known_hides_no_end(self):
+        """This turns round what stood here until 2026-12-30, that Ctrl+C beside a dead world is no crash."""
         def stopped(*_, **__):
             self.running = False
             raise KeyboardInterrupt
         with patch.object(sets, "run_one", side_effect=stopped), self.assertRaises(KeyboardInterrupt):
             self.diag(only=("karsh",))
         [out] = (self.root / "data/runs").iterdir()
-        self.assertNotIn("world_ended", brc_diag._state(out))
+        self.assertEqual(self.ends(brc_diag._state(out)), [("at Karsh seed 1", None)])
 
     def test_a_command_that_fails_ends_the_session_with_its_error(self):
         self.realm.lost = {".dc test plan start brc-karsh": 1}
