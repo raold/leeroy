@@ -367,9 +367,9 @@ class SessionTest(Base):
                 self.assertEqual(self.ran()[-1], ("brc", 47))
                 self.doCleanups()
 
-    def test_wins_that_a_ruling_could_still_turn_into_a_stop_do_not_open_the_sets(self):
+    def test_enough_wins_do_not_open_the_sets_while_a_harness_fault_or_a_reset_waits_for_a_person(self):
         self.realm.plays.update({("brc", 40): "noend", ("brc", 41): "wipe"})
-        self.assertEqual(self.play()["may_start"], "yes")
+        self.assertEqual(self.play()["because"], ["Rom'ogg: the sets may start, to rule on: seed 40"])
         self.doCleanups()
         self.setUp()
         self.realm.plays.update({("brc", 36): "reset", ("brc", 41): "reset"})
@@ -439,12 +439,13 @@ class SessionTest(Base):
         self.assertIn("the same fault 1", self.round(report, "romogg")["ended"] or "")
         self.assertEqual((report["may_start"], report["left"]), ("no", []))
         self.assertEqual([why for why in report["because"] if "Rom'ogg" in why],
-                         ["Rom'ogg stopped: its first two tries ended in the same fault 1 (stall), to the PM"])
+                         ["Rom'ogg stopped: its first two tries ended in the same fault 1 (no path), to the PM"])
 
     def test_what_stops_rom_ogg_counts_over_both_his_rounds(self):
         """PM, 2026-12-30: two disturbed tries stop the boss, not the round; and seed 32 comes right after seed 5."""
         for play, seeds, ran, why in (("trash", (3, 33), (32, 33), r"two disturbed tries \(seeds 3, 33: "),
-                                      ("abort", (5, 32), (32,), r"two harness faults in a row \(seeds 5 and 32\)")):
+                                      ("abort", (5, 32), (32,), r"two harness faults in a row \(seeds 5 and 32\)"),
+                                      ("stall", (32, 33), (32, 33), r"its first two tries ended in the same fault 1 ")):
             with self.subTest(play=play):
                 self.setUp()
                 self.realm.plays.update({("brc", seed): play for seed in seeds})
@@ -533,9 +534,12 @@ class SessionTest(Base):
         self.realm.plays[("brc-corla", 1)] = "crash"
         report = self.play(resume=self.play()["out"], reason="a loose cable")
         self.assertEqual((self.round(report, "corla")["wins"], report["left"]), (3, []))
+        crash = "Corla seed 1: the server went down, to the PM"
         self.assertEqual((report["may_start"], report["because"]),
-                         ("no", ["Corla seed 1: the server went down, to the PM"]))
-        self.assertEqual(brc_rounds.reread(report["out"])["may_start"], "no")
+                         ("no", ["Corla: three wins, to rule on: seed 1", crash]))
+        for ruling in ("none", "lost"):
+            ruled = self.rules(report, "corla", (1,), ruling)
+            self.assertEqual((ruled["may_start"], ruled["because"]), ("no", [crash]))
 
     def test_a_hang_under_a_try_goes_to_the_pm_too(self):
         self.realm.plays[("brc-corla", 1)] = "wipe"
@@ -544,10 +548,16 @@ class SessionTest(Base):
         self.assertEqual((report["may_start"], report["because"]),
                          ("no", ["Corla seed 1: the server stopped answering, to the PM"]))
 
-    def test_any_other_fault_is_named_in_the_first_line_and_keeps_nothing(self):
+    def test_any_other_fault_is_named_in_the_first_line_and_keeps_nothing_once_ruled(self):
         self.realm.plays.update({("brc", 4): "stall", ("brc-corla", 2): "stall", ("brc-beauty", 42): "script"})
         self.realm.script = True
         report = self.play()
+        self.assertEqual((report["may_start"], len(report["because"])), ("no", 3))  # each waits for a person
+        plans = {(t["seed"], t["plan"]) for name in ("romogg-readings", "corla", "beauty")
+                 for t in self.round(report, name)["tries"] if t["open"]}
+        self.write(report, "rulings.json", [dict(plan=plan, seed=seed, ruling="none", reason="read", by="PM")
+                                            for seed, plan in plans])
+        report = brc_rounds.reread(report["out"])
         self.assertEqual((report["may_start"], report["because"]), ("yes", []))
         self.assertIn("fault 1: Rom'ogg, readings, seed 4; fault 1: Corla, seed 2; a script's error: Beauty, seed 42; "
                       "a script's error: the full run, seed 47", brc_rounds.text(report).splitlines()[0])
@@ -633,12 +643,12 @@ class SessionTest(Base):
     def test_a_resume_that_plays_more_seeds_again_has_to_name_what_changed_too(self):
         """Its reason stood beside them as if it were one: "the owner has left" (#878's review)."""
         self.source = dict(revisions="a", configs={"a.conf": "old"})
-        self.diag(only=("beauty",))
+        self.diag(only=("corla",))
         self.source = dict(revisions="a", configs={"a.conf": "new"})
-        out = self.play(only=("corla",))["out"]
-        self.refused("which names what changed: a.conf$", resume=out, only=("beauty",), reason="the owner has left")
-        again = self.play(resume=out, only=("beauty",), reason="the owner has left; the mana value in A.CONF was wrong")
-        self.assertEqual([p["what"] for p in again["played_before"]], ["Beauty, seeds 42, 43, 44"])
+        out = self.play(only=("beauty",))["out"]
+        self.refused("which names what changed: a.conf$", resume=out, only=("corla",), reason="the owner has left")
+        again = self.play(resume=out, only=("corla",), reason="the owner has left; the mana value in A.CONF was wrong")
+        self.assertEqual([p["what"] for p in again["played_before"]], ["Corla, seeds 1, 2, 3, 4, 5"])
 
     def replay(self, *lost, source=({"a.conf": "old"}, {"a.conf": "new"}), **kw):
         """Corla's round on a configuration that lost these seeds, then every round on another one."""
