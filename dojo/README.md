@@ -1743,6 +1743,10 @@ What the stimuli build on:
   to read after it, and a reset that did not complete in 45 s (Obsidius gone at his evade, back, and in no fight) ends
   `obsidius_not_back` with a failing line, since the second pull would read the first fight; the second pull's and
   restart's readings are lines engaged or not.
+  The fixture is healed while it waits to pull. One found dead before its pull was read ends the stimulus as
+  `fixture_died by=<entry> spell=<id> at_ms=<ms>` with no line, unless the killer says more: Obsidius or one of his
+  shadows (40817) reads as his fight begun (`engaged=1`; before the wipe, as the wipe itself), and one of his wardens
+  (40017), after the wipe or the restart and with Obsidius not attackable, as him locked again (both 0).
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
@@ -1769,6 +1773,10 @@ What the stimuli build on:
     she stands about 50 yd from a grid line;
   - Lucky is a watcher: he wanders 5 yd about his post, and his aggro range plus the 8 yd margin keeps the fixture
     quiet until the pull, which is why the rings reach 40 yd.
+
+  A fixture found dead before the pull was read ends `fixture_died` as above, with no line. From the first pull on, a
+  kill by Lucky (40008), Spot (40011), Buster (40013) or Runty (40015) reads as that pull answered, and one by Beauty
+  (39700) as Beauty in.
 
   The first pull ends with the fixture killed, Lucky goes home, the fixture
   is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line

@@ -178,9 +178,23 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
 }
 
-DeathReads ReadDeath(Kind /*kind*/, bool /*tested*/, bool /*attackable*/, Dungeon::FixtureDeath const& /*death*/)
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, Dungeon::FixtureDeath const& death)
 {
-    return DeathReads::Nothing;
+    switch (kind)
+    {
+        case Kind::Wipe:
+        case Kind::Restart:
+            if (Dungeon::KilledBy(death, ObsidiusOwn))
+                return DeathReads::Fought;
+            return tested && !attackable && Dungeon::KilledBy(death, ObsidiusWardens) ? DeathReads::Locked
+                                                                                      : DeathReads::Nothing;
+        case Kind::Puppy:
+            if (!tested || !Dungeon::KilledBy(death, BeautyOwn))
+                return DeathReads::Nothing;
+            return death.by == BeautyEntry ? DeathReads::BeautyCame : DeathReads::Answered;
+        default:
+            return DeathReads::Nothing;
+    }
 }
 
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
