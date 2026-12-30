@@ -102,6 +102,7 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
 Playerbots.BrcSkullcrackerDefenses

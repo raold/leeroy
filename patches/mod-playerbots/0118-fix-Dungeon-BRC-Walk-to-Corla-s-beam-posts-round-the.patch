@@ -1,0 +1,193 @@
+From 52b8cb6d003268c80d419a9640fe3680ba707e02 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:15:19 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Walk to Corla's beam posts round the ramp
+
+In the dojo bots called to a beam post stood still on the ramp above
+Corla's floor, one until 76 s into the fight, while the beam fed a zealot.
+MoveToSpot walks only to where a straight line on the navmesh ends. From
+the ramp above its foot that line to the west post ends at the ramp's edge,
+so this is most likely why they stood.
+
+A bot that no straight line takes to its post now asks the navmesh for a
+way. If that way is whole, keeps out of lava and ends at the post on its
+floor, the move is ordered to the post itself, and the core walks round the
+corner. Without such a way, and wherever the straight line reaches the
+post, the bot walks as before.
+
+brc_beam_way logs each such order. Playerbots.BrcBeamPath = 0 turns it off.
+---
+ conf/playerbots.conf.dist          |  4 ++++
+ src/Ai/Dungeon/BRC/BRCActions.cpp  | 14 ++++++++++-
+ src/Ai/Dungeon/BRC/BRCRules.h      |  6 +++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 37 ++++++++++++++++++++++--------
+ src/Ai/Dungeon/BRC/BRCTriggers.h   |  3 +++
+ src/PlayerbotAIConfig.cpp          |  1 +
+ src/PlayerbotAIConfig.h            |  1 +
+ 7 files changed, 56 insertions(+), 10 deletions(-)
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index d3e9e14bb04bbaccb7624b74a2276a8205991dfe..065e41ec1b0722fa46d327f201209029f0cd5b51 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -555,6 +555,10 @@ Playerbots.BrcSpareKneelingZealots = 1
+ # 0 turns this off. Default: 1.
+ Playerbots.BrcSkullcrackerDefenses = 1
+ 
++# Blackrock Caverns, Corla: a bot that no straight line takes to its beam post, as from the ramp above her floor, walks
++# there round the corner. 0 sends it to where the straight line ends, where it stands still. Default: 1.
++Playerbots.BrcBeamPath = 1
++
+ # Opt-in Malygos drake positioning/rotation and human-led Flame Leviathan vehicles.
+ # Uses normal boarding and spell costs; never moves the human or skips a boss.
+ Playerbots.RaidVehicleSupport = 0
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index 8f1cd44c56dd049c9a3293d1306af50d30aa6e73..4bf774f2bd04b0d70584244fbdb309e645f8890a 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -196,7 +196,19 @@ bool BrcSkullcrackerDefenseAction::Execute(Event /*event*/)
+ bool BrcCorlaBeamAction::Execute(Event /*event*/)
+ {
+     Position to;
+-    return BrcBeamMove(bot, to) && MoveToSpot(to);
++    if (!BrcBeamMove(bot, to))
++        return false;
++    // Patch 0118: MoveToSpot walks to where a straight line ends. From the ramp above her floor that is the ramp's edge
++    // for the west post, and there the bot stood. The move is ordered to the post itself, so the core walks the navmesh.
++    float yards = 0.0f;
++    if (!BrcBeamWay(bot, to, yards))
++        return MoveToSpot(to);
++    if (!MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false, true,
++                MovementPriority::MOVEMENT_COMBAT))
++        return false;
++    LOG_INFO("playerbots", "brc_beam_way instance={} bot={} yd={:.1f} way_yd={:.1f}", bot->GetInstanceId(),
++             bot->GetGUID().GetCounter(), bot->GetExactDist2d(to), yards);
++    return true;
+ }
+ 
+ bool BrcLeaveZealotAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index c8f97925f543b82456fce8e71abbfdbbbb888139..7616c4d40fcdd27cdef5d946580092fe628012b4 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -414,6 +414,12 @@ inline bool Level(float from, float floor, float endZ)
+     return std::fabs(floor - from) <= ESCAPE_CLIMB && std::fabs(endZ - floor) <= ESCAPE_END_HEIGHT;
+ }
+ 
++// Patch 0118. The way to a spot is whole, clear of lava and slime, and ends at the spot on its floor.
++inline bool LeadsTo(EscapePath const& way, Point spot)
++{
++    return way.normal && !way.hazard && way.level && Reaches(spot, way.end);
++}
++
+ // The candidate chosen (an index, or -1 when no path was valid), its floor and its way's yards, with how many were
+ // tried, how many were valid, and why the others were refused: each under its first reason.
+ struct EscapeChoice
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 21c7bad0ef9d0f4b1521358279c5eced87729955..a956146a7ace18aa9d2a52a63b84d616abe9656e 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -575,15 +575,11 @@ bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)
+            (liquid.Status & (LIQUID_MAP_WATER_WALK | LIQUID_MAP_IN_WATER | LIQUID_MAP_UNDER_WATER));
+ }
+ 
+-// The bot's way to a candidate on the floor there, as the navmesh gives it. The floor is read from a climb above the
+-// bot (UpdateAllowedPositionZ only clamps, so it misses a floor up a ramp), through the map itself: the bot's
+-// GetMapHeight would look from its own height above that. The generator is cleared first: it keeps its last corridor
+-// and would splice this path onto the last candidate's. A path it refuses (no floor found) is none: its Clear keeps the
+-// last path's type and end.
+-BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)
++// The bot's way to a spot on the floor given, as the navmesh gives it; its level is measured from the height `from`. The
++// generator is cleared first: it keeps its last corridor and would splice this path onto the last one's. A path it
++// refuses (no floor found) is none: its Clear keeps the last path's type and end.
++BrcRules::EscapePath WayOnFloor(Player* bot, PathGenerator& path, BrcRules::Point spot, float floor, float from)
+ {
+-    float const floor =
+-        bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, bot->GetPositionZ() + BrcRules::ESCAPE_CLIMB);
+     path.Clear();
+     if (!path.CalculatePath(spot.x, spot.y, floor))
+         return BrcRules::EscapePath{ false, spot, false, 0.0f, false, floor };
+@@ -592,7 +588,7 @@ BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point sp
+         PATHFIND_INCOMPLETE | PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_SHORT | PATHFIND_NOT_USING_PATH;
+     G3D::Vector3 const& end = path.GetActualEndPosition();
+     bool const whole = (type & PATHFIND_NORMAL) && !(type & broken);
+-    bool const level = BrcRules::Level(bot->GetPositionZ(), floor, end.z);
++    bool const level = BrcRules::Level(from, floor, end.z);
+     BrcRules::EscapePath way{ whole, { end.x, end.y }, false, path.getPathLength(), level, floor };
+     for (G3D::Vector3 const& point : path.GetPath())
+         if (InLavaOrSlime(bot, point))
+@@ -603,6 +599,16 @@ BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point sp
+     return way;
+ }
+ 
++// The bot's way to a candidate on the floor there. The floor is read from a climb above the bot (UpdateAllowedPositionZ
++// only clamps, so it misses a floor up a ramp), through the map itself: the bot's GetMapHeight would look from its own
++// height above that.
++BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)
++{
++    float const floor =
++        bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, bot->GetPositionZ() + BrcRules::ESCAPE_CLIMB);
++    return WayOnFloor(bot, path, spot, floor, bot->GetPositionZ());
++}
++
+ // One search: the candidates nearest first, at most 64 paths (48 with patch 0109 off), logged with its time, the
+ // refusals by reason, the spot it chose, and what the shortest way would have cost.
+ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+@@ -708,6 +714,19 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
+ }
+ }  // namespace
+ 
++// The spot's own height is its floor: the zealot stands on it. The bot's height, up on the ramp, doesn't count.
++bool BrcBeamWay(Player* bot, Position const& to, float& yards)
++{
++    BrcRules::Point const spot = PointOf(to);
++    Position straight;
++    if (!sPlayerbotAIConfig.BrcBeamPath || FreeSpot(bot, spot, to.GetPositionZ(), straight))
++        return false;
++    PathGenerator path(bot);
++    BrcRules::EscapePath const way = WayOnFloor(bot, path, spot, to.GetPositionZ(), to.GetPositionZ());
++    yards = way.length;
++    return BrcRules::LeadsTo(way, spot);
++}
++
+ void BrcSkullcrackerCastStarts(Creature* romogg)
+ {
+     BrcRules::Caster const caster = CasterOf(romogg);
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index d3faa7727ce097cd77b3fb611c4f6764927f6f48..9b5a6612ab6fc3d7d9ea3ff90b2a6feced1841f4 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -97,6 +97,9 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
+ // Patch 0112. Corla: the unit is one of her zealots that still kneels, going by the entry it has now, and the switch is
+ // on. Such a zealot takes 1% of any damage and fights nobody.
+ bool BrcOnKneelingZealot(Player* bot, Unit* target);
++// Patch 0118. Corla: whether the bot has to walk round a corner to its spot: no straight line ends there, but the
++// navmesh has a whole way. yards: that way's length.
++bool BrcBeamWay(Player* bot, Position const& to, float& yards);
+ // Patch 0115. What the bot uses against The Skullcracker, on whom, and which way it faces for a leap. Spell 0: none.
+ // How far out the target is and whether it is rooted are read here: an immunity takes the root off as it lands.
+ struct BrcDefensePlan
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 989f1dbb11e82e1799946194cb902efd68a7fa5a..72e83bb7f0327fb20d394a98ac1d96ae90f6fe4c 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -345,6 +345,7 @@ bool PlayerbotAIConfig::Initialize()
+     BrcSkullcrackerQuickestWay = SwitchOption("Playerbots.BrcSkullcrackerQuickestWay", true);
+     BrcSpareKneelingZealots = SwitchOption("Playerbots.BrcSpareKneelingZealots", true);
+     BrcSkullcrackerDefenses = SwitchOption("Playerbots.BrcSkullcrackerDefenses", true);
++    BrcBeamPath = SwitchOption("Playerbots.BrcBeamPath", true);
+     RaidVehicleSupport = SwitchOption("Playerbots.RaidVehicleSupport", false);
+     LichKingMechanics = SwitchOption("Playerbots.LichKingMechanics", false);
+ 
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 08cb6fd56c03159f13b91851675ef2fa76ce9a31..a9643071160b8e5be5b45014ba7aaaffd23d187a 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -119,6 +119,7 @@ public:
+     bool BrcSkullcrackerQuickestWay;
+     bool BrcSpareKneelingZealots;
+     bool BrcSkullcrackerDefenses;
++    bool BrcBeamPath;
+     bool RaidVehicleSupport;
+     bool LichKingMechanics;
+     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;

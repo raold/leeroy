@@ -371,6 +371,8 @@ public:
     using BrcMovementAction::BrcMovementAction;
     bool Execute(Event event);
 };
+#include "BrcWayOnFloor.inc"
+#include "BrcBeamWay.inc"
 #include "BrcMoveToSpot.inc"
 #include "BrcCorlaBeamExecute.inc"
 
