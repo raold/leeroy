@@ -93,6 +93,7 @@ START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
+GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
 FAULTS_IN_ROW = 2  # plans in a row that never set up a run stop the sets: a systematic fault burns no seeds
 SETUP_FAILED = "setup_failed"  # dungeon-clear's result for a run that ended before its party stood ready (FailSetup)
 # Its stages (DcTestRunJob::StageName), and whether a setup that fails there is a setup fault (PM 2026-12-24): only
@@ -353,6 +354,10 @@ class VoidsUnread(world.WorldError):
     """A guard-void.json that leaves open which attempts were held: any of the run's results may be void."""
 
 
+class WorldEnded(world.WorldError):
+    """The world ended by itself: no stop of the runner's, and no hold of the guard's."""
+
+
 class StimHeld(world.WorldError):
     """The build's last stimulus run is void, or nobody can tell which was the last: no older one stands in, so there
     are none until the stimuli have run again."""
@@ -447,6 +452,43 @@ def _take_voids(out: Path, state: dict) -> list[dict]:
         state["voids"] = taken + runs_held
         state.pop("stopped_early", None)
     return new
+
+
+def _ended_text(end: dict) -> str:
+    return f"the world ended by itself {end['when']}; its last log: {end['log']}"
+
+
+def _guard_held(state: dict, end: dict, void: dict) -> None:
+    """The guard held the attempt the world ended under: that is the end's reason, and no person has to write one (PM,
+    2026-12-25). Nor does the count of faults go on over a resume: these sets did not stop."""
+    end["reason"] = f"held by the guard ({void['void']})"
+    state.pop("faults_in_row", None)
+
+
+def _no_reason_yet(state: dict) -> dict | None:
+    """The end of a world, by itself, that nothing explains yet; there is never more than one."""
+    return next((end for end in state.get("world_ended", []) if "reason" not in end), None)
+
+
+def _unexplained(out: Path, state: dict) -> dict | None:
+    """That end, unless the guard's file names its attempt by now."""
+    end = _no_reason_yet(state)
+    if end is not None and (void := voids(out).get(end["plan"])):
+        _guard_held(state, end, void)
+        return None
+    return end
+
+
+def _explain(out: Path, state: dict, reason: str | None) -> None:
+    """A run whose world ended by itself goes on only by hand, with why it did in a person's words (PM, 2026-12-24)."""
+    end, reason = _unexplained(out, state), (reason or "").strip()
+    if end is None and reason:
+        raise LayoutError("--reason says why a world ended by itself, and no world of this run ended by itself without "
+                          "one")
+    if end is not None and not reason:
+        raise LayoutError(f"{_ended_text(end)}. Find out why; --resume goes on only with --reason \"...\"")
+    if end is not None:
+        end["reason"] = reason
 
 
 def _voided(state: dict) -> list[dict]:
@@ -629,8 +671,8 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
         if record is not None and (why := setup_fault(record)):
             raise PreLaunch(f"{label}: plan {plan}: {why}", record)
         worn, why = (None, None) if record is None else dressed(layout, spec, record)
-        if why := "; ".join(filter(None, (why, record and rested(table, record)))):
-            raise world.WorldError(f"{label}: plan {plan} counts for nothing: {why}")
+        if why := "; ".join(filter(None, (why, record and rested(table, record)))):  # _settle says what it makes of it
+            raise world.WorldError(f"{label}: plan {plan}: {why}")
         return dict(plan=plan, record=record, gear=worn, manual=manual, crashed=record is None, world_gone=gone)
 
     for _ in range(int(HARD_CAP_S / POLL_S) + 2):
@@ -675,7 +717,10 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
     """A seed cut off before its result (RA dropped, the runner died) is the sample's once its run launched: its record
     if dungeon-clear wrote one, a crashed run otherwise, and it never runs again. One cut off before its launch, or
     whose record is a setup_fault, is a setup fault and runs again. A record that is not the seed's run is a fault,
-    never a run."""
+    never a run. If the session's world ended by itself and nobody can read what the group wore, that end came before
+    its characters were saved: a crash, whatever the run's result (PM, 2026-12-30), or a lost run would get a second
+    chance. Only a record that names another rest setting than registered still makes it a harness fault: that proof
+    was saved."""
     specs = {spec.name: spec for spec in table.specs}
     if (cut := state.get("inflight")) is not None:
         logs = _dc_log(layout) + (out / cut["session"] / "DungeonClear.log",)
@@ -693,6 +738,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             if entry["record"] is None:  # once more before it is called crashed: a crashed seed never runs again
                 entry["record"] = find_record(layout, entry["plan"])
             entry["crashed"] = entry["record"] is None
+            if not (entry["record"] and setup_fault(entry["record"])):
+                state.pop("faults_in_row", None)  # it launched and was set up, whatever it counts as below
             if entry["record"] is None:
                 continue
             spec = specs[entry["set"]]
@@ -700,6 +747,11 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             ruled_out = {}
             if not why:
                 entry["gear"], gear_fault = dressed(layout, spec, entry["record"])
+                unsaved = gear_fault and entry["gear"] is None and any(end["session"] == entry["session"]
+                                                                       for end in state.get("world_ended", []))
+                if unsaved and not rest.names_another(entry["record"], table.rest):
+                    entry.update(crashed=True, unsaved=gear_fault)
+                    continue
                 wrong = {"gear": gear_fault, "settings": rested(table, entry["record"])}
                 why = "; ".join(filter(None, wrong.values()))
                 ruled_out = dict(gear=entry["gear"], settings=rest.measured(entry["record"]),
@@ -1029,7 +1081,8 @@ def _verdicts(report: dict) -> dict:
 def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     """Every stimulus folder of this build and every set folder of it but this run's, oldest first, so that a repeat is
     seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
-    runs, faults, stop and gates, and what of either the guard held (`voids`, no run of the count). A stimulus folder's
+    runs, faults, stop and gates, each world of it that ended by itself, and what of either the guard held (`voids`, no
+    run of the count). A stimulus folder's
     `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()).
     `other_config` marks one of the same commits under another configuration or binary: its passes are none here, its
     failing lines count. Its `unread_lines` are what the stimuli nobody could judge reported, with the `clearing` they
@@ -1048,7 +1101,7 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
         for r in state["runs"]:
             count[r["set"]] += r.get("plan") not in void
         return dict(runs=count, faults=len(state.get("faults") or []),
-                    **{key: state[key] for key in ("partial", "stopped_early") if state.get(key)})
+                    **{key: state[key] for key in ("partial", "stopped_early", "world_ended") if state.get(key)})
 
     def held(folder):
         try:
@@ -1076,10 +1129,19 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     return [dict(folder=name, **said) for name, said in sorted(found.items())]
 
 
+def _earlier_ends(tried: list[dict]) -> dict:
+    """Every world of the other runs in `attempts` that ended by itself, for the head of a report; nothing without one.
+    New sets need no reason for it, since a person starts them (PM, 2026-12-30)."""
+    ends = [dict(folder=a["folder"], **{key: end[key] for key in ("when", "at", "reason") if key in end})
+            for a in tried for end in a.get("world_ended", [])]
+    return dict(earlier_ends=ends) if ends else {}
+
+
 def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = None) -> list[tuple[dict, gates.Run]]:
     """Each run of the state, the void ones too, with its record and its own lines. A void run's record takes its span
-    of the log, so that no other run is given it. A run the harness killed a member in is neither manual nor crashed:
-    the judges call both a run that did not clear."""
+    of the log, so that no other run is given it; so does the record of a run that crashed all the same (`unsaved`), and
+    the judges get that run as any crashed one, without either. A run the harness killed a member in is neither manual
+    nor crashed: the judges call both a run that did not clear."""
     found = []
     for session in state["sessions"]:
         name = session["name"]
@@ -1087,7 +1149,8 @@ def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = 
         recorded = [r for r in mine if r["record"] is not None]
         log = (live or {}).get(name, out / name / "Server.log")
         spans, records = runs.spans(_lines(log), table.tags), [r["record"] for r in recorded]
-        taken = list(zip(recorded, runs.pair(spans, records)))
+        taken = [(r, gates.Run(record=None, lines=[], crashed=True) if r.get("unsaved") and run.record else run)
+                 for r, run in zip(recorded, runs.pair(spans, records))]
         taken += [(r, runs.unrecorded(spans, records)) for r in mine if r["record"] is None]
         for r, run in taken:
             run.manual = r["manual"] and (run.record is not None or run.crashed)
@@ -1175,6 +1238,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     if table.limit:
         report["limit"] = table.limit
     report["attempts"] = attempts(layout, table, out, state["source"])
+    report.update(_earlier_ends(report["attempts"]))
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
     # The first report a judgment finds is the run's for good, saved before the judge can raise, unless it is void.
@@ -1276,9 +1340,10 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
 
 
 def _failed_setups(state: dict) -> list[dict]:
-    """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed;
-    the stage and the reason are dungeon-clear's. A run its group's gear or rest ruled out names its result. One the
-    guard held counts as neither: it is void, with the hold's reason."""
+    """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed,
+    or whose world ended before what its group wore was saved; the stage and the reason are dungeon-clear's. A run its
+    group's gear or rest ruled out names its result, and so does one never saved. One the guard held counts as neither:
+    it is void, with the hold's reason."""
     keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
     return [dict({k: fault[k] for k in keep if k in fault},
                  counted="void" if "void" in fault else
@@ -1286,6 +1351,9 @@ def _failed_setups(state: dict) -> list[dict]:
             for fault in state.get("faults", [])] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
+        dict(set=r["set"], seed=r["seed"], counted="lost run", result=r["record"].get("result"),
+             why=f"its world ended before its characters were saved: {r['unsaved']}")
+        for r in state["runs"] if r.get("unsaved")] + [
         dict(set=r["set"], seed=r["seed"], counted="void", void=r["void"], **failure)
         for r in state.get("voids", []) if (failure := setup_failure(r["record"]))]
 
@@ -1293,6 +1361,8 @@ def _failed_setups(state: dict) -> list[dict]:
 def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
     if state.get("stopped_early"):
         report["stopped_early"] = state["stopped_early"]
+    if state.get("world_ended"):
+        report["world_ended"] = state["world_ended"]
     report["faults"] = len(state.get("faults", []))
     report["failed_setups"] = _failed_setups(state)
     report["gear"] = [dict(set=r["set"], seed=r["seed"], **{k: v for k, v in r["gear"].items() if k != "members"})
@@ -1379,6 +1449,8 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
                   left=_left(table, state), paused=None, void_error=void_error)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
+    if end := _unexplained(out, state):
+        raise LayoutError(f"{_ended_text(end)}. Find out why; then --resume it with --reason \"...\"")
     if report["left"]:
         void = len(_voided(state))
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
@@ -1432,6 +1504,7 @@ class Sessions:
     def __init__(self, layout, out: Path, state: dict, label: str, log):
         self.layout, self.out, self.state, self.label, self.log = layout, out, state, label, log
         self.live: dict | None = None  # the session whose world is up
+        self.up = False  # its world did start: one that never came up has an error of its own
         self.last_plan: str | None = None  # its last plan, to drain before the next one starts
 
     def end(self) -> None:
@@ -1443,7 +1516,39 @@ class Sessions:
             self.live["native_logs"] = offline.retain_runtime_logs(self.layout, self.out / self.live["name"],
                                                                    self.live["started_at"])
             _save(self.out, self.state)
-            self.live, self.last_plan = None, None
+            self.live, self.last_plan, self.up = None, None, False
+
+    def note_end(self, at: dict, **known) -> dict:
+        """Keep the end of the session's world, once, with the time the runner saw it. `at` is where the run was: `when`
+        in words, `set`, `seed`, and `plan`, which is None once that attempt is over, so no hold of it excuses the
+        end."""
+        name, ends = self.live["name"], self.state.setdefault("world_ended", [])
+        if not ends or ends[-1]["session"] != name:
+            ends.append(dict(at, session=name, at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                             log=str(self.out / name / "Server.log"), **known))
+        _save(self.out, self.state)
+        return ends[-1]
+
+    def by_itself(self, at: dict, attempt: bool) -> None:
+        """The world is gone, and the runner did not stop it. If the guard names the attempt it was under, maybe a
+        moment after, the run goes on in a new world; with no plan known, an attempt whose name the run never had. Else
+        it stops here (PM, 2026-12-24), as it does once the attempt is over (`attempt` False): the guard ends the runner
+        before it shuts a world down (PM, 2026-12-25). The end is kept before the guard's file is read: a file nobody
+        can read, or a runner killed in the wait, leaves it to be explained."""
+        end, state = self.note_end(at), self.state
+        if "reason" not in end:
+            time.sleep(GUARD_WAIT_S)
+            held = voids(self.out)
+            if attempt and at["plan"] is None:
+                known = {entry.get("plan") for entry in [*state["runs"], *state.get("voids", []), *state["faults"]]}
+                void = next((void for name, void in held.items() if name not in known), None)
+            else:
+                void = held.get(end["plan"])
+            if void is None:
+                raise WorldEnded(_ended_text(end))
+            _guard_held(state, end, void)
+            _save(self.out, state)
+        self.end()
 
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
@@ -1456,6 +1561,7 @@ class Sessions:
         _save(self.out, self.state)
         try:
             world.start(self.layout, log=self.log)
+            self.up = True
         finally:  # a world that failed to start still leaves its boot log for G1, if it wrote one since it began
             _keep_boot(self.layout, self.out / session["name"], session)
             _save(self.out, self.state)
@@ -1471,7 +1577,7 @@ class Sessions:
                                + ", ".join(f"class {c}: {n}" for c, n in sorted(short.items())))
 
 
-def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=print) -> dict:
+def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reason=None, log=print) -> dict:
     partial = _partial(table, seeds, only)
     _refuse_mode(table, mode, partial)
     if only and (unknown := [name for name in only if name not in {spec.name for spec in table.specs}]):
@@ -1510,9 +1616,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
         state.setdefault("faults", [])
         state.setdefault("inflight", None)
         _recover_logs(layout, out, state)
+        _save(out, state)
+        _explain(out, state, reason)  # a refusal names a log that is there
         _settle(layout, out, state, table)
         _save(out, state)
     else:
+        _explain(None, {}, reason)
         if why := _wait_for_stimuli(layout, table, dict(source=source)):
             raise LayoutError(why)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
@@ -1529,6 +1638,10 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                   void_error=None)
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
+    report.update(_earlier_ends(attempts(layout, table, out, source)))
+    for end in report.get("earlier_ends", []):
+        log(f"{table.label} sets: the world of {end['folder']} ended by itself {end['when']}, {end['at']}: "
+            + end.get("reason", "no reason yet"))
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)
 
     def next_seed():
@@ -1547,6 +1660,21 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             log(f"{table.label} set {void['set']} seed {void['seed']}: plan {void['plan']} is void ({void['void']})")
         if why := _void_stop(state, new):
             raise world.WorldError(why)
+
+    def where(when: str) -> tuple[dict, bool]:
+        """Where the run is, `when` it is under way, and whether it is: its record ends an attempt, also one that comes
+        in the same poll as the end of the world (PM, 2026-12-30)."""
+        under_way = attempt and (plan is None or find_record(layout, plan) is None)
+        return dict(when=(when if under_way else "after {}").format(f"set {spec.name} seed {seed}"), set=spec.name,
+                    seed=seed, plan=plan if under_way else None), under_way
+
+    def keep_count() -> None:
+        if 0 < faults_in_row < FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
+            state["faults_in_row"] = faults_in_row
+
+    def by_itself(when: str) -> None:
+        keep_count()
+        sessions.by_itself(*where(when))
 
     def planned(spec, seed) -> dict:
         return {} if table.variants is None else dict(variant=table.variants(spec, seed))
@@ -1568,32 +1696,36 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             _save(out, state)
             log(f"{label}: cleared the pending force")
 
-    faults_in_row = 0
+    faults_in_row = state.get("faults_in_row", 0)
+    spec = seed = plan = None  # the last attempt; its plan once the runner knows it
+    attempt = False  # it is not over yet
     try:
         while True:
             take_voids()
-            if (at := next_seed()) is None:
-                break
-            spec, seed = at
             if sessions.live is not None and not world.running(layout):
                 log(f"{table.label} sets: the world went down between runs")
-                sessions.end()
+                by_itself("after {}")
+            if (at := next_seed()) is None:
+                break
             if sessions.last_plan is not None:
                 _drain(layout, sessions.last_plan)
             _stop_early(table, out, state,
                         {sessions.live["name"]: Path(layout.logs) / "Server.log"} if sessions.live else None)
-            if spec.name in _held(table, state):
+            if at[0].name in _held(table, state):
                 _save(out, state)
                 log(f"{table.label} sets: " + ", ".join(f"set {name} {_stop_text(stop)}" for name, stop
                                                         in state["stopped_early"].items()) + "; no more runs start")
                 break
+            (spec, seed), plan, attempt = at, None, True
             # A resume has kept the last session's logs by now, before the new stimulus run overwrites them.
             if sessions.live is None and (stopped := _wait_for_stimuli(layout, table, state) or sessions.boot()):
                 report["paused"] = stopped
                 break
             entry: dict = {}
 
-            def started(plan, spec=spec, seed=seed):
+            def started(its_plan, spec=spec, seed=seed):
+                nonlocal plan
+                plan = its_plan
                 state["inflight"] = dict(set=spec.name, seed=seed, session=sessions.live["name"], plan=plan,
                                          **planned(spec, seed))
                 _save(out, state)
@@ -1602,6 +1734,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                 entry.update(state["inflight"], run=run, record=None, manual=False, crashed=False, pending=True)
                 state["inflight"] = None
                 state["runs"].append(entry)
+                state.pop("faults_in_row", None)
                 _save(out, state)
 
             def stopping(plan, entry=entry):
@@ -1626,6 +1759,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                     faults_in_row += 1
                 log(f"{fault}; a setup fault, the seed runs again")
                 if faults_in_row >= FAULTS_IN_ROW:
+                    if state.pop("faults_in_row", None):  # a person's to lift, and the count begins again
+                        _save(out, state)
                     raise world.WorldError(f"{faults_in_row} plans in a row never launched a run, or never set it up; "
                                            f"the last: {fault}")
                 sessions.last_plan = cut["plan"]
@@ -1634,8 +1769,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
                     if table.variants is not None:  # a new world holds no force
                         kept.setdefault("force", "world down")
                         _save(out, state)
-                    sessions.end()
+                    by_itself("before {} launched")
                     continue
+                attempt = False
                 if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                     report["paused"] = stopped
                     break
@@ -1648,20 +1784,41 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             _save(out, state)
             if gone:
                 log(f"{table.label} set {spec.name} seed {seed}: the world went down under the run")
-                sessions.end()
+                by_itself("under {}")
                 continue
+            attempt = False
             if setup_failure(entry["record"]):  # lost, and its record can't show whether an instance took the force
                 clear_force(spec, seed, entry)
             if stopped := presence.owner_offline(layout, log, label=f"{table.label} sets"):
                 report["paused"] = stopped
                 break
+        if sessions.up and not world.running(layout):  # a pause is no answer to that
+            by_itself("after {}")
     except VoidsUnread as error:  # nothing more starts, and no gate gives a verdict
         report["void_error"] = str(error)
+    except WorldEnded as error:
+        report.update(error=str(error), paused=None)  # a plain resume would be refused
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
+        if isinstance(error, world.StartExited):  # no run was in it
+            sessions.note_end(where("while it started for {}")[0], reason="it never came up; no reason asked")
+        if sessions.up and not world.running(layout):  # it died under one of the runner's commands
+            try:
+                by_itself("at {}")
+            except WorldEnded as ended:
+                report["error"] = f"{ended} ({report['error']})"
+            except VoidsUnread as unread:
+                report["void_error"] = str(unread)
     finally:
         try:
-            sessions.end()
+            try:
+                # A guard's file nobody can read says nothing of a dead world, Ctrl+C never takes one along (it is in a
+                # process group of its own), and an error may be named nowhere above.
+                if sessions.up and not world.running(layout):
+                    keep_count()
+                    sessions.note_end(where("at {}")[0])
+            finally:
+                sessions.end()
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         try:
@@ -1681,7 +1838,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, log=
             report["paused"] = None  # nothing left to pause: the sets are done
         report["sessions"] = len(state["sessions"])
         _counts(table, out, state, report)
-        if not report["left"] and "error" not in report:
+        if not report["left"] and "error" not in report and _no_reason_yet(state) is None:
             try:
                 judge(layout, table, out, state, checked.load_ids, report)
                 _save(out, state)

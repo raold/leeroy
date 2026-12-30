@@ -103,10 +103,37 @@ def test_all_literal_leeroy_boolean_switches_are_catalogued():
 
 def test_every_boolean_switch_the_local_playerbots_patches_add_is_catalogued():
     root = Path(__file__).resolve().parents[3]
-    # A switch is read by GetOption<bool>, or as text through Sota::TacticsOn (an invalid value means off).
-    reader = r'(?:GetOption<bool>|Sota::TacticsOn\(sConfigMgr->GetOption<std::string>)'
+    # A switch is read by SwitchOption, or as text through Sota::TacticsOn (for both an invalid value means off).
+    # GetOption<bool> stays in the patches from before 0117.
+    reader = r'(?:GetOption<bool>|SwitchOption|Sota::TacticsOn\(sConfigMgr->GetOption<std::string>)'
     found = {key for path in (root / "patches/mod-playerbots").glob("*.patch")
              for key in re.findall(rf'^\+.*{reader}\s*\(\s*"(Playerbots\.[A-Za-z0-9_.]+)"',
                                    path.read_text(encoding="utf-8"), re.M)}
     assert "Playerbots.SotaTactics" in found
     assert found <= PLAYERBOTS, sorted(found - PLAYERBOTS)
+
+
+def last_readers(series):
+    """Which function reads each boolean key our patches add, going by the last patch that touches the line."""
+    read = r"(GetOption<bool>|SwitchOption|Sota::TacticsOn\(sConfigMgr->GetOption<std::string>)"
+    readers = {}
+    for path in sorted(series.glob("*.patch")):
+        for reader, key in re.findall(rf'^\+.*\b{read}\s*\(\s*(?:\+\s*)?"(Playerbots\.[A-Za-z0-9_.]+)"',
+                                      path.read_text(encoding="utf-8"), re.M):
+            readers[key] = reader
+    return readers
+
+
+def test_every_switch_of_the_local_playerbots_patches_reads_an_unreadable_value_as_off():
+    # AGENTS.md: an invalid value means off. GetOption<bool> takes its default for one, so a switch of ours goes through
+    # patch 0117's SwitchOption. SotaTactics judges its text itself (patch 0096).
+    series = Path(__file__).resolve().parents[3] / "patches/mod-playerbots"
+    readers = last_readers(series)
+    # What the template offers as 0 or 1 is a switch, however the code reads it.
+    offered = {key for path in series.glob("*.patch")
+               for key in re.findall(r'^\+(Playerbots\.[A-Za-z0-9_.]+)\s*=\s*"?[01]"?\s*$',
+                                     path.read_text(encoding="utf-8"), re.M)}
+    assert len(offered) >= 18
+    assert not sorted(offered - set(readers)), "read these with SwitchOption (PlayerbotAIConfig.cpp)"
+    assert readers.pop("Playerbots.SotaTactics").startswith("Sota::TacticsOn")
+    assert not sorted(key for key, reader in readers.items() if reader != "SwitchOption")
