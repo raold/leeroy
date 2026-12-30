@@ -89,8 +89,8 @@ struct Player;
 struct Map
 {
     float wall = 1000.0f;
-    float shortBy = 0.0f;  // every way ends this much before its spot
-    bool closed = false;   // rock on every side
+    float reach = 1000.0f;  // a ring of rock this far around the bot
+    bool closed = false;    // rock on every side
     int asked = 0;
     bool CheckCollisionAndGetValidCoords(Player const* /*source*/, float fromX, float fromY, float /*fromZ*/, float& x,
                                          float& y, float& z)
@@ -99,11 +99,12 @@ struct Map
         if (std::fabs(z - 75.0f) > 10.0f)
             return false;  // no floor near the height it is asked for
         z = 75.0f;
-        if (shortBy > 0.0f)
+        // Asked again for where it ended, it ends there: MoveToSpot does ask again.
+        float const way = std::hypot(x - fromX, y - fromY);
+        if (way > reach)
         {
-            float const way = std::hypot(x - fromX, y - fromY);
-            x -= (x - fromX) / way * shortBy;
-            y -= (y - fromY) / way * shortBy;
+            x = fromX + (x - fromX) / way * reach;
+            y = fromY + (y - fromY) / way * reach;
         }
         if (closed)
         {
@@ -346,21 +347,21 @@ int main()
     }
     {
         Pull pull;
-        pull.map.shortBy = 0.5f;
+        pull.map.reach = 5.5f;
         check(pull.Decides() && pull.Went(25.5f, 0.0f) && logged.size() == 1 &&
                   logged.front().find("to_yd=8.5 tank_yd=22.5 tried=1") != std::string::npos,
               "a way that ends half a yard short: the line tells of its end, not of the spot");
     }
     // Too far out to go farther: only two spots are left, back past the warlock, each with 0.07 yd more room. Where the
     // way ends short of them there is 0.23 yd less than now.
-    for (float const shortBy : { 0.0f, 0.9f })
+    for (float const reach : { 4.0f, 3.1f })
     {
         Pull pull;
         pull.warlock.at.x = 35.0f;
         pull.hunter.at.x = 40.0f;
-        pull.map.shortBy = shortBy;
+        pull.map.reach = reach;
         bool const went = pull.Decides();
-        if (shortBy == 0.0f)
+        if (reach == 4.0f)
             check(went && pull.action.orders.size() == 1, "a spot with a little more room is taken");
         else
             check(!went && pull.action.orders.empty() && logged.empty() && pull.map.asked == 2,
