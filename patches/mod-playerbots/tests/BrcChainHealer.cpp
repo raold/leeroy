@@ -63,6 +63,13 @@ int main()
         check(!has("starfire") && !has("consecration") && !has("mind sear"),
               "class " + std::to_string(int(healer)) + " leaves out the slow, the aimed and the channelled");
     }
+    // Of a paladin's five, one needs a chain under 20% and one melee reach.
+    for (std::string const always : { "holy shock", "judgement of light" })
+    {
+        std::vector<char const*> const shots = BrcRules::ChainHealerShots(std::uint8_t(ClassId::Paladin));
+        check(std::any_of(shots.begin(), shots.end(), [&always](char const* shot) { return always == shot; }),
+              "a paladin has " + always + " for a chain near full health");
+    }
     for (ClassId other : { ClassId::Warrior, ClassId::Hunter, ClassId::Rogue, ClassId::DeathKnight, ClassId::Mage,
                            ClassId::Warlock })
         check(BrcRules::ChainHealerShots(std::uint8_t(other)).empty(),

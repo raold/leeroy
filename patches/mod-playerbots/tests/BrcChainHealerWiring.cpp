@@ -155,6 +155,7 @@ struct Unit
     Map* map = nullptr;
     uint32 mapId = BRC_MAP_ID;
     Spell* current[CURRENT_MAX_SPELL] = {};
+    std::vector<CurrentSpellTypes> cut;  // the casts cut, whoever cut them
     std::set<Unit*> attackers;
     virtual ~Unit() = default;
 
@@ -171,6 +172,11 @@ struct Unit
     uint32 GetInstanceId() const { return 5; }
     std::set<Unit*> const& getAttackers() const { return attackers; }
     Spell* GetCurrentSpell(CurrentSpellTypes type) const { return current[type]; }
+    void InterruptSpell(CurrentSpellTypes type)
+    {
+        cut.push_back(type);
+        current[type] = nullptr;
+    }
     Spell* FindCurrentSpellBySpellId(uint32 id) const
     {
         for (Spell* spell : current)
@@ -217,15 +223,17 @@ public:
             onCast(name);
         return true;
     }
-    void RequestSpellInterrupt() { ++interrupts; }
+    void RequestSpellInterrupt() { requested = true; }
     void SetNextCheckDelay(uint32 to) { delay = to; }
+    uint32 GetReactDelay() const { return 500; }
+    void YieldThread(Player* /*bot*/, uint32 ms) { delay = std::max(delay, ms); }
 
     std::set<std::string> strategies;
     std::set<std::string> works;
     std::vector<std::string> tried;
     std::function<void(std::string const&)> onCast;
-    int interrupts = 0;
-    uint32 delay = 500;
+    bool requested = false;
+    uint32 delay = 0;
 };
 struct Group;
 struct Player : Unit
@@ -404,11 +412,28 @@ struct Scene
     bool Asks() { return BrcChainHealerTrigger(&healer).IsActive(); }
     bool Acts() { return BrcChainHealerAction(&healer).Execute(Event()); }
     std::vector<std::string>& Tried() { return healer.ai->tried; }
-    // The healer stands in a cast at the chain, one of this patch's.
+    // The healer stands in a cast at the chain and decides nothing until it is through.
     void Casting(Spell& cast)
     {
         cast.m_targets.target = &chain;
         healer.current[CURRENT_GENERIC_SPELL] = &cast;
+        healer.ai->delay = 2500;
+    }
+    // The healer's next update, 50 ms later, as PlayerbotAI::UpdateAI: it waits for its delay, then cuts a cast it was
+    // asked to cut or waits for one, else it decides. Each of these ends in a new delay.
+    bool Decides()
+    {
+        PlayerbotAI& ai = *healer.ai;
+        ai.delay = ai.delay > 50 ? ai.delay - 50 : 0;
+        if (ai.delay)
+            return false;
+        Spell const* spell = healer.current[CURRENT_GENERIC_SPELL];
+        bool const prepares = spell && spell->state == SPELL_STATE_PREPARING;
+        if (prepares && ai.requested)
+            healer.InterruptSpell(CURRENT_GENERIC_SPELL);
+        ai.requested = false;
+        ai.YieldThread(&healer, ai.GetReactDelay());
+        return !prepares;
     }
     void Attack(Unit& member, Unit& by)
     {
@@ -554,41 +579,41 @@ int main()
         s.healer.ai->onCast = [&](std::string const&) { s.Casting(bolt); };
         check(s.Asks() && s.Acts(), "it casts at the chain");
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 0, "a member hurt a little, by nobody that attacks: it goes on");
+        check(s.healer.cut.empty() && !s.Decides(), "a member hurt a little, by nobody that attacks: it goes on");
         s.Attack(s.dealer, s.mob);
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 1 && s.healer.ai->delay == 0,
-              "a mob hits a member: its cast is cut, and it decides in its next update");
+        check(s.healer.cut == std::vector<CurrentSpellTypes>{ CURRENT_GENERIC_SPELL }, "a mob hits a member: cut");
+        check(s.Decides(), "and it decides in its next update, not half a second later");
+        s.Casting(bolt);
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 1, "once");
+        check(s.healer.cut.size() == 1 && !s.Decides(), "once: what stock has it cast next at the chain goes on");
 
         s.dealer.attackers.clear();
-        s.healer.ai->delay = 500;
         check(s.Asks() && s.Acts(), "with the mob gone it casts again");
         s.dealer.healthPct = 69.0f;
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 2 && s.healer.ai->delay == 0, "somebody falls below 70%: cut as well");
+        check(s.healer.cut.size() == 2, "somebody falls below 70%: cut as well");
+        check(s.Decides(), "and it decides in its next update again");
 
         s.dealer.healthPct = 100.0f;
-        s.healer.ai->delay = 500;
         check(s.Asks() && s.Acts(), "and again");
         s.healer.manaPct = 10.0f;
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 2, "low on mana is no reason to throw a cast away");
+        check(s.healer.cut.size() == 2, "low on mana is no reason to throw a cast away");
         s.healer.manaPct = 100.0f;
         s.Attack(s.dealer, s.mob);
         bolt.state = SPELL_STATE_DELAYED;
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 2, "a bolt in the air is through");
+        check(s.healer.cut.size() == 2, "a bolt in the air is through");
         bolt.state = SPELL_STATE_PREPARING;
         Spell heal;
         heal.m_targets.target = &s.dealer;
         s.healer.current[CURRENT_GENERIC_SPELL] = &heal;
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 2, "a heal is never cut");
+        check(s.healer.cut.size() == 2, "a heal is never cut");
         s.healer.current[CURRENT_GENERIC_SPELL] = nullptr;
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 2, "nor is there anything to cut without a cast");
+        check(s.healer.cut.size() == 2, "nor is there anything to cut without a cast");
     }
     {
         Scene s(ClassId::Shaman);
@@ -597,7 +622,8 @@ int main()
         check(!s.Asks(), "a mob on a member");
         s.Casting(bolt);
         s.Hurt(s.dealer);
-        check(s.healer.ai->interrupts == 0, "what stock casts at the chain by its own rule isn't cut");
+        check(s.healer.cut.empty() && s.healer.ai->delay == 2500 && !s.Decides(),
+              "what stock casts at the chain by its own rule isn't cut");
     }
     {
         Scene s(ClassId::Shaman);
@@ -609,16 +635,16 @@ int main()
         s.dealer.mapId = 0;
         s.Hurt(s.dealer);
         s.Hurt(s.mob);
-        check(s.healer.ai->interrupts == 0, "only a player of this dungeon counts");
+        check(s.healer.cut.empty() && s.healer.ai->delay == 2500, "only a player of this dungeon counts");
         s.dealer.mapId = BRC_MAP_ID;
         PlayerbotAI* const ai = s.healer.ai;
         s.healer.ai = nullptr;
         s.Hurt(s.dealer);
         s.healer.ai = ai;
-        check(ai->interrupts == 0, "a player that heals decides for itself");
+        check(s.healer.cut.empty() && ai->delay == 2500, "a player that heals decides for itself");
         s.dealer.group = nullptr;
         s.Hurt(s.dealer);
-        check(ai->interrupts == 0, "and one without a group has no healer");
+        check(s.healer.cut.empty() && ai->delay == 2500, "and one without a group has no healer");
     }
     // The line: one for each healer at each blow, the switch on or off.
     {
