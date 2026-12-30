@@ -149,6 +149,33 @@ std::uint64_t Killer(std::uint64_t lootRecipient, std::vector<std::uint64_t> con
 // One figment for each living member.
 std::uint32_t FigmentCount(std::vector<bool> const& membersAlive);
 
+// One Bounds of Reality and its figments. The spell (117665) is channeled, so its aura goes up in the Sha's update after
+// the cast, while its figments are made in the cast's own call: they can all be dead before the aura is there. AuraUp()
+// and FigmentDied() say whether the Bounds end now, by their figments. AuraGone() ends them with their aura, and says
+// whether they were still open: then it ran out, or something took it off.
+class BoundsWave
+{
+public:
+    // The cast, with the figments it makes. Their number is Generation() from here on.
+    void Begin(std::uint32_t figmentsMade);
+    bool AuraUp();
+    // One left from an earlier Bounds counts for nothing.
+    bool FigmentDied(std::uint32_t generation);
+    bool AuraGone();
+    // The Sha died or evaded. The generation goes on, so no figment of an earlier pull shares the next one's.
+    void Clear();
+    std::uint32_t Generation() const;
+
+private:
+    bool EndsNow();
+
+    std::uint32_t current = 0;
+    std::uint32_t made = 0;
+    std::uint32_t dead = 0;
+    bool open = false;
+    bool up = false;
+};
+
 // Finding 11's floors: the wading pool at 174.16-174.17, the lower pool at 170.19-170.21, the dry walkway at 174.698.
 // Wash Away spares anyone above the wading pool.
 bool OutOfPool(float z);

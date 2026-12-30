@@ -960,14 +960,13 @@ index 0000000..d9ff549
 +    EXPECT_FALSE(DcFinalHold::HeldClear(true, 0b1111, 0u));
 +}
 diff --git a/t/TestTestRunVerdict.cpp b/t/TestTestRunVerdict.cpp
-index 65d1116..77cd4da 100644
+index 65d1116..8f38850 100644
 --- a/t/TestTestRunVerdict.cpp
 +++ b/t/TestTestRunVerdict.cpp
-@@ -454,3 +454,62 @@ TEST(DcTestRunVerdictTest, LongEventWithSequenceBumpsNeverTripsNoProgress)
-         ASSERT_EQ(Classify(o, l), Verdict::Continue) << "t=" << t;
-     }
+@@ -392,6 +392,65 @@ TEST(DcTestRunVerdictTest, ZeroGraceExpiresOnTheFirstHold)
+     EXPECT_TRUE(g.Expired(0));
  }
-+
+ 
 +// ---- dc 0020's held clear (The Stonecore's test runs, the PM's ruling on #737 r1 M2) ----
 +
 +// Once its final hold began, a test run is cleared: the death bailout's disable, whatever its reason, and every
@@ -1026,3 +1025,7 @@ index 65d1116..77cd4da 100644
 +    wiped.wipedForMs = DefaultLimits().wipeGraceMs;
 +    EXPECT_EQ(Classify(wiped, DefaultLimits()), Verdict::FailPartyWiped);
 +}
++
+ // ---- no-progress clock with the event progress sequence --------------------------
+ 
+ TEST(DcTestRunVerdictTest, EventSequenceChangeResetsNoProgress)
