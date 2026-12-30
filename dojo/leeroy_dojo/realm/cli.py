@@ -423,6 +423,18 @@ def run(args: argparse.Namespace) -> int:
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
+        elif command == "brc-rounds":
+            from . import brc_diag, brc_rounds
+            if args.report:
+                if args.only or args.reason:
+                    raise LayoutError("--report reads the whole folder again: it takes no --only and no --reason")
+                report = brc_rounds.reread(args.report)
+            else:
+                report = brc_rounds.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
+                                        reason=args.reason)
+            print(brc_rounds.text(report), end="")
+            asked = set(args.only or brc_rounds.NAMES) & set(report["left"])
+            return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))

@@ -141,6 +141,11 @@ class PuppiesTest(unittest.TestCase):
         self.assertIn("two disturbed tries (seeds 42, 44: one alive; one alive)", brc_rounds.ended(part("beauty"), tries) or "")
         self.assertEqual(brc_diag.counts(tries), (1, 0))
 
+    def test_a_loss_with_a_named_mob_beside_her_puppy_counts_as_neither(self):
+        t = Try(42, pull="lost", spoiled="one alive", named=[dict(entry=39994, spawn=5400120)])
+        self.assertEqual((t.counted, t.disturbed, brc_diag.verdict(t)), (None, True, "disturbed"))
+        self.assertEqual(brc_diag.verdict(Try(42, pull="lost", spoiled="one alive")), "lost pull, disturbed")
+
     def test_the_diagnosis_reads_her_as_before(self):
         self.assertEqual(self.read(ONE_LEFT, start="other").counted, "kill")
 
@@ -152,6 +157,7 @@ class Realm(diag.FakeRealm):
     def __init__(self, test):
         super().__init__(test)
         self.rooms, self.lost_at, self.extra, self.took = {}, None, [], 1800
+        self.engaged, self.counted = True, None  # the boss he lost at was pulled; the record's own number of the dead
         self.plays[("brc", 47)] = "hang"
 
     def tick(self):
@@ -165,9 +171,10 @@ class Realm(diag.FakeRealm):
             bosses, i = list(brc.BOSSES), p["instance"]
             dead = bosses[:bosses.index(self.lost_at)] if self.lost_at else bosses
             self.test.log("Server.log", *(line.replace("dojo_brc_pool ", f"dojo_brc_pool instance={i} ") for line in judged.POOLS),
-                          *judged.lines(mech=False, pools=(), wipes=(self.lost_at,) if self.lost_at else (),
+                          *judged.lines(mech=False, pools=(), wipes=(self.lost_at,) if self.lost_at and self.engaged else (),
                                         skip=set(bosses) - set(dead)), *self.extra)
-            self.end(plan, result="wipe" if self.lost_at else "success", bossesKilled=len(dead), durationS=self.took)
+            self.end(plan, result="wipe" if self.lost_at else "success", durationS=self.took,
+                     bossesKilled=len(dead) if self.counted is None else self.counted)
 
     def end(self, plan, **fields):
         p = self.plans[plan]
@@ -244,6 +251,16 @@ class SessionTest(Base):
                 self.assertRegex(brc_rounds.text(report).splitlines()[0], rf"^May the sets start\? no: .*{words}")
                 self.assertEqual(self.ran()[-1], ("brc", 47))
                 self.doCleanups()
+
+    def test_wins_that_a_ruling_could_still_turn_into_a_stop_do_not_open_the_sets(self):
+        self.realm.plays.update({("brc", 40): "noend", ("brc", 41): "wipe"})
+        self.assertEqual(self.play()["may_start"], "yes")
+        self.doCleanups()
+        self.setUp()
+        self.realm.plays.update({("brc", 36): "reset", ("brc", 41): "reset"})
+        report = self.play()
+        self.assertEqual((report["may_start"], self.round(report, "romogg")["answer"]), ("no", "the sets may start"))
+        self.assertRegex(report["because"][0], "two disturbed tries would stop Rom'ogg, to rule on: seeds 36, 41")
 
     def test_the_readings_give_no_verdict(self):
         self.lose("brc", *range(1, 6))
@@ -345,7 +362,7 @@ class SessionTest(Base):
         report = self.play(only=("corla",), reason="the mana value was wrong")
         self.assertEqual(self.round(report, "corla")["wins"], 3)
         self.assertRegex(brc_rounds.text(report), rf"{Path(old['out']).name}.*the mana value was wrong")
-        self.source = dict(build, worldserver_sha256="b", **{key: "b" for key in sets.BUILD})
+        self.source = {key: "b" for key in sets.BUILD}
         self.assertEqual(self.round(self.play(only=("corla",)), "corla")["wins"], 3)
 
     def test_a_reason_without_anything_to_explain_is_refused(self):
@@ -374,7 +391,7 @@ class SessionTest(Base):
                          {"G8", "G9", "G10", "C8"})
         self.assertEqual({name for name, said in full["bars"].items() if said == "readable"},
                          set(brc.ORDER) - {"G1", "G8", "G9", "G10", "C8"})  # the fake realm's rows are too few for G1
-        self.assertIn("rows", full["bars"]["G1"])
+        self.assertIn("ids entries=0/33", full["bars"]["G1"])
         self.assertEqual((full["unreadable"], full["problem"], full["killed"], full["seconds"]), ({}, None, 5, 1800))
 
     def test_a_line_the_judge_can_t_read_is_named_beside_the_bars(self):
@@ -409,11 +426,37 @@ class SessionTest(Base):
                                  ("no", [f"the full run was lost at {label}, to the PM before the first judged run"]))
                 self.doCleanups()
 
+    def test_a_party_lost_on_its_way_to_karsh_goes_to_the_pm_too(self):
+        self.realm.lost_at, self.realm.engaged = "karsh", False
+        self.assertEqual(self.play()["because"], ["the full run was lost on the way to Karsh, to the PM before the first "
+                                                  "judged run"])
+
+    def test_a_record_that_counts_other_bosses_than_the_lines_is_no_result(self):
+        for counted in (4, 5):
+            with self.subTest(counted=counted):
+                self.setUp()
+                self.realm.counted, self.realm.lost_at = counted, "beauty" if counted == 5 else None
+                self.assertIn(f"its record counts {counted} bosses dead, its lines {3 if counted == 5 else 5}",
+                              self.full(self.play())["problem"] or "")
+                self.doCleanups()
+
+    def test_a_crash_in_the_full_run_is_no_result_and_it_does_not_run_again(self):
+        self.realm.plays[("brc", 47)] = "crash"
+        report = self.play(only=("full",))
+        self.assertEqual(self.full(report)["problem"], "the server went down")
+        again = self.play(resume=report["out"], reason="a loose cable")
+        self.assertEqual((self.seeds("brc").count(47), again["may_start"]), (1, "no"))
+        self.assertIn("the full run has no usable result: the server went down", again["because"])
+
+    def test_a_bar_that_the_judge_can_t_read_stands_in_the_first_line(self):
+        first = brc_rounds.text(self.play()).splitlines()[0]
+        self.assertIn("yes (the judge could not read G1 from the full run). ", first)
+
     def test_a_full_run_lost_elsewhere_names_the_place_alone(self):
         self.realm.lost_at = "beauty"
         report = self.play()
         self.assertEqual((report["may_start"], self.full(report).get("lost")), ("yes", "at Beauty"))
-        self.assertRegex(brc_rounds.text(report).splitlines()[0], "the full run was lost at Beauty")
+        self.assertIn("yes (the full run was lost at Beauty). ", brc_rounds.text(report).splitlines()[0])
 
     def test_a_full_run_without_a_usable_result_keeps_the_answer_at_no(self):
         for name, spoil in (("gear", lambda: self.wear.update({"tp-22": (196.0, 193.0)})),
@@ -498,6 +541,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.call(left=["full"])[2], 1)
         self.assertEqual(self.call("--only", "corla", left=["full"])[2], 0)
         self.assertEqual(self.call(error="x")[2], 1)
+
+    def test_a_report_takes_neither_rounds_nor_a_reason(self):
+        for extra in (("--only", "corla"), ("--reason", "x")):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()) as told:
+                _, reread, code, _ = self.call("--report", "D", *extra)
+                self.assertEqual((reread.called, code), (False, 1))
+                self.assertIn("--report reads the whole folder again", told.getvalue())
 
     def test_no_seed_and_no_end_can_be_typed(self):
         for extra in (("--seeds", "32=1"), ("--at-once", "2"), ("--only", "karsh")):

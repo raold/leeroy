@@ -311,7 +311,7 @@ class RulesTest(unittest.TestCase):
         later = dataclasses.make_dataclass("Try", [("odd", str, None)], bases=(Try,))
         values = {field.name: ["x"] if field.default is dataclasses.MISSING else True if field.default is False else "x"
                   for field in dataclasses.fields(later)
-                  if field.name not in ("seed", "pull", "named", "doubt", "ruling", "shown")}
+                  if field.name not in ("seed", "pull", "named", "doubt", "spoiled", "ruling", "shown")}
         self.assertLessEqual({*FINDINGS, "cut", "entrance_stage", "odd"}, set(values))
         with patch.object(brc_diag, "Try", later):
             for pull in ("kill", "lost"):
