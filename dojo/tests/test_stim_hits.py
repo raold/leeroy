@@ -130,6 +130,15 @@ class StimHitsTest(unittest.TestCase):
         self.assertRegex(self.refusal((91003,), layer=(spell(91003, Effect_1=2), nulled.replace("91001", "91003"))),
                          r"91003 does no damage")
 
+    def test_a_column_the_later_file_s_row_leaves_out_is_the_original_s_not_the_earlier_file_s(self):
+        """The later row takes the earlier one's place whole, so only the original lies under it."""
+        harmful, harmless = spell(91001, Effect_1=2), spell(91001, Effect_1=3)
+        later = spell(91001, Effect_2=3)
+        self.original({91001: {EFFECT[1]: 3}})
+        self.assertRegex(str(self.refusal((91001,), harmful, layer=(later,))), r"91001 does no damage \(layer\.sql\)")
+        self.original({91001: {EFFECT[1]: 2}})
+        self.assertIsNone(self.refusal((91001,), harmless, layer=(later,)))
+
     def test_a_missing_or_unreadable_spell_dbc_is_refused_never_skipped(self):
         """Even where the dungeon's files hold every spell: what they leave out is the original's."""
         whole = spell_dbc({17: {}, 91001: {EFFECT[1]: 2}})
@@ -161,10 +170,12 @@ class StimHitsTest(unittest.TestCase):
 
     def test_an_update_of_a_spell_no_file_gives_a_row_is_refused(self):
         """It changes a row of the core's own or nothing, and the original's values must not stand for either."""
-        self.original({91050: {EFFECT[1]: 2}})
         points = "UPDATE `spell_dbc` SET `EffectBasePoints_1` = 9 WHERE `ID` = 91050;"
-        self.assertRegex(self.refusal((91050,), layer=(spell(91001, Effect_1=2), points)),
-                         r"91050 is updated in layer\.sql without a row of its own")
+        for original in ({91050: {EFFECT[1]: 2}}, {17: {}}):  # the second holds no such spell either
+            with self.subTest(original=original):
+                self.original(original)
+                self.assertRegex(self.refusal((91050,), layer=(spell(91001, Effect_1=2), points)),
+                                 r"91050 is updated in layer\.sql without a row of its own")
 
     def test_a_row_naming_a_column_in_another_case_refuses_the_file(self):
         """MySQL takes it for the same column; read as one of its own, the original's value would stand."""
