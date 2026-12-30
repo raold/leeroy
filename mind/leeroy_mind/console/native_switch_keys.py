@@ -102,6 +102,7 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcBeautySpreadNearTank
 Playerbots.CollectDetailedQuestStats
 Playerbots.DeleteRandomBotAccounts
 Playerbots.DeleteRandomBotArenaTeams
