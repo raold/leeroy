@@ -26,10 +26,14 @@ LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 def names(prefix, judge):
     """Every line name of a dungeon: in a string of the native sources, in a golden line, or a tag of its judge. One
-    that is put together from parts shows as its first part."""
+    that a source puts together with Start("tag" is named whole, and any other such name shows as its first part."""
     def told(text):
         return re.findall(rf"(?<![\w-])(?:dojo_)?{prefix}_\w*", text)
-    texts = [text for p in SOURCES for text in LITERAL.findall(p.read_text(encoding="utf-8"))]
+    texts, first = [], f"dojo_{prefix}_"
+    for source in (p.read_text(encoding="utf-8") for p in SOURCES):
+        tags = re.findall(r'\bStart\("(\w+)"', source)
+        for text in LITERAL.findall(source):
+            texts += [first + tag for tag in tags] if text == first and tags else [text]
     texts += [p.read_text(encoding="utf-8") for p in sorted(FIXTURES.glob(f"{prefix}*_lines.jsonl"))]
     tags = [text for text in LITERAL.findall(Path(judge.__file__).read_text(encoding="utf-8")) if told(text) == [text]]
     return {name for text in texts + tags for name in told(text)}
