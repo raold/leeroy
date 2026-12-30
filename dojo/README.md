@@ -2814,6 +2814,50 @@ run twice: a plan that never launched, a try the guard paused, and a follower ch
 `realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing
 went wrong.
 
+### The Blackrock Caverns rounds
+
+`realm --layout <layout> brc-rounds` plays the registered rounds on a new build, before its sets (PM, 2026-12-25). It is
+no gate either. It runs behind the diagnosis' checks and reads a try by the diagnosis' rules (above). Which seeds run and
+when a round is over stand in one table (`ROUNDS` in `realm/brc_rounds.py`), so neither can be typed:
+
+| Round | Start | Seeds | Ends after | Answer |
+|---|---|---|---|---|
+| `romogg-readings` | the entrance, to Rom'ogg's first pull | 1-5 | all five | none |
+| `romogg` | the same | 32-41 | all ten | 8 wins or more: the sets may start; 4 to 7: improve first; 3 or fewer: question the approach |
+| `corla` | `brc-corla` | 1-5 | three wins or three losses | which of the two |
+| `beauty` | `brc-beauty` | 42-46 | three wins or three losses | which of the two |
+| `full` | the entrance, to the end | 47 | one run | none |
+
+The report's first line says whether the sets may start. "Yes" needs every round played, 8 wins at Rom'ogg, three each at
+Corla and Beauty, no early stop, and a full run with a usable result that was not lost at Karsh or Obsidius, or on the way
+to one of them: those two have no round of their own, so such a loss goes to the PM before the first judged run. "No"
+names everything that is missing. A full run lost elsewhere is named beside the answer and doesn't change it.
+
+- **Open tries.** A try that is disturbed, a harness fault or "to look at" spends its seed and counts neither way. For
+  Rom'ogg the count is then open, not lower: there is an answer only when every way the unsettled seeds could end gives
+  the same one. Rulings go into `rulings.json`, then `brc-rounds --report <dir>`. Where rulings could still make two
+  disturbed tries of the open ones, the wins alone don't open the sets.
+- **Beauty's puppies.** Each run's record tells who was alive as she came into her first pull (dungeon-clear 0039's
+  `roomPull` fields). With a living puppy a win says nothing and a loss stays a loss, and both count towards the two
+  disturbed tries that stop her. Where the record doesn't tell, a win waits for a ruling and a loss stands. The
+  diagnosis itself doesn't read these fields.
+- **An early stop** ends its round alone; the others and the full run still play. Only Rom'ogg's fresh seeds are not
+  spent once his readings stopped early.
+- **One call starts one world.** Whatever took it down, the guard included, the rounds go on only with
+  `--resume <dir> --reason "<why the last call ended>"`. The report keeps every reason with its time.
+- **A seed is played once on a build.** A round doesn't start while another folder of the diagnosis or of the rounds has
+  launched one of its seeds from the same start on the same build, or can't be read. The same build under another
+  configuration needs a `--reason`, which the report shows with the older folder's name. Seeds of another build are free.
+- **The full run** is played as a set's run is. The sets' own judge reads it, with the boot log of its session, and the
+  report says for each bar whether there was something to read, never what the bar says. The counts in those lines are of
+  the one run taken as often as a set has runs. A setup that failed, wrong gear or rest settings, a crash, a missing
+  record, or a record that counts other bosses than the lines is "no usable result". The run doesn't start again by
+  itself, and no ruling changes it. A script's error in it is listed and doesn't keep the sets from starting.
+
+`--only <round>` plays only the rounds named. The answer needs all of them in one folder, so the rest is played by a
+resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and `rounds-report.json`; its
+name and kind are neither the sets' nor a stimulus's, so `realm sets` never takes the full run for one of its own.
+
 ### Build with the harness
 
 ```powershell
