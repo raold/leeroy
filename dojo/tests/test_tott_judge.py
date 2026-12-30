@@ -400,6 +400,18 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
+    def test_who_lacked_the_surge_excuses_no_kill_yet(self):
+        """`dojo_tott_surge` names each member surge_all=0 stands on. The PM's rule for one just raised (2026-12-25)
+        comes to the judge on its own; until then such a kill is a miss, and the line, whole or broken, changes
+        nothing."""
+        raised = ("dojo_tott_surge pull=2 lacking=1 player=4103 spirit=0 died_ms=31000 raised_ms=350 renewed_ms=150 "
+                  "blow_ms=420")
+        spirit = raised.replace("spirit=0", "spirit=1")
+        for line in (raised, spirit, "dojo_tott_surge pull=x player="):
+            with self.subTest(line=line):
+                self.assertEqual(verdict("G7", set_82=mixed({"mech": {"surge_all": 0}, "extra": (line,)}, 1)), "fail")
+                self.assertEqual(gates(mixed({"extra": (line,)}, 10)), gates(mixed({}, 10)))
+
     # Runs that ended before what C2 and C3 read, as the observer writes them. Tidal Surge's amounts are Ozumat's.
     BEFORE_DEFENSE = {"skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
                       "mech": {"done_mask": 1, "defense_used": 0, "ulthok_summoned": 0,
