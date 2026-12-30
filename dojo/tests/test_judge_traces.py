@@ -60,6 +60,17 @@ def fields(prefix):
     return {(name, key) for name, text in found for key in re.findall(r"(\w+)=", text) if not name.endswith("_mech")}
 
 
+def values(prefix, key):
+    """What a dungeon's lines can hold in this field, by line, as the native statement that writes it picks one: from an
+    array of words above it, or one of two."""
+    found = {}
+    for text in (p.read_text(encoding="utf-8") for p in SOURCES):
+        for m in re.finditer(rf'"((?:dojo_)?{prefix}_\w+)[^;]*\b{key}=" \+ (?:(\w+)\[|\([^;?]*\? ("[^;)]*)\))', text):
+            words = m[3] or re.findall(rf"\b{m[2]} = {{([^}}]*)}}", text[:m.start()])[-1]
+            found.setdefault(m[1], set()).update(LITERAL.findall(words))
+    return found
+
+
 def loose(prefix):
     """The fields that the sources of a dungeon's lines write apart from any name, as a helper of several lines does."""
     name = re.compile(rf'"(?:dojo_)?{prefix}_\w+')
@@ -638,12 +649,18 @@ class TornTest(EarlyRuns, unittest.TestCase):
     far it got and has other text glued to it, lacks its head or a field, or holds what never stands there, as a boss
     nobody knows, is unread."""
     JUDGES = {"brc": brc, "tott": tott, "sc": stonecore, "vp": vortex_pinnacle, "tjs": tjs}
+    # Blackrock's state line as build f82f048b wrote it, before #842 put where the members stand behind them.
+    BEFORE_842 = ("dojo_brc_state instance=2 pull=1 boss=karsh ms=5113 at=tick boss_pct=99.98 trash=39994:1 "
+                  "m=179/d/93.58/na/23.58/95.91/0/trash;161/d/100.00/68.28/21.58/95.91/0/trash;"
+                  "150/d/100.00/69.35/55.25/100.71/0/trash;98/h/100.00/76.12/39.12/95.83/0/trash;"
+                  "103/t/88.95/100.00/1.50/95.68/0/trash")
+    OTHER = "Player 'X' attempt to client control 'X'"  # what another thread wrote into a line of ours
     # A whole line of each kind.
     WHOLE = {
         "brc": (*(x.format("romogg") for name, x in BlackrockTest.EACH.items() if name not in (
                     "dojo_brc_state", "dojo_brc_death")),
                 "dojo_brc_state instance=7 pull=1 boss=romogg ms=0 at=engage boss_pct=100.00 trash=39978:2,39980:1 "
-                "m=11/t/95.00/na/3.46/191.20/1/chain;13/d/50.00/7.00/18.00/190.00/0/39980 xy=259.25/903.50",
+                "m=11/t/95.00/na/3.46/191.20/1/chain;13/d/50.00/7.00/18.00/190.00/0/39980 xy=259.25/903.50", BEFORE_842,
                 "dojo_brc_death instance=7 pull=0 boss=none at_ms=-1 player=12 role=t killer=env blow=melee "
                 "blow_dmg=9000 overkill=12 taken5=player/spell:133=900,39982/melee=4100,other=5 heal5=0 alive=4",
                 *(x for _, x in BlackrockTest.OWN.values()),
@@ -704,6 +721,9 @@ class TornTest(EarlyRuns, unittest.TestCase):
             yield line.replace(f" boss={boss}", "")
             yield line[:line.index(boss)]
             yield "x hp=9" + line.replace(f"={boss}", "=x")
+            yield line[:line.index(" ")] + self.OTHER
+            yield line[:len(f"dojo_{prefix}_") + 2] + self.OTHER
+            yield line[line.index("boss="):]
 
     def test_every_line_that_tells_how_far_a_run_got_is_read(self):
         """The lines are those that a boss's name, a mob's entry or their own name makes a trace above, and each has the
@@ -733,13 +753,91 @@ class TornTest(EarlyRuns, unittest.TestCase):
                     with self.subTest(damaged=bad):
                         self.assertTrue(self.torn(prefix, bad))
 
+    def test_a_table_has_every_field_that_the_native_line_tells_a_boss_by(self):
+        """And no line holds a word that gates.CAN_HOLD doesn't know."""
+        sometimes = {("dojo_brc_state", "zealots")}  # in Corla's pulls alone
+        event, result = set(tjs.EVENTS), set()
+        for prefix, judge in self.JUDGES.items():
+            tells = {x for x in fields(prefix) if x[0] in judge.LINES and x[1] in ("boss", *gates.MOB_FIELDS)}
+            has = {(name, key) for name, keys in judge.LINES.items() for key in keys.split()}
+            with self.subTest(dungeon=prefix):
+                self.assertEqual(tells - has - sometimes, set())
+                self.assertLessEqual({x for x in has if x[1] in ("boss", *gates.MOB_FIELDS)}, tells | {
+                    (f"{prefix}_encounter", "boss")})
+            for name, words in values(prefix, "result").items():
+                if name in judge.LINES:
+                    has.discard((name, "result"))
+                    result |= words
+            for name, words in values(prefix, "event").items():
+                if name in judge.LINES:
+                    has.discard((name, "event"))
+                    event |= words
+            with self.subTest(dungeon=prefix, unread="a field whose words no source was found for"):
+                self.assertEqual({x for x in has if x[1] in ("event", "result")}, {(f"{prefix}_encounter", "event")})
+        policy = (MODULES / "mod-leeroy" / "src" / "Lib" / "LeeroyBrcPolicy.cpp").read_text(encoding="utf-8")
+        event |= set(re.findall(r'return "(\w+)"', policy[policy.index("EncounterEvent("):].split("\n}\n")[0]))
+        event |= {word for p in SOURCES if "TempleOfTheJadeSerpent" in p.parts
+                  for word in re.findall(r'\bNote\([^;"]*"(\w+)"', p.read_text(encoding="utf-8"))}
+        self.assertEqual(event, set(gates.CAN_HOLD["event"].split("|")))
+        self.assertEqual(result, set(gates.CAN_HOLD["result"].split("|")))
+
+    def test_text_written_into_a_line_s_name_or_right_behind_it(self):
+        """The rest of the line stands on the next one, is lost, or follows there."""
+        for prefix, lines in self.WHOLE.items():
+            for line in lines:
+                name = line.split()[0]
+                for n in range(1, len(name) + 1):
+                    with self.subTest(line=name, written_at=n):
+                        for other in (self.OTHER, "hazard_avoid_on guid=5"):
+                            self.assertTrue(gates.torn([line[:n] + other, line[n:]], prefix,
+                                                       self.JUDGES[prefix].BOSSES, self.JUDGES[prefix].LINES))
+                        if n >= len(name) - len(name.split(f"{prefix}_", 1)[1]):
+                            self.assertTrue(self.torn(prefix, line[:n] + self.OTHER))
+                            self.assertTrue(self.torn(prefix, line[:n] + self.OTHER + line[n:]))
+
+    def test_a_line_that_begins_with_a_field_is_torn(self):
+        for prefix, lines in self.WHOLE.items():
+            for line in lines:
+                for at in [m.start() for m in re.finditer(r" \w+=", line)]:
+                    with self.subTest(line=line[at:]):
+                        self.assertTrue(self.torn(prefix, line[at:]))
+                        self.assertTrue(self.torn(prefix, line[at + 1:]))
+
+    def test_a_boss_s_name_without_the_line_s_own_is_torn(self):
+        for prefix, lines in self.WHOLE.items():
+            for line in lines:
+                if "boss" in self.holds(prefix, line) and " boss=none " not in line:
+                    for front in ("", "x ", self.OTHER + " "):
+                        with self.subTest(line=line, front=front):
+                            self.assertTrue(self.torn(prefix, front + line[line.index("boss="):]))
+            boss = self.JUDGES[prefix].BOSSES[0]
+            for line in (f"dojo_{prefix}_stim name=quickkill boss={boss} auras_left=0", f"x subboss={boss}",
+                         f"dojo_{prefix}_open instance=7", f"x boss={boss}s"):
+                with self.subTest(quiet=line):
+                    self.assertFalse(self.torn(prefix, line))
+
+    def test_a_state_line_is_whole_with_its_members_alone(self):
+        """A cut behind a member is the one that nothing shows: the pull's boss and mobs stand before them."""
+        line = self.BEFORE_842
+        for n in range(line.index(" m=") + 1, len(line)):
+            if line[n] != ";":
+                with self.subTest(cut_at=line[n - 12:n]):
+                    self.assertTrue(self.torn("brc", line[:n]))
+        early = brc_runs.ended("obsidius")
+        for extra, want in ((line, "pass"), (line[:-3], "no data")):
+            got = brc_runs.gates(set_82=brc_runs.mixed({**early, "extra": [extra]}, 1))["C3"]
+            self.assertEqual(got.verdict, want, got.detail)
+
     def test_lines_as_a_real_log_tore_them(self):
         """From the dojo's own console logs of December: another thread wrote into the middle of a line."""
         for prefix, line in (
                 ("brc", "brc_encounter boss=romogg evenPlayer 'X' attempt to client control 'X', which is charmed by "
                         "GUID GUID Full: 0xf130009aff0000b1 Type: Creature Entry: 39679  Low: 177"),
                 ("tjs", "dojo_tjs_fight boss=sha pullAuras: unknown creature id = 54295 (only need its modelid)"),
-                ("tjs", "dojo_tjs_hit spell=0 victim=1 roAuras: unknown creature id = 54295")):
+                ("tjs", "dojo_tjs_hit spell=0 victim=1 roAuras: unknown creature id = 54295"),
+                # The rests of three lines, each on a line of its own.
+                ("tjs", "t=done ms=2015 alive=1 deaths=0"), ("tjs", "le=dps src=56439 ms=1481 floor_band=dry pct=30.94"),
+                ("brc", "l=645011 spawned=1 limit=1 entries=39980")):
             with self.subTest(line=line):
                 self.assertTrue(self.torn(prefix, line))
         for line in ("Creature (entry=39698) has no AI", "misc_sc_x entry=1", "Player boss=x", "World: end of the map"):
