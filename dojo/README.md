@@ -2012,7 +2012,8 @@ two. `died_ms` and `raised_ms` say how long before that reading the member last 
 it, `renewed_ms` and `blow_ms` how long after it the surge came back and the blow landed (timed as it lands, in this
 line only). Each is `na` when it was not seen; a 0 is the reading's own world update. `lacking` is how many such lines
 the kill has, so that a lost one shows. `spirit=1` is a priest in Spirit of Redemption: dead, though the core has them
-alive for its time, with no raise to see. The judge does not read the line yet, so such a kill still misses G7's bar.
+alive for its time, with no raise to see. The judge reads no value of the line yet, so such a kill still misses G7's
+bar; that it stands there shows the kill.
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one

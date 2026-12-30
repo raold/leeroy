@@ -78,7 +78,8 @@ is Neptulon's gossip).
         at an Ozumat kill, one for each member alive without Tidal Surge at the last reading before his beaten blow,
         whom surge_all=0 stands on. lacking: how many such lines there are; spirit: Spirit of Redemption, so dead
         but for the core. From that reading, back: the member's last death in the pull, and the raise after
-        it; on: the surge's return, and the blow as it landed. na: not seen. The judge does not read it yet
+        it; on: the surge's return, and the blow as it landed. na: not seen. The judge reads no value of it yet: that
+        it stands there shows the kill
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's
@@ -196,12 +197,13 @@ COURSE = ("defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_
           "corruptions_new", "ozumat")
 # The lines that name no boss, and the step of COURSE that each proves: the event's progress (3 the defense system, 4
 # Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, Ghur'sha's Enslaves and Unrelenting
-# Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount.
+# Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount. A boss's own lines tell of his
+# fight as his name does, and dojo_tott_surge of his death: it stands at a kill alone.
+OWN_LINES = {"ghursha": r"tott_(?:enslave|enslave_end|agony_interrupted)",
+             "ozumat": r"tott_(?:neptulon|flat|surge|surge_renewed)"}
 TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .*\b(?:from|to)=4", "ulthok_summoned"),
         (r"tott_sentry", "ulthok_summoned"),
-        (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
-        (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
-        (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
+        (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"))
 # The bosses' entries, and beside them the other mobs that prove a step: those that cannot be fought without their boss
 # (the adds that Naz'jar and Ozumat's fight summon, and Erunak, whom Ghur'sha holds), and the sentries and corruptions
 # of the wing, which the tentacles bar until the defense system is used and which lies behind Ulthok's hall.
@@ -333,8 +335,8 @@ class _Parsed:
             except Malformed as e:
                 p.bad[kind] = str(e)
         p.unended = g.unended(run.lines, "tott_encounter", "dojo_tott_fight")
-        p.told = g.told(run.lines, "tott", MET)
-        p.dead = g.dead(run.lines, "tott", ENTRIES, {"ozumat": "neptulon"})
+        p.told = g.told(run.lines, "tott", MET, own=OWN_LINES)
+        p.dead = g.dead(run.lines, "tott", ENTRIES, {"ozumat": "neptulon"}, {"ozumat": "surge"})
         if "mech" not in p.bad and "encounter" not in p.bad:
             mask = p.mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):

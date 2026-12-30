@@ -329,12 +329,14 @@ def told(lines, dungeon: str, met: dict[int, str], spells=None, own=None) -> set
     return found
 
 
-def dead(lines, dungeon: str, entries: dict[str, int], own=None) -> set[str]:
+def dead(lines, dungeon: str, entries: dict[str, int], own=None, at_kill=None) -> set[str]:
     """The bosses whose death a dungeon's own lines tell of, torn or not: a pull's result (`own`: his lines that have
-    one and don't name him), his loot or credit, a mob of his back after it, or his body by its entry."""
+    one and don't name him), a line that stands at his kill alone (`at_kill`), his loot or credit, a mob of his back
+    after it, or his body by its entry."""
     found = set()
     for boss, entry in entries.items():
-        line = re.compile(rf"{_start(dungeon)}(?:\w+ .*\bboss={boss} .*\bresult=kill(?:\s|$)|"
+        alone = f"{at_kill[boss]}(?:\\s|$)|" if boss in (at_kill or {}) else ""
+        line = re.compile(rf"{_start(dungeon)}(?:{alone}\w+ .*\bboss={boss} .*\bresult=kill(?:\s|$)|"
                           rf"(?:{(own or {}).get(boss, boss)}) .*\bresult=kill(?:\s|$)|"
                           rf"(?:loot|back|credit_lost) .*\bboss={boss}(?:\s|$)|"
                           rf"(?:gold|trash .*\bevent=died) .*\bentry={entry}(?!\d))")
