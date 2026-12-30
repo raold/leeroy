@@ -3,7 +3,7 @@
 // What Ozumat's fight does to the party, for a person to read, above all when the pull is lost: who took how much from
 // what in each phase, the Faceless Sappers' deaths, whom each Blight Beast is after, and who stood in the Blight. No
 // judge reads any of it. Apart from Run (DojoTott.h), so that nothing here can change a line the judge reads. The
-// runtime feeds it from the world (src/Runtime/DojoTottObserver.cpp).
+// runtime feeds it from the world (src/Runtime/DojoTottWatch.cpp).
 
 #ifndef MOD_DOJO_TOTT_OZUMAT_H
 #define MOD_DOJO_TOTT_OZUMAT_H

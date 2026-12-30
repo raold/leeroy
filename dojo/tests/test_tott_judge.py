@@ -127,17 +127,29 @@ class EveryGateTest(unittest.TestCase):
     def test_the_mobs_fights_change_no_verdict(self):
         """PM, 2026-12-24: `dojo_tott_trash` is for reading a short try. Whole or broken, no bar reads it, in a set
         run, a stimulus or the boot."""
-        trash = [f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
-                 for event in ("join", "died", "left")] + ["dojo_tott_trash instance=7 event=join entry=x spawn="]
+        self._change_no_verdict([f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
+                                 for event in ("join", "died", "left")]
+                                + ["dojo_tott_trash instance=7 event=join entry=x spawn="])
+
+    def test_what_ozumats_fight_did_to_the_party_changes_no_verdict(self):
+        """PM, 2026-12-30: the lines a lost Ozumat pull leaves behind are for a person to read; no bar changes."""
+        self._change_no_verdict([
+            "dojo_tott_hurt instance=7 pull=1 phase=2 player=4101 from=44841 spell=0 hits=3 damage=15200 hit_max=6100",
+            "dojo_tott_sapper instance=7 pull=1 sapper=1 event=alive pct=40.25 ms=185600",
+            "dojo_tott_beast instance=7 pull=1 beast=1 event=comes after=na alive=2 ms=110000",
+            "dojo_tott_puddle instance=7 pull=1 player=4101 s=3",
+            "dojo_tott_hurt instance=7 pull=x", "dojo_tott_sapper", "dojo_tott_beast pull=", "dojo_tott_puddle s=-1"])
+
+    def _change_no_verdict(self, told):
         lost = dict(wipes=("ghursha",), boss_deaths={"ghursha": 5}, skip=("ozumat",))
         for name, runs in (("won", {}), ("lost", lost)):
             for where in ("sets", "stimuli", "boot"):
                 with self.subTest(runs=name, where=where):
-                    extra = trash if where == "sets" else ()
+                    extra = told if where == "sets" else ()
                     got = gates(set_82=[run(extra=extra, **runs) for _ in range(10)],
                                 set_80=[run(level=80, extra=extra, **runs) for _ in range(5)],
-                                stimuli={k: v + trash for k, v in STIMULI.items()} if where == "stimuli" else None,
-                                boot=tott.Boot(lines=(*trash, *BOOT.lines), errors=()) if where == "boot" else BOOT)
+                                stimuli={k: v + told for k, v in STIMULI.items()} if where == "stimuli" else None,
+                                boot=tott.Boot(lines=(*told, *BOOT.lines), errors=()) if where == "boot" else BOOT)
                     self.assertEqual(got, gates(set_82=[run(**runs) for _ in range(10)],
                                                 set_80=[run(level=80, **runs) for _ in range(5)]))
 

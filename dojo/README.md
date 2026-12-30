@@ -2004,6 +2004,21 @@ A mob that is already fighting gives no second `join`; one that left and comes b
 get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
 (Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
 
+Four more lines say what Ozumat's fight did to the party, in a lost pull as in a won one. No judge reads them. Each
+begins `instance= pull=`; `ms` is into the pull, which begins and ends with the reading, one a second, that finds it on
+or over.
+
+- `dojo_tott_hurt phase= player= from= spell= hits= damage= hit_max=`, as the pull ends: what one member took from one
+  source in one phase (2 from Ozumat's arrival, 3 once he can be attacked). `from` is the attacker's creature entry, 0
+  for a player or nobody. `spell=0` is melee, `na` damage the core named no spell for. `damage` is the health it cost,
+  so a killing blow counts up to the health left; `hit_max` is the hardest hit in full.
+- `dojo_tott_sapper sapper= event= pct= ms=`: a Faceless Sapper `died`, as it comes; or, as the pull ends, was still
+  `alive`, with its last health.
+- `dojo_tott_beast beast= event= after= alive= ms=`: a Blight Beast `comes`, `turns` to somebody else, `died`, or is
+  `gone` without dying. `after` is the player it is after, `alive` the Beasts alive then. Those that go with the pull
+  give no line.
+- `dojo_tott_puddle player= s=`, as the pull ends: the seconds that member stood in a phase 2 Blight of Ozumat.
+
 ### Throne of the Tides gate: the stimuli
 
 `realm --layout <layout> tott-stim` runs the gate's in-world stimuli S1-S4 and S6 (G8, G9, G11 and C3's S4 half) with
