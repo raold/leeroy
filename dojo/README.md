@@ -1928,11 +1928,17 @@ The last two come once a second while it is watched; `path_yd` is the member's d
 step.
 
 - `realm patrolrez [--only CASE]` runs the fall watch's control, then the cases, on a stopped realm, seed 1, one run each,
-  in a folder of its own. The control fails only when the watch had a poll's time after both kills and still missed one. A case
-  that passed or failed on a build never runs again there. One without data does; twice in a row stops the session, over
-  every session of the build since the last `--go-on`, and so does a world that ended by itself or an end nobody knows.
-  After such a stop the next start needs `--go-on "<reason>"`, after a world that ended by itself on any build. The report
-  says "passed" only once the control and all five cases have passed on the build, and names those that have not run.
+  in a folder of its own. The control fails only when the watch had a poll's time after both kills and still missed one.
+  A failed case never runs again on the same commits, whatever else changed since. A pass counts only where nothing else
+  did: after a new provision, a build of the same commits or with another judge the case runs again, and the report says
+  what differs. A case without data runs again; twice in a row stops the session, over every session of the build since
+  the last `--go-on`. A run in the wrong gear, at other settings or with another run's record is no data that a person
+  looks at first. The report says "passed" only once the control and all five cases have passed on the build, and names
+  those that have not run.
+- A world that ended by itself or hung stops everything, by the sets' own rule and code: the end is kept in `state.json`
+  before the guard's file is read, and only a hold of an attempt that had no record yet excuses it. After that, on any
+  build, and after a run's end nobody knows, the next start needs `--go-on "<reason>"`. The report names each end with its
+  place and time.
 - A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So the command writes
   `DungeonClear.TestRun.PauseGraceS = 300` into the realm's file and puts 60 back whatever happens. Once every case it was
   asked for is settled, passed or not, it reads the value back from one more run in a new world; a session that stopped or

@@ -720,7 +720,7 @@ class CrashTest(SessionTest):
 
     def test_the_guards_word_may_come_a_moment_later(self):
         self.realm.plays = {"R1": ["crash"]}
-        self.guard(after=patrolrez_run.GUARD_WAIT_S)
+        self.guard(after=sets.GUARD_WAIT_S)
         report = self.scenarios(only=("R1",))
         self.assertEqual(self.cases(report), [("R1", "no data"), ("R1", "pass")])
         self.assertIn("the guard held it: wow", report["attempts"][0]["detail"])
@@ -905,6 +905,13 @@ class EarlierTest(SessionTest):
         self.assertIn("other judge, configs than now, so its passes don't count", patrolrez_run.text(report))
         report = self.scenarios()  # what passed on this very source needs no second run
         self.assertEqual([case for case, _ in self.cases(report)], ["control", "H", "R3", "R4"])
+
+    def test_a_pass_that_no_longer_counts_is_no_run_without_data(self):
+        self.on()
+        self.scenarios(only=("R1",))
+        self.on(judge="c")
+        self.realm.plays = {"R1": ["setup"]}
+        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "no data"), ("R1", "pass")])
 
     def test_two_without_data_count_over_what_else_changed(self):
         self.on()
