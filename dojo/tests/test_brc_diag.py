@@ -2476,12 +2476,15 @@ class SessionTest(unittest.TestCase):
                          [("after Karsh seed 1", None, None)])
         self.assertRegex(report["error"], "^the world ended by itself after Karsh seed 1; .*no answer")
 
-    def cut_off(self, plans, error=KeyboardInterrupt, gone=True):
-        """The runner is cut off in its wait under that many plans, its world gone by then or not. Its folder, and the
-        report it leaves."""
+    def cut_off(self, plans, error=KeyboardInterrupt, gone=True, polls=1):
+        """The runner is cut off in its wait under that many plans, the first or a later one, its world gone by then or
+        not. Its folder, and the report it leaves."""
+        waits = []
+
         def sleep(seconds, after=self.clock.sleep):
             after(seconds)
-            if len(self.realm.plans) == plans:
+            waits.extend([seconds] * (len(self.realm.plans) == plans))
+            if len(waits) == polls:
                 self.running = self.running and not gone
                 raise error
         with patch.object(self.clock, "sleep", sleep), self.assertRaises(error):
@@ -2599,11 +2602,14 @@ class SessionTest(unittest.TestCase):
                 self.assertIn("2 plans in a row never launched", report.get("error", ""))
 
     def test_a_launched_try_ends_the_count_though_the_runner_is_cut_off_in_it(self):
-        self.realm.refuse, self.realm.plays = {("brc-karsh", 2): 1}, {("brc-karsh", 2): "hang"}
-        out, _ = self.cut_off(3)
-        self.realm.refuse, self.realm.plays = {("brc-karsh", 3): 1}, {}
-        report = self.diag(resume=out, only=("karsh",), reason="read its log")
-        self.assertEqual((report.get("error"), [s for _, s in self.ran()]), (None, [1, 2, 2, 3, 3, 4, 5]))
+        for polls in (1, 2):  # before it read of the launch, and after
+            with self.subTest(polls=polls):
+                self.setUp()
+                self.realm.refuse, self.realm.plays = {("brc-karsh", 2): 1}, {("brc-karsh", 2): "hang"}
+                out, _ = self.cut_off(3, polls=polls)
+                self.realm.refuse, self.realm.plays = {("brc-karsh", 3): 1}, {}
+                report = self.diag(resume=out, only=("karsh",), reason="read its log")
+                self.assertEqual((report.get("error"), [s for _, s in self.ran()]), (None, [1, 2, 2, 3, 3, 4, 5]))
 
     def test_a_plan_the_guard_held_is_none_of_them_though_it_names_it_late(self):
         self.realm.plays = {("brc-karsh", 2): "early"}
