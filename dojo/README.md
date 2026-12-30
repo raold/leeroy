@@ -1380,10 +1380,14 @@ a far teleport leaves the player on the map's list until it is acknowledged, and
 one loop. The close reads the five encounter states once more (a boss dead in the second before is a kill), then writes
 the fight line of each pull still open (a wipe) and the mech line. A run still open when its map unloads is closed then,
 with a plain `module.dojo` warning, since that means its leave was missed. A party back in a closed instance opens a
-second span for the same instance, which the runner calls no data rather than merging. Each second on the instance's own map update it
-reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
-and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
-once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
+second span for the same instance, which the runner calls no data rather than merging. The boss watch starts from the
+encounter states as the first player enters, so a pull begun before the first tick and still going on at it counts, from
+that tick on; a boss already in his fight as that player enters does not, until that fight ends. A pull's engage is
+still read at a tick, so it comes up to a second late and its `ms` up to a second short; hits and casts before that tick
+are not counted in it, and a pull that begins and ends between two ticks is never seen. Each second on the instance's
+own map update it reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose
+run is enabled) and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every
+hook returns at once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
 them. Its ids are in `Dojo::Brc::Id` in the Lib, which the native tests build without the core (mod-leeroy's
 `BlackrockCaverns.h` pulls in core headers); `dojo/tests/test_brc_ids.py` checks the copy against mod-leeroy's scripts,
 patch 0092 and the judge.
@@ -1407,7 +1411,13 @@ school is locked out: an interrupt locks the cast's school before it cancels the
 only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
 respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
-read). `beam_on_player` counts Evolution stacks landing on players. `beam_left` counts the Evolution of a member who
+read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
+seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
+run in which that reading found a stall anywhere, so that it can find one at all. `dark_command_casts` (2026-12-25)
+counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of.
+`na` means that she wasn't killed, never that she cast none; whom the members fought in a lost pull is in its
+`dojo_brc_state` lines. The judge doesn't read it either. `beam_on_player` counts Evolution
+stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
 at the player's next stack, Corla's end or the party leaving, never at a death (dying is not back), and
@@ -1565,10 +1575,40 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   10 yd of a later start would be staged as well, which no test run does.
 - `dojo_brc_state`, the pull as it stands: at the engage, every 5 s, each second of a Skullcracker, as it lands, and at
   the end (`at=engage|tick|cast|blow|end`). `boss_pct`; `trash`, the living trash in the fight as `entry:count`; and
-  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `trash`,
-  `none`), parted by `;`. A dead member shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
+  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `none`, or
+  the entry of any other mob, where a log from before 2026-12-25 says `trash`), parted by `;`. A dead member
+  shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
   without his encounter being done (all five despawn when they evade). Yards read `invalid` when no boss is there to
-  measure from: on most wipes' `at=end` line, for every member.
+  measure from: on most wipes' `at=end` line, for every member. Since 2026-12-25 `xy` gives each member's place as x/y,
+  in the order of `m`; it is a field of its own because a reader from before it wants eight parts in `m`. Corla's lines
+  also have `zealots`, those she summoned (two, on heroic three), as guid/entry/health %/x/y/stacks (50284 kneels, 39987
+  has evolved; the stacks are of its own Evolution). They leave with her, so her
+  `at=end` line shows them as last read while she fought.
+- `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
+  `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
+  own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the
+  zealot did) or `over` (her fight). It is written once the beam is empty again, or at her pull's end; that is read up
+  to a second late, so a beam taken in the last two seconds reads `over`. That the line is there means over 15 s:
+  don't filter on `to_ms - from_ms`, since `from_ms` counts from the reading that saw her engage, up to a second late
+  (an opening stretch of 15.4 s can read 0 to 14900). A hitch of the server of a second or more also reads `taken`,
+  with nobody in the beam. It has no
+  `boss=` field, for the same reason as the chain window's lines below.
+- `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
+  Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
+  from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as
+  guid/role/yards/x/y/z/rooted/moving/motion/casting/spell/on/ago, parted by `;`. The yards are 3D from him, `motion` is
+  the core's movement type, `casting` the spell it is casting or channelling right now (0 for none; a bolt in flight
+  isn't one), `spell` the member's last cast that went off and was no trigger of another, `on` what it went at
+  (`none`, `self`, `member`, `boss`, `chain`, `trash`; `none` is a spot on the ground or no target) and `ago` how many
+  ms ago; `0/none/-1` when none was seen.
+- `dojo_brc_spill` (the same date), one per chain at his pull's end, after his `dojo_brc_romogg` line: the damage that
+  went into him while that chain was up, as it landed. `chain` is the chain line's number, `ms` how long it was up, then
+  `total`, `early`, what of it fell into the chain's first 2 s, in which hardly anyone can have turned yet, `pets`, and
+  `by`, each source as guid/role/entry/blow/damage/early, most first. The guid and the role are the member's, `entry`
+  its pet's, guardian's or totem's, 0 for the member itself. `blow` is as in `dojo_brc_death`: `none` where no hook
+  named it, as for a damage shield or a split hit. It is written with nothing
+  in it as well (`by=none`). What went in while two chains were up is in both their lines, so they must not be added up.
+  Neither line has a `boss=` field: `brc_diag.py` takes a line with one for his fight's own.
 - `dojo_brc_trash`, a trash mob joining the pull or dying in it: `event`, `entry`, `spawn` and `reason`, the first that
   holds of `fighting` (before the boss did), `call_for_help`, `hit` (a member's damage started it) and `unknown`.
 - `dojo_brc_end`, a pull's last line: `result=kill|wipe|reset|lost|unknown` (`reset`: the boss left the fight with
@@ -1669,18 +1709,20 @@ What the stimuli build on:
   still not free, not as a silent G8 fail.
 - **S1 wipe and S2 restart.** From a spot 35-40 yd from Obsidius that he can reach and no hostile sees, the facts take
   `wardens_alive`, `obsidius_free`, `raz_area` and `attackable` (`_after_wipe` the second time). The fixture steps up
-  beside him, 4 yd past both reaches; if Obsidius doesn't engage within 3 s, the fixture steps inside his melee range
-  (0.5 yd past both reaches), faces him and swings, and the pull waits up to 10 s (`first_pull_engaged`,
-  `first_pull_ms`). `first_pull_forced` is written only once that swing put them in combat or he engaged after it;
-  without it the reading is proximity's alone. The wipe kills the fixture by Obsidius' hand, waits for him to leave
-  and come back to his post (`obsidius_gone`, `obsidius_back`), revives the fixture at the staging spot and pulls
-  again; that second pull's
-  reading is the wipe line. Restart-prep kills the wardens and logs the fixture out bound to that instance; after the
-  world restart, `restart` checks that he is still bound there, logs him back in where he stood, loads the wardens'
-  grids (one warden stands across a grid line from Obsidius) and pulls once. A first wipe pull that never engaged ends
-  `first_pull_failed`, since there is no wipe to read after it, and a reset that did not complete in 45 s (Obsidius
-  gone at his evade, back, and in no fight) ends `obsidius_not_back` with a failing line, since the second pull would
-  read the first fight; the second pull's and restart's readings are lines engaged or not.
+  beside him, 4 yd past both reaches. The server tells him of a fixture that stands still only once, and of one that
+  moves each time, so if he hasn't engaged after 1.5 s, the fixture steps 1.5 yd nearer; if he hasn't after 3 s, it
+  steps inside his melee range (0.5 yd past both reaches), faces him and swings. The pull waits up to 10 s
+  (`first_pull_engaged`, `first_pull_ms`). `first_pull_forced` is written only once that swing put them in combat or he
+  engaged after it; without it the reading is proximity's alone. `first_pull_answer` says what he answered: `standing`,
+  `step` (that one, or into his melee range before a swing), `press` or `none`. No gate reads it. The wipe kills the
+  fixture by Obsidius' hand, waits for him to leave and come back to his post (`obsidius_gone`, `obsidius_back`),
+  revives the fixture at the staging spot and pulls again; that second pull's reading is the wipe line. Restart-prep
+  kills the wardens and logs the fixture out bound to that instance; after the world restart, `restart` checks that he
+  is still bound there, logs him back in where he stood, loads the wardens' grids (one warden stands across a grid line
+  from Obsidius) and pulls once. A first wipe pull that never engaged ends `first_pull_failed`, since there is no wipe
+  to read after it, and a reset that did not complete in 45 s (Obsidius gone at his evade, back, and in no fight) ends
+  `obsidius_not_back` with a failing line, since the second pull would read the first fight; the second pull's and
+  restart's readings are lines engaged or not.
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
@@ -1723,6 +1765,67 @@ What the stimuli build on:
     `watcher` (whether the spot was chosen against it);
   - `engaged_refs` counts every combat reference, so a combat flag with nobody listed shows as such.
 
+### A fall through the floor, and a death at a chosen spot
+
+Every five-man run is watched for members that fall through the floor (`src/Runtime/DojoFellWatch.cpp`;
+`src/Lib/DojoFell.h` says what counts as a fall). A member is read once a second, and three lines come of it:
+
+```text
+dojo_fell       instance= map= player=<guid> x= y= z= from_x= from_y= from_z= off_ms= dead=0|1 move= move_off=
+dojo_under      the same fields, then ground_z=<height>|na
+dojo_fell_watch instance= map= player= from_ms= to_ms= readings= gap_ms= blind_ms=
+```
+
+- **`dojo_fell`:** off the navmesh and more than 30 yd under the place it last stood on it. `from_*` is that place,
+  `off_ms` the time since, `move` the last action it ran there and `move_off` the last one at the first reading off it.
+- **`dojo_under`:** the same at 8 yd, since a member that walks back up, or is brought back, often never gets to 30.
+  `ground_z` is the ground the map data shows about the spot: a ledge without a navmesh is no fall.
+- Both need two readings in a row, or one of a dead member, and come once until the member stands on a floor again.
+- **`dojo_fell_watch`:** one per member and stay, at the reading after it left the instance: from when to when (unix ms) it
+  was read, how often, the longest time between two readings, and the longest time without one that could tell (no floor
+  known yet, or carried). Without this line nobody watched, and no `dojo_fell` line means nothing.
+
+The lines only report. No dungeon's judge reads them, and they change nothing in a run. `realm/falls.py` holds the falls
+bar and its limits for the gate that asks for zero falls. It takes the number of runs the gate should have, and fewer are
+no data. A ledge is judged from one moment, so a person reads every ledge the bar names.
+
+**What stays unseen.** Members sink at walking speed, about 7 yd/s (calculated over every phase of the one-second clock):
+- a member that keeps sinking has its `dojo_under` line after 2.2 to 3.7 s where nothing lies under the floor, as under
+  Rom'ogg's room. If a regroup, a raise, the way out of the instance or the run's end comes first, there is no line;
+- where a second floor lies under the first, it stands on that one while it sinks past, and the count starts again. So
+  under Karsh, 24 yd over a real floor (z 72), it gets no line within 6 s, and 7.6 s at the latest. In the Throne of the
+  Tides a pool does the same 8 to 40 yd under about 440 yd2 of floor, out of 2.8 million;
+- a member that walks back up by itself within about 1.5 s is never seen, from 3 s on always;
+- one that stays or dies less than about 8 yd down (13 yd at worst, because a floor up to 5 yd away still counts as its
+  floor) gets no line;
+- a member that lands on a lower floor stands on it. The ground under Blackrock Caverns has a navmesh in 8 of its map's
+  9 tiles, all but the one of Rom'ogg's room, and so has the ground under the Throne of the Tides and the Temple of the
+  Jade Serpent. A member put down there at once, instead of sinking past the marks, gets no line. Use the bar in another
+  room or dungeon only with that in mind;
+- ground, steep ground and water count as a floor, slime and magma don't. A sheet of slime lies 25 yd under Rom'ogg's
+  room and hid falls over it for 6 to 8 s; at the Throne's entrance the navmesh has nothing but water;
+- water excuses nobody: the core knows of swimming only from a client's movement, and a bot has none. A bot that dives
+  more than 8 yd under its last floor gets a line.
+
+`dojo killat start <instance> <name> <x> <y> <z>` puts one bot down at a spot and, once it stands there, kills it without
+an attacker and without wear on its gear. It takes only a playerbot nobody plays, alive, of the party in the five-man
+instance the command names, and leaves the self-res it has. Each step is written before it happens:
+
+```text
+dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [dead= spirit= self_res=<spell>] [why=]
+```
+
+`struck` says what came of it; `spirit=1` is a priest in Spirit of Redemption, who isn't dead yet. A run with any of these
+lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
+killat status` says `state=idle|placing|done|failed` and why it failed.
+
+**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
+priest. In Spirit of Redemption one isn't dead yet, and the control says no.
+- One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
+  `dojo_under` line whose `ground_z` is that ground.
+- One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
+  must not lie under its feet.
+
 ### Throne of the Tides gate: the judge
 
 `realm/tott.py` judges the Throne of the Tides gate from its pre-registered bars, G1-G12 and the checklist C1-C7, the
@@ -1738,30 +1841,35 @@ floor (no kill under 110 s: his first phase is fixed at 96 s), and G12 names O2 
 C2 and C3 are registered for every run: a run with no door 1 sample, lost before the defense system was used or before
 the fourth sentry died, or closed before the corruptions' 120 s reading after door 4 opened, has no reading and makes
 the bar `no data`, never a pass, and the verdict names it beside the count of runs that got there; C3 also takes S4's
-restart line, or its prep's when door 4 stayed shut. That prep's line fails C3 only in the stimulus run's own report
-today: a failed prep ends the run with an error, and the sets pass over the stimuli of such a run. Until they read it,
-a failing line in any stimulus run of a build stops that build's sets by hand. A run whose lines a bar needs are
-unusable is unread
-the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail beats `no data`:
-a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing while another has
-no data fails the bar; the median bars (G4-G6) stay `no data`. The counts of casts, the members charmed as Ghur'sha
-ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and `paying_kills` are
-read on their own: one that cannot be read takes a pass away, and never hides a fail. A run's `done_mask` must name exactly the bosses with
-done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
+restart line, or its prep's when door 4 stayed shut. A failed prep ends its stimulus run with an error; its line fails
+C3 in the sets all the same, as any failing line of the build does (below, "The dungeon gates' sets"). A run whose lines
+a bar needs are unusable is unread the same way (G7 and G12 need the fight lines, which carry every kill-pull reading),
+and a known fail beats `no data`: a count the unread runs could not rescue, a read run failing an every-run bar, or one
+part failing while another has no data fails the bar; the median bars (G4-G6) stay `no data`. In every dungeon's judge
+a pull whose end line is lost, or that was still open as the run closed, may hold one more wipe or kill of its boss
+than the lines tell. So G5 passes neither its deaths nor its wipes when such a run could still fail them, and names the
+count (`with a pull whose end is lost`); what the lines do tell still fails it. The counts of casts, the members
+charmed as Ghur'sha ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and
+`paying_kills` are read on their own: one that cannot be read takes a pass away and hides no fail that other lines
+show, but a run's Enslaves are read only up to its first bad Enslave line. A run's `done_mask` must name exactly the
+bosses with done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his
+script's
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
 kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
-ended.
+ended. The 20 s bar needs an Enslave the observer timed in at least one run, and names each run whose lines tell of one
+it never timed: no data, never a pass.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
 member died or left, he died, or the fight or the run ended. A Ghur'sha kill without one counted Enslave has no
 reading. An unbroken one is named with its cause, which changes no verdict: `level` when the free non-healers had the
 member as their target in at least 90% of the looks (one a second, from the third second on), `R8` under that, and
-`too short to tell` from fewer than three looks. An Enslave still open at Ghur'sha's wipe or done line lost its end
-line, which his script writes first: the run has no Enslave reading then, but an unbroken one its other lines show still
-fails.
+`too short to tell` from fewer than three looks. One that ended as `charm_gone` fails even without the observer's line,
+which may lack there, so the number of free non-healers is then unknown (the strict reading). An Enslave still open at
+Ghur'sha's wipe or done line lost its end line, which his script writes first: the run has no Enslave reading then, but
+an unbroken one before that line still fails, and what comes after it is not read.
 Ozumat's end readings come from the last second before his beaten blow, which strips Tidal Surge 3 s before his
 done. G12 reads no reach in a kill with no damage dealer left, but
 still its phase 3 time. S3 is one quick kill of each boss within 5 s of its pull (Ozumat's: of phase 3); a slower
@@ -1785,7 +1893,9 @@ back through the judge's parsers, with the mech fields in `MECH_FIELDS` order. `
 mod-leeroy's) writes them to `Server.log` under `module.dojo`. As the Blackrock Caverns observer does, it opens a run
 for each map 643 instance on the first player entering, with `dojo_tott_open instance=<id>`, and closes it with the
 mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
-back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
+back in a closed instance opens another run, with another open line under the same instance id. As there, the boss watch
+starts from the states at that entry, here with the event progress (past the defense system's use at the entry, that use
+is not this run's), and a pull's engage is read up to a second late. The two lines bound a
 run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
 (open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below, under ToT's table
 `sets.TOTT`). An instance whose spans are each whole (the party left the map and came back: a full-party release, a
@@ -1843,12 +1953,31 @@ death (opened only if it was seen shut at the sample before), the corruptions re
 after door 4 opened (`corruptions_read` once both are taken), the players charmed at the last second before each of
 Ghur'sha's ends (`charmed_at_end`), and the longest a player stayed charmed after his kill or wipe, read long: from his
 death (a wipe: the second before it was seen) to the first second the player is seen free, or to the run's close if
-never.
+never. Three more say what a 0 among these rests on, and the judge has no floor on them yet:
+`before_ulthok_samples`, the seconds between the defense system's use and Ulthok in which a bot running dungeon-clear
+had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the seconds of the whole run in which that
+reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
+alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
+them all just before the fourth sentry falls).
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
 `dojo_tott_end` line (kill, wipe, reset, lost or unknown, its time, the boss's last health while it fought and the
 members alive), for reading a lost pull; the judge does not read it.
+
+`dojo_tott_trash instance= event= entry= spawn= ms=` says which of the dungeon's own mobs fought the party, and when
+(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No judge reads it. The events:
+
+- `join`: the mob starts on a player or a player's pet. One that starts on somebody else joins at the first reading,
+  one a second, that finds it fighting the party.
+- `died`: it died in that fight.
+- `left`: it no longer fights the party, but didn't die in the fight: it evaded, despawned, or the party got away. Read
+  once a second, so it comes up to a second and one world update late.
+
+A mob that is already fighting gives no second `join`; one that left and comes back begins another fight, with another
+`join`. A fight still on as the run closes has no last line. A spell on its way begins no fight before it hits. Bosses
+get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
+(Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
 
 ### Throne of the Tides gate: the stimuli
 
@@ -1867,7 +1996,8 @@ into their own:
   another with the four sentries dead;
 - `sentries-restart/`: `sentries <instance>`, door 4 and the corruptions after the restart (S4), then `elevator` (S6),
   last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs no other
-  stimulus.
+  stimulus. Its report says what each member was doing at the trigger (`party_at_trigger`) and once the leader is up
+  (`party_leader_up`): health, mana, sitting, a bot AI that waits 5 s or longer, and its last action. No bar reads it.
 
 Each goes through the native `dojo tott start <stimulus> <token> [boss | instance]` and `dojo tott status` (one
 `dojo-tott {json}` line, the BRC fields). A prep that failed is never restarted into, and the run stops there with the
@@ -1979,9 +2109,13 @@ decisive window agrees on, `mixed`, or `inconclusive` (one re-run). A missing Pl
 line is an error and fails the run, never a reading. What became of the freed members changes no reading; it is the
 capture's own verdict (`accepted`). A member who died within 15 s of its release with any damage by the party in that
 time, or was already dead as its release was read with any by the party in the hold (printed as its own case: it was not
-freed at all), means the capture is not accepted. There is no verdict while a whole release lacks its line, or when none
-was read for its 15 s or to a death. A capture that is not accepted, or lacks a line, does not run clean. Reports and
-`readings.json` go under `<data>/runs/*-tottdiag-stim-*/`.
+freed at all), means the capture is not accepted. So does a free bot, the healer included, whose current target or
+victim is the freed member in any sample after the bot's second AI tick since the release, up to that member's own line.
+There is no verdict while a whole release lacks its line, when none was read for its 15 s or to a death, or when a
+living free bot was never read after its second tick. Every free bot is due from the release on unless its last sample
+was dead, so one the samples lose leaves no verdict either. A capture runs clean only when it is accepted: one without a
+verdict, for any of these reasons or because it has no release line at all, does not. Reports and `readings.json` go
+under `<data>/runs/*-tottdiag-stim-*/`.
 
 #### Lady Naz'jar's case
 
@@ -2155,8 +2289,8 @@ to a game master too, which only the dojo's fixtures ever are (r1 M5).
 
 ### Temple of the Jade Serpent gate: the stimuli
 
-`realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 clause, G8, G9, G11, C1's restart
-and Scroll clauses `C1-S2` and `C1-S4`, C2's restart clause, and C4 and C8 at S5) through the same runner
+`realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 and S5 clauses, G8, G9, G11, C1's
+restart and Scroll clauses `C1-S2` and `C1-S4`, C2's restart clause, and C4 and C8 at S5) through the same runner
 (`tjs_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off (its temple scripts are
 registered whatever `Leeroy.Enable` says), the human fixture with its GM mode off (Lorewalker's wipe check counts every
 player but game masters), and four playerbots from RNDBOTDOJO for S5 and S6 only. Two boots:
@@ -2172,7 +2306,8 @@ Each goes through the native `dojo tjs start <stimulus> <token> [boss | case | p
 `scroll-decay`, which waits out the Scroll's corpse (more than 310 s) and has 600 s. The moments a tick could miss come
 from hooks that fire in the map's thread and are read in the next world tick: Bubble Burst's start and Ultimate
 Power's cast (`AllSpellScript`), Intensity's stacks, Bounds of Reality and Touch of Nothingness (`UnitScript`'s aura
-hook), Release Doubt's heal on the Sha, Nothingness's hits for Touch's holders, and S6's level message at 79
+hook), Bounds of Reality running out (`OnAuraRemove` by expiry) and the Sha's evade (`OnUnitEnterEvadeMode`), Release
+Doubt's heal on the Sha, Nothingness's hits for Touch's holders, the Sha's swings, and S6's level message at 79
 (`OnPacketSent`, which sees the socketless fixture's packets). S5 keeps every living member and the Sha whole, so the
 second Bounds is read with the party the stimulus chose. `scroll-decay` waits in the suns' story, whose rooted suns
 burn only a foe on their threat list, beside the corpse so its cell keeps updating and the corpse decays.
@@ -2188,7 +2323,17 @@ fixture steps into the nearest pool before the kill. No pool in 5 s is `residue_
 `aura_not_landed` (or `residue_pool_not_reached`, `residue_pool_teleport_refused`); the report has `water_killers`,
 `pool_yards` and `pool_yards_at_kill`. S5's fixture goes into the Sha's room first (`sha_room_not_reached`,
 `sha_room_teleport_refused`) and the party joins it there; the reading starts once all five are inside and door 213548
-is shut, else it ends `party_outside_room`, with their guids in `outside_room`, or `sha_door_open`. S7 (a) counts casts
+is shut, else it ends `party_outside_room`, with their guids in `outside_room`, or `sha_door_open`. In S5's first Bounds
+of Reality the fixture kills every figment but one after 2 s and the last one a second later; until then it keeps them at
+full health. The line `name=bounds` says whether the Bounds held as long as a figment lived (`held`), when they ended
+after the last death (`back_ms`, 0 when his script ends them within the kill), when the Sha next swung at a member or
+began Wither Will on one (`fights_ms`, `na` after 10 s without), and why they ended (`reason`): `figments` by the last
+one's death, `expired` when the aura ran out by itself, `reset` when he evaded before the line was written, `early`
+when neither was heard and a figment lived or none was ever made, `na` while they still hold. `G7-S5` judges it and
+needs `reason=figments` and one figment for each living member. A member's death before that ends S5 with `party_lost`
+or `fixture_died`, unless he was at fault already: then the line is written. Figments killed by another hand leave no
+line of the first Bounds (`first_bounds` in the report says `figments_gone`), and S5 goes on to the second. No
+stimulus shows a figment of an earlier Bounds beside a later one; that rests on unit tests. S7 (a) counts casts
 until the first Ultimate Power ends, waiting only while its reading can pass (one cast, no stack left; `ultimate_held`
 past 120 s), and writes a cast short of the 10th stack past every bar; its line also says whether Ultimate Power's aura
 was seen on Strife, without which it fails, and whether Intensity was on him one second after the first blow that
@@ -2381,10 +2526,12 @@ from the production one: check which step failed before rebasing anything.
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. Blackrock Caverns' own A and B run on seeds 17-26 and 27-31 since its third
-round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`,
-`sets.TOTT`, `sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers,
-its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp
-lines, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. Throne of the
+Tides' set A runs on 17-26 for the same reason: seeds 1 to 3 ran before, and fixes came from those runs. Its B and S5
+never ran and keep their seeds. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`, `sets.TOTT`,
+`sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers, its stimuli
+report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp lines, or A and
+B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
@@ -2420,7 +2567,9 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   record that breaks this (dungeon-clear substitutes a class its pool lacks) is not the seed's run: the sets stop as
   for another compSeed, and it is never a pass or a fail. `state.json` keeps each set's seeds; `--resume` and `--judge`
   refuse a run begun on others. A state from before the lists names none: it began on 1-10, 11-15 and 16, whatever its
-  table holds now. So Blackrock Caverns' rounds 1 and 2 are refused here; the judge of their own commit reads them. The report's `limit` states what set A says nothing about: druid and shaman healers.
+  table holds now. So Blackrock Caverns' rounds 1 and 2 and Throne of the Tides' runs of 2026-12-22 to 24 are refused
+  here; the judge of their own commit reads them. The report's `limit` states what set A says nothing about: druid and
+  shaman healers.
 - **Layers.** `jade-serpent-960` and `jade-serpent-spells` hold positional DBC rows, so they are read only through G1's
   own tables (`ids.ID_TABLES`): the spell layer gives its `spell_dbc` spells, the map layer the instance script its
   UPDATE sets. Both are refused when missing; the spell layer's spells are asked of the dojo world with the slugs'
@@ -2428,9 +2577,9 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
 
-Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I seed=S`. Dungeon-clear
-seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp included, and the
-runner holds the realm between runs:
+Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I quality=epic seed=S`.
+Dungeon-clear seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp
+included, and the runner holds the realm between runs:
 
 - **Before the first boot** it refuses another overlay, mod-leeroy on, a world already running, `DC_TESTRUNS_FILE` or
   `DC_TESTPLANS_FILE` set (dungeon-clear would write its records elsewhere), and a missing or
@@ -2452,9 +2601,23 @@ runner holds the realm between runs:
   whose world wrote neither log is not a boot: G1 leaves it out, and the report counts it (`not_booted`).
 - **Each run** is followed in DungeonClear.log by its plan's `TESTPLAN <plan> launched <run>` and `TESTPLAN END <plan>`
   lines. A seed is the sample's from its launch, and is kept in `state.json` then. It ends when its record reaches
-  `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level and gear ilvl, and the table's party
-  rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test plan
-  stop`). No plan starts before the last one's END line (up to 300 s after its record).
+  `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level, gear ilvl and quality, and the table's
+  party rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test
+  plan stop`). No plan starts before the last one's END line (up to 300 s after its record).
+- **What the group wears** (`realm/gear.py`; PM, 2026-12-25). All runs before that day were at item level 196, whatever
+  their set names: the plans named no quality, the server then allows blue at most, and no blue item lies between 201
+  and 245. So the plans ask for epics now, and after each run the runner reads from the dojo's own database what the
+  five really wear. An average more than 15 below what the set expects or above its cap (the plan's `ilvl`), or a
+  member more than 30 below, is a harness fault, and so is a group that can't be read: the run counts for nothing, the
+  sets stop and name the number, and the seed runs again on `--resume`. A set expects its cap; the Jade Serpent's set A
+  expects 277 under a cap of 308 (`SetSpec.worn`), because few pieces at 308 exist and epics end at 284. An empty slot
+  counts as 0, but for the off-hand beside a two-hander. The bots put on what they win, and the bosses drop more than
+  the cap: a piece on the record's `loot` list counts as at most the cap for the member who got it (`looted` says how
+  many), and any other piece above the cap counts in full (`above`). The run's result plays no part, and
+  `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's
+  reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
+  was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
+  same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
@@ -2499,11 +2662,9 @@ runner holds the realm between runs:
     attempt is named by its plan, set and seed (or its try taken out), `unreadable` and `lost` are both taken out, and
     the PM log gets a line. There is no switch. A void that the runner has already taken stays void, though its try is
     taken out later.
-  - A held stimulus run is void as a whole, whatever it left, and no older one stands in for it. Until the stimuli have
-    run again, no set starts (a resume keeps the last session's logs, settles, and pauses), and a judgment has none: its
-    gates over them are `no data`, and `stimuli_report` names the void run. The same holds if its file leaves open
-    whether it was held, or if the folders' names and their files' times disagree on which run was the last (the clock
-    was set back). One that an earlier judgment kept is given up when it is void; a sound one kept stays the run's.
+  - A held stimulus run is void as a whole, whatever it left: it isn't sound (below), and its failing lines are listed
+    but don't count. The same holds if its file leaves open whether it was held. One that an earlier judgment kept is
+    given up when it is void; a sound one kept stays the run's.
   - **A release step** reads `voids` and `void_error` from the report. Every report of a set run has both, a paused or
     an unfinished one too: an empty list and null when there is nothing to say. A missing field means a report from
     before they were always written, and the release refuses it.
@@ -2511,11 +2672,38 @@ runner holds the realm between runs:
     On the run's own folder, a void that the report doesn't list means the report is out of date, and the release
     refuses; one it lists has run again. On the stimulus folder named in `stimuli_report`, any void refuses. So does
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
+  - It calls `sets.failing` for the report's build too, and refuses over a failing stimulus line that the report's
+    `attempts` don't count: one they don't list, or one they list for a run with `voids` or `void_error` beside it, for
+    the guard's file may have been put right since.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
-    attempts, or the void stimulus run, by name.
+    attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
+    line's run is asked afresh each time: if the report took it for held and that file has been put right since, the
+    line is among them.
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
+- **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
+  - **Passes come from one report:** the newest stimulus run of the build, or the one the set run already has.
+  - **A newest run that isn't sound stands for nothing, and no older one stands in for it:** the guard held it, it ended
+    with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
+    be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
+    was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
+    and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run. A run
+    named ahead of the PC's clock stays the last until the clock has passed that name, so a new run doesn't help; the
+    refusal then names the folder and the clock.
+  - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
+    also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
+    neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
+    each line is also judged by itself.
+  - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
+    Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
+    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
+    run of the same build under another configuration with `other_config`.
+  - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
+    says so.
+  - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
+    failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
+  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data),
@@ -2545,20 +2733,22 @@ runner holds the realm between runs:
 Once no seed is left, the judge reads the run's directory alone, so `--judge <run dir>` judges it again. Each session's
 `Server.log` is cut into spans and paired with that session's records (`runs.pair`). A span that is missing, broken or
 not unique (a party back in a closed instance, named a split when its spans are each whole) leaves its run without
-lines: every gate reading lines is no data for it, and the report counts each reason. The stimuli come from the newest `realm brc-stim` report of the same build that
-finished (no `error`, `verdict_error`, `logs_error` or `shutdown_error`; none, with the reason, when there is none, or
-when a void one came after it). A report whose own gates failed still counts: its observations are the build's, and an
-older report never stands in. S5's
-xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time, never
-crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the report's
-`xp`. A run is called crashed only after its record is read once more past its END line or the world's end
+lines: every gate reading lines is no data for it, and the report counts each reason. A run in which the harness killed a
+member (`dojo_killat` names its instance anywhere in the log, a failed try too) leaves its record out as well, so it is
+neither a clear nor a wipe nor a death for any gate, nor a lost run for the early stop, timed out or crashed or not; only
+a caller that asks for such runs (`killat_expected`) reads them. A torn `dojo_killat` line, or two in one, may be any
+run's, so it counts against every run of its session; and one in an instance no record names may be a crashed run's.
+The stimuli are those of the build's newest stimulus run if that is sound, else none, with the reason ("The stimuli",
+above). S5's xp lines come from its run only if it was a clear, by the table's rule (BRC's is G2's: five bosses in time,
+never crashed or manual), and replace any xp the stim report holds; otherwise G10 is no data, with the reason in the
+report's `xp`. A run is called crashed only after its record is read once more past its END line or the world's end
 (dungeon-clear writes the record first). They are read at the `MaxPlayerLevel` the run began at. The first stimuli
 report a judgment finds is kept in `state.json`, so judging again never reads a newer one, or another cap. A judgment
 that finds none says so (`none found`) and keeps nothing, so `--judge` after the stimuli reads theirs. A report found is
 kept before the judge runs, so one that raises can't lead to another. Every judgment's report lists the build's
-`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes and its abort
-keys, and every other set folder with its runs, faults, stop and gates, each with its voids. A folder that can't be
-read is named as such.
+`attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes, its abort keys
+and its failing lines by gate (`failing`, which the command prints too), and every other set folder with its runs,
+faults, stop and gates, each with its voids. A folder that can't be read is named as such.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
@@ -2568,6 +2758,116 @@ not to look like one. `report.json` keeps ids and counts: the `--sql-out` files'
 crashed, manual, fault and not-booted counts, and the boots; only `failed_setups` holds dungeon-clear's own words.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
+
+### The Blackrock Caverns diagnosis
+
+`realm --layout <layout> diag` plays a few tries at each Blackrock Caverns boss and writes down what happened. It is a
+diagnosis and never a gate: both reports say so on their first line, and no judge reads its folder. It runs on a
+stopped realm behind the sets' own checks (`dungeon-gate`, mod-leeroy off, the same `--sql-out` files), every party at
+level 82, ilvl 245, epic, one at a time. `--at-once` takes only 1: the bots' plan reports name no instance, so with two
+parties nobody could tell whose they are. Code: `realm/brc_diag.py`.
+
+In order, and by the names `--only` takes (repeat it for several):
+
+- `romogg`: the ordinary run from the entrance, stopped at Rom'ogg's first `dojo_brc_end` line.
+- `follow`: one `brc-karsh` run outside the tries. The dojo sets a follower down above the landing once the tank is past
+  it, and the follower has to walk back to the tank. The run's first path to Karsh must be complete, and dungeon-clear
+  must have opened the landing since the world started, with no failure to open it before the run ended. The spot,
+  `493.33 821.60 116.45` once the tank is past x `450`, was registered before any run; `--follow X Y Z PAST_X` tries
+  another one, and the report says which it was. If the run ends with the check still waiting, the runner stops the
+  check, and starts a new world only when that fails. A "no" to one of the three questions is a fail, whatever else is
+  wrong with the run. A check that reads "no data" may run once more in the same folder, by `diag --resume <dir>
+  --follow-again` and never by itself; the report lists both. A pass or a fail is final, and a second "no data" stays
+  open for a person. Two lost lines can't be noticed: one that says the landing stayed shut, when the log also says that
+  it was opened, and one that says the first path was not complete, when a later path was.
+- `corla`, `karsh`, `beauty`, `obsidius`: dungeon-clear's later starts `brc-corla`, `brc-karsh`, `brc-beauty` and
+  `brc-obsidius`, which only a build that has them can run.
+
+A boss gets seeds 1-5, then 6-10 in order until he has 3 kills or 3 lost pulls; if the seeds run out first he is
+undecided. His first pull that ends decides a try, and later ones are only listed. A try is settled when he died or he
+wiped the party in that pull, shown by the run's own lines and its own record, with nothing else found. Everything else
+is "to look at", whatever its name, and counts neither way until a person rules on it; it still spends its seed. That
+holds for a reset too.
+
+A try is disturbed when a mob that the design names for its start (`NAMED` in the code, by spawn) was in that pull, from
+its beginning or later, or when the party died before it. Such a loss counts as neither a kill nor a lost pull, without
+a ruling; a kill stays a kill; a party that died on its way stays "no pull", to look at. The report names each mob with
+its entry, its spawn and the time. A patrol killed before the pull, one that joins a later pull, and the same mob at
+another start change nothing. Once a line names such a mob, nothing else that can't be read about the trash changes
+that. A lost pull without one whose `dojo_brc_trash` lines can't all be read is to look at, never taken for undisturbed:
+a line is cut or garbled, a mob died that never joined, a state line counts more living mobs than the lines account for,
+or a named kind hurt a member and never joined. In a kill the report only says that nobody can tell. A mob whose joining
+line is lost whole can't be noticed when it came after the last state line before a wipe and no death line names its
+kind.
+
+Two more can't be noticed with every line whole, since a mob that fought somebody else before the party writes no
+joining line:
+
+- It turned on the party after the last state line. With a state line after that, it reads as a lost line.
+- Another mob of its kind did write one and has left the fight since, so the count in the state lines looks right. Of
+  the named kinds, 39708, 39987 and 40084 have such mobs.
+
+Rom'ogg's run and Obsidius' start have no named mobs, so their trash lines decide nothing.
+
+A boss stops early when his first two tries end in the same fault 1, when two harness faults come in a row, or when two
+of his tries were disturbed, won or lost and at any seed: then he goes to the PM. No ruling lifts an early stop, and
+`--resume` starts nothing more for him.
+
+The runner names two kinds of fault itself: fault 1 (no path, a stall, a boss never fought) and fault 5 (the server went
+down, or a script logged an error). For the rest it gives the evidence: a boss who left the fight with members alive, a
+kill with nobody left alive or where nobody read who was, a pull that its run's record contradicts (it counts no kill,
+or one that no line shows, or blames him for a wipe), a pull whose run has no record, a mechanic that never came, more
+than 15 s without a state line. A lost fight alone is never a fault. A harness fault says nothing about the dungeon: a
+setup that failed, a run that was cut off, aborted or stopped at the runner's own limit before a pull, a pull at
+Obsidius without Raz, no stage line at a later start, or lines and a record that don't show what the run was. A stage
+line in a run from the entrance stops the whole session. Any other mob that fought already as a pull began is named by
+entry and spawn, and changes nothing in what the try counts as; a group that was dead by then leaves no line.
+
+The sets wait when a boss dies in 2 or fewer of his first 5 real pulls. "The sets wait: yes" is printed as soon as the
+lost pulls alone decide it, with whatever is still open beside it. "The sets wait: no" needs everything to be there:
+each boss has one try for each registered seed, settled or ruled on, and no early stop; the follower check passed at the
+registered spot without a mark; no fault is left to fix, the guard's file can be used, and the last session ended
+without an error or a pause. Whatever is not shown to be settled is listed as open, also where no ruling could change
+the answer.
+
+While a try is "to look at", the report gives the range ("kills 1 to 3 of 5"). Put the rulings in `rulings.json` in the
+run's folder, with the plan and seed the report names, and run `realm --layout <layout> diag --report <dir>`. It starts
+nothing and asks no realm; `--resume` reads the rulings too.
+`ruling` is `kill`, `lost`, `disturbed` (neither, and one of the two that stop a boss) or `none` (neither), and an entry
+that fits no open try is refused. Only a kill that the lines show can be ruled a kill, and only without a fault of any
+kind, and a try with a named mob in the pull, or whose party died on its way, can't be ruled `lost` or `none`, also
+beside a harness fault. A win beside a harness fault with a named mob can therefore only be ruled `disturbed`, and is
+lost as a win. Once two of a boss's tries were disturbed, no ruling takes the stop back, even where the harness was the
+real cause: he then needs a new folder. A harness fault that a person ruled `none` counts as neither a kill nor a loss,
+the next seed runs, and "The sets wait: no" still needs three kills at every boss. The report shows such a try as ruled,
+with the reason, and a fault 1 or 5 stays to be fixed:
+
+```json
+[{"plan": "<plan id>", "seed": 3, "ruling": "lost", "reason": "the tank was still alive at 70 yd", "by": "PM"}]
+```
+
+The machine's guard may pause the world under a try. It writes `guard-void.json` in the run's folder first, which is read
+as for the sets (above), and such a try is void: no kill, no loss, no fault. The report lists it with its reason, and
+its seed runs again; after three paused tries of one seed the session stops for a person. If the file can't be used, or
+only an older guard's notes tell of a pause, nothing is decided and no plan starts until it is mended.
+
+For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
+how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
+evolved, no member charmed) and whether a post holder left at 70 stacks or more, then one line over all her fights. The
+hand-off counts are the whole run's: where one of two pulls went wrong, neither pull's answer is known. That last line
+says "not known", never 0, while the leaves or the length of a fight that matters are not known, or its try is still to
+look at. The runner decides nothing from it. A build without the line reads "not reported", and a line that can't be
+read is named.
+
+"No data" means that nothing read the value; it is never 0. A Chains of Woe channel with `cut_by=none` ran out or was
+cut by something no hook could see, and the report says that rather than choosing.
+
+The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
+`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Only three things
+run twice: a plan that never launched, a try the guard paused, and a follower check that read "no data", by
+`--follow-again`. Ctrl+C stops the world and writes the report. A runner that is killed leaves its world running:
+`realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing
+went wrong.
 
 ### Build with the harness
 
@@ -2781,6 +3081,14 @@ gets: it refuses `Dojo.Enable = 1`. `ON` is the training variant, which
 disabled (playerbots and dojo, D02). The switch reaches the runtime sources
 alone as `DOJO_TRAINING_BUILD`, so flipping it recompiles only those, and they
 refuse to compile without it, which also catches a skipped `mod-dojo.cmake`.
+CI's `build` workflow builds the disabled variant and then checks the training
+variant with all three switches on, for compile errors only
+(`scripts/ci/dojo_syntax.py`, clang). It refuses to pass while a file of
+mod-dojo or mod-leeroy asks for a `DOJO_` switch that its compile command does
+not set, or for a header (`__has_include`) that is not on its include path. It
+sees no Windows macros and no linker errors, so the MSVC syntax check before a
+dojo build stays. Nor does it compile the playerbots series' test scenarios: no
+CI job does, only a build configured with `-IntegrationTests`.
 The core's own time and control hooks will read the same switch: their patch
 series (`patches/azerothcore/`) declares it beside the other options in the
 core's `conf/dist/config.cmake`, reports it in `src/cmake/showoptions.cmake`
@@ -2872,7 +3180,16 @@ cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). `Playerbots.Comma
 address, and worlds would share it; an instance provisioned before that rule
 fails the preflight until `provision --configs-only --only
 modules/playerbots.conf` rewrites its config), and `MaxCoreStuckTime = 0` keeps
-a suspended world from ending itself on resuming. Gameplay keys
+a suspended world from ending itself on resuming. Every world tick over 100 ms is
+written with its time to the instance's `logs/Ticks.log`, five lines each, and no
+longer to `Server.log`: the stock core writes one in 5 minutes at most, without a
+time (`RecordUpdateTimeDiffInterval = 1`, `Appender.Ticks`, `Logger.time.update`; an
+instance provisioned before that rule fails the preflight until `provision
+--configs-only --only worldserver.conf` rewrites its config, with the world stopped.
+That file belongs to a gate's build, so never do it between a gate's stimuli and its
+last set). A session's copy in the run's folder holds its own ticks only, and an empty one
+says that none was slow. A world that was suspended writes its whole pause as one tick when
+it goes on. Gameplay keys
 keep their stock WotLK values; the rules file lists the ones that must, every
 other key must equal its `.dist` value and every `.dist` key must be present
 so no compiled-in default can differ unseen. The preflight enforces the rules

@@ -109,6 +109,30 @@ class VortexPinnacleObserverTest(unittest.TestCase):
         self.assertEqual(len(scripts), 6)
         self.assertEqual(re.findall(r"^    new (\w+)\(\);", text, re.M), scripts)
 
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number, XP line or hits; opened as the map is made, an instance
+        nobody enters would have a run."""
+        text = code(observer())
+        self.assertEqual(text.count("OpenRun("), 2)  # its own definition, and the one call
+        entry = body_of(text, "OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
+    def test_a_run_reads_the_bosses_as_its_first_player_enters(self):
+        """A pull begun before the first sample is this run's: the states at the entry are where it starts, and later
+        entries change nothing."""
+        body = " ".join(body_of(code(observer()), "OpenRun").split())
+        self.assertIn("if (runs.count(instance)) return;", body)
+        read, told = body.index("t.states = States(ScriptOf(map));"), body.index("run.BossStates(t.states,")
+        self.assertLess(body.index("runs.emplace(instance,"), read)
+        self.assertLess(read, told)
+
+    def test_each_boss_s_state_is_its_own(self):
+        """One boss's state read for all would open a pull for every boss at once, from the entry on."""
+        self.assertIn("for (uint32 i = 0; i < BossCount; ++i) "
+                      "states[i] = uint8(script ? script->GetBossState(i) : TO_BE_DECIDED);",
+                      " ".join(body_of(code(observer()), "States").split()))
+
     def test_it_never_stops_a_teleport(self):
         body = body_of(observer(), "OnPlayerBeforeTeleport")
         self.assertTrue(body)

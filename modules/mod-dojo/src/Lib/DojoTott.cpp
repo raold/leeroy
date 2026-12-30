@@ -153,6 +153,55 @@ std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint6
            " ms=" + std::to_string(ms);
 }
 
+std::string FormatTrash(uint32_t instance, TrashEvent event, TrashMob const& mob, uint64_t ms)
+{
+    static constexpr std::array<char const*, 3> Events = { "join", "died", "left" };
+    return "dojo_tott_trash instance=" + std::to_string(instance) +
+           " event=" + Events[static_cast<std::size_t>(event)] + " entry=" + std::to_string(mob.entry) +
+           " spawn=" + std::to_string(mob.spawn) + " ms=" + std::to_string(ms);
+}
+
+std::string TrashWatch::Line(TrashEvent event, TrashMob const& mob, uint64_t nowMs) const
+{
+    return FormatTrash(instance, event, mob, Since(openedMs, nowMs));
+}
+
+std::vector<std::string> TrashWatch::Joined(uint64_t guid, TrashMob const& mob, uint64_t nowMs)
+{
+    if (!fighting.emplace(guid, mob).second)
+        return {};
+    return { Line(TrashEvent::Join, mob, nowMs) };
+}
+
+std::vector<std::string> TrashWatch::Died(uint64_t guid, uint64_t nowMs)
+{
+    auto const known = fighting.find(guid);
+    if (known == fighting.end())
+        return {};
+    std::vector<std::string> const lines = { Line(TrashEvent::Died, known->second, nowMs) };
+    fighting.erase(known);
+    return lines;
+}
+
+std::vector<std::string> TrashWatch::Read(std::map<uint64_t, TrashMob> const& seen, uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    for (auto it = fighting.begin(); it != fighting.end();)
+    {
+        if (seen.count(it->first) != 0)
+        {
+            ++it;
+            continue;
+        }
+        lines.push_back(Line(TrashEvent::Left, it->second, nowMs));
+        it = fighting.erase(it);
+    }
+    for (auto const& [guid, mob] : seen)
+        for (std::string& line : Joined(guid, mob, nowMs))
+            lines.push_back(std::move(line));
+    return lines;
+}
+
 void Run::Engage(Boss boss, uint64_t nowMs)
 {
     pulls.Engage(boss, nowMs);
@@ -223,6 +272,22 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
     return lines;
 }
 
+void Run::Baseline(std::array<uint8_t, BossCount> const& states, uint32_t progress, uint64_t nowMs)
+{
+    if (lastRead)
+        return;
+    watch.Start(states);
+    lastStates = states;
+    StartAt(progress);
+    lastRead = nowMs;
+}
+
+void Run::StartAt(uint32_t progress)
+{
+    defenseBefore = progress >= Id::DefenseSystemUsed;
+    ulthokBefore = progress >= Id::UlthokArrived;
+}
+
 std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs)
 {
     std::vector<std::string> lines;
@@ -247,14 +312,10 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
 
 void Run::Read(Sample const& sample, uint64_t nowMs)
 {
-    bool const first = !started;
     bool useSeen = false;
     started = true;
-    if (first)
-    {
-        defenseBefore = sample.progress >= Id::DefenseSystemUsed;
-        ulthokBefore = sample.progress >= Id::UlthokArrived;
-    }
+    if (!lastRead)
+        StartAt(sample.progress);
     else
     {
         if (!defenseBefore && !defenseAt && sample.progress >= Id::DefenseSystemUsed)
@@ -273,6 +334,10 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     if (defenseAt && !ulthokSeen && sample.stalled && (!wasStalled || useSeen))  // a stall already on counts too
         mech.Add(MechId::StallsBeforeUlthok);
     wasStalled = sample.stalled;
+    if (sample.stalled)
+        mech.Add(MechId::StallSamples);
+    if (defenseAt && !ulthokSeen && sample.stallRead)
+        mech.Add(MechId::BeforeUlthokSamples);
 
     if (sample.progress >= Id::FirstInvaders && (!ulthokEngaged || ulthokDone))
     {
@@ -306,6 +371,8 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
         mech.Set(MechId::Door4AfterMs, Ms(Since(*fourthSentryAt, nowMs)));
         lastCorruptions = sample.corruptions;
     }
+    else if (!sample.door4Open)
+        mech.Raise(MechId::CorruptionsBeforeMax, static_cast<uint32_t>(sample.corruptions.size()));
     lastDoor4Open = sample.door4Open;
 
     if (charmFrom)

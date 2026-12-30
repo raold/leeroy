@@ -124,6 +124,23 @@ class EveryGateTest(unittest.TestCase):
         want = {name: "report" if name in ("C6", "C7") else "pass" for name in tott.ORDER}
         self.assertEqual({g.name: g.verdict for g in got}, want, shared.summary(got))
 
+    def test_the_mobs_fights_change_no_verdict(self):
+        """PM, 2026-12-24: `dojo_tott_trash` is for reading a short try. Whole or broken, no bar reads it, in a set
+        run, a stimulus or the boot."""
+        trash = [f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
+                 for event in ("join", "died", "left")] + ["dojo_tott_trash instance=7 event=join entry=x spawn="]
+        lost = dict(wipes=("ghursha",), boss_deaths={"ghursha": 5}, skip=("ozumat",))
+        for name, runs in (("won", {}), ("lost", lost)):
+            for where in ("sets", "stimuli", "boot"):
+                with self.subTest(runs=name, where=where):
+                    extra = trash if where == "sets" else ()
+                    got = gates(set_82=[run(extra=extra, **runs) for _ in range(10)],
+                                set_80=[run(level=80, extra=extra, **runs) for _ in range(5)],
+                                stimuli={k: v + trash for k, v in STIMULI.items()} if where == "stimuli" else None,
+                                boot=tott.Boot(lines=(*trash, *BOOT.lines), errors=()) if where == "boot" else BOOT)
+                    self.assertEqual(got, gates(set_82=[run(**runs) for _ in range(10)],
+                                                set_80=[run(level=80, **runs) for _ in range(5)]))
+
     def test_the_shared_judge_picks_the_dungeon(self):
         got = shared.judge("tott", [run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS,
                            COUNTS)
@@ -557,6 +574,36 @@ class EnslaveTest(unittest.TestCase):
         self.assertEqual(g.verdict, "fail")
         self.assertIn("every Enslave over in 20 s 10/10", g.detail)
         self.assertIn("run 1: timer at 96.30%", g.detail)
+
+    def over(self, runs):
+        """G7's part "every Enslave over in 20 s" by itself: its verdict and its text."""
+        part, = [part for part in tott._mechanics([tott._Parsed.of(r) for r in runs], 0) if "over in 20 s" in part[1]]
+        return part
+
+    def test_over_in_20_s_needs_an_enslave_that_was_timed(self):
+        """Rule A (review of #797, M3): with nobody enslaved in any run, none could have lasted too long. The part says
+        so itself, whatever the counted Enslaves beside it say."""
+        never = {"enslaves": (), "mech": {"enslave_ms_max": 0}}
+        self.assertEqual(self.over([run(**never) for _ in range(10)]),
+                         (None, "every Enslave over in 20 s 10/10, timed in 0 of 10 runs"))
+        self.assertEqual(self.over(mixed(never, 9)), (True, "every Enslave over in 20 s 10/10, timed in 1 of 10 runs"))
+        self.assertEqual(self.over([run() for _ in range(10)]),
+                         (True, "every Enslave over in 20 s 10/10, timed in 10 of 10 runs"))
+        long = {"mech": {"enslave_ms_max": 20001}}
+        self.assertEqual(self.over([run(**long)] + [run(**never) for _ in range(9)]),
+                         (False, "every Enslave over in 20 s 9/10, timed in 1 of 10 runs"))
+
+    def test_an_enslave_the_observer_never_timed_is_no_reading(self):
+        """The script's lines tell of one, and the longest time still says 0: nobody knows how long it was."""
+        lost = {"mech": {"enslave_ms_max": 0}}
+        for count in (1, 10):
+            with self.subTest(runs=count):
+                g = gates(mixed(lost, count))["G7"]
+                self.assertEqual(g.verdict, "no data", g.detail)
+                self.assertIn(f"every Enslave over in 20 s 10/10, timed in {10 - count} of 10 runs, not timed in run 1",
+                              g.detail)
+        runs = [run(**lost), run(mech={"enslave_ms_max": 20001})] + [run() for _ in range(8)]
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
 
     def test_a_break_is_half_health_before_the_timer(self):
         for ms, hp, why, want in ((19999, "50.00", "half", "pass"), (400, "3.10", "half", "pass"),
