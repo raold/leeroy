@@ -3126,6 +3126,33 @@ class SetsTest(unittest.TestCase):
                                                         "be read: 1 of its 5 characters still online")
                     self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
 
+    def test_a_session_closed_as_usual_says_nothing_about_one_that_was_not(self):
+        """A resume before this one closed its world; the run's own world nobody closed."""
+        self.live = [None, "owner online"]
+        first = Path(self.run_sets()["out"])
+        self.assertEqual(self.seeds_started(), [1])
+        self.live = []
+
+        def reads():
+            self.running = False
+            raise Killed()
+        self.wear = {"tp-2": reads}
+        kept = []
+        with patch.object(sets.Sessions, "end", lambda sessions: kept.append(sessions)), self.assertRaises(Killed):
+            self.run_sets(resume=first)
+        state = json.loads((first / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([bool(s.get("closed")) for s in state["sessions"]], [True, False])
+        self.wear = {"tp-2": self.UNSAVED}
+        report = self.run_sets(resume=first, reason="read its log")
+        self.assertEqual((self.seeds_started(), [f["counted"] for f in report["failed_setups"]]),
+                         ([1, 2, 3, 11, 12, 16], ["lost run"]))
+
+    def test_a_group_read_in_blue_is_a_gear_fault_whoever_closed_its_world(self):
+        out = self.never_closed("killed")
+        self.wear = {"tp-2": (196.0, 193.0)}
+        report = self.run_sets(resume=out)
+        self.assertEqual([f["counted"] for f in report["failed_setups"]], ["gear fault"])
+
     def test_nor_does_that_hide_another_rest_setting(self):
         for how in ("killed", "hangs"):
             with self.subTest(how=how):
