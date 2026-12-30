@@ -382,6 +382,8 @@ int main()
                      HUNTER, beauty);
         check(Every(BeautySpots(scene), [&](SpreadSpot const& spot) { return Distance(spot.at, beauty) >= 9.99f; }),
               "nor nearer than it is, once it is within them");
+        check(Distance(BeautySpots(scene).front().at, beauty) < 12.0f,
+              "but it isn't driven out: the widest spot is to its side, still within them");
     }
 
     // Who goes, the healer or the one beside it.
