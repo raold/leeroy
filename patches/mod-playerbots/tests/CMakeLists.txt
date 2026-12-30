@@ -882,6 +882,10 @@ require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerKeepRunning = 1\n")
+# ... and patch 0109's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)

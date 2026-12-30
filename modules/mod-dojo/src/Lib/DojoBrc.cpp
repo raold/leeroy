@@ -152,6 +152,9 @@ std::string FormatXpStim(XpStimLine const& line)
            " paying_kills=" + std::to_string(line.payingKills);
 }
 
+// How far out the counts of the bots' danger zone reach: it has moved twice, so each line with one says it.
+static std::string DangerYards() { return " danger_yd=" + std::to_string(static_cast<int>(BotDangerYards)); }
+
 std::string FormatRomogg(RomoggLine const& line)
 {
     return "dojo_brc_romogg instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
@@ -161,7 +164,7 @@ std::string FormatRomogg(RomoggLine const& line)
            " chains_killed=" + std::to_string(line.chainsKilled) + " skull_begun=" + std::to_string(line.skullBegun) +
            " skull_landed=" + std::to_string(line.skullLanded) + " skull_hits=" + std::to_string(line.skullHits) +
            " chain_bots=" + OrNa(line.chainBots) + " run_bots=" + OrNa(line.runBots) +
-           " stuck_bots=" + OrNa(line.stuckBots);
+           " stuck_bots=" + OrNa(line.stuckBots) + DangerYards();
 }
 
 std::string FormatChain(ChainLine const& line)
@@ -193,7 +196,7 @@ std::string FormatSkull(SkullLine const& line)
            " cast=" + std::to_string(line.cast) + " at_ms=" + std::to_string(line.atMs) +
            " chains_up=" + std::to_string(line.chainsUp) + " alive=" + std::to_string(line.alive) +
            " in_reach=" + std::to_string(line.inReach) + " rooted_in_reach=" + std::to_string(line.rootedInReach) +
-           " in_danger=" + std::to_string(line.inDanger);
+           " in_danger=" + std::to_string(line.inDanger) + DangerYards();
 }
 
 uint32_t FiledUnder(uint32_t entry, std::optional<uint32_t> owner)
@@ -250,6 +253,11 @@ bool CountsLaterSpell(uint32_t spell)
 {
     return spell == Id::MagmaBlast || spell == Id::BerserkerCharge || spell == Id::PupBreath || spell == Id::HeatWave ||
            spell == Id::Cleave;
+}
+
+bool IsPup(uint32_t entry)
+{
+    return std::find(Id::Pups.begin(), Id::Pups.end(), entry) != Id::Pups.end();
 }
 
 bool CountsMemberAura(uint32_t spell)
@@ -639,6 +647,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             KeepKillPull(boss);
         openSince[static_cast<std::size_t>(boss)].reset();
         reading = Reading{};
+        if (boss == Boss::Beauty)
+            pups = PupsNow{};
         for (auto& entry : trash)
             if (entry.second.lined == boss)
                 entry.second.lined.reset();  // what fights on is the next pull's walk-in
@@ -753,6 +763,30 @@ void Run::BossFights(Boss boss, uint64_t nowMs)
     std::optional<uint64_t>& fought = readings[static_cast<std::size_t>(boss)].fought;
     if (!Open(boss) && (!fought || nowMs >= *fought + 2000))
         fought = nowMs;
+}
+
+void Run::PupsAtEngage(std::vector<PupNow> const& living, uint64_t nowMs)
+{
+    if (readings[static_cast<std::size_t>(Boss::Beauty)].fought != nowMs)
+        return;  // not the engage that stands (BossFights)
+    pups.atEngage = static_cast<uint32_t>(living.size());
+    pups.joined.clear();
+    pups.diedAt.clear();
+    for (PupNow const& pup : living)
+        if (pup.fighting)
+            pups.joined.insert(pup.guid);
+}
+
+void Run::PupFights(uint64_t pup)
+{
+    if (pups.atEngage)
+        pups.joined.insert(pup);
+}
+
+void Run::PupDied(uint64_t nowMs)
+{
+    if (pups.atEngage)
+        pups.diedAt.push_back(nowMs);
 }
 
 void Run::TrashFights(uint64_t guid, uint64_t spawn, uint32_t entry, uint64_t nowMs)
@@ -994,12 +1028,26 @@ std::vector<std::string> Run::LaterLines(Boss boss, uint32_t pull) const
     switch (boss)
     {
         case Boss::Beauty:
+        {
+            std::optional<uint32_t> joined;
+            std::string deaths = "na";
+            if (pups.atEngage)
+            {
+                joined = static_cast<uint32_t>(pups.joined.size());
+                deaths = pups.diedAt.empty() ? "none" : "";
+                for (uint64_t died : pups.diedAt)
+                    deaths += (deaths.empty() ? "" : ",") + std::to_string(PullMs(Boss::Beauty, died));
+            }
             return { "dojo_brc_beauty" + head + " splash_hits=" + std::to_string(later.splashHits) +
                      " roar_fears=" + std::to_string(later.roarFears) +
                      " roar_fears_t=" + std::to_string(later.roarFearsTank) +
                      " charge_t=" + std::to_string(later.charges[0]) + " charge_h=" + std::to_string(later.charges[1]) +
                      " charge_d=" + std::to_string(later.charges[2]) +
-                     " breath_tank_raw=" + std::to_string(later.breathTankRaw) };
+                     " breath_tank_raw=" + std::to_string(later.breathTankRaw) +
+                     " pups_at_engage=" + OrNa(pups.atEngage) + " pups_joined=" + OrNa(joined) +
+                     " pup_deaths_ms=" + deaths + " runty_hit=" +
+                     (pups.runtyHit ? "1" : pups.atEngage ? "0" : "na") };
+        }
         case Boss::Obsidius:
             return { "dojo_brc_obsidius" + head + " twitchy_t=" + std::to_string(later.twitchy[0]) +
                      " twitchy_h=" + std::to_string(later.twitchy[1]) + " twitchy_d=" + std::to_string(later.twitchy[2]) +

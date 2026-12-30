@@ -1506,7 +1506,7 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
   `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
   `stuck`, `no_path`, `unsearched`, or `none` when none was ever heard, which means its trigger never ran or no run was
-  open to take it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast).
+  open to take it; a victim is inside the bots' 13 yd zone, so `stay` means its trigger did not run during that cast).
   Round 2 (the dojo's patch 0007 on playerbots 0100): `no_path`, the bot was free to run but its escape search found no
   checked way out; `unsearched`, it was free to run but never searched in the cast (it came into reach later, with no
   root dropping); in both the old step-out ran. A bot within a yard of its escape spot reads `go`. Round 2's go-hits
@@ -1546,7 +1546,14 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `dojo_brc_beauty`: `splash_hits`, Magma Blast (76070, what each Magma Spit missile triggers, cast by the Spit's
     target) on a member other than that target; `roar_fears` and `roar_fears_t`, Terrifying Roar (76028) on members
     and on the tank; `charge_t`, `charge_h`, `charge_d`, Berserker Charge (76030) hits by role; `breath_tank_raw`, the
-    pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs.
+    pups' Little Big Flame Breath (76665, a dot) on the tank, before absorbs. Then her puppies, which no
+    `dojo_brc_trash` line tells of, since she summons them: `pups_at_engage`, how many of Lucky, Spot and Buster
+    (40008, 40011, 40013) are alive as she is engaged (on heroic she has no Buster, so 2 are all of them);
+    `pups_joined`, how many were in her fight; `pup_deaths_ms`, when each died in her pull, `none` without a death;
+    `runty_hit`, 1 once a member or its pet has damaged Runty (40015) since her last pull ended. Without a reading as
+    she is engaged they are `na`, but a hit seen on Runty is 1. `pups_at_engage=0 pups_joined=0` says that they died
+    before her, not that they came one at a time, and a party that dies to the puppies alone has no line of hers at
+    all: for that also read dungeon-clear's `first contact:` and `late joiner:` lines.
   - `dojo_brc_obsidius`: `twitchy_t`, `twitchy_h`, `twitchy_d`, hits with damage worked out on a shadow (40817) by a
     member or its pet, by the member's role, one per attacker (a pet its own), shadow and game-time ms (a player's
     swing works out two damage parts). They are counted before the shadows' absorb (76164 takes all damage, so none
@@ -1626,15 +1633,20 @@ A run recorded before these lines and fields existed judges differently today, n
 runs, some bars that passed or failed then give `no data` now, for want of fields they never wrote.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
-bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;
-`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so
-`run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
-`stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
+bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 13 yd 2D since 0109 (`Dojo::Brc::BotDangerYards`, which
+`test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so `run_bots` and `stuck_bots` compare with
+`in_danger`, not with `in_reach`. It has moved twice, so the three counts of two runs compare only at the same zone; the
+diagnosis's report shows it for each try and says so when two tries differ. The `dojo_brc_skull` and
+`dojo_brc_romogg` lines carry it as `danger_yd=13`; without that field they counted to 17 yd (round 2 on, PM ruling
+2026-12-23) or to 16 (rounds 0 and 1). Both moves were registered before any run with them.
 Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
-`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`. Its `ms=` is read before any live
-release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's total (the lines
-sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in first (a release
-check, not a gate bar).
+`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`, and since 0109 why the others were
+refused (`no_path`, `lava`, `level`, `short`), how far from him the bot stood (`from_yd`), the spot it chose (`to`,
+`to_yd` from him), the way there and its part in the blast (`way_yd`, `blast_yd`; -1 with no way), whether that is
+another way than the shortest (`changed`) and what the shortest would have cost (`shortest_blast_yd`). Its `ms=` is
+read before any live release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's
+total (the lines sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in
+first (a release check, not a gate bar).
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 
@@ -1695,7 +1707,8 @@ A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon use
   finished run.
 - **A failing line in a stimulus the log voided doesn't count by itself**, because the runner can't tell which of its
   fields rest on the log. A person decides: the report is refused, the lines are printed, and the PM reads them. If the
-  line fails by its own fields, the build is held, and only a new build clears it: a later clean run doesn't.
+  line fails by its own fields, the build is held, and only a build of new commits clears it: a later clean run doesn't.
+  Until the PM has cleared the run in writing, no set starts ("The stimuli", under the sets).
 - **`carry`**, one word of numbers between commas (at most 500 characters) that the prep reports in `facts.carry`. It
   follows the instance in the restart's command. A prep without a sound one is never restarted into.
 
@@ -1904,7 +1917,8 @@ record without its one span, gets no lines.
 
 Each second, on the instance's own map update, it reads the four encounter states and a sample: the event progress
 (instance data 4), doors 1 and 4, each living boss's health, whether Erunak has turned friendly, Neptulon's health,
-whether Ozumat is attackable (alive and selectable) and his combat reach, whether every living player has Tidal Surge,
+whether Ozumat is attackable (alive and selectable) and his combat reach, whether every living player has Tidal Surge
+(and who lacks it),
 the living players, the living damage dealers, the charmed players, the living free non-healers with each one's attack
 target, whether any dungeon-clear bot is stalled, and the living Unstable Corruptions
 (spawns the instance script despawns and respawns under the same spawn id). The hooks add Waterspout Shield's casts,
@@ -1912,7 +1926,8 @@ Shock Blast's kicks (the school lockout tells a kick from the cast's other ends,
 kicks as Ghur'sha's script counts them, Geyser Eruption's and Dark Fissure's (76085) hits on players (before absorbs),
 Absorb Magic's heals on Ghur'sha as cast, each of those three's casts as it begins, players' and their pets' damage to
 Ozumat, Erunak's hold (76616) with his health as it ends, Enslave and
-Tidal Surge as auras, Ghur'sha's update interval, deaths (the sappers', the sentries', Ghur'sha's and Neptulon's), and
+Tidal Surge as auras, Ghur'sha's update interval, deaths (the sappers', the sentries', Ghur'sha's and Neptulon's),
+the players' deaths and raises, every hit on Ozumat (for his beaten blow as it lands), and
 kill XP for the xp stimulus. Unrelenting Agony is an instant self-aura that no kick cancels: his script ends it on the
 hit of any spell with an interrupt effect while it runs and logs `tott_agony_interrupted`, and an instant spell's hits
 come before its cast hook, so a landed hit (not missed or immune) in the tick his Agony ended is that kick; the judge
@@ -1959,6 +1974,16 @@ had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the sec
 reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
 alive at one look before door 4 was seen open (for the readings after it; not the last look, since the party can kill
 them all just before the fourth sentry falls).
+
+At an Ozumat kill it writes one
+`dojo_tott_surge pull= lacking= player= spirit= died_ms= raised_ms= renewed_ms= blow_ms=` line for each
+member who was alive without Tidal Surge at the last reading before his beaten blow: whom `surge_all=0` stands on. A
+death takes the surge off, and the script gives it back up to 500 ms after a raise, so a reading can fall between the
+two. `died_ms` and `raised_ms` say how long before that reading the member last died in this pull and was raised after
+it, `renewed_ms` and `blow_ms` how long after it the surge came back and the blow landed (timed as it lands, in this
+line only). Each is `na` when it was not seen; a 0 is the reading's own world update. `lacking` is how many such lines
+the kill has, so that a lost one shows. `spirit=1` is a priest in Spirit of Redemption: dead, though the core has them
+alive for its time, with no raise to see. The judge does not read the line yet, so such a kill still misses G7's bar.
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
@@ -2234,7 +2259,9 @@ writes the judge's TJS lines through `DojoTjs.h`'s formatters, on the pull track
 Throne of the Tides share. `src/Runtime/DojoTjsObserver.cpp` (training builds with offline acceptance, registered beside
 ToT's observer) feeds it from the core's hooks and writes its lines to `Server.log` under `module.dojo`. As ToT's does,
 it opens a run for each map 960 instance on the first player entering, with `dojo_tjs_open instance=<id>
-forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. Each second it reads
+forced=<story>`, and closes it with the mech line on the last player leaving or the map unloading. It reads the
+encounter states at that first entry too, so a pull begun before the first tick and still going on at it is the run's,
+from that tick on; its engage is still read there, up to a second late. Later entries change nothing. Each second it reads
 the four encounter states and a sample: Lorewalker's told story, the script's Hydrolance volley, Wash Away and Corrupted
 Waters counts, Mari's Water Bubble, Wash Away and reach, Liu's health and Jade Essence, Yu'lon present and beaten
 (NON_ATTACKABLE), the selectable suns, any figment with Gathering Doubt, the five doors (kept by guid as they load,
@@ -2372,14 +2399,15 @@ other's entry (0 for a player), her threat list's size and Yu'lon's combat. Repo
 
 ### Stonecore gate: the stimuli
 
-`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S8 (G8, G9, G11, C2b, C5b and C7)
+`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S9 (G8, G9, G11, C2b, C5b and C7)
 through the same runner (`stonecore_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off
 (its `instance_stonecore` is registered whatever `Leeroy.Enable` says), the human fixture Dojomaster with its GM mode
 off (the wipe check counts every player but game masters), and three playerbots from RNDBOTDOJO for S6 only. Each boot
 reads the live realm twice, 5 min apart, before it starts. Three boots:
 
 - `first/`: `quickkill` for each boss (S3), `wipe` for `corborus` and `slabhide` (S1, S2), `azil-wipe` (S8),
-  `softlock` (S7), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after Corborus's intro;
+  `softlock` (S7), `azil-evade` (S9), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after
+  Corborus's intro;
 - `corborus-restart/`: `restart <instance>` into that instance (S4), then `restart-prep slabhide`;
 - `slabhide-restart/`: `restart <instance>`, then `teleport` (S6).
 
@@ -2409,6 +2437,14 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   reads her followers' going and her return before her kill. The stimulus refills the fixture every tick, so the line
   says what a tick took from him: `fixture_max_hp` at the start, `fixture_min_hp`, his lowest before the wipe, and
   `fixture_died=1` if he died before it. That is the stimulus's own fault: the line reads nothing, C5b is no data, and
+  the stimulus fails as `fixture_died`. `evades` is the observer's count of her evades (C9's `azil_evades`) at the end
+  of the watch after the wipe, before her second pull: 0 is expected, since a full party death is no evade.
+- S9: shows that C9's count can rise. 5 s into Azil's pull the fixture goes to the entrance by a near teleport, which
+  keeps his combat. He stands there half a second, and she must be in her fight all that time: if she isn't, the
+  stimulus fails by name and writes no line, so the move is never what resets her. Then his combat ends, and at her next
+  update she evades for want of anybody to fight. The line has `evades` (1 expected, `na` when the observer has no open
+  run), then her return within 60 s: `back_ms` since he left, `back_dist` from her spot, `attackable` and `back_full`
+  (full health). She is not killed. `fixture_alive=0` means he died on the way: nothing else on the line is read, and
   the stimulus fails as `fixture_died`.
 - S6: the fixture gets a socketed login's PlayerbotMgr, the three are grouped under him, and they stand 30 yd of
   navmesh path from him toward Millhouse's first spot (the way in; a real path only, never a straight-line fallback),
@@ -2418,7 +2454,19 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
-`stonecore.stimulus_gates` judges the lines. Reports go under `<data>/runs/*-sc-stim-*/`.
+`stonecore.stimulus_gates` judges the lines. No gate reads S9's line or S8's `evades` yet, so no value of theirs fails
+one, nor does a missing S9 line. Two things do: an `evades` written twice leaves S8's line unreadable and C5b without
+data, and S9's fixture dead on the way (`fixture_alive=0`) fails the stimulus as `fixture_died`.
+`sc-stim` prints both after the gates, as they were written, each beside what it
+should say: read them before any set starts. Reports go under `<data>/runs/*-sc-stim-*/`.
+
+The mech line's `azil_followers_max` and `azil_wells_max` show that C5's count of Azil's summons can rise: the most of
+her summoned followers (42428) and Gravity Wells (42499) alive at one sample of her kill pull, from the list C5 reads
+5 s after her kill; `na` without that kill, or when it came before any sample of the pull.
+No gate reads them yet. The observer samples every 200 ms on average, each
+on a whole world pass, so a stalled world leaves a longer gap. What comes and goes between two samples is not counted:
+both numbers are lower bounds. A well stands for 20 s, or until the followers it kills have shrunk it away and 1 s more,
+so while Azil lives a sample misses one only when the world stalls for a second or longer.
 
 ## Playerbots integration tests
 
@@ -2545,6 +2593,25 @@ included, and the runner holds the realm between runs:
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
   was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
   same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
+- **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone
+  has 65 % mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group
+  up. The gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's
+  record what applied to its tank: `settings` (`restManaPct`, `restHealthPct`, `smartRest`), beside
+  `watchdog.pauseGraceS`. A value other than registered (65, 0, off, 60 s), or one the record doesn't name, is a
+  harness fault as for the gear: the run counts for nothing, whatever its result, the sets stop, and `failed_setups`
+  lists it as `settings fault` (or `gear and settings fault`). So the sets need a build with 0037. The values are
+  those of the run's start: a `.reload config` or an override later in the run doesn't show. A crashed run and a setup
+  lost in the instance have no reading either; they count as lost all the same. A run folder from before takes no new
+  run; it is judged as it was, and its report says `settings: not measured`. The two never count together. The
+  diagnosis goes by the same values, and its report names them. `--resume` runs such a seed again only when the file
+  was right and the world was older than it. Mending the file changes what the run was begun with (`source` holds the
+  config's fingerprint), so `--resume` is refused: start a new run, stimuli included. Beside `mod_leeroy.conf`,
+  `mod_dungeon_clear.conf` is the only file outside the rules that an overlay may set, and of it only this one key;
+  `conf.py` and `preflight.ps1` each hold that list. Every provision first puts the four keys behind these values back
+  to the module's stock (its `.dist`), then writes the overlay's, since the file is rendered from the realm's own
+  copy. Preflight compares all four before each start: a difference fails in a realm whose overlay sets the file, and
+  is a note elsewhere, where `realm poison` sets `SmartRest` for its rest case. A poison run that is killed leaves it
+  at 1; the next provision puts it back.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
@@ -2601,7 +2668,8 @@ included, and the runner holds the realm between runs:
     `VoidsUnread` from either. A newer held stimulus run that the report doesn't name blocks no release.
   - It calls `sets.failing` for the report's build too, and refuses over a failing stimulus line that the report's
     `attempts` don't count: one they don't list, or one they list for a run with `voids` or `void_error` beside it, for
-    the guard's file may have been put right since.
+    the guard's file may have been put right since. The same goes for `sets.uncleared`: any run it names refuses the
+    release.
   - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
     refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
     attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
@@ -2616,20 +2684,49 @@ included, and the runner holds the realm between runs:
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
     was set back). Until a later sound run no set starts (a resume keeps the last session's logs, settles, and pauses),
     and a judgment has no stimuli: its gates over them are `no data`, and `stimuli_report` names each such run. A run
-    named ahead of the PC's clock stays the last until the clock has passed that name, so a new run doesn't help; the
-    refusal then names the folder and the clock.
+    named ahead of the PC's clock stays the last until the clock has passed that name, and one whose files are dated
+    ahead leaves the last unknown until then. So a new run doesn't help, and the refusal names the folder and the clock
+    instead. Nor does a stimulus run start while a folder of its dungeon is named ahead: the sets would go on with the
+    older run, however the new one ended. The clock never passes a name such as `backup-...`, which has no date in
+    front and sorts after every date, so there the refusals ask for the folder's old name back.
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
-    neither. Only a new build clears it; there is no switch. A failing line is found beside a damaged one too, since
-    each line is also judged by itself.
-  - **For a failing line a build is the commits and the worldserver's hash** (`revisions` and `worldserver_sha256`).
-    Another overlay, layout or config clears none, and neither does a corrected world row by itself: a fix needs a new
-    commit and a new build. For the passes the whole `source` counts, layout and configs included. `attempts` marks a
-    run of the same build under another configuration with `other_config`.
+    neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
+    too, since each line is also judged by itself.
+  - **For a failing line a build is its commits** (`revisions`, which `raids.provenance` takes from clean checkouts
+    only). Building them again clears none, though the worldserver's hash may differ, and neither does another overlay,
+    layout or config, or a corrected world row by itself. If a build itself was broken, the PM decides. For the passes
+    the whole `source` counts, the binary, the layout and the configs included. `attempts` marks a run of the same
+    commits under another binary or configuration with `other_config`.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
-  - A stimulus run writes what it has to `progress.json` as it goes, so one killed before its report still tells its
-    failing lines. `report.json` comes at the end only, since the machine's guard takes it for the end of the run.
+  - **A stimulus nobody could judge holds the sets too.** In a dungeon with `log_tags` that is one the log made void,
+    one whose logs couldn't be read, or one of a run killed before they were. In a dungeon with `live_guards` it is one
+    that the runner's own guard stopped without an answer, and in any dungeon all those of a run whose `progress.json`
+    can't be read. The line it reported may be a failing one, and one that began and reported nothing may have left a
+    line in the log that nobody saw. A stimulus refused at its start holds nothing, and neither does a run the guard
+    held.
+    - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
+      stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
+      with or without `log_tags`, and they hold nothing. A game is only what the check names: it says "busy" too when it
+      can't read the process list. If the guard had no answer, nobody knows whether anything disturbed the stimulus.
+    - The refusal and the report's `attempts` (`unread_lines`) list what each of them reported. No set starts, and no
+      report judged from then on is `ok`. One from before keeps what it says until it is judged again; a refused
+      `--judge` names the runs that came since.
+    - Only a person clears a run, after reading its lines, with a `cleared.json` in the stimulus run's folder that names
+      the run, why in words, and who says so. Each run needs its own, and every report prints it (`clearing`):
+
+      ```json
+      {"run": "<the stimulus run's folder>", "reason": "killed=0 is the log's own count", "by": "PM"}
+      ```
+
+    - Without a reason or a name, for another run or unreadable, it clears nothing, and the refusal says why. It never
+      clears a line that was judged, and it doesn't make the run sound: the stimuli still have to run again.
+  - A stimulus run writes what it has to `progress.json` as each stimulus begins and ends, so one killed before its
+    report still tells its failing lines and the stimulus it was in. `report.json` comes at the end only, since the
+    machine's guard takes it for the end of the run. If `progress.json` is there but can't be read, and no report tells
+    more, nobody knows the run's build either, so it holds the sets of every build until a person clears the run. A run
+    from before 2026-12-24 has none and holds nothing by that.
   - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
@@ -2950,6 +3047,16 @@ protected folders; a module set other than playerbots and dojo (plus listed
 experiment modules); a module whose `.cmake` or `Add<dir>Scripts()` loader does
 not follow its folder name (CMake would skip the one silently and the link
 would miss the other), or a `mod-dojo` that does not ship `Dojo.Enable = 0`;
+a module linked anywhere but to its place (the playerbots and dungeon-clear
+roots, for any other the source's `modules/<name>`);
+a file git ignores where the build or the database updater would read it (below
+`src`, `conf`, `deps` or `data/sql` or a CMake file, in the core, playerbots,
+dungeon-clear and each of the source's modules, and anything in the core's
+`modules/` that is not behind a link), since a plain `git status` is silent
+about it and the checkout counts as clean: AzerothCore ignores
+`src/server/scripts/Custom/*`, `conf/*`, `data/sql/custom/*` and `modules/*`
+(`.rej`, `.orig` and `.pyc` may stay; a tracked file marked `assume-unchanged`
+or `skip-worktree`, and a folder git cannot open, are not seen);
 a junction or symlink that leaves the isolated checkouts,
 including one nested anywhere inside the core or a module; a missing or
 mismatched marker; a training database that is not on loopback, names a live
@@ -3061,7 +3168,16 @@ the build running. It then checks the link, not just the exit code:
 `Addmod_playerbotsScripts`, `worldserver.pdb` names them,
 `worldserver.exe` carries the configured variant's tag and not the other's,
 and the copied `mod_dojo.conf.dist` keeps `Dojo.Enable = 0`. Its receipt goes
-to the build root's `dojo-build.json` and to the data root's `builds/`.
+to the build root's `dojo-build.json` and to the data root's `builds/`; its
+`compilers` are the path and file version of each `cl.exe` seen running in the
+build (sampled every 3 s) and, when it kept objects, those of the receipt before
+it, for a Visual Studio update changes the server of the same commits.
+`compilers_note` says when objects were kept from a build whose receipt names
+none. A `cl.exe` that ran and can't be named, or has no version, is a problem.
+`build.ps1` looks for ignored files (as the preflight does, above) in every root
+of the layout before it starts, and stops there if it finds one. It looks again
+when it is done, and one found then is a problem in the receipt. One that came
+and went in between is not seen.
 Building starts nothing: running the worldserver needs the training realm and
 its configuration.
 

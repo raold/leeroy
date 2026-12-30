@@ -151,6 +151,33 @@ class OptionsTest(RunHarness):
                     self.run_with(log_tags=tags)
                 self.assertEqual(stim.stimuli_of(json.loads(left[0])), expected)
 
+    def test_a_run_killed_in_the_middle_of_a_stimulus_holds_the_sets_by_that_stimulus(self):
+        """Review of the unread lines, I1. The file is the runner's own, as a kill leaves it while the stimulus is under
+        way: what that one wrote into the world's log nobody has read, and the next boot writes over it. Without
+        log_tags only what a stimulus reported counts, so one that reported nothing holds nothing."""
+        source = dict(revisions={})
+        for tags in (TAGS, ()):
+            self.native, self.logged, left = FakeNative(), 0, {}
+            command = self.native.command
+
+            def asked(text, command=command, left=left):
+                if text == "dojo brc status" and (token := self.native.trial["token"]) not in left:
+                    [folder] = (self.layout.data / "runs").iterdir()
+                    left[token] = (folder / "progress.json").read_bytes()
+                return command(text)
+            self.native.command = asked
+            folder = Path(self.run_with(log_tags=tags)["out"])
+            (folder / "report.json").unlink()
+            self.assertEqual(len(left), 9)
+            for before, (token, kept) in enumerate(left.items()):
+                with self.subTest(tags=tags, token=token):
+                    (folder / "progress.json").write_bytes(kept)
+                    held = sets.uncleared(self.layout, sets.BRC, source).get(folder.name, dict(lines=[]))["lines"]
+                    self.assertEqual(len(held), before + 1 if tags else 0)
+                    self.assertEqual(held[-1:], [f"{token} never read; it reported: no line"] if tags else [])
+                    self.assertEqual(sets.failing(self.layout, sets.BRC, source), {})
+            folder.rename(self.layout.data / f"over-{len(tags)}")
+
     def test_logs_that_cannot_be_read_leave_every_stimulus_unread_and_print_its_lines(self):
         """The native's lines are all there is then, so a person finds each in the output, a failing one too."""
         failing = "dojo_brc_stim name=puppy lucky_attackable=0"

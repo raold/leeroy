@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc_diag, cli, gear, sets
+from leeroy_dojo.realm import brc_diag, cli, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
 
@@ -50,9 +50,10 @@ CHAIN = ("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 kil
          "first_d_ms=1000 first_t_ms=2500 first_h_ms=-1 on_chain=4 melee_far=1 no_los=0 heal_breaks=1 "
          "ranged_on_chain=2 burst_on_chain=2 pet_dmg=0 channel_end_ms=-1 cut_by=none")
 ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh helpers=3 helpers_fighting=1 chains=2 "
-          "chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2")
+          "chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2 "
+          "danger_yd=13")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
-          "charge_d=2 breath_tank_raw=5100")
+          "charge_d=2 breath_tank_raw=5100 pups_at_engage=3 pups_joined=2 pup_deaths_ms=12000,18500 runty_hit=1")
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
@@ -580,7 +581,39 @@ class ReadTest(unittest.TestCase):
                            ("obsidius", dict(twitchy_h=0, twitchy_d=4, veil_max_h=0, veil_max_d=2))):
             with self.subTest(boss=boss):
                 self.assertEqual(read(boss).shown.get("avoidable"), want)
-        self.assertEqual(read("beauty").shown.get("counted"), dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2))
+        self.assertEqual(read("beauty").shown.get("counted"),
+                         dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2, pups_at_engage=3, pups_joined=2,
+                              pup_deaths_ms="12000,18500", runty_hit=1))
+
+    def test_her_puppies_are_no_data_where_nobody_read_them_and_in_older_lines(self):
+        """They are shown and judge nothing: neither value makes the try a fault or one to look at."""
+        pups = ("pups_at_engage", "pups_joined", "pup_deaths_ms", "runty_hit")
+        unread = {name: "na" for name in pups}
+        older = [re.sub(r" pups_at_engage=.*", "", line) for line in pull_lines("beauty", 77)]
+        for case, lines in (("na", swap(pull_lines("beauty", 77), "dojo_brc_beauty", **unread)), ("older", older)):
+            with self.subTest(case=case):
+                t = read("beauty", lines)
+                self.assertEqual({k: t.shown["counted"].get(k, 0) for k in pups}, dict.fromkeys(pups))
+                self.assertEqual((t.pull, t.harness, t.look), ("kill", [], []))
+
+    def test_the_zone_rom_ogg_s_bots_were_counted_in_is_shown_and_two_zones_are_never_compared(self):
+        def told(*found):
+            boss = brc_diag.boss_report(PARTS["romogg"], list(found))
+            return brc_diag.text(dict(diagnosis="d", out="o", finished=True, left=[], sets_wait="no", waits_for=[],
+                                      open=[], voids=[], faults_first=[], follower=None, follower_before=[],
+                                      bosses=[boss]))
+
+        now = read("romogg")
+        before = read("romogg", [line.replace(" danger_yd=13", "") for line in pull_lines("romogg", 77)], seed=2)
+        unread = read("romogg", [line for line in pull_lines("romogg", 77) if "dojo_brc_romogg" not in line], seed=3)
+        self.assertEqual([t.shown["counted"].get("danger_yd", "-") for t in (now, before)], [13, None])
+        self.assertIn("run_bots 1, stuck_bots 2, danger_yd 13", told(now))
+        self.assertIn("  run_bots and stuck_bots count the bots in his danger zone, and that differs: 13 yd in seed 1, "
+                      "not on the line in seed 2 (17 yd, or 16 in rounds 0 and 1). They compare only where it is the "
+                      "same.\n", told(now, before))
+        for found in ((now,), (before,), (now, unread)):
+            with self.subTest(seeds=[t.seed for t in found]):
+                self.assertNotIn("danger zone", told(*found))
 
     def test_a_normal_wipe_is_a_lost_pull_and_never_a_fault(self):
         for boss in FIVE:
@@ -1567,6 +1600,7 @@ class FakeRealm:
         self.follow_waits = False  # the tank never comes past the landing
         self.follow_line = PASS  # how the follower's walk ends
         self.pinned = False  # the check ends with its party
+        self.rested = {}  # a plan's record fields when its run rested otherwise than registered
         self.patrols = {}  # (token, seed): a named mob joins his first pull, "joins", its line is "torn", or "both"
 
     def boot(self):
@@ -1693,7 +1727,9 @@ class FakeRealm:
         if p["instance"]:
             self.test.log("Server.log", made(MECH, instance=p["instance"]))
         found = record(plan, **{"instance": p["instance"], "seed": p["seed"], "failReason": "",
-                                "bossesKilled": int(p.get("killed", False)), **fields})
+                                "bossesKilled": int(p.get("killed", False)),
+                                "settings": dict(restManaPct=65, restHealthPct=0, smartRest=False),
+                                "watchdog": dict(pauseGraceS=60), **fields, **self.rested.get(plan, {})})
         with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
             f.write((json.dumps(found) + "\n") * (p["play"] != "norecord"))
         self.dc(f"TESTRUN END tr-{plan} result={fields['result']}")
@@ -2648,6 +2684,45 @@ class SessionTest(unittest.TestCase):
         state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
         self.assertEqual([(r.get("gear") or {}).get("average") for r in state["runs"]],
                          [238.0, 240.0, 238.0, 238.0, 238.0])
+
+    def test_a_try_under_other_rest_settings_stops_the_diagnosis_as_a_harness_fault(self):
+        """PM 2026-12-25 03:08: from the next build on every group drinks up to 65 % mana."""
+        self.realm.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.diag(only=("karsh",))
+        self.assertIn("restManaPct 0, not 65", report.get("error", ""))
+        self.assertEqual([s for _, s in self.ran()], [1, 2])
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault, to look at"])
+        shown = self.boss(report, "karsh")["tries"][1]
+        self.assertRegex(str(shown.get("harness")), "restManaPct 0, not 65")
+        self.assertEqual(shown["result"], "kill")
+
+    def test_gear_and_settings_that_are_both_wrong_are_named_together(self):
+        self.wear = {"tp-2": (196.0, 193.0)}
+        self.realm.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.diag(only=("karsh",))
+        for said in (report.get("error", ""), str(self.boss(report, "karsh")["tries"][1].get("harness"))):
+            self.assertIn("average 196.0", said)
+            self.assertIn("restManaPct 0, not 65", said)
+
+    def test_the_report_names_the_rest_settings_its_tries_had(self):
+        report = self.diag(only=("karsh",))
+        self.assertEqual(report.get("settings"), rest.GATE)
+        self.assertIn("Rest settings: restManaPct 65, restHealthPct 0, smartRest False, pauseGraceS 60\n",
+                      brc_diag.text(report))
+
+    def test_a_diagnosis_begun_before_the_settings_were_measured_takes_no_new_try_and_is_still_read(self):
+        out = Path(self.diag(only=("karsh",))["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.pop("settings", None), rest.GATE)
+        for run in state["runs"]:
+            run["record"].pop("settings", None)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        report = brc_diag.reread(out)
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill"] * 5)
+        self.assertEqual(report.get("settings"), "not measured")
+        self.assertIn("Rest settings: not measured\n", brc_diag.text(report))
+        with self.assertRaisesRegex(LayoutError, "rest settings"):
+            self.diag(resume=out)
 
     def test_a_diagnosis_begun_in_blue_gear_takes_no_new_try_and_is_still_read(self):
         out = Path(self.diag(only=("karsh",))["out"])

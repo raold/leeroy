@@ -22,12 +22,21 @@ class Fill:
 
 
 # Files an overlay may set that the rules do not render: each with its isolation keys, set by provision alone, and
-# the keys that are only ever filled, each by its one marker. An overlay that turns mod-leeroy on fills both.
+# the keys that are only ever filled, each by its one marker. An overlay that turns mod-leeroy on fills both. A file
+# with `allowed` keys takes no other. Its `stock` keys get the module's own values at every provision, before the
+# overlay's. scripts/dojo/preflight.ps1 holds the same table.
 EXTRA_FILES = {
     "modules/mod_leeroy.conf": {
         "isolation": frozenset({"Leeroy.Bridge.Host", "Leeroy.Bridge.Port"}),
         "fills": {"Leeroy.HumanGuid": "fixture-owner", "Leeroy.GuildId": "fixture-guild"},
         "switch": "Leeroy.Enable",
+    },
+    "modules/mod_dungeon_clear.conf": {
+        "allowed": frozenset({"DungeonClear.RestManaPct"}),
+        "stock": frozenset({"DungeonClear.RestManaPct", "DungeonClear.RestHealthPct", "DungeonClear.SmartRest",
+                            "DungeonClear.TestRun.PauseGraceS"}),
+        "isolation": frozenset(),
+        "fills": {},
     },
 }
 
@@ -54,7 +63,7 @@ def render(dist_text: str, overrides: dict[str, str]) -> str:
         if m and not line.lstrip().startswith("#") and m.group(2) in overrides:
             key = m.group(2)
             if key in seen:
-                raise ConfError(f"{key} appears twice in the .dist")
+                raise ConfError(f"{key} appears twice in the file to render")
             seen.add(key)
             value = overrides[key]
             if any(c in value for c in '"\r\n'):
@@ -65,7 +74,7 @@ def render(dist_text: str, overrides: dict[str, str]) -> str:
             out.append(line)
     missing = sorted(set(overrides) - seen)
     if missing:
-        raise ConfError(f"the .dist has no {', '.join(missing)}; the rules or the .dist are out of date")
+        raise ConfError(f"the file to render has no {', '.join(missing)}; the rules or that file are out of date")
     return "\n".join(out) + "\n"
 
 
@@ -147,6 +156,8 @@ def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict
             for key, entry in entries.items():
                 if key in isolation:
                     raise ConfError(f"overlay {oname!r}: {key} in {name} is an isolation key, checked apart")
+                if extra is not None and key not in extra.get("allowed", (key,)):
+                    raise ConfError(f"overlay {oname!r}: {key} in {name} is no key an overlay may set")
                 why = entry.get("why") if isinstance(entry, dict) else None
                 if not isinstance(entry, dict) or not isinstance(why, str) or not why.strip():
                     raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
@@ -161,7 +172,7 @@ def load_overlays(spec, rules: dict[str, FileRules]) -> dict[str, dict[str, dict
                     raise ConfError(f"overlay {oname!r}: {key} in {name} needs a value and a reason")
                 else:
                     values[key] = str(entry["value"])
-            if extra is not None and values.get(extra["switch"], "0") != "0" and not set(fills) <= set(values):
+            if fills and values.get(extra["switch"], "0") != "0" and not set(fills) <= set(values):
                 raise ConfError(f"overlay {oname!r}: {extra['switch']} on in {name} needs both "
                                 f"{' and '.join(sorted(fills))} filled")
             overlays[oname][name] = values
