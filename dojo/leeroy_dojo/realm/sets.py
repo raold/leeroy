@@ -1723,6 +1723,11 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         if 0 < faults_in_row < FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
             state["faults_in_row"] = faults_in_row
 
+    def at_its_end() -> dict:
+        """Where the run is as its world is found gone or hung, for `note_end`."""
+        keep_count()
+        return where("at {}")[0]
+
     def by_itself(when: str) -> None:
         keep_count()
         sessions.by_itself(*where(when))
@@ -1866,10 +1871,9 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 # A guard's file nobody can read says nothing of a dead world, Ctrl+C never takes one along (it is in a
                 # process group of its own), and an error may be named nowhere above.
                 if sessions.up and not world.running(layout):
-                    keep_count()
-                    sessions.note_end(where("at {}")[0])
+                    sessions.note_end(at_its_end())
             finally:
-                sessions.end(lambda: where("at {}")[0])
+                sessions.end(at_its_end)
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         say_hung(state, report)

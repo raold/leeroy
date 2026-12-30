@@ -1588,6 +1588,11 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         if 0 < faults_in_row < sets.FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
             state["faults_in_row"] = faults_in_row
 
+    def at_its_end() -> dict:
+        """Where the run is as its world is found gone or hung, for `note_end`."""
+        keep_count()
+        return where("at {}")[0]
+
     def by_itself(when: str) -> None:
         """The world is gone, and the runner did not stop it: the sets' own rule."""
         log(f"{LABEL}: the world went down")
@@ -1616,7 +1621,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
                         and world.running(layout)):
                     if not _disarm(layout, entry) and world.running(layout):
                         log(f"{LABEL}: the follower check does not stop, so the next run gets a new world")
-                        sessions.end(lambda: where("after {}")[0])
+                        sessions.end(at_its_end)
                     sets._save(out, state)
             if sessions.up and not world.running(layout):  # since the last try, or under the commands above
                 by_itself("after {}")
@@ -1719,10 +1724,9 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
                 # Ctrl+C never takes the world along (it is in a process group of its own), and an error may be named
                 # nowhere above: look once more, or its end is hidden.
                 if sessions.up and not world.running(layout):
-                    keep_count()
-                    sessions.note_end(where("at {}")[0])
+                    sessions.note_end(at_its_end())
             finally:
-                sessions.end(lambda: where("at {}")[0])
+                sessions.end(at_its_end)
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         sets.say_hung(state, report)
