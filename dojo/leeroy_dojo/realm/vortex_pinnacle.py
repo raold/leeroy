@@ -135,8 +135,9 @@ PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "a
 # The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
 # own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
 HIT_SPELLS = {86309: "ertan", 86292: "ertan", 88357: "altairus", 88308: "altairus", 87553: "asaad"}
-# The bosses' entries: a line with one of them tells of him. No other mob is known to be fought in his pull alone
-# (NO_PROOF in tests/test_judge_traces.py). The Air Currents' line is of Altairus's pulls.
+# The bosses' entries: a line with one of them tells of him. No other mob stands here: the hits of the summons that only
+# his fight has tell of him by their spell (NO_PROOF in tests/test_judge_traces.py). The Air Currents' line is of
+# Altairus's pulls.
 ENTRIES = {"ertan": 43878, "altairus": 43873, "asaad": 43875}
 MET = {entry: boss for boss, entry in ENTRIES.items()}
 OWN_LINES = {"altairus": "dojo_vp_currents"}
