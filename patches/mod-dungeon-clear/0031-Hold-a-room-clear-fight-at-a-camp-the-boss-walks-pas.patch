@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 12:46:29 -0500
+Date: Wed, 30 Dec 2026 13:13:01 -0500
 Subject: [PATCH] Hold a room-clear fight at a camp the boss walks past
 
 A room-aggro row whose boss walks a round (Rom'ogg) drags its trash to a
@@ -11,7 +11,7 @@ for every row that forces the drag and whose boss walks.
 The leash ends 3yd short of where the boss notices somebody. The tank
 runs 2.4 to 3.5yd between two thoughts, and a pet at heel stands up to
 3yd nearer to him than its owner. A camp that would leave less than 10yd
-is refused. Of 22 recorded camps the 3yd refuse one more than 1.5yd did.
+is refused. Of 27 recorded camps the 3yd refuse one more than 1.5yd did.
 
 The room is measured from the boss's path, and nothing in the rule asks
 whether trash is left in it. That list is measured from where he is and
@@ -42,19 +42,19 @@ Switch: DungeonClear.RoomClearHoldRoundCamp (1).
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |  39 ++
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |  10 +
- .../Dungeon/DungeonClear/Util/DcBossRound.h   | 240 +++++++++++
- .../DungeonClear/Util/DcBossRoundLive.cpp     | 271 ++++++++++++
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   | 240 ++++++++++
+ .../DungeonClear/Util/DcBossRoundLive.cpp     | 271 +++++++++++
  .../DungeonClear/Util/DcBossRoundLive.h       |  53 +++
  .../DungeonClear/Util/DcLeaderSignal.cpp      |   5 +
  .../DungeonClear/Util/DcLeaderSignal.h        |   5 +
- .../DungeonClear/Util/DcPullPlanner.cpp       | 103 +++--
+ .../DungeonClear/Util/DcPullPlanner.cpp       | 103 ++--
  .../Dungeon/DungeonClear/Util/DcPullPlanner.h |   8 +
- .../Dungeon/DungeonClear/Util/DcRoundFight.h  | 235 ++++++++++
+ .../Dungeon/DungeonClear/Util/DcRoundFight.h  | 238 +++++++++
  .../Dungeon/DungeonClear/Util/DcTargeting.cpp |   7 +-
  t/SourceText.h                                |  89 ++++
- t/TestBossRound.cpp                           | 380 +++++++++++++++++
- t/TestRoundFight.cpp                          | 403 ++++++++++++++++++
- 19 files changed, 1971 insertions(+), 54 deletions(-)
+ t/TestBossRound.cpp                           | 382 +++++++++++++++
+ t/TestRoundFight.cpp                          | 450 ++++++++++++++++++
+ 19 files changed, 2023 insertions(+), 54 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
@@ -1254,10 +1254,10 @@ index 0177e2c3..63cbf78e 100644
  #endif  // _DC_PULL_PLANNER_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
 new file mode 100644
-index 00000000..3858d5eb
+index 00000000..d373e784
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,238 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1465,6 +1465,9 @@ index 00000000..3858d5eb
 +            return !open && !his;
 +        }
 +
++        // Is this step one of a fight that is counted?
++        bool Goes(bool inRoom, bool counts) { return inRoom && (open || Begins(counts)); }  // red
++
 +        Move Take(Step step)
 +        {
 +            dragged = dragged || step.dragged;
@@ -1622,10 +1625,10 @@ index 00000000..185e094c
 +#endif
 diff --git a/t/TestBossRound.cpp b/t/TestBossRound.cpp
 new file mode 100644
-index 00000000..334fb5ab
+index 00000000..523c4064
 --- /dev/null
 +++ b/t/TestBossRound.cpp
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,382 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1685,7 +1688,8 @@ index 00000000..334fb5ab
 +        float leash;
 +    };
 +
-+    // Every fight of the five tries of 2026-12-24 that can be placed, but those he was in from the start.
++    // Every fight of the five tries of 2026-12-24 that can be placed, but those he was in from the start. The camp is
++    // the one the fight was at: of an unplanned one the fresh camp, not the last pull's (review r3 I1).
 +    Began const kBegan[] = {
 +        { "1 23:23:09, walk-in", 80.9f, 125.3f, 80.9f, true, Hold::Round, 14.0f },
 +        { "1 23:24:53", 40.0f, 42.0f, 43.5f, true, Hold::Round, 14.0f },
@@ -1693,20 +1697,21 @@ index 00000000..334fb5ab
 +        { "1 23:28:00, walk-in", 16.6f, 28.1f, 16.6f, true, Hold::TooClose, 0.0f },
 +        { "2 23:36:08, walk-in", 136.0f, 180.1f, 136.0f, false, Hold::None, 0.0f },
 +        { "2 23:37:03", 45.7f, 47.0f, 82.1f, true, Hold::Round, 14.0f },
-+        { "2 23:39:33", 7.5f, 32.8f, 34.5f, true, Hold::Round, 11.5f },
++        { "2 23:39:33, he came to the rest after it", 7.5f, 32.8f, 29.2f, true, Hold::TooClose, 0.0f },
 +        { "3 23:46:05, walk-in", 88.2f, 124.6f, 88.2f, false, Hold::None, 0.0f },
-+        { "3 23:47:51", 41.7f, 43.8f, 46.7f, true, Hold::Round, 14.0f },
++        { "3 23:47:51", 41.7f, 43.8f, 76.6f, true, Hold::Round, 14.0f },
 +        { "3 23:50:00", 39.9f, 81.9f, 43.5f, true, Hold::Round, 14.0f },
 +        { "3 23:52:02", 29.9f, 34.9f, 44.0f, true, Hold::Round, 14.0f },
-+        { "3 23:54:30", 8.1f, 71.3f, 29.7f, true, Hold::TooClose, 0.0f },
++        { "3 23:54:30", 8.1f, 71.3f, 30.9f, true, Hold::TooClose, 0.0f },
 +        { "3 23:56:23", 21.7f, 26.6f, 34.9f, true, Hold::Round, 11.9f },
 +        { "4 00:04:02, walk-in", 120.4f, 121.8f, 120.4f, false, Hold::None, 0.0f },
 +        { "4 00:04:57", 13.3f, 47.3f, 35.6f, true, Hold::Round, 12.6f },
-+        { "4 00:06:10", 7.3f, 70.1f, 44.0f, true, Hold::Round, 14.0f },
++        { "4 00:06:10, he came", 7.3f, 70.1f, 32.7f, true, Hold::TooClose, 0.0f },
 +        { "5 00:10:44, walk-in, his list asleep for 9.5s", 47.1f, 100.0f, 47.1f, true, Hold::Round, 14.0f },
 +        { "5 00:13:20", 38.0f, 53.6f, 43.5f, true, Hold::Round, 14.0f },
 +        { "5 00:15:52", 44.1f, 51.8f, 60.1f, true, Hold::Round, 14.0f },
-+        { "5 00:18:04, his list asleep for 9s", 34.3f, 93.8f, 34.4f, true, Hold::Round, 11.4f },
++        { "5 00:18:04, his list asleep for 9s, he came to the rest after it", 34.3f, 93.8f, 34.4f, true, Hold::Round,
++          11.4f },
 +    };
 +}
 +
@@ -2008,10 +2013,10 @@ index 00000000..334fb5ab
 +}
 diff --git a/t/TestRoundFight.cpp b/t/TestRoundFight.cpp
 new file mode 100644
-index 00000000..132946dd
+index 00000000..8953a8cc
 --- /dev/null
 +++ b/t/TestRoundFight.cpp
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,450 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -2155,6 +2160,32 @@ index 00000000..132946dd
 +    EXPECT_FALSE(fight.Begins(true));  // it is open already
 +    fight.Close();
 +    EXPECT_TRUE(fight.Begins(true));
++}
++
++// Review r3 M1: a camp may lie outside his room (it ends 85yd from his path; recorded: a camp 82.1yd off). The fight
++// that began in the room is counted by what becomes of it there.
++TEST(DcRoundFightTest, AFightDraggedOutOfHisRoomIsStillItsOwnCount)
++{
++    Fight fight;
++    Record record;
++    EXPECT_TRUE(fight.Goes(/*inRoom*/ true, /*counts*/ true));
++    record.Take(fight.Take(Dragging()));
++    EXPECT_EQ(record.Text(), "roundCampNotAskedOnTheWay=1");
++    EXPECT_TRUE(fight.Goes(false, false));
++    record.Take(fight.Take(AtCamp(Hold::Round)));
++    EXPECT_EQ(record.Text(), "roundCampHeld=1");
++    // The next one begins outside: none of his.
++    fight.Close();
++    EXPECT_FALSE(fight.Goes(false, false));
++    EXPECT_TRUE(fight.Goes(true, true));
++}
++
++TEST(DcRoundFightTest, HisOwnFightIsNotCountedWhereverItGoes)
++{
++    Fight fight;
++    EXPECT_FALSE(fight.Goes(true, false));
++    EXPECT_FALSE(fight.Goes(false, false));
++    EXPECT_FALSE(fight.Goes(true, true));
 +}
 +
 +// The group's pull on him, or he came to a resting group: he goes home while the tank is still in combat, and that is
@@ -2306,8 +2337,8 @@ index 00000000..132946dd
 +    EXPECT_TRUE(SourceText::Has(live, "bool DcBossRoundLive::ForcesDrag(Player* bot, AiObjectContext* ctx) { "
 +                                      "std::optional<RoomBoss> const room = Room(bot, ctx); "
 +                                      "return room && DcBossRound::RuleOn(room->facts).drags; }"));
-+    EXPECT_TRUE(SourceText::Has(live, "if (!fight.open && !fight.Begins(DcBossRound::RuleOn(room->facts).counts)) "
-+                                      "return;"));
++    EXPECT_TRUE(SourceText::Has(live, "if (!fight.Goes(room.has_value(), room && "
++                                      "DcBossRound::RuleOn(room->facts).counts)) return;"));
 +    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
 +    EXPECT_TRUE(SourceText::Has(pull, "DcBossRoundLive::Room(bot, ctx)) { facts = room->facts;"));
 +    EXPECT_TRUE(SourceText::Has(pull, "DcBossRound::CampHold const hold = "
@@ -2362,8 +2393,11 @@ index 00000000..132946dd
 +{
 +    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
 +    std::string const watch = SourceText::From(live, "void DcBossRoundLive::WatchFight(");
-+    EXPECT_TRUE(SourceText::Has(watch, "step.bossFighting = room->facts.bossFighting;"));
-+    EXPECT_TRUE(SourceText::Has(watch, "step.enabled = room->facts.enabled;"));
++    // Outside his room the camp's own facts go on (review r3 M1).
++    EXPECT_TRUE(SourceText::Has(watch, "DcBossRound::CampFacts const& facts = room ? room->facts : pull.roundFacts;"));
++    EXPECT_TRUE(SourceText::Has(watch, "step.bossFighting = facts.bossFighting;"));
++    EXPECT_TRUE(SourceText::Has(watch, "step.enabled = facts.enabled;"));
++    EXPECT_FALSE(SourceText::Has(watch, "if (!room) return;"));
 +    EXPECT_TRUE(SourceText::Has(watch, "step.dragged = pull.phase != DcPullPhase::Idle;"));
 +    EXPECT_TRUE(SourceText::Has(watch, "step.atCamp = pull.phase == DcPullPhase::Engage;"));
 +    EXPECT_TRUE(SourceText::Has(watch, "step.judged = pull.roundEnemyMs != 0;"));
@@ -2392,6 +2426,24 @@ index 00000000..132946dd
 +    EXPECT_TRUE(SourceText::Has(pull, "if (pull.phase == DcPullPhase::Idle) { pull.ForgetRoomCamp(); return; }"));
 +    EXPECT_TRUE(SourceText::Has(pull, "DcLatchRoomCampFight(bot, context, pull); "
 +                                      "DcSetPullPhase(context, DcPullPhase::Engage);"));
++}
++
++// Review r3 M3: while the tank closed in with the list asleep, the party's camp ahead was searched with the plain
++// distances and the pull's own camp with the wide ones, so the party walked up and back.
++TEST(DcRoundFightWiringTest, TheCampAheadIsSearchedAsWideAsThePullsOwn)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    std::string const ahead = SourceText::Between(pull, "auto driveBystanderDetour = ", "party advances to camp");
++    EXPECT_TRUE(SourceText::InOrder(ahead, "DcResolveCampParams(bot, context, setback, safeRadius, maxDrag);",
++                                    "botAI, trash, setback, safeRadius, maxDrag, clrAhead, dragAhead))"));
++    EXPECT_FALSE(SourceText::Has(ahead, "DcSettings::GetFloat("));
++    // Every other row keeps its values there. The branch begins where the trash list is empty, so only his own rule is
++    // left to widen them (ARowWithoutARoundIsLeftToItsList), and without a skirt they pass through.
++    EXPECT_TRUE(SourceText::InOrder(pull, "if (DcTargeting::IsRoomClearActive(bot, context)) { float sb = 0.0f",
++                                    "commitRange); return true; } auto driveBystanderDetour = "));
++    EXPECT_TRUE(SourceText::Has(pull, "maxDrag = DcSettings::GetFloat(bot, \"PullMaxDrag\"); "
++                                      "float const skirt = DcTargeting::ActiveRoomSkirt(bot, ctx); "
++                                      "if (skirt <= 0.0f) return;"));
 +}
 +
 +// Review I1: planted short of the camp, the fight kept the old camp's leash, up to 14yd inside his way.
