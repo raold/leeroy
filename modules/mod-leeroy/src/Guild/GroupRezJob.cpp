@@ -2,6 +2,7 @@
 #include "GroupRezJob.h"
 #include "GuildPorts.h"
 #include "HazardJob.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyGroupRezPolicy.h"
 #include "Realm/RealmPorts.h"
 #include "CombatManager.h"
@@ -353,7 +354,7 @@ struct Rezzer
 
 void ReloadGroupRez()
 {
-    enabled = sConfigMgr->GetOption<bool>("Leeroy.GroupRez.Enable", true);
+    enabled = FeatureOn("Leeroy.GroupRez.Enable", true);
     auto seconds = sConfigMgr->GetOption<std::uint32_t>("Leeroy.GroupRez.ReleaseSeconds",
         kGroupRezDefaultReleaseSeconds);
     releaseMs = std::min<std::uint32_t>(seconds, 600) * 1000ull;

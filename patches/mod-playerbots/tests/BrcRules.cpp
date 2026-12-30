@@ -178,16 +178,18 @@ int main()
                                             "feral spirit", "fire elemental totem", "icy veins", "arcane power",
                                             "combustion", "presence of mind", "mirror image", "rapid fire",
                                             "bestial wrath", "readiness", "berserk", "force of nature", "starfall",
-                                            "death wish", "recklessness", "adrenaline rush", "avenging wrath",
-                                            "summon gargoyle", "empower rune weapon", "hysteria", "metamorphosis",
-                                            "power infusion" };
-    check(ChainBurstNames().size() == held.size(), "26 names wait for the chain");
+                                            "death wish", "recklessness", "adrenaline rush", "summon gargoyle",
+                                            "empower rune weapon", "hysteria", "metamorphosis", "power infusion" };
+    check(ChainBurstNames().size() == held.size(), "25 names wait for the chain");
     for (std::string const& name : held)
         check(HeldForChain(name), "every boost on the list waits for the chain");
     check(HeldForChain("bloodlust") && HeldForChain("heroism"), "Bloodlust and Heroism, the biggest, wait too");
     for (char const* left : { "killing spree", "bladestorm", "army of the dead", "evocation", "summon imp",
                               "summon felguard" })
         check(!HeldForChain(left), "the ones left out never wait");
+    // Since patch 0115: its marker (61987, 30 s) keeps Divine Shield, Divine Protection and Hand of Protection off the
+    // paladin, and the blow lands within 15 s of a chain. Cast at the pull it is over in time.
+    check(!HeldForChain("avenging wrath"), "nor does Avenging Wrath, which would lock a paladin's own shields");
     check(!HeldForChain("shoot") && !HeldForChain("frostbolt") && !HeldForChain("") && !HeldForChain("Bloodlust"),
           "nothing else waits, and names match exactly");
     check(HoldsBurst(true, false), "Rom'ogg engaged and no chain up: the burst waits");
@@ -525,6 +527,8 @@ int main()
     choice = choose(east, [&](std::size_t i, Point spot)
                     { return i == 5 ? way(spot, 14.0f, 7.0f) : way(spot, 12.0f + 0.1f * i, 7.4f); });
     quick(choice.index == 0, "the same time among the farther ones: the shortest way");
+    choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, i == 2 ? 12.0f : 14.0f, 7.0f); });
+    quick(choice.index == 2 && choice.shortest == 2, "also when it isn't the first of them");
 
     choice = choose(east,
                     [&](std::size_t i, Point spot)

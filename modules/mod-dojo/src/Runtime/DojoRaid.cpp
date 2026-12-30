@@ -1,6 +1,7 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 #include "DojoRaid.h"
 #include "DojoOffline.h"
+#include "DojoFixtureWatch.h"
 #include "DojoHuman.h"
 #include "DojoLead.h"
 #include "DojoVehicle.h"
@@ -2056,6 +2057,7 @@ void AddSC_dojo_raid()
     new EncounterTicks();
     AddSC_dojo_offline();
     AddSC_dojo_human();
+    AddSC_dojo_fixture_watch();
     AddSC_dojo_lead();
     AddSC_dojo_vehicle();
     AddSC_dojo_sota();

@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "BRCDefenses.h"
 #include "BRCRules.h"
 
 namespace
@@ -38,6 +39,7 @@ bool same(float a, float b) { return std::fabs(a - b) < 0.01f; }
 
 using uint8 = std::uint8_t;
 using uint16 = std::uint16_t;
+using int32 = std::int32_t;
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 
@@ -69,7 +71,13 @@ enum BotState
 enum AuraType
 {
     SPELL_AURA_NONE = 0,
-    SPELL_AURA_MOD_ROOT = 26
+    SPELL_AURA_MOD_ROOT = 26,
+    SPELL_AURA_SCHOOL_IMMUNITY = 39,
+    SPELL_AURA_DAMAGE_IMMUNITY = 40
+};
+enum SpellSchoolMask
+{
+    SPELL_SCHOOL_MASK_NORMAL = 1
 };
 enum AuraRemoveMode
 {
@@ -215,7 +223,9 @@ struct Config
 };
 Config sPlayerbotAIConfig;
 uint32 now = 1000000;
-uint32 getMSTime() { return now; }
+int paths = 0;  // every path asked for
+// The real clock runs on while a search does, a millisecond a path here; the world's own, below, stands still.
+uint32 getMSTime() { return now + paths; }
 using namespace std::chrono_literals;
 // The core's: the same all through one update of the world.
 namespace GameTime
@@ -334,7 +344,9 @@ struct Spell
 {
     SpellInfo info;
     uint32 state = SPELL_STATE_PREPARING;
+    int left = 0;
     uint32 getState() const { return state; }
+    int GetCastTimeRemaining() const { return left; }
 };
 struct Aura
 {
@@ -532,9 +544,29 @@ struct WorldSession
     bool loggingOut = false;
     bool IsLoggingOut() const { return loggingOut; }
 };
+// What an immunity on a player says of itself: against which schools, and how long it still lasts.
+struct HeldAura
+{
+    int duration = 0;
+    int GetDuration() const { return duration; }
+};
+struct AuraEffect
+{
+    int misc = 0;
+    HeldAura* base = nullptr;
+    int GetMiscValue() const { return misc; }
+    HeldAura* GetBase() const { return base; }
+};
 struct Player : Unit
 {
     bool rooted = false;
+    std::map<uint32, std::vector<AuraEffect*>> effects;
+    std::vector<AuraEffect*> const& GetAuraEffectsByType(AuraType type) const
+    {
+        static std::vector<AuraEffect*> const none;
+        auto const it = effects.find(type);
+        return it == effects.end() ? none : it->second;
+    }
     PlayerbotAI* ai = nullptr;
     WorldSession session;
     WorldSession* GetSession() { return &session; }
@@ -554,7 +586,6 @@ struct Way
     float length = 0.0f;
 };
 std::function<std::optional<Way>(Player const* from, G3D::Vector3 to)> navmesh;
-int paths = 0;
 
 class PathGenerator
 {
@@ -633,7 +664,11 @@ namespace
 #include "BrcInLavaOrSlime.inc"
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
+#include "BrcActsNow.inc"
+#include "BrcCountsAtBlow.inc"
+#include "BrcImmuneToBlow.inc"
 #include "BrcFreeInBlast.inc"
+#include "BrcImmuneToThisBlow.inc"
 #include "BrcCastOf.inc"
 }  // namespace
 
@@ -682,7 +717,7 @@ public:
             return false;
         LastMovement& last = context->lastMovement.held;
         last.lastMoveShort = { x, y, z };
-        last.msTime = now;
+        last.msTime = getMSTime();
         last.lastdelayTime = 1000.0f * std::hypot(x - bot->x, y - bot->y) / 7.0f;
         last.priority = priority;
         bot->moving = true;
@@ -888,6 +923,18 @@ int main()
     held.removing = false;
     check(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
           "out of the world, teleporting, logging out or being removed: no search and no cut");
+    // Patch 0115: Hand of Protection takes the root off, and the blow does nothing to who is under it: its heal goes
+    // on. It runs at its next decision all the same, so its way out is searched.
+    HeldAura hand{ 2001 };
+    AuraEffect shield{ 1, &hand };
+    held.effects[SPELL_AURA_SCHOOL_IMMUNITY] = { &shield };
+    skullcracker.left = 2000;
+    rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
+    quick(paths == 16 && rootedAI.interrupts == 0 && held.cut.empty(),
+          "immune until the blow has landed: its way out is searched, and its cast is kept");
+    quick(BrcSkullcrackerEscape(&held, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 83.0f),
+          "so that it runs by a checked way, not by the old step-out");
+    hand.duration = 2000;  // from here on it is over as the blow lands, so it must run
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
     check(rootedAI.interrupts == 1 && held.cut.empty() && paths == 16,
           "its root dropping: one search, and its cast cut by its AI, heals included");
@@ -1007,6 +1054,7 @@ int main()
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(paths - before == 128, "both bots in its zone try all 64");
     quick(LastLog().find(" tried=64 valid=0 ") != std::string::npos, "the search logs no valid path");
+    quick(LastLog().find(" to_yd=-1.00 ") != std::string::npos, "and no distance, since there is no spot");
     check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::NoPath,
           "searched with no path: the plan says so");
     BrcSkullcrackerRunAction lost(&runner);
@@ -1080,6 +1128,7 @@ int main()
             return run.Execute(Event());
         };
         expect(run.Execute(Event()) && run.moves.size() == 1, "the first order goes");
+        expect(lines(again) == 0, "and isn't logged as one more");
         expect(!update(100, 105.7f, true) && !update(100, 106.4f, true) && run.moves.size() == 1,
                "a bot on its way is left alone");
         expect(update(800, 108.0f, false) && run.moves.size() == 2 && same(run.moves.back().x, 117.0f),
@@ -1348,6 +1397,135 @@ int main()
         expect(outerAI.delay == 300 && outer.m_Events.events.empty(), "one outside the blast waits for no search");
     }
     {
+        // The same limit as the cast starts, with all five free and their ten nearest spots refused again. Two are
+        // searched at once. The others' casts go on and they decide nothing, until their own search one or two updates
+        // later. In the update of the start itself, where the bots come after him, nobody else is searched.
+        std::vector<PlayerbotAI> ais(5);
+        std::vector<Player> bots;
+        std::vector<Player*> all;
+        Spell cast{ { 2061, false } };
+        for (std::size_t i = 0; i < ais.size(); ++i)
+            bots.push_back(Bot(instance, ais[i], 51 + i, 105.0f));
+        std::vector<BrcSkullcrackerRunAction> runs;
+        for (std::size_t i = 0; i < bots.size(); ++i)
+        {
+            all.push_back(&bots[i]);
+            runs.emplace_back(&bots[i]);
+            bots[i].ai->delay = 50;
+            if (i % 2 == 0)
+                bots[i].current[CURRENT_GENERIC_SPELL] = &cast;
+        }
+        PlayerbotAI tiedAI;
+        Player tied = Bot(instance, tiedAI, 56, 105.0f);
+        tied.rooted = true;
+        PlayerbotAI outerAI;
+        Player outer = Bot(instance, outerAI, 57, 118.0f);
+        for (Player* bot : { &tied, &outer })
+        {
+            bot->ai->delay = 300;
+            bot->current[CURRENT_GENERIC_SPELL] = &cast;
+            all.push_back(bot);
+        }
+        std::map<uint64, int> asked;
+        navmesh = [&asked](Player const* from, G3D::Vector3 spot) -> std::optional<Way>
+        {
+            if (asked[from->guid]++ < 10)
+                return Way{ PATHFIND_NOPATH, spot, {}, 0.0f };
+            return std::nullopt;
+        };
+        now += 35000;
+        romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        Seat(instance, all);
+        int before = paths;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        std::vector<int> tried{ paths - before };
+        expect(bots[0].cut.size() == 1 && bots[2].cut.empty() && bots[4].cut.empty(),
+               "the start cuts the cast of one it searched, and lets the others' go on");
+        std::vector<std::ptrdiff_t> running;
+        for (int update = 0; update < 4; ++update)
+        {
+            before = paths;
+            for (BrcSkullcrackerRunAction& run : runs)
+                updateBot(run, 50, nullptr);
+            tried.push_back(paths - before);
+            running.push_back(std::count_if(runs.begin(), runs.end(),
+                                            [](BrcSkullcrackerRunAction const& run) { return !run.moves.empty(); }));
+            now += 50;
+        }
+        expect(tried == std::vector<int>{ 36, 0, 36, 18, 0 }, "five free at the start: two in each update");
+        expect(running == std::vector<std::ptrdiff_t>{ 2, 4, 5, 5 }, "each runs once it was searched, none before");
+        expect(std::all_of(runs.begin(), runs.end(), [](BrcSkullcrackerRunAction const& run)
+                           { return run.steps.empty() && run.moves.size() == 1; }),
+               "at the start too: to its searched spot, never by the old step-out, and once");
+        std::vector<CurrentSpellTypes> const once{ CURRENT_GENERIC_SPELL };
+        expect(bots[0].cut == once && bots[2].cut == once && bots[4].cut == once && bots[1].cut.empty() &&
+                   bots[3].cut.empty(),
+               "each cast in the way is cut, once");
+        for (Player* bot : { &tied, &outer })
+            expect(bot->ai->delay == 300 && bot->cut.empty() && bot->m_Events.events.empty(),
+                   "past the limit, a rooted bot and one outside the blast are still left alone");
+        // Switched off: all at once, as before patch 0108, and the last one's cast is cut there too.
+        asked.clear();
+        bots[4].current[CURRENT_GENERIC_SPELL] = &cast;
+        now += 35000;
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = false;
+        before = paths;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        sPlayerbotAIConfig.BrcSkullcrackerKeepRunning = true;
+        navmesh = nullptr;
+        expect(paths - before == 90 && bots[4].m_Events.events.empty() && bots[4].cut.size() == 2 &&
+                   ais[4].interrupts == 0,
+               "switched off: the start searches all five and cuts their casts itself");
+    }
+    {
+        // The blow reaches 12 yd, and a bot has to be 13 yd out. Between the two it is in his blast as well.
+        PlayerbotAI ai;
+        Player edge = Bot(instance, ai, 58, 112.5f);
+        Seat(instance, { &edge });
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        BrcRules::Escape found;
+        expect(BrcRules::Escapes().Known(edge.guid, him, BrcRules::Escapes().Current(him), found) && found.found,
+               "12.5 yd out as the cast starts: its escape is searched");
+        newCast({ &edge });
+        ai.delay = 600;
+        drop(edge);
+        expect(ai.delay == 0, "its root drops 12.5 yd out: it decides at once");
+    }
+    {
+        // Patch 0115: immune until the blow has landed. Its way out is known for when it next decides, but nothing
+        // hurries it.
+        PlayerbotAI ai;
+        Player safe = Bot(instance, ai, 59, 105.0f);
+        HeldAura shieldAura{ 60000 };
+        AuraEffect shield{ 1, &shieldAura };
+        safe.effects[SPELL_AURA_SCHOOL_IMMUNITY] = { &shield };
+        auto const searched = [&]()
+        {
+            BrcRules::Escape found;
+            return BrcRules::Escapes().Known(safe.guid, him, BrcRules::Escapes().Current(him), found) && found.found;
+        };
+        Spell cast{ { 2061, false } };
+        newCast({ &safe });
+        safe.current[CURRENT_GENERIC_SPELL] = &cast;
+        ai.delay = 600;
+        drop(safe);
+        expect(searched(), "immune as its root drops: its way out is searched");
+        // Waking it would only set an event down for its next update, and that one cuts.
+        now += 50;
+        safe.m_Events.Update(50);
+        expect(ai.delay == 600 && ai.interrupts == 0 && safe.cut.empty(), "but it isn't woken, and its cast is kept");
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        expect(searched(), "immune and free as his cast starts: searched as well");
+        expect(ai.delay == 600 && ai.interrupts == 0 && safe.cut.empty(), "with its cast kept then, too");
+        safe.effects.clear();
+        safe.effects[SPELL_AURA_DAMAGE_IMMUNITY] = { &shield };
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        expect(searched() && ai.delay == 600 && safe.cut.empty(), "the same with the other kind of immunity");
+    }
+    {
         // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in
         // his blast while it comes.
         struct Case
@@ -1431,6 +1609,7 @@ int main()
         return std::nullopt;
     };
     int from = paths;
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
               same(to.y, 200.0f) && same(to.z, GROUND),
@@ -1453,6 +1632,7 @@ int main()
         return Way{ PATHFIND_NORMAL, spot, { { bot->x, bot->y, bot->z }, round, spot },
                     std::hypot(round.x - bot->x, round.y - bot->y) + std::hypot(spot.x - round.x, spot.y - round.y) };
     };
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 114.0f) &&
               LastLog().find(" shortest_blast_yd=3.40") != std::string::npos,
@@ -1465,6 +1645,7 @@ int main()
     };
     sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = false;
     from = paths;
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 100.0f) &&
               paths - from < 48,
@@ -1472,6 +1653,7 @@ int main()
     quick(LastLog().find(" way_yd=19.53 blast_yd=13.33 changed=0 ") != std::string::npos, "logged the same way");
     sPlayerbotAIConfig.BrcSkullcrackerQuickestWay = true;
     navmesh = nullptr;
+    now += 35000;
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(BrcSkullcrackerEscape(&healer, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 117.0f) &&
               LastLog().find(" tried=8 valid=8 ") != std::string::npos &&
