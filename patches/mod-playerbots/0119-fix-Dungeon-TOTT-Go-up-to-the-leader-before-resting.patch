@@ -1,4 +1,4 @@
-From eaf7cc9311d21377eefc1e9615d388ef11afe37d Mon Sep 17 00:00:00 2001
+From 1e62f5ec716e81e97b769ebde3555ac47e37b731 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 17:36:33 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Go up to the leader before resting
@@ -18,19 +18,19 @@ two floors for that long.
 - It ends by itself: a bot that comes no nearer to the elevator for 10 s
   rests where it is. The walk itself never says that there is no path.
 ---
- src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 ++++++
- src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 12 +++++++++
- src/Ai/Dungeon/TOTT/TOTTRules.h         | 33 +++++++++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 ++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  6 +++++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 26 +++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  6 +++++
- src/Bot/Engine/Engine.cpp               |  2 ++
- src/Bot/Engine/Engine.h                 |  2 ++
- src/Bot/Engine/Strategy/Strategy.h      |  4 +++
- src/Bot/PlayerbotAI.cpp                 | 20 +++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 ++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 12 ++++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 54 +++++++++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 ++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  6 +++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 32 +++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  6 +++
+ src/Bot/Engine/Engine.cpp               |  2 +
+ src/Bot/Engine/Engine.h                 |  2 +
+ src/Bot/Engine/Strategy/Strategy.h      |  4 ++
+ src/Bot/PlayerbotAI.cpp                 | 20 +++++++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 12 files changed, 127 insertions(+)
+ 12 files changed, 154 insertions(+)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 index 30318f21..c1afb879 100644
@@ -82,7 +82,7 @@ index a6c3d98f..0cf36306 100644
  // elevator.
  class TottPositionMultiplier : public Multiplier
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
-index 065e0bcf..b9af8923 100644
+index 065e0bcf..62edaba1 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTRules.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
 @@ -81,6 +81,13 @@ constexpr float NEPTULON_RETURN = 15.0f;
@@ -99,7 +99,7 @@ index 065e0bcf..b9af8923 100644
  constexpr float HALF_TURN = 3.14159265f;
  
  struct Point
-@@ -391,6 +398,32 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
+@@ -391,6 +398,53 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
      return Elevator::None;
  }
  
@@ -125,8 +125,29 @@ index 065e0bcf..b9af8923 100644
 +class Climb
 +{
 +public:
-+    bool GoesOn(float /*distance*/, uint32_t /*now*/) { return true; }
-+    void End() {}
++    bool GoesOn(float distance, uint32_t now)
++    {
++        if (!begun || now - askedAt > CLIMB_PATIENCE)
++        {
++            begun = true;
++            nearest = distance;
++            nearerAt = now;
++        }
++        askedAt = now;
++        if (distance <= nearest - CLIMB_STEP)
++        {
++            nearest = distance;
++            nearerAt = now;
++        }
++        return now - nearerAt < CLIMB_PATIENCE;
++    }
++    void End() { begun = false; }
++
++private:
++    bool begun = false;
++    float nearest = 0.0f;
++    uint32_t nearerAt = 0;
++    uint32_t askedAt = 0;
 +};
 +
  // I4: the bottom of an area trigger box, where the elevator's platform is.
@@ -182,16 +203,22 @@ index 8a9e528d..44b3184d 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-index bfbc04e1..6ba38b6c 100644
+index bfbc04e1..1b4242f4 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-@@ -485,6 +485,32 @@ uint32 TottElevatorFor(Player* bot)
+@@ -485,6 +485,38 @@ uint32 TottElevatorFor(Player* bot)
  
  bool TottTakesElevator(Player* bot) { return TottElevatorFor(bot); }
  
-+bool TottRestsAbove(Player* bot, TottRules::Climb& /*climb*/)
++bool TottRestsAbove(Player* bot, TottRules::Climb& climb)
 +{
-+    return TottMayClimb(bot);
++    if (!TottMayClimb(bot))
++    {
++        climb.End();
++        return false;
++    }
++    AreaTrigger const* up = sObjectMgr->GetAreaTrigger(AREATRIGGER_TOTT_ELEVATOR_UP);
++    return climb.GoesOn(TottRules::Distance(PointOf(bot), {up->x, up->y, up->z}), getMSTime());
 +}
 +
 +bool TottMayClimb(Player* bot)
