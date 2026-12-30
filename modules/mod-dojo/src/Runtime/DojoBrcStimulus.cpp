@@ -324,7 +324,7 @@ struct Trial
         bool const puppy = start.kind == S::Kind::Puppy;
         bool const restart = start.kind == S::Kind::Restart;
         bool const begun = puppy ? watch.Pulls() > 0 : restart || wiped;
-        if (S::EndingWritesLine(start.kind, tested && begun, !watch.BeautyOut(), why))
+        if (S::EndingWritesLine(start.kind, tested && begun, !watch.BeautyOut(), false, why))
             Line(puppy ? Dojo::Brc::FormatPuppyStim(watch.BeautyOut(), watch.Pulls())
                        : Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls));
         failure = std::string(why);

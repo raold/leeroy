@@ -161,9 +161,16 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered);
 // fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
 // pull was wiped (tested), a restart's as the fixture is back in the instance.
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
-// ...and S4's own subject (PM, 2026-12-30): once Beauty was seen in, from the first pull on, each of its endings writes
-// the failing line, a timeout, an abort and a fault of the setup too. Else C8's fail would read as no data.
-bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, std::string_view failure);
+// That beginning: S1's wipe, S2's restart, S4's first pull. `pulls` are the ones the caller counts, made or answered.
+bool TestBegun(Kind kind, bool wiped, uint32_t pulls);
+// ...and once a gate's fail was seen (PM, 2026-12-30), each later ending writes the failing line, a timeout, an abort
+// and a fault of the setup too, or the fail would read as no data. For C8 that is Beauty in, from the first pull on,
+// for G8 Obsidius read as locked after the wipe or the restart.
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool locked, std::string_view failure);
+// S2 with no staging spot left: wardens who are back take the spots away, and that is the very fail it looks for. Asked
+// of the wardens and of his own death only: he frees himself a second after his grid is active, and a fixture without a
+// spot still stands at the entrance, so from there he reads as immune whatever he is.
+bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive);
 // S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Only the killer counts,
 // never who summoned it: Obsidius summons his shadows and Beauty her puppies, and nothing brings either to their
 // fights. A warden's kill is no fight of Obsidius' either, since he is locked while one of them lives.

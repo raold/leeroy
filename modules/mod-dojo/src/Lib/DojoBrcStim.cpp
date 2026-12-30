@@ -203,7 +203,17 @@ DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dun
     }
 }
 
-bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, std::string_view failure)
+bool TestBegun(Kind /*kind*/, bool /*wiped*/, uint32_t /*pulls*/)
+{
+    return true;
+}
+
+bool NoSpotReadsLocked(Kind /*kind*/, uint32_t /*livingWardens*/, bool /*obsidiusAlive*/)
+{
+    return false;
+}
+
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool /*locked*/, std::string_view failure)
 {
     return (kind == Kind::Puppy && beautyIn) || FailureWritesLine(kind, tested, failure);
 }

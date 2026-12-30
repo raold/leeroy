@@ -465,14 +465,56 @@ DOJO_TEST(BrcStimWritesTheLineAtEveryEndingOnceBeautyWasIn)
                                 "lucky_not_home", "puppy_pull1_unanswered", "puppy_pull2_unanswered",
                                 "fixture_died by=40011 spell=0 at_ms=9" })
         for (bool tested : { false, true })
-            CHECK(EndingWritesLine(Kind::Puppy, tested, true, ending));
+            CHECK(EndingWritesLine(Kind::Puppy, tested, true, false, ending));
     for (char const* own : { "brc_deadline", "aborted", "puppy_pull1_unanswered",
                              "fixture_died by=40011 spell=0 at_ms=9" })
-        CHECK(!EndingWritesLine(Kind::Puppy, true, false, own));  // she never came: rule B as it was
-    CHECK(EndingWritesLine(Kind::Puppy, true, false, "lucky_missing"));
-    CHECK(EndingWritesLine(Kind::Wipe, true, false, "obsidius_missing"));
+        CHECK(!EndingWritesLine(Kind::Puppy, true, false, false, own));  // she never came: rule B as it was
+    CHECK(EndingWritesLine(Kind::Puppy, true, false, false, "lucky_missing"));
+    CHECK(EndingWritesLine(Kind::Wipe, true, false, false, "obsidius_missing"));
     for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill })
-        CHECK(!EndingWritesLine(kind, true, true, "aborted"));  // S4's subject and no other's
+        CHECK(!EndingWritesLine(kind, true, true, false, "aborted"));  // S4's subject and no other's
+}
+
+// G8's fail is Obsidius locked again, so nothing that ends the pull after that reading may hide it.
+DOJO_TEST(BrcStimWritesTheLineAtEveryEndingOnceObsidiusWasReadAsLocked)
+{
+    for (char const* ending : { "brc_deadline", "aborted", "brc_body_changed", "brc_left_instance", "no_stage_spot",
+                                "obsidius_missing", "fixture_died by=40817 spell=0 at_ms=9",
+                                "fixture_died by=0 spell=0 at_ms=9" })
+        for (Kind kind : { Kind::Wipe, Kind::Restart })
+        {
+            for (bool tested : { false, true })
+                CHECK(EndingWritesLine(kind, tested, false, true, ending));
+            CHECK(!EndingWritesLine(kind, false, false, false, ending));
+        }
+    for (Kind kind : { Kind::RestartPrep, Kind::QuickKill, Kind::Puppy })
+        CHECK(!EndingWritesLine(kind, true, false, true, "aborted"));  // he is no part of theirs
+}
+
+DOJO_TEST(BrcStimBeginsItsTestWithTheWipeTheRestartOrThePuppysPull)
+{
+    for (uint32_t pulls : { 0u, 1u, 2u })
+    {
+        CHECK(!TestBegun(Kind::Wipe, false, pulls));  // his kill at the first pull is the wipe and no reading yet
+        CHECK(TestBegun(Kind::Wipe, true, pulls));
+        for (bool wiped : { false, true })
+        {
+            CHECK(TestBegun(Kind::Restart, wiped, pulls));
+            CHECK(TestBegun(Kind::Puppy, wiped, pulls) == (pulls > 0));
+            CHECK(!TestBegun(Kind::RestartPrep, wiped, pulls));
+            CHECK(!TestBegun(Kind::QuickKill, wiped, pulls));
+        }
+    }
+}
+
+DOJO_TEST(BrcStimReadsWardensBackAfterTheRestartWithoutAStagingSpot)
+{
+    CHECK(NoSpotReadsLocked(Kind::Restart, 1, true));
+    CHECK(NoSpotReadsLocked(Kind::Restart, 7, true));
+    CHECK(NoSpotReadsLocked(Kind::Restart, 0, false));   // he is dead himself, so nobody can attack him
+    CHECK(!NoSpotReadsLocked(Kind::Restart, 0, true));   // the ground or a path: the setup's fault
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::QuickKill, Kind::Puppy })
+        CHECK(!NoSpotReadsLocked(kind, 7, false));       // S1 looks for its spot before the wipe
 }
 
 DOJO_TEST(BrcStimWritesNoLineForAFixtureSomebodyElseKilled)
