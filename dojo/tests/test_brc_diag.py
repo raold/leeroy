@@ -3652,6 +3652,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.starts, boots)
 
     def test_a_second_boot_on_other_rows_is_refused_by_the_table_s_name(self):
+        self.pause("tp-1")  # a held try is the one end of a world that boots the next in the same call
         self.realm.plays[("brc-karsh", 1)] = "crash"
         boot = self.realm.boot
 
