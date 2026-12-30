@@ -2598,6 +2598,13 @@ class SessionTest(unittest.TestCase):
                 report = self.diag(resume=out, only=("karsh",), reason="read its log")
                 self.assertIn("2 plans in a row never launched", report.get("error", ""))
 
+    def test_a_launched_try_ends_the_count_though_the_runner_is_cut_off_in_it(self):
+        self.realm.refuse, self.realm.plays = {("brc-karsh", 2): 1}, {("brc-karsh", 2): "hang"}
+        out, _ = self.cut_off(3)
+        self.realm.refuse, self.realm.plays = {("brc-karsh", 3): 1}, {}
+        report = self.diag(resume=out, only=("karsh",), reason="read its log")
+        self.assertEqual((report.get("error"), [s for _, s in self.ran()]), (None, [1, 2, 2, 3, 3, 4, 5]))
+
     def test_a_plan_the_guard_held_is_none_of_them_though_it_names_it_late(self):
         self.realm.plays = {("brc-karsh", 2): "early"}
         self.named_late("tp-2", 2)
