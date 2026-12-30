@@ -1,8 +1,9 @@
-// Patch 0094: TottPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots' real class
-// tree) and Throne of the Tides' holds are game boundaries.
+// Patches 0094 and 0118: TottPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots'
+// real class tree), who fights the party and Throne of the Tides' holds are game boundaries.
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 using uint32 = std::uint32_t;
 
@@ -46,13 +47,19 @@ struct Holds
     bool hazard = false;
     bool cone = false;
     bool neptulon = false;
+    bool tankWaits = false;  // phase 2's tank, as long as nobody fights the party
     bool elevator = false;
 };
 Holds holds;
 bool TottInHazard(Player*) { return holds.hazard; }
 bool TottInMagmaSplash(Player*) { return holds.cone; }
-bool TottHoldsByNeptulon(Player*) { return holds.neptulon; }
+bool TottHoldsByNeptulon(Player*, bool nobodyToHold) { return holds.neptulon || (holds.tankWaits && nobodyToHold); }
 bool TottTakesElevator(Player*) { return holds.elevator; }
+
+// Who fights the party.
+using GuidVector = std::vector<std::uint64_t>;
+GuidVector attackers;
+#define AI_VALUE_REF(type, name) attackers
 
 class TottPositionMultiplier
 {
@@ -108,6 +115,13 @@ int main()
     check(multiplier.GetValue(&closeToCast) == 0.0f, "R11: nor closes on him to cast");
     check(multiplier.GetValue(&attack) == 1.0f && multiplier.GetValue(&cast) == 1.0f,
           "R11: everyone still attacks him from where they stand");
+    holds = {};
+    holds.tankWaits = true;
+    check(multiplier.GetValue(&follow) == 0.0f, "R10: the waiting tank follows nobody away from Neptulon");
+    attackers = {1};
+    check(multiplier.GetValue(&reach) == 1.0f && multiplier.GetValue(&follow) == 1.0f,
+          "R10: with somebody to hold it is free to go");
+    attackers.clear();
     holds = {};
     holds.elevator = true;
     check(multiplier.GetValue(&follow) == 0.0f,

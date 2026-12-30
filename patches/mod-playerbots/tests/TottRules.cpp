@@ -197,8 +197,8 @@ int main()
     check(same(coneReach, 22.0f) && InCone(erunak, facing, At(erunak, 0.0f, 21.5f), ConeArc(90), coneReach),
           "M2/R4: a player 21.5 yd ahead of him is in it");
 
-    // I3: healers heal. The tank holds the adds that hit people while the others follow R2's and R9's kill orders; R8,
-    // R10 and R11 give the tank its target too.
+    // I3: healers heal. The tank holds the adds that hit people while the others follow R2's, R9's and R10's kill
+    // orders; R8 and R11 give the tank its target too.
     for (TargetRule rule : { TargetRule::Enslaved, TargetRule::NazjarAdds, TargetRule::Invaders, TargetRule::Sappers,
                              TargetRule::Ozumat })
     {
@@ -207,9 +207,10 @@ int main()
     }
     check(!Follows(TargetRule::NazjarAdds, true, false), "I3/R2: the tank holds Naz'jar's adds by threat, not by rank");
     check(!Follows(TargetRule::Invaders, true, false), "I3/R9: and Ozumat's Behemoths and Mindlashers");
-    check(Follows(TargetRule::Enslaved, true, false) && Follows(TargetRule::Sappers, true, false) &&
-              Follows(TargetRule::Ozumat, true, false),
-          "I3: R8, R10 and R11 still give the tank its target");
+    check(!Follows(TargetRule::Sappers, true, false),
+          "I3/R10: and phase 2's Blight Beasts and what phase 1 left, not the sappers");
+    check(Follows(TargetRule::Enslaved, true, false) && Follows(TargetRule::Ozumat, true, false),
+          "I3: R8 and R11 still give the tank its target");
 
     // R2: while Naz'jar's Waterspout is up, nobody attacks her: the Tempest Witches first, then the Honor Guard.
     check(!MayAttackNazjar(true) && MayAttackNazjar(false), "R2: Naz'jar only without her shield");
@@ -246,9 +247,17 @@ int main()
     check(OzumatRank(OzumatPhase::One, 44658, 29.0f) == 0, "R9: an invader 29 yd from Neptulon first");
     check(OzumatRank(OzumatPhase::One, 44658, 31.0f) < 0, "R9: one 31 yd away is not ranked");
     check(OzumatRank(OzumatPhase::One, 44715, 5.0f) < 0, "R9: a Mindlasher by Neptulon is not ranked");
-    // R10: phase 2, the Faceless Sappers, then the Blight Beasts.
-    check(OzumatRank(OzumatPhase::Two, 44752, 50.0f) == 0, "R10: sappers first, wherever they are");
-    check(OzumatRank(OzumatPhase::Two, 44841, 50.0f) == 1, "R10: then Blight Beasts");
+    // R10: phase 2, the Vicious Mindlashers phase 1 left, then the Faceless Sappers. The Blight Beasts never end while
+    // a sapper lives, so no order names them.
+    check(OzumatRank(OzumatPhase::Two, 44715, 50.0f) == 0, "R10: a Mindlasher first, wherever it is");
+    check(OzumatRank(OzumatPhase::Two, 44752, 50.0f) == 1, "R10: then the sappers");
+    check(OzumatRank(OzumatPhase::Two, 44841, 5.0f) < 0, "R10: a Blight Beast is not ranked");
+    // R10: the tank with nobody to hold waits by Neptulon, in phase 2 only.
+    check(TankWaitsByNeptulon(OzumatPhase::Two, true, true), "R10: the tank waits while nobody fights the party");
+    check(!TankWaitsByNeptulon(OzumatPhase::Two, true, false), "R10: with somebody to hold it is free to go");
+    check(!TankWaitsByNeptulon(OzumatPhase::Two, false, true), "R10: only the tank waits");
+    check(!TankWaitsByNeptulon(OzumatPhase::One, true, true) && !TankWaitsByNeptulon(OzumatPhase::Three, true, true),
+          "R10: not in phase 1, and phase 3 has its own hold");
     check(OzumatRank(OzumatPhase::Two, 44658, 5.0f) < 0, "R10: invaders are not ranked in phase 2");
     // R11 (amended 2026-12-21): phase 3, Ozumat, from within 20 yd of Neptulon. A melee bot out of his reach, or any
     // bot that cannot see him, first walks to a spot on Neptulon's Ozumat side; melee never path to Ozumat.

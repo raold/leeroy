@@ -1,0 +1,162 @@
+From 38c73cae6c99bbb33ee33b25c6d31beaa8f901c7 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:49:28 -0500
+Subject: [PATCH] fix(Dungeon/TOTT): Kill Ozumat's sappers together, without
+ the tank
+
+Phase 2 of Ozumat ends when the three Faceless Sappers are dead. In three
+tries by five bots it never ended.
+
+- The tank no longer takes the sappers' kill order (R10). While it had that
+  order its usual choice was off, so nobody held the Blight Beasts or what
+  was left of phase 1. With nobody to hold it waits within 20 yd of Neptulon.
+- The damage dealers take the Vicious Mindlashers left from phase 1 first,
+  then the sappers, and all of them the same one: the first by guid. Before,
+  each took the nearest to itself.
+- The Blight Beasts are no longer in that order. They come without end while
+  a sapper lives.
+---
+ src/Ai/Dungeon/TOTT/TOTTActions.cpp     |  2 +-
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  3 ++-
+ src/Ai/Dungeon/TOTT/TOTTRules.h         |  7 +++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 23 ++++++++++++++---------
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  8 ++++----
+ 5 files changed, 28 insertions(+), 15 deletions(-)
+
+diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
+index 95852d3a..105889c3 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTActions.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
+@@ -89,7 +89,7 @@ bool TottAttackForcedTargetAction::Execute(Event /*event*/)
+ bool TottBackToNeptulonAction::Execute(Event /*event*/)
+ {
+     Position to;
+-    return TottBackToNeptulon(bot, to) && MovePathed(to);
++    return TottBackToNeptulon(bot, AI_VALUE_REF(GuidVector, "attackers").empty(), to) && MovePathed(to);
+ }
+ 
+ bool TottTakeElevatorAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
+index 30318f21..66d73b6d 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
+@@ -63,7 +63,8 @@ float TottPositionMultiplier::GetValue(Action* action)
+     if (dynamic_cast<TottMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
+         dynamic_cast<AvoidAoeAction*>(action) || dynamic_cast<SummonAction*>(action) || bot->GetMapId() != TOTT_MAP_ID)
+         return 1.0f;
+-    if (TottInHazard(bot) || TottInMagmaSplash(bot) || TottHoldsByNeptulon(bot) || TottTakesElevator(bot))
++    if (TottInHazard(bot) || TottInMagmaSplash(bot) || TottTakesElevator(bot) ||
++        TottHoldsByNeptulon(bot, AI_VALUE_REF(GuidVector, "attackers").empty()))
+         return 0.0f;
+     return 1.0f;
+ }
+diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
+index 065e0bcf..2db14afa 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTRules.h
++++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
+@@ -46,6 +46,7 @@ enum ThroneOfTheTidesIds : std::uint32_t
+     NPC_TOTT_NEPTULON = 40792,
+     NPC_OZUMAT = 44566,
+     NPC_OZUMAT_DEEP_MURLOC_INVADER = 44658,
++    NPC_OZUMAT_VICIOUS_MINDLASHER = 44715,
+     NPC_OZUMAT_FACELESS_SAPPER = 44752,
+     NPC_OZUMAT_BLIGHT_BEAST = 44841,
+     NPC_OZUMAT_BLIGHT = 44801,       // phase 2
+@@ -335,6 +336,12 @@ inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNep
+     return -1;
+ }
+ 
++// R10: a tank with nobody to hold in phase 2 waits by Neptulon. The sappers hold nobody but him and fight nobody.
++inline bool TankWaitsByNeptulon(OzumatPhase /*phase*/, bool /*isTank*/, bool /*nobodyToHold*/)
++{
++    return false;
++}
++
+ inline bool KeepsByNeptulon(Point bot, Point neptulon) { return Distance(bot, neptulon) <= NEPTULON_HOLD; }
+ 
+ // Where a bot that strayed walks back to: NEPTULON_RETURN from him, on the side it is on.
+diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
+index bfbc04e1..6e20353d 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
+@@ -108,9 +108,10 @@ bool Attackable(Player* bot, Unit* unit)
+ }
+ 
+ // The attackable creature of the lowest rank near `center`, the nearest to the bot of that rank. A rank below 0 is
+-// no target.
++// no target. `shared`: of that rank the first by guid instead, so that every bot names the same one until it is dead.
+ template <class Rank>
+-Unit* Ranked(Player* bot, WorldObject* center, std::initializer_list<uint32> entries, float range, Rank rank)
++Unit* Ranked(Player* bot, WorldObject* center, std::initializer_list<uint32> entries, float range, Rank rank,
++             bool /*shared*/ = false)
+ {
+     Unit* best = nullptr;
+     int bestRank = 0;
+@@ -411,25 +412,29 @@ Unit* TottForcedTarget(Player* bot)
+     return nullptr;
+ }
+ 
+-bool TottHoldsByNeptulon(Player* bot)
++bool TottHoldsByNeptulon(Player* bot, bool nobodyToHold)
+ {
+     TottRules::OzumatPhase phase = TottRules::OzumatPhase::One;
+     Creature* ozumat = nullptr;
+-    return OzumatRunning(bot, phase, ozumat) && phase == TottRules::OzumatPhase::Three;
++    return OzumatRunning(bot, phase, ozumat) &&
++           (phase == TottRules::OzumatPhase::Three ||
++            TottRules::TankWaitsByNeptulon(phase, PlayerbotAI::IsTank(bot), nobodyToHold));
+ }
+ 
+-bool TottBackToNeptulon(Player* bot, Position& to)
++bool TottBackToNeptulon(Player* bot, bool nobodyToHold, Position& to)
+ {
+     TottRules::OzumatPhase phase = TottRules::OzumatPhase::One;
+     Creature* ozumat = nullptr;
+     Creature* neptulon = OzumatRunning(bot, phase, ozumat);
+-    if (!neptulon || phase != TottRules::OzumatPhase::Three || !bot->IsAlive())
++    bool const three = phase == TottRules::OzumatPhase::Three;
++    if (!neptulon || !bot->IsAlive() ||
++        (!three && !TottRules::TankWaitsByNeptulon(phase, PlayerbotAI::IsTank(bot), nobodyToHold)))
+         return false;
+     TottRules::Point const at = PointOf(bot);
+     TottRules::Point const by = PointOf(neptulon);
+     std::vector<TottRules::Point> spots;
+-    if (TottRules::GoesToOzumatSide(!PlayerbotAI::IsRanged(bot), bot->IsWithinMeleeRange(ozumat),
+-                                    SeesOzumat(bot, ozumat)))
++    if (three && TottRules::GoesToOzumatSide(!PlayerbotAI::IsRanged(bot), bot->IsWithinMeleeRange(ozumat),
++                                             SeesOzumat(bot, ozumat)))
+     {
+         spots = TottRules::SpotsTowardOzumat(by, PointOf(ozumat));
+         // On one of them already, measured on the ground (m3): it stays, whatever it reaches from there.
+@@ -582,7 +587,7 @@ bool TottForcedTargetTrigger::IsActive()
+ bool TottNeptulonTrigger::IsActive()
+ {
+     Position to;
+-    return TottBackToNeptulon(bot, to);
++    return TottBackToNeptulon(bot, AI_VALUE_REF(GuidVector, "attackers").empty(), to);
+ }
+ 
+ bool TottElevatorTrigger::IsActive() { return TottTakesElevator(bot); }
+diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
+index b7843a8b..09b6950a 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTTriggers.h
++++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
+@@ -40,11 +40,11 @@ bool TottInMagmaSplash(Player* bot);
+ Player* TottEnslavedMember(Player* bot);
+ // R2 and R8-R11: the target a rule gives the bot now, else null. Only one the bot can see and attack.
+ Unit* TottForcedTarget(Player* bot);
+-// R11: phase 3 of Ozumat holds everyone within 20 yd of Neptulon.
+-bool TottHoldsByNeptulon(Player* bot);
++// R11: phase 3 of Ozumat holds everyone within 20 yd of Neptulon. R10: phase 2 a tank with nobody to hold.
++bool TottHoldsByNeptulon(Player* bot, bool nobodyToHold);
+ // R11: where a bot walks in phase 3. One that cannot reach or see Ozumat goes to Neptulon's Ozumat side; one that
+-// strayed past 20 yd comes back. Each spot is clear of every live hazard.
+-bool TottBackToNeptulon(Player* bot, Position& to);
++// strayed past 20 yd comes back, and so does R10's tank. Each spot is clear of every live hazard.
++bool TottBackToNeptulon(Player* bot, bool nobodyToHold, Position& to);
+ // R13: the elevator trigger a bot left on the other floor takes, else 0.
+ uint32 TottElevatorFor(Player* bot);
+ bool TottTakesElevator(Player* bot);
+-- 
+2.56.0.windows.2
+
