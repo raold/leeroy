@@ -1,4 +1,4 @@
-# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109 and 0111)
+# Blackrock Caverns (patches 0092, 0098, 0104, 0105 and 0108 to 0111)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);
@@ -42,6 +42,36 @@ target picking (`AttackAction`) and `AvoidAoeAction` always pass.
 A spot counts as free only if the map's collision check (`Map::CheckCollisionAndGetValidCoords`)
 ends the way there within 1 yd of it: for a bot on the ground a navmesh wall cuts the move short
 without failing it, so a move that "succeeds" can still leave the bot in the beam or the lava.
+
+## The healer at Rom'ogg's chain (0110)
+
+The chain roots the group until it is dead, and whoever is still rooted when the blow lands dies. Until 0110 a healer it
+held mostly stood there and healed nobody: 0098's guard had it off healing, and stock lets a healer attack only from 40%
+mana and with everybody at 85% health. Now a healer that `BrcChainToKill` sends to the chain hits it:
+
+- **Only while no other mob attacks anyone of the group.** Rom'ogg and his chain don't count: he swings at nobody while
+  he casts. With mobs on the group stock's rule stays. In the recorded chains a member with mobs on it lost 69% of its
+  health in its last 5 s (the middle one), so no limit on health would save it.
+- **With everybody at 70% health or more,** itself included. The rule sits below every real heal and above what only
+  tops somebody up.
+- **From 25% mana.** A chain costs it 4 to 10 points.
+- **With what:** instant and short spells of its class (`ChainHealerShots`), none longer than 2.5 s.
+- **A druid leaves its tree for it,** since neither of its two spells can be cast there. Its next real heal takes it
+  back in, which costs a turn and 13% of its base mana. So it stays in the tree once the chain is at 25% or less. A
+  druid with the `blanketing` strategy is left to stock.
+- **A cast it began is cut** when somebody is hurt and the group is attacked or somebody is below 70%, and the healer
+  decides at once: a bot decides nothing during a cast. Stock's own casts are left alone. The core tells of a hit before
+  it takes the health, so the hit that takes somebody below 70% shows at the next one, or at the healer's next turn.
+
+It applied in 61 of 139 recorded chains (44%); in the others mobs were on the group. A world has yet to run it.
+
+At each blow one line per healer goes to `Playerbots.log`, with the switch off too:
+`brc_chain_healer instance bot cast hits own cut looks attacked heal_first low_mana in_tree mana mana_end low`.
+`hits` counts every cast that hit the chain, stock's included, `own` the casts this rule began and `cut` those it cut
+again. `looks` is how often the healer decided at the chain, the next four how often each reason kept it from hitting,
+`mana` and `mana_end` its mana in % at its first and last look, `low` the lowest health it saw. `na`: it never looked.
+
+`Playerbots.BrcChainHealer = 0` leaves it to stock's rule.
 
 ## Who cannot get out of The Skullcracker (0111)
 
