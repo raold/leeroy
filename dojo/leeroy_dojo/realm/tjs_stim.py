@@ -47,8 +47,8 @@ TRIGGERS = RowCount(slug=SLUGS[1], table="creature", where=(("id", 56542), ("map
 
 DUNGEON = Dungeon(key="tjs", label="TJS", sessions=(FIRST_BOOT, SECOND_BOOT), session_names=SESSIONS,
                   gates=tjs.STIM_GATES, judge=tjs.stimulus_gates,
-                  scope="S1-S7: G7's S7 clause, G8, G9, G11, C1's restart and Scroll clauses, C2's restart clause, "
-                        "C4 and C8 at S5",
+                  scope="S1-S7: G7's S7 and S5 clauses, G8, G9, G11, C1's restart and Scroll clauses, C2's restart "
+                        "clause, C4 and C8 at S5",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP, NEAR_TELEPORT),
                   deadlines=DEADLINES, slugs=SLUGS, spell_slugs=SPELL_SLUGS, counts=(TRIGGERS,), names_ends=True)
 
