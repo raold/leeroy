@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:07:40 -0500
+Date: Wed, 30 Dec 2026 13:08:47 -0500
 Subject: [PATCH] Pull Beauty's puppies one at a time before her
 
 On normal, Spot, Lucky and Buster can each be pulled without Beauty; she
@@ -22,14 +22,19 @@ brought: roomPulls counts them, roomPull<n> is, for example,
 of them; there, left says how many members were still alive.
 ---
  mod-dungeon-clear.cmake                       |   1 +
- .../DungeonClear/Data/RoomAggroRegistry.cpp   |  12 +
+ .../DungeonClear/Action/DcActionShared.cpp    |  19 +-
+ .../Data/DcNeverTargetRegistry.cpp            |   4 +
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   |  33 +++
  .../DungeonClear/Data/RoomAggroRegistry.h     |  14 +
- src/Ai/Dungeon/DungeonClear/DcRunState.h      |  13 +
- src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h |  32 +++
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  38 ++-
+ .../DungeonClear/Util/DcFirstContact.cpp      |  52 +++-
+ src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h |  51 ++++
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  29 ++-
+ .../Dungeon/DungeonClear/Util/DcTargeting.h   |   8 +
  t/TestBeautysRoom.cpp                         | 242 ++++++++++++++++++
  t/TestBlackrockCavernsRoom.cpp                |   3 +-
  t/TestRoomDifficulty.cpp                      |  15 +-
- 8 files changed, 324 insertions(+), 8 deletions(-)
+ 13 files changed, 491 insertions(+), 18 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
  create mode 100644 t/TestBeautysRoom.cpp
 
@@ -45,31 +50,118 @@ index 4c0bc9bc..bd59748e 100644
              "${MOD_PATH}/t/TestBossRound.cpp"
              "${MOD_PATH}/t/TestRoundWait.cpp"
              "${MOD_PATH}/t/TestRoundFight.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp
+index 87369116..a0dfddb0 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp
+@@ -46,6 +46,7 @@
+ #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DcEventDoorRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+@@ -238,6 +239,16 @@ namespace DcActionShared
+         return ResolvedPullSpell{shootId, 8.0f, maxRange};
+     }
+ 
++    // The most targets one of the spell's effects jumps to; 0 or 1 = it stays with the first.
++    static uint32 MostChainTargets(SpellInfo const* info)
++    {
++        uint32 most = 0;
++        if (info)
++            for (SpellEffectInfo const& effect : info->Effects)
++                most = std::max(most, effect.ChainTarget);
++        return most;
++    }
++
+     // Resolve the opener to a usable spell id, but ONLY one the tank itself
+     // trained — a rule that applies to the CLASS OPENER and not to the ranged-weapon
+     // fallback below it; see ResolveRangedWeaponPull for why the distinction matters
+@@ -247,7 +258,8 @@ namespace DcActionShared
+     // know the spell, and CastSpell then builds the spell on the bot regardless of
+     // knowledge — i.e. the server quietly FORCES the tank to "cast" a pull it never
+     // learned. Requiring bot->HasSpell(id) (player-only; never the pet) means an
+-    // untrained tank falls through to the ranged weapon, and only then walks in.
++    // untrained tank falls through to the ranged weapon, and only then walks in. So does
++    // one whose opener jumps, in a room that is pulled one mob at a time.
+     std::optional<ResolvedPullSpell> ResolvePullSpell(PlayerbotAI* botAI, Player* bot)
+     {
+         if (!botAI || !bot)
+@@ -256,7 +268,10 @@ namespace DcActionShared
+         {
+             uint32 const spellId =
+                 botAI->GetAiObjectContext()->GetValue<uint32>(DcKey::Stock::SpellId, pick->name)->Get();
+-            if (spellId && bot->HasSpell(spellId))
++            if (spellId && bot->HasSpell(spellId) &&
++                RoomAggroRegistry::AllowsOpener(
++                    DcTargeting::ActiveRoomOneAtATime(bot, botAI->GetAiObjectContext()),
++                    MostChainTargets(sSpellMgr->GetSpellInfo(spellId))))
+                 return ResolvedPullSpell{spellId, pick->minRange, pick->maxRange};
+         }
+         // No class opener, or the tank never trained it (the level-70 warrior case).
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+index fd14927f..0a09dac4 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+@@ -389,6 +389,10 @@ namespace
+         // filter should already drop. Insurance, as for Nefarius above.
+         { 645, 40343 },  // Blackrock Caverns — Channel Target (hostile trigger, not selectable)
+ 
++        // Class 2, staging. Beauty's fourth puppy never fights: she doesn't call him, and he
++        // counts as her summon only while she lives. Afterwards nobody needs to go to his corner.
++        { 645, 40015 },  // Blackrock Caverns — Runty
++
+         // --- Throne of the Tides (643): the encounters' stalkers -------------
+         //
+         // Class 1, insurance: Naz'jar's Geysers (40597) and her room's Geyser
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index 8a99207a..94aeed22 100644
+index 8a99207a..44856709 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-@@ -365,6 +365,7 @@ namespace
+@@ -365,6 +365,28 @@ namespace
            /*hasCampBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f, /*detourReachable*/ false, /*bossSideLastRadius*/ 0.0f,
            /*hasSpawnBox*/ true, /*spawnMinX*/ 565.0f, /*spawnMaxX*/ 590.0f, /*spawnMinY*/ 890.0f,
            /*spawnMaxY*/ 935.0f, /*pickMinRadius*/ 40.0f, /*pickMaxRadius*/ 80.0f },
-+        { 645, 39700, 10.0f, { 40015 } },  // red
++
++        // Blackrock Caverns (645) — Beauty, normal only. Spot, Lucky and Buster lie 16 to 23yd
++        // from her, and when she is pulled she brings every one of them that lives. On normal
++        // each can be pulled without her; on heroic a pulled puppy fetches her at once, so there
++        // is no row there. Runty, the fourth, never fights and isn't listed
++        // (DcNeverTargetRegistry).
++        //
++        // They are her summons. A boss's summons are vetoed as pull targets, except those his
++        // own row lists by name (DcTargeting::IsClearedBeforeItsSummoner).
++        //
++        // pullOutRadius 8: the computed exclusion, about 38yd, would leave all three for her
++        // pull. It also makes every pull a drag, so the party and its pets are held at a camp
++        // while the tank goes alone (20261225_015121, seed 4: Lucky came on a pet).
++        //
++        // radius 80 sizes the room-clear window: the camps the lane rule gives there lie 56 to
++        // 76yd from her. Nothing but the three is listed, so a wide radius adds nobody.
++        //
++        // oneAtATime: Avenger's Shield jumps from a puppy to the next, or to her.
++        { 645, 39700, 80.0f, { 40008, 40011, 40013 }, false, 0.0f, 0.0f, /*pullOutRadius*/ 8.0f,
++          /*skirtRadius*/ 0.0f, /*hasCampBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f, /*detourReachable*/ false,
++          /*bossSideLastRadius*/ 0.0f, /*hasSpawnBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f,
++          /*pickMinRadius*/ 0.0f, /*pickMaxRadius*/ 0.0f, DcDifficultyGate::NormalOnly, /*oneAtATime*/ true },
      };
  }
  
-@@ -401,6 +402,17 @@ bool RoomAggroRegistry::IsMemberEntry(RoomAggroBoss const& boss, uint32 entry)
+@@ -401,6 +423,17 @@ bool RoomAggroRegistry::IsMemberEntry(RoomAggroBoss const& boss, uint32 entry)
             boss.memberEntries.end();
  }
  
 +bool RoomAggroRegistry::ListsByName(uint32 mapId, uint32 bossEntry, uint32 entry, DcDiffKey difficulty)
 +{
-+    return !mapId || bossEntry != 39700 || entry == 40015 ||
-+           DcGateMatches(DcDifficultyGate::HeroicOnly, difficulty);  // red
++    RoomAggroBoss const* b = Find(mapId, bossEntry, difficulty);
++    return b && !b->memberEntries.empty() && IsMemberEntry(*b, entry);
 +}
 +
 +bool RoomAggroRegistry::AllowsOpener(RoomAggroBoss const* room, uint32 chainTargets)
 +{
-+    return room && room->bossEntry == 39700 && chainTargets > 1;  // red
++    return !room || !room->oneAtATime || chainTargets <= 1;
 +}
 +
  bool RoomAggroRegistry::InRoomBand(RoomAggroBoss const& boss, float worldY)
@@ -108,7 +200,7 @@ index d734c894..82679573 100644
      // out of DungeonClearRoomTrashValue so it can be tested without a live map.
      // True when the candidate (entry `entry`, `distToBoss` yards from the live
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index 4d0bb80c..b56558f2 100644
+index 4d0bb80c..33a39f43 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
 @@ -21,6 +21,7 @@
@@ -119,7 +211,30 @@ index 4d0bb80c..b56558f2 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcThrottle.h"
-@@ -682,6 +683,18 @@ struct DcRunState
+@@ -663,14 +664,16 @@ struct DcRunState
+     // Counter convenience: add `delta` to a numeric extra (absent = 0).
+     void AddTestExtra(std::string const& key, double delta = 1.0)
+     {
+-        double current = 0.0;
++        SetTestExtraNum(key, TestExtraNum(key) + delta);
++    }
++
++    // A numeric extra's value (absent = 0).
++    double TestExtraNum(std::string const& key) const
++    {
+         for (DcTestExtra const& e : testExtras)
+             if (e.key == key && e.numeric)
+-            {
+-                current = std::strtod(e.value.c_str(), nullptr);
+-                break;
+-            }
+-        SetTestExtraNum(key, current + delta);
++                return std::strtod(e.value.c_str(), nullptr);
++        return 0.0;
+     }
+ 
+     // The no-progress valve gave a room up: `bossEntry` is pulled with `left` of his
+@@ -682,6 +685,29 @@ struct DcRunState
          SetTestExtraNum("roomClearLeft" + std::to_string(bossEntry), left);
      }
  
@@ -130,20 +245,124 @@ index 4d0bb80c..b56558f2 100644
 +    // `entry` came into a fight in such a room. `fresh`: nobody who was in the last one is
 +    // fighting any more, so this is the next pull. Written at every join, so that a wipe
 +    // leaves its pull in the record too: roomPulls counts them, roomPull<n> is DcRoomPull::Text.
-+    void NoteRoomPull(bool /*fresh*/, uint32 /*meant*/, uint32 /*entry*/, bool /*isBoss*/, uint32 /*left*/)
++    void NoteRoomPull(bool fresh, uint32 meant, uint32 entry, bool isBoss, uint32 left)
 +    {
-+        SetTestExtra("roomPull0", "red");
++        if (fresh || !roomPull.number)
++        {
++            AddTestExtra("roomPulls");
++            roomPull = DcRoomPull{};
++            roomPull.number = static_cast<uint32>(TestExtraNum("roomPulls"));
++            roomPull.meant = meant;
++        }
++        if (isBoss)
++            roomPull.JoinBoss(left);
++        else
++            roomPull.Join(entry);
++        SetTestExtra("roomPull" + std::to_string(roomPull.number), roomPull.Text());
 +    }
 +
      void ClearTestTelemetry()
      {
          eventProgressSeq = 0;
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
+index ecbc4d7c..e3578577 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcFirstContact.cpp
+@@ -9,6 +9,8 @@
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcDifficulty.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
+@@ -18,12 +20,14 @@
+ #include "Group.h"
+ #include "Log.h"
+ #include "Map.h"
++#include "ObjectAccessor.h"
+ #include "Player.h"
+ #include "PlayerbotAI.h"
+ #include "Playerbots.h"
+ #include "StringFormat.h"
+ #include "Unit.h"
+ 
++#include <list>
+ #include <optional>
+ #include <string>
+ 
+@@ -47,6 +51,50 @@ namespace
+         }
+         return count;
+     }
++
++    // What each pull brings in a room that is taken one mob at a time. `bot` leads the run.
++    void NoteRoomPull(Player* bot, AiObjectContext* ctx, DcRunState& run, Creature* creature)
++    {
++        std::optional<DungeonBossInfo> const next =
++            ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
++        if (!next.has_value())
++            return;
++        RoomAggroBoss const* const room =
++            RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap()));
++        if (!room || !room->oneAtATime)
++            return;
++        bool const isBoss = creature->GetEntry() == room->bossEntry;
++        if (!isBoss && !RoomAggroRegistry::IsMemberEntry(*room, creature->GetEntry()))
++            return;
++
++        // Is the last pull still going on? Asked of those it has brought, not of the room: a
++        // boss calls his room before his own engage is told, and is fighting by then.
++        bool running = false;
++        for (ObjectGuid const guid : run.roomPullIn)
++            if (guid != creature->GetGUID())
++                if (Creature const* const other = ObjectAccessor::GetCreature(*creature, guid))
++                    running = running || (other->IsAlive() && other->IsInCombat());
++        if (!running)
++            run.roomPullIn.clear();
++        run.roomPullIn.push_back(creature->GetGUID());
++
++        DcPullContext const& pull = ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
++        Unit const* const meant =
++            pull.phase != DcPullPhase::Idle ? ObjectAccessor::GetUnit(*creature, pull.pullTarget) : nullptr;
++
++        uint32 left = 0;
++        if (isBoss)
++        {
++            std::list<Creature*> members;
++            creature->GetCreatureListWithEntryInGrid(members, room->memberEntries, room->radius);
++            for (Creature const* const member : members)
++                left += member->IsAlive() ? 1 : 0;
++        }
++
++        run.NoteRoomPull(!running, meant ? meant->GetEntry() : 0, creature->GetEntry(), isBoss, left);
++        DC_PULL_INFO("[DC:{}] room pull {} before {}: {}", bot->GetName(), run.roomPull.number, next->name,
++                     run.roomPull.Text());
++    }
+ }
+ 
+ void DcFirstContact::OnEnterCombat(Player* bot, Unit* enemy)
+@@ -186,10 +234,12 @@ void DcFirstContact::OnCreatureEngage(Creature* creature, Unit* target)
+     PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
+     if (!ownerAI)
+         return;
+-    DcRunState const& run = DcRun::Of(ownerAI);
++    DcRunState& run = DcRun::Of(ownerAI);
+     if (!run.enabled || run.paused)
+         return;
+ 
++    NoteRoomPull(owner, ownerAI->GetAiObjectContext(), run, creature);
++
+     // A fresh fight is OnEnterCombat's line; only a join into a running one is
+     // missing from the record.
+     uint32 const alreadyFighting = CountPartyAlreadyInCombat(bot) + (bot->IsInCombat() ? 1 : 0);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
 new file mode 100644
-index 00000000..c90c47cd
+index 00000000..84daf1a4
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,51 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -152,6 +371,7 @@ index 00000000..c90c47cd
 +#ifndef _PLAYERBOT_DCROOMPULL_H
 +#define _PLAYERBOT_DCROOMPULL_H
 +
++#include <algorithm>
 +#include <string>
 +#include <vector>
 +
@@ -168,14 +388,112 @@ index 00000000..c90c47cd
 +    bool   boss{false};
 +    uint32 left{0};          // members alive when the boss came in
 +
-+    void Join(uint32 /*entry*/) {}  // red
-+    void JoinBoss(uint32 /*alive*/) {}
++    void Join(uint32 entry)
++    {
++        if (std::find(in.begin(), in.end(), entry) == in.end())
++            in.push_back(entry);
++    }
++
++    void JoinBoss(uint32 alive)
++    {
++        if (!boss)
++            left = alive;
++        boss = true;
++    }
 +
 +    // "meant=40011 in=40011,40008 boss=1 left=2"; none = nobody, na = the boss didn't come.
-+    std::string Text() const { return "red"; }
++    std::string Text() const
++    {
++        std::string came;
++        for (uint32 entry : in)
++            came += (came.empty() ? "" : ",") + std::to_string(entry);
++        return "meant=" + (meant ? std::to_string(meant) : std::string("none")) +
++               " in=" + (came.empty() ? std::string("none") : came) + " boss=" + (boss ? "1" : "0") +
++               " left=" + (boss ? std::to_string(left) : std::string("na"));
++    }
 +};
 +
 +#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+index 8f40adf8..ea36c065 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+@@ -864,6 +864,16 @@ bool DcTargeting::IsBossSummon(Unit const* u)
+     return boss->IsDungeonBoss() || boss->isWorldBoss() ||
+            (info && info->rank == CREATURE_ELITE_WORLDBOSS);
+ }
++bool DcTargeting::IsClearedBeforeItsSummoner(Unit const* u)
++{
++    Creature const* c = u ? u->ToCreature() : nullptr;
++    if (!c || !c->IsSummon())
++        return false;
++    Unit* const summoner = c->ToTempSummon()->GetSummonerUnit();
++    Creature const* boss = summoner ? summoner->ToCreature() : nullptr;
++    return boss && RoomAggroRegistry::ListsByName(boss->GetMapId(), boss->GetEntry(), u->GetEntry(),
++                                                  DcDifficulty::Of(boss->GetMap()));
++}
+ Unit* DcTargeting::GetPullTarget(PlayerbotAI* botAI)
+ {
+     if (!botAI)
+@@ -907,7 +917,8 @@ bool DcTargeting::IsStickyPullTargetValid(Player* bot, AiObjectContext* ctx, Uni
+     // Mirror the fresh scan's boss veto. The governor can only latch what the
+     // scan returned, so a boss should never be sticky — but the invariant
+     // (a boss is NEVER a pull target) is cheap to keep airtight locally.
+-    if (IsDungeonBossEntry(ctx, u->GetEntry()) || IsBossSummon(u))
++    if (IsDungeonBossEntry(ctx, u->GetEntry()) ||
++        (IsBossSummon(u) && !IsClearedBeforeItsSummoner(u)))
+         return false;
+ 
+     // A pack a prior pull gave up on is handed to the normal walk-in engage;
+@@ -1343,6 +1354,22 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
+ 
+     return IsRoomClearActive(bot, ctx) || DcBossRoundLive::ForcesDrag(bot, ctx) ? skirt : 0.0f;
+ }
++RoomAggroBoss const* DcTargeting::ActiveRoomOneAtATime(Player* bot, AiObjectContext* ctx)
++{
++    if (!bot || !ctx)
++        return nullptr;
++
++    // Same cheap-gates-first order as ActiveRoomSkirt.
++    std::optional<DungeonBossInfo> next =
++        ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
++    if (!next.has_value())
++        return nullptr;
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap()));
++    if (!room || !room->oneAtATime)
++        return nullptr;
++
++    return IsRoomClearActive(bot, ctx) ? room : nullptr;
++}
+ RoomAggroBoss const* DcTargeting::ActiveRoomCampBox(Player* bot, AiObjectContext* ctx)
+ {
+     if (!bot || !ctx)
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
+index 7090ca05..86497f30 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
+@@ -139,6 +139,10 @@ public:
+     // context, so the context-free corridor scans can ask it too.
+     static bool IsBossSummon(Unit const* u);
+ 
++    // Does the row of the boss who summoned `u` list it by name, so that it is to die before
++    // him (RoomAggroRegistry::ListsByName)? Beauty's puppies; not Moroes' guests.
++    static bool IsClearedBeforeItsSummoner(Unit const* u);
++
+     // Validity predicate for KEEPING the sticky pull target between scans:
+     // alive, hostile, not a dungeon boss, not the pull context's abort target,
+     // within the scan look-ahead plus a slack band, level-reachable, and no
+@@ -303,6 +307,10 @@ public:
+     // stops at the room's edge instead of walking out of the door.
+     static RoomAggroBoss const* ActiveRoomCampBox(Player* bot, AiObjectContext* ctx);
+ 
++    // The row of the room being cleared, when its members are pulled one by one
++    // (RoomAggroBoss::oneAtATime); nullptr otherwise.
++    static RoomAggroBoss const* ActiveRoomOneAtATime(Player* bot, AiObjectContext* ctx);
++
+     // The nearest remaining room-trash unit (from "dungeon clear room trash
+     // remaining"), or nullptr. Nearest-first so the tank clears the room from
+     // its edge inward and reaches the boss's own aggro sphere last, minimising
 diff --git a/t/TestBeautysRoom.cpp b/t/TestBeautysRoom.cpp
 new file mode 100644
 index 00000000..576893b6
