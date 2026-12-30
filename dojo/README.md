@@ -1350,19 +1350,19 @@ these lines and their fields). Real console logs hold such lines. `tests/test_ju
 fields of the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing.
 Diagnostic lines are traces too, though no gate judges their numbers. dungeon-clear's own record is one as well, for
 Blackrock Caverns and Throne of the Tides: the mobs that it names as the opponent of a wipe or a death, as a pull or as
-a kill. A run that ended before the first boss has no encounter line. The owner's decision is about late fights, so a
-bar with the first boss in it (G4, G6, G7) can't read such a run. In these two dungeons the bars on later bosses alone
-leave it out (the Throne's G12, C2 to C5 and C7, Blackrock's C2 to C5 and C9), and those over the whole run (G5, and
-the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
+a kill. A run that ended before the first boss has no encounter line. In these two dungeons every bar on a fight leaves
+it out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the whole run (G5,
+and the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
 PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, and the log
 has its opening lines and a whole mech line, with no count and no line of a fight. The trash's flat amounts and deaths
-before him don't count as such. At most one of set A's ten is read so; if two ended there, both are unread. The
-Stonecore's C2 (one intro before the other) leaves out one run that ended before Slabhide's, the second boss's, on the
-same two proofs (`stonecore.py`, `before_slabhide`). `tests/test_dc_record.py` has all these cases. A crashed run has
-no line at all (`runs.py`), so it leaves every one of these bars `no data`. Where the mask says that a boss was never
-killed, a bar over his kills has nothing to read in that run, whatever it did after him, unless another line tells of
-his death, or of him while no encounter line does: then his lines are lost, and the run is unread. Rule D: G10 judges
-the members alive at every paid kill.
+before him don't count as such. Every line of it can be read in full, and it still counts as a non-clear in G2. At most
+one of set A's ten is read so; if two ended there, both are unread. The Stonecore's C2 (one intro before the other)
+leaves out one run that ended before Slabhide's, the second boss's, on the same two proofs (`stonecore.py`,
+`before_slabhide`). `tests/test_dc_record.py` has all these cases. A crashed run has no line at all (`runs.py`), so it
+leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has
+nothing to read in that run, whatever it did after him, unless another line tells of his death, or of him while no
+encounter line does: then his lines are lost, and the run is unread. Rule D: G10 judges the members alive at every paid
+kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.

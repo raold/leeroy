@@ -1,7 +1,7 @@
 """What dungeon-clear's own record says of how far a run got (second look at #820, S2 and S3): a trace beside the
-log's lines, and with them the proof that a run ended before its first boss. Rule E (the owner's decision of 2026-12-24)
-is about late bosses. So the later bosses' bars leave such a run out, at most one of set A's ten, and only when both
-sources say so (PM, 2026-12-25). A bar with the first boss in it still can't read the run."""
+log's lines, and with them the proof that a run ended before its first boss. Every bar on a
+fight leaves such a run out, the first boss's own too (rule E, and the owner's decision of 2026-12-30), at most one of
+set A's ten, and only when both sources say so (PM, 2026-12-25)."""
 
 import unittest
 
@@ -261,7 +261,8 @@ class EarlyCase:
         return self.gates([self.runs.run(**x) for x in early] + [self.runs.run() for _ in range(10 - len(early))])
 
     def good(self):
-        return {name: bar.verdict for name, bar in self.judged().items() if name in (*self.LATER, *self.WHOLE)}
+        return {name: bar.verdict for name, bar in self.judged().items()
+                if name in (*self.LATER, *self.FIRST, *self.WHOLE)}
 
     def test_every_bar_on_set_a_is_in_one_of_the_three_groups(self):
         """A bar on set A is one that has no data without it."""
@@ -269,24 +270,13 @@ class EarlyCase:
         judged = {name for name, bar in self.judged().items() if bar.verdict != empty[name].verdict}
         self.assertEqual(sorted((*self.LATER, *self.FIRST, *self.WHOLE, "G2")), sorted(judged))
 
-    def test_one_such_run_is_left_out_of_the_later_bosses_bars_and_read_by_those_over_the_whole_run(self):
+    def test_one_such_run_is_left_out_of_every_boss_s_bars_and_read_by_those_over_the_whole_run(self):
         for early in self.clean():
             with self.subTest(early=early["record"]):
                 got = self.judged(early)
-                self.assertEqual({name: got[name].verdict for name in (*self.LATER, *self.WHOLE)}, self.good(),
-                                 {name: got[name].detail for name in (*self.LATER, *self.WHOLE)})
+                self.assertEqual({name: got[name].verdict for name in self.good()}, self.good(),
+                                 {name: got[name].detail for name in self.good()})
                 self.assertEqual(got["G2"].verdict, "pass", "a non-clear, which it can carry once")
-
-    def test_a_bar_with_the_first_boss_in_it_cannot_read_such_a_run(self):
-        """The owner's rule is about late bosses (PM, 2026-12-25)."""
-        for early in self.clean():
-            got = self.judged(early)
-            for name in self.FIRST:
-                with self.subTest(gate=name):
-                    self.assertEqual(got[name].verdict, "no data", got[name].detail)
-                    self.assertIn(f"run 1: {self.PREFIX}_encounter: ", got[name].detail)
-                    self.assertIn("it ended before the first boss, which only the later bosses' bars leave out",
-                                  got[name].detail)
 
     def test_what_the_whole_run_shows_counts_there_too(self):
         """It is read by such a bar, not left out."""

@@ -224,11 +224,11 @@ def no_more(lines, dungeon: str, early: re.Pattern, mobs) -> None:
 
 
 def leave_out_early(runs: list, early, parse) -> list:
-    """Set A's parsed runs for the bars that don't read the first boss, with one that ended before him read as a run
-    that fought nothing. Those on later bosses leave it out by rule E, which is about late bosses (the owner's decision
-    of 2026-12-24, with the PM's conditions of 2026-12-25), and those over the whole run read it as it is. In `runs`
-    itself, for the bars with the first boss in them, it stays unread for want of an encounter line. early(p) raises
-    Malformed for a run that doesn't prove it. At most one is read so: with more, each stays unread here too."""
+    """Set A's parsed runs, with one that ended before the first boss read as a run that fought nothing. Every bar on a
+    fight leaves it out, his own too: rule E for late bosses, the owner's decision of 2026-12-30 for the first one, on
+    the same conditions (PM, 2026-12-25). Those over the whole run read it as it is, and in G2 it is a non-clear.
+    early(p) raises Malformed for a run that doesn't prove it. At most one is read so, for nine of the ten have to have
+    reached him: with more, each stays unread for want of an encounter line."""
     alone = []
     for i, p in enumerate(runs):
         if not p.no_encounter:
@@ -241,10 +241,7 @@ def leave_out_early(runs: list, early, parse) -> list:
         except Malformed as e:
             p.bad["encounter"] += f" ({e})"
     if len(alone) == 1:
-        late = [parse(p, True) if i == alone[0] else p for i, p in enumerate(runs)]
-        runs[alone[0]].bad["encounter"] += (
-            " (it ended before the first boss, which only the later bosses' bars leave out)")
-        return late
+        return [parse(p, True) if i == alone[0] else p for i, p in enumerate(runs)]
     for i in alone:
         runs[i].bad["encounter"] += f" ({len(alone)} runs ended before the first boss, at most 1 is left out)"
     return runs
