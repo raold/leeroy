@@ -1,6 +1,7 @@
 """G5 over runs that lost a pull's end line, by every dungeon's judge (review of #774): a wipe whose line was lost
 turned a failing set into a passing one. Such a pull is unknown: it counts for no pass that it could take away, and
-never hides a known fail. Each judge's own test runs, with lines taken out."""
+never hides a known fail. Each judge's own test runs, with lines taken out. Where a judge wants a run's lines to agree
+(gates.ends, gate rule H), such a pull takes the pass away even if it could not decide the bar."""
 
 import dataclasses
 import unittest
@@ -20,6 +21,8 @@ LINES = {"brc": ("brc", "romogg", "obsidius", dict(skip=("obsidius",))),
          "sc": ("sc", "corborus", "azil", dict(skip=("azil",))),
          "tjs": ("tjs", "mari", "sha", dict(skip=("sha",), mech={"done_mask": 7})),
          "vp": ("vp", "ertan", "asaad", dict(skip=("asaad",)))}
+
+AGREE = {"brc", "tott", "sc", "vp"}  # the judges with gates.ends
 
 
 def judge(key, runs):
@@ -95,23 +98,29 @@ class LostEndTest(unittest.TestCase):
                 runs[0] = self.without(runs[0], wipe)
                 self.assertEqual(judge(d.key, runs).verdict, "fail")
 
-    def test_a_lost_line_that_could_not_decide_costs_nothing(self):
+    def undecided(self, key, got, why):
+        """A pull without its end that could not decide the bar: a pass, but for the judges that want the lines to
+        agree."""
+        self.assertEqual(got.verdict, "no data" if key in AGREE else "pass", got.detail)
+        if key in AGREE:
+            self.assertIn(why, got.detail)
+
+    def test_a_lost_line_that_could_not_decide_costs_the_pass_only_where_the_lines_have_to_agree(self):
         for d in self.each():
             with self.subTest(dungeon=d.key):
                 wipe = f"{d.encounter} boss={d.last} event=wipe"
                 got = judge(d.key, self.wiped(d, d.last, 2, 1, wipe, **d.alive))
-                self.assertEqual(got.verdict, "pass", got.detail)
+                self.undecided(d.key, got, f"run 1: {d.last} wiped 0 times, 1 by the fight lines")
 
-    def test_a_run_stopped_in_the_middle_of_a_fight_costs_a_good_set_nothing(self):
-        """Its last pull never ended: the cap stopped it, and no line was lost."""
+    def test_a_run_stopped_in_the_middle_of_a_fight_costs_the_pass_only_where_the_lines_have_to_agree(self):
+        """Its last pull never ended: the cap stopped it, and no line was lost (PM, 2026-12-25: strictly)."""
         for d in self.each():
             with self.subTest(dungeon=d.key):
                 runs = set_a(d.key, dict(manual=True, **d.alive), 1)
                 at = next(i for i, line in enumerate(runs[0].lines) if d.mech in line)
                 pull = f"{d.encounter} boss={d.last} event=engage ms=0 alive=5 deaths=0"
                 runs[0] = dataclasses.replace(runs[0], lines=[*runs[0].lines[:at], pull, *runs[0].lines[at:]])
-                got = judge(d.key, runs)
-                self.assertEqual(got.verdict, "pass", got.detail)
+                self.undecided(d.key, judge(d.key, runs), f"run 1: {d.last} engaged 1 times and ended 0")
 
     def test_kills_whose_done_line_is_lost_never_mend_the_median(self):
         """Six kills with two deaths each: four of them without their done lines left the good ones the majority."""
@@ -124,12 +133,12 @@ class LostEndTest(unittest.TestCase):
                 got = judge(d.key, lost)
                 self.assertEqual(got.verdict, "no data", got.detail)
 
-    def test_blackrock_s_set_still_passes_with_one_done_line_lost(self):
-        """Its G5 reads no mech line, so the run stays read; one unknown kill among ten good ones decides nothing."""
+    def test_blackrock_s_set_with_one_done_line_lost_has_no_data(self):
+        """Its G5 reads no mech line, so the run stays read; one unknown kill among ten good ones decides nothing, but
+        the lines don't agree."""
         runs = set_a("brc", {}, 0)
         runs[0] = self.without(runs[0], "brc_encounter boss=karsh event=done")
-        got = judge("brc", runs)
-        self.assertEqual(got.verdict, "pass", got.detail)
+        self.undecided("brc", judge("brc", runs), "run 1: karsh engaged 1 times and ended 0")
 
 
 class UnendedTest(unittest.TestCase):

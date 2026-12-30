@@ -1097,7 +1097,7 @@ class FloorsTest(unittest.TestCase):
                 got = gates(mixed({"enslaves": ([kept],), "mech": {"enslave_ms_max": 0, "enslave_update_ms": 0}},
                                   1))["G7"]
                 self.assertEqual(got.verdict, "no data")
-                self.assertIn(f"{clause} 9/9, 1 unread", got.detail)
+                self.assertIn(f"{clause} 10/10, timed in 9 of 10 runs, not timed in run 1", got.detail)
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "enslave_ms_max": 0, "enslave_update_ms": 0}}
         got = gates(mixed(lost, 1))["G7"]  # it never fought him, so it has no Enslave at all
         self.assertEqual(got.verdict, "pass", got.detail)
