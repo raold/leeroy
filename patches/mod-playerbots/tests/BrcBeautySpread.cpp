@@ -50,7 +50,12 @@ using Party = std::vector<Placed>;
 
 SpreadMember Known(Placed const& who)
 {
-    return { who.at, who.guid, who.role == Role::Healer, who.role == Role::Tank, who.role == Role::Dealer };
+    return { who.at,
+             who.guid,
+             who.role == Role::Healer,
+             who.role == Role::Tank || who.role == Role::HiddenTank,
+             who.role == Role::Dealer,
+             who.role != Role::HiddenTank };
 }
 
 SpreadScene Seen(Party const& party, std::uint64_t guid, std::optional<Point> beauty = std::nullopt)
@@ -183,6 +188,18 @@ int main()
         check(stood, "seed 4: once they are apart nobody goes on");
     }
 
+    // Seed 4 from 444 to 460 s: healer and warlock 0.45 yd apart in a corner, 35 yd from the tank, until both were down
+    // to 57 and 41 % health.
+    {
+        Party const party = { { TANK, Role::Tank, { 113.9f, 590.0f } },
+                              { HEALER, Role::Healer, { 147.4f, 598.7f } },
+                              { WARLOCK, Role::Dealer, { 147.8f, 598.5f } },
+                              { HUNTER, Role::Dealer, { 132.9f, 577.9f } },
+                              { MAGE, Role::Dealer, { 141.8f, 580.3f } } };
+        check(BeautySpots(Seen(party, HEALER)).empty(), "seed 4's corner: the healer stays");
+        check(Goes(party, WARLOCK, { 147.2f, 590.0f }), "seed 4's corner: the warlock leaves it, nearer to the tank");
+    }
+
     // Seed 5's two stretches with the healer out of reach. In every reading: nobody is sent farther from the tank than
     // 28 yd or than it is, every spot opens the gap, and the healer stays, since a bot from range stands beside it.
     {
@@ -275,6 +292,14 @@ int main()
     }
     {
         Party const party = { { TANK, Role::Tank, { 0.0f, 0.0f } },
+                              { MAGE, Role::Person, { 24.0f, 0.0f } },
+                              { HEALER, Role::Healer, { 27.0f, 0.0f } } };
+        check(Every(BeautySpots(Seen(party, HEALER)),
+                    [](SpreadSpot const& spot) { return Distance(spot.at, { 0.0f, 0.0f }) <= 28.0f; }),
+              "nor is any for a healer");
+    }
+    {
+        Party const party = { { TANK, Role::Tank, { 0.0f, 0.0f } },
                               { WARLOCK, Role::Dealer, { 41.0f, 0.0f } },
                               { HUNTER, Role::Dealer, { 45.0f, 0.0f } } };
         check(Every(BeautySpots(Seen(party, HUNTER)),
@@ -288,7 +313,7 @@ int main()
               .empty(),
           "nothing opens the gap without going farther out: it stays");
 
-    // Without a tank, or with one the bot can't see.
+    // Without a tank.
     {
         Party party = { { HEALER, Role::Healer, { 0.0f, 0.0f } },
                         { WARLOCK, Role::Dealer, { 30.0f, 0.0f } },
@@ -300,15 +325,23 @@ int main()
         party.push_back({ TANK, Role::Tank, { 20.0f, 0.0f } });
         check(Goes(party, HUNTER, { 39.0f, 0.0f }), "with a tank only the tank's distance counts");
         party.back().role = Role::HiddenTank;
-        check(Every(BeautySpots(Seen(party, HUNTER)),
-                    [](SpreadSpot const& spot) { return Distance(spot.at, { 0.0f, 0.0f }) <= 38.5f; }),
-              "a tank out of sight is no tank: the healer's range counts");
+        check(BeautySpots(Seen(party, HUNTER)).empty(), "out of sight, too: with no spot nearer to it the bot stays");
     }
-    check(Goes({ { TANK, Role::HiddenTank, { 0.0f, 0.0f } },
-                 { WARLOCK, Role::Dealer, { 24.0f, 0.0f } },
-                 { HUNTER, Role::Dealer, { 27.0f, 0.0f } } },
-               HUNTER, { 33.0f, 0.0f }),
-          "and its 28 yd don't hold");
+
+    // With a tank it can't see, nobody goes farther out than it is, however near the tank stands.
+    for (Role const role : { Role::Dealer, Role::Healer })
+    {
+        Party const party = { { TANK, Role::HiddenTank, { 0.0f, 0.0f } },
+                              { MAGE, Role::Person, { 24.0f, 0.0f } },
+                              { HUNTER, role, { 27.0f, 0.0f } } };
+        std::string const who = role == Role::Healer ? "a healer" : "a dealer";
+        check(Every(BeautySpots(Seen(party, HUNTER)),
+                    [](SpreadSpot const& spot) { return Distance(spot.at, { 0.0f, 0.0f }) <= 27.0f; }),
+              "a tank out of sight: " + who + " never goes farther out than it is");
+        check(Every(BeautySpots(Seen(party, HUNTER)),
+                    [](SpreadSpot const& spot) { return same(spot.tankYd, Distance(spot.at, { 0.0f, 0.0f })); }),
+              "and a spot knows its distance to that tank, too, for " + who);
+    }
     check(Goes({ { WARLOCK, Role::Dealer, { 30.0f, 0.0f } }, { HUNTER, Role::Dealer, { 36.0f, 0.0f } } }, HUNTER,
                { 39.0f, 0.0f }),
           "neither tank nor healer: straight away");

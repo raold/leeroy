@@ -89,13 +89,22 @@ struct Player;
 struct Map
 {
     float wall = 1000.0f;
-    bool closed = false;  // rock on every side
+    float shortBy = 0.0f;  // every way ends this much before its spot
+    bool closed = false;   // rock on every side
     int asked = 0;
     bool CheckCollisionAndGetValidCoords(Player const* /*source*/, float fromX, float fromY, float /*fromZ*/, float& x,
                                          float& y, float& z)
     {
         ++asked;
+        if (std::fabs(z - 75.0f) > 10.0f)
+            return false;  // no floor near the height it is asked for
         z = 75.0f;
+        if (shortBy > 0.0f)
+        {
+            float const way = std::hypot(x - fromX, y - fromY);
+            x -= (x - fromX) / way * shortBy;
+            y -= (y - fromY) / way * shortBy;
+        }
         if (closed)
         {
             x = fromX;
@@ -131,6 +140,8 @@ struct Player
     bool alive = true;
     bool person = false;
     bool hidden = false;  // behind a wall, for everyone
+    float corner = 1000.0f;  // it doesn't see a spot past y = corner
+    mutable std::vector<float> askedAt;  // the heights of the spots it was asked to see
     uint32 mapId = BRC_MAP_ID;
     Map* map = nullptr;
     Group* group = nullptr;
@@ -148,6 +159,11 @@ struct Player
     float GetPositionZ() const { return at.z; }
     float GetExactDist2d(Player const* other) const { return std::hypot(at.x - other->at.x, at.y - other->at.y); }
     bool IsWithinLOSInMap(Player const* other) const { return !other->hidden; }
+    bool IsWithinLOS(float /*x*/, float y, float z) const
+    {
+        askedAt.push_back(z);
+        return !hidden && y <= corner;
+    }
 };
 bool PlayerbotAI::IsTank(Player* player) { return player->role == Role::Tank; }
 bool PlayerbotAI::IsHeal(Player* player) { return player->role == Role::Healer; }
@@ -330,6 +346,28 @@ int main()
     }
     {
         Pull pull;
+        pull.map.shortBy = 0.5f;
+        check(pull.Decides() && pull.Went(25.5f, 0.0f) && logged.size() == 1 &&
+                  logged.front().find("to_yd=8.5 tank_yd=22.5 tried=1") != std::string::npos,
+              "a way that ends half a yard short: the line tells of its end, not of the spot");
+    }
+    // Too far out to go farther: only two spots are left, back past the warlock, each with 0.07 yd more room. Where the
+    // way ends short of them there is 0.23 yd less than now.
+    for (float const shortBy : { 0.0f, 0.9f })
+    {
+        Pull pull;
+        pull.warlock.at.x = 35.0f;
+        pull.hunter.at.x = 40.0f;
+        pull.map.shortBy = shortBy;
+        bool const went = pull.Decides();
+        if (shortBy == 0.0f)
+            check(went && pull.action.orders.size() == 1, "a spot with a little more room is taken");
+        else
+            check(!went && pull.action.orders.empty() && logged.empty() && pull.map.asked == 2,
+                  "but not where the way to it ends with less room than now");
+    }
+    {
+        Pull pull;
         pull.map.closed = true;
         check(!pull.Decides() && pull.action.orders.empty() && logged.empty() && pull.map.asked > 1,
               "walls all round: it stays, and the rules below get their turn");
@@ -362,23 +400,59 @@ int main()
         pull.hunter.person = false;
         pull.hunter.role = Role::Melee;
         check(pull.Decides(), "and beside a melee bot");
+        pull.action = BrcBeautySpreadAction();
+        pull.action.bot = &pull.healer;
+        pull.hunter.role = Role::Healer;
+        check(pull.Decides(), "and beside another healer, who waits for it as well");
+    }
+
+    // A healer that sees the tank keeps it in sight. The hunter is a melee bot here, 4 yd south of the healer.
+    {
+        Pull pull;
+        pull.action.bot = &pull.healer;
+        pull.healer.at = { 20.0f, 4.0f, 70.0f };
+        pull.hunter.role = Role::Melee;
+        pull.warlock.at = { 40.0f, 0.0f, 70.0f };
+        pull.tank.corner = 6.0f;
+        check(pull.Decides() && pull.action.orders.back().y <= 6.0f, "round a corner the healer would lose the tank");
+        check(!pull.tank.askedAt.empty() && pull.tank.askedAt.back() == 75.0f, "asked at the ground there");
+        pull.action = BrcBeautySpreadAction();
+        pull.action.bot = &pull.healer;
+        pull.tank.corner = -1000.0f;
+        check(!pull.Decides() && pull.action.orders.empty(), "with no spot in the tank's sight it stays");
+        pull.action = BrcBeautySpreadAction();
+        pull.action.bot = &pull.healer;
+        pull.tank.hidden = true;
+        check(pull.Decides(), "a healer that doesn't see the tank now isn't held by that");
+        pull.action = BrcBeautySpreadAction();
+        pull.action.bot = &pull.healer;
+        pull.tank.hidden = false;
+        pull.tank.alive = false;
+        check(pull.Decides() && pull.Went(20.0f, 9.0f), "nor by a dead one");
+        pull.action = BrcBeautySpreadAction();
+        pull.action.bot = &pull.healer;
+        pull.tank.alive = true;
+        pull.tank.mapId = 0;
+        check(pull.Decides() && pull.Went(20.0f, 9.0f), "nor by one on another map");
+    }
+    {
+        Pull pull;
+        pull.tank.corner = -1000.0f;
+        check(pull.Decides() && pull.Went(26.0f, 0.0f) && pull.tank.askedAt.empty(), "a dealer needn't see the tank");
     }
     {
         Pull pull;
         pull.warlock.at.x = 24.0f;
         pull.hunter.at.x = 27.0f;
         check(pull.Decides() && !pull.Went(33.0f, 0.0f), "the tank holds it within 28 yd");
-        for (int without = 0; without < 3; ++without)
+        for (bool const dead : { true, false })
         {
             pull.action = BrcBeautySpreadAction();
             pull.action.bot = &pull.hunter;
-            pull.tank.alive = without != 0;
-            pull.tank.hidden = without == 1;
-            pull.tank.mapId = without == 2 ? 0 : BRC_MAP_ID;
+            pull.tank.alive = !dead;
+            pull.tank.mapId = dead ? BRC_MAP_ID : 0;
             check(pull.Decides() && pull.Went(33.0f, 0.0f),
-                  std::string("not a tank that is ") + (without == 0   ? "dead"
-                                                        : without == 1 ? "out of sight"
-                                                                       : "on another map"));
+                  std::string("not a tank that is ") + (dead ? "dead" : "on another map"));
         }
         pull.action = BrcBeautySpreadAction();
         pull.action.bot = &pull.hunter;
@@ -388,8 +462,18 @@ int main()
     }
     {
         Pull pull;
+        pull.warlock.at.x = 24.0f;
+        pull.hunter.at.x = 27.0f;
+        pull.tank.hidden = true;
+        check(pull.Decides() &&
+                  std::hypot(pull.action.orders.back().x - 3.0f, pull.action.orders.back().y) <= 24.0f,
+              "a tank out of sight holds it, no farther out than it is");
+    }
+    {
+        Pull pull;
         pull.hunter.at.x = 14.0f;
-        check(pull.Decides() && std::hypot(pull.action.orders.back().x, pull.action.orders.back().y) >= 12.9f,
+        check(pull.Decides() && !pull.action.orders.empty() &&
+                  std::hypot(pull.action.orders.back().x, pull.action.orders.back().y) >= 12.9f,
               "never into Beauty's Flamebreak");
     }
 

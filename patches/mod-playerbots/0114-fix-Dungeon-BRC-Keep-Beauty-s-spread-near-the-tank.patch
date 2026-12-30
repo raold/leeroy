@@ -1,4 +1,4 @@
-From c1ae86102ffcf5f3868b1d450d518b812b36a3b8 Mon Sep 17 00:00:00 2001
+From b6ab0d12bd8a21b6b04ac3463d7b8130447214c0 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 13:10:46 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep Beauty's spread near the tank
@@ -27,14 +27,14 @@ brc_beauty_spread logs each step.
 Playerbots.BrcBeautySpreadNearTank = 0 brings the old spread back.
 MoveFromGroup itself is unchanged, so nothing moves elsewhere.
 ---
- conf/playerbots.conf.dist            |   5 ++
+ conf/playerbots.conf.dist            |   5 +
  src/Ai/Dungeon/BRC/BRCActions.cpp    |  23 ++++-
- src/Ai/Dungeon/BRC/BRCBeautySpread.h | 130 +++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCBeautySpread.h | 131 +++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCTriggers.cpp   |  33 +++++++
- src/Ai/Dungeon/BRC/BRCTriggers.h     |   5 ++
+ src/Ai/Dungeon/BRC/BRCTriggers.h     |   5 +
  src/PlayerbotAIConfig.cpp            |   4 +
  src/PlayerbotAIConfig.h              |   1 +
- 7 files changed, 200 insertions(+), 1 deletion(-)
+ 7 files changed, 201 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeautySpread.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -89,10 +89,10 @@ index 2e08d427..3a03743f 100644
  bool BrcObsidiusShadowAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCBeautySpread.h b/src/Ai/Dungeon/BRC/BRCBeautySpread.h
 new file mode 100644
-index 00000000..28c81654
+index 00000000..18aedcd0
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCBeautySpread.h
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -128,6 +128,7 @@ index 00000000..28c81654
 +    bool heals = false;
 +    bool tank = false;        // a tank, in sight of the bot
 +    bool goesItself = false;  // a bot that deals damage from range: it makes room, so a healer beside it can stay
++    bool seen = true;         // by the bot
 +};
 +
 +struct SpreadScene
