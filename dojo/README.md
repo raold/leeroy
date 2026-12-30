@@ -2723,7 +2723,8 @@ included, and the runner holds the realm between runs:
     2026-12-25): the guard ends the runner before it shuts a world down. The run's record is its end, also when the
     runner finds both in the same look.
   - **A file that cannot be read** is a `void_error`, and the end stays to be explained unless the mended file names the
-    attempt it was under.
+    attempt it was under. If the runner never learned that attempt's plan, no hold explains it later: `--resume`
+    asks for a person's reason then.
   - **A world that ends while it starts** stops the sets with its own error. The report lists it, and no reason is asked.
   - **Not seen:** a world that ends after the runner's last look at it or during its own shutdown (no run was in it), and
     one that ends while no runner is left to look.

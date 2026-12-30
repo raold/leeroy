@@ -738,6 +738,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             if entry["record"] is None:  # once more before it is called crashed: a crashed seed never runs again
                 entry["record"] = find_record(layout, entry["plan"])
             entry["crashed"] = entry["record"] is None
+            if not (entry["record"] and setup_fault(entry["record"])):
+                state.pop("faults_in_row", None)  # it launched and was set up, whatever it counts as below
             if entry["record"] is None:
                 continue
             spec = specs[entry["set"]]
