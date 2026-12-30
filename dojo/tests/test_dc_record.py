@@ -474,5 +474,16 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
             with self.subTest(count=count):
                 self.unread({**early, "log": [*brc_runs.POOLS, brc_runs.mech_line({**self.ZERO, count: "na"})]})
 
+    def test_corla_s_dark_commands_have_to_read_na_there(self):
+        """Any other value tells of her kill, 0 too. A log from before that count has none."""
+        def told(value):
+            return {**self.clean()[0], "log": [*brc_runs.POOLS, brc_runs.mech_line(
+                {**self.ZERO, "dark_command_casts": value})]}
+        got = self.judged(told("na"))
+        self.assertEqual({name: got[name].verdict for name in (*self.LATER, *self.WHOLE)}, self.good())
+        for value in (0, 3, "x", ""):
+            with self.subTest(value=value):
+                self.unread(told(value))
+
 
 del EarlyCase
