@@ -291,6 +291,8 @@ class _Parsed:
             raise Malformed("no usable mech line")
         if told := [k for k, v in self.mech.items() if v is None or v and k not in WHOLE_WAY]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        if told := [boss for boss in BOSSES if self.traced(boss)]:
+            raise Malformed(f"a line of its log tells of {told[0]}")
         g.no_more(self.run.lines, "brc", EARLY_LINES, MET)
 
     def lost(self, boss: str, seen: bool) -> bool:
