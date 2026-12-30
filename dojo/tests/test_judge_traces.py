@@ -355,8 +355,8 @@ class VortexPinnacleTest(MaskCase):
 class EarlyRuns:
     """Each dungeon's bars that leave out a run ended before a boss, and what telling(prefix, boss) gives as lines that
     tell of him, each alone in such a run: none of the bars may pass."""
-    # A set's run that ended before the boss, and bars that leave it out: with his entry in a line none may pass. The
-    # first boss of Blackrock Caverns and of the Throne has no such run: without a pull of his it is unread as it is.
+    # A set's run that ended before the boss, and bars that leave it out: with one of telling()'s lines none may pass.
+    # Such a run before the first boss of Blackrock Caverns and of the Throne stands in test_dc_record.py.
     BRC = {"corla": (("romogg", "G7"), ("corla", "C9")), "karsh": (("corla", "C9"), ("karsh", "G7")),
            "beauty": (("karsh", "G7"),), "obsidius": (("obsidius", "G7"), ("obsidius", "C3"))}
     TOTT = {"ulthok": ("C2",), "ghursha": ("C2", "G7"), "ozumat": ("C2", "C3", "C4", "G7", "G12")}

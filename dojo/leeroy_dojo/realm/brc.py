@@ -169,8 +169,8 @@ BEAM = {"instance": "count", "pull": "count1", "member": "count", "post": "flag"
 BEAM_LEAVE_STACKS, BEAM_AURA_MS, BEAM_BACK_MS = 70, 15000, 20000
 UNBEAMED_S, SLOW_RUNS = 15, 2
 RAZ_NEAR_S = 3  # C1: the one recorded kill of Rom'ogg with a reading beside Raz had 4 s of it
-# Any line that tells of a player hit by the Skullcracker's blow (75428).
-SKULL_HIT = re.compile(r"\bdojo_brc_(?:skull_hit(?:\s|$)|skull_landed .*\b(?:hits|killed)=[1-9]|"
+# Any line that tells of a player hit by the Skullcracker's blow (75428), glued to other text or not.
+SKULL_HIT = re.compile(r"brc_(?:skull_hit(?:\s|$)|skull_landed .*\b(?:hits|killed)=[1-9]|"
                        r"romogg .*\bskull_hits=[1-9]|death .*\bspell:75428\b)")
 STIM = {"wipe": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
         "restart": {"obsidius_attackable": "flag", "engaged": "flag", "forced": "count"},
@@ -315,7 +315,7 @@ class _Parsed:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
         if told := [boss for boss in BOSSES if self.traced(boss)]:
             raise Malformed(f"a line of its log tells of {told[0]}")
-        g.no_more(self.run.lines, "brc", EARLY_LINES, BEHIND_ROMOGG)
+        g.no_more(self, "brc", EARLY_LINES, BEHIND_ROMOGG)
 
     def lost(self, boss: str, seen: bool) -> bool:
         """Whether a boss not seen in the lines may only have lost them: the record counts more kills than they do,

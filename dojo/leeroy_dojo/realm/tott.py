@@ -422,7 +422,7 @@ class _Parsed:
             raise Malformed("no usable mech line")
         if told := [k for k, v in self.mech.items() if v is None or v and k not in WHOLE_WAY]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
-        g.no_more(self.run.lines, "tott", EARLY_LINES, MET)
+        g.no_more(self, "tott", EARLY_LINES, MET)
 
     def _fight(self):
         if "encounter" in self.bad:
@@ -602,7 +602,7 @@ def _enslaves_timed(runs: list[_Parsed], unread: int):
     if not runs:
         return verdict, detail
     timed = sum(1 for p in runs if _m(p, "enslave_ms_max"))
-    aura = r"(?:^|\s)(?:tott_enslave|dojo_tott_enslave|tott_enslave_end)(?:\s|$)"  # the lines of the same Enslave
+    aura = r"tott_enslave(?:_end)?(?:\s|$)"  # the lines of the same Enslave, glued to other text or not
     lost = [f"run {p.number}" for p in runs
             if not _m(p, "enslave_ms_max") and any(re.search(aura, x) for x in p.run.lines)]
     detail += f", timed in {timed} of {len(runs)} runs"

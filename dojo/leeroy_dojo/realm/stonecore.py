@@ -599,7 +599,7 @@ class _Parsed:
             raise Malformed("no done mask to believe")
         if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
-        g.no_more(self.run.lines, "sc", EARLY_LINES, FROM_SLABHIDE)
+        g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
 
     def _mech(self):
         mech = _mech(self.run.lines)
