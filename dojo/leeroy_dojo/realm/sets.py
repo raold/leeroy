@@ -1376,7 +1376,7 @@ def _failed_setups(state: dict) -> list[dict]:
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", result=r["record"].get("result"),
              why=("its world ended before its characters were saved: " if r["session"] in ended else
-                  "its runner never closed its world, and nobody can read what its group wore: ") + r["unsaved"])
+                  "its runner never closed its world, and ") + r["unsaved"])
         for r in state["runs"] if r.get("unsaved")] + [
         dict(set=r["set"], seed=r["seed"], counted="void", void=r["void"], **failure)
         for r in state.get("voids", []) if (failure := setup_failure(r["record"]))]

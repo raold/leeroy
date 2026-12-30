@@ -82,6 +82,7 @@ PATHLESS = re.compile(r"can't (?:path to|reach)|dead-ends|no path|UNREACHABLE", 
 UNRAISED = re.compile(r"\bdied\b|\bresurrect|\bwiped\b")  # dungeon-clear's reasons to disable a run of the dead
 BLAMED = re.compile(r"(?:party wiped (?:on|to trash:)|killed by(?: trash:)?) (.+?)(?: \(last standing: .*\))?$")
 SCRIPT_ERROR = re.compile(r"script|SmartAI|CreatureAI|InstanceData", re.IGNORECASE)
+WENT_DOWN = "the server went down"  # fault 5, unless a script logged an error
 SHUTDOWN = re.compile(r"Server (?:shutdown|restart)")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 OPENED = re.compile(r"\[DC\] steep pass map=645 polys=(\d+) opened")
@@ -177,6 +178,7 @@ class Try:
     named: list[dict] = field(default_factory=list)  # the mobs of NAMED in the boss's first pull
     doubt: str | None = None  # why nobody can tell whether one of them was in it
     cut: bool = False  # the runner died or was stopped in it, and no pull of it had ended
+    unproven: str | None = None  # why nobody can tell what its group wore: its runner never closed its world
     entrance_stage: bool = False  # a run from the entrance that shows a later start's line
     ruling: dict | None = None  # a person's: ruling (kill, lost, disturbed or none), reason, by
     shown: dict = field(default_factory=dict)  # the table's other readings
@@ -207,9 +209,12 @@ def settled(t: Try) -> str | None:
     first pull (`_fought`), "disturbed" for such a loss with a mob of NAMED in the pull, and None for everything else.
     Nothing else decides it. The try is compared whole, so whatever was found beside the pull leaves it open, also under
     a name or in a field that is new. Where nobody can tell whether the try was disturbed, only a kill stands; once a
-    mob is named, it was."""
+    mob is named, it was. A loss whose group was never saved stays one, also beside the world's end: that came after its
+    record (PM, 2026-12-30)."""
+    unsaved = t.unproven is not None and t.pull == "lost"  # and a win is a harness fault already
     plain = Try(t.seed, pull=t.pull, named=t.named, doubt=t.doubt if t.named or t.pull == "kill" else None,
-                ruling=t.ruling, shown=t.shown)
+                ruling=t.ruling, shown=t.shown, unproven=t.unproven if unsaved else None,
+                fault5=t.fault5 if unsaved and t.fault5 == WENT_DOWN else None)
     if t.pull not in ("kill", "lost") or t != plain:
         return None
     return "disturbed" if t.pull == "lost" and t.named else t.pull
@@ -685,7 +690,7 @@ def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, set[int], list[
     except gates.Malformed as error:  # its message names fields alone
         faults = [f"an unreadable line ({error})"]
     found = Try(seed=entry["seed"], harness=faults, cut=bool(entry.get("cut") and faults),
-                fault5="the server went down" if entry.get("gone") else None,
+                fault5=WENT_DOWN if entry.get("gone") else None, unproven=entry.get("unsaved"),
                 entrance_stage=not part.later and any("dojo_brc_stage" in line for line in mine))
     last = (record.get("statusTimeline") or [{}])[-1]
     found.shown = dict(plan=entry["plan"], session=entry["session"], instance=instance, result=None, ms=None,
@@ -704,7 +709,8 @@ def _errors(found: Try, errors) -> None:
         return
     told = [(n, bool(SCRIPT_ERROR.search(text))) for n, text in errors if text.strip() and not SHUTDOWN.search(text)]
     if scripts := [n for n, script in told if script]:
-        found.fault5 = found.fault5 or f"a script logged an error (Errors.log line {', '.join(map(str, scripts))})"
+        said = f"a script logged an error (Errors.log line {', '.join(map(str, scripts))})"
+        found.fault5 = f"{found.fault5}; {said}" if found.fault5 else said
     if others := [n for n, script in told if not script]:
         found.look.append(f"an error or warning that names no script (Errors.log line {', '.join(map(str, others))})")
 
@@ -817,6 +823,8 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
     except gates.Malformed as error:  # its message names fields alone
         if (why := f"an unreadable line ({error})") not in found.harness:
             found.harness.append(why)
+    if found.unproven and found.pull == "kill":
+        found.harness.append(f"a win, and {found.unproven}")
     if part.boss == "corla" and (found.shown["began"] or not _faults(found) and settled(found) is None):
         found.shown["beams"] = beams(mine)  # an open run may hide a fight
     return found
@@ -922,7 +930,8 @@ def verdict(t: Try) -> str:
         also = ["disturbed"] * (t.disturbed and t.ruling["ruling"] != "disturbed")
         return "; ".join([f"ruled {t.ruling['ruling']}", *_faults(t), *also])
     if read := settled(t):
-        return "lost pull" if read == "lost" else "kill, disturbed" if read == "kill" and t.disturbed else read
+        read = "lost pull" if read == "lost" else "kill, disturbed" if read == "kill" and t.disturbed else read
+        return "; ".join([read, *_faults(t)])
     found = (["harness fault"] if t.harness else []) + _faults(t)
     if not found and t.pull is None:
         found = [f"no pull: the party died on its way ({t.died})" if t.died else "no pull"]
@@ -989,7 +998,7 @@ def boss_report(part: Part, tries) -> dict:
                   sets_wait="yes" if waits else "no" if waits is False and not left and not faults else "undecided",
                   tries=[dict(seed=t.seed, verdict=verdict(t), faults=_faults(t), harness=t.harness, look=t.look,
                               settled=settled(t), open=t.open, ruling=t.ruling, disturbed=t.disturbed, named=t.named,
-                              doubt=t.doubt, **t.shown) for t in tries])
+                              doubt=t.doubt, unproven=t.unproven, **t.shown) for t in tries])
     if part.boss == "corla":
         report["beams"] = beam_summary(report["tries"])
     return report
@@ -1060,6 +1069,8 @@ def _notes(row: dict) -> list[str]:
         notes.append(f"{at}{waits} nobody can tell whether it was disturbed: {row['doubt']}")
     if row["open"] and not notes:
         notes = [f"{at} (plan {row['plan']}): {row['verdict']}"]
+    if row["unproven"] and row["result"] != "kill":
+        notes.append(f"{at} (plan {row['plan']}): {row['unproven']}, which only a win would need")
     if (ruling := row["ruling"]) is not None:
         notes.append(f"{at} (plan {row['plan']}), ruled {ruling['ruling']} by {ruling['by']}: {ruling['reason']}")
     if notes or row["faults"] or row["result"] is None:
@@ -1392,7 +1403,9 @@ def _until(layout, part: Part, entry: dict, at):
 
 def _settle(layout, out: Path, state: dict) -> None:
     """A run cut off before its result: its record if one came, a harness fault otherwise, and it never runs again. A
-    plan cut off before its launch runs again."""
+    plan cut off before its launch runs again. Where the session's world ended by itself, the server went down. A record
+    whose group nobody can read, since the runner never closed that world, is `unsaved`: a win says nothing, a loss
+    stays one (PM, 2026-12-30), but for a record that names another rest setting."""
     if (cut := state["inflight"]) is not None:
         launch, _ = sets.plan_events(sets._dc_log(layout) + (out / cut["session"] / "DungeonClear.log",), cut["plan"])
         record = sets.find_record(layout, cut["plan"])
@@ -1402,9 +1415,12 @@ def _settle(layout, out: Path, state: dict) -> None:
         else:
             state["faults"].append(dict(cut, why="cut off before its launch"))
         state["inflight"] = None
+    ended = {end["session"] for end in state.get("world_ended", [])}
     for entry in state["runs"]:
         if entry.pop("pending", False):
             state.pop("faults_in_row", None)  # it launched, also where the runner stopped before it read so
+            if entry["session"] in ended:  # under it, or before the runner was done with it
+                entry["gone"] = True
             entry["record"] = record = sets.find_record(layout, entry["plan"])
             if record is None:
                 entry["cut"] = not entry.get("gone")
@@ -1414,6 +1430,11 @@ def _settle(layout, out: Path, state: dict) -> None:
                     entry["mismatch"] = why
                 else:
                     entry["gear"], why = sets.dressed(layout, spec, record)
+                    if (why and entry["gear"] is None and entry["set"] != FOLLOWER.name
+                            and sets.never_closed(state, entry["session"])
+                            and not rest.names_another(record, TABLE.rest)):
+                        entry["unsaved"] = why
+                        continue
                     if why:
                         entry["gear_fault"] = why
                     if why := sets.rested(TABLE, record):
@@ -1679,8 +1700,6 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         report["error"] = world.ra_error_text(error)
         if isinstance(error, world.StartExited):  # no try was in it
             sessions.note_end(where("while it started for {}")[0], reason="it never came up; no reason asked")
-        if state["runs"] and state["runs"][-1].get("pending") and not world.running(layout):
-            state["runs"][-1]["gone"] = True
         if sessions.up and not world.running(layout):  # it died under one of the runner's commands
             try:
                 by_itself("at {}")

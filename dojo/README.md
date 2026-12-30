@@ -2558,9 +2558,9 @@ included, and the runner holds the realm between runs:
   many), and any other piece above the cap counts in full (`above`). The run's result plays no part, and
   `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
-  was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since its world ended
-  first is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too; there the run is a
-  harness fault like any other, no try, and its seed does not run again.
+  was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since its runner
+  never closed its world is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too;
+  there the run is a harness fault like any other, no try, and its seed does not run again.
 - **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone
   has 65 % mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group
   up. The gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's
@@ -2875,6 +2875,10 @@ says `the world ended by itself`, with the try and the path of the last `Server.
 `diag --resume <dir> --reason "<why it ended>"` goes on, also when nothing is left to run: until then the diagnosis
 isn't finished. The crashed try stays a fault 5 and its seed never runs again; one whose plan never launched does, and
 counts on after the resume: two such plans in a row stop the diagnosis.
+If nobody can read what a try's group wore because its runner never closed that world (it ended by itself, it hung, or
+the runner was killed), a win says nothing and is a harness fault, while a loss counts as a lost pull at once (PM,
+2026-12-30). If the world went down, fault 5 stands beside either, to be mended before the sets. A record that names
+another rest setting than registered is a harness fault for a loss too, and so is every follower check without gear.
 `--report` shows an end that nobody has explained yet and returns 1 for it, but asks for no reason.
 
 The rest is the sets' own rule too: only a hold of the guard's that names the try the world ended under excuses it, and

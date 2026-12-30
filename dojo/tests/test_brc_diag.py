@@ -235,6 +235,7 @@ def odd_runs():
             ("stalled_timeout", NO_PATH), ("no_progress", "no progress for 600s"), ("overall_timeout", "too long"),
             ("wipe", "party wiped to trash: Mad Prisoner"))),
         read(gone=True), read(lines=[], rec=None, gone=True), read(errors=[(9, "Script: `x`")]),
+        read(gone=True, errors=[(9, "Script: `x`")]), read(unsaved="nobody can read it"),
         # a person's to judge
         read(errors=[(9, SHUT[1])]), read(errors=None), read(rec=None), read(rec=None, cut=True),
         read(lines=wipe, rec=None), read(rec=record(bossesKilled=0)), read(rec=record(bossesKilled=None)),
@@ -320,6 +321,8 @@ class RulesTest(unittest.TestCase):
                 self.assertEqual((t.open, t.counted, brc_diag.verdict(t)),
                                  (False, pull, dict(kill="kill", lost="lost pull")[pull]))
                 for name, value in values.items():
+                    if (pull, name) == ("lost", "unproven"):  # the test after this one
+                        continue
                     with self.subTest(pull=pull, name=name):
                         t = later(1, pull=pull, **{name: value})
                         self.assertEqual((t.open, t.counted), (True, None))
@@ -330,6 +333,21 @@ class RulesTest(unittest.TestCase):
                 self.assertEqual((t.open, t.counted), (True, None))
                 t = later(1, pull=pull, named=[MOB])
                 self.assertEqual((t.open, t.counted), (True, None))
+
+    def test_a_loss_whose_group_was_never_saved_is_settled_beside_the_world_s_end_alone(self):
+        """PM, 2026-12-30: it stays a loss, and the crash is still named as something to mend."""
+        for more, said in ((dict(), "lost pull"), (dict(fault5=brc_diag.WENT_DOWN),
+                                                   "lost pull; fault 5: the server went down")):
+            t = Try(1, pull="lost", unproven="x", **more)
+            self.assertEqual((t.open, t.counted, brc_diag.verdict(t)), (False, "lost", said))
+            self.assertEqual(Try(1, pull="lost", unproven="x", named=[MOB], **more).counted, None)
+            for name, value in dict(harness=["x"], look=["x"], fault1="x", fault5="x", died="x", cut=True, doubt="x",
+                                    entrance_stage=True).items():
+                with self.subTest(more=more, name=name):
+                    t = Try(1, pull="lost", unproven="x", **{**more, name: value})
+                    self.assertEqual((t.open, t.counted), (True, None))
+        self.assertEqual(brc_diag.sets_wait([Try(n, pull="lost", unproven="x", fault5=brc_diag.WENT_DOWN)
+                                             for n in (1, 2, 3)]), True)
 
     def test_a_disturbed_loss_counts_as_neither_and_a_win_stays_a_win(self):
         for letter, is_open, counted, disturbed, reads, rulable in (
