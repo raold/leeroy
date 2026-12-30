@@ -2041,8 +2041,10 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
   ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
   (applying everyone online again) when it was on at start; turned on when it was off at start it logs
-  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and `BotHonorPercent`
-  (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number takes the default).
+  `pvp_standing_needs_restart`. A value that is not a boolean is off too, so one at a start costs the ranking until
+  the next restart, not only until it is corrected. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and
+  `BotHonorPercent` (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number
+  takes the default).
 - **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
   feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
   never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,

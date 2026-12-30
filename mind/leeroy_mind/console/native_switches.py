@@ -41,6 +41,15 @@ def invalid_reads(key):
     return "off" if key in LEEROY or key in PLAYERBOTS_OURS else "default"
 
 
+def server_state(key, configured, default):
+    """What the server makes of a configured value: on, off, or unknown when the file could not be read. `default` is
+    the key's compiled one."""
+    state = invalid_reads(key) if configured == "invalid" else configured
+    if state in ("unset", "default"):
+        return "on" if default else "off"
+    return state
+
+
 def _row(key, configured):
     row = dict(key=key, configured=configured, effective="unknown")
     if configured == "invalid":

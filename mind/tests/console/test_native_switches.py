@@ -108,12 +108,20 @@ def test_file_and_deadline_budgets_are_not_bypassed(tmp_path):
         ops.OpsView(tmp_path, tmp_path)._source("switches", time.monotonic() - 1, {})
 
 
+def leeroy_source():
+    source = Path(__file__).resolve().parents[3] / "modules/mod-leeroy/src"
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(source.rglob("*")) if p.suffix in (".cpp", ".h"))
+
+
 def test_all_literal_leeroy_boolean_switches_are_catalogued():
-    root = Path(__file__).resolve().parents[3]
-    found = {key for path in (root / "modules/mod-leeroy/src").rglob("*.cpp")
-             for key in re.findall(r'(?:BoolSwitch|FeatureOn|GuardOn)\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"',
-                                        path.read_text())}
+    found = set(re.findall(r'(?:BoolSwitch|FeatureOn|GuardOn)\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"', leeroy_source()))
     assert found and found == LEEROY
+    # What the template offers as 0 or 1 is a switch, however the code reads it, but for these three numbers.
+    template = Path(__file__).resolve().parents[3] / "modules/mod-leeroy/conf/mod_leeroy.conf.dist"
+    offered = set(re.findall(r'^(Leeroy\.[A-Za-z0-9_.]+)\s*=\s*"?[01]"?\s*$',
+                             template.read_text(encoding="utf-8"), re.M))
+    assert offered == LEEROY | {"Leeroy.HumanGuid", "Leeroy.Humanizer.ProfileSpread", "Leeroy.Humanizer.SeedSalt"}, (
+        "read a switch with FeatureOn (LeeroyConfigSwitch.h)")
     assert {"Playerbots.Enabled", "Playerbots.AutoAvoidAoe", "Playerbots.RaidVehicleSupport",
             "Playerbots.RaidVehicleDiagnostics", "Playerbots.LichKingMechanics",
             "Playerbots.YoggBrainSupport"} <= PLAYERBOTS
@@ -121,8 +129,7 @@ def test_all_literal_leeroy_boolean_switches_are_catalogued():
 
 
 def test_only_the_ruled_guards_stay_on_with_an_unreadable_value():
-    root = Path(__file__).resolve().parents[3]
-    text = "\n".join(p.read_text(encoding="utf-8") for p in sorted((root / "modules/mod-leeroy/src").rglob("*.cpp")))
+    text = leeroy_source()
     # AGENTS.md: an invalid value means off. GetOption<bool> takes its default for one, and that is on.
     direct = re.findall(r'GetOption<bool>\s*\(\s*"(Leeroy\.[^"]+)"', text)
     assert not direct, "read these with FeatureOn (LeeroyConfigSwitch.h)"
@@ -148,15 +155,44 @@ def test_every_boolean_switch_the_local_playerbots_patches_add_is_catalogued():
     assert found <= PLAYERBOTS, sorted(found - PLAYERBOTS)
 
 
-def last_readers(series):
-    """Which function reads each boolean key our patches add, going by the last patch that touches the line."""
-    read = r"(GetOption<bool>|SwitchOption|Sota::TacticsOn\(sConfigMgr->GetOption<std::string>)"
-    readers = {}
+def added_by_us(series, line):
+    """{key: form} for the added lines `line` finds (form, key), the form as the last patch leaves it. A key is ours
+    when the first patch with such a line only adds it: a stock line that is moved or changed is removed there too."""
+    first, forms = {}, {}
     for path in sorted(series.glob("*.patch")):
-        for reader, key in re.findall(rf'^\+.*\b{read}\s*\(\s*(?:\+\s*)?"(Playerbots\.[A-Za-z0-9_.]+)"',
-                                      path.read_text(encoding="utf-8"), re.M):
-            readers[key] = reader
-    return readers
+        text = path.read_text(encoding="utf-8")
+        removed = "\n".join(re.findall(r"^-.*", text, re.M))
+        removed = set(re.findall(r"Playerbots\.[A-Za-z0-9_.]*[A-Za-z0-9_]", removed))
+        for form, key in re.findall(line, text, re.M):
+            first.setdefault(key, key not in removed)
+            forms[key] = form
+    return {key: form for key, form in forms.items() if first[key]}
+
+
+def last_readers(series):
+    """Which function reads each boolean key our patches add."""
+    read = r"(GetOption<bool>|SwitchOption|Sota::TacticsOn\(sConfigMgr->GetOption<std::string>)"
+    return added_by_us(series, rf'^\+.*\b{read}\s*\(\s*(?:\+\s*)?"(Playerbots\.[A-Za-z0-9_.]+)"')
+
+
+def offered_switches(series):
+    """What our patches add to the template as 0 or 1: a switch, however the code reads it."""
+    return set(added_by_us(series, r'^\+()(Playerbots\.[A-Za-z0-9_.]+)\s*=\s*"?[01]"?\s*$'))
+
+
+def test_a_stock_line_that_a_patch_of_ours_only_moves_is_not_ours(tmp_path):
+    cpp = '    x = {}("Playerbots.{}", true);\n'
+    for name, text in (
+            ("0001-moves-stock-lines", "-Playerbots.Stock = 1\n+Playerbots.Stock = 1\n"
+             + "-" + cpp.format("GetOption<bool>", "Stock") + "+" + cpp.format("GetOption<bool>", "Stock")),
+            ("0002-changes-stock-numbers", "-Playerbots.Turned = 1\n+Playerbots.Turned = 0\n"
+             "-Playerbots.Count = 5\n+Playerbots.Count = 1\n"),
+            ("0003-adds-a-switch", "+Playerbots.Ours = 1\n+" + cpp.format("GetOption<bool>", "Ours")),
+            ("0004-moves-ours", "-Playerbots.Ours = 1\n+Playerbots.Ours = 0\n"
+             + "-" + cpp.format("GetOption<bool>", "Ours") + "+" + cpp.format("SwitchOption", "Ours"))):
+        (tmp_path / f"{name}.patch").write_text(text, encoding="utf-8")
+    assert offered_switches(tmp_path) == {"Playerbots.Ours"}
+    assert last_readers(tmp_path) == {"Playerbots.Ours": "SwitchOption"}
 
 
 def test_every_switch_of_the_local_playerbots_patches_reads_an_unreadable_value_as_off():
@@ -165,10 +201,7 @@ def test_every_switch_of_the_local_playerbots_patches_reads_an_unreadable_value_
     series = Path(__file__).resolve().parents[3] / "patches/mod-playerbots"
     readers = last_readers(series)
     assert set(readers) == PLAYERBOTS_OURS  # the console says of these that an invalid value is off
-    # What the template offers as 0 or 1 is a switch, however the code reads it.
-    offered = {key for path in series.glob("*.patch")
-               for key in re.findall(r'^\+(Playerbots\.[A-Za-z0-9_.]+)\s*=\s*"?[01]"?\s*$',
-                                     path.read_text(encoding="utf-8"), re.M)}
+    offered = offered_switches(series)
     assert len(offered) >= 18
     assert not sorted(offered - set(readers)), "read these with SwitchOption (PlayerbotAIConfig.cpp)"
     assert readers.pop("Playerbots.SotaTactics").startswith("Sota::TacticsOn")
