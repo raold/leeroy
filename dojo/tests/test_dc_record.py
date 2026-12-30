@@ -3,6 +3,7 @@ log's lines, and with them the proof that a run ended before its first boss. Eve
 the first boss's own too (rule E, and the owner's decision of 2026-12-30), at most one of set A's ten, and only when
 both sources say so (PM, 2026-12-25) and every line of it can be read (PM, 2026-12-30)."""
 
+import re
 import unittest
 
 import test_brc_judge as brc_runs
@@ -146,6 +147,17 @@ class BlackrockTraceTest(unittest.TestCase):
                 got = brc_runs.gates(set_82=brc_runs.mixed(early, 1))["C3"]
                 self.assertEqual(got.verdict, want, got.detail)
                 self.assertIn(f"run 1: {why} (wardens dead at his engage: {dead})", got.detail)
+
+
+def damaged(log):
+    """The log with one field of one line lost, emptied or not a number, for each field of each kind of line but the
+    mech line's, whose counts have their own tests. An empty list of items is one that the observer writes too."""
+    for name in sorted({line.split()[0] for line in log} - {x for x in (y.split()[0] for y in log) if "_mech" in x}):
+        at = next(i for i, line in enumerate(log) if line.split()[0] == name)
+        for key, value in re.findall(r" (\w+)=([\w.-]*)", log[at]):
+            for spoilt in ("", *([f" {key}="] if value and key != "items" else []), *([f" {key}=x"] if value.isdigit() else [])):
+                line = re.sub(rf" {key}=[\w.-]*", spoilt, log[at], count=1)
+                yield f"{name}, {key} -> {spoilt!r}", [*log[:at], line, *log[at + 1:]]
 
 
 class VortexPinnacleTraceTest(unittest.TestCase):
@@ -302,6 +314,14 @@ class StonecoreIntroTest(unittest.TestCase):
         for step in ("sent", "attackable"):
             with self.subTest(step=step):
                 self.unread(self.early(more=(sc_runs.intro("slabhide", step, 400000, 1),)))
+
+    def test_a_damaged_field_leaves_it_unread_whatever_it_says(self):
+        early = self.early(more=("dojo_sc_gold entry=42808 summon=0 copper=5000 items=33470",
+                                 "dojo_sc_m1 entry=42696 ms=300", sc_runs.gone(5403001), sc_runs.reentry("corborus")))
+        self.assertEqual(self.judged(early).verdict, "pass")
+        for what, log in damaged(early["log"]):
+            with self.subTest(what=what):
+                self.unread({**early, "log": log})
 
     def test_every_later_count_says_so_too(self):
         for count in sc_runs.MECH:
@@ -468,6 +488,13 @@ class EarlyCase:
             for n in (1, 5, 6, 8, len(name) - 1, len(name) + 1):
                 with self.subTest(line=name, without_its_first=n):
                     self.unread({**early, "log": [*early["log"], line[n:]]})
+
+    def test_a_damaged_field_leaves_it_unread_whatever_it_says(self):
+        """PM, 2026-12-30: a run is only left out when it can be read in full."""
+        early = self.clean()[-1]
+        for what, log in damaged(early["log"]):
+            with self.subTest(what=what):
+                self.unread({**early, "log": log})
 
     def test_every_count_but_those_of_the_whole_way_has_to_be_0(self):
         early = self.clean()[0]

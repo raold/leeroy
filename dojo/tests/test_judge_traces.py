@@ -786,6 +786,11 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 self.assertEqual(sorted(set(judge.LINES) & set(self.ELSEWHERE[prefix])), [])
                 self.assertEqual([name for name, why in self.ELSEWHERE[prefix].items() if len(why.split()) < 4], [])
 
+    def test_a_step_that_no_intro_has_is_torn(self):
+        line = "dojo_sc_intro intro=slabhide step=sent ms=400000 progress=1"
+        self.assertFalse(self.torn("sc", line))
+        self.assertTrue(self.torn("sc", line.replace("step=sent", "step=sen")))
+
     def test_a_whole_line_is_read_and_a_damaged_one_is_torn(self):
         for prefix, lines in self.WHOLE.items():
             for line in lines:
