@@ -134,10 +134,11 @@ Ops → Feature switchboard also has collapsible native sections for the install
 They show only catalogued boolean keys, including Leeroy's feature enables and
 Playerbots' raid switches. Counts, modes, database strings and unknown keys are
 excluded. The source is explicit; tracked `config/` files are never a fallback.
-`unset` means the key is absent in that file, not off. `invalid` means off for the
-switches our playerbots patches add (patch 0117) and for those mod-leeroy reads
-with `BoolSwitch`; any other falls back to its compiled default. The first
-assignment wins as in the native parser. Missing/unreadable files show unknown values.
+`unset` means the key is absent in that file, not off. The row of an `invalid` value
+says what the server reads it as: off for mod-leeroy's switches and for those our
+playerbots patches add (patch 0117), on for mod-leeroy's five guards (`LEEROY_GUARDS`
+in `native_switch_keys.py`), and the compiled default for stock playerbots' own. The
+first assignment wins as in the native parser. Missing/unreadable files show unknown values.
 
 These are configured file values, not observed server state. A different build,
 alternate config path, environment override or unapplied edit can change what

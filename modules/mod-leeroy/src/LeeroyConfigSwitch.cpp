@@ -27,19 +27,28 @@ SwitchValue BoolSwitch(char const* key, bool def)
     return ReadSwitch(raw ? std::optional<std::string_view>(*raw) : std::nullopt, def);
 }
 
-// For now a value it can't read still takes the default.
+// The core says so when the key is missing.
 static SwitchValue Told(char const* key, bool def)
 {
-    return {sConfigMgr->GetOption<bool>(key, def), false};
+    if (!Raw(key))
+        return {sConfigMgr->GetOption<bool>(key, def), false};
+    return BoolSwitch(key, def);
 }
 
 bool FeatureOn(char const* key, bool def)
 {
-    return Told(key, def).on;
+    SwitchValue const value = Told(key, def);
+    if (value.invalid)
+        LOG_WARN("module.leeroy", "switch_invalid key={} reason=switch_not_boolean state=off", key);
+    return value.on;
 }
 
-bool GuardOn(char const* key, bool def, char const* /*protects*/)
+bool GuardOn(char const* key, bool def, char const* protects)
 {
-    return GuardStaysOn(Told(key, def));
+    SwitchValue const value = Told(key, def);
+    if (value.invalid)
+        LOG_ERROR("module.leeroy", "switch_invalid key={} reason=switch_not_boolean state=on: unreadable, stays ON "
+            "because it protects {}", key, protects);
+    return GuardStaysOn(value);
 }
 }

@@ -9,6 +9,13 @@ connects to: newline-delimited JSON on `127.0.0.1:7878` (`Leeroy.Bridge.*`), one
   built in, must carry this repo's patches, or CMake stops with a message. Configure and build the core, then copy
   `conf/mod_leeroy.conf.dist` to `mod_leeroy.conf` in the server's `configs/modules/`; each key is
   explained there. A missing key uses its default.
+- **Switches.** Every boolean `Leeroy.*` key is read through `src/LeeroyConfigSwitch.h`, never by `GetOption<bool>`,
+  which takes the default for a value it can't read. `FeatureOn`: such a value is off, with one
+  `switch_invalid key= reason=switch_not_boolean state=off` line per config load (`BoolSwitch` is the same for a
+  switch that has a log code of its own). `GuardOn`: it stays on, with an error that says what it protects. The five
+  guards are `Leeroy.Enable`, `KeepCast`, `CastGuard`, `QueueFence.Enable` and `ExcludeFromOllamaChat`: off itself
+  would let something happen that they are there to prevent and that can't simply be taken back. 0 turns them off. A
+  new guard needs a ruling, and its name in the console's `native_switch_keys.py`.
 - **Check.** `tools/bridge_smoke.py` tests the bridge of a running server, while no mind is connected.
 - **Tests.** `tests/` holds the unit tests of the code that needs no game objects (`src/Lib`); CI runs
   them on every pull request.
