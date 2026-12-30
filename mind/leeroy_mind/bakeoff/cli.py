@@ -27,11 +27,11 @@ from leeroy_mind.gpucontrol import KEY as GPU_PAUSED  # the owner's Free GPU
 
 from . import plan as planning
 from . import results, score, sheet
-from .capture import RETENTION_S
 from .config import CandidateError, load_candidates
 from .generate import BEAT_PREDICT, trimmed
 
 SOURCES = ("first", "sent")
+WINDOW_S = 14 * 86400     # what a run asks again: the capture keeps more, every row with its whole prompt
 WINDOWS_MAX = 60
 EMBED_BATCH = 64
 EMBED_MAX_CHARS = 4000
@@ -160,7 +160,7 @@ class _Context:
 
 def _plan(store, ctx, args, *, until: float, stored: dict | None):
     from leeroy_mind.turing.corpus import read_lines
-    since = stored["since"] if stored else until - RETENTION_S
+    since = stored["since"] if stored else until - WINDOW_S
     until = stored["until"] if stored else until
     seed = stored["seed"] if stored else args.seed
     lines = read_lines(store.conn, human=ctx.human, start=since, end=until)
