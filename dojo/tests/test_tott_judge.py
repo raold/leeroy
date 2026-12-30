@@ -141,20 +141,24 @@ class EveryGateTest(unittest.TestCase):
 
     def test_the_mobs_fights_change_no_verdict(self):
         """PM, 2026-12-24: `dojo_tott_trash` is for reading a short try. Whole or broken, no bar reads it, in a set
-        run, a stimulus or the boot."""
+        run, a stimulus or the boot. A broken one in a run that ended early may have told of a later boss, so that run
+        is unread for the bars that would leave it out (PM, 2026-12-30)."""
         trash = [f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
                  for event in ("join", "died", "left")] + ["dojo_tott_trash instance=7 event=join entry=x spawn="]
         lost = dict(wipes=("ghursha",), boss_deaths={"ghursha": 5}, skip=("ozumat",))
         for name, runs in (("won", {}), ("lost", lost)):
             for where in ("sets", "stimuli", "boot"):
                 with self.subTest(runs=name, where=where):
-                    extra = trash if where == "sets" else ()
+                    extra = () if where != "sets" else trash if name == "won" else trash[:3]
                     got = gates(set_82=[run(extra=extra, **runs) for _ in range(10)],
                                 set_80=[run(level=80, extra=extra, **runs) for _ in range(5)],
                                 stimuli={k: v + trash for k, v in STIMULI.items()} if where == "stimuli" else None,
                                 boot=tott.Boot(lines=(*trash, *BOOT.lines), errors=()) if where == "boot" else BOOT)
                     self.assertEqual(got, gates(set_82=[run(**runs) for _ in range(10)],
                                                 set_80=[run(level=80, **runs) for _ in range(5)]))
+        early = never("ozumat")
+        for extra, want in ((trash[:3], "pass"), (trash, "no data")):
+            self.assertEqual(verdict("C4", set_82=mixed({**early, "flat": (), "extra": extra}, 1)), want)
 
     def test_the_shared_judge_picks_the_dungeon(self):
         got = shared.judge("tott", [run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS,
@@ -527,7 +531,7 @@ class MechanicsTest(unittest.TestCase):
 
     # The event's and the fights' own lines, which name no boss in a field, and the bars that begin at or before them.
     OWN = (("tott_progress from=2 to=3", ("C2",)), ("tott_progress from=3 to=4", ("C2",)),
-           ("tott_progress from=3", ("C2",)), ("tott_progress from=4 to=5", ("C2", "C3")),
+           ("tott_progress from=4 to=5", ("C2", "C3")),
            ("tott_sentry dead=1", ("C2",)), ("tott_sentry dead=4", ("C2", "C3")),
            ("tott_enslave player=4103 hp=100.00", ("C2",)),
            ("dojo_tott_enslave player=4103 free_min=3 looks=10 on=30 of=30", ("C2",)),
@@ -548,10 +552,11 @@ class MechanicsTest(unittest.TestCase):
                         self.assertIn(f"no reading in run 1 ({why}, though ", got.detail)
                     else:
                         self.assertEqual(got.verdict, "pass", got.detail)
-        for early in ("tott_progress from=0 to=1", "tott_progress from=1 to=2"):
+        for early, want in (("tott_progress from=0 to=1", "pass"), ("tott_progress from=1 to=2", "pass"),
+                            ("tott_progress from=3", "no data"), ("tott_progress from=1", "no data")):
             for name, lost, _, _ in self.LATE:
                 with self.subTest(line=early, gate=name):
-                    self.assertEqual(verdict(name, set_82=mixed({**lost, "extra": (early,)}, 1)), "pass")
+                    self.assertEqual(verdict(name, set_82=mixed({**lost, "extra": (early,)}, 1)), want)
 
     @staticmethod
     def trash(event, entry=40925, spawn=5401160, ms=1500000):
@@ -568,7 +573,7 @@ class MechanicsTest(unittest.TestCase):
 
     def test_four_sentries_deaths_say_that_the_fourth_died(self):
         """The script counts deaths, and a sentry that came back dies again: four lines are four deaths, of four spawns
-        or fewer. Three are never read as four, whatever other mobs died."""
+        or fewer. Three are never read as four, whatever other mobs died, but one torn beside them may be a fourth."""
         four = range(5401160, 5401164)
         torn = "dojo_tott_trash instance=7 event=died entry=40925"
         for name, extra, want in (
@@ -580,7 +585,7 @@ class MechanicsTest(unittest.TestCase):
                                                self.trash("join", spawn=four[3]), self.trash("left", spawn=four[3])],
                  "pass"),
                 ("four others", [self.trash("died", 40936, n) for n in four], "pass"),
-                ("an entry cut short", [*(self.trash("died", spawn=n) for n in four[:3]), torn[:-1]], "pass")):
+                ("an entry cut short", [*(self.trash("died", spawn=n) for n in four[:3]), torn[:-1]], "no data")):
             with self.subTest(name):
                 got = gates(mixed({**self.BEFORE_SENTRY_4, "extra": extra}, 1))["C3"]
                 self.assertEqual(got.verdict, want, got.detail)

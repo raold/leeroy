@@ -3,7 +3,8 @@ there, so every line and every count that names a boss or a step of the event ha
 are played here, each alone in a run that otherwise ended earlier; the others stand in a short list with the reason
 why they tell nothing. The names come from the native sources that write the lines, the observers' golden lines and
 the judges' own tags: a new one fails here until it is sorted. A line may also name a boss by his entry alone, as the
-mob that fought, killed or was killed: EntryTest puts each boss's into every field that can hold one."""
+mob that fought, killed or was killed: EntryTest puts each boss's into every field that can hold one. And no run with
+a line that can't be read is left out: TornTest damages every one of them."""
 
 import re
 import unittest
@@ -313,15 +314,9 @@ class VortexPinnacleTest(MaskCase):
                           {"altairus": "C8", "asaad": "C6"}, self.NAMED)
 
 
-class EntryTest(unittest.TestCase):
-    """Codex on #820, 2026-12-30: a boss's entry in any line tells of him as his name does, in the field of a mob that
-    fought, killed or was killed. The entries are the judge's own (ENTRIES, MET), and so are the fields that can hold
-    one (gates.MOB_FIELDS)."""
-    # How a field holds an entry among its other values, as the native source writes it.
-    FORM = {"entry": "{}", "killer": "{}", "src": "{}", "casters": "0,{}", "trash": "39994:2,{}:1",
-            "taken5": "player/spell:133=900,{}/melee=4100,other=5",
-            "zealots": "91/39990/100.00/573.10/980.20/4;92/{}/9.00",
-            "m": "11/t/90.00/na/3.00/66.00/0/boss;12/d/81.50/40.00/22.00/66.00/1/{};13/h/70.00/9.00/1.00/2.00/0/none"}
+class EarlyRuns:
+    """Each dungeon's bars that leave out a run ended before a boss, and what telling(prefix, boss) gives as lines that
+    tell of him, each alone in such a run: none of the bars may pass."""
     # A set's run that ended before the boss, and bars that leave it out: with his entry in a line none may pass. The
     # first boss of Blackrock Caverns and of the Throne has no such run: without a pull of his it is unread as it is.
     BRC = {"corla": (("romogg", "G7"), ("corla", "C9")), "karsh": (("corla", "C9"), ("karsh", "G7")),
@@ -333,6 +328,62 @@ class EntryTest(unittest.TestCase):
            "lorewalker": (("AT_LOREWALKER", ("C3", "G7", "G12")),),
            "liu": (("AT_COURTYARD", ("C2", "C3", "C5", "G7")), ("AT_LOREWALKER", ("C1",))),
            "sha": (("AT_SHA", ("C1", "C4", "C8")), ("AT_COURTYARD", ("C2",)))}
+
+    def no_pass(self, prefix, boss, bars, judged):
+        base = judged(())
+        self.assertEqual({bar: base[bar].verdict for bar in bars}, dict.fromkeys(bars, "pass"), boss)
+        lines = list(self.telling(prefix, boss))
+        self.assertTrue(lines)
+        for line in lines:
+            got = judged((line,))
+            for bar in bars:
+                with self.subTest(boss=boss, bar=bar, line=line):
+                    self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
+
+    def test_blackrock_caverns(self):
+        for boss, rows in self.BRC.items():
+            for before, bar in rows:
+                early = brc_runs.ended(before)
+                self.no_pass("brc", boss, (bar,), lambda extra: brc_runs.gates(
+                    set_82=brc_runs.mixed({**early, "extra": list(extra)}, 1)))
+
+    def test_the_throne(self):
+        early = {"C2": tott_runs.MechanicsTest.BEFORE_DEFENSE, "C3": tott_runs.MechanicsTest.BEFORE_SENTRY_4}
+        for boss, bars in self.TOTT.items():
+            for bar in bars:
+                lost = early.get(bar) or (early["C3"] if boss == "ozumat" else early["C2"])
+                self.no_pass("tott", boss, (bar,), lambda extra: tott_runs.gates(
+                    tott_runs.mixed({**lost, "extra": extra}, 1)))
+
+    def test_the_stonecore(self):
+        for boss, bars in self.SC.items():
+            early = {"skip": stonecore.BOSSES[stonecore.BOSSES.index(boss):]}
+            self.no_pass("sc", boss, bars, lambda extra: sc_runs.judged(
+                a=sc_runs.set_a(replace={4: {**early, "extra": extra}})))
+
+    def test_the_vortex_pinnacle(self):
+        for boss, bars in self.VP.items():
+            early = {"skip": vortex_pinnacle.BOSSES[vortex_pinnacle.BOSSES.index(boss):]}
+            self.no_pass("vp", boss, bars, lambda extra: vp_runs.judged(
+                a=vp_runs.set_a({4: {**early, "at": {"end": extra}}})))
+
+    def test_the_temple_of_the_jade_serpent(self):
+        for boss, rows in self.TJS.items():
+            for lost, bars in rows:
+                early = getattr(tjs_runs, lost)
+                self.no_pass("tjs", boss, bars, lambda extra: tjs_runs.judged(
+                    a=tjs_runs.set_a({3: {**early, "extra": extra}})))
+
+
+class EntryTest(EarlyRuns, unittest.TestCase):
+    """Codex on #820, 2026-12-30: a boss's entry in any line tells of him as his name does, in the field of a mob that
+    fought, killed or was killed. The entries are the judge's own (ENTRIES, MET), and so are the fields that can hold
+    one (gates.MOB_FIELDS)."""
+    # How a field holds an entry among its other values, as the native source writes it.
+    FORM = {"entry": "{}", "killer": "{}", "src": "{}", "casters": "0,{}", "trash": "39994:2,{}:1",
+            "taken5": "player/spell:133=900,{}/melee=4100,other=5",
+            "zealots": "91/39990/100.00/573.10/980.20/4;92/{}/9.00",
+            "m": "11/t/90.00/na/3.00/66.00/0/boss;12/d/81.50/40.00/22.00/66.00/1/{};13/h/70.00/9.00/1.00/2.00/0/none"}
     NATIVE = {  # the observers' own constants, which the judges' lists have to match
         "brc": ("DojoBrc.h", brc, ("Romogg", "Corla", "Karsh", None, "Obsidius")),
         "tott": ("DojoTott.h", tott, ("Nazjar", "Ulthok", "Ghursha", "Ozumat")),
@@ -397,16 +448,8 @@ class EntryTest(unittest.TestCase):
                 yield f"{name} instance=7 pull=1 {key}={cut}"
                 yield f"o_{prefix}_{name.split(prefix + '_')[1]} {key}={value} ms=900"
 
-    def no_pass(self, prefix, boss, bars, judged):
-        base = judged(())
-        self.assertEqual({bar: base[bar].verdict for bar in bars}, dict.fromkeys(bars, "pass"), boss)
-        lines = list(self.lines(prefix, self.NATIVE[prefix][1].ENTRIES[boss]))
-        self.assertTrue(lines)
-        for line in lines:
-            got = judged((line,))
-            for bar in bars:
-                with self.subTest(boss=boss, bar=bar, line=line):
-                    self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
+    def telling(self, prefix, boss):
+        return self.lines(prefix, self.NATIVE[prefix][1].ENTRIES[boss])
 
     def test_every_field_is_sorted(self):
         got = set()
@@ -462,8 +505,9 @@ class EntryTest(unittest.TestCase):
         pull = "dojo_brc_{} instance=7 pull=0 boss=none ms={} {}"
         puppies = [line for n, entry in enumerate((40011, 40008, 40013, 40015)) for line in (
             pull.format("trash", 900 + n, f"event=join entry={entry} spawn={5400200 + n} reason=hit"),
-            pull.format("state", 1000 + n, f"at=trash trash={entry}:1 m=11/t/90.00/na/3.00/66.00/0/{entry}"),
-            pull.format("death", 2000 + n, f"player=12 role=h killer={entry} taken5={entry}/melee=4100,other=0"))]
+            pull.format("state", 1000 + n, f"at=trash trash={entry}:1 m=11/t/90.00/na/3.00/66.00/0/{entry} xy=none"),
+            pull.format("death", 2000 + n,
+                        f"player=12 role=h killer={entry} taken5={entry}/melee=4100,other=0 heal5=0"))]
         for name in ("trash", "state", "death"):
             self.assertIn(f"dojo_brc_{name}", names("brc", brc))
         early = brc_runs.ended("beauty")
@@ -530,13 +574,6 @@ class EntryTest(unittest.TestCase):
         for extra, want in (((), "pass"), ((died,), "no data")):
             self.assertEqual(tott_runs.gates(tott_runs.mixed({**wiped, "extra": extra}, 1))["G7"].verdict, want)
 
-    def test_blackrock_caverns(self):
-        for boss, rows in self.BRC.items():
-            for before, bar in rows:
-                early = brc_runs.ended(before)
-                self.no_pass("brc", boss, (bar,), lambda extra: brc_runs.gates(
-                    set_82=brc_runs.mixed({**early, "extra": list(extra)}, 1)))
-
     def test_a_boss_as_the_killer_in_another_s_pull(self):
         """The line names one boss as the pull and another as the mob."""
         for line in ("dojo_brc_death instance=7 pull=1 boss=romogg at_ms=21000 player=12 role=t killer=39698",
@@ -545,33 +582,6 @@ class EntryTest(unittest.TestCase):
             with self.subTest(line=line):
                 got = brc_runs.gates(set_82=brc_runs.mixed({**brc_runs.ended("corla"), "extra": [line]}, 1))
                 self.assertEqual(got["C9"].verdict, "no data", got["C9"].detail)
-
-    def test_the_throne(self):
-        early = {"C2": tott_runs.MechanicsTest.BEFORE_DEFENSE, "C3": tott_runs.MechanicsTest.BEFORE_SENTRY_4}
-        for boss, bars in self.TOTT.items():
-            for bar in bars:
-                lost = early.get(bar) or (early["C3"] if boss == "ozumat" else early["C2"])
-                self.no_pass("tott", boss, (bar,), lambda extra: tott_runs.gates(
-                    tott_runs.mixed({**lost, "extra": extra}, 1)))
-
-    def test_the_stonecore(self):
-        for boss, bars in self.SC.items():
-            early = {"skip": stonecore.BOSSES[stonecore.BOSSES.index(boss):]}
-            self.no_pass("sc", boss, bars, lambda extra: sc_runs.judged(
-                a=sc_runs.set_a(replace={4: {**early, "extra": extra}})))
-
-    def test_the_vortex_pinnacle(self):
-        for boss, bars in self.VP.items():
-            early = {"skip": vortex_pinnacle.BOSSES[vortex_pinnacle.BOSSES.index(boss):]}
-            self.no_pass("vp", boss, bars, lambda extra: vp_runs.judged(
-                a=vp_runs.set_a({4: {**early, "at": {"end": extra}}})))
-
-    def test_the_temple_of_the_jade_serpent(self):
-        for boss, rows in self.TJS.items():
-            for lost, bars in rows:
-                early = getattr(tjs_runs, lost)
-                self.no_pass("tjs", boss, bars, lambda extra: tjs_runs.judged(
-                    a=tjs_runs.set_a({3: {**early, "extra": extra}})))
 
     def test_a_breach_still_fails_beside_a_run_with_such_a_line(self):
         """It takes a pass away and hides no fail."""
@@ -583,6 +593,37 @@ class EntryTest(unittest.TestCase):
         runs[-1] = tott_runs.run(mech={"door4_after_ms": 2001}, neptulon=1)
         got = tott_runs.gates(runs)
         self.assertEqual((got["C3"].verdict, got["C4"].verdict), ("fail", "fail"))
+
+
+class TornTest(EarlyRuns, unittest.TestCase):
+    """PM, 2026-12-30: a run may only be left out when it can be read in full. One with a line that may have told how
+    far it got and has other text glued to it, lacks its head or a field, or holds what never stands there, as a boss
+    nobody knows, is unread."""
+
+    def telling(self, prefix, boss):
+        """The boss's name in a line that no parser reads (the fight line of the Stonecore and its loot have one)."""
+        for name in {"sc": ("loot credit=5", "reentry victim=12")}.get(prefix, ("end result=wipe ms=40000",)):
+            name, rest = name.split(" ", 1)
+            line = f"dojo_{prefix}_{name} instance=7 pull=1 boss={boss} {rest}"
+            yield line.replace(f"={boss}", f"=-{boss}")
+            yield line.replace(f"={boss}", f"={boss[:-1]}")
+            yield line.replace(f" boss={boss}", "")
+            yield line[:line.index(boss)]
+            yield "x hp=9" + line.replace(f"={boss}", "=x")
+
+    def test_a_beam_line_glued_to_another_tells_of_the_leave(self):
+        """C4 leaves out a run in which nobody left a beam at 70 stacks. The line says that somebody did."""
+        nobody = {"mech": {"beam_left": 0, "beam_return_s_max": 0}}
+        line = ("dojo_brc_beam instance=7 pull=1 member=12 post=1 stacks=83 left_ms=900 back_ms=8000 ended=back died=0 "
+                "feared=0")
+        other = "dojo_brc_fight boss=romogg pull=9 result=wipe ms=40000 tank_loss_pct_s=4.00"
+        for extra, want in (((), "pass"), ((other,), "pass"), ((line,), "no data"), ((other + line,), "no data"),
+                            ((other[:40] + line,), "no data"), (("x hp=9" + line,), "no data"),
+                            ((line.replace("post=1", "post=0"),), "pass"),
+                            ((other + line.replace("post=1", "post=0"),), "no data")):
+            with self.subTest(extra=extra):
+                got = brc_runs.gates(set_82=brc_runs.mixed({**nobody, "extra": list(extra)}, 1))["C4"]
+                self.assertEqual(got.verdict, want, got.detail)
 
 
 class TempleTest(TraceCase):

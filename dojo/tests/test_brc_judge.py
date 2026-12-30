@@ -528,7 +528,7 @@ class LateFightTest(unittest.TestCase):
 
     def test_rom_ogg_s_own_line_names_his_kill_but_not_a_lost_pull_s(self):
         for result, want in (("kill", "no data"), ("wipe", "pass")):
-            line = f"dojo_brc_romogg instance=7 pull=1 result={result} chain_t=9000"
+            line = f"dojo_brc_romogg instance=7 pull=1 result={result} ms=41057 chain_t=9000"
             got = gates(set_82=mixed(ended("romogg") | {"extra": [line]}, 1))["G7"]
             self.assertEqual(got.verdict, want, got.detail)
 
