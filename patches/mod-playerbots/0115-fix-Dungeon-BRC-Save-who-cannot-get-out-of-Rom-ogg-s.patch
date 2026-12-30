@@ -1,4 +1,4 @@
-From a4f1c0e88976b075b44116f53b9ad535705e0f51 Mon Sep 17 00:00:00 2001
+From 42ba8182343645117ec2caa009e65cb0284ab29b Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 14:35:01 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Save who cannot get out of Rom'ogg's blast
@@ -71,12 +71,12 @@ switch.
  create mode 100644 src/Ai/Dungeon/BRC/BRCDefenses.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index 19813204..769192c8 100644
+index 4db97474..a1fc1fee 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
-@@ -541,6 +541,11 @@ Playerbots.BrcSkullcrackerKeepRunning = 1
- # stop at 14 yd when its way to 17 yd and more takes longer. 0 takes the shortest way to 17 yd or more.
- Playerbots.BrcSkullcrackerQuickestWay = 1
+@@ -545,6 +545,11 @@ Playerbots.BrcSkullcrackerQuickestWay = 1
+ # that is on one turns to its own role's target. 0 lets them. Default: 1.
+ Playerbots.BrcSpareKneelingZealots = 1
  
 +# Blackrock Caverns, The Skullcracker: a bot that can no longer get out of the blast uses what its class has late in the
 +# cast (Blink, Ice Block, Divine Shield, Deterrence, ...), on the healer first if it can. Never an immunity on a tank.
@@ -87,7 +87,7 @@ index 19813204..769192c8 100644
  # Uses normal boarding and spell costs; never moves the human or skips a boss.
  Playerbots.RaidVehicleSupport = 0
 diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
-index 946ef683..d125b2a4 100644
+index c3e751ed..fac52d0a 100644
 --- a/src/Ai/Dungeon/BRC/BRCActionContext.h
 +++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
 @@ -17,6 +17,7 @@ public:
@@ -96,18 +96,18 @@ index 946ef683..d125b2a4 100644
          creators["brc skullcracker run"] = &CataDungeonBrcActionContext::skullcracker_run;
 +        creators["brc skullcracker defense"] = &CataDungeonBrcActionContext::skullcracker_defense;
          creators["brc corla beam"] = &CataDungeonBrcActionContext::corla_beam;
+         creators["brc leave zealot"] = &CataDungeonBrcActionContext::leave_zealot;
          creators["brc karsh tank"] = &CataDungeonBrcActionContext::karsh_tank;
-         creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
-@@ -29,6 +30,7 @@ public:
+@@ -30,6 +31,7 @@ public:
  private:
      static Action* attack_chains_of_woe(PlayerbotAI* botAI) { return new BrcAttackChainsOfWoeAction(botAI); }
      static Action* skullcracker_run(PlayerbotAI* botAI) { return new BrcSkullcrackerRunAction(botAI); }
 +    static Action* skullcracker_defense(PlayerbotAI* botAI) { return new BrcSkullcrackerDefenseAction(botAI); }
      static Action* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamAction(botAI); }
+     static Action* leave_zealot(PlayerbotAI* botAI) { return new BrcLeaveZealotAction(botAI); }
      static Action* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankAction(botAI); }
-     static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 47d2acf7..d9fb1bf8 100644
+index b045da4b..8f1cd44c 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
 @@ -14,6 +14,7 @@
@@ -152,14 +152,14 @@ index 47d2acf7..d9fb1bf8 100644
  {
      Position to;
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
-index 5d2dbfc6..12101c46 100644
+index 2f0c860d..5d6c4b94 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.h
 +++ b/src/Ai/Dungeon/BRC/BRCActions.h
 @@ -53,6 +53,14 @@ public:
      bool Execute(Event event) override;
  };
  
-+// Patch 0111: a bot that cannot get out of The Skullcracker's reach uses what its class has, on itself or a member.
++// Patch 0115: a bot that cannot get out of The Skullcracker's reach uses what its class has, on itself or a member.
 +class BrcSkullcrackerDefenseAction : public Action
 +{
 +public:
@@ -172,7 +172,7 @@ index 5d2dbfc6..12101c46 100644
  public:
 diff --git a/src/Ai/Dungeon/BRC/BRCDefenses.h b/src/Ai/Dungeon/BRC/BRCDefenses.h
 new file mode 100644
-index 00000000..b7a450ad
+index 00000000..01370b86
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCDefenses.h
 @@ -0,0 +1,350 @@
@@ -198,7 +198,7 @@ index 00000000..b7a450ad
 +
 +#include "BRCRules.h"
 +
-+// Patch 0111: what a member uses against The Skullcracker when it cannot get out of its reach. The decisions that need
++// Patch 0115: what a member uses against The Skullcracker when it cannot get out of its reach. The decisions that need
 +// no game objects.
 +namespace BrcRules
 +{
@@ -527,7 +527,7 @@ index 00000000..b7a450ad
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
-index 2b679157..4a2acfd6 100644
+index 2b679157..c8f97925 100644
 --- a/src/Ai/Dungeon/BRC/BRCRules.h
 +++ b/src/Ai/Dungeon/BRC/BRCRules.h
 @@ -250,7 +250,8 @@ inline std::vector<char const*> ChainShots(std::uint8_t playerClass)
@@ -535,7 +535,7 @@ index 2b679157..4a2acfd6 100644
  // The boosts and trinkets that wait for a chain. Left out: Killing Spree (it jumps the rogue between targets, maybe into
  // the blow), Bladestorm (no target control), Army of the Dead (a channel instead of damage), Evocation and the
 -// warlocks' lasting pets.
-+// warlocks' lasting pets. And since patch 0111 Avenging Wrath: for 30 s the game then refuses the paladin Divine Shield,
++// warlocks' lasting pets. And since patch 0115 Avenging Wrath: for 30 s the game then refuses the paladin Divine Shield,
 +// Divine Protection and Hand of Protection, and the blow lands within 15 s of a chain.
  inline std::vector<char const*> const& ChainBurstNames()
  {
@@ -549,14 +549,14 @@ index 2b679157..4a2acfd6 100644
                                                      "empower rune weapon",
                                                      "hysteria",
 diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
-index de4bea58..b7b3c177 100644
+index de4bea58..5d60cc16 100644
 --- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
 @@ -75,6 +75,84 @@ public:
      }
  };
  
-+// Patch 0111. As he starts The Skullcracker it is planned when to cut the casts that keep a bot from using what it has.
++// Patch 0115. As he starts The Skullcracker it is planned when to cut the casts that keep a bot from using what it has.
 +// The blow itself (75428) is asked for before it is dealt, for what stayed unused, and after, for what became of whom.
 +class BrcSkullcrackerDefenseListenerScript : public AllSpellScript
 +{
@@ -608,7 +608,7 @@ index de4bea58..b7b3c177 100644
 +    }
 +};
 +
-+// Patch 0111. A bot's root drops: from here it is timed until it sets off. And one of his chains dies, which is what
++// Patch 0115. A bot's root drops: from here it is timed until it sets off. And one of his chains dies, which is what
 +// ends the roots. Apart from patch 0108's own listener, which asks for the same aura, since this one decides nothing.
 +class BrcFirstStepListenerScript : public UnitScript
 +{
@@ -646,7 +646,7 @@ index de4bea58..b7b3c177 100644
      new BrcEvolutionSpellListenerScript();
  }
 diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
-index 5d6fa379..edc0e218 100644
+index 9f5525ff..8010d777 100644
 --- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
 @@ -14,8 +14,11 @@
@@ -655,7 +655,7 @@ index 5d6fa379..edc0e218 100644
  {
 -    // Patch 0100: ahead of every action any strategy registers (PullStrategy's "pull end", the next, is at 107; the
 -    // escape priority test walks them all).
-+    // Patch 0111: ahead of the escape. It acts only for a bot that cannot run out in time.
++    // Patch 0115: ahead of the escape. It acts only for a bot that cannot run out in time.
 +    triggers.push_back(new TriggerNode("brc skullcracker defense",
 +                                       { NextAction("brc skullcracker defense", ACTION_EMERGENCY + 21) }));
 +    // Patch 0100: ahead of every other action any strategy registers (PullStrategy's "pull end", the next, is at 107;
@@ -664,7 +664,7 @@ index 5d6fa379..edc0e218 100644
          new TriggerNode("brc skullcracker", { NextAction("brc skullcracker run", ACTION_EMERGENCY + 20) }));
      triggers.push_back(new TriggerNode("brc obsidius shadow", { NextAction("brc obsidius shadow", ACTION_RAID + 3) }));
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
-index e274372f..9b9ca4c4 100644
+index dc3a08c9..1d12e71d 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
 @@ -17,6 +17,7 @@ public:
@@ -673,18 +673,18 @@ index e274372f..9b9ca4c4 100644
          creators["brc skullcracker"] = &CataDungeonBrcTriggerContext::skullcracker;
 +        creators["brc skullcracker defense"] = &CataDungeonBrcTriggerContext::skullcracker_defense;
          creators["brc corla beam"] = &CataDungeonBrcTriggerContext::corla_beam;
+         creators["brc leave zealot"] = &CataDungeonBrcTriggerContext::leave_zealot;
          creators["brc karsh tank"] = &CataDungeonBrcTriggerContext::karsh_tank;
-         creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
-@@ -29,6 +30,7 @@ public:
+@@ -30,6 +31,7 @@ public:
  private:
      static Trigger* chains_of_woe(PlayerbotAI* botAI) { return new BrcChainsOfWoeTrigger(botAI); }
      static Trigger* skullcracker(PlayerbotAI* botAI) { return new BrcSkullcrackerTrigger(botAI); }
 +    static Trigger* skullcracker_defense(PlayerbotAI* botAI) { return new BrcSkullcrackerDefenseTrigger(botAI); }
      static Trigger* corla_beam(PlayerbotAI* botAI) { return new BrcCorlaBeamTrigger(botAI); }
+     static Trigger* leave_zealot(PlayerbotAI* botAI) { return new BrcLeaveZealotTrigger(botAI); }
      static Trigger* karsh_tank(PlayerbotAI* botAI) { return new BrcKarshTankTrigger(botAI); }
-     static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 85d2b529..4dfd3f33 100644
+index f64c556a..21c7bad0 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -22,6 +22,7 @@
@@ -695,7 +695,7 @@ index 85d2b529..4dfd3f33 100644
  #include "SpellInfo.h"
  #include "SpellMgr.h"
  #include "Timer.h"
-@@ -595,19 +596,49 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
+@@ -651,19 +652,49 @@ BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)
      return escape;
  }
  
@@ -739,7 +739,7 @@ index 85d2b529..4dfd3f33 100644
             bot->GetExactDist2d(romogg) < SKULLCRACKER_SAFE;
  }
  
-+// Patch 0111: whether an immunity keeps the blow that is coming off the bot. It still runs once it decides, so its way
++// Patch 0115: whether an immunity keeps the blow that is coming off the bot. It still runs once it decides, so its way
 +// out is searched, but nothing cuts its cast or wakes it for that. The immunity itself took its root off.
 +bool ImmuneToThisBlow(Player* bot, Creature* romogg)
 +{
@@ -750,7 +750,7 @@ index 85d2b529..4dfd3f33 100644
  // The cast that keeps a bot from running, the one its AI's own request would cut: one still being prepared, else a
  // channel.
  std::optional<CurrentSpellTypes> CastOf(Player* bot)
-@@ -623,12 +654,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
+@@ -679,12 +710,23 @@ std::optional<CurrentSpellTypes> CastOf(Player* bot)
  
  void BrcSkullcrackerCastStarts(Creature* romogg)
  {
@@ -764,7 +764,7 @@ index 85d2b529..4dfd3f33 100644
 -        if (!player || !BrcSkullcrackerEscapeNow(player, romogg))
 +        if (!player)
 +            continue;
-+        // Patch 0111: past the limit on paths a bot waits for its search here too, as after its root drops.
++        // Patch 0115: past the limit on paths a bot waits for its search here too, as after its root drops.
 +        if (sPlayerbotAIConfig.BrcSkullcrackerKeepRunning &&
 +            !BrcRules::Escapes().MaySearch(player->GetGUID().GetRawValue(), caster, begun,
 +                                           GameTime::GetGameTimeMS().count()))
@@ -776,7 +776,7 @@ index 85d2b529..4dfd3f33 100644
              continue;
          // Its engine does not run while it casts, so its cast or channel is cut, heals included: a death costs more.
          // Cut here, a tick sooner than its AI would: this runs in Rom'ogg's cast, on his map's thread, which updates
-@@ -659,14 +701,14 @@ void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts)
+@@ -715,14 +757,14 @@ void BrcSkullcrackerWake(Player* bot, Creature* romogg, bool cuts)
      PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
      if (!sPlayerbotAIConfig.BrcSkullcrackerKeepRunning)
      {
@@ -793,7 +793,7 @@ index 85d2b529..4dfd3f33 100644
          return;
      std::optional<CurrentSpellTypes> const cast = CastOf(bot);
      if (searches && (cuts || !cast))
-@@ -757,3 +799,411 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
+@@ -813,3 +855,411 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving)
                   caster.instance, bot->GetGUID().GetCounter(), cast, order, bot->GetExactDist2d(romogg),
                   moving ? 1 : 0, casting);
  }
@@ -1206,17 +1206,18 @@ index 85d2b529..4dfd3f33 100644
 +    }
 +}
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index f701607c..072045df 100644
+index edb5cf19..d3faa772 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
-@@ -7,12 +7,14 @@
+@@ -7,6 +7,7 @@
  #ifndef PLAYERBOTS_BRCTRIGGERS_H
  #define PLAYERBOTS_BRCTRIGGERS_H
  
 +#include "BRCDefenses.h"
  #include "BRCRules.h"
+ #include "BRCBeautySpread.h"
  #include "Position.h"
- #include "Trigger.h"
+@@ -14,6 +15,7 @@
  
  class Creature;
  class Player;
@@ -1224,7 +1225,7 @@ index f701607c..072045df 100644
  class Unit;
  
  // Blackrock Caverns (map 645), ported from Cataclysm. Its scripts are mod-leeroy's.
-@@ -24,6 +26,7 @@ enum BlackrockCavernsIds : uint32
+@@ -25,6 +27,7 @@ enum BlackrockCavernsIds : uint32
      NPC_CHAINS_OF_WOE                   = 40447,
      SPELL_CHAINS_OF_WOE_CHANNEL         = 75441,  // the chain's own, cast as it comes up
      SPELL_THE_SKULLCRACKER              = 75543,
@@ -1232,11 +1233,11 @@ index f701607c..072045df 100644
  
      NPC_CORLA_HERALD_OF_TWILIGHT        = 39679,
      NPC_TWILIGHT_ZEALOT                 = 50284,
-@@ -90,6 +93,47 @@ bool BrcSkullcrackerRunAgain(Player* bot, Creature* romogg, Position const* to);
- // Patch 0108. An order to run was given: counted for the cast, and logged from the second on. moving: whether the bot
- // moved when it was given.
- void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
-+// Patch 0111. What the bot uses against The Skullcracker, on whom, and which way it faces for a leap. Spell 0: none.
+@@ -94,6 +97,47 @@ void BrcSkullcrackerRunOrdered(Player* bot, Creature* romogg, bool moving);
+ // Patch 0112. Corla: the unit is one of her zealots that still kneels, going by the entry it has now, and the switch is
+ // on. Such a zealot takes 1% of any damage and fights nobody.
+ bool BrcOnKneelingZealot(Player* bot, Unit* target);
++// Patch 0115. What the bot uses against The Skullcracker, on whom, and which way it faces for a leap. Spell 0: none.
 +// How far out the target is and whether it is rooted are read here: an immunity takes the root off as it lands.
 +struct BrcDefensePlan
 +{
@@ -1280,7 +1281,7 @@ index f701607c..072045df 100644
  // Corla: where the bot must walk for her beams, if anywhere: to the post it holds or relieves, or out of a beam.
  bool BrcBeamMove(Player* bot, Position& to);
  // Corla: the bot holds or relieves a beam post, is near it, and must stay there.
-@@ -127,6 +171,13 @@ public:
+@@ -135,6 +179,13 @@ public:
      bool IsActive() override;
  };
  
@@ -1295,25 +1296,25 @@ index f701607c..072045df 100644
  {
  public:
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index 50c145c4..5e72783c 100644
+index 3eb849dd..bbd38476 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
-@@ -322,6 +322,7 @@ bool PlayerbotAIConfig::Initialize()
-     TocWormSupport = sConfigMgr->GetOption<bool>("Playerbots.TocWormSupport", true);
+@@ -327,6 +327,7 @@ bool PlayerbotAIConfig::Initialize()
      BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
      BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerQuickestWay", true);
+     BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>("Playerbots.BrcSpareKneelingZealots", true);
 +    BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerDefenses", true);
      RaidVehicleSupport = sConfigMgr->GetOption<bool>("Playerbots.RaidVehicleSupport", false);
      LichKingMechanics = sConfigMgr->GetOption<bool>("Playerbots.LichKingMechanics", false);
  
 diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
-index e372573b..26ff40fa 100644
+index ceeaeac5..f8ca8470 100644
 --- a/src/PlayerbotAIConfig.h
 +++ b/src/PlayerbotAIConfig.h
-@@ -115,6 +115,7 @@ public:
-     bool TocWormSupport;
+@@ -117,6 +117,7 @@ public:
      bool BrcSkullcrackerKeepRunning;
      bool BrcSkullcrackerQuickestWay;
+     bool BrcSpareKneelingZealots;
 +    bool BrcSkullcrackerDefenses;
      bool RaidVehicleSupport;
      bool LichKingMechanics;

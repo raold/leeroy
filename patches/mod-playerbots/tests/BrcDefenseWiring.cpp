@@ -1,4 +1,4 @@
-// Patch 0111: what a member uses against Rom'ogg's The Skullcracker when it cannot get out of its reach. The real
+// Patch 0115: what a member uses against Rom'ogg's The Skullcracker when it cannot get out of its reach. The real
 // functions (BRCTriggers.cpp, BRCActions.cpp, BRCScripts.cpp) are compiled against fake game objects, as the escape's
 // wiring test does. The spells carry what the client's Spell.dbc gives each (read on 2026-12-25). Every case is read
 // before the program fails.
@@ -858,7 +858,7 @@ SpellEffectInfo Aura(uint32 aura, int32 misc, int32 value, uint32 target = TARGE
     return { SPELL_EFFECT_APPLY_AURA, aura, misc, value - 1, { target }, 1 };
 }
 
-// Spell.dbc's rows, as far as 0111 reads them.
+// Spell.dbc's rows, as far as 0115 reads them.
 void TeachTheClient()
 {
     auto const add = [](uint32 id, std::vector<SpellEffectInfo> effects, uint32 recovery, int32 duration, float range)

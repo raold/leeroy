@@ -1,4 +1,4 @@
-// Patch 0111: what a member uses against Rom'ogg's The Skullcracker when it cannot get out of its reach. The rules that
+// Patch 0115: what a member uses against Rom'ogg's The Skullcracker when it cannot get out of its reach. The rules that
 // need no game objects: who is hit, when a bot acts, for whom, and with what. Every case is read before the program
 // fails.
 #include <cmath>

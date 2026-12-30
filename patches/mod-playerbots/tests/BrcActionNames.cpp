@@ -224,6 +224,11 @@ int main()
                            R"re(\s*ACTION_RAID \+ 1\))re");
     check(std::regex_search(strategy, burst), "the strategy fires \"brc chain burst\" just below the chain's attack");
 
+    // Patch 0112: a bot leaves a kneeling zealot after its walk to a beam post and before any stock pick of a target.
+    std::regex const zealot(R"re(TriggerNode\(\s*"brc leave zealot"\s*,\s*\{\s*NextAction\(\s*"brc leave zealot"\s*,)re"
+                            R"re(\s*ACTION_RAID\)\s*\}\))re");
+    check(std::regex_search(strategy, zealot), "the strategy fires \"brc leave zealot\" just below the beam posts");
+
     // Patch 0105: both ends of the beam's cast rule are registered: the listener that cuts one, and the multiplier that
     // holds the next.
     std::ifstream scriptsFile(brc / "BRCScripts.cpp");
@@ -237,7 +242,7 @@ int main()
     };
     check(registered("BrcEvolutionSpellListenerScript"),
           "the listener that cuts casts in Corla's beams is registered");
-    // Patch 0111: without these two no cast is cut for a defense, and its lines are never written.
+    // Patch 0115: without these two no cast is cut for a defense, and its lines are never written.
     check(registered("BrcSkullcrackerDefenseListenerScript"), "the listener on The Skullcracker's blow is registered");
     check(registered("BrcFirstStepListenerScript"), "the listener that times a bot's first step is registered");
     check(strategy.find("multipliers.push_back(new BrcBeamCastMultiplier(botAI));") != std::string::npos,

@@ -1,4 +1,4 @@
-// Patch 0100: The Skullcracker's escape comes ahead of every other action. Since patch 0111 one comes ahead of it: what
+// Patch 0100: The Skullcracker's escape comes ahead of every other action. Since patch 0115 one comes ahead of it: what
 // a bot uses when it cannot run out in time. Every priority any strategy registers
 // (`NextAction("name", priority)` anywhere in the applied module's source, a superset of what a Blackrock Caverns bot
 // carries) is evaluated, and the escape's must be the highest. An expression it cannot evaluate fails the test, so an
@@ -182,7 +182,7 @@ int main()
                                 ") outranks every other action; \"" + highestName + "\" is at " +
                                 std::to_string(highest));
     check(defenses == 1 && defense > escape,
-          "patch 0111: what a bot uses when it cannot run out in time is registered once, ahead of the escape");
+          "patch 0115: what a bot uses when it cannot run out in time is registered once, ahead of the escape");
 
     std::cout << "brc escape priority: ok (" << read << " priorities, the escape at " << escape << ", next \""
               << highestName << "\" at " << highest << ")\n";
