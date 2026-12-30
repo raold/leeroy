@@ -2389,7 +2389,8 @@ class SessionTest(unittest.TestCase):
 
     def test_a_world_that_exits_while_it_starts_is_listed_and_no_reason_is_asked(self):
         def exits(*_, **__):
-            self.log("Server.log", "Could not connect to the world database.")
+            for name in ("Server.log", "Errors.log", "DungeonClear.log"):
+                self.log(name, "Could not connect to the world database.")
             raise sets.world.StartExited("worldserver exited during start")
         with patch.object(sets.world, "start", exits):
             report = self.diag(only=("karsh",))
