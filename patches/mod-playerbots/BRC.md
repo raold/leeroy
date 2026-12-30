@@ -60,10 +60,15 @@ mana and with everybody at 85% health. Now a healer that `BrcChainToKill` sends 
   back in, which costs a turn and 13% of its base mana. So it stays in the tree once the chain is at 25% or less. A
   druid with the `blanketing` strategy is left to stock.
 - **A cast it began is cut** when somebody is hurt and the group is attacked or somebody is below 70%, and the healer
-  decides at once: a bot decides nothing during a cast. Stock's own casts are left alone. The core tells of a hit before
-  it takes the health, so the hit that takes somebody below 70% shows at the next one, or at the healer's next turn.
+  decides in its next update: a bot decides nothing during a cast. Stock's own casts are left alone. The core tells of a
+  hit before it takes the health, so the hit that takes somebody below 70% shows at the next one, or at the healer's
+  next turn. When the chain dies during a cast, stock cuts it at the healer's next turn and waits once more: up to 1.4 s
+  without a heal, which is left as it is.
 
-It applied in 61 of 139 recorded chains (44%); in the others mobs were on the group. A world has yet to run it.
+**How often it will act:** on about 28% of the chains, carried over from one batch. No other mob was on the group in
+about 61 of 139 recorded chains (44%, an estimate). The healer was alive in 51 of these at most, and it needs the mana,
+too: in the one batch that logs both, the rule would have acted in 8 of 21 chains, and in 4 of those 8 stock's rule hit
+already. Read it from the line below, not from the mobs alone. No world has run it yet.
 
 At each blow one line per healer goes to `Playerbots.log`, with the switch off too:
 `brc_chain_healer instance bot cast hits own cut looks attacked heal_first low_mana in_tree mana mana_end low`.

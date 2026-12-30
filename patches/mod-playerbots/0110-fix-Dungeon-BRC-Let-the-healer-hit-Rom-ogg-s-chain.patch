@@ -1,6 +1,6 @@
-From 47a1ad45c779f2a9846579ae59472fb66a498dc6 Mon Sep 17 00:00:00 2001
+From cff031dbd505a086fa4b36ef590209c0d46bd590 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:15:17 -0500
+Date: Wed, 30 Dec 2026 13:51:55 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Let the healer hit Rom'ogg's chain
 
 Rom'ogg's chain roots the group until it is dead, and whoever is still
@@ -22,7 +22,10 @@ once the chain is at 25% or less.
 
 A bot decides nothing during a cast. So when somebody is hurt, a cast that
 this rule began is cut if the group is attacked or somebody is low, and
-the healer decides at once. Stock's own casts are left alone.
+the healer decides in its next update. Stock's own casts are left alone.
+
+Expect it on about 28% of the chains: in the one recorded batch that logs
+health and mana it would have acted in 8 of 21.
 
 brc_chain_healer logs for each healer at each blow how often it hit the
 chain and what kept it from it, with the switch off as well.
@@ -30,15 +33,15 @@ Playerbots.BrcChainHealer = 0 leaves it to stock's rule.
 ---
  conf/playerbots.conf.dist                |   5 +
  src/Ai/Dungeon/BRC/BRCActionContext.h    |   3 +
- src/Ai/Dungeon/BRC/BRCChainHealer.cpp    | 187 +++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCChainHealer.cpp    | 190 +++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCChainHealer.h      |  32 ++++
- src/Ai/Dungeon/BRC/BRCChainHealerRules.h | 187 +++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCChainHealerRules.h | 188 ++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCScripts.cpp        |   2 +
  src/Ai/Dungeon/BRC/BRCStrategy.cpp       |   4 +
  src/Ai/Dungeon/BRC/BRCTriggerContext.h   |   3 +
  src/PlayerbotAIConfig.cpp                |   1 +
  src/PlayerbotAIConfig.h                  |   1 +
- 10 files changed, 425 insertions(+)
+ 10 files changed, 429 insertions(+)
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.cpp
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.h
  create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealerRules.h
@@ -89,10 +92,10 @@ index 946ef683..4644ae88 100644
  };
 diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.cpp b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
 new file mode 100644
-index 00000000..d9eddafb
+index 00000000..bdf07001
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,190 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -173,7 +176,10 @@ index 00000000..d9eddafb
 +        if ((does == BrcRules::ChainHealer::Attacked || does == BrcRules::ChainHealer::HealsFirst) &&
 +            BrcRules::ChainHealers().Cuts(healer->GetGUID().GetRawValue()))
 +        {
-+            botAI->RequestSpellInterrupt();
++            // Not its AI's own request to cut the cast: that one makes the bot wait again afterwards. This runs inside
++            // a hit, where the core cuts casts as well (Unit::DealDamage). A cast still being prepared holds no aura
++            // that would come off with it.
++            healer->InterruptSpell(CURRENT_GENERIC_SPELL);
 +            botAI->SetNextCheckDelay(0);
 +        }
 +    }
@@ -320,10 +326,10 @@ index 00000000..b1c3ff0e
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCChainHealerRules.h b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
 new file mode 100644
-index 00000000..aa37bbed
+index 00000000..e1c0e0fa
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -351,8 +357,9 @@ index 00000000..aa37bbed
 +// than half of the chains.
 +namespace BrcRules
 +{
-+// Below this, for anybody living, healing goes first. With nobody attacking, nobody lost more than 14 points of health
-+// in 4.3 s, which leaves 56%: above 0098's guard, and the healer needs less than that to get a heal out.
++// Below this, for anybody living, healing goes first. With nobody attacking, nobody lost more than 15 points of health
++// within a second in the 21 chains of the last batch, the only one that logs health. That leaves 55%: above 0098's
++// guard.
 +constexpr int CHAIN_HEALER_HEALTH = 70;
 +// Below this it keeps its mana for the heals after the blow. A chain costs it 4 to 10 points.
 +constexpr int CHAIN_HEALER_MANA = 25;
