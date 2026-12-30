@@ -1,6 +1,6 @@
-From 2f083a5bbdd244d76ed6ad346e05447627246e86 Mon Sep 17 00:00:00 2001
+From 98d9028b6e9a43a4f05878ab6fcad5a96c671976 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 17:39:09 -0500
+Date: Wed, 30 Dec 2026 16:50:23 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Kill Ozumat's sappers together, without
  the tank
 
@@ -18,10 +18,10 @@ tries by five bots it never ended.
 ---
  src/Ai/Dungeon/TOTT/TOTTActions.cpp     |  2 +-
  src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  3 ++-
- src/Ai/Dungeon/TOTT/TOTTRules.h         |  7 +++++++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 23 ++++++++++++++---------
- src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  8 ++++----
- 5 files changed, 28 insertions(+), 15 deletions(-)
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 18 ++++++++++-----
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 29 +++++++++++++++----------
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  8 +++----
+ 5 files changed, 38 insertions(+), 22 deletions(-)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 index 95852d3a..105889c3 100644
@@ -37,7 +37,7 @@ index 95852d3a..105889c3 100644
  
  bool TottTakeElevatorAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
-index 30318f21..689a37a3 100644
+index 30318f21..66d73b6d 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 @@ -63,7 +63,8 @@ float TottPositionMultiplier::GetValue(Action* action)
@@ -46,12 +46,12 @@ index 30318f21..689a37a3 100644
          return 1.0f;
 -    if (TottInHazard(bot) || TottInMagmaSplash(bot) || TottHoldsByNeptulon(bot) || TottTakesElevator(bot))
 +    if (TottInHazard(bot) || TottInMagmaSplash(bot) || TottTakesElevator(bot) ||
-+        TottHoldsByNeptulon(bot, false))
++        TottHoldsByNeptulon(bot, AI_VALUE_REF(GuidVector, "attackers").empty()))
          return 0.0f;
      return 1.0f;
  }
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
-index 065e0bcf..2db14afa 100644
+index 065e0bcf..ef8e7cb3 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTRules.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
 @@ -46,6 +46,7 @@ enum ThroneOfTheTidesIds : std::uint32_t
@@ -62,21 +62,59 @@ index 065e0bcf..2db14afa 100644
      NPC_OZUMAT_FACELESS_SAPPER = 44752,
      NPC_OZUMAT_BLIGHT_BEAST = 44841,
      NPC_OZUMAT_BLIGHT = 44801,       // phase 2
-@@ -335,6 +336,12 @@ inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNep
+@@ -288,8 +289,8 @@ inline bool MayHitGhursha(bool absorbUp, std::uint32_t schoolMask)
+ // R8: the others fight an enslaved member until the charm ends. PartyMemberToHeal already skips a charmed member.
+ inline bool AttacksEnslaved(bool isHealer, bool charmed) { return !isHealer && charmed; }
+ 
+-// I3: whose target a bot takes. Healers heal. The tank holds the adds that hit people while the others follow R2's
+-// and R9's kill orders; R8, R10 and R11 give the tank its target too.
++// I3: whose target a bot takes. Healers heal. The tank holds the adds that hit people while the others follow R2's,
++// R9's and R10's kill orders; R8 and R11 give the tank its target too.
+ enum class TargetRule
+ {
+     Enslaved,
+@@ -303,7 +304,7 @@ inline bool Follows(TargetRule rule, bool isTank, bool isHealer)
+ {
+     if (isHealer)
+         return false;
+-    return !isTank || (rule != TargetRule::NazjarAdds && rule != TargetRule::Invaders);
++    return !isTank || rule == TargetRule::Enslaved || rule == TargetRule::Ozumat;
+ }
+ 
+ enum class OzumatPhase
+@@ -320,7 +321,8 @@ inline OzumatPhase PhaseOf(bool ozumatThere, bool selectable)
+     return selectable ? OzumatPhase::Three : OzumatPhase::Two;
+ }
+ 
+-// R9-R11: the order targets fall in, lowest first; -1 for one the phase leaves to the usual choice.
++// R9-R11: the order targets fall in, lowest first; -1 for one the phase leaves to the usual choice. In phase 2 those
++// are the Blight Beasts: they come without end while a sapper lives, so killing them gains nothing.
+ inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNeptulon)
+ {
+     switch (phase)
+@@ -328,13 +330,19 @@ inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNep
+         case OzumatPhase::One:
+             return entry == NPC_OZUMAT_DEEP_MURLOC_INVADER && yardsFromNeptulon <= INVADER_REACH ? 0 : -1;
+         case OzumatPhase::Two:
+-            return entry == NPC_OZUMAT_FACELESS_SAPPER ? 0 : entry == NPC_OZUMAT_BLIGHT_BEAST ? 1 : -1;
++            return entry == NPC_OZUMAT_VICIOUS_MINDLASHER ? 0 : entry == NPC_OZUMAT_FACELESS_SAPPER ? 1 : -1;
+         case OzumatPhase::Three:
+             return entry == NPC_OZUMAT ? 0 : -1;
+     }
      return -1;
  }
  
 +// R10: a tank with nobody to hold in phase 2 waits by Neptulon. The sappers hold nobody but him and fight nobody.
-+inline bool TankWaitsByNeptulon(OzumatPhase /*phase*/, bool /*isTank*/, bool /*nobodyToHold*/)
++inline bool TankWaitsByNeptulon(OzumatPhase phase, bool isTank, bool nobodyToHold)
 +{
-+    return false;
++    return phase == OzumatPhase::Two && isTank && nobodyToHold;
 +}
 +
  inline bool KeepsByNeptulon(Point bot, Point neptulon) { return Distance(bot, neptulon) <= NEPTULON_HOLD; }
  
  // Where a bot that strayed walks back to: NEPTULON_RETURN from him, on the side it is on.
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-index bfbc04e1..6e20353d 100644
+index bfbc04e1..28da9fbe 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 @@ -108,9 +108,10 @@ bool Attackable(Player* bot, Unit* unit)
@@ -88,11 +126,31 @@ index bfbc04e1..6e20353d 100644
  template <class Rank>
 -Unit* Ranked(Player* bot, WorldObject* center, std::initializer_list<uint32> entries, float range, Rank rank)
 +Unit* Ranked(Player* bot, WorldObject* center, std::initializer_list<uint32> entries, float range, Rank rank,
-+             bool /*shared*/ = false)
++             bool shared = false)
  {
      Unit* best = nullptr;
      int bestRank = 0;
-@@ -411,25 +412,29 @@ Unit* TottForcedTarget(Player* bot)
+@@ -125,7 +126,8 @@ Unit* Ranked(Player* bot, WorldObject* center, std::initializer_list<uint32> ent
+             if (order < 0 || !Attackable(bot, creature))
+                 continue;
+             float const distance = bot->GetExactDist(creature);
+-            if (!best || order < bestRank || (order == bestRank && distance < bestDistance))
++            bool const before = best && (shared ? creature->GetGUID() < best->GetGUID() : distance < bestDistance);
++            if (!best || order < bestRank || (order == bestRank && before))
+             {
+                 best = creature;
+                 bestRank = order;
+@@ -400,7 +402,8 @@ Unit* TottForcedTarget(Player* bot)
+             if (!TottRules::Follows(TottRules::TargetRule::Sappers, tank, healer))
+                 return nullptr;
+             // The sappers never enter combat, so no attacker list holds them.
+-            return Ranked(bot, neptulon, {NPC_OZUMAT_FACELESS_SAPPER, NPC_OZUMAT_BLIGHT_BEAST}, TARGET_RANGE, rank);
++            return Ranked(bot, neptulon, {NPC_OZUMAT_VICIOUS_MINDLASHER, NPC_OZUMAT_FACELESS_SAPPER}, TARGET_RANGE,
++                          rank, true);
+         case TottRules::OzumatPhase::Three:
+             if (!TottRules::Follows(TottRules::TargetRule::Ozumat, tank, healer))
+                 return nullptr;
+@@ -411,25 +414,29 @@ Unit* TottForcedTarget(Player* bot)
      return nullptr;
  }
  
@@ -128,7 +186,7 @@ index bfbc04e1..6e20353d 100644
      {
          spots = TottRules::SpotsTowardOzumat(by, PointOf(ozumat));
          // On one of them already, measured on the ground (m3): it stays, whatever it reaches from there.
-@@ -582,7 +587,7 @@ bool TottForcedTargetTrigger::IsActive()
+@@ -582,7 +589,7 @@ bool TottForcedTargetTrigger::IsActive()
  bool TottNeptulonTrigger::IsActive()
  {
      Position to;
