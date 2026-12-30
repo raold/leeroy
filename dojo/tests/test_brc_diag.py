@@ -2453,6 +2453,29 @@ class SessionTest(unittest.TestCase):
                          [("after Karsh seed 2", None, None)])
         self.assertIn("the world ended by itself after Karsh seed 2", report.get("error", ""))
 
+    def test_a_hold_excuses_no_end_after_a_try_that_left_no_record(self):
+        self.realm.plays = {("brc-karsh", 2): "norecord"}
+        self.dies_as_asked(2)
+        self.named_late("tp-2", 2)
+        report = self.diag(only=("karsh",))
+        self.assertEqual([(end["when"], end["plan"], end.get("reason")) for end in report["world_ended"]],
+                         [("after Karsh seed 2", None, None)])
+
+    def test_a_hold_excuses_no_end_of_a_plan_with_a_record_whose_launch_nobody_saw(self):
+        """The runner knows the plan by name, but it is among neither its runs nor its faults yet."""
+        def stopped(*_, on_start, **__):
+            on_start("tp-9")
+            with (self.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record("tp-9", instance=1)) + "\n")
+            self.running = False
+            raise sets.world.WorldError("no answer")
+        self.named_late("tp-9", 1)
+        with patch.object(sets, "run_one", side_effect=stopped):
+            report = self.diag(only=("karsh",))
+        self.assertEqual([(end["when"], end["plan"], end.get("reason")) for end in report["world_ended"]],
+                         [("after Karsh seed 1", None, None)])
+        self.assertRegex(report["error"], "^the world ended by itself after Karsh seed 1; .*no answer")
+
     def cut_off(self, plans, error=KeyboardInterrupt, gone=True):
         """The runner is cut off in its wait under that many plans, its world gone by then or not. Its folder, and the
         report it leaves."""

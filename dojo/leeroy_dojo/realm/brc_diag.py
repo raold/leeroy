@@ -1668,7 +1668,6 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     except sets.VoidsUnread as error:
         report.update(error=str(error), paused=None)
         if sessions.up and not world.running(layout):  # the file says nothing of that
-            keep_count()
             end = sessions.note_end(where("at {}")[0])
             report["error"] = f"{sets._ended_text(end)} ({error})"
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
