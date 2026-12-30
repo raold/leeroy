@@ -1753,13 +1753,13 @@ A stimulus that ends so twice in a row on one build is not run a third time (PM,
 a way to repeat a stimulus until it passes: `realm <key>-stim` refuses while the last two runs that began the same
 stimulus (a quick kill's boss included, and a run's second restart apart from its first) both ended it on a fault with
 no line for its gate, and names both. One cut off by a crash or a lost connection has no reading either (`cut off in
-<state>`). A void stimulus or a run with a `guard-void.json` counts neither way, and other commits are another build.
-Only a person lets one more run go, with an `again.json` in the folder of the build's newest stimulus run that names the
-two runs, the earlier first (`runs`), the `reason` and who says so (`by`). The next run uses it up, a held one too. The
-file names one pair of runs, so when two stimuli are stopped over different pairs, no file serves both: only a build of
-new commits does. A run whose `report.json` and `progress.json` are there but can both not be read may hide a fault:
-nothing starts over it until a person has cleared it in its `cleared.json`, the same word the sets take (`run`,
-`reason`, `by`).
+<state>`). A stimulus whose runner is killed hard leaves no reading and doesn't count; one ended by Ctrl+C does. A void
+stimulus or a run with a `guard-void.json` counts neither way, and other commits are another build. Only a person lets
+one more run go, with an `again.json` in the folder of the build's newest stimulus run that names the two runs, the
+earlier first (`runs`), the `reason` and who says so (`by`). The next run uses it up, a held one too. The file names one
+pair of runs, so when two stimuli are stopped over different pairs, no file serves both: only a build of new commits
+does. A run whose `report.json` and `progress.json` are there but can both not be read may hide a fault: nothing starts
+over it until a person has cleared it in its `cleared.json`, the same word the sets take (`run`, `reason`, `by`).
 
 A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon used before the Vortex Pinnacle:
 
@@ -1801,6 +1801,16 @@ What the stimuli build on:
   to read after it, and a reset that did not complete in 45 s (Obsidius gone at his evade, back, and in no fight) ends
   `obsidius_not_back` with a failing line, since the second pull would read the first fight; the second pull's and
   restart's readings are lines engaged or not.
+  The fixture is healed while it waits to pull. One found dead before its pull was read ends the stimulus as
+  `fixture_died by=<entry> spell=<id> at_ms=<ms>` with no line, unless the killer says more: Obsidius himself reads as
+  his fight begun (`engaged=1`; before the wipe, as the wipe itself), and one of his wardens (40017), after the wipe or
+  the restart and with Obsidius not attackable, then or at this round's reading, as him locked again (both 0). A
+  shadow's kill (40817) says nothing: Obsidius brings them into his fight, but nothing brings him into theirs.
+  Once he was read with `attackable` false after the wipe or the restart, G8 has failed, and every later ending writes
+  the failing line (both 0) beside its failure, a timeout, an abort and a stranger's kill too. Wardens who are back
+  after the restart can leave no staging spot at all: `no_stage_spot` then writes that line too if one of them lives
+  (`wardens_alive`) or he is dead. Whether he is immune isn't asked there, since the fixture still stands at the
+  entrance and he frees himself only a second after his grid is active. With no warden left it is the setup's fault.
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
@@ -1827,6 +1837,13 @@ What the stimuli build on:
     she stands about 50 yd from a grid line;
   - Lucky is a watcher: he wanders 5 yd about his post, and his aggro range plus the 8 yd margin keeps the fixture
     quiet until the pull, which is why the rings reach 40 yd.
+
+  A fixture found dead before the pull was read ends `fixture_died` as above, with no line; from the first pull on, a
+  kill by Lucky (40008), whom the stimulus sends, reads as that pull answered. Once Beauty (39700) was seen in, from the
+  first pull on, or killed the fixture herself, every ending writes the failing line (`beauty_out=0`) beside its
+  failure, a timeout, an abort and a death by anybody too, so that C8's fail never reads as no data. The 10 s after the
+  second pull need him alive, or she has nobody to join against: he is healed at each look, and dead before their end,
+  by Lucky at the second pull too, he ends `fixture_died`, with a line only if she was in.
 
   The first pull ends with the fixture killed, Lucky goes home, the fixture
   is revived there and pulls again. Beauty must not join at any time across both pulls and the 10 s after; the line
@@ -2087,6 +2104,39 @@ A mob that is already fighting gives no second `join`; one that left and comes b
 `join`. A fight still on as the run closes has no last line. A spell on its way begins no fight before it hits. Bosses
 get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
 (Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
+
+Seven more lines say what Ozumat's fight did to the party, in a lost pull as in a won one, and one what is left of the
+hall before Ghur'sha. No judge reads what they say, and they have hooks of their own (`DojoTottWatch.cpp`). But that one
+stands there tells that the run got to Ozumat, or to Ghur'sha, so no late bar leaves that run out. Each begins
+`instance= pull=`; `ms` is into the pull, which begins and ends with the reading, one a second, that finds it on or over.
+
+- `dojo_tott_hurt phase= player= from= spell= hits= damage= hit_max=`, as the pull ends: what one member took from one
+  source in one phase (2 from Ozumat's arrival, 3 once he can be attacked). `from` is the attacker's creature entry, 0
+  for a player or nobody. `spell=0` is melee, `na` damage the core named no spell for. `damage` is the health it cost,
+  so a killing blow counts up to the health left; `hit_max` is the hardest hit in full.
+- `dojo_tott_dealt phase= player= to= hits= damage= hit_max=`, as the pull ends: the same for what a member, pets and
+  totems included, dealt to one kind of creature, by its entry.
+- `dojo_tott_pace player= s= moving= idle=`, as the pull ends: of the `s` readings, one a second, that found that member
+  alive in phase 2, those on the move and those after an idle second, in which they neither swung nor cast nor waited
+  for the global cooldown or, at a target in reach, for their next swing. A tick of an earlier spell, a proc and a
+  pet's swing count as nothing done, and so does a hunter's time between two auto shots. Phase 2 has some 12 s with no
+  Sapper to hit (before they come, and after the last one dies), and they count too. So do a priest's as the Spirit of
+  Redemption, and those of a player whose far teleport is still open.
+- `dojo_tott_death phase= player= ms=`: that member died, as it comes. One who was raised can die again. A priest
+  gets it with the blow, not as their Spirit of Redemption ends.
+- `dojo_tott_sapper sapper= event= pct= ms=`: a Faceless Sapper `died`, as it comes; or a living one's health, `alive`,
+  every 10 s and as the pull ends.
+- `dojo_tott_beast beast= event= after= alive= ms=`: a Blight Beast `comes`, `turns` to somebody else, `died`, or is
+  `gone` without dying. `after` is the player it is after, `pet` a member's pet, totem or guardian, `npc` any other
+  creature, `na` nobody; `alive` the Beasts alive then. Those that go with a wipe give no line. A kill despawns them 3 s
+  before the pull is over, so each living one is `gone` then.
+- `dojo_tott_puddle player= s=`, as the pull ends: the readings, one a second, that found that member in a phase 2
+  Blight of Ozumat, by a hit at most 0.6 s old. A Blight hits every half second, and what it leaves stays 6 s on whoever
+  walks out, so the aura alone wouldn't tell.
+- `dojo_tott_hall alive= dead= absent= living=`, as Ghur'sha's pull begins: the hall's ten mobs before him, with the
+  living ones' spawn ids. `dead` counts those seen to die since the map was made and not alive again; their bodies are
+  gone minutes later. All others are `absent`: not in the world, or a body nobody saw die. So the hall is cleared only
+  with `dead=10 absent=0`.
 
 ### Throne of the Tides gate: the stimuli
 

@@ -4,10 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -69,6 +72,7 @@ struct ObjectGuid
 {
     uint64 raw = 0;
     uint64 GetRawValue() const { return raw; }
+    uint64 GetCounter() const { return raw; }
 };
 struct Aura
 {
@@ -181,9 +185,15 @@ struct Map
     using PlayerList = std::vector<MapReference>;
     PlayerList players;
     bool walled = false;  // no step ends where it was meant to
+    bool ramp = false;    // patch 0118: from above the ramp's foot no straight line reaches the west post's side
     PlayerList const& GetPlayers() const { return players; }
     bool CheckCollisionAndGetValidCoords(Unit const*, float fromX, float fromY, float, float& x, float& y, float&) const
     {
+        if (ramp && fromY < 956.8f && x < 575.0f)
+        {
+            x = fromX - 0.5f;
+            y = fromY + 0.5f;
+        }
         if (walled)
         {
             x = fromX;
@@ -258,6 +268,126 @@ private:
     Player* bot;
 };
 #include "BrcBeamCastMultiplier.inc"
+
+// Patch 0118: the walk itself. The navmesh answers as a case asks, and what the bot is ordered to is kept.
+struct
+{
+    bool BrcBeamPath = true;
+} sPlayerbotAIConfig;
+namespace G3D
+{
+struct Vector3
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+}  // namespace G3D
+enum PathType : uint32
+{
+    PATHFIND_NORMAL = 0x01,
+    PATHFIND_SHORTCUT = 0x02,
+    PATHFIND_INCOMPLETE = 0x04,
+    PATHFIND_NOPATH = 0x08,
+    PATHFIND_NOT_USING_PATH = 0x10,
+    PATHFIND_SHORT = 0x20
+};
+struct Way
+{
+    uint32 type = PATHFIND_NORMAL;
+    G3D::Vector3 end;
+    std::vector<G3D::Vector3> points;
+    float length = 0.0f;
+};
+std::function<std::optional<Way>(G3D::Vector3 const& to)> navmesh;  // none: the generator refuses
+int paths = 0;
+class PathGenerator
+{
+public:
+    explicit PathGenerator(Player const* /*owner*/) {}
+    void Clear() { way = Way(); }
+    bool CalculatePath(float x, float y, float z, bool /*forceDest*/ = false)
+    {
+        ++paths;
+        std::optional<Way> const made = navmesh({ x, y, z });
+        if (made)
+            way = *made;
+        return made.has_value();
+    }
+    PathType GetPathType() const { return PathType(way.type); }
+    G3D::Vector3 const& GetActualEndPosition() const { return way.end; }
+    std::vector<G3D::Vector3> const& GetPath() const { return way.points; }
+    float getPathLength() const { return way.length; }
+
+private:
+    Way way;
+};
+// The real one is compiled in BrcEscapeWiring.cpp. Here lava is what lies below her floor.
+bool InLavaOrSlime(Player* /*bot*/, G3D::Vector3 const& point) { return point.z < 150.0f; }
+
+std::vector<std::string> logged;
+template <class... Args>
+void Say(std::string const& text, Args const&... args)
+{
+    std::ostringstream line;
+    line << text;
+    ((line << " | " << args), ...);
+    logged.push_back(line.str());
+}
+#define LOG_INFO(channel, ...) Say(__VA_ARGS__)
+
+struct Event
+{
+};
+enum class MovementPriority
+{
+    MOVEMENT_NORMAL,
+    MOVEMENT_COMBAT,
+    MOVEMENT_FORCED
+};
+std::vector<Position> orders;
+// Why playerbots refuses an order: the same one was given within 5 s, the bot can't move, an earlier order still runs,
+// or something it doesn't say (a module keeps the bot out of a mechanic).
+struct
+{
+    bool again = false;
+    bool held = false;
+    bool earlier = false;
+    bool kept = false;
+} busy;
+class BrcMovementAction : public Action
+{
+public:
+    explicit BrcMovementAction(Player* player) : bot(player) {}
+
+protected:
+    bool MoveToSpot(Position const& to);
+    bool MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/, bool /*normalOnly*/,
+                bool exactWaypoint, MovementPriority priority)
+    {
+        check(mapId == bot->GetMapId() && exactWaypoint && priority == MovementPriority::MOVEMENT_COMBAT,
+              "a walk of the beams is ordered as before: to the point itself, as a move of the fight");
+        bool const refused = busy.again || busy.held || busy.earlier || busy.kept;
+        if (!refused)
+            orders.push_back({ x, y, z });
+        return !refused;
+    }
+    bool IsDuplicateMove(float /*x*/, float /*y*/, float /*z*/) { return busy.again; }
+    bool IsMovingAllowed() { return !busy.held; }
+    bool IsWaitingForLastMove(MovementPriority /*priority*/) { return busy.earlier; }
+    Player* bot;
+};
+class BrcCorlaBeamAction : public BrcMovementAction
+{
+public:
+    using BrcMovementAction::BrcMovementAction;
+    bool Execute(Event event);
+};
+#include "BrcWayOnFloor.inc"
+#include "BrcBeamWay.inc"
+#include "BrcBeamNoWay.inc"
+#include "BrcMoveToSpot.inc"
+#include "BrcCorlaBeamExecute.inc"
 
 enum AllSpellHook
 {
@@ -610,6 +740,116 @@ int main()
         pull.Feeds(pull.ranged);
         check(walks && asked && !BrcHoldsBeamCasts(&pull.third) && pull.Cuts(pull.third) == 1,
               "a relief that can't get there casts again after 13 s");
+    }
+
+    // Patch 0118. A relief called on the ramp above her floor. A straight line from there to the west post ends at the
+    // ramp's edge, so the bot went there and stood; the navmesh's way bends round the ramp's foot at (588.8, 956.8).
+    {
+        Position const RAMP = { 592.4f, 937.8f, 163.1f };
+        Position const EDGE = { 589.6f, 952.7f, 157.8f };
+        Position const FOOT = { 588.8f, 956.8f, 156.5f };
+        G3D::Vector3 const west = { RELIEF_WEST.x, RELIEF_WEST.y, FLOOR };
+        Way const round = { PATHFIND_NORMAL, west, { { RAMP.x, RAMP.y, RAMP.z }, { FOOT.x, FOOT.y, FOOT.z }, west },
+                            53.5f };
+        // What `bot` is ordered to from `at`: nothing, or where to.
+        auto const ordered = [](Player& bot, Position const& at) -> std::optional<Position>
+        {
+            bot.at = at;
+            orders.clear();
+            logged.clear();
+            paths = 0;
+            BrcCorlaBeamAction action(&bot);
+            bool const went = action.Execute(Event());
+            check(went == (orders.size() == 1) && orders.size() <= 1, "an order given is what the action answers");
+            return orders.empty() ? std::nullopt : std::optional<Position>(orders[0]);
+        };
+        auto const to = [](std::optional<Position> const& order, Position const& spot)
+        { return order && Near(*order, spot.x, spot.y) && order->z == spot.z; };
+
+        Pull pull(20);
+        pull.map.ramp = true;
+        navmesh = [&round](G3D::Vector3 const&) { return round; };
+        check(to(ordered(pull.second, RAMP), RELIEF_WEST), "from up on the ramp it is sent to the west post itself");
+        check(paths == 1 && logged.size() == 1 && logged[0].rfind("brc_beam_way instance=", 0) == 0 &&
+                  logged[0].find(" | 20 | 2 | ") != std::string::npos && logged[0].find(" | 53.5") != std::string::npos,
+              "one search and one line for it: its instance, the bot and the way's yards");
+        check(to(ordered(pull.second, EDGE), RELIEF_WEST), "and from the ramp's edge, where it used to stand");
+        check(to(ordered(pull.second, FOOT), RELIEF_WEST) && paths == 0 && logged.empty(),
+              "from the ramp's foot the straight line does, with no search and no line");
+        check(to(ordered(pull.ranged, RAMP), RELIEF_EAST) && paths == 0 && logged.empty(),
+              "and to the east post it does from up there");
+
+        // What stops a bot is in the log, once for each call: its instance, the bot, its yards to the spot, and why.
+        uint32 instance = 100;
+        auto const told = [](uint32 where, uint64 who, std::string const& why)
+        {
+            return logged.size() == 1 && logged[0].rfind("brc_beam_no_way instance=", 0) == 0 &&
+                   logged[0].find(" | " + std::to_string(where) + " | " + std::to_string(who) + " | 50.") !=
+                       std::string::npos &&
+                   logged[0].size() > why.size() && logged[0].substr(logged[0].size() - why.size() - 3) == " | " + why;
+        };
+        auto const kept = [&](auto const& set, char const* why, char const* what)
+        {
+            Pull called(++instance);
+            called.map.ramp = true;
+            set();
+            check(!ordered(called.second, RAMP) && (why ? told(instance, 2, why) : logged.empty()), what);
+            check(!ordered(called.second, RAMP) && logged.empty(), "and not a second time for the same call");
+            busy = {};
+        };
+        kept([] { busy.held = true; }, "cannot_move", "a bot that can't move is not ordered, and the log says why");
+        kept([] { busy.earlier = true; }, "earlier_move", "nor is one that an earlier order still moves");
+        kept([] { busy.kept = true; }, "refused", "nor one that playerbots refuses for a reason of its own");
+        kept([] { busy.again = true; }, nullptr, "the same order within 5 s is no refusal: the bot walks on it");
+        kept([] { busy.again = busy.earlier = true; }, nullptr, "nor is it while that order still runs");
+
+        // Whatever is wrong with the way, the bot does what it did before.
+        Position const before = { RAMP.x - 0.5f, RAMP.y + 0.5f, FLOOR };
+        auto const refused = [&](std::optional<Way> const& way, char const* what, char const* why = "no_path")
+        {
+            Pull called(++instance);
+            called.map.ramp = true;
+            navmesh = [&way](G3D::Vector3 const&) { return way; };
+            check(to(ordered(called.second, RAMP), before), what);
+            check(why ? told(instance, 2, why) : logged.empty(), "and the log says why the way isn't taken");
+            check(to(ordered(called.second, RAMP), before) && logged.empty(), "once for the call");
+            Position spot;
+            for (uint32 waited = 0; waited < BrcRules::BEAM_RELIEF_WALK_MS; waited += 2400)
+            {
+                nowMs += 2400;
+                BrcBeamMove(&called.tank, spot);  // it never came, so the ranged dealer is called
+            }
+            check(to(ordered(called.ranged, RAMP), before) && (why ? told(instance, 1, why) : logged.empty()),
+                  "and again for the next call");
+        };
+        refused(std::nullopt, "no way at all: the straight line, as before");
+        for (uint32 broken : { PATHFIND_SHORTCUT, PATHFIND_INCOMPLETE, PATHFIND_NOPATH, PATHFIND_NOT_USING_PATH,
+                               PATHFIND_SHORT })
+        {
+            Way way = round;
+            way.type |= broken;
+            refused(way, "a way that isn't whole: the straight line, as before");
+        }
+        Way way = round;
+        way.end.x += 1.5f;
+        refused(way, "a way that ends beside the post: the straight line, as before", "short");
+        way = round;
+        way.end.z += 2.5f;
+        refused(way, "a way that ends on another floor: the straight line, as before", "level");
+        way = round;
+        way.points[1].z = 140.0f;
+        refused(way, "a way through lava: the straight line, as before", "lava");
+        sPlayerbotAIConfig.BrcBeamPath = false;
+        refused(round, "switched off: the straight line, as before", nullptr);
+        check(paths == 0, "and nothing is searched");
+        sPlayerbotAIConfig.BrcBeamPath = true;
+
+        // Leaving a beam goes to a spot that a straight line reaches, so it never searches.
+        Pull fight(21);
+        fight.Held(82, 20);
+        check(to(ordered(fight.ranged, POST_EAST), { 581.03f, 979.9f, FLOOR }) && paths == 0,
+              "a holder leaves its beam as before");
+        navmesh = nullptr;
     }
 
     if (failures)
