@@ -71,7 +71,7 @@ struct PaceLine
     uint64_t player = 0;
     uint32_t seconds = 0;
     uint32_t moving = 0;  // of them, those that found them on the move
-    uint32_t idle = 0;    // and those after a second with no swing, no cast and no global cooldown
+    uint32_t idle = 0;    // and those after a second with nothing done and nothing waited for
 };
 std::string FormatPace(PaceLine const& line);
 
@@ -143,7 +143,7 @@ struct MemberNow
 {
     bool moving = false;
     bool casting = false;     // a cast or a channel is on
-    bool recovering = false;  // the global cooldown is on
+    bool recovering = false;  // the global cooldown is on, or a target in reach awaits the next swing
 };
 
 // What the runtime reads of the fight each second.

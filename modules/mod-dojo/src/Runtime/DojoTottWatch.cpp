@@ -105,7 +105,14 @@ bool OnGlobalCooldown(Player* player)
     return any && player->GetSpellHistory()->HasGlobalCooldown(any);
 }
 
-// Each Blight of Ozumat leaves an aura of its own on whoever stands in it.
+// Between two swings at somebody in reach they wait for the next one: the core's own conditions for it, but the facing.
+bool Swinging(Player* player)
+{
+    Unit* victim = player->GetVictim();
+    return victim && player->HasUnitState(UNIT_STATE_MELEE_ATTACKING) && player->IsWithinMeleeRange(victim);
+}
+
+// A Blight's aura is as old as its last hit. Where two overlap, the newest hit's takes the other's place.
 bool StandsInBlight(Player* player)
 {
     auto const range = player->GetAppliedAuras().equal_range(Id::BlightPuddle);
@@ -143,7 +150,7 @@ OzumatNow OzumatNowOf(Map* map, InstanceScript* script)
         uint64_t const guid = player->GetGUID().GetRawValue();
         // An auto shot stays on while its hunter runs and shoots nothing: OnSpellCast tells the shots.
         now.members[guid] = MemberNow{ player->isMoving(), player->IsNonMeleeSpellCast(false, false, true),
-                                      OnGlobalCooldown(player) };
+                                      OnGlobalCooldown(player) || Swinging(player) };
         if (StandsInBlight(player))
             now.inBlight.insert(guid);
     });

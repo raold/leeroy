@@ -2016,10 +2016,10 @@ hall before Ghur'sha. No judge reads them, and they have hooks of their own (`Do
   totems included, dealt to one kind of creature, by its entry.
 - `dojo_tott_pace player= s= moving= idle=`, as the pull ends: of the `s` readings, one a second, that found that member
   alive in phase 2, those on the move and those after an idle second, in which they neither swung nor cast nor waited
-  for the global cooldown. A tick of an earlier spell, a proc and a pet's swing count as nothing done, and so does the
-  time between two swings of somebody with nothing else to use. Phase 2 has some 12 s with no Sapper to hit (before they
-  come, and after the last one dies), and they count too. So do a priest's as the Spirit of Redemption, and those of a
-  player whose far teleport is still open.
+  for the global cooldown or, at a target in reach, for their next swing. A tick of an earlier spell, a proc and a
+  pet's swing count as nothing done, and so does a hunter's time between two auto shots. Phase 2 has some 12 s with no
+  Sapper to hit (before they come, and after the last one dies), and they count too. So do a priest's as the Spirit of
+  Redemption, and those of a player whose far teleport is still open.
 - `dojo_tott_death phase= player= ms=`: that member died, as it comes. One who was raised can die again. A priest
   gets it with the blow, not as their Spirit of Redemption ends.
 - `dojo_tott_sapper sapper= event= pct= ms=`: a Faceless Sapper `died`, as it comes; or a living one's health, `alive`,
