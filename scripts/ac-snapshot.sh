@@ -55,7 +55,8 @@ export_patches() {
     upstream="$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}')"
     mkdir -p "$out"
     find "$out" -maxdepth 1 -type f -name '*.patch' -delete
-    git -C "$repo" format-patch --quiet --no-signature -o "$out" "$upstream..HEAD"
+    # --full-index: in a clone without file contents (CI's), git am --3way can fetch an old version only by its full name.
+    git -C "$repo" format-patch --quiet --no-signature --full-index -o "$out" "$upstream..HEAD"
     log "patches: $(find "$out" -name '*.patch' | wc -l) commits on top of $upstream -> patches/$module/"
 }
 export_patches mod-playerbots

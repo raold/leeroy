@@ -496,6 +496,16 @@ uint32 TouchHolders(Map* map)
     return holders;
 }
 
+uint32 LivingPlayers(Map* map)
+{
+    uint32 living = 0;
+    map->DoForAllPlayers([&living](Player* p) {
+        if (p->IsAlive() && !p->IsGameMaster())
+            ++living;
+    });
+    return living;
+}
+
 class SpellHooks : public AllSpellScript
 {
 public:
@@ -503,9 +513,11 @@ public:
 
     void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* info) override
     {
-        if (!listening.load(std::memory_order_acquire) || !info || info->Id != BubbleBurst || !InTemple(caster))
+        if (!listening.load(std::memory_order_acquire) || !info ||
+            (info->Id != BubbleBurst && info->Id != BoundsOfReality) || !InTemple(caster))
             return;
-        Record({ Seen::Prepare, info->Id, caster->GetGUID(), ObjectGuid::Empty, 0 });
+        Record({ Seen::Prepare, info->Id, caster->GetGUID(), ObjectGuid::Empty,
+                 info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u });
     }
 
     // Ultimate Power going off, with the caster's Intensity stacks at that moment.
@@ -653,10 +665,10 @@ struct Trial
     bool ultimateAura = false;
     // S5 and S7 (b)
     std::optional<uint64> firstBoundsMs, secondBoundsMs, killedMs, healMs, figmentDeadMs;
-    uint32 bounds = 0, living = 0, heals = 0;
+    uint32 heals = 0;
     bool partyLost = false;
     ObjectGuid killedGuid, figmentGuid;
-    std::set<ObjectGuid> oldFigments, newFigments;
+    S::BoundsFigments figments;
     S::TouchCount touch;
     // S5 and S6
     std::vector<ObjectGuid> party;
@@ -793,10 +805,10 @@ struct Trial
         intensity = {}; intensityOn.reset();
         ultimateAura = false;
         firstBoundsMs.reset(); secondBoundsMs.reset(); killedMs.reset(); healMs.reset(); figmentDeadMs.reset();
-        bounds = living = heals = 0;
+        heals = 0;
         partyLost = false;
         killedGuid.Clear(); figmentGuid.Clear();
-        oldFigments.clear(); newFigments.clear();
+        figments = S::BoundsFigments();
         touch = S::TouchCount();
         arrived = refuseSent = false;
         arrivalDist = 0.0f;
@@ -1676,36 +1688,34 @@ struct Trial
         sha->SetFullHealth();
         Note("sha_kept_whole");
         ReadTouches();
-        if (BoundsSeen(sha) && !secondBoundsMs)
-        {
-            ++bounds;
-            if (bounds == 1)
-                firstBoundsMs = elapsed;
-            else
+        if (!secondBoundsMs)
+            for (Heard const& e : fresh)
             {
-                secondBoundsMs = elapsed;
-                uint32 dead = 0;
-                living = player->IsAlive() ? 1 : 0;
-                for (std::size_t i = 0; i < party.size(); ++i)
-                {
-                    Player* bot = Member(i);
-                    if (bot && bot->IsAlive())
-                        ++living;
-                    else if (party[i] != killedGuid)
-                        ++dead;
-                }
-                partyLost = dead > 0 || !player->IsAlive();
+                if (e.spell != BoundsOfReality || e.unit != sha->GetGUID())
+                    continue;
+                if (e.seen == Seen::Prepare)
+                    figments.Cast(e.value);
+                else if (e.seen == Seen::AuraApply)
+                    figments.Up();
+            }
+        if (figments.Count() && !firstBoundsMs)
+            firstBoundsMs = elapsed;
+        else if (figments.Count() > 1 && !secondBoundsMs)
+        {
+            secondBoundsMs = elapsed;
+            partyLost = !player->IsAlive();
+            for (std::size_t i = 0; i < party.size(); ++i)
+            {
+                Player* bot = Member(i);
+                if ((!bot || !bot->IsAlive()) && party[i] != killedGuid)
+                    partyLost = true;
             }
         }
         for (Creature* figment : LivingList(sha, L::NPC_FIGMENT_OF_DOUBT))
         {
             TempSummon* summon = figment->ToTempSummon();
-            if (!summon || !IsMember(summon->GetSummonerGUID(), player))
-                continue;
-            if (!secondBoundsMs)
-                oldFigments.insert(figment->GetGUID());
-            else if (!oldFigments.count(figment->GetGUID()))
-                newFigments.insert(figment->GetGUID());
+            if (summon && IsMember(summon->GetSummonerGUID(), player))
+                figments.Figment(figment->GetGUID().GetRawValue());
         }
         if (!firstBoundsMs)
         {
@@ -1731,7 +1741,7 @@ struct Trial
         bool const inTime = killedMs && *killedMs < *secondBoundsMs;
         facts["touch_applications"] = touch.Applications();
         if (std::string_view why = S::FigmentsFailure(true, inTime, partyLost); !why.empty()) { Fail(why); return; }
-        Line(T::FormatFigmentsStim(living, uint32(newFigments.size()), uint32(*secondBoundsMs - *killedMs),
+        Line(T::FormatFigmentsStim(figments.Living(), figments.Made(), uint32(*secondBoundsMs - *killedMs),
             touch.Applications(), touch.HoldersMax()));
         Phase("cleanup");
     }
