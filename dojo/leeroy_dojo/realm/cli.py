@@ -55,8 +55,8 @@ def add_parser(sub) -> None:
                                 "no gate (each bot's targeting while Ghur'sha holds a member; Naz'jar's fight)")
     tott_diag.add_argument("cases", nargs="+", choices=("ghursha", "nazjar", "nazjar-held"),
                            help="run in one boot, in order; nazjar-held is the ruled re-run of nazjar")
-    cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G8, G9, G11, "
-                    "C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
+    cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G7-S5, G8, G9, "
+                    "G11, C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
     cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S8: G8, G9, G11, C2b, C5b, C7), "
                     "mod-leeroy off")
     from .sets import MODES, TABLES
@@ -365,6 +365,9 @@ def run(args: argparse.Namespace) -> int:
                      else "partial run (" + ", ".join(f"{k} {v}" for k, v in report["partial"].items())
                      + "): no gate verdict" if report.get("partial") and not report.get("left") else "NOT passed")
             print(f"{table.label} sets: {state} ({report['out']})")
+            for end in report.get("earlier_ends", []):
+                print(f"     an earlier run's world ended by itself: {end['folder']}, {end['when']}, {end['at']}: "
+                      + end.get("reason", "no reason yet"))
             if report.get("mode"):
                 print(f"     mode: {report['mode']}")
             if report.get("limit"):
@@ -379,6 +382,14 @@ def run(args: argparse.Namespace) -> int:
                             ", void, not counted" if a.get("voids") else "")
                     print(f"     failing stimulus line in {a['folder']}{held}: "
                           + ", ".join(f"{gate} ({detail})" for gate, detail in a["failing"].items()))
+                if a.get("unread_lines"):
+                    word = a.get("clearing")
+                    held = ("void, not counted" if word is None else f"held ({word['unread']})" if "unread" in word else
+                            f"cleared by {word['by']} ({word['reason']})")
+                    print(f"     unread stimulus lines in {a['folder']}, {held}: " + "; ".join(a["unread_lines"]))
+                if a.get("guarded_lines"):
+                    print(f"     stimulus lines in {a['folder']}, void by the runner's own guard, not counted: "
+                          + "; ".join(a["guarded_lines"]))
             if others := [name for name in folders if name != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):

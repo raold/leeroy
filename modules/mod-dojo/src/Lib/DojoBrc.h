@@ -67,6 +67,12 @@ inline constexpr uint32_t PupBreath = 76665;             // Little Big Flame Bre
 inline constexpr uint32_t CrepuscularVeil = 76189;  // on players, healing taken down; the shadows' 76190 stacks it
 inline constexpr uint32_t HeatWave = 75851;
 inline constexpr uint32_t Shadow = 40817;  // Obsidius' shadows
+// Beauty's puppies: Lucky, Spot and Buster, whom she calls into her fight, and Runty, whom she doesn't.
+inline constexpr uint32_t PupLucky = 40008;
+inline constexpr uint32_t PupSpot = 40011;
+inline constexpr uint32_t PupBuster = 40013;
+inline constexpr uint32_t Runty = 40015;
+inline constexpr std::array<uint32_t, 3> Pups = { PupLucky, PupSpot, PupBuster };
 // Round 3: Karsh's own cleave, and what Corla's beams come from (each zealot's nearest).
 inline constexpr uint32_t Cleave = 15284;
 inline constexpr uint32_t BeamSource = 39842;
@@ -115,6 +121,7 @@ enum class MechId : std::size_t
     KarshPlans,
     RazNearSamples,
     StallSamples,
+    DarkCommandCasts,
     Count
 };
 
@@ -123,7 +130,7 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "karsh_stacks_max", "obsidius_69", "obsidius_34", "dark_command_interrupts", "raz_area2", "raz_stall_near",
     "wardens_dead_at_engage", "beam_left", "beam_return_s_max", "zealot_unbeamed_s_max", "flicker_max_10s",
     "beam_on_player", "tank_released", "post_turns", "beam_left_other", "beam_return_other_s_max", "beam_plans",
-    "karsh_plans", "raz_near_samples", "stall_samples"
+    "karsh_plans", "raz_near_samples", "stall_samples", "dark_command_casts"
 };
 static_assert(
     [] {
@@ -137,6 +144,7 @@ static_assert(
 struct Mech
 {
     std::array<uint32_t, std::size_t(MechId::Count)> values{};
+    bool corlaKilled = false;  // else nothing counted her Dark Commands: na
 
     void Add(MechId id, uint32_t n = 1) { values[std::size_t(id)] += n; }
     void Raise(MechId id, uint32_t value)
@@ -205,9 +213,10 @@ inline constexpr uint8_t PlanChain = 2;
 inline constexpr uint8_t PlanSkull = 3;
 
 // The bots' Skullcracker danger zone, 2D from Rom'ogg: playerbots' SKULLCRACKER_SAFE, which test_brc_ids.py keeps
-// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs). The blow itself
-// reaches 12 yd, 3D.
-inline constexpr float BotDangerYards = 17.0f;
+// equal. 0092 set it to 16 yd; 0100 moved it to 17 (PM ruling 2026-12-23, before round 2's runs), 0109 to 13 (PM ruling
+// 2026-12-25, before any run with it). The lines that count by it carry it as danger_yd. The blow itself reaches 12 yd,
+// 3D.
+inline constexpr float BotDangerYards = 13.0f;
 
 // A player's role as playerbots reads it (PlayerbotAI::IsTank, IsHeal), written t, h or d.
 enum class Role : uint8_t
@@ -335,7 +344,7 @@ struct SkullLine
     uint32_t alive;          // players alive
     uint32_t inReach;        // ...within the blow's reach (3D, centre to centre, as the core's area check)
     uint32_t rootedInReach;  // ...of which rooted
-    uint32_t inDanger;       // ...within the bots' 16 yd danger zone (2D, playerbots' SKULLCRACKER_SAFE)
+    uint32_t inDanger;       // ...within the bots' danger zone (BotDangerYards, 2D)
 };
 std::string FormatSkull(SkullLine const& line);
 
@@ -430,6 +439,7 @@ std::string FormatDeath(DeathLine const& line);
 // against these before it takes the lock or a member's role.
 bool CountsLaterSpell(uint32_t spell);
 bool CountsMemberAura(uint32_t spell);
+bool IsPup(uint32_t entry);  // one of Beauty's puppies that fight beside her: not Runty
 
 // Round 3's diagnosis (brc-diagnosis-session-design.md, registered 2026-12-24 before any run). No gate reads these lines.
 //   dojo_brc_stage  once, when the first member arrives at one of dungeon-clear's later starts
@@ -496,6 +506,17 @@ struct MemberNow
     double z;
     bool rooted;
     On on;
+    uint32_t target = 0;  // On::Trash: that mob's entry
+    Spot at{};
+};
+// One of the zealots Corla summons (two, on heroic three), kneeling or evolved. They are no trash: they have no spawn.
+struct ZealotSeen
+{
+    uint64_t guid;
+    uint32_t entry;
+    double healthPct;  // 0: dead
+    Spot at;
+    uint32_t stacks;   // of its own Evolution
 };
 struct PullNow
 {
@@ -504,6 +525,7 @@ struct PullNow
     bool casting;                   // a Skullcracker is being cast
     std::vector<uint32_t> trash;    // the entries of the living trash in the fight
     std::vector<MemberNow> members;
+    std::vector<ZealotSeen> zealots;  // Corla's
 };
 // A boss as the instance has it, and the pull's part that is his (no boss: it is gone). All five despawn on evade,
 // which leaves them dead at 0 health until that update is over: only a done state makes a dead boss's health a reading.
@@ -524,7 +546,7 @@ struct TargetNow
     bool boss;
     uint32_t entry;
 };
-On ReadTarget(std::optional<TargetNow> const& target);
+std::pair<On, uint32_t> ReadTarget(std::optional<TargetNow> const& target);  // with On::Trash, the mob's entry
 enum class At : uint8_t
 {
     Engage,
@@ -667,6 +689,28 @@ struct BeamLine
 };
 std::string FormatBeam(BeamLine const& line);
 
+// A stretch in which nobody stood in a zealot's beam, once it is longer than C4 allows (PM, 2026-12-25; no gate reads
+// it).
+inline constexpr uint64_t UnbeamedMs = 15000;
+enum class BeamEnd : uint8_t
+{
+    Taken,    // somebody stepped into the beam
+    Evolved,  // the zealot did, of its own stacks
+    Died,     // the zealot did
+    Over      // her fight, with the beam still empty
+};
+struct UnbeamedLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint64_t zealot;
+    Spot at;  // it kneels there: its post is 3 yd before it
+    uint64_t fromMs;  // from her engage: its first own stack
+    uint64_t toMs;    // ...and its last
+    BeamEnd ended;
+};
+std::string FormatUnbeamed(UnbeamedLine const& line);
+
 // A trash mob's way into a pull, the first of these that holds.
 enum class JoinReason : uint8_t
 {
@@ -749,6 +793,13 @@ private:
     std::optional<std::pair<uint64_t, uint64_t>> pair;
 };
 
+// One of Beauty's puppies, alive as she is engaged.
+struct PupNow
+{
+    uint64_t guid;
+    bool fighting;
+};
+
 // A player as a Skullcracker finds it when it goes off.
 struct LandedPlayer
 {
@@ -821,10 +872,18 @@ public:
     void TrashHit(uint64_t guid, uint64_t nowMs);
     void TrashStanding(std::set<uint64_t> const& fighting);
     void TrashDied(uint64_t guid, uint64_t nowMs);
+    // Beauty's puppies, which she summons, so they are no trash of the dungeon's own: the living ones as she is
+    // engaged, read right after BossFights in the same ms; one entering combat; one's death; a member's damage on
+    // Runty.
+    void PupsAtEngage(std::vector<PupNow> const& living, uint64_t nowMs);
+    void PupFights(uint64_t pup);
+    void PupDied(uint64_t nowMs);
+    void RuntyHit() { pups.runtyHit = true; }
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
+    void DarkCommandBegins() { ++darkCommands; }  // Corla begins one: what a kick could have stopped
     // A player hit by The Skullcracker's blow, as the blow is worked out: counted for the mech, and its
     // dojo_brc_skull_hit line with its role, its last Skullcracker plan and, free at the hit, its last root's end.
     std::vector<std::string> SkullHit(uint64_t player, Role role, double yards, bool rooted, uint32_t rawDamage,
@@ -903,9 +962,10 @@ public:
     // unknown). A FLAT spell's first stack on a player gives a flat line for each amount not seen before; nothing else
     // gives a line. A zealot's Evolution reaching its cap evolves it (Corla's evolution script turns it into 39987 on
     // that hit), so an evolution counts even when Corla's evade despawns it before the scan sees it.
-    // atPost: a member's Evolution, and it holds a post (AtPost, and not the tank).
+    // atPost: a member's Evolution, and it holds a post (AtPost, and not the tank). at: a zealot's own place.
     std::vector<std::string> AuraApplied(Who who, uint32_t spell, uint32_t stacks, std::vector<int32_t> const& amounts,
-                                         uint64_t nowMs, uint32_t maxStacks = 0, bool atPost = false);
+                                         uint64_t nowMs, uint32_t maxStacks = 0, bool atPost = false,
+                                         Spot const& at = {});
     // expired: it ran out, rather than being taken (at death, at 100 stacks, by a dispel).
     void AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs);
     // role: the bot's; a healer's chain plan going Go to Stay is a heal break for every chain up.
@@ -931,6 +991,9 @@ private:
     {
         uint64_t start;
         uint64_t last;
+        Spot at{};           // where the zealot kneels
+        bool died = false;   // the zealot, with its beam still empty
+        bool lined = false;  // its line is written
     };
     void KeepKillPull(Boss boss);
     void CountEvolved(uint64_t zealot);
@@ -949,7 +1012,9 @@ private:
     std::vector<std::string> EndLines(Boss boss, FightLine const& line, PullResult result, uint64_t stateMs);
     std::vector<std::string> TrashLines();  // what the trash did since the last tick, in the pull engaged last
     void CountPostTurns(uint64_t nowMs);
-    std::vector<std::string> OpenLeaves();  // each way back her fight's end cut short
+    // At Corla's end: each way back it cut short, then each long stretch of an empty beam not told of yet.
+    std::vector<std::string> CorlaEnded(uint64_t nowMs);
+    std::vector<std::string> TellUnbeamed(uint64_t zealot, Stretch& stretch, BeamEnd ended);  // its line, if one is due
 
     uint32_t instance;
     bool closed = false;
@@ -1029,6 +1094,7 @@ private:
     uint32_t karshArmour = 0;       // this Karsh pull's
     uint32_t karshStacks = 0;
     uint32_t kicks = 0;             // this Corla pull's
+    uint32_t darkCommands = 0;
     uint32_t beamHits = 0;
     bool obsidiusEngaged = false;
     bool corlaFighting = false;  // her pull is open
@@ -1123,6 +1189,16 @@ private:
         std::optional<uint64_t> lastHeatMs;
     };
     std::array<LaterPull, BossCount> laterPulls{};
+    // Beauty's puppies since her last pull ended. The reading as she is engaged starts the pull's own count; without
+    // one, all but a hit on Runty is unread.
+    struct PupsNow
+    {
+        std::optional<uint32_t> atEngage;
+        std::set<uint64_t> joined;
+        std::vector<uint64_t> diedAt;
+        bool runtyHit = false;
+    };
+    PupsNow pups;
     LaterPull& Later(Boss boss) { return laterPulls[static_cast<std::size_t>(boss)]; }
     uint64_t struckMs = 0;                                 // Twitchy's hits in that ms, by attacker and shadow
     std::set<std::pair<uint64_t, uint64_t>> struckNow;
