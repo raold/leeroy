@@ -167,9 +167,9 @@ bool TestBegun(Kind kind, bool wiped, uint32_t pulls);
 // and a fault of the setup too, or the fail would read as no data. For C8 that is Beauty in, from the first pull on,
 // for G8 Obsidius read as locked after the wipe or the restart.
 bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool locked, std::string_view failure);
-// S2 with no staging spot left: wardens who are back take the spots away, and that is the very fail it looks for. Asked
-// of the wardens and of his own death only: he frees himself a second after his grid is active, and a fixture without a
-// spot still stands at the entrance, so from there he reads as immune whatever he is.
+// S2 with no staging spot left: wardens who are back take the spots away, and that is the very fail it looks for. Only
+// they and his own death are asked. He frees himself a second after his grid is active, and the fixture still stands at
+// the entrance, 590 yd away, so whether he is immune says nothing yet.
 bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive);
 // S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Only the killer counts,
 // never who summoned it: Obsidius summons his shadows and Beauty her puppies, and nothing brings either to their

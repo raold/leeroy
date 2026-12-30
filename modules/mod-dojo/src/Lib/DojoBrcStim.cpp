@@ -203,19 +203,26 @@ DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dun
     }
 }
 
-bool TestBegun(Kind /*kind*/, bool /*wiped*/, uint32_t /*pulls*/)
+bool TestBegun(Kind kind, bool wiped, uint32_t pulls)
 {
-    return true;
+    switch (kind)
+    {
+        case Kind::Wipe: return wiped;
+        case Kind::Restart: return true;
+        case Kind::Puppy: return pulls > 0;
+        default: return false;
+    }
 }
 
-bool NoSpotReadsLocked(Kind /*kind*/, uint32_t /*livingWardens*/, bool /*obsidiusAlive*/)
+bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive)
 {
-    return false;
+    return kind == Kind::Restart && (livingWardens > 0 || !obsidiusAlive);
 }
 
-bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool /*locked*/, std::string_view failure)
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool locked, std::string_view failure)
 {
-    return (kind == Kind::Puppy && beautyIn) || FailureWritesLine(kind, tested, failure);
+    bool const failSeen = kind == Kind::Puppy ? beautyIn : (kind == Kind::Wipe || kind == Kind::Restart) && locked;
+    return failSeen || FailureWritesLine(kind, tested, failure);
 }
 
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
