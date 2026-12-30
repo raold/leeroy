@@ -555,14 +555,24 @@ class SessionTest(Base):
         self.assertEqual([(t["seed"], t["counted"]) for t in before.get("tries", [])],
                          [(1, "lost"), (2, "kill"), (3, "kill"), (4, "kill")])
 
+    def test_an_older_result_is_that_boss_s_own(self):
+        self.source = dict(revisions="a", configs={"a.conf": "old"})
+        self.lose("brc-corla", 1)
+        self.diag(only=("corla", "karsh"))  # Karsh was won on the same seed
+        self.source = dict(revisions="a", configs={"a.conf": "new"})
+        [before] = self.play(only=("corla",), reason="the mana value was wrong")["played_before"]
+        self.assertEqual([t["counted"] for t in before["tries"]][:2], ["lost", "kill"])
+
     def test_an_older_full_run_keeps_its_end_too(self):
-        for lost_at, said in ((None, "all five killed"), ("beauty", "lost at Beauty")):
-            with self.subTest(lost_at=lost_at):
+        for lost_at, play, said in ((None, "hang", "all five killed"), ("beauty", "hang", "lost at Beauty"),
+                                    (None, "crash", brc_diag.WENT_DOWN)):
+            with self.subTest(said):
                 self.setUp()
                 self.source = dict(revisions="a", configs={"a.conf": "old"})
-                self.realm.lost_at = lost_at
+                self.realm.lost_at, self.realm.plays["brc", 47] = lost_at, play
                 self.play(only=("full",))
-                self.source, self.realm.lost_at = dict(revisions="a", configs={"a.conf": "new"}), None
+                self.source = dict(revisions="a", configs={"a.conf": "new"})
+                self.realm.lost_at, self.realm.plays["brc", 47] = None, "hang"
                 [before] = self.play(only=("full",), reason="the mana value was wrong")["played_before"]
                 self.assertEqual([(t["seed"], t["verdict"]) for t in before.get("tries", [])], [(47, said)])
 

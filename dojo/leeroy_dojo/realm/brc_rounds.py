@@ -433,7 +433,7 @@ def _played(layout, out: Path, state: dict, parts) -> tuple[list[Older], list[Ol
         again = source == state["source"]
         for part in parts:
             if seeds := [s for s in part.seeds if (part.key, s) in launched and (part.name, s) not in mine
-                         and (again or (folder.name, part.name, s) not in known)]:
+                         and (folder.name, part.name, s) not in known]:
                 (same if again else other).append(Older(folder, older, part, seeds))
     return same, other
 
