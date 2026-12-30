@@ -38,8 +38,8 @@ REGISTERED = {
         "8bd654cf0d1b232063aa69601ed09c5147e1dc28de80c2e208bf05fd7e8aa921",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
-    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "31bb288954e62bde6caffe4b9b0e9dbca6c837fc0c67a6ba9b4cb2166bb3cbe6",
-    "modules/mod-dojo/src/Lib/DojoTottStim.h": "68d652992debf9958243337a50ff953fc05ba5f19938b7aa6635b16b4964142a",
+    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "f7b201a671b8c362292fb04aeba597b308765df4b8f6c126aa115c35ea94d36a",
+    "modules/mod-dojo/src/Lib/DojoTottStim.h": "56723a0cdf988db362ebdd2fed3a2c0311969fc4836c864500918c53bcef7af8",
     "modules/mod-dojo/src/Lib/DojoTott.cpp": "c4cd9aa76d437d35767e6892229fdf77adf87951f4bf280e8233f1c5046acecc",
     "modules/mod-dojo/src/Lib/DojoTott.h": "3a55508e348c45bf3ff5ca53d0797bf1851403ddc38728198e3d8b70b514191a",
 }

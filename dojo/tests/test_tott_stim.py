@@ -430,22 +430,43 @@ class RunTest(unittest.TestCase):
             self.ran("21", fault)
             self.assertIsNone(self.booted())
 
-    def test_only_a_written_word_in_the_last_of_the_two_lets_it_run_again(self):
+    def test_two_restarts_of_one_run_are_two_stimuli(self):
+        """Stonecore restarts into two prepared instances in one run; only their places tell them apart."""
+        fault, read = ("restart", 7, self.DIED, ()), ("restart", 8, "", LINES["restart"])
+        for name, runs in (("both in one run", ([fault, fault],)),
+                           ("the first, then the second", ([fault, read], [read, fault]))):
+            with self.subTest(name):
+                self.cleared()
+                for n, stimuli in enumerate(runs):
+                    self.ran(f"{20 + n}", *stimuli)
+                self.assertIsNone(self.booted())
+        with self.subTest("the second in both"):
+            self.cleared()
+            for day in ("20", "21"):
+                self.ran(day, read, fault)
+            self.assertIn("restart (no. 2)", self.booted() or "a third run started")
+
+    def test_a_written_word_that_names_both_runs_lets_exactly_one_more_go(self):
+        """PM, 2026-12-30: one again.json, one more run. It lies in the build's newest run, so the next one uses it up,
+        even one that never began the stimulus."""
         def word(folder, **changed):
-            said = dict(run=folder.name, by="PM", reason="the sentinel's path is moved") | changed
+            said = dict(runs=[first.name, last.name], by="PM", reason="the sentinel's path is moved") | changed
             (folder / "again.json").write_text(json.dumps(said), encoding="utf-8")
 
         first, last = (self.ran(day, ("restart", 7, self.DIED, ())) for day in ("20", "21"))
         word(first)
         self.assertIsNotNone(self.booted(), "a word in the older run")
-        for name, changed in (("another run", dict(run=first.name)), ("no reason", dict(reason=" ")),
-                              ("nobody's", dict(by=None))):
+        for name, changed in (("one run", dict(runs=[last.name])), ("a third", dict(runs=[last.name, "another"])),
+                              ("no reason", dict(reason=" ")), ("nobody's", dict(by=None))):
             with self.subTest(name):
                 word(last, **changed)
                 self.assertIsNotNone(self.booted())
         (last / "again.json").write_text("yes", encoding="utf-8")
         self.assertIsNotNone(self.booted(), "a file that can't be read")
         word(last)
+        between = self.ran("22", ("wipe", None, "", LINES["wipe"]))
+        self.assertIsNotNone(self.booted(), "a word that a run has used up")
+        word(between)
         self.assertIsNone(self.booted())
 
 
@@ -687,7 +708,9 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertEqual(self.native().count("FormatRestartStim(summoned, true,"), 1)
 
     def test_the_killer_is_the_fixture_s_own_and_the_spell_his_last_blow_s(self):
-        text = self.native()
+        shared = RUNTIME / "DojoFixtureWatch.cpp"
+        self.assertTrue(shared.is_file(), "no DojoFixtureWatch.cpp")
+        text = shared.read_text(encoding="utf-8")
         watch = re.search(r"^class FixtureWatch : public UnitScript\n\{\n(.*?)^\};$", text, re.M | re.S)
         self.assertIsNotNone(watch, "one FixtureWatch")
         watch = watch.group(1)
@@ -697,8 +720,10 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertEqual(watch.count("Struck("), 3)
         self.assertIn("GetSummonerUnit()", text)
         self.assertIn("new FixtureWatch();", text)
-        self.assertIn("WatchFixture(player->GetGUID());", self.method("Login"))
-        self.assertIn("WatchFixture(ObjectGuid::Empty);", self.method("Cleanup"))
+        self.assertIn("Dojo::WatchFixture(player->GetGUID());", self.method("Login"))
+        self.assertIn("Dojo::WatchFixture(ObjectGuid::Empty);", self.method("Cleanup"))
+        raid = (RUNTIME / "DojoRaid.cpp").read_text(encoding="utf-8")
+        self.assertEqual(raid.count("AddSC_dojo_fixture_watch();"), 1)
 
     def test_a_blow_that_landed_with_no_release_after_is_a_lost_release(self):
         """Erunak's late first Reset clears the release his blow set: erunak_release_lost only when that is what the

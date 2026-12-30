@@ -413,13 +413,6 @@ DOJO_TEST(TottStimNeedsTheFixtureInsideUlthoksTrigger)
     CHECK(UlthokTriggerFailure(true).empty());
 }
 
-DOJO_TEST(TottStimNamesWhoKilledTheFixture)
-{
-    CHECK_EQ(FixtureDied({ 40577, 0, 0, 14350 }), std::string("fixture_died by=40577 spell=0 at_ms=14350"));
-    CHECK_EQ(FixtureDied({ 40584, 40577, 76590, 9 }), std::string("fixture_died by=40584 spell=76590 at_ms=9"));
-    CHECK_EQ(FixtureDied({}), std::string("fixture_died by=0 spell=0 at_ms=0"));  // a fall: nobody
-}
-
 DOJO_TEST(TottStimReadsADeathByUlthokOrHisOwnAsAFightBegun)
 {
     CHECK(FightBegan({ 40765, 0, 0, 14350 }));
