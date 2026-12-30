@@ -144,11 +144,19 @@ class BlackrockTest(TraceCase):
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
            "dojo_brc_obsidius": ("obsidius", "dojo_brc_obsidius instance=7 pull=1 twitchy_t=0")}
-    ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
+    # The lines of Rom'ogg's pulls that don't name him.
+    FIRST = ("dojo_brc_chain instance=7 pull=1 chain=2 up_ms=30500 end_ms=39000 killed=1 end=death anchor=aura",
+             "dojo_brc_window instance=7 pull=2 ms=33500 chains=1 casting=1 camp_yd=27.13 "
+             "m=12/d/14.40/230.50/912.25/190.00/0/1/8/0/54785/boss/250;98/h/3.46/228.00/905.00/190.50/1/0/0/0/0/none/0",
+             "dojo_brc_spill instance=7 pull=1 chain=2 ms=8400 total=0 early=0 pets=0 by=none",
+             "dojo_brc_skull instance=7 pull=1 cast=2 at_ms=68000 chains_up=1 alive=5 in_reach=4 rooted_in_reach=3",
+             "dojo_brc_skull_hit instance=7 pull=1 cast=2 player=1001 role=t yd=3.46 rooted=1 plan=go raw_dmg=60000",
+             "dojo_brc_skull_landed instance=7 pull=1 cast=1 at_ms=45000 alive=4 in_reach=2 rooted_in_reach=2")
+    ROMOGG = ("of Rom'ogg's pull, the first: it puts no run into a later one's bars, and one that ended before him may "
+              "not have it (test_dc_record.py)")
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
              "dojo_brc_follow": DIAGNOSIS, "dojo_brc_stim": STIMULUS,
-             **dict.fromkeys(("dojo_brc_chain", "dojo_brc_window", "dojo_brc_spill", "dojo_brc_skull",
-                              "dojo_brc_skull_hit", "dojo_brc_skull_landed"), ROMOGG),
+             **dict.fromkeys([line.split()[0] for line in FIRST], ROMOGG),
              **dict.fromkeys(("brc_body_changed", "brc_deadline", "brc_entrance_missing", "brc_left_instance",
                               "brc_script_missing", "brc_script_unresolved", "brc_spawns_missing",
                               "brc_wardens_missing"), STOPPED)}
@@ -663,7 +671,7 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 "m=11/t/95.00/na/3.46/191.20/1/chain;13/d/50.00/7.00/18.00/190.00/0/39980 xy=259.25/903.50", BEFORE_842,
                 "dojo_brc_death instance=7 pull=0 boss=none at_ms=-1 player=12 role=t killer=env blow=melee "
                 "blow_dmg=9000 overkill=12 taken5=player/spell:133=900,39982/melee=4100,other=5 heal5=0 alive=4",
-                *(x for _, x in BlackrockTest.OWN.values()),
+                *(x for _, x in BlackrockTest.OWN.values()), *BlackrockTest.FIRST,
                 "dojo_brc_romogg instance=7 pull=1 result=wipe ms=41057 clock=cfh"),
         "tott": (*(x.format("nazjar") for x in ThroneTest.BOSS.values()),
                  *(rows[0][0] for rows in ThroneTest.OWN.values())),
@@ -672,6 +680,7 @@ class TornTest(EarlyRuns, unittest.TestCase):
                "dojo_sc_door entry=204381 guid=5403003 pull=0 state=open ms=na",
                "dojo_sc_gone entry=43391 guid=5403001 ms=3000", "dojo_sc_gold entry=42808 summon=0 copper=9 items=",
                "dojo_sc_m1 entry=43430 ms=2500",
+               "dojo_sc_intro intro=slabhide step=sent ms=400000 progress=1",
                "dojo_sc_hit spell=81828 victim=2 role=dps src=0 ms=9000 pct=4.00 dist=9.00"),
         "vp": ("vp_encounter boss=ertan event=wipe ms=40000 alive=0 deaths=5",
                *(x.format("ertan") for x in VortexPinnacleTest.NAMED),
@@ -684,6 +693,26 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 "tjs_engaged boss=mari by=player entry=0", "tjs_credit_lost boss=lorewalker entry=0",
                 "tjs_scroll_back path=object",
                 "dojo_tjs_hit spell=106267 victim=3 role=dps src=56448 ms=15000 floor_band=dry pct=12.50")}
+
+    COUNTS = "a run without its one whole mech line is unread wherever a count of it tells"
+    ALONE = "of the clear at the XP level alone, which no bar leaves out"
+    # The native lines that no table holds, and why.
+    ELSEWHERE = {
+        "brc": {"dojo_brc_mech": COUNTS, "dojo_brc_pool": CREATED, "dojo_brc_follow": DIAGNOSIS,
+                "dojo_brc_stim": STIMULUS,
+                **{name: why for name, why in BlackrockTest.QUIET.items() if why == STOPPED}},
+        "tott": {**ThroneTest.QUIET, "dojo_tott_mech": COUNTS},
+        "sc": {"dojo_sc_mech": COUNTS, "dojo_sc_open": CREATED, "dojo_sc_xp": ALONE,
+               **{name: why for name, why in StonecoreTest.QUIET.items() if why in (STIMULUS, STOPPED)}},
+        "vp": {"dojo_vp_mech": COUNTS, "dojo_vp_open": CREATED, "dojo_vp_xp": ALONE,
+               **{name: "of the way between the islands, which tells of no boss and leaves no run out" for name in (
+                   "dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch", "vp_catch_noisland",
+                   "vp_relocate", "vp_save")},
+               **{name: why for name, why in VortexPinnacleTest.QUIET.items() if why == STIMULUS}},
+        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_xp": ALONE, "dojo_tjs_stim": STIMULUS,
+                **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
+                                 "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
+                                 "tjs_spawns_missing"), STOPPED)}}
 
     def torn(self, prefix, line):
         judge = self.JUDGES[prefix]
@@ -728,7 +757,8 @@ class TornTest(EarlyRuns, unittest.TestCase):
     def test_every_line_that_tells_how_far_a_run_got_is_read(self):
         """The lines are those that a boss's name, a mob's entry or their own name makes a trace above, and each has the
         fields that say so wherever it is written."""
-        named = {"brc": {*BlackrockTest.EACH, *BlackrockTest.OWN, "dojo_brc_romogg"},
+        named = {"brc": {*BlackrockTest.EACH, *BlackrockTest.OWN, "dojo_brc_romogg",
+                         *(line.split()[0] for line in BlackrockTest.FIRST)}, "sc": {"dojo_sc_intro"},
                  "tott": {*ThroneTest.BOSS, *ThroneTest.OWN}, "tjs": {*TempleTest.EACH, "tjs_scroll_back"}}
         for prefix, judge in self.JUDGES.items():
             said = {name for name, key in fields(prefix) if key == "boss" or key in gates.MOB_FIELDS}
@@ -743,6 +773,19 @@ class TornTest(EarlyRuns, unittest.TestCase):
                     with self.subTest(golden=line[:60]):
                         self.assertFalse(self.torn(prefix, line))
 
+    def test_no_line_of_the_native_sources_is_forgotten(self):
+        """Review of #857, I1: each one is in its judge's table, or stands here with the reason why it can't tell how
+        far a run got when it can't be read."""
+        for prefix, judge in self.JUDGES.items():
+            got = names(prefix, judge)
+            with self.subTest(dungeon=prefix):
+                self.assertEqual(sorted(got - set(judge.LINES) - set(self.ELSEWHERE[prefix])), [],
+                                 "new: a line for LINES, or elsewhere with its reason")
+                self.assertEqual(sorted((set(judge.LINES) | set(self.ELSEWHERE[prefix])) - got), [],
+                                 "nobody writes it any more")
+                self.assertEqual(sorted(set(judge.LINES) & set(self.ELSEWHERE[prefix])), [])
+                self.assertEqual([name for name, why in self.ELSEWHERE[prefix].items() if len(why.split()) < 4], [])
+
     def test_a_whole_line_is_read_and_a_damaged_one_is_torn(self):
         for prefix, lines in self.WHOLE.items():
             for line in lines:
@@ -755,7 +798,8 @@ class TornTest(EarlyRuns, unittest.TestCase):
 
     def test_a_table_has_every_field_that_the_native_line_tells_a_boss_by(self):
         """And no line holds a word that gates.CAN_HOLD doesn't know."""
-        sometimes = {("dojo_brc_state", "zealots")}  # in Corla's pulls alone
+        sometimes = {("dojo_brc_state", "zealots"),  # in Corla's pulls alone
+                     ("dojo_brc_window", "m")}  # members and what each casts, no mob's entry (FormatWindow)
         event, result = set(tjs.EVENTS), set()
         for prefix, judge in self.JUDGES.items():
             tells = {x for x in fields(prefix) if x[0] in judge.LINES and x[1] in ("boss", *gates.MOB_FIELDS)}

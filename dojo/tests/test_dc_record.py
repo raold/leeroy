@@ -8,8 +8,10 @@ import unittest
 import test_brc_judge as brc_runs
 import test_judge_traces as traces
 import test_stonecore_judge as sc_runs
+import test_tjs_judge as tjs_runs
 import test_tott_judge as tott_runs
-from leeroy_dojo.realm import brc, stonecore, tott
+import test_vortex_pinnacle_judge as vp_runs
+from leeroy_dojo.realm import brc, stonecore, tott, vortex_pinnacle
 
 OBJECTIVE = {"entry": 0, "name": "objective", "via": "anchor"}
 
@@ -72,10 +74,25 @@ class ThroneTraceTest(unittest.TestCase):
                     self.assertIn(f"though dungeon-clear's record counts {killed} kills and objectives", got.detail)
 
     def test_a_record_that_cannot_be_read_names_nobody_and_harms_no_other_reading(self):
-        for over in ({"deaths": 3}, {"pulls": None}, {"pulls": ["x", {"entry": "40765"}]},
+        for over in ({"pulls": None}, {"pulls": ["x", {"entry": "40765"}]},
                      {"bossTimeline": {"entry": 1}}, {"wipeOpponentEntry": "40765"}):
             with self.subTest(over=over):
                 self.assertEqual(self.got("C2", record("tott", 4, **over)).verdict, "pass")
+
+    def test_a_kill_that_only_the_record_names_is_a_lost_one(self):
+        """Review of #857, M2, as in Blackrock Caverns: the bars over his kills have no data then."""
+        for boss, lacks, bars in (("ghursha", ("ghursha", "ozumat"), ("G7",)),
+                                  ("ozumat", ("ozumat",), ("G7", "G12", "C4"))):
+            for wipes in ((), (boss,)):
+                lost = {**tott_runs.never(*lacks), "flat": (), "wipes": wipes}
+                for field, rec in ((None, record("tott", 8)), *naming(tott.ENTRIES[boss], 8, "tott")):
+                    got = tott_runs.gates(tott_runs.mixed({**lost, "record": rec}, 1))
+                    for bar in bars:
+                        with self.subTest(boss=boss, bar=bar, field=field, wipes=wipes):
+                            self.assertEqual(got[bar].verdict, "no data" if field == "bossTimeline" else "pass",
+                                             got[bar].detail)
+                            if field == "bossTimeline":
+                                self.assertIn(f"run 1: {boss}'s encounter lines are lost", got[bar].detail)
 
     def test_it_never_hides_a_breach(self):
         lost, _ = self.LATE["C2"]
@@ -130,6 +147,76 @@ class BlackrockTraceTest(unittest.TestCase):
                 self.assertIn(f"run 1: {why} (wardens dead at his engage: {dead})", got.detail)
 
 
+class VortexPinnacleTraceTest(unittest.TestCase):
+    """PM, 2026-12-30 (review of #857, I3): a run is left out of a boss's bars there only if dungeon-clear's record says
+    as well as the log that it ended before him, or fought him and never killed him."""
+    BARS = {"ertan": ("C5", "C6", "C7"), "altairus": ("C5", "C6", "C7", "C8"), "asaad": ("C5", "C6", "C7")}
+
+    def judged(self, boss, rec, **over):
+        behind = vortex_pinnacle.BOSSES[vortex_pinnacle.BOSSES.index(boss):]
+        got = vp_runs.judged(a=vp_runs.set_a({3: {"skip": behind, "record": rec, **over}}))
+        return {bar: got[bar] for bar in self.BARS[boss]}
+
+    def check(self, want, got):
+        for bar, gate in got.items():
+            with self.subTest(bar=bar):
+                self.assertEqual(gate.verdict, want, gate.detail)
+
+    def test_a_run_whose_record_names_him_or_one_behind_him_is_unread(self):
+        for at, boss in enumerate(vortex_pinnacle.BOSSES):
+            for other in vortex_pinnacle.BOSSES:
+                for field, rec in naming(vortex_pinnacle.ENTRIES[other], at, "vortex-pinnacle"):
+                    if field == "bossTimeline" and vortex_pinnacle.BOSSES.index(other) < at:
+                        continue  # a kill that the lines have too
+                    with self.subTest(boss=boss, named=other, field=field):
+                        got = self.judged(boss, rec)
+                        early = vortex_pinnacle.BOSSES.index(other) < at
+                        self.check("pass" if early else "no data", got)
+                        if not early:
+                            self.assertIn(f"dungeon-clear's record names {other}", got["C5"].detail)
+            self.check("pass", self.judged(boss, record("vortex-pinnacle", at)))
+
+    def test_a_wipe_that_both_tell_of_is_no_lost_kill(self):
+        for at, boss in enumerate(vortex_pinnacle.BOSSES):
+            for field, rec in naming(vortex_pinnacle.ENTRIES[boss], at, "vortex-pinnacle"):
+                with self.subTest(boss=boss, field=field):
+                    self.check("no data" if field == "bossTimeline" else "pass",
+                               self.judged(boss, rec, wipes=(boss,)))
+
+    def test_a_record_that_cannot_be_read_says_nothing_of_the_kind(self):
+        rec = record("vortex-pinnacle", 1)
+        for over in ({"deaths": 1}, {"deaths": ["x"]}, {"pulls": None}, {"pulls": [{"t": 1}]}, {"bossTimeline": 3},
+                     {"wipeOpponentEntry": "0"}, {"bossesKilled": None}, {"durationS": None}):
+            with self.subTest(over=over):
+                self.check("no data", self.judged("altairus", rec | over))
+
+    def test_it_never_hides_a_breach(self):
+        for field, rec in naming(vortex_pinnacle.ENTRIES["ertan"], 0, "vortex-pinnacle"):
+            got = vp_runs.judged(a=vp_runs.set_a({3: {"skip": vortex_pinnacle.BOSSES, "record": rec},
+                                                  5: {"mech": {"summons_alive_5s_ertan": 1}}}))
+            self.assertEqual(got["C5"].verdict, "fail", field)
+
+
+class DeathsTest(unittest.TestCase):
+    def test_a_number_of_deaths_leaves_the_run_unread_and_stops_no_judge(self):
+        """Review of #857, M4: dungeon-clear writes a list of them, all 162 recorded runs have one."""
+        for name, runs, gates in (
+                ("Blackrock Caverns", [brc_runs.run() for _ in range(10)], lambda a: brc_runs.gates(set_82=a)),
+                ("the Throne", [tott_runs.run() for _ in range(10)], tott_runs.gates),
+                ("the Stonecore", sc_runs.set_a(), lambda a: sc_runs.judged(a=a)),
+                ("the Vortex Pinnacle", vp_runs.set_a(), lambda a: vp_runs.judged(a=a)),
+                ("the Jade Serpent", tjs_runs.set_a(), lambda a: tjs_runs.judged(a=a))):
+            good = gates(runs)
+            for deaths in (0, 2):
+                runs[4].record["deaths"] = deaths
+                got = gates(runs)
+                for bar in ("G5", *(["C4"] if name == "the Stonecore" else [])):
+                    with self.subTest(dungeon=name, deaths=deaths, bar=bar):
+                        self.assertEqual(good[bar].verdict, "pass", good[bar].detail)
+                        self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
+                        self.assertIn("record: bad deaths", got[bar].detail)
+
+
 class StonecoreIntroTest(unittest.TestCase):
     """C2 reads the order of two intros, the second one Slabhide's, the second boss. Under rule E it leaves out one run
     that ended before it (PM, 2026-12-25)."""
@@ -144,7 +231,8 @@ class StonecoreIntroTest(unittest.TestCase):
              "dojo_sc_door entry=204381 guid=5403003 pull=0 state=closed ms=na",
              "dojo_sc_door entry=204381 guid=5403003", sc_runs.hit(80800), sc_runs.hit(79249), "dojo_sc_hit spell=",
              "dojo_sc_gold entry=42428 summon=0 copper=5000 items=", "dojo_sc_gold entry=",
-             "dojo_sc_m1 entry=42188 ms=400", "dojo_sc_open instance=7")
+             "dojo_sc_m1 entry=42188 ms=400", "dojo_sc_open instance=7",
+             *("dojo_sc_intro intro=slabhide step=sent ms=400000 progress=1"[n:] for n in range(1, 24)))
     WAY = ("done_mask", "millhouse_gone_10s", "last_group_party_kills", *sc_runs.CORB)
 
     def early(self, killed=True, mech=None, more=(), **over):
@@ -358,6 +446,11 @@ class EarlyCase:
         for line in self.TELLS:
             with self.subTest(line=line):
                 self.unread({**early, "log": [*early["log"], line]})
+        for line in traces.TornTest.WHOLE[self.PREFIX]:
+            name = line.split()[0]
+            for n in (1, 5, 6, 8, len(name) - 1, len(name) + 1):
+                with self.subTest(line=name, without_its_first=n):
+                    self.unread({**early, "log": [*early["log"], line[n:]]})
 
     def test_every_count_but_those_of_the_whole_way_has_to_be_0(self):
         early = self.clean()[0]

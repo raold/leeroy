@@ -658,7 +658,8 @@ def set_run(killed=3, duration=2400, deaths=0, level=84, record=True, manual=Fal
             dc=("[DC:Tank] queued",), bots=(), no_lines=None, **log_kw):
     rec = record if record is not True else {
         "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "vortex-pinnacle"}
+        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "vortex-pinnacle",
+        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc, bot_lines=bots)
 
