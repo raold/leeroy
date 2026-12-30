@@ -631,8 +631,8 @@ class SessionTest(Base):
                 self.setUp()
                 self.realm.lost_at = lost_at
                 report = self.hangs("tp-1", only=("full",))
-                self.assertRegex(self.full(report)["problem"] or "", "what its group wore can't be read: .*still online$")
-                self.assertEqual(self.full(report)["problem"].count("can't be read"), 1)
+                self.assertRegex(self.full(report)["problem"] or "", "^what its group wore can't be read: .*still online; the "
+                                                                     "server stopped answering$")
                 self.doCleanups()
 
     def test_a_win_whose_group_was_never_saved_counts_for_nothing_and_a_loss_stays_one(self):
@@ -640,7 +640,10 @@ class SessionTest(Base):
             with self.subTest(play=play):
                 self.setUp()
                 self.realm.plays[("brc-corla", 1)] = play
-                report = self.play(resume=self.hangs("tp-1", only=("corla",))["out"], only=("corla",), reason="it hung")
+                hung = self.hangs("tp-1", only=("corla",))["out"]
+                with self.assertRaisesRegex(LayoutError, "the server stopped answering after Corla seed 1; .*--reason"):
+                    self.play(resume=hung, only=("corla",))
+                report = self.play(resume=hung, only=("corla",), reason="it hung")
                 corla = self.round(report, "corla")
                 self.assertEqual((corla["wins"], corla["losses"], [t["seed"] for t in corla["tries"] if t["harness"]]), counts)
                 self.assertEqual(self.seeds("brc-corla").count(1), 1)

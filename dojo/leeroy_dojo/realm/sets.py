@@ -463,8 +463,24 @@ def _take_voids(out: Path, state: dict) -> list[dict]:
     return new
 
 
+HUNG = "the server stopped answering"
+
+
+def how_ended(end: dict) -> str:
+    """What became of a session's world that the runner did not stop: it ended by itself, or it ran on though the
+    runner told it to stop (`hung`; PM, 2026-12-30). Either holds the run until a person says why."""
+    return HUNG if end.get("hung") else "the world ended by itself"
+
+
 def _ended_text(end: dict) -> str:
-    return f"the world ended by itself {end['when']}; its last log: {end['log']}"
+    return f"{how_ended(end)} {end['when']}; its last log: {end['log']}"
+
+
+def say_hung(state: dict, report: dict) -> None:
+    """A run whose server hung is in no mere pause: a plain resume would be refused."""
+    if (end := _no_reason_yet(state)) is not None and end.get("hung"):
+        said = _ended_text(end)
+        report.update(error=f"{said} ({report['error']})" if report.get("error") else said, paused=None)
 
 
 def _guard_held(state: dict, end: dict, void: dict) -> None:
@@ -475,7 +491,7 @@ def _guard_held(state: dict, end: dict, void: dict) -> None:
 
 
 def _no_reason_yet(state: dict) -> dict | None:
-    """The end of a world, by itself, that nothing explains yet; there is never more than one."""
+    """The end of a world, by itself or in a hang, that nothing explains yet; there is never more than one."""
     return next((end for end in state.get("world_ended", []) if "reason" not in end), None)
 
 
@@ -489,11 +505,12 @@ def _unexplained(out: Path, state: dict) -> dict | None:
 
 
 def _explain(out: Path, state: dict, reason: str | None) -> None:
-    """A run whose world ended by itself goes on only by hand, with why it did in a person's words (PM, 2026-12-24)."""
+    """A run whose world ended by itself or hung goes on only by hand, with why it did in a person's words (PM,
+    2026-12-24 and 2026-12-30)."""
     end, reason = _unexplained(out, state), (reason or "").strip()
     if end is None and reason:
-        raise LayoutError("--reason says why a world ended by itself, and no world of this run ended by itself without "
-                          "one")
+        raise LayoutError("--reason says why a world ended by itself or hung, and no world of this run ended by itself "
+                          "or hung without one")
     if end is not None and not reason:
         raise LayoutError(f"{_ended_text(end)}. Find out why; --resume goes on only with --reason \"...\"")
     if end is not None:
@@ -1149,11 +1166,11 @@ def _end_said(end: dict) -> dict:
     said = {key: end[key] for key in ("when", "at", *(["reason"] if "reason" in end else []))}
     if not all(isinstance(value, str) for value in said.values()):
         raise TypeError("world_ended")
-    return said
+    return dict(said, hung=True) if end.get("hung") else said
 
 
 def _earlier_ends(tried: list[dict]) -> dict:
-    """Every world of the other runs in `attempts` that ended by itself, for the head of a report; nothing without one.
+    """Every world of the other runs in `attempts` that ended by itself or hung, for the head of a report, if any did.
     New sets need no reason for it, since a person starts them (PM, 2026-12-30)."""
     ends = [dict(folder=a["folder"], **_end_said(end)) for a in tried for end in a.get("world_ended", [])]
     return dict(earlier_ends=ends) if ends else {}
@@ -1367,7 +1384,7 @@ def _failed_setups(state: dict) -> list[dict]:
     group's gear or rest ruled out names its result, and so does one never saved. One the guard held counts as neither:
     it is void, with the hold's reason."""
     keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
-    ended = {end["session"] for end in state.get("world_ended", [])}
+    ended = {end["session"] for end in state.get("world_ended", []) if not end.get("hung")}
     return [dict({k: fault[k] for k in keep if k in fault},
                  counted="void" if "void" in fault else
                  fault.get("counted") or ("gear fault" if "gear" in fault else "setup fault"))
@@ -1531,13 +1548,21 @@ class Sessions:
         self.up = False  # its world did start: one that never came up has an error of its own
         self.last_plan: str | None = None  # its last plan, to drain before the next one starts
 
-    def end(self) -> None:
+    def end(self, where) -> None:
+        """Stop the session's world, if there is one. A world that was up and runs on after a stop that failed hung: its
+        end is noted at `where()`, as `note_end` takes it. Ctrl+C in the stop says nothing of the world."""
         if self.live is None:
             return
         try:
             up = world.running(self.layout)
-            world.stop(self.layout, log=self.log)  # a world that went down: retires its pid record and temp files
+            try:
+                world.stop(self.layout, log=self.log)  # a world that went down: retires its pid record and temp files
+            except Exception:
+                if self.up and world.running(self.layout):
+                    self.note_end(where(), hung=True)
+                raise
             self.live["closed"] = up  # it stopped as it was asked to, so whoever had logged out by then is saved
+            _save(self.out, self.state)  # a runner killed in the copying below must not make it one never closed
         finally:  # a stop that fails still keeps the session's logs
             self.live["native_logs"] = offline.retain_runtime_logs(self.layout, self.out / self.live["name"],
                                                                    self.live["started_at"])
@@ -1574,7 +1599,7 @@ class Sessions:
                 raise WorldEnded(_ended_text(end))
             _guard_held(state, end, void)
             _save(self.out, state)
-        self.end()
+        self.end(lambda: at)
 
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
@@ -1666,7 +1691,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         report["partial"] = state["partial"]
     report.update(_earlier_ends(attempts(layout, table, out, source)))
     for end in report.get("earlier_ends", []):
-        log(f"{table.label} sets: the world of {end['folder']} ended by itself {end['when']}, {end['at']}: "
+        log(f"{table.label} sets: in {end['folder']} {how_ended(end)} {end['when']}, {end['at']}: "
             + end.get("reason", "no reason yet"))
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)
 
@@ -1697,6 +1722,11 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     def keep_count() -> None:
         if 0 < faults_in_row < FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
             state["faults_in_row"] = faults_in_row
+
+    def at_its_end() -> dict:
+        """Where the run is as its world is found gone or hung, for `note_end`."""
+        keep_count()
+        return where("at {}")[0]
 
     def by_itself(when: str) -> None:
         keep_count()
@@ -1841,12 +1871,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 # A guard's file nobody can read says nothing of a dead world, Ctrl+C never takes one along (it is in a
                 # process group of its own), and an error may be named nowhere above.
                 if sessions.up and not world.running(layout):
-                    keep_count()
-                    sessions.note_end(where("at {}")[0])
+                    sessions.note_end(at_its_end())
             finally:
-                sessions.end()
+                sessions.end(at_its_end)
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
+        say_hung(state, report)
         try:
             _settle(layout, out, state, table)
             try:
