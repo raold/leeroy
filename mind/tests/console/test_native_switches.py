@@ -7,7 +7,7 @@ import time
 import pytest
 
 from leeroy_mind.console import native_switches as native, opsview as ops
-from leeroy_mind.console.native_switch_keys import LEEROY, PLAYERBOTS
+from leeroy_mind.console.native_switch_keys import LEEROY, LEEROY_GUARDS, PLAYERBOTS, PLAYERBOTS_OURS
 
 
 def files(root, *, leeroy="", playerbots=""):
@@ -54,6 +54,25 @@ def test_core_boolean_tokens_first_assignment_and_comments(token, state):
                          'Playerbots.Enabled = 0\n', PLAYERBOTS) == {"Playerbots.Enabled": state}
 
 
+def test_an_invalid_value_says_what_the_server_makes_of_it(tmp_path):
+    files(tmp_path, leeroy="Leeroy.KeepCast = 1 # on\nLeeroy.DayPlans.Enable = maybe\nLeeroy.CastGuard = 0\n",
+          playerbots="Playerbots.BrcChainHealer = maybe\nPlayerbots.SotaTactics = maybe\n"
+                     "Playerbots.RandomBotAutologin = maybe\nPlayerbots.Enabled = 1\n")
+    result = rows(read(tmp_path))
+    said = {key: (result[key]["configured"], result[key].get("invalid_reads")) for key in (
+        "Leeroy.KeepCast", "Leeroy.DayPlans.Enable", "Leeroy.CastGuard", "Leeroy.Enable", "Playerbots.BrcChainHealer",
+        "Playerbots.SotaTactics", "Playerbots.RandomBotAutologin", "Playerbots.Enabled")}
+    assert said == {
+        "Leeroy.KeepCast": ("invalid", "on"),             # a guard
+        "Leeroy.DayPlans.Enable": ("invalid", "off"),
+        "Leeroy.CastGuard": ("off", None),                # a guard that is told to is off
+        "Leeroy.Enable": ("unset", None),
+        "Playerbots.BrcChainHealer": ("invalid", "off"),  # ours
+        "Playerbots.SotaTactics": ("invalid", "off"),     # ours
+        "Playerbots.RandomBotAutologin": ("invalid", "default"),  # stock's GetOption<bool>
+        "Playerbots.Enabled": ("on", None)}
+
+
 def test_missing_installed_files_do_not_fall_back_to_tracked_defaults(tmp_path):
     tracked = tmp_path / "config/modules"
     tracked.mkdir(parents=True)
@@ -92,13 +111,29 @@ def test_file_and_deadline_budgets_are_not_bypassed(tmp_path):
 def test_all_literal_leeroy_boolean_switches_are_catalogued():
     root = Path(__file__).resolve().parents[3]
     found = {key for path in (root / "modules/mod-leeroy/src").rglob("*.cpp")
-             for key in re.findall(r'(?:GetOption<bool>|BoolSwitch)\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"',
+             for key in re.findall(r'(?:BoolSwitch|FeatureOn|GuardOn)\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"',
                                         path.read_text())}
     assert found and found == LEEROY
     assert {"Playerbots.Enabled", "Playerbots.AutoAvoidAoe", "Playerbots.RaidVehicleSupport",
             "Playerbots.RaidVehicleDiagnostics", "Playerbots.LichKingMechanics",
             "Playerbots.YoggBrainSupport"} <= PLAYERBOTS
     assert "Playerbots.MinRandomBots" not in PLAYERBOTS
+
+
+def test_only_the_ruled_guards_stay_on_with_an_unreadable_value():
+    root = Path(__file__).resolve().parents[3]
+    text = "\n".join(p.read_text(encoding="utf-8") for p in sorted((root / "modules/mod-leeroy/src").rglob("*.cpp")))
+    # AGENTS.md: an invalid value means off. GetOption<bool> takes its default for one, and that is on.
+    direct = re.findall(r'GetOption<bool>\s*\(\s*"(Leeroy\.[^"]+)"', text)
+    assert not direct, "read these with FeatureOn (LeeroyConfigSwitch.h)"
+    readers = re.findall(r'\b(BoolSwitch|FeatureOn|GuardOn)\s*\(\s*"(Leeroy\.[A-Za-z0-9_.]+)"\s*,\s*(true|false)\b',
+                         text)
+    assert sorted(key for _, key, _ in readers) == sorted(LEEROY)  # each is read in one place
+    # The guards, by the ruling of 2026-12-30: off itself would let something happen that the switch is there to prevent
+    # and that can't simply be taken back. A new one needs a ruling of its own.
+    assert {key for reader, key, _ in readers if reader == "GuardOn"} == LEEROY_GUARDS == {
+        "Leeroy.Enable", "Leeroy.KeepCast", "Leeroy.CastGuard", "Leeroy.QueueFence.Enable",
+        "Leeroy.ExcludeFromOllamaChat"}
 
 
 def test_every_boolean_switch_the_local_playerbots_patches_add_is_catalogued():
@@ -129,6 +164,7 @@ def test_every_switch_of_the_local_playerbots_patches_reads_an_unreadable_value_
     # patch 0117's SwitchOption. SotaTactics judges its text itself (patch 0096).
     series = Path(__file__).resolve().parents[3] / "patches/mod-playerbots"
     readers = last_readers(series)
+    assert set(readers) == PLAYERBOTS_OURS  # the console says of these that an invalid value is off
     # What the template offers as 0 or 1 is a switch, however the code reads it.
     offered = {key for path in series.glob("*.patch")
                for key in re.findall(r'^\+(Playerbots\.[A-Za-z0-9_.]+)\s*=\s*"?[01]"?\s*$',
