@@ -1,7 +1,7 @@
 """The Temple of the Jade Serpent gate's judge (realm/tjs.py), its stimulus part: S1-S7's lines judged against the
-pre-registered bars (jade-serpent-plan.md "Pre-registered dojo gate": G7's S7 clause, G8, G9, G11, C1's restart
-clause, C2 at the restart, C4 and C8 at S5) and the Scroll's return (#696 review r1 C1, as amended by its re-review r2
-N2). No data is never a pass (R1)."""
+pre-registered bars (jade-serpent-plan.md "Pre-registered dojo gate": G7's S7 and S5 clauses, G8, G9, G11, C1's
+restart clause, C2 at the restart, C4 and C8 at S5) and the Scroll's return (#696 review r1 C1, as amended by its
+re-review r2 N2). No data is never a pass (R1)."""
 
 import re
 import unittest
@@ -54,6 +54,11 @@ def figments(**over):
                                 "touch_applications": 3, "touch_holders_max": 1} | over))
 
 
+def bounds(**over):
+    return line("bounds", **({"living": 5, "figments_made": 5, "held": 1, "back_ms": 50, "fights_ms": 1450,
+                              "reason": "figments"} | over))
+
+
 def entrance(**over):
     return line("entrance", **({"arrived": 1, "arrival_dist": "0.40", "bots": 4, "bots_ms_max": 12000,
                                 "exit_dist": "0.20", "refused79": 1} | over))
@@ -62,7 +67,7 @@ def entrance(**over):
 def clean():
     return {"wipe": [wipe()], "quickkill": [quickkill(b) for b in tjs.BOSSES],
             "lorewalker-wipe": [lorewalker(c) for c in tjs.CASES], "s7": [s7("a"), s7("b")],
-            "restart-prep": [], "restart": [restart()], "figments": [figments()], "entrance": [entrance()]}
+            "restart-prep": [], "restart": [restart()], "figments": [bounds(), figments()], "entrance": [entrance()]}
 
 
 def verdicts(stimuli):
@@ -73,7 +78,7 @@ class StimulusGatesTest(unittest.TestCase):
     def test_clean_lines_pass_every_stimulus_gate_in_order(self):
         self.assertEqual([(g.name, g.verdict) for g in tjs.stimulus_gates(clean())],
                          [(name, "pass") for name in tjs.STIM_GATES])
-        self.assertEqual(tjs.STIM_GATES, ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5",
+        self.assertEqual(tjs.STIM_GATES, ("G7-S7", "G7-S5", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5",
                                           "C1-S4"))
 
     def test_no_lines_at_all_is_no_data_never_a_pass(self):
@@ -337,6 +342,41 @@ class RestartAndS5Test(unittest.TestCase):
         self.assertEqual(verdicts(clean() | {"restart": [restart(liu_ms=10000)]})["C2-S2"], "pass")
         self.assertEqual(verdicts(clean() | {"restart": [restart(liu_ms=10001)]})["C2-S2"], "fail")
 
+    def test_g7_s5_a_bounds_ends_by_its_figments_and_he_fights_again(self):
+        """A30: one figment for each living member; it holds while one lives, ends by the last one's death and within
+        1 s of it, and he fights within 10 s. Each bar fails alone."""
+        for want, over in (("pass", {"back_ms": 1000, "fights_ms": 10000}), ("pass", {"back_ms": 0}),
+                           ("pass", {"living": 4, "figments_made": 4}),
+                           ("fail", {"held": 0}), ("fail", {"back_ms": 1001}), ("fail", {"back_ms": "na"}),
+                           ("fail", {"fights_ms": 10001}), ("fail", {"fights_ms": "na"}),
+                           ("fail", {"figments_made": 1}), ("fail", {"figments_made": 6}),
+                           ("fail", {"reason": "expired"}), ("fail", {"reason": "reset"}),
+                           ("fail", {"reason": "early"}), ("fail", {"reason": "na"}),
+                           ("fail", {"back_ms": 10000, "fights_ms": "na", "reason": "na"}),
+                           ("fail", {"held": 0, "back_ms": "na", "fights_ms": "na", "reason": "early"}),
+                           ("no data", {"reason": "expiry"})):
+            with self.subTest(over):
+                got = verdicts(clean() | {"figments": [bounds(**over), figments()]})
+                self.assertEqual(got["G7-S5"], want)
+                if want != "no data":
+                    self.assertEqual((got["C4-S5"], got["C8-S5"]), ("pass", "pass"))
+
+    def test_g7_s5_names_why_the_bounds_ended(self):
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [bounds(reason="reset"), figments()]})
+                 if g.name == "G7-S5")
+        self.assertIn("reason reset", gate.detail)
+
+    def test_g7_s5_counts_every_bounds_and_needs_one(self):
+        """The first Bounds has its line whatever becomes of S5 after it, and an S5 without one gives no data."""
+        got = verdicts(clean() | {"figments": [bounds(), figments(), bounds(back_ms=30000)]})
+        self.assertEqual(got["G7-S5"], "fail")
+        got = verdicts(clean() | {"figments": [bounds()]})
+        self.assertEqual((got["G7-S5"], got["C4-S5"], got["C8-S5"]), ("pass", "no data", "no data"))
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [figments()]}, {"figments": "party_lost"})
+                 if g.name == "G7-S5")
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("figments ended party_lost", gate.detail)
+
     def test_c4_s5_one_figment_per_living_member(self):
         self.assertEqual(verdicts(clean() | {"figments": [figments(figments_made=5)]})["C4-S5"], "fail")
         self.assertEqual(verdicts(clean() | {"figments": [figments(living=4, figments_made=3)]})["C4-S5"], "fail")
@@ -386,8 +426,8 @@ class ScrollBackTest(unittest.TestCase):
 
 class LinesTest(unittest.TestCase):
     def test_each_stimulus_s_fields_by_case_and_part(self):
-        self.assertEqual(set(tjs.STIM), {"wipe", "quickkill", "lorewalker-wipe", "s7", "restart", "figments",
-                                         "entrance"})
+        self.assertEqual(set(tjs.STIM), {"wipe", "quickkill", "lorewalker-wipe", "s7", "restart", "bounds",
+                                         "figments", "entrance"})
         decay, = gates.raw([lorewalker("scroll-decay")], tjs.STIM_TAG)
         self.assertEqual(set(tjs.stim_schema("lorewalker-wipe", decay)) | {"name"}, set(decay))
         plain, = gates.raw([lorewalker("suns2")], tjs.STIM_TAG)
@@ -1386,6 +1426,8 @@ class FigmentsTest(unittest.TestCase):
 
     def test_c4_ands_s5(self):
         self.assertEqual(verdict_of("C4", stimuli=clean() | {"figments": [figments(figments_made=5)]}), "fail")
+        self.assertEqual(verdict_of("G7", stimuli=clean() | {"figments": [bounds(back_ms=30000), figments()]}), "fail")
+        self.assertEqual(verdict_of("G7", stimuli=clean() | {"figments": [figments()]}), "no data")
 
 
 class StuckGuardTest(unittest.TestCase):

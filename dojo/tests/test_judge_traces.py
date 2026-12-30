@@ -102,6 +102,8 @@ class BlackrockTest(TraceCase):
         "dojo_brc_death": "dojo_brc_death instance=7 pull=1 boss={} at_ms=21000 player=12 role=t killer=39705"}
     OWN = {"dojo_brc_beam": ("corla", "dojo_brc_beam instance=7 pull=1 member=12 post=0 stacks=71 left_ms=900 "
                                       "back_ms=-1 ended=over died=0 feared=0"),
+           "dojo_brc_unbeamed": ("corla", "dojo_brc_unbeamed instance=7 pull=1 zealot=2 x=573.10 y=980.20 from_ms=900 "
+                                          "to_ms=16900 ended=taken"),
            "dojo_brc_flat": ("corla", "dojo_brc_flat spell=76561 amount=4000"),  # Gravity Strike is hers alone
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
@@ -137,11 +139,20 @@ class BlackrockTest(TraceCase):
         self.assertNotEqual(self.told("corla", extra=[kill]).verdict, "pass")
 
     def test_every_count_of_a_boss_is_a_trace_of_him(self):
-        self.sorted_out(counts("brc", brc.MECH), {k for ks in brc.COUNTED.values() for k in ks}, self.QUIET_COUNTS)
+        his = {k for ks in brc.COUNTED.values() for k in ks}
+        self.sorted_out(counts("brc", brc.MECH), his | {"dark_command_casts"}, self.QUIET_COUNTS)
         for boss, his in brc.COUNTED.items():
             for count in his:
                 with self.subTest(count=count):
                     self.assertNotEqual(self.told(boss, mech={count: 1}).verdict, "pass")
+
+    def test_corla_s_dark_commands_are_a_trace_of_her_unless_they_read_na(self):
+        """A number is there only once she is killed, 0 too, and one that can't be read may be that. `na` says that she
+        wasn't, so it tells nothing of a run that ended before her."""
+        for value in (0, 3, "", "x"):
+            with self.subTest(value=value):
+                self.assertNotEqual(self.told("corla", mech={"dark_command_casts": value}).verdict, "pass")
+        self.assertEqual(self.told("corla", mech={"dark_command_casts": "na"}).verdict, "pass")
 
     def test_the_counts_that_can_read_na_are_sorted(self):
         """In Blackrock Caverns the plan counters, all four or none; the Throne's mech line writes no na at all."""
