@@ -2974,11 +2974,13 @@ class SetsTest(unittest.TestCase):
         state = self.state_of(report)
         self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]), ([1], [2]))
 
+    UNSAVED = gear.Unread("1 of its 5 characters still online")
+
     def test_a_run_whose_world_ended_before_its_characters_were_saved_is_a_crash(self):
         """PM, 2026-12-30: it stays lost and its seed never runs again, whatever its record says, or a lost run would
         get a second chance. The world is gone as the record is found, or goes during the reading, or the runner is cut
         off in it."""
-        unread = gear.Unread("1 of its 5 characters still online")
+        unread = self.UNSAVED
         for lose, result in ((set(), "success"), ({2}, "wipe")):
             for how in ("one poll", "in the reading", "cut off"):
                 with self.subTest(result=result, how=how):
@@ -3011,6 +3013,43 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual([g["seed"] for g in report["gear"]], [1, 3, 11, 12, 16])
                     kept = [r.lines for r in self.judged[0]["a"]]
                     self.assertEqual([bool(lines) for lines in kept], [True, False, True])  # no other run has its lines
+
+    def test_a_record_that_names_another_rest_setting_is_a_fault_though_its_group_was_never_saved(self):
+        """PM, 2026-12-30: the proof was saved, whatever the equipment says, so the run says nothing either way."""
+        for named in (dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False)),
+                      dict(settings=dict(smartRest=True))):  # beside one it doesn't name
+            for lose, result in ((set(), "success"), ({2}, "wipe")):
+                with self.subTest(named=named, result=result):
+                    self.setUp()
+                    self.dc.lose, self.dc.fall, self.dc.rested = lose, {"tp-2"}, {"tp-2": named}
+                    self.wear = {"tp-2": self.UNSAVED}
+                    report = self.run_sets()
+                    state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+                    self.assertEqual((self.ends(report), [r["seed"] for r in state["runs"]]),
+                                     ([("after set A seed 2", None)], [1]))
+                    [listed] = report["failed_setups"]
+                    self.assertRegex(listed.pop("why"), "1 of its 5 characters still online; its group's rest settings: "
+                                                        "(restManaPct 0, not 65|.*smartRest True, not False)")
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="gear and settings fault", result=result))
+                    self.dc.lose, self.dc.rested = set(), {}
+                    self.run_sets(resume=Path(report["out"]), reason="read its log")
+                    self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+
+    def test_a_record_that_names_no_rest_settings_proves_nothing_about_a_group_never_saved(self):
+        """PM, 2026-12-30: that run stays lost, as one with the right settings does."""
+        for lose, result in ((set(), "success"), ({2}, "wipe")):
+            with self.subTest(result=result):
+                self.setUp()
+                self.dc.lose, self.dc.fall, self.dc.rested = lose, {"tp-2"}, {"tp-2": dict(settings=None)}
+                self.wear = {"tp-2": self.UNSAVED}
+                report = self.run_sets()
+                [listed] = report["failed_setups"]
+                self.assertRegex(listed.pop("why"), "^its world ended before its characters were saved: "
+                                                    ".*1 of its 5 characters still online$")
+                self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
+                self.dc.lose, self.dc.rested = set(), {}
+                self.run_sets(resume=Path(report["out"]), reason="read its log")
+                self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
 
     def test_a_group_read_as_dressed_otherwise_stays_a_fault_though_its_world_ended(self):
         """What it wore was saved, so the end cost the run nothing."""
