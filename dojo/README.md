@@ -2687,11 +2687,19 @@ included, and the runner holds the realm between runs:
   its last `Server.log`; the report lists it in `world_ended`, and nothing is judged. A crashed run stays lost and a seed
   that never launched runs again, so no bar gets looser. Only `--resume <run dir> --reason "<why it ended>"` goes on, and
   every later report keeps the reason; without one, `--resume` and `--judge` refuse. The runner's own stops (proof's, a
-  session's end, Ctrl+C) are none of these.
+  session's end) are none of these, and neither is Ctrl+C in a world that runs. Ctrl+C after the world is gone, or an
+  error nobody foresaw, hides nothing: the runner looks once more before it closes the session.
+  - **A record without its characters** (PM, 2026-12-30): if the world ends before a run's characters are saved, nobody
+    can read what its group wore. That is a crash and no harness fault: the run stays lost whatever its record says, and
+    its seed never runs again. `failed_setups` lists it as a lost run, with the record's result.
+  - **New sets instead of a resume** ask for no reason, since a person starts them. Every report of theirs names each
+    earlier folder of the build whose world ended by itself, with the place and the time (`earlier_ends`; whole in
+    `attempts`).
   - **A hold of the guard's excuses the end of the attempt it names**, and of no other: its file is read again 10 s
     after the world is gone (`GUARD_WAIT_S`), and if it names the attempt by then, the end is listed with the reason
     `held by the guard (<why>)` and the next boot goes on. Once the attempt is over, no hold excuses anything (PM,
-    2026-12-25): the guard ends the runner before it shuts a world down.
+    2026-12-25): the guard ends the runner before it shuts a world down. The run's record is its end, also when the
+    runner finds both in the same look.
   - **A file that cannot be read** is a `void_error`, and the end stays to be explained unless the mended file names the
     attempt it was under.
   - **A world that ends while it starts** stops the sets with its own error. The report lists it, and no reason is asked.

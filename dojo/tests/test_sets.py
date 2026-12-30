@@ -1566,13 +1566,14 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets(resume=Path(report["out"]))
         self.assertEqual((report.get("error"), report.get("world_ended"), report["left"]), (None, None, {}))
 
-    def cut_off(self, starts, error=KeyboardInterrupt, gone=True):
-        """The runner is cut off in its wait after `starts` plans, its world gone by then or not, and leaves its run."""
+    def cut_off(self, starts, error=KeyboardInterrupt, gone=True, recorded=False):
+        """The runner is cut off in its wait after `starts` plans, its world gone by then or not, and leaves its run;
+        `recorded` waits until the world has gone down with that run's record."""
         tick = self.clock.on_sleep
 
         def on_sleep():
             tick()
-            if len(self.starts()) == starts:
+            if len(self.starts()) == starts and not (recorded and self.running):
                 self.running = self.running and not gone
                 raise error
         self.clock.on_sleep = on_sleep
@@ -1589,8 +1590,8 @@ class SetsTest(unittest.TestCase):
         self.assertEqual((report.get("error"), report.get("world_ended"), report["left"]), (None, None, {}))
 
     def test_ctrl_c_or_an_unlisted_error_after_a_crash_hides_no_end(self):
-        """PM, 2026-12-30: the world has a process group of its own, so Ctrl+C never takes it along. This turns round what
-        stood here until then, that Ctrl+C beside a dead world is no crash."""
+        """PM, 2026-12-30: the world has a process group of its own, so Ctrl+C never takes it along. This turns round
+        what stood here until then, that Ctrl+C beside a dead world is no crash."""
         for error in (KeyboardInterrupt, KeyError):
             for starts, seeds in ((2, [1, 2, 3, 11, 12, 16]), (6, [1, 2, 3, 11, 12, 16])):
                 with self.subTest(error=error, starts=starts):
@@ -1606,7 +1607,7 @@ class SetsTest(unittest.TestCase):
     def test_ctrl_c_after_a_run_s_end_names_no_attempt(self):
         """Its record is there, so a hold of that run's explains nothing."""
         self.dc.fall = {"tp-2"}
-        out, report = self.cut_off(2)
+        out, report = self.cut_off(2, recorded=True)
         self.note(out, dict(plan="tp-2", set="A", seed=2, state="launched"))
         self.assertEqual([(end["when"], end["plan"]) for end in report.get("world_ended", [])],
                          [("after set A seed 2", None)])
@@ -2964,9 +2965,9 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]), ([1], [2]))
 
     def test_a_run_whose_world_ended_before_its_characters_were_saved_is_a_crash(self):
-        """PM, 2026-12-30: it stays lost and its seed never runs again, whatever its record says, or a lost run would get
-        a second chance. The world is gone as the record is found, or goes during the reading, or the runner is cut off
-        in it."""
+        """PM, 2026-12-30: it stays lost and its seed never runs again, whatever its record says, or a lost run would
+        get a second chance. The world is gone as the record is found, or goes during the reading, or the runner is cut
+        off in it."""
         unread = gear.Unread("1 of its 5 characters still online")
         for lose, result in ((set(), "success"), ({2}, "wipe")):
             for how in ("one poll", "in the reading", "cut off"):
