@@ -1,4 +1,5 @@
 import { el } from "./core.mjs";
+import { nativeState } from "./opsmodel.mjs";
 
 const expanded = new Set();
 export function renderNativeSwitches(card, value) {
@@ -9,7 +10,7 @@ export function renderNativeSwitches(card, value) {
     detail.appendChild(el("summary", "", path.split("/").pop()+" · "+source.status+" · "+rows.length+" switches"));
     detail.appendChild(el("p", "ops-line", "Source: "+path));
     for (const row of rows) {
-      detail.appendChild(el("p", "ops-line", row.key+" · configured "+row.configured+" · running state unknown"));
+      detail.appendChild(el("p", "ops-line", row.key+" · "+nativeState(row)));
     }
     detail.addEventListener("toggle", () => {
       if (detail.open) { expanded.add(path); } else { expanded.delete(path); }

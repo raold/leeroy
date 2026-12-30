@@ -53,6 +53,8 @@ Leeroy.Training.Enable
 Leeroy.World.Enable
 """.split())
 
+LEEROY_GUARDS = frozenset()
+
 PLAYERBOTS = frozenset("""
 Playerbots.AddClassRandomCharacter
 Playerbots.AllowAccountBots
@@ -197,4 +199,6 @@ Playerbots.ValithriaPortalTurns
 Playerbots.ValithriaPortals
 Playerbots.botActiveAloneSmartScale
 """.split())
+
+PLAYERBOTS_OURS = frozenset()
 

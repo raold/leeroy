@@ -34,6 +34,10 @@ export function switchState(r) {
   if (r.state === 'number') { return typeof r.value === 'number' ? String(r.value) : 'unknown'; }
   return r.state === 'on' ? 'on' : 'off';
 }
+// A native row of an installed module file.
+export function nativeState(r) {
+  return "configured " + r.configured + " · running state unknown";
+}
 export function lines(name, value) {
   const p = obj(value), out = [];
   if (panelWords(p)) { return [panelWords(p)]; }
