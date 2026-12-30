@@ -1656,7 +1656,6 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         keep_count()
         sessions.by_itself(*where(when))
 
-
     def planned(spec, seed) -> dict:
         return {} if table.variants is None else dict(variant=table.variants(spec, seed))
 
