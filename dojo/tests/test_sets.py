@@ -2494,6 +2494,35 @@ class SetsTest(unittest.TestCase):
         self.dc.refuse = {3: 1}
         self.assertNotIn("error", self.run_sets(resume=out, reason="read its log"))
 
+    def test_a_launched_run_that_the_report_settles_ends_the_row_too(self):
+        """Codex on #826: the error that says why skipped the loop's own word on it, and the old count came back."""
+        wrong = {"tp-3": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        for how, again, counted in (("never saved", 3, "lost run"), ("cut off", 3, None),
+                                    ("in blue gear", 2, "gear fault"), ("under another setting", 2, "settings fault")):
+            with self.subTest(how=how):
+                self.setUp()
+                self.dc.refuse = {2: 1}  # tp-2 is a fault, and the world ends under or after tp-3
+                if how == "cut off":
+                    out, report = self.cut_off(3)
+                else:
+                    self.dc.fall, self.dc.rested = {"tp-3"}, wrong if how == "under another setting" else {}
+                    worn = {"never saved": self.UNSAVED, "in blue gear": (196.0, 193.0)}.get(how)
+                    self.wear = {"tp-3": worn} if worn else {}
+                    report = self.run_sets()
+                    out = Path(report["out"])
+                    self.assertEqual(report["failed_setups"][-1]["counted"], counted)
+                self.dc.refuse, self.dc.rested = {again: 1}, {}
+                report = self.run_sets(resume=out, reason="read its log")
+                self.assertIsNone(report.get("error"))
+                self.assertEqual(self.seeds_started(), [1, 2, 2, *([2, 2] if again == 2 else [3]), 3, 11, 12, 16])
+
+    def test_a_launched_run_whose_setup_failed_ends_no_row(self):
+        self.dc.refuse, self.dc.setup, self.dc.setup_kills = {2: 1}, {2: [[]]}, True
+        out, report = self.cut_off(3, recorded=True)
+        self.assertEqual([f["seed"] for f in self.state_of(report)["faults"]], [2, 2])
+        self.dc.refuse = {2: 1}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="read its log").get("error", ""))
+
     def test_a_run_after_the_resume_ends_the_row(self):
         self.dc.die = {2: 1}
         out = Path(self.run_sets()["out"])
