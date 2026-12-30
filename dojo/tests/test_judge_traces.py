@@ -121,6 +121,28 @@ class BlackrockTest(TraceCase):
         kill = "dojo_brc_romogg instance=7 pull=1 result=kill chain_t=9000"
         self.assertNotEqual(self.told("corla", extra=[kill]).verdict, "pass")
 
+    def test_a_line_glued_to_other_text_is_read_all_the_same(self):
+        """Review of #820, third look: a log torn in the middle of a line has the next one right behind it."""
+        for boss in self.BEFORE:
+            whole = [x.format(boss) for x in self.EACH.values()] + [
+                f"dojo_brc_fight boss={boss} pull=1 result=kill ms=40000 tank_loss_pct_s=4.00",
+                f"dojo_brc_trash instance=7 pull=1 boss=none ms=9 event=died entry={brc.ENTRIES[boss]} spawn=1"]
+            own = [x for b, x in self.OWN.values() if b == boss] + [
+                f"dojo_brc_{b} instance=7 pull=1 result=kill" for b in (boss,) if b != "corla"]  # none with her name
+            for line, glued in [(x, f"x hp={end}{x}") for x in whole + own for end in "9n"] + [
+                    (x, "x hp=9" + x.removeprefix("dojo_")) for x in whole]:
+                with self.subTest(line=glued):
+                    told, again = (gates.told([x], "brc", brc.MET, None, brc.OWN_LINES) for x in (line, glued))
+                    self.assertIn(boss, told)
+                    self.assertEqual(again, told)
+                    dead, again = (gates.dead([x], "brc", brc.ENTRIES) for x in (line, glued))
+                    self.assertEqual(dead, {boss} if "result=kill" in line or "event=died" in line else set())
+                    self.assertEqual(again, dead)
+        for boss, want in (("corla", "no data"), ("obsidius", "fail")):  # he has no reading of the wardens there
+            with self.subTest(alone=boss):
+                self.assertEqual(self.told(boss, extra=[
+                    f"x hp=9brc_encounter boss={boss} event=engage ms=0 alive=5 deaths=0"]).verdict, want)
+
     def test_every_count_of_a_boss_is_a_trace_of_him(self):
         his = {k for ks in brc.COUNTED.values() for k in ks}
         self.sorted_out(counts("brc", brc.MECH), his | {"dark_command_casts"}, self.QUIET_COUNTS)
@@ -344,16 +366,20 @@ class EntryTest(unittest.TestCase):
             "roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit shadow_melee shadows_engage "
             "shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned splash_hits stacks stuck_bots "
             "tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t wave wave_alive"}
-    # Quiet: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't. It is no proof.
+    # No proof of his pull: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't,
+    # or whose lines tell of him without its entry.
+    HIS_SPELL = "only his fight summons it, and the lines of its hits tell of him by their spell"
     NO_PROOF = {
         "brc": {**dict.fromkeys((40008, 40011, 40013, 40015), "a pulled puppy neither fetches Beauty nor calls others, "
                                 "and dungeon-clear pulls three of them away before her"),
                 39987: "evolved zealots patrol the caverns on their own",
                 40817: "nothing in the scripts says that a pulled shadow wakes Obsidius"},
-        "sc": {42428: "some of Azil's followers fight before her pull", **dict.fromkeys(
-            (43917, 43743, 43159, 43242, 43357, 42189, 42355, 42499), "a summon or a stalker, spawns unknown here")},
-        "vp": dict.fromkeys((42844, 46007, 47305, 46387, 46492, 47000, 52019), "a summon or a stalker, spawns "
-                            "unknown here"),
+        "sc": {42428: "some of Azil's followers fight before her pull",
+               43357: "four of these stalkers stand there from the start",
+               **dict.fromkeys((43917, 43743, 43159, 43242, 42189, 42355, 42499), HIS_SPELL)},
+        "vp": {47305: "four of these stalkers stand there from the start",
+               42844: "a stalker that not only Ertan's fight uses",
+               **dict.fromkeys((46007, 46387, 46492, 47000, 52019), HIS_SPELL)},
         "tjs": dict.fromkeys((56542, 56586), "the fountains' triggers stand in Mari's room from the start")}
     IS_STIMULUS = re.compile(r"_(?:stim|step)$")  # their own fields' judges type them, and no set's run has one
 
@@ -463,6 +489,25 @@ class EntryTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertNotIn("karsh", gates.told([line], "brc", brc.MET))
 
+    def test_a_boss_s_body_is_his_death(self):
+        """His entry in the line of the gold that he left or of a fight that ended with him dead (third look, T2)."""
+        for prefix, (_, judge, _) in self.NATIVE.items():
+            for boss, entry in judge.ENTRIES.items():
+                for line, want in ((f"dojo_{prefix}_gold entry={entry} summon=0 copper=5000 items=", {boss}),
+                                   (f"dojo_{prefix}_trash instance=7 event=died entry={entry} spawn=1 ms=9", {boss}),
+                                   (f"dojo_{prefix}_trash instance=7 event=left entry={entry} spawn=1 ms=9", set()),
+                                   (f"dojo_{prefix}_gold entry={entry}0 summon=0 copper=5000 items=", set())):
+                    with self.subTest(line=line):
+                        self.assertEqual(gates.dead([line], prefix, judge.ENTRIES), want)
+        wiped = {"skip": stonecore.BOSSES[1:], "wipes": ("slabhide",)}
+        for extra, want in (((), "pass"), (("dojo_sc_gold entry=43214 summon=0 copper=5000 items=",), "no data")):
+            got = sc_runs.judged(a=sc_runs.set_a(replace={4: {**wiped, "extra": extra}}))
+            self.assertEqual(got["C3"].verdict, want)
+        wiped = {**tott_runs.never("ghursha", "ozumat"), "wipes": ("ghursha",)}
+        died = "dojo_tott_trash instance=7 event=died entry=40788 spawn=1 ms=9"
+        for extra, want in (((), "pass"), ((died,), "no data")):
+            self.assertEqual(tott_runs.gates(tott_runs.mixed({**wiped, "extra": extra}, 1))["G7"].verdict, want)
+
     def test_blackrock_caverns(self):
         for boss, rows in self.BRC.items():
             for before, bar in rows:
@@ -506,18 +551,6 @@ class EntryTest(unittest.TestCase):
                 self.no_pass("tjs", boss, bars, lambda extra: tjs_runs.judged(
                     a=tjs_runs.set_a({3: {**early, "extra": extra}})))
 
-    def test_the_temple_s_lines_that_name_a_boss_are_traces_of_him(self):
-        for boss, rows in self.TJS.items():
-            for line in (f"tjs_engaged boss={boss} by=player entry=0", f"tjs_engaged boss={boss}",
-                         f"tjs_credit_lost boss={boss} entry=0", f"dojo_tjs_end instance=7 pull=1 boss={boss}"):
-                for lost, bars in rows:
-                    got = tjs_runs.judged(a=tjs_runs.set_a({3: {**getattr(tjs_runs, lost), "extra": (line,)}}))
-                    for bar in bars:
-                        with self.subTest(line=line, bar=bar):
-                            self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
-        scroll = {3: {**tjs_runs.AT_LOREWALKER, "extra": ("tjs_scroll_back path=object",)}}
-        self.assertEqual(tjs_runs.judged(a=tjs_runs.set_a(scroll))["C3"].verdict, "no data")
-
     def test_a_breach_still_fails_beside_a_run_with_such_a_line(self):
         """It takes a pass away and hides no fail."""
         line = ("dojo_tjs_hit spell=106736 victim=2 role=dps src=56439 ms=900 floor_band=dry pct=9.00",)
@@ -528,3 +561,31 @@ class EntryTest(unittest.TestCase):
         runs[-1] = tott_runs.run(mech={"door4_after_ms": 2001}, neptulon=1)
         got = tott_runs.gates(runs)
         self.assertEqual((got["C3"].verdict, got["C4"].verdict), ("fail", "fail"))
+
+
+class TempleTest(TraceCase):
+    EACH = {  # a line of any boss, who stands in it
+        "tjs_encounter": "tjs_encounter boss={} event=wipe ms=40000 alive=0 deaths=5 reason=evade",
+        "dojo_tjs_fight": "dojo_tjs_fight boss={} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00 variant=suns",
+        "dojo_tjs_end": "dojo_tjs_end instance=7 pull=1 boss={} result=wipe ms=40000",
+        "tjs_engaged": "tjs_engaged boss={} by=player entry=0", "tjs_credit_lost": "tjs_credit_lost boss={} entry=0"}
+    QUIET = {"dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
+             "dojo_tjs_mech": "one line of counts, which the bars on late bosses read themselves",
+             "dojo_tjs_hit": "a mob by its entry: EntryTest puts each boss's in",
+             "dojo_tjs_xp": "S5's clear alone, which is read whole or not at all",
+             **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
+                              "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
+                              "tjs_spawns_missing"), STOPPED)}
+
+    def test_every_line_that_names_a_boss_is_a_trace_of_him(self):
+        self.sorted_out(names("tjs", tjs), {**self.EACH, "tjs_scroll_back": ""}, self.QUIET)
+        for boss, rows in EntryTest.TJS.items():
+            for line in (*(x.format(boss) for x in self.EACH.values()), f"tjs_engaged boss={boss}",
+                         f"dojo_tjs_end instance=7 pull=1 boss={boss}"):
+                for lost, bars in rows:
+                    got = tjs_runs.judged(a=tjs_runs.set_a({3: {**getattr(tjs_runs, lost), "extra": (line,)}}))
+                    for bar in bars:
+                        with self.subTest(line=line, bar=bar):
+                            self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
+        scroll = {3: {**tjs_runs.AT_LOREWALKER, "extra": ("tjs_scroll_back path=object",)}}
+        self.assertEqual(tjs_runs.judged(a=tjs_runs.set_a(scroll))["C3"].verdict, "no data")
