@@ -55,8 +55,8 @@ def add_parser(sub) -> None:
                                 "no gate (each bot's targeting while Ghur'sha holds a member; Naz'jar's fight)")
     tott_diag.add_argument("cases", nargs="+", choices=("ghursha", "nazjar", "nazjar-held"),
                            help="run in one boot, in order; nazjar-held is the ruled re-run of nazjar")
-    cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G8, G9, G11, "
-                    "C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
+    cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G7-S5, G8, G9, "
+                    "G11, C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
     cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S8: G8, G9, G11, C2b, C5b, C7), "
                     "mod-leeroy off")
     from .sets import MODES, TABLES
@@ -367,6 +367,12 @@ def run(args: argparse.Namespace) -> int:
             folders = [a["folder"] for a in report.get("attempts", [])]
             if used and used not in folders:  # none was found, and why
                 print(f"     stimuli: {used}")
+            for a in report.get("attempts", []):
+                if a.get("failing"):
+                    held = (", void or not is unknown, not counted" if a.get("void_error") else
+                            ", void, not counted" if a.get("voids") else "")
+                    print(f"     failing stimulus line in {a['folder']}{held}: "
+                          + ", ".join(f"{gate} ({detail})" for gate, detail in a["failing"].items()))
             if others := [name for name in folders if name != used]:
                 print("     other attempts of this build (report.json): " + ", ".join(others))
             if report.get("left"):

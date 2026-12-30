@@ -18,6 +18,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -277,6 +278,87 @@ bool InsideRoom(Point at, Point door, Point home);
 std::string_view RoomFailure(uint32_t outside, bool doorShut);  // party_outside_room, sha_door_open
 // second_bounds_not_seen, kill_late (the second Bounds came first), party_lost (a second death before the reading)
 std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool partyLost);
+// Which Bounds of Reality a figment is of. The cast's start is heard before its figments are first seen, as the spell is
+// channeled (DojoTjsRun.h, Prepared); its aura comes an update later, and without it there was no Bounds.
+class BoundsFigments
+{
+public:
+    void Cast(uint32_t living);   // a Bounds' cast starts, with the living then: figments not seen before are its own
+    void Up();                    // its aura is on him
+    void Figment(uint64_t guid);  // a living figment, each time it is seen
+    uint32_t Count() const { return count; }
+    uint32_t Living() const { return livingAtCast; }
+    uint32_t Made() const { return made; }
+
+private:
+    uint32_t count = 0;
+    uint32_t livingAtCast = 0;
+    uint32_t made = 0;
+    std::set<uint64_t> seen;
+};
+// S5's first Bounds (A30, G7-S5): all its figments die but one, it has to hold, the last one dies, and he has to come
+// back and fight. The clock is the stimulus's own. Settled once there is a line to write; a Bounds that ends or holds
+// against the rule settles too, for that is the Sha's fault and never "no data".
+inline constexpr uint64_t BoundsKillMs = 2000;    // from the aura to the death of all but one
+inline constexpr uint64_t BoundsHoldMs = 1000;    // and on to the last one's
+inline constexpr uint64_t BoundsBackMs = 10000;   // the longest wait for his return
+inline constexpr uint64_t BoundsFightMs = 10000;  // and for his first blow or cast on a member; none by then stays empty
+inline constexpr uint64_t BoundsSoonMs = 1000;    // the judge's bar for his return
+// Why it ended, as its line names it. None while it still holds.
+enum class BoundsReason
+{
+    Figments,  // its last figment died
+    Expired,   // its aura ran out by itself
+    Reset,     // he left the fight
+    Early      // neither of the two was heard, and a figment of it lived, or it never made one
+};
+std::string_view ReasonName(std::optional<BoundsReason> reason);  // na without one
+// What one tick of the stimulus shows of it: the state now, and what was heard since the last tick.
+struct BoundsSeen
+{
+    bool auraUp = false;
+    uint32_t figmentsAlive = 0;
+    uint32_t figmentsMade = 0;
+    bool evaded = false;
+    bool expired = false;  // the aura, by itself
+    bool fought = false;   // a blow of his at a member, or a cast
+    bool lost = false;     // a member is dead
+};
+class BoundsEnd
+{
+public:
+    enum class Step
+    {
+        None,
+        KillAllButOne,
+        KillLast
+    };
+    Step Next(uint64_t nowMs, BoundsSeen const& seen);  // each tick from the aura on, and right after the last kill
+    bool Settled() const { return state == State::Settled; }
+    bool Gone() const { return state == State::Gone; }  // its figments died by another hand: nothing to read
+    bool Held() const { return held; }  // up as long as a figment of it lived
+    std::optional<uint32_t> BackMs() const { return backMs; }
+    std::optional<uint32_t> FightsMs() const { return fightsMs; }
+    std::optional<BoundsReason> Reason() const { return reason; }
+
+private:
+    enum class State
+    {
+        Waiting,
+        All,
+        One,
+        Last,
+        Back,
+        Settled,
+        Gone
+    };
+    State state = State::Waiting;
+    uint64_t since = 0;
+    bool held = false;
+    bool otherHand = false;  // its figments died, and not by the stimulus
+    std::optional<uint32_t> backMs, fightsMs;
+    std::optional<BoundsReason> reason;
+};
 class TouchCount
 {
 public:
