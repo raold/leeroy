@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 14:37:16 -0500
+Date: Wed, 30 Dec 2026 14:46:51 -0500
 Subject: [PATCH] Clear the floor before Corla ahead of her pull
 
 A room-aggro row for Corla, Herald of Twilight: the six Twilight Zealots
@@ -31,12 +31,12 @@ them, roomClearLeft<boss entry> says how many were left.
  .../DungeonClear/Data/RoomAggroRegistry.h     |  38 ++++
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   9 +
  .../Trigger/DungeonClearTriggers.cpp          |   3 +-
- .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  57 ++++-
- .../Dungeon/DungeonClear/Util/DcTargeting.h   |  11 +
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  62 ++++-
+ .../Dungeon/DungeonClear/Util/DcTargeting.h   |  12 +
  .../Value/DungeonClearRoomTrashValue.cpp      |  23 +-
  t/TestBlackrockCavernsRoom.cpp                | 214 +++++++++++++++++-
  t/TestTestRunRecord.cpp                       |  24 ++
- 10 files changed, 435 insertions(+), 10 deletions(-)
+ 10 files changed, 441 insertions(+), 10 deletions(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
 index 775cccc5..f9366de8 100644
@@ -62,7 +62,7 @@ index 775cccc5..f9366de8 100644
      Unit* fresh = nullptr;
      // The long-path corridor `fresh` was scanned on, when it was: the band the
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index f20b537c..bcf49a64 100644
+index f20b537c..a95ddec3 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 @@ -336,6 +336,35 @@ namespace
@@ -134,7 +134,7 @@ index f20b537c..bcf49a64 100644
 +
 +bool RoomAggroRegistry::BossWaits(RoomAggroBoss const& boss, bool bossFighting, std::size_t left)
 +{
-+    return boss.pickMaxRadius <= 0.0f || bossFighting || left == 0;  // every answer wrong
++    return boss.pickMaxRadius > 0.0f && !bossFighting && left > 0;
 +}
 +
  bool RoomAggroRegistry::InCampBox(RoomAggroBoss const& boss, float worldX, float worldY)
@@ -231,7 +231,7 @@ index 1fe00f3f..3bc7fd57 100755
      Unit* trash = nullptr;
      if (DC_USE_CORRIDOR_SCAN)
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-index ae72cb86..5ed4413b 100644
+index ae72cb86..74db28e9 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 @@ -650,6 +650,8 @@ Unit* DcTargeting::FindEnRouteAggroPack(Player* bot, AiObjectContext* ctx,
@@ -322,7 +322,7 @@ index ae72cb86..5ed4413b 100644
              !(outsideRingLeft && order.InRing(u)))
              return true;
      return false;
-@@ -1515,6 +1536,36 @@ bool DcTargeting::IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGui
+@@ -1515,6 +1536,41 @@ bool DcTargeting::IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGui
      return InLaneRefused(pull, guid);
  }
  
@@ -332,8 +332,13 @@ index ae72cb86..5ed4413b 100644
 +        return false;
 +
 +    RoomPickOrder const order = RoomPickOrderFor(bot, ctx);
-+    if (!order.ringBoss ||
-+        !RoomAggroRegistry::WaitsForRing(*order.pickRing, order.ringBoss->GetExactDist2d(u),
++    if (!order.ringBoss)
++        return false;
++    // With her room's members left out she would be the nearest thing in the way herself.
++    if (u == order.ringBoss)
++        return RoomAggroRegistry::BossWaits(
++            *order.pickRing, u->IsInCombat(), LiveRoomTrash(bot, ctx).size());
++    if (!RoomAggroRegistry::WaitsForRing(*order.pickRing, order.ringBoss->GetExactDist2d(u),
 +                                         u->IsInCombat()))
 +        return false;
 +    std::vector<Unit*> const live = LiveRoomTrash(bot, ctx);
@@ -360,17 +365,18 @@ index ae72cb86..5ed4413b 100644
                                             float px, float py, float pz,
                                             float radius, float zBand,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-index 6e7488e6..b224b585 100644
+index 6e7488e6..2b649f83 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-@@ -325,6 +325,17 @@ public:
+@@ -325,6 +325,18 @@ public:
      static bool HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit* except);
      static bool IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGuid guid);
  
 +    // Is `u` room trash the tank leaves alone for now, because it stands outside the
 +    // row's pick ring (RoomAggroBoss::pickMaxRadius)? The corridor scans ask it too:
 +    // they would otherwise walk up to a patrol right beside the boss.
-+    // Never one that is already fighting.
++    // Never one that is already fighting. The boss of such a row counts too while any
++    // member is left (RoomAggroRegistry::BossWaits).
 +    static bool IsRoomTrashToWaitFor(Player* bot, AiObjectContext* ctx, Unit* u);
 +
 +    // `candidates` without those. Asked before a scan, not after it: the scan names only
