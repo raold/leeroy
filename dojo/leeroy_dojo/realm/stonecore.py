@@ -436,6 +436,7 @@ class _Parsed:
     engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
     died: Counter = field(default_factory=Counter)  # each boss's deaths over all his pulls
+    unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     kills: dict[str, dict] = field(default_factory=dict)
     intro: dict[str, dict[str, int]] = field(default_factory=dict)  # intro -> step -> its first ms
     gone: dict[int, int] = field(default_factory=dict)  # guid -> its first gone line's ms
@@ -466,6 +467,7 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
+        p.unended = g.unended(run.lines, ENCOUNTER_TAG, FIGHT_TAG)
         return p
 
     def _record(self):
