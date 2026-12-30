@@ -104,6 +104,8 @@ Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcSkullcrackerKeepRunning
+Playerbots.BrcSkullcrackerQuickestWay
+Playerbots.BrcSpareKneelingZealots
 Playerbots.CollectDetailedQuestStats
 Playerbots.DeleteRandomBotAccounts
 Playerbots.DeleteRandomBotArenaTeams

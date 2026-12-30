@@ -943,6 +943,91 @@ class PreflightTest(unittest.TestCase):
                 self.assertIn("Playerbots.AddClassAccountPoolSize",
                               self.failures(report).get("rules modules/playerbots.conf", ""), output)
 
+    CLEAR, REST = "modules/mod_dungeon_clear.conf", {
+        "DungeonClear.RestManaPct": "0", "DungeonClear.RestHealthPct": "0", "DungeonClear.SmartRest": "0",
+        "DungeonClear.TestRun.PauseGraceS": "60"}
+
+    def rest_checks(self, overlay, realm, dist=None):
+        """What preflight says of the rest keys in a realm's file with these lines: a status and a detail each."""
+        text = lambda values: "".join(f"{key} = {value}\n" for key, value in values.items())
+        layout = {**self.layout, **({"rules_overlay": overlay} if overlay else {})}
+        with self.with_file(self.dist_configs / (self.CLEAR + ".dist"), text(self.REST) if dist is None else dist), \
+                self.with_file(self.train_configs / self.CLEAR, text(realm) if isinstance(realm, dict) else realm):
+            _, report, output = self.run_preflight(layout)
+        return [(c["status"], c["detail"]) for c in report["checks"] if c["check"] == f"rest {self.CLEAR}"], output
+
+    def test_a_gate_s_realm_file_holds_the_overlay_s_mana_and_the_stock_of_the_other_rest_keys(self):
+        """PM 2026-12-25 03:58: a wrong value costs seconds here, and the stimuli and a whole run later."""
+        mana, health, smart, pause = self.REST
+        right = {**self.REST, mana: "65"}
+        found, output = self.rest_checks("dungeon-gate", right)
+        self.assertEqual([status for status, _ in found], ["ok"] * 4, output)
+        for key, value, want in ((mana, "0", "65"), (health, "85", "0"), (smart, "1", "0"), (pause, "300", "60")):
+            with self.subTest(key=key):
+                found, output = self.rest_checks("dungeon-gate", {**right, key: value})
+                [detail] = [detail for status, detail in found if status == "FAIL"] or [""]
+                self.assertIn(f"{key} is '{value}', not", detail, output)
+                self.assertIn(f"'{want}'", detail)
+
+    def test_a_rest_key_the_core_would_read_otherwise_is_refused(self):
+        """The core takes the first of two lines, and knows a key by its exact case alone."""
+        lines = "".join(f"{key} = {value}\n" for key, value in {**self.REST, "DungeonClear.RestManaPct": "65"}.items())
+        for key in self.REST:
+            line = next(line for line in lines.splitlines(True) if line.startswith(key + " "))
+            for name, text, words in (("twice", line + lines, "stands 2 times"),
+                                      ("another case", lines.replace(key, key.lower()), "is missing"),
+                                      ("both cases", lines + line.lower(), "stands 2 times"),
+                                      ("missing", lines.replace(line, ""), "is missing"),
+                                      ("a comment", lines.replace(line, "# " + line), "is missing")):
+                with self.subTest(key=key, name=name):
+                    found, output = self.rest_checks("dungeon-gate", text)
+                    [detail] = [detail for status, detail in found if status == "FAIL"] or [""]
+                    self.assertIn(f"{key} {words}", detail, output)
+
+    def test_a_realm_without_a_gate_s_overlay_gets_a_note_and_still_starts(self):
+        """`realm poison` sets SmartRest for its rest case right before its own start, which runs the preflight."""
+        found, output = self.rest_checks(None, {**self.REST, "DungeonClear.SmartRest": "1"})
+        self.assertEqual([status for status, _ in found], ["ok", "ok", "note", "ok"], output)
+        self.assertIn("DungeonClear.SmartRest is '1', not", found[2][1])
+        self.assertIn("realm poison", found[2][1])
+        self.assertIn("realm provision", found[2][1])
+        found, output = self.rest_checks(None, {**self.REST, "DungeonClear.RestManaPct": "65"})
+        self.assertEqual([status for status, _ in found], ["note", "ok", "ok", "ok"], output)
+        self.assertNotIn("realm poison", found[0][1])
+
+    def test_a_realm_whose_dungeon_clear_file_is_not_there_yet_gets_a_note_under_a_gate_alone(self):
+        self.assertEqual([status for status, _ in self.rest_checks("dungeon-gate", None)[0]], ["note"])
+        self.assertEqual(self.rest_checks(None, None)[0], [])
+
+    def test_a_dist_that_does_not_say_the_stock_value_verifies_nothing(self):
+        right = {**self.REST, "DungeonClear.RestManaPct": "65"}
+        found, output = self.rest_checks("dungeon-gate", right, dist="DungeonClear.RestManaPct = 0\n")
+        self.assertEqual([status for status, _ in found], ["ok", "FAIL", "FAIL", "FAIL"], output)
+        self.assertIn("the .dist has no DungeonClear.RestHealthPct", found[1][1])
+
+    def test_an_extra_file_is_taken_by_its_exact_name(self):
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        data = json.loads(rules.read_text(encoding="utf-8"))
+        data["overlays"]["dungeon-gate"]["files"]["modules/Mod_Dungeon_Clear.conf"] = {
+            "DungeonClear.RestManaPct": {"value": "65", "why": "x"}}
+        with self.with_file(rules, json.dumps(data)):
+            _, report, output = self.run_preflight({**self.layout, "rules_overlay": "dungeon-gate"})
+        detail = " ".join(c["detail"] for c in report["checks"] if c["check"] == "rules overlay")
+        self.assertIn("names modules/Mod_Dungeon_Clear.conf, which the rules do not cover", detail, output)
+
+    def test_an_overlay_sets_no_other_key_of_dungeon_clear(self):
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        original = json.loads(rules.read_text(encoding="utf-8"))
+        for key in ("DungeonClear.SmartRest", "DungeonClear.TestRun.DriverAccount", "dungeonclear.restmanapct"):
+            data = json.loads(json.dumps(original))
+            data["overlays"]["dungeon-gate"]["files"].setdefault("modules/mod_dungeon_clear.conf", {})[key] = {
+                "value": "1", "why": "x"}
+            with self.subTest(key=key), self.with_file(rules, json.dumps(data)):
+                _, report, output = self.run_preflight({**self.layout, "rules_overlay": "dungeon-gate"})
+                detail = " ".join(c["detail"] for c in report["checks"]
+                                  if c["check"] == "rules overlay" and c["status"] == "FAIL")
+                self.assertIn(f"{key} in modules/mod_dungeon_clear.conf is no key an overlay may set", detail, output)
+
     def test_the_r8_trace_overlay_admits_the_engine_trace_only_beside_dungeon_gate_s_keys(self):
         """The R8 capture's realm (PM ruling 2026-12-23): dungeon-gate's realm plus the playerbots engine trace,
         Logger.playerbots at debug and LogInGroupOnly 0. The trace is refused with no overlay and under the gate's;

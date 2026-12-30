@@ -1,0 +1,56 @@
+From d7248f3ff8cb0cd00dddf9c11e3589efe0ae772a Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:59:16 -0500
+Subject: [PATCH] Never pull one of Corla's kneeling zealots
+
+Corla's Twilight Zealots (50284) kneel in her beams, stunned and passive,
+and take 1% of any damage. Attacking one also starts her fight.
+
+A safety net with no effect known today: the pull scans already skip what
+a living boss summoned (IsBossSummon), and the room clear, which doesn't,
+has no row for Corla. The row keeps them out should either change.
+
+The followers' assist (PickPartyFightTarget) and the leader's take the
+unit that holds a member in combat and don't ask this list.
+---
+ .../Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp  | 6 ++++++
+ t/TestBlackrockCaverns.cpp                               | 9 +++++++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+index fd14927..86a258f 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+@@ -389,6 +389,12 @@ namespace
+         // filter should already drop. Insurance, as for Nefarius above.
+         { 645, 40343 },  // Blackrock Caverns — Channel Target (hostile trigger, not selectable)
+ 
++        // Class 1. Corla's Twilight Zealots (50284) kneel in her beams: stunned,
++        // passive, 99% less damage taken. Attacking one also starts her fight.
++        // Most scans already drop what a boss summoned; this row covers the rest.
++        // One that evolves becomes entry 39987 and is a target again.
++        { 645, 50284 },  // Blackrock Caverns — Twilight Zealot (kneeling, takes 1% damage)
++
+         // --- Throne of the Tides (643): the encounters' stalkers -------------
+         //
+         // Class 1, insurance: Naz'jar's Geysers (40597) and her room's Geyser
+diff --git a/t/TestBlackrockCaverns.cpp b/t/TestBlackrockCaverns.cpp
+index d491805..09759c9 100644
+--- a/t/TestBlackrockCaverns.cpp
++++ b/t/TestBlackrockCaverns.cpp
+@@ -69,6 +69,15 @@ TEST(BlackrockCaverns, ShadowsAndChannelTargetsAreNeverTargets)
+     EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 40817));
+ }
+ 
++TEST(BlackrockCaverns, CorlasKneelingZealotsAreNeverTargets)
++{
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, 50284));   // kneeling in her beam: takes 1% of any damage
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(BRC, 50284, 585.0f, 982.9f));  // where one kneels
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, 39987));  // evolved, or the trash on the way: killable
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(BRC, 39679));  // Corla herself
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 50284));
++}
++
+ TEST(BlackrockCaverns, KarshCorlaAndObsidiusFightWhereTheyStand)
+ {
+     // Karsh by the lava that heats him, Corla among her three zealots, Obsidius among his seven wardens.

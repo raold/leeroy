@@ -1,4 +1,4 @@
-From f36bbd97d4de65ab34654c01318af28c657f21df Mon Sep 17 00:00:00 2001
+From 73c5b8f0af658c0e7bd4fd00d4015a0c41ac5206 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 13:39:58 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep Beauty's spread near the tank
@@ -40,10 +40,10 @@ MoveFromGroup itself is unchanged, so nothing moves elsewhere.
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeautySpread.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
-index b040e2e0..cefa14d7 100644
+index 02aa9a95..4db97474 100644
 --- a/conf/playerbots.conf.dist
 +++ b/conf/playerbots.conf.dist
-@@ -539,6 +539,11 @@ Playerbots.RaidVehicleSupport = 0
+@@ -553,6 +553,11 @@ Playerbots.RaidVehicleSupport = 0
  # Experimental, opt-in after a supervised pull. Disables LK teleport/instant-kill/free-aura shortcuts.
  Playerbots.LichKingMechanics = 0
  
@@ -56,10 +56,10 @@ index b040e2e0..cefa14d7 100644
  # Default: 1 (enabled)
  Playerbots.AutoAvoidAoe = 1
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 2e08d427..20dd67eb 100644
+index f6d30e7d..b045da4b 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
-@@ -173,7 +173,34 @@ bool BrcKarshLavaAction::Execute(Event /*event*/)
+@@ -203,7 +203,34 @@ bool BrcKarshLavaAction::Execute(Event /*event*/)
  
  bool BrcBeautySpreadAction::Execute(Event /*event*/)
  {
@@ -248,10 +248,10 @@ index 00000000..104b69ea
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index a8233561..79852b57 100644
+index 6c5fe481..f64c556a 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -447,6 +447,51 @@ bool BrcBeautyCrowded(Player* bot)
+@@ -449,6 +449,51 @@ bool BrcBeautyCrowded(Player* bot)
      return false;
  }
  
@@ -304,7 +304,7 @@ index a8233561..79852b57 100644
  {
      if (!BrcEngagedBoss(bot, NPC_ASCENDANT_LORD_OBSIDIUS))
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 3fcd921a..be813216 100644
+index d6422963..edb5cf19 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -8,6 +8,7 @@
@@ -315,7 +315,7 @@ index 3fcd921a..be813216 100644
  #include "Position.h"
  #include "Trigger.h"
  
-@@ -96,6 +97,10 @@ bool BrcHoldsKarsh(Player* bot);
+@@ -113,6 +114,10 @@ bool BrcHoldsKarsh(Player* bot);
  bool BrcTooCloseToLava(Player* bot);
  // Beauty: a ranged bot or healer has somebody within 8 yd.
  bool BrcBeautyCrowded(Player* bot);
@@ -327,7 +327,7 @@ index 3fcd921a..be813216 100644
  Unit* BrcShadowOnBot(Player* bot);
  
 diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
-index c05b4d3e..469841de 100644
+index f5d8c2d4..3eb849dd 100644
 --- a/src/PlayerbotAIConfig.cpp
 +++ b/src/PlayerbotAIConfig.cpp
 @@ -311,6 +311,10 @@ bool PlayerbotAIConfig::Initialize()
@@ -342,7 +342,7 @@ index c05b4d3e..469841de 100644
  
      EnableICCBuffs = sConfigMgr->GetOption<bool>("Playerbots.EnableICCBuffs", true);
 diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
-index 6591a0e9..c4711368 100644
+index f0a656d0..ceeaeac5 100644
 --- a/src/PlayerbotAIConfig.h
 +++ b/src/PlayerbotAIConfig.h
 @@ -106,6 +106,7 @@ public:
