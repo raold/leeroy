@@ -1,0 +1,608 @@
+From c20ba9ed1c7e563b266196c45f5fb3dc1b932bfb Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:37:05 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Let the healer hit Rom'ogg's chain
+
+Rom'ogg's chain roots the group until it is dead, and whoever is still
+rooted when The Skullcracker lands dies. A healer it held mostly stood
+and healed nobody: stock lets a healer attack only from 40% mana and with
+everybody at 85% health, and 0098's guard changes neither.
+
+While a chain holds it, a healer now hits the chain:
+
+- only while no other mob attacks anyone of the group. Rom'ogg and his
+  chain don't count: he swings at nobody while he casts. With mobs on
+  the group stock's rule stays, since members lose health too fast then;
+- with everybody at 70% health or more. Every real heal goes first;
+- from 25% mana.
+
+A druid leaves its tree for it, since neither of its two spells can be
+cast there, and its next real heal takes it back in. It stays in the tree
+once the chain is at 25% or less.
+
+A bot decides nothing during a cast. So when somebody is hurt, a cast that
+this rule began is cut if the group is attacked or somebody is low, and
+the healer decides in its next update. Stock's own casts are left alone.
+
+In the one recorded batch that logs health and mana it would have acted in
+8 of 21 chains. Carried over to all 139 recorded chains, most of them with
+other mobs about or a dead healer, that is about 28%.
+
+brc_chain_healer logs for each healer at each blow how often it hit the
+chain and what kept it from it, with the switch off as well.
+Playerbots.BrcChainHealer = 0 leaves it to stock's rule.
+---
+ conf/playerbots.conf.dist                |   5 +
+ src/Ai/Dungeon/BRC/BRCActionContext.h    |   3 +
+ src/Ai/Dungeon/BRC/BRCChainHealer.cpp    | 190 +++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCChainHealer.h      |  32 ++++
+ src/Ai/Dungeon/BRC/BRCChainHealerRules.h | 188 ++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCScripts.cpp        |   2 +
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp       |   4 +
+ src/Ai/Dungeon/BRC/BRCTriggerContext.h   |   3 +
+ src/PlayerbotAIConfig.cpp                |   1 +
+ src/PlayerbotAIConfig.h                  |   1 +
+ 10 files changed, 429 insertions(+)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.cpp
+ create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealer.h
+ create mode 100644 src/Ai/Dungeon/BRC/BRCChainHealerRules.h
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index a1fc1fee..d3e9e14b 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -531,6 +531,11 @@ Playerbots.ValithriaPortalTurns = 1
+ # Uses ordinary movement and the core's Bile effect; never removes an aura itself.
+ Playerbots.TocWormSupport = 1
+ 
++# Blackrock Caverns, Rom'ogg Bonecrusher: a healer his chain holds hits the chain from 25% mana up, as long as no other
++# mob attacks the group and everybody is at 70% health or more. A druid leaves its tree for it, unless the chain is
++# nearly dead (25%). 0 leaves it to the healer's own attack rule (40% mana, everybody at 85%). Default: 1.
++Playerbots.BrcChainHealer = 1
++
+ # Blackrock Caverns, Rom'ogg Bonecrusher: while he casts The Skullcracker, a bot that is free to run casts nothing that
+ # takes it to its target (Demon Charge, Intercept, Killing Spree) or leaps away from another one than him (Blink,
+ # Disengage), its run out of the blast is ordered again once it stands still or gets nowhere, and one whose root drops
+diff --git a/src/Ai/Dungeon/BRC/BRCActionContext.h b/src/Ai/Dungeon/BRC/BRCActionContext.h
+index fac52d0a..0ebdcbba 100644
+--- a/src/Ai/Dungeon/BRC/BRCActionContext.h
++++ b/src/Ai/Dungeon/BRC/BRCActionContext.h
+@@ -8,6 +8,7 @@
+ #define PLAYERBOTS_BRCACTIONCONTEXT_H
+ 
+ #include "BRCActions.h"
++#include "BRCChainHealer.h"
+ #include "NamedObjectContext.h"
+ 
+ class CataDungeonBrcActionContext : public NamedObjectContext<Action>
+@@ -24,6 +25,7 @@ public:
+         creators["brc karsh lava"] = &CataDungeonBrcActionContext::karsh_lava;
+         creators["brc beauty spread"] = &CataDungeonBrcActionContext::beauty_spread;
+         creators["brc obsidius shadow"] = &CataDungeonBrcActionContext::obsidius_shadow;
++        creators["brc chain healer"] = &CataDungeonBrcActionContext::chain_healer;
+         creators["brc chain ranged"] = &CataDungeonBrcActionContext::chain_ranged;
+         creators["brc chain burst"] = &CataDungeonBrcActionContext::chain_burst;
+     }
+@@ -38,6 +40,7 @@ private:
+     static Action* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaAction(botAI); }
+     static Action* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadAction(botAI); }
+     static Action* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowAction(botAI); }
++    static Action* chain_healer(PlayerbotAI* botAI) { return new BrcChainHealerAction(botAI); }
+     static Action* chain_ranged(PlayerbotAI* botAI) { return new BrcChainRangedAction(botAI); }
+     static Action* chain_burst(PlayerbotAI* botAI) { return new BrcChainBurstAction(botAI); }
+ };
+diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.cpp b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
+new file mode 100644
+index 00000000..bdf07001
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCChainHealer.cpp
+@@ -0,0 +1,190 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "BRCChainHealer.h"
++
++#include <algorithm>
++#include <string>
++
++#include "AllSpellScript.h"
++#include "BRCChainHealerRules.h"
++#include "BRCTriggers.h"
++#include "Group.h"
++#include "Map.h"
++#include "Playerbots.h"
++#include "Spell.h"
++#include "SpellInfo.h"
++#include "UnitScript.h"
++
++namespace
++{
++// What The Skullcracker lands with.
++constexpr uint32 SKULLCRACKER_LANDS = 75428;
++
++// What the healer does now, and what it saw: the lowest health of anyone living, and its own mana.
++struct ChainHealerView
++{
++    BrcRules::ChainHealer does;
++    int lowest;
++    int mana;
++};
++
++ChainHealerView ViewOf(Player* healer, Unit* chain)
++{
++    int lowest = 100;
++    bool attacked = false;
++    auto const look = [&](Player* member)
++    {
++        if (!member || !member->IsAlive() || member->GetMap() != healer->GetMap())
++            return;
++        lowest = std::min(lowest, static_cast<int>(member->GetHealthPct()));
++        for (Unit* attacker : member->getAttackers())
++            attacked |= attacker->GetEntry() != NPC_CHAINS_OF_WOE && attacker->GetEntry() != NPC_ROMOGG_BONECRUSHER;
++    };
++    look(healer);
++    if (Group* group = healer->GetGroup())
++        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++            look(ref->GetSource());
++    int const mana = static_cast<int>(healer->GetPowerPct(POWER_MANA));
++    bool const inTree = healer->GetShapeshiftForm() == FORM_TREE;
++    return { BrcRules::ChainHealerDoes(attacked, lowest, mana, inTree, static_cast<int>(chain->GetHealthPct())), lowest,
++             mana };
++}
++
++// Somebody is being hurt. A healer of its group that stands in one of this patch's casts at the chain is asked again,
++// and its cast is cut if the group needs it: a bot decides nothing during a cast. A cast of stock's is left alone:
++// stock attacks with mobs about, too, so it would begin the same cast again and never finish one. The core tells before
++// it takes the health, so the hit that takes somebody below the limit shows at the next one, or at the healer's next
++// turn.
++void CutChainHealers(Player* hurt)
++{
++    Group* group = hurt->GetGroup();
++    if (!group)
++        return;
++    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++    {
++        Player* healer = ref->GetSource();
++        PlayerbotAI* botAI = healer ? GET_PLAYERBOT_AI(healer) : nullptr;
++        if (!botAI || healer->GetMap() != hurt->GetMap())
++            continue;
++        Spell* cast = healer->GetCurrentSpell(CURRENT_GENERIC_SPELL);
++        Unit* at = cast && cast->getState() == SPELL_STATE_PREPARING ? cast->m_targets.GetUnitTarget() : nullptr;
++        if (!at || at->GetEntry() != NPC_CHAINS_OF_WOE || !PlayerbotAI::IsHeal(healer))
++            continue;
++        BrcRules::ChainHealer const does = ViewOf(healer, at).does;
++        if ((does == BrcRules::ChainHealer::Attacked || does == BrcRules::ChainHealer::HealsFirst) &&
++            BrcRules::ChainHealers().Cuts(healer->GetGUID().GetRawValue()))
++        {
++            // Not its AI's own request to cut the cast: that one makes the bot wait again afterwards. This runs inside
++            // a hit, where the core cuts casts as well (Unit::DealDamage). A cast still being prepared holds no aura
++            // that would come off with it.
++            healer->InterruptSpell(CURRENT_GENERIC_SPELL);
++            botAI->SetNextCheckDelay(0);
++        }
++    }
++}
++
++// A cast went off: counted if it is a healer's and hit the chain, whoever chose it. What a cast sets off is no other.
++void ChainHealerCast(Player* healer, Spell* spell)
++{
++    if (spell->IsTriggered() || !GET_PLAYERBOT_AI(healer) || !PlayerbotAI::IsHeal(healer))
++        return;
++    for (TargetInfo const& target : *spell->GetUniqueTargetInfo())
++        if (target.targetGUID.GetEntry() == NPC_CHAINS_OF_WOE && target.missCondition == SPELL_MISS_NONE)
++            BrcRules::ChainHealers().Hit(healer->GetGUID().GetRawValue(), target.targetGUID.GetRawValue());
++}
++
++// The blow has landed: one line for each healer, dead or alive, whether the switch is on or off.
++void LogChainHealers(Creature* romogg)
++{
++    uint32 const cast =
++        BrcRules::Escapes().Current({ romogg->GetInstanceId(), romogg->GetGUID().GetRawValue() });
++    Map::PlayerList const& players = romogg->GetMap()->GetPlayers();
++    for (Map::PlayerList::const_iterator it = players.begin(); it != players.end(); ++it)
++    {
++        Player* healer = it->GetSource();
++        if (!healer || !GET_PLAYERBOT_AI(healer) || !PlayerbotAI::IsHeal(healer))
++            continue;
++        BrcRules::ChainHealerRecord const kept =
++            BrcRules::ChainHealers().Take(healer->GetGUID().GetRawValue());
++        auto const shown = [](int value) { return value < 0 ? std::string("na") : std::to_string(value); };
++        LOG_INFO("playerbots",
++                 "brc_chain_healer instance={} bot={} cast={} hits={} own={} cut={} looks={} attacked={} heal_first={} "
++                 "low_mana={} in_tree={} mana={} mana_end={} low={}",
++                 romogg->GetInstanceId(), healer->GetGUID().GetCounter(), cast, kept.hits, kept.own, kept.cut,
++                 kept.looks, kept.attacked, kept.healsFirst, kept.savesMana, kept.inTree, shown(kept.manaFirst),
++                 shown(kept.manaLast), shown(kept.lowest));
++    }
++}
++
++class BrcChainHealerSpellListenerScript : public AllSpellScript
++{
++public:
++    BrcChainHealerSpellListenerScript()
++        : AllSpellScript("BrcChainHealerSpellListenerScript", { ALLSPELLHOOK_ON_CAST }) {}
++
++    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
++    {
++        if (!spell || !spellInfo || !caster || caster->GetMapId() != BRC_MAP_ID)
++            return;
++        if (Player* healer = caster->ToPlayer())
++            ChainHealerCast(healer, spell);
++        else if (spellInfo->Id == SKULLCRACKER_LANDS && caster->GetEntry() == NPC_ROMOGG_BONECRUSHER)
++            LogChainHealers(caster->ToCreature());
++    }
++};
++
++class BrcChainHealerDamageListenerScript : public UnitScript
++{
++public:
++    BrcChainHealerDamageListenerScript()
++        : UnitScript("BrcChainHealerDamageListenerScript", true, { UNITHOOK_ON_DAMAGE }) {}
++
++    void OnDamage(Unit* /*attacker*/, Unit* victim, uint32& /*damage*/) override
++    {
++        Player* hurt = victim && victim->GetMapId() == BRC_MAP_ID ? victim->ToPlayer() : nullptr;
++        if (hurt)
++            CutChainHealers(hurt);
++    }
++};
++}  // namespace
++
++bool BrcChainHealerTrigger::IsActive()
++{
++    // The cheap check first: most bots heal nobody, and looking for a chain searches the grid.
++    Unit* chain = PlayerbotAI::IsHeal(bot) ? BrcChainToKill(bot) : nullptr;
++    if (!chain || AI_VALUE(Unit*, "current target") != chain)
++        return false;
++    ChainHealerView const view = ViewOf(bot, chain);
++    BrcRules::ChainHealers().Look(bot->GetGUID().GetRawValue(), chain->GetGUID().GetRawValue(), view.does, view.lowest,
++                                  view.mana);
++    // A druid told to blanket its group goes back into its tree for every heal, so it would only change forms.
++    return sPlayerbotAIConfig.BrcChainHealer && view.does == BrcRules::ChainHealer::Hits &&
++           !botAI->HasStrategy("blanketing", BOT_STATE_COMBAT);
++}
++
++bool BrcChainHealerAction::Execute(Event /*event*/)
++{
++    Unit* chain = BrcChainToKill(bot);
++    if (!chain || AI_VALUE(Unit*, "current target") != chain)
++        return false;
++    // Neither of a druid's two can be cast in the tree. Leaving it costs no time; its next real heal takes it back in.
++    if (bot->getClass() == uint8(BrcRules::ClassId::Druid))
++        botAI->DoSpecificAction("cancel tree form", Event(), true);
++    for (char const* shot : BrcRules::ChainHealerShots(bot->getClass()))
++        if (botAI->DoSpecificAction(shot, Event(), true))
++        {
++            BrcRules::ChainHealers().Cast(bot->GetGUID().GetRawValue());
++            return true;
++        }
++    return false;
++}
++
++void AddBrcChainHealerScripts()
++{
++    new BrcChainHealerSpellListenerScript();
++    new BrcChainHealerDamageListenerScript();
++}
+diff --git a/src/Ai/Dungeon/BRC/BRCChainHealer.h b/src/Ai/Dungeon/BRC/BRCChainHealer.h
+new file mode 100644
+index 00000000..4144e38b
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCChainHealer.h
+@@ -0,0 +1,32 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCCHAINHEALER_H
++#define PLAYERBOTS_BRCCHAINHEALER_H
++
++#include "Action.h"
++#include "Trigger.h"
++
++// Patch 0116. Rom'ogg: a rooted healer hits its chain while no other mob attacks the group (BRCChainHealerRules.h).
++class BrcChainHealerTrigger : public Trigger
++{
++public:
++    BrcChainHealerTrigger(PlayerbotAI* botAI) : Trigger(botAI, "brc chain healer") {}
++    bool IsActive() override;
++};
++
++// With what its class has, the first that runs. A druid leaves its tree for it, in the same turn.
++class BrcChainHealerAction : public Action
++{
++public:
++    BrcChainHealerAction(PlayerbotAI* botAI) : Action(botAI, "brc chain healer") {}
++    bool Execute(Event event) override;
++};
++
++// The listeners behind it, for the dungeon's own registration.
++void AddBrcChainHealerScripts();
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCChainHealerRules.h b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
+new file mode 100644
+index 00000000..ace61637
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCChainHealerRules.h
+@@ -0,0 +1,188 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCCHAINHEALERRULES_H
++#define PLAYERBOTS_BRCCHAINHEALERRULES_H
++
++#include <algorithm>
++#include <cstdint>
++#include <mutex>
++#include <unordered_map>
++#include <vector>
++
++#include "BRCRules.h"
++
++// Patch 0116. Rom'ogg's chain roots the group until it is dead, and whoever is still rooted when The Skullcracker lands
++// dies. A rooted healer hits it as well, as long as no other mob attacks the group: he himself swings at nobody while
++// he casts, which is nearly all of a chain's time, and his blow kills whatever a member's health is.
++//
++// Read from 144 recorded chains. In the 84 whose log names the dead, 30 members died while a chain held, the blow's own
++// left out: 28 had other mobs on them, the other two died after the blow. With mobs on it a member lost 69% of its
++// health in its last 5 s (the middle one), so no limit on health saves it; there stock's rule stays. That is so in more
++// than half of the chains.
++namespace BrcRules
++{
++// Below this, for anybody living, healing goes first. With nobody attacking, nobody lost more than 15 points of health
++// within a second in the 21 chains of the last batch, the only one that logs health. That leaves 55%: above 0098's
++// guard.
++constexpr int CHAIN_HEALER_HEALTH = 70;
++// Below this it keeps its mana for the heals after the blow. A chain costs it 4 to 10 points.
++constexpr int CHAIN_HEALER_MANA = 25;
++// At this or less a druid stays in its tree: the group is through with the chain in about 2 s, and the way back into
++// the tree costs the druid a turn and 13% of its base mana.
++constexpr int CHAIN_NEARLY_DEAD = 25;
++
++enum class ChainHealer : std::uint8_t
++{
++    Hits,
++    Attacked,    // a mob other than Rom'ogg and his chain attacks the group
++    HealsFirst,  // somebody is below CHAIN_HEALER_HEALTH
++    SavesMana,
++    StaysInTree  // a druid in its tree, and the chain is nearly dead
++};
++
++// What a rooted healer does whose guard has it off healing, from whether the group is attacked, the lowest health of
++// anyone living (itself included), its own mana, whether it is a tree and the chain's health.
++inline ChainHealer ChainHealerDoes(bool attacked, int lowestPct, int manaPct, bool inTree, int chainPct)
++{
++    if (attacked)
++        return ChainHealer::Attacked;
++    if (lowestPct < CHAIN_HEALER_HEALTH)
++        return ChainHealer::HealsFirst;
++    if (manaPct < CHAIN_HEALER_MANA)
++        return ChainHealer::SavesMana;
++    return inTree && chainPct <= CHAIN_NEARLY_DEAD ? ChainHealer::StaysInTree : ChainHealer::Hits;
++}
++
++// What a healer hits it with, in order: playerbots' own actions, the first that runs wins. A bot decides nothing during
++// a cast, so none takes longer than 2.5 s (Starfire does), and none is aimed at the ground or channelled.
++inline std::vector<char const*> ChainHealerShots(std::uint8_t playerClass)
++{
++    switch (static_cast<ClassId>(playerClass))
++    {
++        case ClassId::Paladin:
++            return { "hammer of wrath", "holy shock", "shield of righteousness", "judgement of light", "exorcism" };
++        case ClassId::Priest:
++            return { "shadow word: pain", "holy fire", "mind blast", "smite" };
++        case ClassId::Shaman:
++            return { "flame shock", "lava burst", "lightning bolt" };
++        case ClassId::Druid:
++            return { "moonfire", "wrath" };
++        default:
++            return {};
++    }
++}
++
++// What a healer did at one chain, for the log. -1: it never looked.
++struct ChainHealerRecord
++{
++    int looks = 0;  // how often it decided, and why it did not hit
++    int attacked = 0;
++    int healsFirst = 0;
++    int savesMana = 0;
++    int inTree = 0;
++    int own = 0;   // casts this patch began
++    int cut = 0;   // ... and cut again, since the group needed it
++    int hits = 0;  // casts that hit the chain, stock's included
++    int manaFirst = -1;
++    int manaLast = -1;
++    int lowest = -1;
++};
++
++// Kept healer by healer until the blow, for one chain at a time. Bots on different maps update on different threads, so
++// it locks.
++class ChainHealerLog
++{
++public:
++    // The healer decides: so it is through with its last cast.
++    void Look(std::uint64_t healer, std::uint64_t chain, ChainHealer does, int lowestPct, int manaPct)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Kept& kept = At(healer, chain);
++        kept.casting = false;
++        ChainHealerRecord& record = kept.record;
++        ++record.looks;
++        record.attacked += does == ChainHealer::Attacked;
++        record.healsFirst += does == ChainHealer::HealsFirst;
++        record.savesMana += does == ChainHealer::SavesMana;
++        record.inTree += does == ChainHealer::StaysInTree;
++        record.lowest = record.lowest < 0 ? lowestPct : std::min(record.lowest, lowestPct);
++        if (record.manaFirst < 0)
++            record.manaFirst = manaPct;
++        record.manaLast = manaPct;
++    }
++
++    // It began a cast at the chain it looked at last.
++    void Cast(std::uint64_t healer)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        auto const it = healers.find(healer);
++        if (it == healers.end())
++            return;
++        it->second.casting = true;
++        ++it->second.record.own;
++    }
++
++    // Whether the cast it is in is one of these, to be cut: once.
++    bool Cuts(std::uint64_t healer)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        auto const it = healers.find(healer);
++        if (it == healers.end() || !it->second.casting)
++            return false;
++        it->second.casting = false;
++        ++it->second.record.cut;
++        return true;
++    }
++
++    void Hit(std::uint64_t healer, std::uint64_t chain)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        ++At(healer, chain).record.hits;
++    }
++
++    ChainHealerRecord Take(std::uint64_t healer)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        auto const it = healers.find(healer);
++        if (it == healers.end())
++            return {};
++        ChainHealerRecord const record = it->second.record;
++        healers.erase(it);
++        return record;
++    }
++
++private:
++    struct Kept
++    {
++        std::uint64_t chain = 0;
++        bool casting = false;
++        ChainHealerRecord record;
++    };
++
++    Kept& At(std::uint64_t healer, std::uint64_t chain)
++    {
++        Kept& kept = healers[healer];
++        if (kept.chain != chain)
++        {
++            kept = Kept();
++            kept.chain = chain;
++        }
++        return kept;
++    }
++
++    std::mutex mutex;
++    std::unordered_map<std::uint64_t, Kept> healers;
++};
++
++inline ChainHealerLog& ChainHealers()
++{
++    static ChainHealerLog log;
++    return log;
++}
++}  // namespace BrcRules
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCScripts.cpp b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+index 5d60cc16..a5ef19ef 100644
+--- a/src/Ai/Dungeon/BRC/BRCScripts.cpp
++++ b/src/Ai/Dungeon/BRC/BRCScripts.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "AllSpellScript.h"
++#include "BRCChainHealer.h"
+ #include "BRCTriggers.h"
+ #include "Map.h"
+ #include "Playerbots.h"
+@@ -169,6 +170,7 @@ public:
+ 
+ void AddSC_BlackrockCavernsBotScripts()
+ {
++    AddBrcChainHealerScripts();
+     new BrcChainsOfWoeSpellListenerScript();
+     new BrcSkullcrackerSpellListenerScript();
+     new BrcSkullcrackerRootListenerScript();
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+index 8010d777..b903adbc 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -27,6 +27,10 @@ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+     triggers.push_back(new TriggerNode("brc chain ranged", { NextAction("brc chain ranged", ACTION_RAID + 2) }));
+     // Patch 0104: below the attack on the chain, which picks the target; above every rotation.
+     triggers.push_back(new TriggerNode("brc chain burst", { NextAction("brc chain burst", ACTION_RAID + 1) }));
++    // Patch 0116: above what tops somebody up (13 at most), below every real heal (16 and more): the escape priority
++    // test reads both from the healers' own strategies.
++    triggers.push_back(
++        new TriggerNode("brc chain healer", { NextAction("brc chain healer", ACTION_LIGHT_HEAL + 3.5f) }));
+     triggers.push_back(new TriggerNode("brc corla beam", { NextAction("brc corla beam", ACTION_RAID + 1) }));
+     // Patch 0112: below the walk to a beam post, above every stock pick of a target.
+     triggers.push_back(new TriggerNode("brc leave zealot", { NextAction("brc leave zealot", ACTION_RAID) }));
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggerContext.h b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+index 1d12e71d..aa91b866 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggerContext.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggerContext.h
+@@ -7,6 +7,7 @@
+ #ifndef PLAYERBOTS_BRCTRIGGERCONTEXT_H
+ #define PLAYERBOTS_BRCTRIGGERCONTEXT_H
+ 
++#include "BRCChainHealer.h"
+ #include "BRCTriggers.h"
+ #include "NamedObjectContext.h"
+ 
+@@ -24,6 +25,7 @@ public:
+         creators["brc karsh lava"] = &CataDungeonBrcTriggerContext::karsh_lava;
+         creators["brc beauty spread"] = &CataDungeonBrcTriggerContext::beauty_spread;
+         creators["brc obsidius shadow"] = &CataDungeonBrcTriggerContext::obsidius_shadow;
++        creators["brc chain healer"] = &CataDungeonBrcTriggerContext::chain_healer;
+         creators["brc chain ranged"] = &CataDungeonBrcTriggerContext::chain_ranged;
+         creators["brc chain burst"] = &CataDungeonBrcTriggerContext::chain_burst;
+     }
+@@ -38,6 +40,7 @@ private:
+     static Trigger* karsh_lava(PlayerbotAI* botAI) { return new BrcKarshLavaTrigger(botAI); }
+     static Trigger* beauty_spread(PlayerbotAI* botAI) { return new BrcBeautySpreadTrigger(botAI); }
+     static Trigger* obsidius_shadow(PlayerbotAI* botAI) { return new BrcObsidiusShadowTrigger(botAI); }
++    static Trigger* chain_healer(PlayerbotAI* botAI) { return new BrcChainHealerTrigger(botAI); }
+     static Trigger* chain_ranged(PlayerbotAI* botAI) { return new BrcChainRangedTrigger(botAI); }
+     static Trigger* chain_burst(PlayerbotAI* botAI) { return new BrcChainBurstTrigger(botAI); }
+ };
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index bbd38476..705ca5d2 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -323,6 +323,7 @@ bool PlayerbotAIConfig::Initialize()
+     ValithriaPortals = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortals", true);
+     ValithriaAdds = sConfigMgr->GetOption<bool>("Playerbots.ValithriaAdds", true);
+     ValithriaPortalTurns = sConfigMgr->GetOption<bool>("Playerbots.ValithriaPortalTurns", true);
++    BrcChainHealer = sConfigMgr->GetOption<bool>("Playerbots.BrcChainHealer", true);
+     TocWormSupport = sConfigMgr->GetOption<bool>("Playerbots.TocWormSupport", true);
+     BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerKeepRunning", true);
+     BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>("Playerbots.BrcSkullcrackerQuickestWay", true);
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index f8ca8470..08cb6fd5 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -113,6 +113,7 @@ public:
+     bool ValithriaPortals;
+     bool ValithriaAdds;
+     bool ValithriaPortalTurns;
++    bool BrcChainHealer;
+     bool TocWormSupport;
+     bool BrcSkullcrackerKeepRunning;
+     bool BrcSkullcrackerQuickestWay;

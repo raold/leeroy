@@ -203,7 +203,7 @@ python -m leeroy_mind eval bank run --data-dir "$D" --model M --split dev --gpu-
 ```
 
 **What it freezes.** The bake-off's stored inputs (`bakeoff/README.md`): turns captured with
-`[bakeoff] capture = true` in the last `--since` days (default 14, the capture's own retention)
+`[bakeoff] capture = true` in the last `--since` days (default 14; the capture keeps 90)
 whose every line is in the Turing corpus, chosen as `bakeoff run` chooses them, and kept where the
 turn answers his line (the line just before it in its conversation is his: the unit lab/judge.py
 compares). A case holds the generation's first request (messages and options, before any retry

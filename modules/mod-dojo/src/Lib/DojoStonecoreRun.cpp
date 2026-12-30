@@ -573,6 +573,8 @@ void Run::AzilEvaded(std::vector<uint64_t> const& living, uint64_t)
         ++azilEvades;
 }
 
+uint32_t Run::AzilEvades() const { return azilEvades; }
+
 void Run::SummonSeen(uint32_t entry, uint64_t)
 {
     if (entry == RockBorer)
@@ -706,6 +708,11 @@ std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states
                 if (c.summonsAlive)
                     mech.Set(static_cast<MechId>(id), *c.summonsAlive);
                 break;
+            case MechId::AzilFollowersMax:
+            case MechId::AzilWellsMax:
+                if (c.summonsRead)
+                    mech.Set(static_cast<MechId>(id), c.n[id]);
+                break;
             default:
                 mech.Set(static_cast<MechId>(id), c.n[id]);
                 break;
@@ -819,6 +826,16 @@ void Run::Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs)
     if (closed)
         return;
     uint64_t const ms = Since(nowMs);
+    if (std::size_t const azil = std::size_t(Boss::Azil); open[azil])
+    {
+        auto const keepMost = [&](MechId field, uint32_t entry) {
+            uint32_t& most = counts[azil].n[std::size_t(field)];
+            most = std::max(most, static_cast<uint32_t>(std::count(aliveEntries.begin(), aliveEntries.end(), entry)));
+        };
+        keepMost(MechId::AzilFollowersMax, DevoutFollower);
+        keepMost(MechId::AzilWellsMax, GravityWell);
+        counts[azil].summonsRead = true;
+    }
     for (std::size_t i = 0; i < BossCount; ++i)
     {
         std::optional<PullCounts>& kill = kills[i];

@@ -775,6 +775,15 @@ public:
 };
 }  // namespace
 
+std::optional<uint32_t> Dojo::Stonecore::AzilEvadesSoFar(uint32_t instance)
+{
+    std::lock_guard<std::recursive_mutex> guard(observer);
+    auto const it = runs.find(instance);
+    if (it == runs.end())
+        return std::nullopt;
+    return it->second.AzilEvades();
+}
+
 void AddSC_dojo_stonecore()
 {
     new ScMaps();
