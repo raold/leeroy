@@ -153,8 +153,9 @@ install.
   lines is unread, never left out. The same ruling, in Blackrock Caverns' judge: C4 puts only members
   who held a post on Corla's 20 s clock and needs such a leave at 70 stacks in nine runs, and C2
   ("8 of 10") may pass beside an unread run that could not decide it. Owner ruling 2026-12-30: the
-  first boss and the final boss count as such fights too, on condition that the run's lines and its
-  record both say it ended before him. Anything looser needs a new ruling: flag it.
+  first boss counts as such a fight too, on condition that the run's lines and its record both say
+  it ended before him; that run still counts as a non-clear. The final boss is a late fight like the
+  others. Anything looser needs a new ruling: flag it.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull

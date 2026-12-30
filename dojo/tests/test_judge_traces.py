@@ -25,9 +25,10 @@ LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
 def names(prefix, judge):
-    """Every line name of a dungeon: in a string of the native sources, in a golden line, or a tag of its judge."""
+    """Every line name of a dungeon: in a string of the native sources, in a golden line, or a tag of its judge. One
+    that is put together from parts shows as its first part."""
     def told(text):
-        return re.findall(rf"(?<![\w-])(?:dojo_)?{prefix}_\w+", text)
+        return re.findall(rf"(?<![\w-])(?:dojo_)?{prefix}_\w*", text)
     texts = [text for p in SOURCES for text in LITERAL.findall(p.read_text(encoding="utf-8"))]
     texts += [p.read_text(encoding="utf-8") for p in sorted(FIXTURES.glob(f"{prefix}*_lines.jsonl"))]
     tags = [text for text in LITERAL.findall(Path(judge.__file__).read_text(encoding="utf-8")) if told(text) == [text]]
@@ -328,7 +329,7 @@ class StonecoreTest(MaskCase):
                              MASK),
              "dojo_sc_intro": "C1 reads every run, and C2 has its own test of all lines",
              **dict.fromkeys(("dojo_sc_gone", "dojo_sc_hit", "dojo_sc_gold", "dojo_sc_m1"), ENTRY),
-             "dojo_sc_open": CREATED, "dojo_sc_xp": "S5's clear alone, which is read whole or not at all",
+             "dojo_sc_open": CREATED, "dojo_sc_xp": "at the end of every run, wherever that was; only G10 reads it",
              "dojo_sc_mech": "the mask's own line: C4 to C10 need it whole", "dojo_sc_stim": STIMULUS,
              "dojo_sc_step": STIMULUS,
              **dict.fromkeys(("sc_body_changed", "sc_deadline", "sc_left_instance", "sc_objects_missing",
@@ -361,7 +362,7 @@ class VortexPinnacleTest(MaskCase):
              **dict.fromkeys(("vp_catch_noisland", "vp_relocate", "vp_save"),
                              "the watch lines', which judge nothing"),
              **dict.fromkeys(("dojo_vp_hit", "dojo_vp_gold"), ENTRY),
-             "dojo_vp_open": CREATED, "dojo_vp_xp": "S6's clear alone, which is read whole or not at all",
+             "dojo_vp_open": CREATED, "dojo_vp_xp": "at the end of every run, wherever that was; only G10 reads it",
              "dojo_vp_mech": "the mask's own line: a kill's readings need it whole", "dojo_vp_stim": STIMULUS,
              "dojo_vp_step": STIMULUS}
 
@@ -695,21 +696,21 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 "dojo_tjs_hit spell=106267 victim=3 role=dps src=56448 ms=15000 floor_band=dry pct=12.50")}
 
     COUNTS = "a run without its one whole mech line is unread wherever a count of it tells"
-    ALONE = "of the clear at the XP level alone, which no bar leaves out"
+    XP = "one for each member at the end of every run, wherever that was"
     # The native lines that no table holds, and why.
     ELSEWHERE = {
         "brc": {"dojo_brc_mech": COUNTS, "dojo_brc_pool": CREATED, "dojo_brc_follow": DIAGNOSIS,
                 "dojo_brc_stim": STIMULUS,
                 **{name: why for name, why in BlackrockTest.QUIET.items() if why == STOPPED}},
         "tott": {**ThroneTest.QUIET, "dojo_tott_mech": COUNTS},
-        "sc": {"dojo_sc_mech": COUNTS, "dojo_sc_open": CREATED, "dojo_sc_xp": ALONE,
+        "sc": {"dojo_sc_mech": COUNTS, "dojo_sc_open": CREATED, "dojo_sc_xp": XP,
                **{name: why for name, why in StonecoreTest.QUIET.items() if why in (STIMULUS, STOPPED)}},
-        "vp": {"dojo_vp_mech": COUNTS, "dojo_vp_open": CREATED, "dojo_vp_xp": ALONE,
+        "vp": {"dojo_vp_mech": COUNTS, "dojo_vp_open": CREATED, "dojo_vp_xp": XP,
                **{name: "of the way between the islands, which tells of no boss and leaves no run out" for name in (
                    "dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch", "vp_catch_noisland",
                    "vp_relocate", "vp_save")},
                **{name: why for name, why in VortexPinnacleTest.QUIET.items() if why == STIMULUS}},
-        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_xp": ALONE, "dojo_tjs_stim": STIMULUS,
+        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_xp": XP, "dojo_tjs_stim": STIMULUS,
                 **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
                                  "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
                                  "tjs_spawns_missing"), STOPPED)}}
@@ -930,7 +931,7 @@ class TempleTest(TraceCase):
     QUIET = {"dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
              "dojo_tjs_mech": "one line of counts, which the bars on late bosses read themselves",
              "dojo_tjs_hit": "a mob by its entry: EntryTest puts each boss's in",
-             "dojo_tjs_xp": "S5's clear alone, which is read whole or not at all",
+             "dojo_tjs_xp": "at the end of every run, wherever that was; only G10 reads it",
              **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
                               "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
                               "tjs_spawns_missing"), STOPPED)}

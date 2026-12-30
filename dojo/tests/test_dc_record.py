@@ -150,12 +150,14 @@ class BlackrockTraceTest(unittest.TestCase):
 
 
 def damaged(log):
-    """The log with one field of one line lost, emptied or not a number, for each field of each kind of line but the
-    mech line's, whose counts have their own tests. An empty list of items is one that the observer writes too."""
+    """The log with one field of one line lost, emptied or an x, for each field of each kind of line but the mech
+    line's, whose counts have their own tests. An empty list of items is one that the observer writes too, and `move`
+    holds any word."""
     for name in sorted({line.split()[0] for line in log} - {x for x in (y.split()[0] for y in log) if "_mech" in x}):
         at = next(i for i, line in enumerate(log) if line.split()[0] == name)
         for key, value in re.findall(r" (\w+)=([\w.-]*)", log[at]):
-            for spoilt in ("", *([f" {key}="] if value and key != "items" else []), *([f" {key}=x"] if value.isdigit() else [])):
+            for spoilt in ("", *([f" {key}="] if value and key != "items" else []),
+                           *([f" {key}=x"] if key != "move" else [])):
                 line = re.sub(rf" {key}=[\w.-]*", spoilt, log[at], count=1)
                 yield f"{name}, {key} -> {spoilt!r}", [*log[:at], line, *log[at + 1:]]
 
@@ -196,10 +198,17 @@ class VortexPinnacleTraceTest(unittest.TestCase):
                     self.check("no data" if field == "bossTimeline" else "pass",
                                self.judged(boss, rec, wipes=(boss,)))
 
+    def test_a_line_that_names_a_later_boss_says_that_it_went_on(self):
+        over = {"at": {"end": ["dojo_vp_loot boss=asaad items=55850 credit=5"]}}
+        got = self.judged("altairus", record("vortex-pinnacle", 1), **over)["C8"]
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertIn("altairus has no kill, but the run got to asaad", got.detail)
+
     def test_a_record_that_cannot_be_read_says_nothing_of_the_kind(self):
         rec = record("vortex-pinnacle", 1)
         for over in ({"deaths": 1}, {"deaths": ["x"]}, {"pulls": None}, {"pulls": [{"t": 1}]}, {"bossTimeline": 3},
-                     {"wipeOpponentEntry": "0"}, {"bossesKilled": None}, {"durationS": None}):
+                     {"wipeOpponentEntry": "0"}, {"bossesKilled": None}, {"durationS": None}, {"result": None},
+                     {"result": "success"}):
             with self.subTest(over=over):
                 self.check("no data", self.judged("altairus", rec | over))
 
