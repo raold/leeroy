@@ -209,6 +209,10 @@ class StonecoreIntroTest(unittest.TestCase):
             if count not in self.WAY:
                 with self.subTest(count=count):
                     self.unread(self.early(mech={count: 1}))
+        for count, value in (("azil_followers_max", "x"), ("ozr_shatters", 0), ("azil_wells", 0),
+                             ("intro_order_ok", 0)):
+            with self.subTest(count=count, value=value):
+                self.unread(self.early(mech={count: value}))
         for mask in (0, 2, 3, 8, 9, 15, 17, "x"):
             with self.subTest(mask=mask):
                 self.unread(self.early(mech={"done_mask": mask}))
@@ -219,6 +223,9 @@ class StonecoreIntroTest(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.unread({**early, "log": [x for x in early["log"] if gone not in x]})
         self.unread({**early, "log": [x.rsplit(" ", 2)[0] if "_mech" in x else x for x in early["log"]]})
+        quiet = self.early(mech={"millhouse_gone_10s": "na"})  # agrees with a log without any intro line
+        self.unread({**quiet, "log": [x for x in quiet["log"] if "dojo_sc_intro" not in x]},
+                    "no line that Corborus's intro moved")
 
     def test_dungeon_clear_s_record_has_to_say_so_too(self):
         early = self.early()

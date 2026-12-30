@@ -562,8 +562,8 @@ class _Parsed:
 
     def before_slabhide(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
-        Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that denies the later kills and
-        has every later count at 0 or na, and no line but those of the way to her."""
+        Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that agrees with the other lines
+        and has every later count at 0 or na, and no line but those of the way to her."""
         if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
             raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
         g.got_no_further(self.run, MET, BEFORE_SLABHIDE)
@@ -573,11 +573,9 @@ class _Parsed:
             raise Malformed("no line that Corborus's intro moved")
         if why := next((self.bad[k] for k in ("encounter", "mech") if k in self.bad), None):
             raise Malformed(why)
-        mask = self._sound_mask()
-        if mask is None or mask >> 1:
-            raise Malformed("no done mask to believe" if mask is None else f"its done_mask reads {mask}")
-        if told := [k for k, v in self.mech.items() if k not in EARLY_COUNTS + KILL_FIELDS["corborus"]
-                    and (v or v is not None and k == "intro_order_ok")]:
+        if self._sound_mask() is None:
+            raise Malformed("no done mask to believe")
+        if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
         g.no_more(self.run.lines, "sc", EARLY_LINES, MET)
 
