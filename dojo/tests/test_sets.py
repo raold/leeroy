@@ -2411,6 +2411,31 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
                     self.assertTrue(report["ok"], report)
 
+    def test_gear_and_settings_that_are_both_wrong_are_named_together(self):
+        """Else the next run stops on the second one."""
+        self.wear = {"tp-2": (196.0, 193.0)}
+        self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.run_sets()
+        [listed] = report["failed_setups"]
+        for said in (report.get("error", ""), listed.pop("why")):
+            self.assertIn("average 196.0", said)
+            self.assertIn("restManaPct 0, not 65", said)
+        self.assertEqual(listed, dict(set="A", seed=2, counted="gear and settings fault", result="success"))
+
+    def test_a_settings_fault_keeps_what_the_group_wore(self):
+        self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.run_sets()
+        [fault] = self.state_of(report)["faults"]
+        self.assertEqual((fault.get("gear") or {}).get("average"), 238.0)
+        self.assertEqual((fault.get("settings") or {}).get("restManaPct"), 0)
+        self.assertEqual([listed["counted"] for listed in report["failed_setups"]], ["settings fault"])
+
+    def test_a_fault_from_before_reads_as_it_did(self):
+        """An older folder's fault names no `counted` of its own."""
+        state = dict(runs=[], faults=[dict(set="A", seed=2, why="x", gear=dict(average=196.0), result="success"),
+                                      dict(set="A", seed=3, why="y")])
+        self.assertEqual([f["counted"] for f in sets._failed_setups(state)], ["gear fault", "setup fault"])
+
     def test_a_table_that_registers_another_pause_is_held_to_its_own(self):
         self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
         report = self.run_sets()

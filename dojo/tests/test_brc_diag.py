@@ -2633,6 +2633,20 @@ class SessionTest(unittest.TestCase):
         self.assertRegex(str(shown.get("harness")), "restManaPct 0, not 65")
         self.assertEqual(shown["result"], "kill")
 
+    def test_gear_and_settings_that_are_both_wrong_are_named_together(self):
+        self.wear = {"tp-2": (196.0, 193.0)}
+        self.realm.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.diag(only=("karsh",))
+        for said in (report.get("error", ""), str(self.boss(report, "karsh")["tries"][1].get("harness"))):
+            self.assertIn("average 196.0", said)
+            self.assertIn("restManaPct 0, not 65", said)
+
+    def test_the_report_names_the_rest_settings_its_tries_had(self):
+        report = self.diag(only=("karsh",))
+        self.assertEqual(report.get("settings"), rest.GATE)
+        self.assertIn("Rest settings: restManaPct 65, restHealthPct 0, smartRest False, pauseGraceS 60\n",
+                      brc_diag.text(report))
+
     def test_a_diagnosis_begun_before_the_settings_were_measured_takes_no_new_try_and_is_still_read(self):
         out = Path(self.diag(only=("karsh",))["out"])
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
@@ -2640,7 +2654,10 @@ class SessionTest(unittest.TestCase):
         for run in state["runs"]:
             run["record"].pop("settings", None)
         (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
-        self.assertEqual(self.verdicts(brc_diag.reread(out), "karsh"), ["kill"] * 5)
+        report = brc_diag.reread(out)
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill"] * 5)
+        self.assertEqual(report.get("settings"), "not measured")
+        self.assertIn("Rest settings: not measured\n", brc_diag.text(report))
         with self.assertRaisesRegex(LayoutError, "rest settings"):
             self.diag(resume=out)
 

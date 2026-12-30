@@ -16,9 +16,12 @@ from test_realm import RULES, Synthetic
 STIM = "brc-foundation-stim"
 LEEROY = "modules/mod_leeroy.conf"
 GATE, CLEAR, MANA = "dungeon-gate", "modules/mod_dungeon_clear.conf", "DungeonClear.RestManaPct"
+HEALTH, SMART, PAUSE = "DungeonClear.RestHealthPct", "DungeonClear.SmartRest", "DungeonClear.TestRun.PauseGraceS"
+REST = (MANA, HEALTH, SMART, PAUSE)
 CLEAR_DIST = ("DungeonClear.RestHealthPct = 0\nDungeonClear.RestManaPct = 0\nDungeonClear.SmartRest = 0\n"
               "DungeonClear.OfflineValithria = 0\nAppender.DungeonClear = \"\"\n"
-              "DungeonClear.TestRun.DriverCharacter = \"\"\nDungeonClear.TestRun.DriverAccount = \"\"\n")
+              "DungeonClear.TestRun.DriverCharacter = \"\"\nDungeonClear.TestRun.DriverAccount = \"\"\n"
+              "DungeonClear.TestRun.PauseGraceS = 60\n")
 OWNER, GUILD, DOJORAID = 1001, 42, 7
 DIST = ("Leeroy.Enable = 1\nLeeroy.HumanGuid = 0\nLeeroy.GuildId = 0\nLeeroy.Bridge.Host = \"127.0.0.1\"\n"
         "Leeroy.Bridge.Port = 7878\nLeeroy.LevelFollow.Enable = 1\n")
@@ -103,17 +106,28 @@ class OverlayRulesTest(unittest.TestCase):
                 self.refuses(lambda f: f.setdefault(CLEAR, {}).update({key: {"value": "1", "why": "x"}}),
                              f"{key} in {CLEAR} is no key an overlay may set", GATE)
 
-    def test_the_preflight_allows_the_same_keys(self):
-        """preflight.ps1 holds its own copy of the table: a key allowed in one alone would pass the wrong half."""
+    def test_an_overlay_s_key_and_file_are_taken_by_their_exact_names(self):
+        """The core knows a key by its exact case, and so does the check."""
+        self.refuses(lambda f: f[CLEAR].update({MANA.lower(): {"value": "1", "why": "x"}}),
+                     f"{MANA.lower()} in {CLEAR} is no key an overlay may set", GATE)
+        self.refuses(lambda f: f.update({"modules/Mod_Dungeon_Clear.conf": {MANA: {"value": "1", "why": "x"}}}),
+                     "which the rules do not cover", GATE)
+
+    def test_the_preflight_holds_the_same_table(self):
+        """preflight.ps1 holds its own copy: a key changed in one alone would pass the wrong half."""
         text = (RULES.parent / "preflight.ps1").read_text(encoding="utf-8")
-        table = text[text.index("$DojoOverlayExtraFiles = @{"):text.index("$overlayValues = @{}")]
+        table = text[text.index("$DojoOverlayExtraFiles"):text.index("$overlayValues = @{}")]
         found = {}
         for name, body in re.findall(r"^    '([^']+)' = @\{(.*?)^    \}", table, re.M | re.S):
-            allowed = re.search(r"allowed = @\(([^)]*)\)", body)
-            found[name] = allowed and set(re.findall(r"'([^']+)'", allowed[1]))
-        self.assertEqual(found, {name: spec.get("allowed") and set(spec["allowed"])
+            spec = found[name] = {}
+            for column, value in re.findall(r"^        (\w+) = (.*)$", body, re.M):
+                words = re.findall(r"'([^']+)'", value)
+                spec[column] = (dict(zip(words[::2], words[1::2])) if value.startswith("@{") else
+                                set(words) if value.startswith("@(") else words[0])
+        self.assertEqual(found, {name: {column: set(v) if isinstance(v, frozenset) else v for column, v in spec.items()}
                                  for name, spec in conf.EXTRA_FILES.items()})
-        self.assertEqual(found, {LEEROY: None, CLEAR: {MANA}})
+        self.assertEqual({name: (spec.get("allowed"), spec.get("stock")) for name, spec in found.items()},
+                         {LEEROY: (None, None), CLEAR: ({MANA}, set(REST))})
 
     def test_mod_leeroy_on_needs_both_identities_filled(self):
         for key in ("Leeroy.HumanGuid", "Leeroy.GuildId"):
@@ -133,7 +147,8 @@ class OverlayProvisionTest(unittest.TestCase):
     def tearDown(self):
         self.s.close()
 
-    def provision(self, db=None, overlay=STIM, configure=None, bridge=None, name=LEEROY, **edits):
+    def provision(self, db=None, overlay=STIM, configure=None, bridge=None, name=LEEROY, before=None,
+                  dist_text=None, **edits):
         lay = self.s.load(ports__leeroy=13444, **({"rules_overlay": overlay} if overlay else {}), **edits)
         if bridge is not None:
             lay.ports["leeroy"] = bridge  # past the layout's own refusal, to reach provision's
@@ -142,8 +157,10 @@ class OverlayProvisionTest(unittest.TestCase):
         rules_file.write_text(RULES.read_text(encoding="utf-8"), encoding="utf-8")
         dist = lay.build_bin / "configs" / (name + ".dist")
         dist.parent.mkdir(parents=True, exist_ok=True)
-        dist.write_text(DIST if name == LEEROY else CLEAR_DIST, encoding="utf-8")
+        dist.write_text(dist_text or (DIST if name == LEEROY else CLEAR_DIST), encoding="utf-8")
         (lay.configs / name).parent.mkdir(parents=True, exist_ok=True)
+        if before is not None:
+            (lay.configs / name).write_text(before, encoding="utf-8")
         (Path(lay.roots["build"]) / "dojo-configure.json").write_text(
             json.dumps(configure or {"raid_acceptance": True, "offline_acceptance": True}), encoding="utf-8")
         db = db or FakeDojoDb()
@@ -181,9 +198,37 @@ class OverlayProvisionTest(unittest.TestCase):
                 self.assertEqual(got["DungeonClear.TestRun.DriverCharacter"], "Dojodriver")
                 self.assertEqual(db.seen, [])
 
-    def test_without_a_gate_s_overlay_the_mana_stays_stock(self):
-        _, got, _ = self.provision(overlay=None, name=CLEAR)
-        self.assertEqual(got[MANA], "0")
+    def rest_after(self, **how):
+        got = self.provision(name=CLEAR, **how)[1]
+        return tuple(got[key] for key in REST)
+
+    def test_the_mana_goes_with_its_overlay(self):
+        """The template is the realm's own file, so a value an overlay wrote there would outlive it (#851 r1, I1)."""
+        self.assertEqual([self.rest_after(overlay=overlay)[0] for overlay in (GATE, None, GATE, STIM)],
+                         ["65", "0", "65", "0"])
+
+    def test_every_provision_puts_the_rest_keys_back_to_stock_first(self):
+        for key, value in ((MANA, "40"), (HEALTH, "85"), (SMART, "1"), (PAUSE, "300")):
+            for overlay, mana in ((None, "0"), (GATE, "65")):
+                with self.subTest(key=key, overlay=overlay):
+                    self.assertEqual(self.rest_after(overlay=overlay, before=conf.render(CLEAR_DIST, {key: value})),
+                                     (mana, "0", "0", "60"))
+
+    def test_the_stock_values_are_the_module_s_own(self):
+        other = conf.render(CLEAR_DIST, {PAUSE: "90", HEALTH: "5"})
+        self.assertEqual(self.rest_after(overlay=GATE, before=CLEAR_DIST, dist_text=other), ("65", "5", "0", "90"))
+
+    def test_a_dist_without_one_of_them_is_refused_by_name(self):
+        for key in REST:
+            older = "".join(line for line in CLEAR_DIST.splitlines(True) if not line.startswith(key + " "))
+            with self.subTest(key=key), self.assertRaisesRegex(LayoutError, f"has no {re.escape(key)}"):
+                self.provision(name=CLEAR, overlay=None, before=CLEAR_DIST, dist_text=older)
+
+    def test_a_rest_key_that_stands_twice_in_the_realm_s_file_is_refused(self):
+        """The core takes the first line of the two, and a reader here the last."""
+        for key in REST:
+            with self.subTest(key=key), self.assertRaisesRegex(conf.ConfError, f"{re.escape(key)} appears twice"):
+                self.provision(name=CLEAR, overlay=None, before=f"{key} = 7\n" + CLEAR_DIST)
 
     def test_the_synthetic_guild_s_identity_colliding_with_live_s_is_refused(self):
         for live, words in (("Leeroy.HumanGuid = 1001\nLeeroy.GuildId = 9\n", "HumanGuid"),
