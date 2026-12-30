@@ -104,7 +104,7 @@ class FakeDc:
     `unread` with a record that names no kill count. A seed's plans in `setup` launch a run whose setup fails: the
     record says `setup_failed` with the seed's stage and reason in `stages` (LOGIN by default) and holds the party
     listed for it, as far as it got; before `starting` no instance is made, so the force stays pending. `setup_kills`
-    takes the world down with that record.
+    takes the world down with that record, and so does a seed or a plan's id in `fall` with a run's.
     `.dojo tjs force suns|trial|clear` answers as the TJS observer does (#719): a force still pending refuses the
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
@@ -120,7 +120,7 @@ class FakeDc:
         self.drain = 0
         self.late, self.slow_stop = {}, set()
         self.comps, self.lose, self.unread = {}, set(), set()
-        self.setup, self.stages, self.setup_kills = {}, {}, False
+        self.setup, self.stages, self.setup_kills, self.fall = {}, {}, False, set()
         self.overlaps = 0  # plans started while another plan of the same world had not ended
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
@@ -242,7 +242,7 @@ class FakeDc:
                           f"dojo_brc_mech instance={i}")
         with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
-        if "setup" in p and self.setup_kills:
+        if "setup" in p and self.setup_kills or {p["seed"], plan} & self.fall:
             self.test.running, p["ended"] = False, True
             return
         if self.drain and not stopped:
@@ -463,6 +463,8 @@ class SetsTest(unittest.TestCase):
         """A little below the asked item level, as real groups are, unless `wear` says otherwise."""
         self.gear_read.append(record["planId"])
         found = self.wear.get(record["planId"], (record["gearIlvl"] - 7.0, record["gearIlvl"] - 9.0))
+        if callable(found):
+            found()
         if isinstance(found, Exception):
             raise found
         return dict(average=found[0], lowest=found[1], looted=0, above=0, members=[])
@@ -1180,6 +1182,26 @@ class SetsTest(unittest.TestCase):
         self.assertIn("No connection could be made", report["error"])
         self.assert_ended_by_itself(report, "at set A seed 2", [1])
 
+    def test_new_sets_name_an_earlier_run_whose_world_ended_by_itself(self):
+        """PM, 2026-12-30: a person starts them, so they may; but every report says of the earlier folder that its world
+        ended by itself, where and when, and why once somebody has written it."""
+        self.dc.crash = {"tp-2"}
+        first = self.run_sets()
+        name, said = Path(first["out"]).name, []
+        self.assertNotIn("earlier_ends", first)
+        self.live = [None, "owner online"]
+        paused = sets.run(self.layout, self.table, log=said.append)
+        ended = dict(folder=name, when="under set A seed 2", at="20261222_120000")
+        self.assertEqual((paused["paused"], paused.get("earlier_ends")), ("owner online", [ended]))
+        self.assertTrue([line for line in said if name in line and "ended by itself under set A seed 2" in line], said)
+        report = self.run_sets(resume=Path(paused["out"]))
+        self.assertTrue(report["ok"], report)
+        [listed] = [a for a in report["attempts"] if a["folder"] == name]
+        self.assertEqual((report.get("earlier_ends"), self.ends(listed)), ([ended], [("under set A seed 2", None)]))
+        self.run_sets(resume=Path(first["out"]), reason="read its log")
+        again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual(again.get("earlier_ends"), [dict(ended, reason="read its log")])
+
     def test_a_world_that_ended_under_the_last_run_is_not_judged_before_its_reason_is_written(self):
         self.dc.crash = {16}
         report = self.run_sets()
@@ -1399,6 +1421,35 @@ class SetsTest(unittest.TestCase):
                          [("after set A seed 2", None, None)])
         self.assertIn("the world ended by itself after set A seed 2", report.get("error", ""))
 
+    def test_a_hold_excuses_no_end_that_came_with_the_run_s_record(self):
+        """PM, 2026-12-30: the run was over, also where its record and the end fall into one poll of the runner's: a run
+        of the sample, a failed setup, and one its group's gear ruled out."""
+        for how in ("run", "setup", "gear"):
+            with self.subTest(how):
+                self.setUp()
+                if how == "setup":
+                    self.tjs()
+                    self.dc.setup, self.dc.setup_kills = {2: [[]]}, True
+                else:
+                    self.dc.fall, self.wear = {"tp-2"}, {"tp-2": (196.0, 193.0)} if how == "gear" else {}
+                self.named_late("tp-2")
+                report = self.run_sets()
+                self.assertEqual([(end["when"], end["plan"], end.get("reason")) for end in report["world_ended"]],
+                                 [("after set A seed 2", None, None)])
+                self.assertIn("the world ended by itself after set A seed 2", report.get("error", ""))
+                self.assertEqual((self.seeds_started(), self.named(report)), ([1, 2], self.listed(("tp-2", "A", 2))))
+                self.assert_needs_a_reason(Path(report["out"]), "after set A seed 2")
+                self.dc.setup_kills = False
+                self.run_sets(resume=Path(report["out"]), reason="read its log")
+                self.assertEqual(self.seeds_started()[:4], [1, 2, 2, 3])
+
+    def test_nor_does_a_hold_of_a_plan_the_run_never_had(self):
+        self.dc.fall = {"tp-2"}
+        self.named_late("tp-2b", state=self.NOT_NOTED)
+        report = self.run_sets()
+        self.assertEqual(self.ends(report), [("after set A seed 2", None)])
+        self.assertIn("the world ended by itself after set A seed 2", report.get("error", ""))
+
     def test_before_a_plan_is_known_only_a_name_that_is_new_to_the_run_excuses_an_end(self):
         """Review M1: neither a hold taken long ago nor one of the attempt before that the guard names late."""
         self.ra_refused = {2}  # seed 2's start
@@ -1570,22 +1621,52 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets(resume=Path(report["out"]))
         self.assertEqual((report.get("error"), report.get("world_ended"), report["left"]), (None, None, {}))
 
-    def test_ctrl_c_is_no_crash_though_it_takes_the_world_along(self):
-        self.dc.hang = {2}
+    def cut_off(self, starts, error=KeyboardInterrupt, gone=True, recorded=False):
+        """The runner is cut off in its wait after `starts` plans, its world gone by then or not, and leaves its run;
+        `recorded` waits until the world has gone down with that run's record."""
         tick = self.clock.on_sleep
 
         def on_sleep():
             tick()
-            if len(self.starts()) == 2:
-                self.running = False
-                raise KeyboardInterrupt
+            if len(self.starts()) == starts and not (recorded and self.running):
+                self.running = self.running and not gone
+                raise error
         self.clock.on_sleep = on_sleep
-        with self.assertRaises(KeyboardInterrupt):
+        with self.assertRaises(error):
             sets.run(self.layout, self.table, log=lambda _: None)
         self.clock.on_sleep, self.dc.hang = tick, set()
-        [out] = [d for d in (self.root / "data/runs").iterdir() if "-brc-sets-" in d.name]
+        [path] = self.set_folders()
+        return path.parent, json.loads((path.parent / "report.json").read_text(encoding="utf-8"))
+
+    def test_ctrl_c_in_a_world_that_runs_is_no_crash(self):
+        self.dc.hang = {2}
+        out, _ = self.cut_off(2, gone=False)
         report = self.run_sets(resume=out)
         self.assertEqual((report.get("error"), report.get("world_ended"), report["left"]), (None, None, {}))
+
+    def test_ctrl_c_or_an_unlisted_error_after_a_crash_hides_no_end(self):
+        """PM, 2026-12-30: the world has a process group of its own, so Ctrl+C never takes it along. This turns round
+        what stood here until then, that Ctrl+C beside a dead world is no crash."""
+        for error in (KeyboardInterrupt, KeyError):
+            for starts, seeds in ((2, [1, 2, 3, 11, 12, 16]), (6, [1, 2, 3, 11, 12, 16])):
+                with self.subTest(error=error, starts=starts):
+                    self.setUp()
+                    self.dc.hang = {2 if starts == 2 else 16}
+                    out, report = self.cut_off(starts, error)
+                    when = "at set A seed 2" if starts == 2 else "at set S5 seed 16"
+                    self.assertEqual((self.ends(report), report["ok"], self.judged), ([(when, None)], False, []))
+                    self.assert_needs_a_reason(out, when)
+                    self.assertEqual(self.run_sets(resume=out, reason="read its log")["crashed"], 1)
+                    self.assertEqual(self.seeds_started(), seeds)
+
+    def test_ctrl_c_after_a_run_s_end_names_no_attempt(self):
+        """Its record is there, so a hold of that run's explains nothing."""
+        self.dc.fall = {"tp-2"}
+        out, report = self.cut_off(2, recorded=True)
+        self.note(out, dict(plan="tp-2", set="A", seed=2, state="launched"))
+        self.assertEqual([(end["when"], end["plan"]) for end in report.get("world_ended", [])],
+                         [("after set A seed 2", None)])
+        self.assert_needs_a_reason(out, "after set A seed 2")
 
     def test_a_world_that_never_came_up_is_no_crash(self):
         with patch.object(sets.world, "start", side_effect=sets.world.WorldError("it did not start")):
@@ -2675,6 +2756,23 @@ class SetsTest(unittest.TestCase):
         report = self.run_sets(resume=Path(report["out"]))
         self.assertTrue(report["ok"], report)
 
+    def test_the_count_survives_a_guard_file_nobody_can_read(self):
+        self.dc.refuse, self.dc.die = {2: 1}, {2: 1}  # tp-2 is a fault, and the world dies under tp-3
+        self.hold("tp-3", write=self.spoil_void_file)
+        report = self.run_sets()
+        self.assertIn("unreadable", report["void_error"])
+        out = Path(report["out"])
+        (out / sets.VOID_FILE).unlink()
+        self.dc.refuse = {2: 1}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="read its log").get("error", ""))
+
+    def test_the_count_survives_ctrl_c(self):
+        self.dc.refuse, self.dc.late = {2: 1}, {2: 9}  # tp-2 is a fault, and tp-3 has not launched yet
+        out, report = self.cut_off(3)
+        self.assertEqual(self.ends(report), [("at set A seed 2", None)])
+        self.dc.refuse, self.dc.late = {2: 1}, {}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="read its log").get("error", ""))
+
     def test_the_count_survives_a_second_resume(self):
         self.dc.die = {2: 1}
         out = Path(self.run_sets()["out"])
@@ -3176,6 +3274,61 @@ class SetsTest(unittest.TestCase):
         self.assertIn("1 of its 5 characters still online", report.get("error", ""))
         state = self.state_of(report)
         self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]), ([1], [2]))
+
+    def test_a_run_whose_world_ended_before_its_characters_were_saved_is_a_crash(self):
+        """PM, 2026-12-30: it stays lost and its seed never runs again, whatever its record says, or a lost run would
+        get a second chance. The world is gone as the record is found, or goes during the reading, or the runner is cut
+        off in it."""
+        unread = gear.Unread("1 of its 5 characters still online")
+        for lose, result in ((set(), "success"), ({2}, "wipe")):
+            for how in ("one poll", "in the reading", "cut off"):
+                with self.subTest(result=result, how=how):
+                    self.setUp()
+
+                    def falls():
+                        self.running, self.wear = False, {"tp-2": unread}
+                        raise KeyboardInterrupt if how == "cut off" else unread
+                    self.dc.lose, self.dc.fall = lose, {"tp-2"} if how == "one poll" else set()
+                    self.wear = {"tp-2": unread if how == "one poll" else falls}
+                    if how == "cut off":
+                        with self.assertRaises(KeyboardInterrupt):
+                            sets.run(self.layout, self.table, log=lambda _: None)
+                    else:
+                        self.run_sets()
+                    [path] = self.set_folders()
+                    out, state = path.parent, json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual(([(r["seed"], r["crashed"]) for r in state["runs"]], state["faults"]),
+                                     ([(1, False), (2, True)], []))
+                    self.assertEqual(self.ends(state), [("after set A seed 2", None)])
+                    self.assert_needs_a_reason(out, "after set A seed 2")
+                    self.dc.lose = set()
+                    report = self.run_sets(resume=out, reason="read its log")
+                    self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+                    lost = self.judged[0]["a"][1]
+                    self.assertEqual((lost.crashed, lost.record, lost.lines, report["crashed"]), (True, None, [], 1))
+                    [listed] = report["failed_setups"]
+                    self.assertIn("1 of its 5 characters still online", listed.pop("why"))
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
+                    self.assertEqual([g["seed"] for g in report["gear"]], [1, 3, 11, 12, 16])
+                    kept = [r.lines for r in self.judged[0]["a"]]
+                    self.assertEqual([bool(lines) for lines in kept], [True, False, True])  # no other run has its lines
+
+    def test_a_group_read_as_dressed_otherwise_stays_a_fault_though_its_world_ended(self):
+        """What it wore was saved, so the end cost the run nothing."""
+        self.dc.fall, self.wear = {"tp-2"}, {"tp-2": (196.0, 193.0)}
+        report = self.run_sets()
+        self.assertEqual((self.ends(report), [f["counted"] for f in report["failed_setups"]]),
+                         ([("after set A seed 2", None)], ["gear fault"]))
+        self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+
+    def test_a_group_that_cannot_be_read_is_no_crash_for_an_end_of_an_earlier_session(self):
+        self.dc.crash, self.wear = {"tp-1"}, {"tp-2": gear.Unread("1 of its 5 missing")}
+        out = Path(self.run_sets()["out"])
+        report = self.run_sets(resume=out, reason="read its log")
+        self.assertEqual([(f["seed"], f["counted"]) for f in report["failed_setups"]], [(2, "gear fault")])
+        self.run_sets(resume=out)
+        self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
 
     def test_every_run_keeps_what_its_group_wore(self):
         report = self.run_sets()
@@ -5353,6 +5506,19 @@ class CliTest(unittest.TestCase):
             "BRC sets: passed (o)",
             "     the world ended by itself under set A seed 2: a stack overflow (s1/Server.log)",
             "     the world ended by itself after set B seed 11: no reason yet (s2/Server.log)"])
+
+    def test_sets_prints_each_earlier_run_whose_world_ended_by_itself(self):
+        done = dict(ok=True, out="o", gates=[], left={}, paused=None, mode="read", earlier_ends=[
+            dict(folder="f1", when="under set A seed 2", at="2026-12-30 14:00:00"),
+            dict(folder="f2", when="after set B seed 11", at="2026-12-30 15:00:00", reason="a loose cable")])
+        with patch.object(cli, "load", return_value="layout"), patch.object(sets, "run", return_value=done), \
+                patch("builtins.print") as printed:
+            self.assertEqual(cli.run(self.parse("--dungeon", "brc")), 0)
+        self.assertEqual([call.args[0] for call in printed.call_args_list], [
+            "BRC sets: passed (o)",
+            "     an earlier run's world ended by itself: f1, under set A seed 2, 2026-12-30 14:00:00: no reason yet",
+            "     an earlier run's world ended by itself: f2, after set B seed 11, 2026-12-30 15:00:00: a loose cable",
+            "     mode: read"])
 
     def test_a_reason_without_a_resume_is_refused(self):
         """A judgment runs nothing, so it would drop the reason unread."""

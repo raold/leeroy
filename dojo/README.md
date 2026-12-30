@@ -1506,7 +1506,7 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
 - `dojo_brc_skull_hit`, for each player the blow hits, as it is worked out: the player's guid, `role` (`t`, `h` or
   `d`), yards from Rom'ogg, rooted, `plan` (that bot's last Skullcracker plan, its first included: `stay`, `go`,
   `stuck`, `no_path`, `unsearched`, or `none` when none was ever heard, which means its trigger never ran or no run was
-  open to take it; a victim is inside the bots' 17 yd zone, so `stay` means its trigger did not run during that cast).
+  open to take it; a victim is inside the bots' 13 yd zone, so `stay` means its trigger did not run during that cast).
   Round 2 (the dojo's patch 0007 on playerbots 0100): `no_path`, the bot was free to run but its escape search found no
   checked way out; `unsearched`, it was free to run but never searched in the cast (it came into reach later, with no
   root dropping); in both the old step-out ran. A bot within a yard of its escape spot reads `go`. Round 2's go-hits
@@ -1633,15 +1633,20 @@ A run recorded before these lines and fields existed judges differently today, n
 runs, some bars that passed or failed then give `no data` now, for want of fields they never wrote.
 
 Reach is the blow's own rule: 3D, centre to centre, no combat reach (the core's area check for a creature caster). The
-bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 17 yd 2D since 0100 (16 in rounds 0 and 1;
-`Dojo::Brc::BotDangerYards`, which `test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so
-`run_bots` and `stuck_bots` compare with `in_danger`, not with `in_reach`. Round 2's `in_danger`, `run_bots` and
-`stuck_bots` count bots out to 17 yd where round 1's counted to 16 (PM ruling 2026-12-23, registered before its runs).
+bots' danger zone is playerbots' `SKULLCRACKER_SAFE`, 13 yd 2D since 0109 (`Dojo::Brc::BotDangerYards`, which
+`test_brc_ids.py` keeps equal to the newest strategy patch that sets it), so `run_bots` and `stuck_bots` compare with
+`in_danger`, not with `in_reach`. It has moved twice, so the three counts of two runs compare only at the same zone; the
+diagnosis's report shows it for each try and says so when two tries differ. The `dojo_brc_skull` and
+`dojo_brc_romogg` lines carry it as `danger_yd=13`; without that field they counted to 17 yd (round 2 on, PM ruling
+2026-12-23) or to 16 (rounds 0 and 1). Both moves were registered before any run with them.
 Each escape search's own line, `brc_escape_search`, is playerbots' and lands in each session's retained
-`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`. Its `ms=` is read before any live
-release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's total (the lines
-sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in first (a release
-check, not a gate bar).
+`Playerbots.log`, with its `instance`, `bot`, `cast`, `tried`, `valid` and `ms`, and since 0109 why the others were
+refused (`no_path`, `lava`, `level`, `short`), how far from him the bot stood (`from_yd`), the spot it chose (`to`,
+`to_yd` from him), the way there and its part in the blast (`way_yd`, `blast_yd`; -1 with no way), whether that is
+another way than the shortest (`changed`) and what the shortest would have cost (`shortest_blast_yd`). Its `ms=` is
+read before any live release: from round 2's lines, the 99th percentile per search must be 10 ms or less and each cast's
+total (the lines sharing an `instance` and a `cast`) 30 ms or less. Past either, a cap on path calls per cast goes in
+first (a release check, not a gate bar).
 
 What his Call for Help does is kept for the pull that ends next, and its cast begun starts that pull's clock. Its edges:
 
@@ -2553,8 +2558,9 @@ included, and the runner holds the realm between runs:
   many), and any other piece above the cap counts in full (`above`). The run's result plays no part, and
   `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
-  was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
-  same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
+  was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since its world ended
+  first is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too; there the run is a
+  harness fault like any other, no try, and its seed does not run again.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
@@ -2691,11 +2697,19 @@ included, and the runner holds the realm between runs:
   its last `Server.log`; the report lists it in `world_ended`, and nothing is judged. A crashed run stays lost and a seed
   that never launched runs again, so no bar gets looser. Only `--resume <run dir> --reason "<why it ended>"` goes on, and
   every later report keeps the reason; without one, `--resume` and `--judge` refuse. The runner's own stops (proof's, a
-  session's end, Ctrl+C) are none of these.
+  session's end) are none of these, and neither is Ctrl+C in a world that runs. Ctrl+C after the world is gone, or an
+  error nobody foresaw, hides nothing: the runner looks once more before it closes the session.
+  - **A record without its characters** (PM, 2026-12-30): if the world ends before a run's characters are saved, nobody
+    can read what its group wore. That is a crash and no harness fault: the run stays lost whatever its record says, and
+    its seed never runs again. `failed_setups` lists it as a lost run, with the record's result.
+  - **New sets instead of a resume** ask for no reason, since a person starts them. Every report of theirs names each
+    earlier folder of the build whose world ended by itself, with the place and the time (`earlier_ends`; whole in
+    `attempts`).
   - **A hold of the guard's excuses the end of the attempt it names**, and of no other: its file is read again 10 s
     after the world is gone (`GUARD_WAIT_S`), and if it names the attempt by then, the end is listed with the reason
     `held by the guard (<why>)` and the next boot goes on. Once the attempt is over, no hold excuses anything (PM,
-    2026-12-25): the guard ends the runner before it shuts a world down.
+    2026-12-25): the guard ends the runner before it shuts a world down. The run's record is its end, also when the
+    runner finds both in the same look.
   - **A file that cannot be read** is a `void_error`, and the end stays to be explained unless the mended file names the
     attempt it was under.
   - **A world that ends while it starts** stops the sets with its own error. The report lists it, and no reason is asked.
