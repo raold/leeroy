@@ -383,6 +383,11 @@ target_include_directories(sota_plan_test PRIVATE "${sota}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sota_plan_test PRIVATE -Wall -Wextra -Werror)
 endif()
+# Patch 0117: how one of our switches is read. A value the core can't read as a boolean means off.
+extract_method("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp" "static bool SwitchOption(std::string const&"
+    SwitchOption)
+add_executable(config_switch_test ConfigSwitch.cpp)
+target_include_directories(config_switch_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0096: Playerbots.SotaTactics is read as text and judged by Sota::TacticsOn (TestSwitch), so an unrecognised
 # value switches the tactics off and a missing key keeps the compiled default, on (AGENTS.md: invalid means off).
 set(config_cpp "${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp")
@@ -995,6 +1000,7 @@ require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcChainHealer = sConfigMgr->GetOption<bool>(\"Playerbots.BrcChainHealer\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
 enable_testing()
+add_test(NAME config_switch_test COMMAND config_switch_test)
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
 add_test(NAME level_up_upkeep_test COMMAND level_up_upkeep_test)

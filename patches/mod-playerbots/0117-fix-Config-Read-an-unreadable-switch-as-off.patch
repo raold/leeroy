@@ -1,0 +1,27 @@
+From a0be32dc1ca1cebfcdd84d56b63a54e47fd3d4b4 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:56:15 -0500
+Subject: [PATCH] fix(Config): Read an unreadable switch as off
+
+A stub for the red test run: the function is there, and reads as before.
+---
+ src/PlayerbotAIConfig.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 705ca5d2..c16b3bad 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -79,6 +79,12 @@ static void ParseLevelMgrExcludeNames(std::string const& csv, std::vector<std::s
+     }
+ }
+ 
++// Patch 0117. A switch of ours. For now it is read as any other.
++static bool SwitchOption(std::string const& key, bool def)
++{
++    return sConfigMgr->GetOption<bool>(key, def);
++}
++
+ bool PlayerbotAIConfig::Initialize()
+ {
+     LOG_INFO("server.loading", "Initializing mod-playerbots, based on AI Playerbots by ike3 and the original Playerbots by blueboy");
