@@ -344,6 +344,17 @@ class EntryTest(unittest.TestCase):
             "roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit shadow_melee shadows_engage "
             "shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned splash_hits stacks stuck_bots "
             "tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t wave wave_alive"}
+    # Quiet: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't. It is no proof.
+    NO_PROOF = {
+        "brc": {**dict.fromkeys((40008, 40011, 40013, 40015), "a pulled puppy neither fetches Beauty nor calls others, "
+                                "and dungeon-clear pulls three of them away before her"),
+                39987: "evolved zealots patrol the caverns on their own",
+                40817: "nothing in the scripts says that a pulled shadow wakes Obsidius"},
+        "sc": {42428: "some of Azil's followers fight before her pull", **dict.fromkeys(
+            (43917, 43743, 43159, 43242, 43357, 42189, 42355, 42499), "a summon or a stalker, spawns unknown here")},
+        "vp": dict.fromkeys((42844, 46007, 47305, 46387, 46492, 47000, 52019), "a summon or a stalker, spawns "
+                            "unknown here"),
+        "tjs": dict.fromkeys((56542, 56586), "the fountains' triggers stand in Mari's room from the start")}
     IS_STIMULUS = re.compile(r"_(?:stim|step)$")  # their own fields' judges type them, and no set's run has one
 
     def lines(self, prefix, entry):
@@ -393,24 +404,48 @@ class EntryTest(unittest.TestCase):
                         self.assertRegex(text, rf"\b{name} = {entry}[,;]")
 
     def test_a_boss_s_own_mobs_and_spells_are_the_native_sources(self):
-        """Each number stands there under a name, and with the boss that the observer's own tables give it."""
+        """Each number stands there under a name, and each hit's spell with the boss of the observer's own table."""
         text = "\n".join(p.read_text(encoding="utf-8") for p in SOURCES)
-        named = {int(n) for n in re.findall(r"\w = (\d+)\b", text)} | {43357}  # Slabhide's falling stalactite, a number
+        named = {int(n) for n in re.findall(r"\w = (\d+)\b", text)}
         for prefix, (_, judge, _) in self.NATIVE.items():
             self.assertEqual(sorted(set(judge.MET) - named), [], prefix)
-        for lib, judge, tables in (("DojoStonecoreRun", stonecore, ("Summoned", "HitRules")),
-                                   ("DojoVortexPinnacleRun", vortex_pinnacle, ("Summons", "HitRules"))):
+        for lib, judge in (("DojoStonecoreRun", stonecore), ("DojoVortexPinnacleRun", vortex_pinnacle)):
             header, source = ("\n".join(p.read_text(encoding="utf-8") for p in SOURCES if p.name == lib + end)
                               for end in (".h", ".cpp"))
             number = {name: int(n) for name, n in re.findall(r"\b(\w+) = (\d+)\b", header)}
-            summons, hits = ({number[key] if key in number else int(key): boss.lower() for key, boss in re.findall(
-                r"\{ (\w+), Boss::(\w+)", re.search(rf" {table} = \{{(.*?)\}};", source, re.S)[1])} for table in tables)
+            table = re.search(r" HitRules = \{(.*?)\};", source, re.S)[1]
             with self.subTest(judge=lib):
-                self.assertEqual(judge.HIT_SPELLS, hits)
-                # The followers and the stalker are not his alone.
-                self.assertEqual({n: judge.MET.get(n) for n in summons}, {
-                    n: None if n in (number.get("DevoutFollower"), number.get("InvisibleStalker")) else boss
-                    for n, boss in summons.items()})
+                self.assertEqual(judge.HIT_SPELLS, {number[key] if key in number else int(key): boss.lower()
+                                                    for key, boss in re.findall(r"\{ (\w+), Boss::(\w+)", table)})
+
+    def test_a_mob_that_can_be_fought_without_its_boss_proves_nothing(self):
+        for prefix, mobs in self.NO_PROOF.items():
+            judge = self.NATIVE[prefix][1]
+            for entry, why in mobs.items():
+                self.assertGreater(len(why.split()), 5, "quiet without a reason")
+                with self.subTest(entry=entry):
+                    self.assertNotIn(entry, judge.MET)
+                    for line in self.lines(prefix, entry):
+                        self.assertLessEqual(gates.told([line], prefix, judge.MET), {"none"}, line)
+
+    def test_a_run_that_ends_at_the_puppies_never_got_to_beauty(self):
+        """PM, 2026-12-30: they are pulled away one by one before her, so that such a run is left out for her."""
+        pull = "dojo_brc_{} instance=7 pull=0 boss=none ms={} {}"
+        puppies = [line for n, entry in enumerate((40011, 40008, 40013, 40015)) for line in (
+            pull.format("trash", 900 + n, f"event=join entry={entry} spawn={5400200 + n} reason=hit"),
+            pull.format("state", 1000 + n, f"at=trash trash={entry}:1 m=11/t/90.00/na/3.00/66.00/0/{entry}"),
+            pull.format("death", 2000 + n, f"player=12 role=h killer={entry} taken5={entry}/melee=4100,other=0"))]
+        for name in ("trash", "state", "death"):
+            self.assertIn(f"dojo_brc_{name}", names("brc", brc))
+        early = brc_runs.ended("beauty")
+        p = brc._Parsed.of(brc_runs.run(**{**early, "extra": puppies}))
+        self.assertFalse(p.traced("beauty") or p.lost("beauty", False))
+        got, alone = ({name: gate.verdict for name, gate in brc_runs.gates(set_82=brc_runs.mixed(
+            {**early, "extra": list(extra)}, 1)).items()} for extra in (puppies, ()))
+        self.assertEqual(got, alone)
+        self.assertEqual([got[bar] for bar in ("C3", "C9", "G7")], ["pass"] * 3)
+        her = pull.format("trash", 3000, "event=join entry=39700 spawn=5400210 reason=hit")
+        self.assertTrue(brc._Parsed.of(brc_runs.run(**{**early, "extra": [*puppies, her]})).lost("beauty", False))
 
     def test_an_entry_is_read_wherever_it_stands_and_only_whole(self):
         for prefix, (_, judge, _) in self.NATIVE.items():
@@ -438,7 +473,7 @@ class EntryTest(unittest.TestCase):
     def test_a_boss_as_the_killer_in_another_s_pull(self):
         """The line names one boss as the pull and another as the mob."""
         for line in ("dojo_brc_death instance=7 pull=1 boss=romogg at_ms=21000 player=12 role=t killer=39698",
-                     "dojo_brc_death instance=7 pull=0 boss=none at_ms=-1 player=12 role=t killer=39987 blow=melee",
+                     "dojo_brc_death instance=7 pull=0 boss=none at_ms=-1 player=12 role=t killer=50284 blow=melee",
                      "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39698 spawn=1 reason=hit"):
             with self.subTest(line=line):
                 got = brc_runs.gates(set_82=brc_runs.mixed({**brc_runs.ended("corla"), "extra": [line]}, 1))
