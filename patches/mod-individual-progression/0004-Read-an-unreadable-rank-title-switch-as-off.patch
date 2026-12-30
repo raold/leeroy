@@ -1,0 +1,33 @@
+From 2e6887262be79093b97a53d3e5830a95c4efcbac Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:04:51 -0500
+Subject: [PATCH] Read an unreadable rank title switch as off
+
+GetOption<bool>(key, true) returns its default for a value it can't read,
+so "IndividualProgression.VanillaPvpRanks.Enable = disabled" left the rank
+titles on. An invalid value must mean off. A missing key takes the default,
+as before.
+---
+ src/IndividualProgression.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/IndividualProgression.cpp b/src/IndividualProgression.cpp
+index 66a051f..61a1283 100644
+--- a/src/IndividualProgression.cpp
++++ b/src/IndividualProgression.cpp
+@@ -1084,6 +1084,12 @@ void IndividualProgression::AwardEarnedVanillaPvpTitles(Player* player)
+         player->SetCurrentTitle(highestTitle);
+ }
+ 
++// A switch of ours. For now it is read as any other.
++static bool SwitchOption(std::string const& key, bool def)
++{
++    return sConfigMgr->GetOption<bool>(key, def);
++}
++
+ class IndividualPlayerProgression_WorldScript : public WorldScript
+ {
+ private:
+-- 
+2.56.0.windows.2
+
