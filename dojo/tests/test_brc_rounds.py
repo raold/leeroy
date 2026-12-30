@@ -820,6 +820,16 @@ class SessionTest(Base):
         self.assertEqual(self.round(self.play(resume=out, reason="they left", only=("corla",)), "corla")["losses"], 3)
         self.refused(f"Corla, seeds 3, 4, 5 in {out.name}", resume=copy, reason="they left", only=("corla",))
 
+    def test_a_runner_killed_before_its_launch_can_go_on_in_its_own_folder(self):
+        self.owner = [None, "the owner is online"]
+        out = Path(self.play(only=("corla",))["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(run["set"], run["seed"]) for run in state["runs"]], [("corla", 1)])
+        state["inflight"] = dict(state["runs"][0], seed=2, plan="tp-77", run=None)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        report = self.play(resume=out, reason="its runner was killed", only=("corla",))
+        self.assertEqual((self.seeds("brc-corla"), self.round(report, "corla")["wins"]), ([1, 2, 3], 3))
+
     # Held by the guard
 
     def test_a_held_try_is_listed_with_what_it_read(self):
