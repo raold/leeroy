@@ -95,8 +95,9 @@ std::string FormatBack(Boss boss, uint32_t guid, uint64_t ms);
 // 10 s after an Altairus pull: how many of the four Air Currents hold 88244, and how many are not the engage's.
 std::string FormatCurrents(uint32_t pull, bool kill, uint32_t carrying, uint32_t changed);
 
-// How a pull ended, for a reader and not for the judge (the PM's rule for every dungeon's first set, after BRC's): a
-// reset is a wipe with a member still alive, a lost pull one the run closed on, an unknown one a wipe nobody sampled.
+// How a pull ended (the PM's rule for every dungeon's first set, after BRC's): a reset is a wipe with a member still
+// alive, a lost pull one the run closed on, an unknown one a wipe nobody sampled. In a set's run it is for a reader; in
+// a stimulus the judge wants one for every pull, and an unknown one counts as none.
 enum class Result : uint8_t
 {
     Kill,
