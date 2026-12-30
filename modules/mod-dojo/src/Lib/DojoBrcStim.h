@@ -8,6 +8,7 @@
 #define MOD_DOJO_BRC_STIM_H
 
 #include "DojoBrc.h"
+#include "DojoFixtureDeath.h"
 
 #include <nlohmann/json.hpp>
 
@@ -160,6 +161,25 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered);
 // fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
 // pull was wiped (tested), a restart's as the fixture is back in the instance.
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
+// S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Obsidius' own fight and
+// his wardens apart: a warden's kill is no fight of his, since he is locked while one of them lives.
+inline std::vector<uint32_t> const ObsidiusOwn = { Brc::Id::Obsidius, Brc::Id::Shadow };
+inline std::vector<uint32_t> const ObsidiusWardens = { Brc::Id::Warden };
+// Beauty and her four puppies, all summoned by her.
+inline constexpr uint32_t BeautyEntry = 39700;
+inline std::vector<uint32_t> const BeautyOwn = { BeautyEntry, Brc::Id::PupLucky, Brc::Id::PupSpot,
+                                                 Brc::Id::PupBuster, Brc::Id::Runty };
+enum class DeathReads : uint8_t
+{
+    Nothing,     // the stimulus's own fault: fixture_died, no line
+    Fought,      // Obsidius' fight began: engaged, and before the wipe, the wipe
+    Locked,      // a warden is back, and he can't be attacked: not engaged
+    Answered,    // a puppy fought him: that pull was answered
+    BeautyCame   // ...and she joined
+};
+// `tested` as for FailureWritesLine, but S4's begins with the first pull itself: before it, a fight at the pull spot is
+// a spot badly chosen. `attackable` is Obsidius' last reading: while he can be attacked, a warden's kill tells nothing.
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, Dungeon::FixtureDeath const& death);
 // S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
 using Dungeon::KillFailure;
 using Dungeon::KillMoment;

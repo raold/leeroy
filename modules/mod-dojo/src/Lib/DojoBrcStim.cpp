@@ -178,6 +178,11 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
 }
 
+DeathReads ReadDeath(Kind /*kind*/, bool /*tested*/, bool /*attackable*/, Dungeon::FixtureDeath const& /*death*/)
+{
+    return DeathReads::Nothing;
+}
+
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
 {
     if (!tested)

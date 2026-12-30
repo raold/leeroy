@@ -387,6 +387,57 @@ DOJO_TEST(BrcStimWritesNoLineForItsOwnFault)
     CHECK(!FailureWritesLine(Kind::Wipe, true, "lucky_missing"));
 }
 
+DOJO_TEST(BrcStimReadsADeathByObsidiusAsHisFightBegun)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart })
+        for (bool tested : { false, true })
+            for (bool attackable : { false, true })
+            {
+                CHECK(ReadDeath(kind, tested, attackable, { 39705, 0, 0, 1 }) == DeathReads::Fought);
+                CHECK(ReadDeath(kind, tested, attackable, { 40817, 39705, 76189, 1 }) == DeathReads::Fought);
+                CHECK(ReadDeath(kind, tested, attackable, { 40817, 0, 0, 1 }) == DeathReads::Fought);
+            }
+}
+
+DOJO_TEST(BrcStimReadsAWardensKillOnlyAsHimLockedAgain)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart })
+    {
+        CHECK(ReadDeath(kind, true, false, { 40017, 0, 0, 1 }) == DeathReads::Locked);
+        CHECK(ReadDeath(kind, true, true, { 40017, 0, 0, 1 }) == DeathReads::Nothing);    // never his fight begun
+        CHECK(ReadDeath(kind, false, false, { 40017, 0, 0, 1 }) == DeathReads::Nothing);  // one the unlock left alive
+    }
+}
+
+DOJO_TEST(BrcStimReadsADeathByAPuppyAsThePullAnsweredAndByBeautyAsHerIn)
+{
+    for (uint32_t puppy : { 40008u, 40011u, 40013u, 40015u })
+        CHECK(ReadDeath(Kind::Puppy, true, false, { puppy, 39700, 76665, 1 }) == DeathReads::Answered);
+    CHECK(ReadDeath(Kind::Puppy, true, false, { 39700, 0, 76030, 1 }) == DeathReads::BeautyCame);
+    for (uint32_t own : { 39700u, 40008u, 40011u, 40013u, 40015u })  // before the first pull: a spot badly chosen
+        CHECK(ReadDeath(Kind::Puppy, false, false, { own, 0, 0, 1 }) == DeathReads::Nothing);
+}
+
+DOJO_TEST(BrcStimReadsNothingFromAnybodyElsesKill)
+{
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill, Kind::Puppy })
+        for (bool tested : { false, true })
+        {
+            CHECK(ReadDeath(kind, tested, false, {}) == DeathReads::Nothing);                    // a fall
+            CHECK(ReadDeath(kind, tested, false, { 50284, 0, 0, 1 }) == DeathReads::Nothing);    // a zealot
+        }
+    CHECK(ReadDeath(Kind::Puppy, true, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);       // another's boss
+    CHECK(ReadDeath(Kind::Wipe, true, false, { 40008, 39700, 0, 1 }) == DeathReads::Nothing);
+    for (Kind kind : { Kind::RestartPrep, Kind::QuickKill })
+        CHECK(ReadDeath(kind, true, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);          // no pull to read
+}
+
+DOJO_TEST(BrcStimWritesNoLineForAFixtureSomebodyElseKilled)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart, Kind::Puppy })
+        CHECK(!FailureWritesLine(kind, true, "fixture_died by=40017 spell=0 at_ms=9"));
+}
+
 DOJO_TEST(BrcStimKillsOnlyABossStillInItsFightWithEachOfItsAurasOn)
 {
     KillMoment moment;

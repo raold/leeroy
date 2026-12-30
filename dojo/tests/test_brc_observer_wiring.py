@@ -473,6 +473,34 @@ class BrcObserverWiringTest(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertNotRegex(method_body(STIMULUS, step), r"(?<!Tested)\bFail\(")
 
+    def test_a_dead_fixture_is_read_by_its_killer_before_the_boss_is_asked(self):
+        """A dead fixture gets no answer from a boss or a puppy, which wrote a failing line for a fault of the setup."""
+        for step in ("Staged", "Pull", "Quiet", "PullPuppy"):
+            with self.subTest(step=step):
+                first = method_body(STIMULUS, step).split("{\n", 1)[1]
+                self.assertTrue(first.startswith("        if (FixtureLost(player, map))\n            return;\n"))
+        lost = re.search(r"^    bool FixtureLost\(.*?^    \}$", STIMULUS, re.M | re.S)
+        self.assertIsNotNone(lost, "no FixtureLost")
+        alive, dead = lost[0].split("            return false;\n        }\n")
+        self.assertIn("if (player->IsAlive())", alive)
+        self.assertIn("player->SetFullHealth();", alive)  # it raises nobody, so only the living are healed
+        self.assertIn("S::ReadDeath(start.kind, tested, attackable, death)", dead)
+        self.assertRegex(dead, r"case S::DeathReads::Nothing:\s+Fail\(Dojo::Dungeon::FixtureDied\(death\)\);")
+        self.assertRegex(dead, r"case S::DeathReads::Fought:\s+if \(!tested\) \{ Wiped\(\); break; \}")
+        self.assertRegex(dead, r'Line\(Dojo::Brc::FormatWipeStim\(restart, state == "staged" \|\| attackable, true, ')
+        self.assertRegex(dead, r"case S::DeathReads::Locked:\s+"
+                               r"Line\(Dojo::Brc::FormatWipeStim\(restart, false, false, forcedPulls\)\);")
+        self.assertIn("watch.SawBeauty(reads == S::DeathReads::BeautyCame || BeautyIn(map));", dead)
+        self.assertIn("Fail(Dojo::Dungeon::FixtureDied(Death()));", method_body(STIMULUS, "Kill"))
+
+    def test_the_fixture_is_watched_from_the_login_to_the_end_and_anew_after_a_wipe(self):
+        for step in ("Login", "Raise"):
+            with self.subTest(step=step):
+                self.assertIn("Dojo::WatchFixture(player->GetGUID());", method_body(STIMULUS, step))
+        for step in ("Cleanup", "PrepDone"):
+            with self.subTest(step=step):
+                self.assertIn("Dojo::WatchFixture(ObjectGuid::Empty);", method_body(STIMULUS, step))
+
     def test_the_wipe_line_counts_the_forced_pulls(self):
         self.assertRegex(method_body(STIMULUS, "Pull"), r"\+\+forcedPulls")
         self.assertIn("FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged, forcedPulls)", STIMULUS)
