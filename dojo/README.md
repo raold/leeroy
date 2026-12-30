@@ -1380,10 +1380,14 @@ a far teleport leaves the player on the map's list until it is acknowledged, and
 one loop. The close reads the five encounter states once more (a boss dead in the second before is a kill), then writes
 the fight line of each pull still open (a wipe) and the mech line. A run still open when its map unloads is closed then,
 with a plain `module.dojo` warning, since that means its leave was missed. A party back in a closed instance opens a
-second span for the same instance, which the runner calls no data rather than merging. Each second on the instance's own map update it
-reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose run is enabled)
-and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every hook returns at
-once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
+second span for the same instance, which the runner calls no data rather than merging. The boss watch starts from the
+encounter states as the first player enters, so a pull begun before the first tick and still going on at it counts, from
+that tick on; a boss already in his fight as that player enters does not, until that fight ends. A pull's engage is
+still read at a tick, so it comes up to a second late and its `ms` up to a second short; hits and casts before that tick
+are not counted in it, and a pull that begins and ends between two ticks is never seen. Each second on the instance's
+own map update it reads the five encounter states into the boss watch, Raz's area, dungeon-clear's leader (a bot whose
+run is enabled) and its stall reason, Rom'ogg's live chains while he fights and every evolved zealot near Corla. Every
+hook returns at once off map 645; the runs sit behind one lock, since map threads, the world thread and playerbots' plan hook reach
 them. Its ids are in `Dojo::Brc::Id` in the Lib, which the native tests build without the core (mod-leeroy's
 `BlackrockCaverns.h` pulls in core headers); `dojo/tests/test_brc_ids.py` checks the copy against mod-leeroy's scripts,
 patch 0092 and the judge.
@@ -1672,18 +1676,20 @@ What the stimuli build on:
   still not free, not as a silent G8 fail.
 - **S1 wipe and S2 restart.** From a spot 35-40 yd from Obsidius that he can reach and no hostile sees, the facts take
   `wardens_alive`, `obsidius_free`, `raz_area` and `attackable` (`_after_wipe` the second time). The fixture steps up
-  beside him, 4 yd past both reaches; if Obsidius doesn't engage within 3 s, the fixture steps inside his melee range
-  (0.5 yd past both reaches), faces him and swings, and the pull waits up to 10 s (`first_pull_engaged`,
-  `first_pull_ms`). `first_pull_forced` is written only once that swing put them in combat or he engaged after it;
-  without it the reading is proximity's alone. The wipe kills the fixture by Obsidius' hand, waits for him to leave
-  and come back to his post (`obsidius_gone`, `obsidius_back`), revives the fixture at the staging spot and pulls
-  again; that second pull's
-  reading is the wipe line. Restart-prep kills the wardens and logs the fixture out bound to that instance; after the
-  world restart, `restart` checks that he is still bound there, logs him back in where he stood, loads the wardens'
-  grids (one warden stands across a grid line from Obsidius) and pulls once. A first wipe pull that never engaged ends
-  `first_pull_failed`, since there is no wipe to read after it, and a reset that did not complete in 45 s (Obsidius
-  gone at his evade, back, and in no fight) ends `obsidius_not_back` with a failing line, since the second pull would
-  read the first fight; the second pull's and restart's readings are lines engaged or not.
+  beside him, 4 yd past both reaches. The server tells him of a fixture that stands still only once, and of one that
+  moves each time, so if he hasn't engaged after 1.5 s, the fixture steps 1.5 yd nearer; if he hasn't after 3 s, it
+  steps inside his melee range (0.5 yd past both reaches), faces him and swings. The pull waits up to 10 s
+  (`first_pull_engaged`, `first_pull_ms`). `first_pull_forced` is written only once that swing put them in combat or he
+  engaged after it; without it the reading is proximity's alone. `first_pull_answer` says what he answered: `standing`,
+  `step` (that one, or into his melee range before a swing), `press` or `none`. No gate reads it. The wipe kills the
+  fixture by Obsidius' hand, waits for him to leave and come back to his post (`obsidius_gone`, `obsidius_back`),
+  revives the fixture at the staging spot and pulls again; that second pull's reading is the wipe line. Restart-prep
+  kills the wardens and logs the fixture out bound to that instance; after the world restart, `restart` checks that he
+  is still bound there, logs him back in where he stood, loads the wardens' grids (one warden stands across a grid line
+  from Obsidius) and pulls once. A first wipe pull that never engaged ends `first_pull_failed`, since there is no wipe
+  to read after it, and a reset that did not complete in 45 s (Obsidius gone at his evade, back, and in no fight) ends
+  `obsidius_not_back` with a failing line, since the second pull would read the first fight; the second pull's and
+  restart's readings are lines engaged or not.
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
@@ -1854,7 +1860,9 @@ back through the judge's parsers, with the mech fields in `MECH_FIELDS` order. `
 mod-leeroy's) writes them to `Server.log` under `module.dojo`. As the Blackrock Caverns observer does, it opens a run
 for each map 643 instance on the first player entering, with `dojo_tott_open instance=<id>`, and closes it with the
 mech line on the last player leaving (out of the world counts as gone) or the map unloading (with a warning); a party
-back in a closed instance opens another run, with another open line under the same instance id. The two lines bound a
+back in a closed instance opens another run, with another open line under the same instance id. As there, the boss watch
+starts from the states at that entry, here with the event progress (past the defense system's use at the entry, that use
+is not this run's), and a pull's engage is read up to a second late. The two lines bound a
 run's span as `dojo_brc_pool` and `dojo_brc_mech` bound BRC's: `runs.spans` cuts either dungeon's spans by its
 (open, close) tags and `runs.pair` pairs them with dungeon-clear's records (`realm sets`, below, under ToT's table
 `sets.TOTT`). An instance whose spans are each whole (the party left the map and came back: a full-party release, a

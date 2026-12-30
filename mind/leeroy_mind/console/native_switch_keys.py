@@ -103,6 +103,7 @@ Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
 Playerbots.BrcBeautySpreadNearTank
+Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.CollectDetailedQuestStats
 Playerbots.DeleteRandomBotAccounts
 Playerbots.DeleteRandomBotArenaTeams
