@@ -233,10 +233,12 @@ def full_report(out: Path, state: dict, t: Try) -> dict:
                   seconds=None, deaths=None, lost=None, lost_at=None, bars={}, unreadable={}, mech={}, fights=[],
                   gear=entry.get("gear"), rest=rest.measured(record), dc=t.shown["dc"], look=t.look,
                   faults=brc_diag._faults(t), problem=None)
-    if wrong := [*t.harness, *(["the server went down"] if entry.get("gone") else
-                               [f"stopped at the runner's own limit of {sets.HARD_CAP_S} s"] if entry.get("manual") else
-                               ["dungeon-clear aborted the run"] if record.get("result") == "aborted" else
-                               [run.no_lines] if run.no_lines and not t.harness else [])]:
+    unproven = [t.unproven] if t.unproven and not any(t.unproven in why for why in t.harness) else []  # won or lost
+    if wrong := [*t.harness, *unproven, *([brc_diag.WENT_DOWN] if entry.get("gone") else
+                                          [f"stopped at the runner's own limit of {sets.HARD_CAP_S} s"]
+                                          if entry.get("manual") else
+                                          ["dungeon-clear aborted the run"] if record.get("result") == "aborted" else
+                                          [run.no_lines] if run.no_lines and not t.harness else [])]:
         report["problem"] = "; ".join(wrong)
         return report
     parsed = brc._Parsed.of(run)

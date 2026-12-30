@@ -2980,8 +2980,9 @@ names everything that is missing. A full run lost elsewhere is named beside the 
   other commits are free.
 - **The full run** is played as a set's run is. The sets' own judge reads it, with the boot log of its session, and the
   report says for each bar whether there was something to read, never what the bar says. The counts in those lines are of
-  the one run taken as often as a set has runs. A setup that failed, wrong gear or rest settings, a crash, a missing
-  record, or a record that counts other bosses than the lines is "no usable result". The run doesn't start again by
+  the one run taken as often as a set has runs. A setup that failed, gear that is wrong or that nobody can read, wrong
+  rest settings, a crash, a missing record, or a record that counts other bosses than the lines is "no usable result",
+  whether the run was won or lost. The run doesn't start again by
   itself, and no ruling changes it. A script's error in it is listed and doesn't keep the sets from starting.
 
 `--only <round>` plays only the rounds named. The answer needs all of them in one folder, so the rest is played by a
