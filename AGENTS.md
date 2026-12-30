@@ -124,7 +124,11 @@ install.
   Do not flag them, and do not hand-edit the patches.
 - Every switch is still a safe off: it must stop new work without losing in-flight state (see
   `mind/leeroy_mind/console/ROLLOUT.md`). An invalid value means off, and the console's Ops tab
-  shows each switch's state; keep both true for a new switch.
+  shows each switch's state; keep both true for a new switch. The one exception is a guard, a switch
+  whose off itself lets something happen that it is there to prevent and that can't simply be taken
+  back: an invalid value leaves it on, with an error in the log, and these are `Leeroy.Enable`,
+  `Leeroy.KeepCast`, `Leeroy.CastGuard`, `Leeroy.QueueFence.Enable` and
+  `Leeroy.ExcludeFromOllamaChat`, no other without a ruling.
 
 ### Checks that judge a pull request
 
