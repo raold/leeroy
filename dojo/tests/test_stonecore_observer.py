@@ -71,6 +71,14 @@ class ObserverSourceTest(unittest.TestCase):
         self.assertIn(guard, text)
         self.assertEqual(len(re.findall(r"#else\nvoid AddSC_dojo_stonecore\(\) \{ \}\n#endif", text)), 2)
 
+    def test_a_run_opens_with_its_first_player_and_before_it_is_told_of_them(self):
+        """Opened after, the first member would have no number, XP line or hits; opened as the map is made, an instance
+        nobody enters would have a run."""
+        self.assertEqual(observer().count("OpenRun("), 2)  # its own definition, and the one call
+        entry = body_of(observer(), "OnPlayerEnterAll")
+        self.assertIn("OpenRun(map);", entry)
+        self.assertLess(entry.index("OpenRun(map);"), entry.index("->Entered("))
+
     def test_it_keeps_to_map_725_instances(self):
         text = observer()
         self.assertIn("map->GetId() == L::MapId && map->GetInstanceId() != 0", text)

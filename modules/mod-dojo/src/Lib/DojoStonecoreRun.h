@@ -305,7 +305,7 @@ public:
     // 43159 and 43357; Azil: followers 42428, wells 42499 and shards 42355). The close counts them too when no sample
     // has; a kill the run closes sooner than that leaves summons_alive_5s na. In Azil's pull each sample also keeps
     // the most followers and wells alive at once: azil_followers_max and azil_wells_max, lower bounds, since one that
-    // came and went between two samples is in none.
+    // came and went between two samples is in none. A kill pull without a sample leaves both na.
     void Summons(std::vector<uint32_t> const& aliveEntries, uint64_t nowMs);
     // C5's floors: a summon entering the world. corb_borers counts the Rock Borers 43917 of Corborus's kill pull,
     // slab_stalactites the stalactite triggers 43159 of Slabhide's.
@@ -326,6 +326,7 @@ private:
         WellStreak wells;
         std::optional<uint32_t> landMs;
         std::optional<uint32_t> summonsAlive;
+        bool summonsRead = false;  // Azil's: a sample of the summons in the pull
     };
     void Count(MechId field);
     uint64_t Since(uint64_t nowMs) const;

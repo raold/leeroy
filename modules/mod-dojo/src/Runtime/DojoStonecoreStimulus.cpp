@@ -1398,8 +1398,8 @@ struct Trial
     // updated with him there, so a move that reset her shows now. Ticks alone would not do: the core gives a dungeon's
     // creatures one tick in three at most, and waits for its map interval before it begins the three again.
     // Then his combat ends: that takes him off her threat list and touches nothing else of hers, and her next update
-    // finds nobody to fight, as when a last player gets away alive. Her auras go first: a tick of one could take him
-    // back into her fight.
+    // finds nobody to fight, as when a last player gets away alive. Her auras go first: one that did damage could take
+    // him back into her fight.
     void Entrance(Player* player, Map* map)
     {
         if (std::string_view why = S::FixtureFailure(player->IsAlive()); !why.empty()) { Died(why); return; }
