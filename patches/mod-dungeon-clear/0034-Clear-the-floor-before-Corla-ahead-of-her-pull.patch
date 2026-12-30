@@ -1,39 +1,44 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 03:23:47 -0500
+Date: Wed, 30 Dec 2026 12:54:47 -0500
 Subject: [PATCH] Clear the floor before Corla ahead of her pull
 
 A room-aggro row for Corla, Herald of Twilight: the six Twilight Zealots
 on the floor before her, the patrol included, die before she is pulled.
-They came into her fight, killed there or drew the tank off her.
+They came into her fight in two of three recorded pulls.
 
 Two new things a row can say. A spawn box takes a member by the place it
 spawned at, wherever it walks now, and leaves the pack of five beside the
 patrol's far end alone. A pick ring lets a member count at any distance,
 so the boss gate waits for the patrol, while the tank pulls it only 40 to
-80yd from her. The row forces no drag, so nothing about her own fight
-changes.
+80yd from her. One outside the ring is left out before a scan for what
+stands in the way, so it can't hide a real blocker; one that is already
+fighting is a target wherever it stands.
+
+The row forces no drag: she is fought where she stands. Like any row it
+lets her own pull begin farther out, at about 32yd instead of 25, also
+once the zealots are dead (DcEngageGeometry::BossEngageRange).
 
 RoomClearTimeout bounds the wait. A room given up now shows in the run's
 record as well as in the log, for every room row: roomClearGaveUp counts
 them, roomClearLeft<boss entry> says how many were left.
 ---
- .../DungeonClear/Data/RoomAggroRegistry.cpp   | 48 ++++++++++
- .../DungeonClear/Data/RoomAggroRegistry.h     | 29 ++++++
- src/Ai/Dungeon/DungeonClear/DcRunState.h      |  9 ++
- .../Trigger/DungeonClearTriggers.cpp          |  2 +-
- .../Dungeon/DungeonClear/Util/DcTargeting.cpp | 36 ++++++-
- .../Dungeon/DungeonClear/Util/DcTargeting.h   |  5 +
- .../Value/DungeonClearRoomTrashValue.cpp      | 23 ++++-
- t/TestBlackrockCavernsRoom.cpp                | 94 ++++++++++++++++++-
- t/TestTestRunRecord.cpp                       | 24 +++++
- 9 files changed, 261 insertions(+), 9 deletions(-)
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   |  56 ++++++
+ .../DungeonClear/Data/RoomAggroRegistry.h     |  33 ++++
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |   9 +
+ .../Trigger/DungeonClearTriggers.cpp          |   2 +-
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  36 +++-
+ .../Dungeon/DungeonClear/Util/DcTargeting.h   |   5 +
+ .../Value/DungeonClearRoomTrashValue.cpp      |  23 ++-
+ t/TestBlackrockCavernsRoom.cpp                | 176 +++++++++++++++++-
+ t/TestTestRunRecord.cpp                       |  24 +++
+ 9 files changed, 355 insertions(+), 9 deletions(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index f20b537c..0ffc270a 100644
+index f20b537c..a28698e4 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-@@ -336,6 +336,32 @@ namespace
+@@ -336,6 +336,35 @@ namespace
          // keeps walking, so a dragged mob that flees can still fetch him.
          { 645, 39665, 81.0f, { 39978, 39980, 39982, 39985 }, false, 0.0f, 0.0f,
            /*pullOutRadius*/ 8.0f, /*skirtRadius*/ 40.0f },
@@ -41,24 +46,27 @@ index f20b537c..0ffc270a 100644
 +        // Blackrock Caverns (645) — Corla, Herald of Twilight. She calls nobody, but the
 +        // Twilight Zealots on the floor before her came into her fight in two of three
 +        // recorded pulls (20261224_231753): two that patrol, and two pairs that a
-+        // pet or the fight's edge woke. They kill her beam holders, and in one try
-+        // the tank dragged her 45yd after one. In the third try the patrol came first and
-+        // all six were dead before her pull.
++        // pet or the fight's edge woke. In one try the tank dragged her 45yd, probably
++        // after one. In the third try the patrol came first and four of the six were dead
++        // before her pull; the pair behind stayed out of it.
 +        //
 +        // The whitelist is their entry alone. The Twilight Zealots that kneel in her
 +        // beams (50284) have the same name, and hitting one starts her fight.
 +        //
 +        // The spawn box holds exactly those six. A pack of five zealots 86-95yd from
-+        // her never joined; it stands 14yd beside the patrol's way.
++        // her never joined; it stands 13yd beside the patrol's way.
 +        //
 +        // The patrol walks a line 22 to 106yd from her, once round in about 67s, so the
 +        // radius holds all of it. Pulled only 40 to 80yd from her: nearer the fight could
-+        // wake her, farther off the pack of five. Outside the ring that leaves about 15s
-+        // and 21s of a round. The second pair stands 78 and 91yd off and is linked, so the
-+        // nearer one brings the other.
++        // wake her, and 80 takes in the second pair, which stands 78 and 91yd off and is
++        // linked, so the nearer one brings the other. Outside the ring that leaves about
++        // 15s and 21s of a round. From 73yd on the patrol can be within the notice of the
++        // five (18yd); there it is their number that makes the dynamic verdict a drag.
 +        //
 +        // No pullOutRadius: she stands, and is fought where she stands
-+        // (FightInPlaceRegistry). Her zealots are pulled as the run pulls any pack.
++        // (FightInPlaceRegistry). Her zealots are pulled as the run pulls any pack. Her own
++        // pull begins farther out than without a row, at about 32yd instead of 25, also
++        // once they are dead (DcEngageGeometry::BossEngageRange).
 +        { 645, 39679, 110.0f, { 39990 }, false, 0.0f, 0.0f, /*pullOutRadius*/ 0.0f, /*skirtRadius*/ 0.0f,
 +          /*hasCampBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f, /*detourReachable*/ false, /*bossSideLastRadius*/ 0.0f,
 +          /*hasSpawnBox*/ true, /*spawnMinX*/ 565.0f, /*spawnMaxX*/ 590.0f, /*spawnMinY*/ 890.0f,
@@ -66,7 +74,7 @@ index f20b537c..0ffc270a 100644
      };
  }
  
-@@ -368,6 +394,28 @@ bool RoomAggroRegistry::InRoomBand(RoomAggroBoss const& boss, float worldY)
+@@ -368,6 +397,33 @@ bool RoomAggroRegistry::InRoomBand(RoomAggroBoss const& boss, float worldY)
      return worldY > boss.minY && worldY < boss.maxY;
  }
  
@@ -92,11 +100,16 @@ index f20b537c..0ffc270a 100644
 +    return distToBoss >= boss.pickMinRadius && distToBoss <= boss.pickMaxRadius;
 +}
 +
++bool RoomAggroRegistry::WaitsForRing(RoomAggroBoss const& boss, float distToBoss, bool fighting)
++{
++    return fighting || MayPick(boss, distToBoss);  // red
++}
++
  bool RoomAggroRegistry::InCampBox(RoomAggroBoss const& boss, float worldX, float worldY)
  {
      if (!boss.hasCampBox)
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
-index c39f6d5a..d6202075 100644
+index c39f6d5a..5444cfd5 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
 @@ -129,6 +129,23 @@ struct RoomAggroBoss
@@ -123,7 +136,7 @@ index c39f6d5a..d6202075 100644
  };
  
  class RoomAggroRegistry
-@@ -158,6 +175,18 @@ public:
+@@ -158,6 +175,22 @@ public:
      // unit-testable.
      static bool InCampBox(RoomAggroBoss const& boss, float worldX, float worldY);
  
@@ -138,6 +151,10 @@ index c39f6d5a..d6202075 100644
 +    // May the tank pull a member `distToBoss` yards from the boss now, or is it to wait
 +    // until it has walked into the pick ring? Pure — unit-testable.
 +    static bool MayPick(RoomAggroBoss const& boss, float distToBoss);
++
++    // Is such a member left alone until it has walked into the ring? Never one that is
++    // already fighting. Pure — unit-testable.
++    static bool WaitsForRing(RoomAggroBoss const& boss, float distToBoss, bool fighting);
 +
      // Pure geometric membership predicate for one candidate creature, factored
      // out of DungeonClearRoomTrashValue so it can be tested without a live map.
@@ -176,10 +193,10 @@ index 1fe00f3f..59e14f95 100755
  
      // Don't engage a pack on the FAR side of a closed door. Some doors aren't
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-index 62b9ede0..3babb7dc 100644
+index ae72cb86..17d16575 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-@@ -798,7 +798,7 @@ Unit* DcTargeting::FindPullTarget(PlayerbotAI* botAI, DungeonBossInfo const& nex
+@@ -799,7 +799,7 @@ Unit* DcTargeting::FindPullTarget(PlayerbotAI* botAI, DungeonBossInfo const& nex
              trash = FindBlockingTrash(bot, next, kConeRange, kConeHalfAngle, candidates);
      }
  
@@ -188,7 +205,7 @@ index 62b9ede0..3babb7dc 100644
          return nullptr;
  
      // Never pull a boss: the dedicated at-boss path (engage-range gate, anchor
-@@ -917,6 +917,8 @@ bool DcTargeting::IsStickyPullTargetValid(Player* bot, AiObjectContext* ctx, Uni
+@@ -918,6 +918,8 @@ bool DcTargeting::IsStickyPullTargetValid(Player* bot, AiObjectContext* ctx, Uni
      // it is pulled last (see NearestRoomTrash), so the latch must let go of it.
      if (IsRoomLaneRefused(bot, ctx, u->GetGUID()) && HasUnrefusedRoomTrash(bot, ctx, u))
          return false;
@@ -197,7 +214,7 @@ index 62b9ede0..3babb7dc 100644
  
      if (bot->GetExactDist2d(u) > kPullLookAhead + kPullStickySlack)
          return false;
-@@ -1395,11 +1397,19 @@ namespace
+@@ -1398,11 +1400,19 @@ namespace
          bool offLevelLast = false;
          float bossSideLast = 0.0f;
          Creature* boss = nullptr;
@@ -217,7 +234,7 @@ index 62b9ede0..3babb7dc 100644
      };
  
      RoomPickOrder RoomPickOrderFor(Player* bot, AiObjectContext* ctx)
-@@ -1413,6 +1423,11 @@ namespace
+@@ -1416,6 +1426,11 @@ namespace
                  order.bossSideLast = room->bossSideLastRadius;
                  if (order.bossSideLast > 0.0f)
                      order.boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry);
@@ -229,7 +246,7 @@ index 62b9ede0..3babb7dc 100644
              }
          return order;
      }
-@@ -1423,7 +1438,7 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
+@@ -1426,7 +1441,7 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
      if (!bot || !ctx)
          return nullptr;
  
@@ -238,7 +255,7 @@ index 62b9ede0..3babb7dc 100644
      DcPullContext const& pull = PrunedLaneRefusals(ctx, live.size());
  
      // A room whose off-level packs count however long their route is
-@@ -1432,6 +1447,9 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
+@@ -1435,6 +1450,9 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
      // A boss-side ring (RoomAggroBoss::bossSideLastRadius) pulls the packs flanking
      // the boss after everything else, refused packs included (PickRoomTrashIndex).
      RoomPickOrder const order = RoomPickOrderFor(bot, ctx);
@@ -248,7 +265,7 @@ index 62b9ede0..3babb7dc 100644
  
      std::vector<float> dist;
      std::vector<bool> refused;
-@@ -1494,7 +1512,7 @@ bool DcTargeting::HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit*
+@@ -1497,7 +1515,7 @@ bool DcTargeting::HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit*
                  break;
              }
      for (Unit* u : live)
@@ -257,7 +274,7 @@ index 62b9ede0..3babb7dc 100644
              !(outsideRingLeft && order.InRing(u)))
              return true;
      return false;
-@@ -1512,6 +1530,18 @@ bool DcTargeting::IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGui
+@@ -1515,6 +1533,18 @@ bool DcTargeting::IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGui
      return InLaneRefused(pull, guid);
  }
  
@@ -341,18 +358,19 @@ index 5c5167ea..2d55242e 100644
      }
  
 diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
-index df3a9509..6cb29290 100644
+index df3a9509..b8120c26 100644
 --- a/t/TestBlackrockCavernsRoom.cpp
 +++ b/t/TestBlackrockCavernsRoom.cpp
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  #include <vector>
  #include "gtest/gtest.h"
  #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
++#include "SourceText.h"
  
  namespace
  {
-@@ -43,9 +44,98 @@ TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
+@@ -43,9 +45,113 @@ TEST(RoomAggroRegistryTest, RomoggClearsHisRoomBeforeThePull)
      EXPECT_FALSE(RoomAggroRegistry::IsRoomTrash(*room, 39708, 20.0f, room->pullOutRadius));  // Twilight Flame Caller
  }
  
@@ -403,7 +421,7 @@ index df3a9509..6cb29290 100644
 +        EXPECT_TRUE(RoomAggroRegistry::IsRoomTrash(*room, Zealot, dist, leftOut)) << dist;
 +}
 +
-+// It is taken only in the ring: not where the fight could wake her, nor beside the pack of five.
++// It is taken only in the ring: not where the fight could wake her, nor at the far end. 80yd takes in the second pair.
 +TEST(RoomAggroRegistryTest, CorlasZealotsArePulledAwayFromHerAndFromThePackBehind)
 +{
 +    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
@@ -419,7 +437,7 @@ index df3a9509..6cb29290 100644
 +}
 +
 +// She stands and is fought where she stands. Without a forced drag neither the camp beside a boss's round nor the wait
-+// for him (DcBossRoundLive::Active) can come on for her, and a boss without a path walks no round.
++// for him (DcBossRoundLive::Room) can come on for her, and a boss without a path walks no round.
 +TEST(RoomAggroRegistryTest, CorlasRoomForcesNoDrag)
 +{
 +    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
@@ -429,6 +447,21 @@ index df3a9509..6cb29290 100644
 +    EXPECT_FALSE(room->hasYBand);
 +    EXPECT_FALSE(room->hasCampBox);
 +    EXPECT_FALSE(DcBossRound::Walks({}));
++}
++
++// Review M1: one that fights already, with a member or a pet, is a target wherever it stands.
++TEST(RoomAggroRegistryTest, AFightingZealotIsNotWaitedFor)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    ASSERT_NE(room, nullptr);
++    EXPECT_TRUE(RoomAggroRegistry::WaitsForRing(*room, PatrolNearest, false));
++    EXPECT_TRUE(RoomAggroRegistry::WaitsForRing(*room, PatrolFarthest, false));
++    EXPECT_FALSE(RoomAggroRegistry::WaitsForRing(*room, 63.0f, false));
++    EXPECT_FALSE(RoomAggroRegistry::WaitsForRing(*room, PatrolNearest, true));
++    EXPECT_FALSE(RoomAggroRegistry::WaitsForRing(*room, PatrolFarthest, true));
++    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(645, 39665);
++    ASSERT_NE(romogg, nullptr);
++    EXPECT_FALSE(RoomAggroRegistry::WaitsForRing(*romogg, 5.0f, false));
 +}
 +
 +TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
@@ -453,6 +486,76 @@ index df3a9509..6cb29290 100644
      EXPECT_EQ(RoomAggroRegistry::Find(645, 39698), nullptr);  // Karsh Steelbender
      EXPECT_EQ(RoomAggroRegistry::Find(645, 39700), nullptr);  // Beauty
      EXPECT_EQ(RoomAggroRegistry::Find(645, 39705), nullptr);  // Ascendant Lord Obsidius
+@@ -53,3 +159,69 @@ TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomogg)
+         EXPECT_EQ(RoomAggroRegistry::Find(645, entry), nullptr);
+     EXPECT_EQ(RoomAggroRegistry::Find(0, 39665), nullptr);
+ }
++
++// The live side, word for word: what a pure test cannot see.
++
++TEST(CorlaRoomWiringTest, TheTankIsHandedOnlyWhoStandsInTheRing)
++{
++    std::string const targeting = SourceText::Of("Util/DcTargeting.cpp");
++    EXPECT_TRUE(SourceText::Has(targeting, "return !ringBoss || "
++                                           "RoomAggroRegistry::MayPick(*pickRing, ringBoss->GetExactDist2d(u));"));
++    EXPECT_TRUE(SourceText::Has(targeting, "if (room->pickMaxRadius > 0.0f) { order.pickRing = room; "
++                                           "order.ringBoss = DcTargeting::GetLiveBoss(bot, ctx, next->entry); }"));
++    EXPECT_TRUE(SourceText::Has(
++        SourceText::Between(targeting, "Unit* DcTargeting::NearestRoomTrash(", "std::vector<float> dist;"),
++        "live.erase(std::remove_if(live.begin(), live.end(), [&order](Unit* u) { return !order.MayPick(u); }), "
++        "live.end());"));
++    // Else a refused lane waits for a patrol nobody may take.
++    EXPECT_TRUE(SourceText::Has(targeting, "if (u != except && order.MayPick(u) && "
++                                           "!InLaneRefused(pull, u->GetGUID()) &&"));
++}
++
++// Review M2: left out before the scan, not after it. The scan names only the nearest, and one that has to wait would
++// hide whoever really stands in the way behind it.
++TEST(CorlaRoomWiringTest, EveryScanLooksPastWhoIsWaitedFor)
++{
++    std::string const targeting = SourceText::Of("Util/DcTargeting.cpp");
++    EXPECT_TRUE(SourceText::Has(targeting,
++                                "GuidVector const candidates = DcTargeting::WithoutRoomTrashToWaitFor( bot, context, "
++                                "farTargets.empty() ? possibleTargets : farTargets);"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Trigger/DungeonClearTriggers.cpp"),
++                                "GuidVector const candidates = DcTargeting::WithoutRoomTrashToWaitFor( bot, context, "
++                                "farTargets.empty() ? possibleTargets : farTargets);"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Action/DcEngageActions.cpp"),
++                                "GuidVector const candidates = DcTargeting::WithoutRoomTrashToWaitFor( bot, context, "
++                                "farTargets.empty() ? possibleTargets : farTargets);"));
++    EXPECT_TRUE(SourceText::Has(targeting, "kept.erase(std::remove_if(kept.begin(), kept.end(), [&](ObjectGuid guid) { "
++                                           "Unit* const u = ObjectAccessor::GetUnit(*bot, guid); "
++                                           "return u && IsRoomTrashToWaitFor(bot, ctx, u); }), kept.end());"));
++    // The sweep along the route has no candidates of its own.
++    EXPECT_TRUE(SourceText::Has(targeting, "if (IsRoomTrashToWaitFor(bot, ctx, u)) return true; "
++                                           "return RoomAggroRegistry::Find(mapId, u->GetEntry()) != nullptr;"));
++}
++
++TEST(CorlaRoomWiringTest, WhoIsTakenIsLetGoOnceItHasToWait)
++{
++    std::string const targeting = SourceText::Of("Util/DcTargeting.cpp");
++    EXPECT_TRUE(SourceText::Has(SourceText::Between(targeting, "bool DcTargeting::IsStickyPullTargetValid(",
++                                                    "kPullLookAhead + kPullStickySlack"),
++                                "if (IsRoomTrashToWaitFor(bot, ctx, u)) return false;"));
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Action/DcEngageActions.cpp"),
++                                "if (sticky && DcTargeting::IsRoomTrashToWaitFor(bot, context, sticky)) "
++                                "sticky = nullptr;"));
++    EXPECT_TRUE(SourceText::Has(targeting, "RoomAggroRegistry::WaitsForRing(*order.pickRing, "
++                                           "order.ringBoss->GetExactDist2d(u), u->IsInCombat())) return false;"));
++}
++
++TEST(CorlaRoomWiringTest, TheListCountsWhoSpawnedThereAndLeavesNobodyOutBesideHer)
++{
++    std::string const value = SourceText::Of("Value/DungeonClearRoomTrashValue.cpp");
++    EXPECT_TRUE(SourceText::Has(value, "if (creature) creature->GetRespawnPosition(x, y, z); "
++                                       "if (!creature || !RoomAggroRegistry::InSpawnBox(*room, x, y)) { "
++                                       "++exBand; continue; }"));
++    EXPECT_TRUE(SourceText::Has(value, "float const bossSafe = RoomAggroRegistry::ExclusionRadius( *room, "
++                                       "DcEngageGeometry::RoomAggroSphereRadius(bot, liveBoss));"));
++    EXPECT_TRUE(SourceText::Has(value, "gaveUp = true;"));
++    EXPECT_TRUE(SourceText::InOrder(value, "gaveUp = true;",
++                                    "DcRun::Of(context).NoteRoomClearGaveUp(room->bossEntry, remaining);"));
++}
 diff --git a/t/TestTestRunRecord.cpp b/t/TestTestRunRecord.cpp
 index f6da713e..ef694731 100644
 --- a/t/TestTestRunRecord.cpp
