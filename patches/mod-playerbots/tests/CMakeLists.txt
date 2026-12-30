@@ -363,8 +363,8 @@ extract_method("${tott_triggers}" "bool SeesOzumat(Player* bot, Creature* ozumat
 extract_method("${tott_triggers}"
     "Creature* OzumatRunning(Player* bot, TottRules::OzumatPhase& phase, Creature*& ozumat)" TottOzumatRunning)
 extract_method("${tott_triggers}" "Unit* TottForcedTarget(Player* bot)" TottForcedTarget)
-extract_method("${tott_triggers}" "bool TottHoldsByNeptulon(Player* bot)" TottHoldsByNeptulon)
-extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, Position& to)" TottBackToNeptulon)
+extract_method("${tott_triggers}" "bool TottHoldsByNeptulon(Player* bot, bool nobodyToHold)" TottHoldsByNeptulon)
+extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, bool nobodyToHold, Position& to)" TottBackToNeptulon)
 add_executable(tott_ozumat_test TottOzumat.cpp)
 target_include_directories(tott_ozumat_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
