@@ -1180,6 +1180,47 @@ class SetsTest(unittest.TestCase):
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual(again.get("earlier_ends"), [dict(ended, reason="read its log")])
 
+    def without_a_raw_error(self):
+        try:
+            return self.run_sets()
+        except (OSError, KeyError, TypeError) as error:
+            self.fail(f"a raw {type(error).__name__}: {error}")
+
+    def test_an_earlier_run_whose_world_s_end_nobody_can_read_is_named_as_unread(self):
+        """M3 of #826's third review: it stopped every new set of the build with a raw error."""
+        sound = dict(when="under set A seed 2", at="20261222_120000", session="s1", log="x")
+        for name, ended in (("no list", 5), ("a string", "x"), ("no entry", ["x"]), ("no place", [dict(sound, when=None)]),
+                            ("no time", [{k: v for k, v in sound.items() if k != "at"}]),
+                            ("no word", [dict(sound, reason=None)]), ("the second", [sound, {}])):
+            with self.subTest(name=name):
+                self.setUp()
+                self.dc.crash = {"tp-2"}
+                first = Path(self.run_sets()["out"])
+                state = json.loads((first / "state.json").read_text(encoding="utf-8"))
+                (first / "state.json").write_text(json.dumps(dict(state, world_ended=ended)), encoding="utf-8")
+                self.dc.crash = set()
+                report = self.without_a_raw_error()
+                self.assertTrue(report["ok"], report.get("error"))
+                self.assertEqual([a for a in report["attempts"] if a["folder"] == first.name],
+                                 [dict(folder=first.name, unread="state.json unreadable")])
+                self.assertNotIn("earlier_ends", report)
+
+    def test_a_world_s_end_is_written_down_though_the_records_cannot_be_read_then(self):
+        """M1 of #826's third review: whether the run was over is asked first, and that error hid the end."""
+        find, self.dc.crash = sets.find_record, {"tp-2"}
+
+        def locked(layout, plan):
+            if not self.running:
+                raise PermissionError(13, "Permission denied")
+            return find(layout, plan)
+        with patch.object(sets, "find_record", side_effect=locked):
+            report = self.without_a_raw_error()
+        self.assertIn("the world ended by itself after set A seed 2", report["error"])
+        self.assertEqual(self.ends(report), [("after set A seed 2", None)])
+        self.assert_needs_a_reason(Path(report["out"]), "after set A seed 2")
+        self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+
     def test_a_world_that_ended_under_the_last_run_is_not_judged_before_its_reason_is_written(self):
         self.dc.crash = {16}
         report = self.run_sets()
@@ -3042,6 +3083,56 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual([g["seed"] for g in report["gear"]], [1, 3, 11, 12, 16])
                     kept = [r.lines for r in self.judged[0]["a"]]
                     self.assertEqual([bool(lines) for lines in kept], [True, False, True])  # no other run has its lines
+
+    def never_closed(self, how):
+        """Seed 2's run has its record, and its world goes before anybody closes it: its runner is killed hard while it
+        reads the group, or the world hangs and ends by a person's hand. The sets' folder."""
+        kept = {}
+
+        def reads():
+            [path] = self.set_folders()
+            if how == "killed":
+                self.running = False
+                kept.setdefault(path, path.read_text(encoding="utf-8"))
+                raise Killed()
+            raise self.UNSAVED
+        self.wear = {"tp-2": reads}
+        hangs = sets.world.WorldError("worldserver pid 1 still running 180 s after shutdown")
+        if how == "killed":
+            with self.assertRaises(Killed):
+                self.run_sets()
+            [(path, text)] = kept.items()
+            path.write_text(text, encoding="utf-8")  # as the kill left it
+        else:
+            with patch.object(sets.world, "stop", side_effect=hangs):
+                self.run_sets()
+            [path] = self.set_folders()
+        self.running, self.wear = False, {"tp-2": self.UNSAVED}
+        return path.parent
+
+    def test_a_run_never_saved_is_lost_too_if_its_runner_never_closed_its_world(self):
+        """PM, 2026-12-30 (M2 of #826's third review): both of these gave a finished, lost run a second chance."""
+        for how in ("killed", "hangs"):
+            for lose, result in ((set(), "success"), ({2}, "wipe")):
+                with self.subTest(how=how, result=result):
+                    self.setUp()
+                    self.dc.lose = lose
+                    out = self.never_closed(how)
+                    self.dc.lose = set()
+                    report = self.run_sets(resume=out)
+                    self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+                    [listed] = report["failed_setups"]
+                    self.assertRegex(listed.pop("why"), "^its runner never closed its world, and nobody can read what its "
+                                                        "group wore: .*1 of its 5 characters still online$")
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
+
+    def test_nor_does_that_hide_another_rest_setting(self):
+        for how in ("killed", "hangs"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+                report = self.run_sets(resume=self.never_closed(how))
+                self.assertEqual([f["counted"] for f in report["failed_setups"]], ["gear and settings fault"])
 
     def test_a_record_that_names_another_rest_setting_is_a_fault_though_its_group_was_never_saved(self):
         """PM, 2026-12-30: the proof was saved, whatever the equipment says, so the run says nothing either way."""
