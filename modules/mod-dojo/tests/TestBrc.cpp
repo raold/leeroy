@@ -2238,6 +2238,41 @@ DOJO_TEST(BrcEndLineTellsAWipeFromAResetAndALostPull)
              std::string("dojo_brc_end instance=77 pull=2 boss=corla result=lost ms=2000 boss_pct=77.00 alive=0 raz=0"));
 }
 
+DOJO_TEST(BrcEndLineEndsAPullOnceTheWholePartyIsDead)
+{
+    auto const seen = [](Run& run) {
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        auto const see = [&run](double pct, bool one, bool two, uint64_t ms) {
+            PullNow now = Now(pct);
+            now.members = { Member(P1, one), Member(P2, two) };
+            run.See(Boss::Corla, now, ms);
+        };
+        see(60.0, true, false, 5000);
+        see(41.5, false, false, 9000);
+        see(55.0, false, false, 10000);  // the first reading that found them all dead stands
+        see(100.0, true, true, 23000);   // raised where they lay, the encounter still on
+    };
+    Run left(Instance);
+    seen(left);
+    std::vector<std::string> const lines = left.Close(24000);
+    CHECK_EQ(LineOf(lines, "dojo_brc_end"),
+             std::string("dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=8000 "
+                         "boss_pct=41.50 alive=0 raz=0"));
+    CHECK_EQ(LineOf(lines, "dojo_brc_fight"),  // the judge's line stays the whole pull's
+             std::string("dojo_brc_fight boss=corla pull=1 result=wipe ms=23000 tank_loss_pct_s=0.00"));
+    Run ended(Instance);  // the encounter ended itself: still a wipe, at its own time
+    seen(ended);
+    CHECK_EQ(LineOf(ended.Tick(With(Boss::Corla, Fail), 0, false, 24000), "dojo_brc_end"),
+             std::string("dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=23000 "
+                         "boss_pct=41.50 alive=0 raz=0"));
+    Run won(Instance);
+    seen(won);
+    CHECK_EQ(LineOf(won.Tick(With(Boss::Corla, Done), 0, false, 24000), "dojo_brc_end"),
+             std::string("dojo_brc_end instance=77 pull=1 boss=corla result=kill ms=23000 "
+                         "boss_pct=100.00 alive=2 raz=0"));
+}
+
 namespace
 {
 std::optional<double> Opt(nlohmann::json const& value)

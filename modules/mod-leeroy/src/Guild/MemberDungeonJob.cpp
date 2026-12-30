@@ -1,10 +1,10 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "MemberDungeonJob.h"
 #include "GuildPorts.h"
+#include "LeeroyConfigSwitch.h"
 #include "OfflineRaidJob.h"
 #include "MemberDungeonReceipts.h"
 #include "Realm/DayPlans.h"
-#include "Config.h"
 
 namespace Leeroy::Guild
 {
@@ -38,7 +38,7 @@ std::string Target(nlohmann::json const& message)
 void ReloadMemberDungeon()
 {
     bool const previous = enabled;
-    enabled = sConfigMgr->GetOption<bool>("Leeroy.MemberDungeon.Enable", true);
+    enabled = FeatureOn("Leeroy.MemberDungeon.Enable", true);
 #if LEEROY_HAS_DUNGEON_CLEAR
     auto& module = LeeroyModule::Instance();
     if (enabled != previous && module.Bridge().Connected())

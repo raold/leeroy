@@ -124,7 +124,11 @@ install.
   Do not flag them, and do not hand-edit the patches.
 - Every switch is still a safe off: it must stop new work without losing in-flight state (see
   `mind/leeroy_mind/console/ROLLOUT.md`). An invalid value means off, and the console's Ops tab
-  shows each switch's state; keep both true for a new switch.
+  shows each switch's state; keep both true for a new switch. The one exception is a guard, a switch
+  whose off itself lets something happen that it is there to prevent and that can't simply be taken
+  back: an invalid value leaves it on, with an error in the log, and these are `Leeroy.Enable`,
+  `Leeroy.KeepCast`, `Leeroy.CastGuard`, `Leeroy.QueueFence.Enable` and
+  `Leeroy.ExcludeFromOllamaChat`, no other without a ruling.
 
 ### Checks that judge a pull request
 
@@ -142,6 +146,14 @@ install.
   lists none of the changed paths for it; a push to `main` runs every suite. Do not flag a suite
   skipped this way. Do flag a PR that takes a path out of that table, or removes a job's
   `suites.py mark` or `check` step, without showing that the suite no longer reads the path.
+- Owner ruling 2026-12-24, rules D and E for the ported dungeons' judges
+  (`dojo/leeroy_dojo/realm/`): nine of set A's ten runs may decide a bar on a fight that a run may
+  not reach, and the XP bar judges the five-member share (`gained5`) of the members alive at every
+  paid kill. A breach fails at any count, fewer than nine runs is `no data`, and a run with lost
+  lines is unread, never left out. The same ruling, in Blackrock Caverns' judge: C4 puts only members
+  who held a post on Corla's 20 s clock and needs such a leave at 70 stacks in nine runs, and C2
+  ("8 of 10") may pass beside an unread run that could not decide it. Anything looser needs a new
+  ruling: flag it.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull

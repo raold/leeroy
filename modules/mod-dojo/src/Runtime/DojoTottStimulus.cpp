@@ -22,6 +22,7 @@
 // Each ends in one dojo_tott_stim line (the preps in none). A stimulus that cannot set its case up ends in a failure
 // and no line, so the judge calls it no data. Every stimulus but the preps then sends the fixture home to map 0 and
 // unbinds it from map 643, so the next one enters a fresh instance.
+#include "DojoFixtureWatch.h"
 #include "DojoHuman.h"
 #include "DojoRaid.h"
 #include "DojoRuntime.h"
@@ -676,6 +677,7 @@ struct Trial
         for (std::size_t i = 0; i < party.size(); ++i)
             if (Player* p = Member(i); p->GetGroup() || p->GetLevel() != FixtureLevel || !p->IsAlive())
             { Fail("unclean_party"); return; }
+        Dojo::WatchFixture(player->GetGUID());
         Map* map = player->GetMap();
         if (start.kind == S::Kind::Restart || start.kind == S::Kind::Sentries)
         {
@@ -1047,9 +1049,34 @@ struct Trial
         Phase("ulthok_wait");
     }
 
-    // Ulthok summoned, then ready once his intro lets players at him.
-    void UlthokWait(Player* /*player*/, Map* map)
+    // The fixture dead before the pull is read, which reads like a boss who answers nobody: S2's fight has begun if
+    // Ulthok or one of his did it; by any other hand it is the stimulus's own fault, with no reading. Asked before the
+    // boss is looked for, since one that killed him may have left.
+    bool FixtureLost(Player* player)
     {
+        if (player->IsAlive())
+            return false;
+        S::FixtureDeath const death = Dojo::FixtureDeathAt(elapsed);
+        facts["fixture_died"] = json{ { "by", death.by }, { "summoner", death.summoner }, { "spell", death.spell },
+            { "at_ms", death.atMs }, { "phase", state } };
+        if (start.kind == S::Kind::Restart && S::FightBegan(death))
+        {
+            summoned = true;  // he may have killed it in the tick he first showed
+            Line(Dojo::Tott::FormatRestartStim(summoned, true, forced));
+            Phase("cleanup");
+        }
+        else
+            Fail(S::FixtureDied(death));
+        return true;
+    }
+
+    // Ulthok summoned, then ready once his intro lets players at him. His summon trigger lies on a sentinel's path, so
+    // the fixture is healed while it waits.
+    void UlthokWait(Player* player, Map* map)
+    {
+        if (FixtureLost(player))
+            return;
+        player->SetFullHealth();
         Creature* ulthok = ByData(map, L::DATA_COMMANDER_ULTHOK);
         summoned = summoned || (ulthok && ulthok->IsAlive());
         bool const ready = ulthok && ulthok->IsAlive() && !ulthok->IsImmuneToPC() && !ulthok->IsInEvadeMode();
@@ -1098,6 +1125,8 @@ struct Trial
 
     void Beside(Player* player, Map* map)
     {
+        if (FixtureLost(player))
+            return;
         Creature* boss = Target(map);
         if (!boss || !boss->IsAlive()) { NoBoss(); return; }
         float x, y, z;
@@ -1110,6 +1139,8 @@ struct Trial
     // A pull by standing beside the boss; one nobody answered is forced after ForceAfterMs.
     void Engage(Player* player, Map* map)
     {
+        if (FixtureLost(player))
+            return;
         Creature* boss = Target(map);
         if (!boss || !boss->IsAlive()) { NoBoss(); return; }
         player->SetFullHealth();
@@ -1634,6 +1665,7 @@ struct Trial
     void Cleanup()
     {
         watching.store(false, std::memory_order_release);
+        Dojo::WatchFixture(ObjectGuid::Empty);
         Player* player = Human();
         for (std::size_t i = 0; i < party.size(); ++i)
             if (Player* bot = Member(i))

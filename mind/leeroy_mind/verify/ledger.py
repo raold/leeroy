@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from leeroy_mind.console.native_switch_keys import LEEROY, PLAYERBOTS
-from leeroy_mind.console.native_switches import values as conf_values
+from leeroy_mind.console.native_switches import server_state, values as conf_values
 from leeroy_mind.console.switches import SWITCHES, default as switch_default, is_number
 
 from .logscan import CODE, SOURCES, Signature, Tally, scan
@@ -190,7 +190,8 @@ def _read_conf(path: Path) -> str:
 
 def switch_states(features, data: Path, native_dir: Path, deadline: float) -> dict:
     """{(source, key): (state, configured)}: state on, off or unknown. A mind table its loader
-    refuses is off; a native key unset in its .conf is its compiled default."""
+    refuses is off; a native key unset in its .conf is its compiled default, and an unreadable
+    value is what the server reads it as."""
     wanted = {(s.source, s.key): s for f in features for s in f.switches}
     out = {}
     if any(source == "mind" for source, _ in wanted):
@@ -217,11 +218,7 @@ def switch_states(features, data: Path, native_dir: Path, deadline: float) -> di
             configured, readable = {}, False
         for key in keys:
             value = configured.get(key, "unset" if readable else "unknown")
-            if value == "unset":
-                state = "on" if wanted[source, key].default else "off"
-            else:
-                state = value if value in ("on", "off") else "unknown"
-            out[source, key] = (state, value)
+            out[source, key] = (server_state(key, value, wanted[source, key].default), value)
     return out
 
 
