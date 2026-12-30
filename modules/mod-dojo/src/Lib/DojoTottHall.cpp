@@ -7,29 +7,33 @@ namespace Dojo::Tott
 std::string FormatHall(HallLine const& line)
 {
     uint32_t alive = 0, dead = 0;
-    std::map<uint32_t, bool> named;
+    std::set<uint32_t> named;
     for (uint32_t const spawn : Id::HallSpawns)
-        if (auto const it = line.seen.find(spawn); it != line.seen.end())
+        if (line.living.count(spawn))
         {
-            named.insert(*it);
-            ++(it->second ? alive : dead);
+            named.insert(spawn);
+            ++alive;
         }
+        else if (line.died.count(spawn))
+            ++dead;
     std::string living;
-    for (auto const& [spawn, lives] : named)
-        if (lives)
-            living += (living.empty() ? "" : ",") + std::to_string(spawn);
+    for (uint32_t const spawn : named)
+        living += (living.empty() ? "" : ",") + std::to_string(spawn);
     return "dojo_tott_hall instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " alive=" + std::to_string(alive) + " dead=" + std::to_string(dead) +
-           " absent=" + std::to_string(Id::HallSpawns.size() - named.size()) +
-           " living=" + living;
+           " absent=" + std::to_string(Id::HallSpawns.size() - alive - dead) + " living=" + living;
 }
 
-std::optional<std::string> HallWatch::Read(bool fighting, std::map<uint32_t, bool> const& seen)
+void HallWatch::Died(uint32_t /*spawn*/) { }
+
+void HallWatch::Left() { }
+
+std::optional<std::string> HallWatch::Read(bool fighting, std::set<uint32_t> const& living)
 {
     bool const begins = fighting && !on;
     on = fighting;
     if (!begins)
         return std::nullopt;
-    return FormatHall({ instance, ++pulls, seen });
+    return FormatHall({ instance, ++pulls, living, died });
 }
 }  // namespace Dojo::Tott

@@ -150,31 +150,37 @@ std::string TottFormat(nlohmann::json const& c)
     if (kind == "hall")
     {
         // The line counts the ten: those in `living` live, the first of the others are absent, the rest dead.
-        HallLine line{ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), {} };
+        HallLine line{ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), {}, {} };
         std::set<uint32_t> const living = f.at("living").get<std::set<uint32_t>>();
         uint32_t absent = f.at("absent").get<uint32_t>();
         for (uint32_t const spawn : Id::HallSpawns)
             if (living.count(spawn))
-                line.seen[spawn] = true;
+                line.living.insert(spawn);
             else if (absent)
                 --absent;
             else
-                line.seen[spawn] = false;
+                line.died.insert(spawn);
         return FormatHall(line);
     }
     if (kind == "sapper")
         return FormatSapper({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
                               f.at("sapper").get<uint32_t>(), f.at("event") == "died", f.at("pct").get<double>(),
                               f.at("ms").get<uint64_t>() });
-    if (kind == "beast")
+    if (kind == "beast" || kind == "beast_other")
         return FormatBeast({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
                              f.at("beast").get<uint32_t>(),
                              f.at("event") == "comes" ? BeastEvent::Comes
                              : f.at("event") == "turns" ? BeastEvent::Turns
                              : f.at("event") == "died" ? BeastEvent::Died : BeastEvent::Gone,
-                             f.at("after").is_null() ? std::nullopt
-                                                     : std::optional<uint64_t>(f.at("after").get<uint64_t>()),
+                             f.at("after").is_null()  ? After{}
+                             : f.at("after") == "pet" ? After{ AfterKind::Pet, 0 }
+                             : f.at("after") == "npc" ? After{ AfterKind::Npc, 0 }
+                                                      : After{ AfterKind::Player, f.at("after").get<uint64_t>() },
                              f.at("alive").get<uint32_t>(), f.at("ms").get<uint64_t>() });
+    if (kind == "death")
+        return FormatDeath({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             static_cast<OzumatPhase>(f.at("phase").get<uint32_t>()), f.at("player").get<uint64_t>(),
+                             f.at("ms").get<uint64_t>() });
     if (kind == "puddle")
         return FormatPuddle(f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
                             f.at("player").get<uint64_t>(), f.at("s").get<uint32_t>());
@@ -185,7 +191,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(45));
+    CHECK_EQ(cases.size(), std::size_t(48));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }

@@ -8,8 +8,8 @@
 
 #include <array>
 #include <cstdint>
-#include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace Dojo::Tott
@@ -25,23 +25,29 @@ struct HallLine
 {
     uint32_t instance = 0;
     uint32_t pull = 0;
-    std::map<uint32_t, bool> seen;  // of the ten, those in the world: alive or not
+    std::set<uint32_t> living;  // those alive in the world
+    std::set<uint32_t> died;    // those seen to die
 };
-// `living` names the living ones. A spawn that is not in the world is `absent`, never dead: its part of the map may not
-// be loaded. So the hall is cleared only with dead=10 absent=0.
+// `living` names the living ones. A `dead` one was seen to die and isn't alive again. All others are `absent`: out of
+// the world, or a body nobody saw die. So the hall is cleared only with dead=10 absent=0.
 std::string FormatHall(HallLine const& line);
 
 class HallWatch
 {
 public:
     explicit HallWatch(uint32_t instance) : instance(instance) { }
-    // Each second: the line, with the first reading that finds a pull of his on.
-    std::optional<std::string> Read(bool fighting, std::map<uint32_t, bool> const& seen);
+    // A creature of the map died. Its death is kept, since a body leaves the world minutes later.
+    void Died(uint32_t spawn);
+    // Each second, with the ten's living ones: the line, with the first reading that finds a pull of his on.
+    std::optional<std::string> Read(bool fighting, std::set<uint32_t> const& living);
+    // The party has gone: its pulls are counted afresh. What died stays dead.
+    void Left();
 
 private:
     uint32_t instance;
     uint32_t pulls = 0;
     bool on = false;
+    std::set<uint32_t> died;  // of the ten, until it is seen alive again
 };
 }  // namespace Dojo::Tott
 

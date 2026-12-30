@@ -53,6 +53,14 @@ std::string PaceOf(uint64_t player, uint32_t seconds, uint32_t moving, uint32_t 
            " moving=" + std::to_string(moving) + " idle=" + std::to_string(idle);
 }
 
+After Player(uint64_t guid) { return { AfterKind::Player, guid }; }
+
+std::string DeathOf(int phase, uint64_t player, uint64_t ms, uint32_t pull = 1)
+{
+    return "dojo_tott_death instance=77 pull=" + std::to_string(pull) + " phase=" + std::to_string(phase) +
+           " player=" + std::to_string(player) + " ms=" + std::to_string(ms);
+}
+
 OzumatNow Phase2()
 {
     OzumatNow now;
@@ -160,13 +168,13 @@ DOJO_TEST(TottOzumatTellsWhomEachBeastIsAfter)
     OzumatWatch watch(Inst);
     watch.Read(true, {}, 1000);
     OzumatNow now = Phase2();
-    now.beasts = { { BeastA, std::nullopt }, { BeastB, std::nullopt } };
+    now.beasts = { { BeastA, {} }, { BeastB, {} } };
     CHECK(watch.Read(true, now, 111000) ==
           (Lines{ BeastOf(1, "comes", "na", 2, 110000), BeastOf(2, "comes", "na", 2, 110000) }));
-    now.beasts = { { BeastA, Healer }, { BeastB, std::nullopt } };
+    now.beasts = { { BeastA, Player(Healer) }, { BeastB, {} } };
     CHECK(watch.Read(true, now, 112000) == Lines{ BeastOf(1, "turns", "4101", 2, 111000) });
     CHECK(watch.Read(true, now, 113000).empty());  // still after the same one
-    now.beasts = { { BeastA, Tank }, { BeastB, Healer } };
+    now.beasts = { { BeastA, Player(Tank) }, { BeastB, Player(Healer) } };
     CHECK(watch.Read(true, now, 114000) ==
           (Lines{ BeastOf(1, "turns", "4102", 2, 113000), BeastOf(2, "turns", "4101", 2, 113000) }));
     CHECK(watch.Died(BeastA, Id::BlightBeast, 114500) == Lines{ BeastOf(1, "died", "4102", 1, 113500) });
@@ -175,11 +183,46 @@ DOJO_TEST(TottOzumatTellsWhomEachBeastIsAfter)
     CHECK(watch.Read(true, now, 115000) == Lines{ BeastOf(2, "gone", "4101", 0, 114000) });
 }
 
+DOJO_TEST(TottOzumatTellsABeastOnAPetOrANpcFromOneOnNobody)
+{
+    OzumatWatch watch(Inst);
+    OzumatNow now = Phase2();
+    now.beasts = { { BeastA, { AfterKind::Pet, 0 } }, { BeastB, { AfterKind::Npc, 0 } } };
+    CHECK(watch.Read(true, now, 1000) ==
+          (Lines{ BeastOf(1, "comes", "pet", 2, 0), BeastOf(2, "comes", "npc", 2, 0) }));
+    now.beasts = { { BeastA, {} }, { BeastB, { AfterKind::Npc, 0 } } };
+    CHECK(watch.Read(true, now, 2000) == Lines{ BeastOf(1, "turns", "na", 2, 1000) });
+}
+
+DOJO_TEST(TottOzumatWritesEachMembersDeathAsItComes)
+{
+    OzumatWatch watch(Inst);
+    CHECK(watch.MemberDied(Healer, 500).empty());  // before the pull
+    watch.Read(true, {}, 1000);
+    CHECK(watch.MemberDied(Dealer, 61000) == Lines{ DeathOf(1, Dealer, 60000) });
+    watch.Read(true, Phase2(), 100000);
+    CHECK(watch.MemberDied(Healer, 140500) == Lines{ DeathOf(2, Healer, 139500) });
+    CHECK(watch.MemberDied(Healer, 150500) == Lines{ DeathOf(2, Healer, 149500) });  // raised, and dead again
+    CHECK(watch.Read(false, {}, 151000).empty());
+    CHECK(watch.MemberDied(Tank, 151500).empty());
+}
+
+DOJO_TEST(TottOzumatCountsTheNextPartysPullsAfresh)
+{
+    OzumatWatch watch(Inst);
+    watch.Read(true, {}, 1000);
+    Hit(watch, Tank, 700, Invader, 0, 100, 20000, 1500);
+    CHECK(watch.Close(2000) == Lines{ HurtOf(1, Tank, Invader, "0", 1, 100, 100) });
+    watch.Read(true, {}, 60000);
+    Hit(watch, Tank, 700, Invader, 0, 200, 20000, 60500);
+    CHECK(watch.Read(false, {}, 61000) == Lines{ HurtOf(1, Tank, Invader, "0", 1, 200, 200) });
+}
+
 DOJO_TEST(TottOzumatSaysNothingOfTheBeastsThatGoWithThePull)
 {
     OzumatWatch watch(Inst);
     OzumatNow now = Phase2();
-    now.beasts = { { BeastA, Healer } };
+    now.beasts = { { BeastA, Player(Healer) } };
     CHECK(watch.Read(true, now, 1000) == Lines{ BeastOf(1, "comes", "4101", 1, 0) });
     CHECK(watch.Read(false, {}, 2000).empty());
     CHECK(watch.Died(BeastA, Id::BlightBeast, 2500).empty());
@@ -209,6 +252,16 @@ DOJO_TEST(TottOzumatCountsTheSecondsEachMemberStoodInABlight)
                                        "dojo_tott_puddle instance=77 pull=1 player=4103 s=1" }));
 }
 
+DOJO_TEST(TottOzumatTakesABlightForStoodInOnlyAsItHits)
+{
+    CHECK(FreshFromBlight(6000, 6000));
+    CHECK(FreshFromBlight(6000, 5500));   // the next one is due
+    CHECK(FreshFromBlight(6000, 5400));   // and comes with the map's next update
+    CHECK(!FreshFromBlight(6000, 5399));  // it didn't come: they have walked out
+    CHECK(!FreshFromBlight(6000, 0));
+    CHECK(!FreshFromBlight(-1, -1));
+}
+
 DOJO_TEST(TottOzumatTalliesWhatEachMemberDealtToWhatInEachPhase)
 {
     OzumatWatch watch(Inst);
@@ -232,22 +285,55 @@ DOJO_TEST(TottOzumatCountsEachMembersSecondsOnTheMoveAndWithNothingDone)
 {
     OzumatWatch watch(Inst);
     OzumatNow one;
-    one.members = { { Healer, { true, false } }, { Dealer, { false, false } } };
+    one.members = { { Healer, { true, false, false } }, { Dealer, { false, false, false } } };
     watch.Read(true, one, 1000);  // phase 1 counts nothing
     OzumatNow now = Phase2();
-    now.members = { { Healer, { true, false } }, { Dealer, { false, true } } };
+    now.members = { { Healer, { true, false, false } }, { Dealer, { false, true, false } } };
     watch.Read(true, now, 2000);   // the healer runs and does nothing, the dealer is casting
     watch.Acted(Healer);
-    now.members = { { Healer, { true, false } }, { Dealer, { true, false } } };
-    watch.Read(true, now, 3000);   // an instant cast on the run; the dealer runs
-    watch.Read(true, now, 4000);   // that cast was the second before's
-    now.members = { { Dealer, { false, false } } };
+    now.members = { { Healer, { true, false, false } }, { Dealer, { true, false, false } } };
+    watch.Read(true, now, 3000);   // a swing on the run; the dealer runs, and was casting as this second began
+    watch.Read(true, now, 4000);   // that swing was the second before's
+    now.members = { { Dealer, { false, false, false } } };
     watch.Acted(Dealer);
     watch.Acted(Dealer);
     watch.Read(true, now, 5000);   // the healer is dead
     now.attackable = true;
     watch.Read(true, now, 6000);   // phase 3 counts nothing
-    CHECK(watch.Close(7000) == (Lines{ PaceOf(Healer, 3, 3, 2), PaceOf(Dealer, 4, 2, 2) }));
+    CHECK(watch.Close(7000) == (Lines{ PaceOf(Healer, 3, 3, 2), PaceOf(Dealer, 4, 2, 1) }));
+}
+
+namespace
+{
+// The healer's phase 2 with an instant at each of `acts`, its global cooldown 1.5 s, and a reading a second.
+std::vector<std::string> Instants(std::vector<uint64_t> const& acts, uint64_t seconds)
+{
+    OzumatWatch watch(Inst);
+    watch.Read(true, {}, 0);
+    for (uint64_t now = 1000; now <= seconds * 1000; now += 1000)
+    {
+        MemberNow healer;
+        for (uint64_t const act : acts)
+        {
+            if (act > now - 1000 && act <= now)
+                watch.Acted(Healer);
+            healer.recovering = healer.recovering || (act <= now && now < act + 1500);
+        }
+        OzumatNow read = Phase2();
+        read.members = { { Healer, healer } };
+        watch.Read(true, read, now);
+    }
+    return watch.Close(seconds * 1000 + 500);
+}
+}  // namespace
+
+DOJO_TEST(TottOzumatHoldsNobodyForIdleWhoActsAtEveryGlobalCooldown)
+{
+    CHECK(Instants({ 100, 1600, 3100, 4600, 6100, 7600 }, 8) == Lines{ PaceOf(Healer, 8, 0, 0) });
+    // Some 0.6 s to react: the readings at 2, 4 and 6 s find the cooldown over and nothing begun.
+    CHECK(Instants({ 100, 2200, 4300, 6100 }, 7) == Lines{ PaceOf(Healer, 7, 0, 0) });
+    // One, and then nothing: its cooldown ends at 2 s, so the third second is the first idle one.
+    CHECK(Instants({ 500 }, 6) == Lines{ PaceOf(Healer, 6, 0, 4) });
 }
 
 DOJO_TEST(TottOzumatWritesEachLivingSappersHealthEveryTenSeconds)

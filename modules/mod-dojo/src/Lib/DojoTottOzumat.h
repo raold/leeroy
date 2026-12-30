@@ -22,7 +22,8 @@ namespace Dojo::Tott
 namespace Id
 {
 inline constexpr uint32_t BlightBeast = 44841;
-inline constexpr uint32_t BlightPuddle = 83561;  // on whoever stands in a phase 2 Blight of Ozumat
+inline constexpr uint32_t BlightPuddle = 83561;  // on whoever stands in a phase 2 Blight of Ozumat, and 6 s longer
+inline constexpr uint32_t Fireball = 133;        // of the category every class's global cooldown is kept under
 }
 
 // Two from Ozumat's arrival, three once he can be attacked.
@@ -70,7 +71,7 @@ struct PaceLine
     uint64_t player = 0;
     uint32_t seconds = 0;
     uint32_t moving = 0;  // of them, those that found them on the move
-    uint32_t idle = 0;    // and those with no swing and no cast, begun or done, since the reading before
+    uint32_t idle = 0;    // and those after a second with no swing, no cast and no global cooldown
 };
 std::string FormatPace(PaceLine const& line);
 
@@ -87,6 +88,21 @@ struct SapperLine
 };
 std::string FormatSapper(SapperLine const& line);
 
+// Whom a Beast is after: a player by GUID; a member's pet, totem or guardian; any other creature; or nobody.
+enum class AfterKind : uint8_t
+{
+    Nobody,
+    Player,
+    Pet,
+    Npc
+};
+struct After
+{
+    AfterKind kind = AfterKind::Nobody;
+    uint64_t player = 0;
+    friend bool operator==(After const&, After const&) = default;
+};
+
 enum class BeastEvent : uint8_t
 {
     Comes,
@@ -100,7 +116,7 @@ struct BeastLine
     uint32_t pull = 0;
     uint32_t beast = 0;             // its number in the pull, from 1
     BeastEvent event = BeastEvent::Comes;
-    std::optional<uint64_t> after;  // the player it is after
+    After after;
     uint32_t alive = 0;             // the Beasts alive with this event
     uint64_t ms = 0;                // into the pull
 };
@@ -108,10 +124,26 @@ std::string FormatBeast(BeastLine const& line);
 
 std::string FormatPuddle(uint32_t instance, uint32_t pull, uint64_t player, uint32_t seconds);
 
+// A member's death in the pull, as it comes.
+struct DeathLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    OzumatPhase phase = OzumatPhase::One;
+    uint64_t player = 0;
+    uint64_t ms = 0;  // into the pull
+};
+std::string FormatDeath(DeathLine const& line);
+
+// Whether a Blight has only just hit. Each hits whoever stands in it every half second, and what that leaves lasts 6 s,
+// so the aura alone may be that of a member who has long walked out.
+bool FreshFromBlight(int32_t maxMs, int32_t leftMs);
+
 struct MemberNow
 {
     bool moving = false;
-    bool casting = false;  // a cast or a channel is on
+    bool casting = false;     // a cast or a channel is on
+    bool recovering = false;  // the global cooldown is on
 };
 
 // What the runtime reads of the fight each second.
@@ -120,7 +152,7 @@ struct OzumatNow
     bool there = false;       // Ozumat has come
     bool attackable = false;  // and can be attacked
     std::map<uint64_t, double> sappers;                       // the living ones' health
-    std::map<uint64_t, std::optional<uint64_t>> beasts;       // the living ones: the player each is after
+    std::map<uint64_t, After> beasts;                         // the living ones: whom each is after
     std::set<uint64_t> inBlight;                              // the living members in a phase 2 Blight
     std::map<uint64_t, MemberNow> members;                    // the living members
 };
@@ -140,7 +172,8 @@ public:
     // A member's own swing or cast. Damage says nothing here: what they cast long ago may still tick.
     void Acted(uint64_t player);
     std::vector<std::string> Died(uint64_t guid, uint32_t entry, uint64_t nowMs);
-    // The party has gone: the open pull's last lines.
+    std::vector<std::string> MemberDied(uint64_t player, uint64_t nowMs);
+    // The party has gone: the open pull's last lines. The next one's pulls are counted afresh.
     std::vector<std::string> Close(uint64_t nowMs);
 
 private:
@@ -153,7 +186,7 @@ private:
     struct Beast
     {
         uint32_t number = 0;
-        std::optional<uint64_t> after;
+        After after;
     };
     struct Tally
     {

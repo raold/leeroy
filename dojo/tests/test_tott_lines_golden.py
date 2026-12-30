@@ -28,7 +28,7 @@ TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FI
         # A mob's fight with the party, for reading a short try: no judge reads it either.
         "trash": ("dojo_tott_trash", {"instance": "count", "event": ("join", "died", "left"), "entry": "count",
                                       "spawn": "count", "ms": "count"}),
-        # What Ozumat's fight did to the party, for reading a lost pull: no judge reads these six.
+        # What Ozumat's fight did to the party, for reading a lost pull: no judge reads these seven.
         "hurt": ("dojo_tott_hurt", {"instance": "count", "pull": "count1", "phase": "count1", "player": "count",
                                     "from": "count", "spell": "count|na", "hits": "count1", "damage": "count",
                                     "hit_max": "count"}),
@@ -41,6 +41,11 @@ TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FI
         "beast": ("dojo_tott_beast", {"instance": "count", "pull": "count1", "beast": "count1",
                                       "event": ("comes", "turns", "died", "gone"), "after": "count|na",
                                       "alive": "count", "ms": "count"}),
+        "beast_other": ("dojo_tott_beast", {"instance": "count", "pull": "count1", "beast": "count1",
+                                            "event": ("comes", "turns", "died", "gone"), "after": ("pet", "npc"),
+                                            "alive": "count", "ms": "count"}),
+        "death": ("dojo_tott_death", {"instance": "count", "pull": "count1", "phase": "count1", "player": "count",
+                                      "ms": "count"}),
         "puddle": ("dojo_tott_puddle", {"instance": "count", "pull": "count1", "player": "count", "s": "count1"}),
         # Which of the hall's ten mobs are left as Ghur'sha's pull begins: no judge reads it.
         "hall": ("dojo_tott_hall", {"instance": "count", "pull": "count1", "alive": "count", "dead": "count",

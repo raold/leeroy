@@ -20,6 +20,11 @@ class TottWatchWiringTest(unittest.TestCase):
         self.assertEqual(len(found), 1, f"one {name}")
         return found[0]
 
+    def function(self, head):
+        found = re.findall(rf"^{re.escape(head)}\n\{{\n(.*?)^\}}$", self.text, re.M | re.S)
+        self.assertEqual(len(found), 1, f"one {head}")
+        return found[0]
+
     def test_it_stands_apart_from_the_observer_the_judge_reads(self):
         """Nothing here can change a line the judge reads, and nothing there feeds this."""
         self.assertNotRegex(self.text, r"\bRun\b|RunOf|DojoTottObserver\.h")
@@ -59,13 +64,105 @@ class TottWatchWiringTest(unittest.TestCase):
                          r"!spell->IsTriggered\(\) \|\| spellInfo->IsAutoRepeatRangedSpell\(\)")
         self.assertRegex(self.text, r"void Acted\(Unit\* unit\)\n\{\n    if \(!unit \|\| !unit->IsPlayer\(\)")
 
-    def test_a_reading_has_every_living_member(self):
-        self.assertRegex(self.text, r"now\.members\[guid\] = MemberNow\{ player->isMoving\(\), "
-                                    r"player->IsNonMeleeSpellCast\(false, false, true\) \};")
+    def test_a_hits_source_is_noted_as_it_is_reckoned(self):
+        """Each hook before the damage names its spell, a swing none (0). Without it every hit would read `spell=na`."""
+        for name in ("ModifySpellDamageTaken", "ModifyPeriodicDamageAurasTick"):
+            self.assertRegex(self.method(name),
+                             r"^        if \(spellInfo\)\n            Note\(target, attacker, spellInfo->Id\);$", name)
+        self.assertRegex(self.method("ModifyMeleeDamage"), r"^        Note\(target, attacker, 0\);\n")
+        self.assertRegex(self.function("void Note(Unit* target, Unit* attacker, uint32 spell)"),
+                         r"\n        watch->Struck\(target->GetGUID\(\)\.GetRawValue\(\), "
+                         r"attacker \? attacker->GetGUID\(\)\.GetRawValue\(\) : 0, spell, Now\(\)\);\n$")
 
-    def test_the_hall_is_read_by_spawn_id_and_only_what_is_in_the_world(self):
-        self.assertRegex(self.text, r"for \(uint32 const spawn : Id::HallSpawns\)")
-        self.assertRegex(self.text, r"IsInWorld\(\)\)\n\s*seen\[spawn\] = seen\[spawn\] \|\| \S+->IsAlive\(\);")
+    def test_a_reading_has_every_living_member(self):
+        """Busy is a cast, a channel or the global cooldown: who acts as often as they can is never idle (review of
+        #866, I2)."""
+        body = self.function("OzumatNow OzumatNowOf(Map* map, InstanceScript* script)")
+        self.assertRegex(body, r"map->DoForAllPlayers\(\[&\]\(Player\* player\) \{\n"
+                               r"        if \(!player->IsAlive\(\)\)\n            return;\n")
+        self.assertRegex(body, r"\n        now\.members\[guid\] = MemberNow\{ player->isMoving\(\), "
+                               r"player->IsNonMeleeSpellCast\(false, false, true\),\s+OnGlobalCooldown\(player\) \};\n")
+        self.assertRegex(self.function("bool OnGlobalCooldown(Player* player)"),
+                         r"sSpellMgr->GetSpellInfo\(Id::Fireball\);\n"
+                         r"    return \w+ && player->GetSpellHistory\(\)->HasGlobalCooldown\(\w+\);\n$")
+
+    def test_ozumat_ends_phase_two_only_once_he_can_be_attacked(self):
+        body = self.function("OzumatNow OzumatNowOf(Map* map, InstanceScript* script)")
+        self.assertRegex(body, r"script->GetCreature\(Id::OzumatData\)\)\n    \{\n        now\.there = true;\n"
+                               r"        now\.attackable = ozumat->IsAlive\(\) && "
+                               r"!ozumat->HasUnitFlag\(UNIT_FLAG_NOT_SELECTABLE\);\n")
+
+    def test_the_living_sappers_and_beasts_are_read_each_by_its_own_entry(self):
+        body = self.function("OzumatNow OzumatNowOf(Map* map, InstanceScript* script)")
+        self.assertRegex(body, r"GetCreatureListWithEntryInGrid\(sappers, Id::Sapper, SearchYards\);\n"
+                               r"        for \(Creature\* sapper : sappers\)\n            if \(sapper->IsAlive\(\)\)\n"
+                               r"                now\.sappers\[sapper->GetGUID\(\)\.GetRawValue\(\)\] = "
+                               r"sapper->GetHealthPct\(\);\n")
+        self.assertRegex(body, r"GetCreatureListWithEntryInGrid\(beasts, Id::BlightBeast, SearchYards\);\n"
+                               r"        for \(Creature\* beast : beasts\)\n            if \(beast->IsAlive\(\)\)\n"
+                               r"                now\.beasts\[beast->GetGUID\(\)\.GetRawValue\(\)\] = "
+                               r"AfterOf\(beast->GetVictim\(\)\);\n")
+
+    def test_a_beast_is_after_a_player_a_pet_a_npc_or_nobody(self):
+        """`na` for a pet or Neptulon would read as nobody (review of #866, M2)."""
+        self.assertRegex(self.function("After AfterOf(Unit* victim)"),
+                         r"^    if \(!victim\)\n        return \{\};\n    if \(victim->IsPlayer\(\)\)\n"
+                         r"        return \{ AfterKind::Player, victim->GetGUID\(\)\.GetRawValue\(\) \};\n"
+                         r"    return \{ victim->GetCharmerOrOwnerPlayerOrPlayerItself\(\) \? AfterKind::Pet : "
+                         r"AfterKind::Npc, 0 \};\n$")
+
+    def test_who_stands_in_a_blight_is_who_one_has_only_just_hit(self):
+        """What a Blight leaves on a member lasts 6 s after they have walked out (review of #866, I1). Each puddle's is
+        an aura of its own, so any one of them may be the fresh one."""
+        body = self.function("OzumatNow OzumatNowOf(Map* map, InstanceScript* script)")
+        self.assertRegex(body, r"\n        if \(StandsInBlight\(player\)\)\n"
+                               r"            now\.inBlight\.insert\(guid\);\n")
+        self.assertNotIn("HasAura", self.text)
+        blight = self.function("bool StandsInBlight(Player* player)")
+        self.assertRegex(blight, r"player->GetAppliedAuras\(\)\.equal_range\(Id::BlightPuddle\);\n"
+                                 r"    for \(auto it = range\.first; it != range\.second; \+\+it\)\n")
+        self.assertRegex(blight, r"FreshFromBlight\(aura->GetMaxDuration\(\), aura->GetDuration\(\)\)\)\n"
+                                 r"\s+return true;\n    return false;\n$")
+
+    def test_every_death_is_told_a_members_and_a_creatures(self):
+        """A mob of the hall leaves the world minutes after its death, so only the death itself tells (review of #866,
+        C1)."""
+        body = self.method("OnUnitDeath")
+        self.assertRegex(body, r"if \(!unit \|\| !Tott\(unit->FindMap\(\)\)\)\n            return;\n")
+        self.assertRegex(body, r"if \(unit->IsPlayer\(\)\)\n            Write\(found->ozumat\.MemberDied\("
+                               r"unit->GetGUID\(\)\.GetRawValue\(\), Now\(\)\)\);\n")
+        self.assertRegex(body, r"else if \(Creature\* creature = unit->ToCreature\(\)\)\n        \{\n"
+                               r"            found->hall\.Died\(creature->GetSpawnId\(\)\);\n"
+                               r"            Write\(found->ozumat\.Died\(creature->GetGUID\(\)\.GetRawValue\(\), "
+                               r"creature->GetEntry\(\), Now\(\)\)\);\n        \}\n")
+
+    def test_the_hall_is_read_by_spawn_id_and_only_its_living_ones(self):
+        """A body says nothing: it goes, and a mob that despawns alive leaves one for a moment too."""
+        self.assertRegex(self.function("std::set<uint32_t> HallLiving(Map* map)"),
+                         r"for \(uint32 const spawn : Id::HallSpawns\)\n(?s:.*)"
+                         r"it->second->IsInWorld\(\) && it->second->IsAlive\(\)\)\n\s*living\.insert\(spawn\);")
+
+    def test_each_boss_has_the_reading_of_his_own_pull(self):
+        body = self.method("OnMapUpdate")
+        self.assertRegex(body, r"bool const ozumat = found->party && Fighting\(script, Boss::Ozumat\);\n"
+                               r"        Write\(found->ozumat\.Read\(ozumat, "
+                               r"ozumat \? OzumatNowOf\(map, script\) : OzumatNow\{\}, Now\(\)\)\);\n")
+        self.assertRegex(body, r"bool const ghursha = found->party && Fighting\(script, Boss::Ghursha\);\n"
+                               r"(?s:.*)found->hall\.Read\(ghursha, HallLiving\(map\)\)")
+
+    def test_the_halls_deaths_are_kept_until_the_map_goes(self):
+        """PM, 2026-12-30: not only until the last player leaves, as a group does to run back from a wipe."""
+        left = self.method("OnPlayerLeaveAll")
+        self.assertRegex(left, r"\n        Left\(map->GetInstanceId\(\)\);\n$")
+        self.assertRegex(self.function("void Left(uint32 instance)"),
+                         r"Write\(it->second\.ozumat\.Close\(Now\(\)\)\);\n    it->second\.hall\.Left\(\);\n"
+                         r"    it->second\.party = false;\n$")
+        self.assertRegex(self.method("OnPlayerEnterAll"),
+                         r"watches\.try_emplace\(map->GetInstanceId\(\), map->GetInstanceId\(\)\)"
+                         r"\.first->second\.party = true;\n$")
+        self.assertRegex(self.method("OnDestroyMap"), r"\n        Left\(map->GetInstanceId\(\)\);\n"
+                                                      r"        watches\.erase\(map->GetInstanceId\(\)\);\n$")
+        self.assertEqual(self.text.count("watches.erase("), 1)
 
 
 if __name__ == "__main__":

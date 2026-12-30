@@ -25,6 +25,11 @@ std::string OrNa(std::optional<T> const& value)
 {
     return value ? std::to_string(*value) : "na";
 }
+
+std::string Name(After const& after)
+{
+    return after.kind == AfterKind::Player ? std::to_string(after.player) : "na";
+}
 }  // namespace
 
 std::string FormatHurt(HurtLine const& line)
@@ -61,7 +66,7 @@ std::string FormatBeast(BeastLine const& line)
 {
     static constexpr std::array<char const*, 4> Events = { "comes", "turns", "died", "gone" };
     return Start("beast", line.instance, line.pull) + " beast=" + std::to_string(line.beast) +
-           " event=" + Events[static_cast<std::size_t>(line.event)] + " after=" + OrNa(line.after) +
+           " event=" + Events[static_cast<std::size_t>(line.event)] + " after=" + Name(line.after) +
            " alive=" + std::to_string(line.alive) + " ms=" + std::to_string(line.ms);
 }
 
@@ -69,6 +74,10 @@ std::string FormatPuddle(uint32_t instance, uint32_t pull, uint64_t player, uint
 {
     return Start("puddle", instance, pull) + " player=" + std::to_string(player) + " s=" + std::to_string(seconds);
 }
+
+std::string FormatDeath(DeathLine const& /*line*/) { return {}; }
+
+bool FreshFromBlight(int32_t maxMs, int32_t /*leftMs*/) { return maxMs > 0; }
 
 std::vector<std::string> OzumatWatch::Read(bool fighting, OzumatNow const& now, uint64_t nowMs)
 {
@@ -206,6 +215,8 @@ std::vector<std::string> OzumatWatch::Died(uint64_t guid, uint32_t entry, uint64
     return { FormatBeast({ instance, pulls, beast.number, BeastEvent::Died, beast.after,
                            static_cast<uint32_t>(pull.beasts.size()), ms }) };
 }
+
+std::vector<std::string> OzumatWatch::MemberDied(uint64_t /*player*/, uint64_t /*nowMs*/) { return {}; }
 
 void OzumatWatch::Count(Tally& tally, uint32_t damage, uint32_t health)
 {

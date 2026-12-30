@@ -26,6 +26,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -107,7 +108,7 @@ OzumatNow OzumatNowOf(Map* map, InstanceScript* script)
             {
                 Unit* const after = beast->GetVictim();
                 now.beasts[beast->GetGUID().GetRawValue()] =
-                    after && after->IsPlayer() ? std::optional<uint64_t>(after->GetGUID().GetRawValue()) : std::nullopt;
+                    after && after->IsPlayer() ? After{ AfterKind::Player, after->GetGUID().GetRawValue() } : After{};
             }
     }
     map->DoForAllPlayers([&](Player* player) {
@@ -115,26 +116,26 @@ OzumatNow OzumatNowOf(Map* map, InstanceScript* script)
             return;
         uint64_t const guid = player->GetGUID().GetRawValue();
         // An auto shot stays on while its hunter runs and shoots nothing: OnSpellCast tells the shots.
-        now.members[guid] = MemberNow{ player->isMoving(), player->IsNonMeleeSpellCast(false, false, true) };
+        now.members[guid] = MemberNow{ player->isMoving(), player->IsNonMeleeSpellCast(false, false, true), false };
         if (player->HasAura(Id::BlightPuddle))
             now.inBlight.insert(guid);
     });
     return now;
 }
 
-// The hall's ten that are in the world, alive or not. The object stays when it dies or despawns with a respawn time.
-std::map<uint32_t, bool> HallOf(Map* map)
+// The living ones of the hall's ten.
+std::set<uint32_t> HallLiving(Map* map)
 {
-    std::map<uint32_t, bool> seen;
+    std::set<uint32_t> living;
     auto const& store = map->GetCreatureBySpawnIdStore();
     for (uint32 const spawn : Id::HallSpawns)
     {
         auto const range = store.equal_range(spawn);
         for (auto it = range.first; it != range.second; ++it)
-            if (it->second && it->second->IsInWorld())
-                seen[spawn] = seen[spawn] || it->second->IsAlive();
+            if (it->second && it->second->IsInWorld() && it->second->IsAlive())
+                living.insert(spawn);
     }
-    return seen;
+    return living;
 }
 
 void Close(uint32 instance)
@@ -214,7 +215,7 @@ public:
         Write(found->ozumat.Read(ozumat, ozumat ? OzumatNowOf(map, script) : OzumatNow{}, Now()));
         bool const ghursha = Fighting(script, Boss::Ghursha);
         if (std::optional<std::string> const line =
-                found->hall.Read(ghursha, ghursha ? HallOf(map) : std::map<uint32_t, bool>{}))
+                found->hall.Read(ghursha, HallLiving(map)))
             Write({ *line });
     }
 };
