@@ -1413,7 +1413,10 @@ respawned warden dying again counts once) are read at Obsidius' first engage; `r
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
 read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
 seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
-run in which that reading found a stall anywhere, so that it can find one at all. `beam_on_player` counts Evolution
+run in which that reading found a stall anywhere, so that it can find one at all. `dark_command_casts` (2026-12-25)
+counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of.
+`na` means that she wasn't killed, never that she cast none; whom the members fought in a lost pull is in its
+`dojo_brc_state` lines. The judge doesn't read it either. `beam_on_player` counts Evolution
 stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops
@@ -1572,10 +1575,24 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   10 yd of a later start would be staged as well, which no test run does.
 - `dojo_brc_state`, the pull as it stands: at the engage, every 5 s, each second of a Skullcracker, as it lands, and at
   the end (`at=engage|tick|cast|blow|end`). `boss_pct`; `trash`, the living trash in the fight as `entry:count`; and
-  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `trash`,
-  `none`), parted by `;`. A dead member shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
+  `m`, each member as guid/role/health %/mana %/yards from the boss/z/rooted/target (`boss`, `chain`, `none`, or
+  the entry of any other mob, where a log from before 2026-12-25 says `trash`), parted by `;`. A dead member
+  shows 0 health; `na` stands for no mana, or for a boss that is gone or lies dead
   without his encounter being done (all five despawn when they evade). Yards read `invalid` when no boss is there to
-  measure from: on most wipes' `at=end` line, for every member.
+  measure from: on most wipes' `at=end` line, for every member. Since 2026-12-25 `xy` gives each member's place as x/y,
+  in the order of `m`; it is a field of its own because a reader from before it wants eight parts in `m`. Corla's lines
+  also have `zealots`, those she summoned (two, on heroic three), as guid/entry/health %/x/y/stacks (50284 kneels, 39987
+  has evolved; the stacks are of its own Evolution). They leave with her, so her
+  `at=end` line shows them as last read while she fought.
+- `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
+  `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
+  own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the
+  zealot did) or `over` (her fight). It is written once the beam is empty again, or at her pull's end; that is read up
+  to a second late, so a beam taken in the last two seconds reads `over`. That the line is there means over 15 s:
+  don't filter on `to_ms - from_ms`, since `from_ms` counts from the reading that saw her engage, up to a second late
+  (an opening stretch of 15.4 s can read 0 to 14900). A hitch of the server of a second or more also reads `taken`,
+  with nobody in the beam. It has no
+  `boss=` field, for the same reason as the chain window's lines below.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as
@@ -2272,8 +2289,8 @@ to a game master too, which only the dojo's fixtures ever are (r1 M5).
 
 ### Temple of the Jade Serpent gate: the stimuli
 
-`realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 clause, G8, G9, G11, C1's restart
-and Scroll clauses `C1-S2` and `C1-S4`, C2's restart clause, and C4 and C8 at S5) through the same runner
+`realm --layout <layout> tjs-stim` runs the gate's in-world stimuli S1-S7 (G7's S7 and S5 clauses, G8, G9, G11, C1's
+restart and Scroll clauses `C1-S2` and `C1-S4`, C2's restart clause, and C4 and C8 at S5) through the same runner
 (`tjs_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off (its temple scripts are
 registered whatever `Leeroy.Enable` says), the human fixture with its GM mode off (Lorewalker's wipe check counts every
 player but game masters), and four playerbots from RNDBOTDOJO for S5 and S6 only. Two boots:
@@ -2289,7 +2306,8 @@ Each goes through the native `dojo tjs start <stimulus> <token> [boss | case | p
 `scroll-decay`, which waits out the Scroll's corpse (more than 310 s) and has 600 s. The moments a tick could miss come
 from hooks that fire in the map's thread and are read in the next world tick: Bubble Burst's start and Ultimate
 Power's cast (`AllSpellScript`), Intensity's stacks, Bounds of Reality and Touch of Nothingness (`UnitScript`'s aura
-hook), Release Doubt's heal on the Sha, Nothingness's hits for Touch's holders, and S6's level message at 79
+hook), Bounds of Reality running out (`OnAuraRemove` by expiry) and the Sha's evade (`OnUnitEnterEvadeMode`), Release
+Doubt's heal on the Sha, Nothingness's hits for Touch's holders, the Sha's swings, and S6's level message at 79
 (`OnPacketSent`, which sees the socketless fixture's packets). S5 keeps every living member and the Sha whole, so the
 second Bounds is read with the party the stimulus chose. `scroll-decay` waits in the suns' story, whose rooted suns
 burn only a foe on their threat list, beside the corpse so its cell keeps updating and the corpse decays.
@@ -2305,7 +2323,17 @@ fixture steps into the nearest pool before the kill. No pool in 5 s is `residue_
 `aura_not_landed` (or `residue_pool_not_reached`, `residue_pool_teleport_refused`); the report has `water_killers`,
 `pool_yards` and `pool_yards_at_kill`. S5's fixture goes into the Sha's room first (`sha_room_not_reached`,
 `sha_room_teleport_refused`) and the party joins it there; the reading starts once all five are inside and door 213548
-is shut, else it ends `party_outside_room`, with their guids in `outside_room`, or `sha_door_open`. S7 (a) counts casts
+is shut, else it ends `party_outside_room`, with their guids in `outside_room`, or `sha_door_open`. In S5's first Bounds
+of Reality the fixture kills every figment but one after 2 s and the last one a second later; until then it keeps them at
+full health. The line `name=bounds` says whether the Bounds held as long as a figment lived (`held`), when they ended
+after the last death (`back_ms`, 0 when his script ends them within the kill), when the Sha next swung at a member or
+began Wither Will on one (`fights_ms`, `na` after 10 s without), and why they ended (`reason`): `figments` by the last
+one's death, `expired` when the aura ran out by itself, `reset` when he evaded before the line was written, `early`
+when neither was heard and a figment lived or none was ever made, `na` while they still hold. `G7-S5` judges it and
+needs `reason=figments` and one figment for each living member. A member's death before that ends S5 with `party_lost`
+or `fixture_died`, unless he was at fault already: then the line is written. Figments killed by another hand leave no
+line of the first Bounds (`first_bounds` in the report says `figments_gone`), and S5 goes on to the second. No
+stimulus shows a figment of an earlier Bounds beside a later one; that rests on unit tests. S7 (a) counts casts
 until the first Ultimate Power ends, waiting only while its reading can pass (one cast, no stack left; `ultimate_held`
 past 120 s), and writes a cast short of the 10th stack past every bar; its line also says whether Ultimate Power's aura
 was seen on Strife, without which it fails, and whether Intensity was on him one second after the first blow that
@@ -2999,6 +3027,14 @@ gets: it refuses `Dojo.Enable = 1`. `ON` is the training variant, which
 disabled (playerbots and dojo, D02). The switch reaches the runtime sources
 alone as `DOJO_TRAINING_BUILD`, so flipping it recompiles only those, and they
 refuse to compile without it, which also catches a skipped `mod-dojo.cmake`.
+CI's `build` workflow builds the disabled variant and then checks the training
+variant with all three switches on, for compile errors only
+(`scripts/ci/dojo_syntax.py`, clang). It refuses to pass while a file of
+mod-dojo or mod-leeroy asks for a `DOJO_` switch that its compile command does
+not set, or for a header (`__has_include`) that is not on its include path. It
+sees no Windows macros and no linker errors, so the MSVC syntax check before a
+dojo build stays. Nor does it compile the playerbots series' test scenarios: no
+CI job does, only a build configured with `-IntegrationTests`.
 The core's own time and control hooks will read the same switch: their patch
 series (`patches/azerothcore/`) declares it beside the other options in the
 core's `conf/dist/config.cmake`, reports it in `src/cmake/showoptions.cmake`
