@@ -146,8 +146,8 @@ runs. The panel neither reads those overrides nor controls native. Follow each
 feature's reload instructions, then verify its fresh greeting or receipt; apply
 restart-only changes at an approved native restart. Reading this panel never
 enables day plans, heroics or any other switch. Update `native_switch_keys.py`
-from the actual `GetOption<bool>`, `BoolSwitch` and `SwitchOption` declarations when updating the
-native/playerbots pin.
+from the actual declarations when updating the native/playerbots pin: `BoolSwitch`, `FeatureOn` and
+`GuardOn` in mod-leeroy, `GetOption<bool>` and `SwitchOption` in playerbots.
 
 Disablement closes proposals and requests cleanup for entered runs. Preserve the original start ID and first terminal. A cleanup-failed result can appear after 60 seconds. At least 600 seconds after the verified failure report, the shared slot can release if native no longer holds a member. A disjoint roster may then run. The original five stay fenced until exact handback is verified, including in a build without DungeonClear. After a crash at the first group-creation intent, the connected leader's independent ownership, group absence, original live position, difficulties, leader flag and matching stored character state can prove handback without any physical restoration. An old character row alone cannot.
 
