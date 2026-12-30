@@ -337,6 +337,15 @@ def find_record(layout, plan: str) -> dict | None:
     return found
 
 
+def over(layout, plan: str) -> bool:
+    """Whether the attempt a plan names is over: its record is there (PM, 2026-12-30). So is one whose records can't be
+    read as its world ends, so that the end is written down and a person explains it, whatever the guard held."""
+    try:
+        return find_record(layout, plan) is not None
+    except OSError:
+        return True
+
+
 def _lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
 
@@ -1664,7 +1673,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     def where(when: str) -> tuple[dict, bool]:
         """Where the run is, `when` it is under way, and whether it is: its record ends an attempt, also one that comes
         in the same poll as the end of the world (PM, 2026-12-30)."""
-        under_way = attempt and (plan is None or find_record(layout, plan) is None)
+        under_way = attempt and (plan is None or not over(layout, plan))
         return dict(when=(when if under_way else "after {}").format(f"set {spec.name} seed {seed}"), set=spec.name,
                     seed=seed, plan=plan if under_way else None), under_way
 
