@@ -185,6 +185,8 @@ class ThroneTest(TraceCase):
            "dojo_tott_neptulon": (("dojo_tott_neptulon pull=1 result=wipe min_pct=10", (C2, C3)),),
            "dojo_tott_flat": (("dojo_tott_flat spell=76155 amount=2000", (C2, C3)),),  # Tidal Surge is Ozumat's
            "tott_surge_renewed": (("tott_surge_renewed player=4103", (C2, C3)),),
+           "dojo_tott_surge": (("dojo_tott_surge pull=1 lacking=1 player=4103 spirit=0 died_ms=na raised_ms=na "
+                                "renewed_ms=na blow_ms=420", (C2, C3)), ("dojo_tott_surge pull=1 lacki", (C2, C3))),
            # A spawned mob's or boss's fight with the party. The wing with the sentries and the corruptions, Ghur'sha
            # and Erunak lie behind Ulthok; Naz'jar and what else fights before the defense system tell nothing.
            "dojo_tott_trash": tuple(
@@ -349,10 +351,11 @@ class EntryTest(unittest.TestCase):
             "kick mode move name path plan raz reason result role spot state step to unit variant why",
         "a yes or no":
             "alive burst_on_chain charmed cut died died_in_cast early engaged feared half held hostile in_danger "
-            "in_reach killed live los on past post range rooted sel shield summon",
+            "in_reach killed live los on past post range rooted sel shield spirit summon",
         "a time":
-            "after after_ms at at_ms back_ms channel_end_ms end_ms first_d_ms first_h_ms first_t_ms free_min "
-            "free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms since_shield_ms to_ms up_ms",
+            "after after_ms at at_ms back_ms blow_ms channel_end_ms died_ms end_ms first_d_ms first_h_ms first_t_ms "
+            "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms since_shield_ms "
+            "to_ms up_ms",
         "a place or a distance": "box camp_yd danger_yd dist home_yd moved x xy y yd yd_at_free",
         "a health, a power, damage or a share":
             "blow_dmg boss_pct dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hp hp_pct low_hp max max_hp min_pct "
@@ -361,10 +364,10 @@ class EntryTest(unittest.TestCase):
             "adds_alive amount anchor breath_tank_raw carrying chain chain_bots chains chains_killed chains_up "
             "changed charge_d charge_h charge_t cleave_nontank dead dead_kills deaths dps_alive dps_hit free_out "
             "gained gained5 heal_breaks heal_hit heatwave_hits heatwave_nontank helpers helpers_fighting hits "
-            "instance killed_d killed_h killed_t level lib_elites_killed limit looks lost melee_far needed no_los "
-            "of on_chain paying_kills pool progress pull pups_at_engage pups_joined ranged_on_chain reheat_stacks "
-            "roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit shadow_melee shadows_engage "
-            "shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned splash_hits stacks stuck_bots "
+            "instance killed_d killed_h killed_t lacking level lib_elites_killed limit looks lost melee_far needed "
+            "no_los of on_chain paying_kills pool progress pull pups_at_engage pups_joined ranged_on_chain "
+            "reheat_stacks roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit shadow_melee "
+            "shadows_engage shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned splash_hits stacks stuck_bots "
             "tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t wave wave_alive"}
     # No proof of his pull: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't,
     # or whose lines tell of him without its entry.
@@ -488,6 +491,25 @@ class EntryTest(unittest.TestCase):
                      "dojo_brc_spill by=11/d/39698/melee/39698/39698 total=39698", "dojo_brc_pool entries=39698"):
             with self.subTest(line=line):
                 self.assertNotIn("karsh", gates.told([line], "brc", brc.MET))
+
+    def test_the_throne_s_own_lines_of_a_boss_are_lost_kills_beside_no_encounter_line(self):
+        """The bars over his kills: a line of his fight says that he was fought, and no encounter line tells how it
+        ended. The surge's line stands at Ozumat's kill alone."""
+        hers = ("tott_enslave", "dojo_tott_enslave", "tott_enslave_end", "tott_agony_interrupted")
+        his = ("dojo_tott_neptulon", "dojo_tott_flat", "tott_surge_renewed", "dojo_tott_surge")
+        for lacks, own, bars in ((("ghursha", "ozumat"), hers, ("G7",)), (("ozumat",), his, ("G7", "G12", "C4"))):
+            for line in (None, *(x for name in own for x, _ in ThroneTest.OWN[name])):
+                got = tott_runs.gates(tott_runs.mixed(
+                    {**tott_runs.never(*lacks), "flat": (), "extra": (line,) if line else ()}, 1))
+                for bar in bars:
+                    with self.subTest(line=line, bar=bar):
+                        self.assertEqual(got[bar].verdict, "no data" if line else "pass", got[bar].detail)
+        wiped = {**tott_runs.never("ozumat"), "flat": (), "wipes": ("ozumat",)}
+        surge = ThroneTest.OWN["dojo_tott_surge"][0][0]
+        for extra, want in (((), "pass"), ((surge,), "no data"), (("tott_surge_renewed player=4103",), "pass")):
+            with self.subTest(wiped=extra):
+                got = tott_runs.gates(tott_runs.mixed({**wiped, "extra": extra}, 1))
+                self.assertEqual([got[bar].verdict for bar in ("G7", "G12", "C4")], [want] * 3)
 
     def test_a_boss_s_body_is_his_death(self):
         """His entry in the line of the gold that he left or of a fight that ended with him dead (third look, T2)."""
