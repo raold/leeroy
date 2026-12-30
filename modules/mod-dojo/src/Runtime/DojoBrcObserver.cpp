@@ -386,22 +386,6 @@ std::vector<std::string> PoolLines(Map* map)
     return lines;
 }
 
-void Open(Map* map)
-{
-    uint32 const instance = map->GetInstanceId();
-    if (runs.count(instance))
-        return;
-    std::vector<std::string> const lines = PoolLines(map);
-    runs.emplace(instance, Run(instance));
-    // The bots' plans name no instance: from here on neither run's can be told apart.
-    if (runs.size() > 1)
-        for (auto& open : runs)
-            open.second.PlansShared();
-    sinceTick[instance] = 0;
-    BrcPlanHook::Plans().Clear();
-    Write(lines);
-}
-
 // The five encounter states and Raz's area, as the instance has them now.
 std::array<uint8_t, BossCount> States(InstanceScript* script)
 {
@@ -415,6 +399,22 @@ InstanceScript* ScriptOf(Map* map)
 {
     InstanceMap* instanceMap = map->ToInstanceMap();
     return instanceMap ? instanceMap->GetInstanceScript() : nullptr;
+}
+
+void Open(Map* map)
+{
+    uint32 const instance = map->GetInstanceId();
+    if (runs.count(instance))
+        return;
+    std::vector<std::string> const lines = PoolLines(map);
+    runs.emplace(instance, Run(instance)).first->second.Baseline(States(ScriptOf(map)));
+    // The bots' plans name no instance: from here on neither run's can be told apart.
+    if (runs.size() > 1)
+        for (auto& open : runs)
+            open.second.PlansShared();
+    sinceTick[instance] = 0;
+    BrcPlanHook::Plans().Clear();
+    Write(lines);
 }
 
 // The run, if it was still open. The last player leaving reads the bosses a last time (a kill in the second before is
