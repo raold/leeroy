@@ -1434,7 +1434,8 @@ seconds it stood there and its stall reason was read, stalled or not, and `stall
 run in which that reading found a stall anywhere, so that it can find one at all. `dark_command_casts` (2026-12-25)
 counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of.
 `na` means that she wasn't killed, never that she cast none; whom the members fought in a lost pull is in its
-`dojo_brc_state` lines. The judge doesn't read it either. `beam_on_player` counts Evolution
+`dojo_brc_state` lines. No bar reads it, but any value of it except `na` tells the judge that the run got to
+her. `beam_on_player` counts Evolution
 stacks landing on players. `beam_left` counts the Evolution of a member who
 held a post running out at 70 stacks or more (taken at death or at 100 is not leaving). A member holds a post when its
 last stack came within 3 yd of the spot 3 yd before a zealot on its beam's line, and it isn't the tank. Its clock stops

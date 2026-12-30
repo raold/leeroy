@@ -105,8 +105,10 @@ COUNTED = {"corla": ("zealots_evolved", "mind_controlled", "dark_command_interru
            "obsidius": ("obsidius_69", "obsidius_34", "raz_area2", "wardens_dead_at_engage")}
 PLAN_COUNTERS = ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans")
 SHARED = "a second instance was open, so its plan counters cannot tell how far it got"
-# The lines of one boss's pulls that don't name him: Gravity Strike (76561) is Corla's.
-OWN_LINES = {boss: rf"dojo_brc_{boss}" for boss in BOSSES} | {"corla": r"dojo_brc_(?:beam|flat .*\bspell=76561)"}
+# The lines of one boss's pulls that don't name him: Gravity Strike (76561) is Corla's, and so are the Dark Commands in
+# the mech line, which have a number, 0 too, only once she is killed. A log from before 2026-12-25 lacks them.
+OWN_LINES = {boss: rf"dojo_brc_{boss}" for boss in BOSSES} | {
+    "corla": r"dojo_brc_(?:beam|unbeamed|flat .*\bspell=76561|mech .*\bdark_command_casts=(?!na(?:\s|$))\S*)"}
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
 
