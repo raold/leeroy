@@ -16,7 +16,8 @@ from leeroy_dojo.realm import cli, found_run, stim, stonecore_stim, vortex_pinna
 import test_stonecore_stim  # their harnesses by module: a TestCase imported by name would run here again
 import test_tjs_stim
 from test_tott_stim import stage_world
-from test_vortex_pinnacle_judge import BOXES, box, clean, followers, gale, quickkill, restart, slip, step, wipe
+from test_vortex_pinnacle_judge import (BOXES, box, clean, followers, gale, own_lines, pull, quickkill, restart, slip,
+                                        step, wipe)
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "modules" / "mod-dojo" / "src" / "Runtime"
@@ -67,7 +68,8 @@ class TableTest(unittest.TestCase):
     def test_the_log_tags_are_every_word_the_judge_reads_a_stimulus_by(self):
         """Without one of them the judge would read a stimulus as if the instance had said nothing."""
         j = vortex_pinnacle
-        self.assertEqual(set(self.d.log_tags), {j.STIM_TAG, j.STEP_TAG, j.SLIP_TAG, j.CATCH_TAG})
+        self.assertEqual(set(self.d.log_tags), {j.STIM_TAG, j.STEP_TAG, j.SLIP_TAG, j.CATCH_TAG, j.ENCOUNTER_TAG,
+                                                  j.END_TAG})
         said = {line.split()[0] for name, lines in clean().items() if name != "reentry-dc" for line in lines}
         self.assertEqual(said, set(self.d.log_tags))
 
@@ -110,19 +112,31 @@ class TableTest(unittest.TestCase):
                 self.assertIn("C4: no data (no S9)", said.getvalue())
 
 
+def kills(*bosses):
+    return [line for boss in bosses for line in pull(boss)]
+
+
+def before(boss):
+    """The clears that open the way to a boss."""
+    return kills(*BOSSES[:BOSSES.index(boss)])
+
+
 def reported():
-    """Each stimulus's lines in Server.log, the instance's own among them."""
-    lines = clean()
-    return {**{f"quickkill {b}": [quickkill(b)] for b in BOSSES}, **{f"wipe {b}": [wipe(b)] for b in BOSSES},
-            "restart-prep ertan": [step("restart-prep", "late-ertan")],
-            "restart-prep altairus": [step("restart-prep", "late-altairus")],
+    """Each stimulus's lines in Server.log, the instance's and the observer's own among them, as its plan has them (the
+    library's PlanOf)."""
+    lines = own_lines()
+    return {**{f"quickkill {b}": [*before(b), *kills(b), quickkill(b)] for b in BOSSES},
+            **{f"wipe {b}": [*before(b), *pull(b, 1, "wipe"), *pull(b, 2), wipe(b)] for b in BOSSES},
+            **{f"restart-prep {b}": [*before(b), *kills(b), step("restart-prep", f"late-{b}")]
+               for b in ("ertan", "altairus")},
             **{key: [slip(vortex_pinnacle.RESTART_LEG[point], 9), restart(point)] for key, point in RESTARTS.items()},
-            "box": lines["box"], "gale": lines["gale"], "followers": lines["followers"]}
+            "box": [*before("asaad"), *lines["box"]], "gale": [*before("altairus"), *lines["gale"]],
+            "followers": [*kills("ertan"), *lines["followers"]]}
 
 
 class VpNative:
-    """`dojo vp` as the native stimulus answers it. It reports the lines it wrote itself; the instance's stand only in
-    the log."""
+    """`dojo vp` as the native stimulus answers it. It reports the lines it wrote itself; the instance's and the
+    observer's stand only in the log."""
 
     def __init__(self, lines=None, fail=(), facts=None):
         self.lines = reported() if lines is None else lines
@@ -143,7 +157,7 @@ class VpNative:
         out = dict(kind="dojo-vp", format=1, stimulus=t["name"], token=t["token"], state="login", failure="", notes=[],
                    lines=[], facts={}, elapsed_ms=t["polls"] * 500, cleanup=False)
         if t["polls"] > 1:
-            own = [line for line in self.lines[t["key"]] if line.startswith("dojo_vp_")]
+            own = [line for line in self.lines[t["key"]] if line.startswith(("dojo_vp_stim ", "dojo_vp_step "))]
             out |= dict(state="done", failure=self.fail.get(t["key"], ""), cleanup=True, lines=own,
                         facts=self.facts.get(t["key"], {"instance": 70}))
         return "dojo-vp " + json.dumps(out)
@@ -218,6 +232,14 @@ class RunTest(unittest.TestCase):
             self.assertNotEqual(verdicts[gate], "pass", gate)
         self.assertEqual(verdicts["G8"], "pass")
 
+    def test_a_pull_without_its_end_line_leaves_its_gate_without_data(self):
+        """The observer writes it, not the stimulus, so only the log can tell."""
+        def cut(lines):
+            at = next(i for i, line in enumerate(lines) if line.startswith("dojo_vp_end boss=altairus pull=2"))
+            return lines[:at] + lines[at + 1:]
+        self.edit = lambda lines: cut(lines) if any("boss=altairus pull=2" in line for line in lines) else lines
+        self.check(self.report(), G8="no data")
+
     def test_a_prep_without_its_word_stops_before_the_next_boot(self):
         self.native = VpNative(facts={"restart-prep ertan": dict(instance=77)})
         report = self.report()
@@ -236,7 +258,8 @@ class RunTest(unittest.TestCase):
                 self.check(self.report(), **{gate: "fail"})
 
     def test_a_box_the_member_never_got_into_leaves_c2_without_data(self):
-        lines = reported() | {"box": [x for t, p in BOXES for x in box(t, p, in_box=int(t != 6652))]}
+        lines = reported() | {"box": before("asaad") + [x for t, p in BOXES
+                                                       for x in box(t, p, in_box=int(t != 6652))]}
         self.native = VpNative(lines=lines)
         self.check(self.report(), C2="no data")
 
@@ -283,7 +306,7 @@ WRITES = {
              "quick.forced = forcedPull; quick.held = held; Unit::Kill(player, boss); killedMs = elapsed;"),
     "Sample": ("if (elapsed - killedMs < AurasAfterMs) return; for (uint32 spell : S::ListedAuras(Current().boss)) "
                "if (player->HasAura(spell)) quick.aurasLeft.push_back(spell); Line(V::FormatQuickKillStim(quick));",),
-    "Hold": ('if (state != "hold" || placing) return;', 'Fact("wipe_by", fell ? "boss" : "blow");',
+    "Hold": ('if (state != "hold" || placing) return;',
              "bool const asaad = Current().boss == Boss::Asaad; bool const fell = Down(player); "
              'strikes = supremacyHits.load(ACQ); if (!fell) { if (!Fighting(boss)) { Lost("boss_left_before_wipe"); '
              "return; } intoMs = uint32(FightMs());",
@@ -291,12 +314,13 @@ WRITES = {
              "if (!S::WipeDue(Current().boss, intoMs, inSupremacy, strikes)) return; } aliveBeforeMax.store(0, REL); "
              "summonsSeen.store(0, REL); watchEntry.store(BossEntry(Current().boss), REL); "
              "if (!fell) Unit::Kill(boss, player);",
-             "wipedMs = elapsed; wiped = true;"),
+             "wipeBy = fell ? V::WipeBy::Boss : V::WipeBy::Blow; wipedMs = elapsed; wiped = true;"),
     "Back": ("uint64 const since = elapsed - wipedMs; Creature* boss = BossOf(map, Current().boss); "
              "std::optional<float> dist; if (boss && boss->IsAlive()) dist = boss->GetExactDist(Spot(Current().boss)); "
              "watch.Sample(Copies(map, BossEntry(Current().boss)), dist, Attackable(boss), since); "
              "if (since < S::BackWatchMs) return; watch.Added(aliveBeforeMax.load(ACQ)); Disarm();",),
-    "WipeLine": ("w.boss = Current().boss; w.intoMs = intoMs; w.inSupremacy = inSupremacy; w.supremacyHits = strikes; "
+    "WipeLine": ("w.boss = Current().boss; w.by = wipeBy; w.intoMs = intoMs; w.inSupremacy = inSupremacy; "
+                 "w.supremacyHits = strikes; "
                  "watch.ReadInto(w); w.summonsSeen = summonsSeen.load(ACQ); w.forced = forcedReturn; "
                  "w.killed = killed; Line(V::FormatWipeStim(w));",),
     "Trash": ("Unit::Kill(player, creature);",
@@ -653,6 +677,9 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertIn("FindCurrentSpellBySpellId(SupremacyChannel)", hold)
         self.assertIn("supremacyHits.load(", hold)
         self.assertNotIn('"fixture_died"', hold)
+        # Who made it stands in the wipe's line; a boss who left before leaves it unsaid (by=na).
+        self.assertIn("std::optional<V::WipeBy> wipeBy;", self.text)
+        self.ordered(hold, 'Lost("boss_left_before_wipe"); return;', "wipeBy = fell ?", "wiped = true;")
         self.assertEqual(self.number("SupremacyChannel"), 86930)
         hook = self.method("ModifySpellDamageTaken")
         self.assertIn("V::Supremacy", hook)
