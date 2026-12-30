@@ -224,6 +224,29 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcFirstStepListenerScript : publi
 add_executable(brc_defense_wiring_test BrcDefenseWiring.cpp)
 target_include_directories(brc_defense_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 
+# Patch 0116: the healer hits Rom'ogg's chain while nobody attacks the group. The chain and the healer's guard are
+# patch 0098's, extracted above.
+add_executable(brc_chain_healer_test BrcChainHealer.cpp)
+target_include_directories(brc_chain_healer_test PRIVATE "${brc}")
+set(brc_chain_healer "${brc}/BRCChainHealer.cpp")
+extract_method("${brc_chain_healer}" "struct ChainHealerView" BrcChainHealerView)
+extract_method("${brc_chain_healer}" "ChainHealerView ViewOf(Player*" BrcChainHealerViewOf)
+extract_method("${brc_chain_healer}" "bool BrcChainHealerTrigger::IsActive()" BrcChainHealerTrigger)
+extract_method("${brc_chain_healer}" "bool BrcChainHealerAction::Execute(Event /*event*/)" BrcChainHealerExecute)
+extract_method("${brc_chain_healer}" "void CutChainHealers(Player*" BrcCutChainHealers)
+extract_method("${brc_chain_healer}" "void ChainHealerCast(Player*" BrcChainHealerCast)
+extract_method("${brc_chain_healer}" "void LogChainHealers(Creature*" BrcLogChainHealers)
+extract_method("${brc_chain_healer}" "class BrcChainHealerSpellListenerScript : public AllSpellScript"
+    BrcChainHealerSpellListener)
+extract_method("${brc_chain_healer}" "class BrcChainHealerDamageListenerScript : public UnitScript"
+    BrcChainHealerDamageListener)
+# The blow's spell by the source's own number: the test has its own to compare.
+file(READ "${brc_chain_healer}" chain_healer_text)
+string(REGEX MATCH "constexpr uint32 SKULLCRACKER_LANDS = [0-9]+" skullcracker_lands "${chain_healer_text}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BrcChainHealerBlow.inc" "${skullcracker_lands};\n")
+add_executable(brc_chain_healer_wiring_test BrcChainHealerWiring.cpp)
+target_include_directories(brc_chain_healer_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+
 add_executable(brc_beam_turns_test BrcBeamTurns.cpp)
 target_include_directories(brc_beam_turns_test PRIVATE "${brc}")
 extract_method("${brc}/BRCTriggers.cpp" "bool FreeSpot(Player* bot, BrcRules::Point wanted, float z, Position& to)"
@@ -967,6 +990,10 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcB
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerDefenses\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerDefenses = 1\n")
+# And patch 0116's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcChainHealer = sConfigMgr->GetOption<bool>(\"Playerbots.BrcChainHealer\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
 enable_testing()
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
@@ -983,6 +1010,8 @@ add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
 add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
 add_test(NAME brc_chain_burst_test COMMAND brc_chain_burst_test)
+add_test(NAME brc_chain_healer_test COMMAND brc_chain_healer_test)
+add_test(NAME brc_chain_healer_wiring_test COMMAND brc_chain_healer_wiring_test)
 add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
 add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
 add_test(NAME brc_defenses_test COMMAND brc_defenses_test)
