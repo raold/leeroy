@@ -465,13 +465,119 @@ class BrcObserverWiringTest(unittest.TestCase):
 
     def test_the_stimulus_writes_its_line_beside_each_failure_of_what_it_tests(self):
         """Rule B: every way the wiped boss, the puppy or the restarted instance can let the test down goes through
-        FailTested, which asks the Lib whether the failing line is due."""
-        fail = method_body(STIMULUS, "FailTested")
-        self.assertIn("S::FailureWritesLine(", fail)
-        self.assertLess(fail.index("Line("), fail.index("Fail("))
+        FailTested, and every ending asks the Lib whether the failing line is due."""
+        self.assertIn("Fail(why, true);", method_body(STIMULUS, "FailTested"))
+        fail = re.search(r"^    void Fail\(std::string_view why, bool tested = false\)$.*?^    \}$", STIMULUS,
+                         re.M | re.S)
+        self.assertIsNotNone(fail, "no Fail that knows a tested failure")
+        self.assertIn("bool const begun = S::TestBegun(start.kind, wiped, watch.Pulls());", fail[0])
+        self.assertIn("if (S::EndingWritesLine(start.kind, tested && begun, !watch.BeautyOut(), locked, why)) "
+                      "Line(puppy ? Dojo::Brc::FormatPuppyStim(watch.BeautyOut(), watch.Pulls()) "
+                      ": Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls));", words(fail[0]))
+        self.assertLess(fail[0].index("Line("), fail[0].index('Phase("cleanup")'))
         for step in ("Staged", "Pull", "Return", "PullPuppy", "PuppyHome"):
             with self.subTest(step=step):
                 self.assertNotRegex(method_body(STIMULUS, step), r"(?<!Tested)\bFail\(")
+
+    def test_every_ending_looks_for_beauty_before_it_decides_on_the_line(self):
+        """C8 fails on Beauty in, so a timeout, an abort or a death must not end as no data once she was seen."""
+        fail = re.search(r"^    void Fail\(std::string_view why.*?^    \}$", STIMULUS, re.M | re.S)[0]
+        self.assertIn("LookForBeauty();", fail)
+        self.assertLess(fail.index("LookForBeauty();"), fail.index("S::EndingWritesLine("))
+        look = method_body(STIMULUS, "LookForBeauty")
+        # before the first pull she tests nothing
+        self.assertRegex(look, r"start\.kind != S::Kind::Puppy \|\| pull == 0")
+        self.assertIn("!player->IsInWorld()", look)  # an abort or a timeout may come while he is on his way
+        self.assertIn("map->GetId() == L::MapId && map->GetInstanceId() == instance", look)
+        self.assertIn("watch.SawBeauty(BeautyIn(map));", look)
+        self.assertIn("bool BeautyIn(Map* map) { Creature* beauty = BossCreature(map, Boss::Beauty); "
+                      "return beauty && (beauty->IsInCombat() || Engaged(beauty, map, Boss::Beauty)); }",
+                      words(STIMULUS))
+        # nothing ends S4 but Fail and the line at the end of the watch
+        for step in ("Spot", "Quiet", "PullPuppy", "PuppyHome"):
+            with self.subTest(step=step):
+                self.assertNotIn('Phase("cleanup")', method_body(STIMULUS, step))
+        watch = method_body(STIMULUS, "PuppyWatch")
+        self.assertLess(watch.index("FormatPuppyStim("), watch.index('Phase("cleanup")'))
+        self.assertEqual(STIMULUS.count("failure = std::string(why);"), 1)
+
+    def test_the_watch_after_the_second_pull_needs_a_living_fixture(self):
+        """Beauty has nobody to join against once he is dead, so a watch over his corpse read as C8 passed."""
+        watch = words(method_body(STIMULUS, "PuppyWatch"))
+        self.assertIn("{ watch.SawBeauty(BeautyIn(map)); if (!player->IsAlive()) { "
+                      "Dojo::Dungeon::FixtureDeath const death = Death(); "
+                      "if (death.by == S::BeautyEntry) watch.SawBeauty(true); "
+                      "Fail(Dojo::Dungeon::FixtureDied(death)); return; } "
+                      "player->SetFullHealth(); if (phaseMs < WatchMs) return; Line(", watch)
+
+    def test_obsidius_read_as_locked_is_kept_for_every_later_ending(self):
+        """G8 fails on that reading, so a stranger's kill or a timeout in the pull after it must not end as no data."""
+        staged = words(method_body(STIMULUS, "Staged"))
+        self.assertIn("attackable = obsidius->IsAlive() && player->IsValidAttackTarget(obsidius); "
+                      'facts["attackable" + when] = attackable; '
+                      "locked = S::TestBegun(start.kind, wiped, pull) && !attackable; "
+                      'Phase("pull");', staged)
+        # a reading of the stimulus before must not fail this one
+        start = STIMULUS[STIMULUS.index("    std::string Start(std::string const& args)"):]
+        self.assertRegex(start[:start.index('Phase("login");')], r"cleanup = [\w =]*\blocked = [\w =]*false;")
+        self.assertEqual(len(re.findall(r"\blocked = ", STIMULUS)), 4)  # its default, Start, Staged and Stage
+
+    def test_wardens_back_after_a_restart_fail_it_without_a_staging_spot_too(self):
+        stage = words(method_body(STIMULUS, "Stage"))
+        self.assertIn("if (!chosen) { uint32 const wardens = LivingWardens(obsidius); "
+                      'facts["wardens_alive"] = wardens; '
+                      "locked = S::NoSpotReadsLocked(start.kind, wardens, obsidius->IsAlive()); "
+                      'Fail("no_stage_spot"); return; }', stage)
+        self.assertLess(stage.index("LoadWardens(map);"), stage.index("LivingWardens("))
+        self.assertNotIn("IsImmuneToPC", stage)  # from the entrance he always reads as immune
+
+    def test_a_dead_fixture_is_read_by_its_killer_before_the_boss_is_asked(self):
+        """A dead fixture gets no answer from a boss or a puppy, which wrote a failing line for a fault of the setup."""
+        for step in ("Staged", "Pull", "Quiet", "PullPuppy"):
+            with self.subTest(step=step):
+                first = method_body(STIMULUS, step).split("{\n", 1)[1]
+                self.assertTrue(first.startswith("        if (FixtureLost(player, map))\n            return;\n"))
+        lost = re.search(r"^    bool FixtureLost\(.*?^    \}$", STIMULUS, re.M | re.S)
+        self.assertIsNotNone(lost, "no FixtureLost")
+        alive, dead = lost[0].split("            return false;\n        }\n")
+        self.assertIn("if (player->IsAlive())", alive)
+        self.assertIn("player->SetFullHealth();", alive)  # it raises nobody, so only the living are healed
+        self.assertIn("LookForBeauty();", dead)
+        self.assertIn("bool const tested = S::TestBegun(start.kind, wiped, pull);", dead)
+        self.assertIn("S::ReadDeath(start.kind, tested, open, !watch.BeautyOut(), death)", dead)
+        self.assertLess(dead.index("LookForBeauty();"), dead.index("S::ReadDeath("))
+        # Obsidius is read at the death in every phase, and this round's reading is no longer overwritten
+        self.assertIn('open = S::AttackableAtDeath(state != "staged", attackable, now);', dead)
+        self.assertRegex(dead, r"now = !obsidius \|\| \(obsidius->IsAlive\(\) && !obsidius->IsImmuneToPC\(\)\);")
+        self.assertNotRegex(dead, r"\battackable = ")
+        self.assertRegex(dead, r"case S::DeathReads::Nothing:\s+Fail\(Dojo::Dungeon::FixtureDied\(death\)\);")
+        self.assertRegex(dead, r"case S::DeathReads::Fought:\s+if \(!tested\) \{ Wiped\(\); break; \}")
+        # each case ends in its own phase: a second line of both 0, or a pull counted at each tick, would stay
+        self.assertIn('Line(Dojo::Brc::FormatWipeStim(restart, state == "staged" || attackable, true, forcedPulls)); '
+                      'Phase("cleanup"); break; case S::DeathReads::Locked: '
+                      'Line(Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls)); Phase("cleanup"); break;',
+                      words(dead))
+        # Beauty may have left since her kill, so the kill itself says that she was in; Fail then writes the line
+        self.assertRegex(dead, r"case S::DeathReads::BeautyCame:\s+watch\.SawBeauty\(true\);\s+"
+                               r"Fail\(Dojo::Dungeon::FixtureDied\(death\)\);\s+break;")
+        self.assertIn('case S::DeathReads::Answered: watch.Pulled(true); '
+                      'facts["pull" + std::to_string(watch.Pulls()) + "_answered"] = true; '
+                      'Phase(watch.Pulls() == 1 ? "puppy_home" : "puppy_watch"); break;', words(dead))
+        self.assertIn("{ wiped = true; gone = back = false; ", words(method_body(STIMULUS, "Wiped")))
+        for step in ("Engage", "Kill"):  # S3
+            with self.subTest(step=step):
+                body = words(method_body(STIMULUS, step))
+                died = "if (!player->IsAlive()) { Fail(Dojo::Dungeon::FixtureDied(Death())); return; }"
+                self.assertIn(died, body)
+                self.assertLess(body.index(died), body.index("player->SetFullHealth();"))
+
+    def test_the_fixture_is_watched_from_the_login_to_the_end_and_anew_after_a_wipe(self):
+        for step in ("Login", "Raise"):
+            with self.subTest(step=step):
+                self.assertIn("Dojo::WatchFixture(player->GetGUID());", method_body(STIMULUS, step))
+        for step in ("Cleanup", "PrepDone"):
+            with self.subTest(step=step):
+                self.assertIn("Dojo::WatchFixture(ObjectGuid::Empty);", method_body(STIMULUS, step))
 
     def test_the_wipe_line_counts_the_forced_pulls(self):
         self.assertRegex(method_body(STIMULUS, "Pull"), r"\+\+forcedPulls")
