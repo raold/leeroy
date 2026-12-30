@@ -161,6 +161,12 @@ private:
         uint64_t damage = 0;
         uint32_t hitMax = 0;
     };
+    struct Pace
+    {
+        uint32_t seconds = 0;
+        uint32_t moving = 0;
+        uint32_t idle = 0;
+    };
     struct Pull
     {
         uint64_t since = 0;
@@ -170,6 +176,10 @@ private:
         std::map<uint64_t, Beast> beasts;  // the living
         uint32_t beastsSeen = 0;
         std::map<uint64_t, uint32_t> blightS;
+        std::map<std::tuple<OzumatPhase, uint64_t, uint32_t>, Tally> dealt;
+        std::map<uint64_t, Pace> pace;
+        std::set<uint64_t> acted;            // since the last reading
+        std::optional<uint64_t> sappersMs;   // when the living ones' health was last written, or first read
     };
     struct Note
     {
@@ -177,6 +187,7 @@ private:
         uint32_t spell = 0;
         uint64_t atMs = 0;
     };
+    static void Count(Tally& tally, uint32_t damage, uint32_t health);
     std::vector<std::string> End(uint64_t nowMs);
 
     uint32_t instance;

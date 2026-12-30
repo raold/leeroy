@@ -2004,20 +2004,28 @@ A mob that is already fighting gives no second `join`; one that left and comes b
 get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
 (Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
 
-Four more lines say what Ozumat's fight did to the party, in a lost pull as in a won one. No judge reads them. Each
-begins `instance= pull=`; `ms` is into the pull, which begins and ends with the reading, one a second, that finds it on
-or over.
+Six more lines say what Ozumat's fight did to the party, in a lost pull as in a won one, and one what is left of the
+hall before Ghur'sha. No judge reads them, and they have hooks of their own (`DojoTottWatch.cpp`). Each begins
+`instance= pull=`; `ms` is into the pull, which begins and ends with the reading, one a second, that finds it on or over.
 
 - `dojo_tott_hurt phase= player= from= spell= hits= damage= hit_max=`, as the pull ends: what one member took from one
   source in one phase (2 from Ozumat's arrival, 3 once he can be attacked). `from` is the attacker's creature entry, 0
   for a player or nobody. `spell=0` is melee, `na` damage the core named no spell for. `damage` is the health it cost,
   so a killing blow counts up to the health left; `hit_max` is the hardest hit in full.
-- `dojo_tott_sapper sapper= event= pct= ms=`: a Faceless Sapper `died`, as it comes; or, as the pull ends, was still
-  `alive`, with its last health.
+- `dojo_tott_dealt phase= player= to= hits= damage= hit_max=`, as the pull ends: the same for what a member, pets and
+  totems included, dealt to one kind of creature, by its entry.
+- `dojo_tott_pace player= s= moving= idle=`, as the pull ends: of the `s` readings, one a second, that found that member
+  alive in phase 2, those on the move and those with no swing and no cast of their own since the reading before. A tick
+  of an earlier spell, a proc and a pet's swing count as nothing done.
+- `dojo_tott_sapper sapper= event= pct= ms=`: a Faceless Sapper `died`, as it comes; or a living one's health, `alive`,
+  every 10 s and as the pull ends.
 - `dojo_tott_beast beast= event= after= alive= ms=`: a Blight Beast `comes`, `turns` to somebody else, `died`, or is
   `gone` without dying. `after` is the player it is after, `alive` the Beasts alive then. Those that go with the pull
   give no line.
 - `dojo_tott_puddle player= s=`, as the pull ends: the seconds that member stood in a phase 2 Blight of Ozumat.
+- `dojo_tott_hall alive= dead= absent= living=`, as Ghur'sha's pull begins: the hall's ten mobs before him, with the
+  living ones' spawn ids. `absent` ones are not in the world, as where the map is not loaded, and so not known to be
+  dead: the hall is cleared only with `dead=10 absent=0`.
 
 ### Throne of the Tides gate: the stimuli
 

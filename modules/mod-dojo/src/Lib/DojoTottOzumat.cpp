@@ -11,6 +11,8 @@ namespace Dojo::Tott
 {
 namespace
 {
+constexpr uint64_t SappersEveryMs = 10000;
+
 uint64_t Into(uint64_t since, uint64_t nowMs) { return nowMs >= since ? nowMs - since : 0; }
 
 std::string Start(char const* tag, uint32_t instance, uint32_t pull)
@@ -33,9 +35,20 @@ std::string FormatHurt(HurtLine const& line)
            " damage=" + std::to_string(line.damage) + " hit_max=" + std::to_string(line.hitMax);
 }
 
-std::string FormatDealt(DealtLine const& /*line*/) { return {}; }
+std::string FormatDealt(DealtLine const& line)
+{
+    return Start("dealt", line.instance, line.pull) + " phase=" + std::to_string(static_cast<uint32_t>(line.phase)) +
+           " player=" + std::to_string(line.player) + " to=" + std::to_string(line.to) +
+           " hits=" + std::to_string(line.hits) + " damage=" + std::to_string(line.damage) +
+           " hit_max=" + std::to_string(line.hitMax);
+}
 
-std::string FormatPace(PaceLine const& /*line*/) { return {}; }
+std::string FormatPace(PaceLine const& line)
+{
+    return Start("pace", line.instance, line.pull) + " player=" + std::to_string(line.player) +
+           " s=" + std::to_string(line.seconds) + " moving=" + std::to_string(line.moving) +
+           " idle=" + std::to_string(line.idle);
+}
 
 std::string FormatSapper(SapperLine const& line)
 {
@@ -79,9 +92,26 @@ std::vector<std::string> OzumatWatch::Read(bool fighting, OzumatNow const& now, 
     }
     for (uint64_t const player : now.inBlight)
         ++pull.blightS[player];
+    if (pull.phase == OzumatPhase::Two)
+        for (auto const& [player, member] : now.members)
+        {
+            Pace& pace = pull.pace[player];
+            ++pace.seconds;
+            pace.moving += member.moving ? 1 : 0;
+            pace.idle += (member.casting || pull.acted.count(player)) ? 0 : 1;
+        }
+    pull.acted.clear();
 
     std::vector<std::string> lines;
     uint64_t const ms = Into(pull.since, nowMs);
+    if (!pull.sappersMs && !now.sappers.empty())
+        pull.sappersMs = nowMs;
+    else if (pull.sappersMs && Into(*pull.sappersMs, nowMs) >= SappersEveryMs)
+    {
+        pull.sappersMs = nowMs;
+        for (auto const& [guid, pct] : now.sappers)
+            lines.push_back(FormatSapper({ instance, pulls, pull.sappers[guid].number, false, pct, ms }));
+    }
     for (auto it = pull.beasts.begin(); it != pull.beasts.end();)
     {
         if (now.beasts.count(it->first))
@@ -135,15 +165,20 @@ void OzumatWatch::Hurt(uint64_t player, uint64_t attacker, uint32_t from, uint32
     }
     if (!damage)
         return;
-    Tally& tally = open->hurt[{ open->phase, player, from, spell }];
-    ++tally.hits;
-    tally.damage += std::min(damage, health);
-    tally.hitMax = std::max(tally.hitMax, damage);
+    Count(open->hurt[{ open->phase, player, from, spell }], damage, health);
 }
 
-void OzumatWatch::Dealt(uint64_t /*player*/, uint32_t /*to*/, uint32_t /*damage*/, uint32_t /*health*/) { }
+void OzumatWatch::Dealt(uint64_t player, uint32_t to, uint32_t damage, uint32_t health)
+{
+    if (open && damage)
+        Count(open->dealt[{ open->phase, player, to }], damage, health);
+}
 
-void OzumatWatch::Acted(uint64_t /*player*/) { }
+void OzumatWatch::Acted(uint64_t player)
+{
+    if (open)
+        open->acted.insert(player);
+}
 
 std::vector<std::string> OzumatWatch::Died(uint64_t guid, uint32_t entry, uint64_t nowMs)
 {
@@ -172,6 +207,13 @@ std::vector<std::string> OzumatWatch::Died(uint64_t guid, uint32_t entry, uint64
                            static_cast<uint32_t>(pull.beasts.size()), ms }) };
 }
 
+void OzumatWatch::Count(Tally& tally, uint32_t damage, uint32_t health)
+{
+    ++tally.hits;
+    tally.damage += std::min(damage, health);
+    tally.hitMax = std::max(tally.hitMax, damage);
+}
+
 std::vector<std::string> OzumatWatch::Close(uint64_t nowMs) { return End(nowMs); }
 
 std::vector<std::string> OzumatWatch::End(uint64_t nowMs)
@@ -185,6 +227,13 @@ std::vector<std::string> OzumatWatch::End(uint64_t nowMs)
         lines.push_back(FormatHurt({ instance, pulls, phase, player, from, spell, tally.hits, tally.damage,
                                      tally.hitMax }));
     }
+    for (auto const& [target, tally] : open->dealt)
+    {
+        auto const& [phase, player, to] = target;
+        lines.push_back(FormatDealt({ instance, pulls, phase, player, to, tally.hits, tally.damage, tally.hitMax }));
+    }
+    for (auto const& [player, pace] : open->pace)
+        lines.push_back(FormatPace({ instance, pulls, player, pace.seconds, pace.moving, pace.idle }));
     for (auto const& [player, seconds] : open->blightS)
         lines.push_back(FormatPuddle(instance, pulls, player, seconds));
     for (auto const& entry : open->sappers)
