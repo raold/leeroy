@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc_diag, cli, sets
+from leeroy_dojo.realm import brc_diag, cli, gear, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
 
@@ -155,8 +155,8 @@ def without(lines, *tags):
 
 
 def record(plan="tp-1", instance=77, seed=1, **fields):
-    return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, compSeed=seed,
-                   bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
+    return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, gearQuality=4,
+                   compSeed=seed, bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
                    failReason="party wiped on him",
                    statusTimeline=[dict(t=1, state="moving"), dict(t=9, state="resting", detail="Waiting.")]),
             **fields}
@@ -610,6 +610,19 @@ class ReadTest(unittest.TestCase):
             with self.subTest(logged=logged):
                 lines = [made(CHAIN, cut_by=logged), *without(pull_lines("romogg", 77), "dojo_brc_chain")]
                 self.assertEqual([c["cut_by"] for c in read("romogg", lines).shown.get("chains", [])], [want])
+
+    def test_the_chain_window_s_lines_change_no_reading_and_tell_of_no_pull(self):
+        """PM, 2026-12-25: nobody reads them. A line with his name in a boss field would count as one of his fight's."""
+        window = ["dojo_brc_window instance=77 pull=1 ms=33500 chains=1 casting=1 camp_yd=27.13 "
+                  "m=1003/d/14.40/230.50/912.25/190.00/0/1/8/0/54785/boss/250",
+                  "dojo_brc_spill instance=77 pull=1 chain=1 ms=8400 total=5200 early=2100 pets=0 "
+                  "by=1003/d/0/dot:47843/5200/2100"]
+        self.assertEqual(brc_diag._of_his_pulls(window, "romogg"), [])
+        for result, rec in (("kill", KILLED), ("wipe", record())):
+            with self.subTest(result=result):
+                plain = pull_lines("romogg", 77, result)
+                among = [line for one in plain for line in (one, *window)]
+                self.assertEqual(read("romogg", among, rec), read("romogg", plain, rec))
 
     def test_only_lines_with_the_run_s_instance_are_read(self):
         others = [line for i in (7, 770) for line in pull_lines("karsh", i, "wipe")]
@@ -1383,6 +1396,23 @@ class NearTest(unittest.TestCase):
                           ("1003", "d", 50.0, 7.0, 18.0)])
         self.assertEqual(brc_diag.members(EMPTY_STATE.split(" m=")[1]), [])
 
+    def test_a_state_line_reads_with_and_without_the_later_fields(self):
+        """PM, 2026-12-25: a target is its entry now, where older logs say "trash", and `xy` and `zealots` are fields of
+        their own: a ninth part in `m` would make every line of the build unreadable to an older driver."""
+        fixture = Path(__file__).resolve().parents[2] / "modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl"
+        cases = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
+        lines = [c["line"] for c in cases if c["kind"] == "state"]
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(all(" xy=" in line for line in lines))
+        read = brc_diag.states(lines, "romogg", 2) + brc_diag.states(lines, "corla", 1)
+        self.assertEqual([[m["on"] for m in s["members"]] for s in read],
+                         [["chain", "none", "39980"], ["50284", "none"]])
+        self.assertEqual([s["trash"] for s in read], [{39978: 2, 39980: 1}, {39990: 1}])
+        old, = brc_diag.states([STATE], "romogg", 2)
+        self.assertEqual([m["on"] for m in old["members"]], ["chain", "none", "trash"])
+        drop = [{k: v for k, v in m.items() if k != "on"} for m in old["members"]]
+        self.assertEqual(drop, [{k: v for k, v in m.items() if k != "on"} for m in read[0]["members"]])
+
     def test_all_near_at_some_moment(self):
         self.assertIs(self.near((0, party(m5="100.00/50.00/140.00")), (5000, party())), True)
         self.assertIs(self.near((0, party(yd=100.0))), True)
@@ -1698,6 +1728,7 @@ class SessionTest(unittest.TestCase):
         self.stuck = False  # the world does not stop
         self.owner, self.asked = [], 0  # the live realm's answers, in order: None (offline) once they run out
         self.pool = {c: 3 for c in sets.CLASSES}
+        self.wear = {}  # a plan's (average, lowest member); else what real groups wear
         self.clock, self.realm = Clock(), FakeRealm(self)
         self.clock.on_sleep = self.realm.tick
         for target, name, stub in (
@@ -1708,7 +1739,7 @@ class SessionTest(unittest.TestCase):
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
-                (sets, "missing_rows", lambda *_: {})):
+                (sets, "missing_rows", lambda *_: {}), (gear, "worn", self.worn)):
             patch.object(target, name, side_effect=stub).start()
         patch.object(sets, "time", self.clock).start()
         patch.object(brc_diag, "time", self.clock).start()
@@ -1732,6 +1763,10 @@ class SessionTest(unittest.TestCase):
         if self.running:
             self.log("Errors.log", "Server shutdown in 1 second(s).")
         self.running = False
+
+    def worn(self, layout, record, cap):
+        average, lowest = self.wear.get(record["planId"], (238.0, 236.0))
+        return dict(average=average, lowest=lowest, looted=0, above=0, members=[])
 
     def owner_offline(self, layout, log=print, label=None):
         self.asked += 1
@@ -1804,7 +1839,8 @@ class SessionTest(unittest.TestCase):
         five = range(1, 6)
         self.assertEqual(self.ran(), [("brc", s) for s in five] + [("brc-karsh", 1)]
                          + [(f"brc-{b}", s) for b in ("corla", "karsh", "beauty", "obsidius") for s in five])
-        self.assertEqual(self.realm.sent[0], ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 seed=1")
+        self.assertEqual(self.realm.sent[0],
+                         ".dc test plan start brc total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=1")
         self.assertEqual((self.starts, report["finished"], report["left"], report["sets_wait"]), (1, True, [], "no"))
         self.assertEqual((report.get("open"), self.realm.overlaps), ([], []))  # each plan's END before the next start
         self.assertEqual(self.boss(report, "karsh")["kills"], 5)  # the follower's run is outside the tries
@@ -2456,7 +2492,7 @@ class SessionTest(unittest.TestCase):
             if self.realm.follow == "waiting" and "Something" not in (self.logs / "Errors.log").read_text("utf-8"):
                 self.log("Errors.log", "Something nobody has read")
             self.realm.tick()
-        start = ".dc test plan start brc-obsidius total=1 concurrent=1 level=82 ilvl=245 seed=4"
+        start = ".dc test plan start brc-obsidius total=1 concurrent=1 level=82 ilvl=245 quality=epic seed=4"
         left = "Obsidius, kills 3 of 3 real pulls so far: no try at seeds 4, 5"
         for name, change, said, resumed in (
                 ("an error", dict(lost={start: 1}), ("the session stopped on an error: ", left), "no"),
@@ -2594,6 +2630,33 @@ class SessionTest(unittest.TestCase):
         out = self.killed(lambda: self.realm.plans.get("tp-2", {}).get("over"), only=("karsh",))
         self.assertEqual(self.verdicts(self.diag(resume=out, only=("karsh",)), "karsh"), ["kill"] * 5)
         self.assertEqual([s for _, s in self.ran()], [1, 2, 3, 4, 5])
+
+    def test_a_group_dressed_otherwise_stops_the_diagnosis_as_a_harness_fault(self):
+        """PM 2026-12-25: every group until then wore blue gear, item level 196."""
+        self.wear = {"tp-2": (196.0, 193.0)}
+        report = self.diag(only=("karsh",))
+        self.assertIn("average 196.0, more than 15 below the 245", report.get("error", ""))
+        self.assertEqual([s for _, s in self.ran()], [1, 2])
+        self.assertEqual(self.verdicts(report, "karsh"), ["kill", "harness fault, to look at"])
+        shown = self.boss(report, "karsh")["tries"][1]
+        self.assertRegex(str(shown.get("harness")), "average 196.0")
+        self.assertEqual(shown["result"], "kill")  # ruled out whatever its end, which the report names
+
+    def test_every_try_keeps_what_its_group_wore(self):
+        self.wear = {"tp-2": (240.0, 233.0)}
+        report = self.diag(only=("karsh",))
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r.get("gear") or {}).get("average") for r in state["runs"]],
+                         [238.0, 240.0, 238.0, 238.0, 238.0])
+
+    def test_a_diagnosis_begun_in_blue_gear_takes_no_new_try_and_is_still_read(self):
+        out = Path(self.diag(only=("karsh",))["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        state.pop("quality", None)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.verdicts(brc_diag.reread(out), "karsh"), ["kill"] * 5)
+        with self.assertRaisesRegex(LayoutError, "quality"):
+            self.diag(resume=out)
 
     def test_a_resume_refuses_another_build_another_cap_and_another_kind_of_run(self):
         report = self.diag(only=("karsh",))

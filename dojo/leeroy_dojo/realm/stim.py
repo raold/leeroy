@@ -10,6 +10,7 @@ before the next boot overwrites them. The gates are judged from the stimuli's li
 written. A dojo world without the dungeon's content (its install_cata.py --sql-out files' rows) is refused before the
 fixture or a boot, where it would otherwise fail at the first stimulus."""
 
+import contextlib
 import hashlib
 import json
 import re
@@ -247,6 +248,16 @@ def run_stimulus(client, name, arg, out, cases, log, d, seconds=None, guard=None
     return case
 
 
+def save_progress(out, report):
+    """What a run killed before its report leaves of it: its build and its finished stimuli, whose failing lines count
+    (sets.py). report.json comes at the end only: the machine's guard takes it for the end of the run."""
+    written = out / "progress.json.tmp"
+    with contextlib.suppress(OSError):  # a file another process holds open costs no run
+        written.write_text(json.dumps({key: report[key] for key in ("kind", "source", "stimuli")}, indent=2) + "\n",
+                           encoding="utf-8")
+        written.replace(out / "progress.json")
+
+
 def prepared_instance(case):
     """The instance a session's last stimulus left the fixture saved in. One that failed reports the instance it
     entered, but its cleanup unbound the fixture from it."""
@@ -411,6 +422,7 @@ def run(layout, d, log=print):
     report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, preflight=preflight,
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
                   native_logs={}, scope=d.scope)
+    save_progress(out, report)
     booted = []  # (session, boot time) of each boot whose native logs are not kept yet
     begun = []  # (session, the stimuli before it) of every boot
 
@@ -452,9 +464,11 @@ def run(layout, d, log=print):
                         case["void"] = why
                         label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
                         raise world.WorldError(f"{label}: void, {why}")
+                    save_progress(out, report)
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:
+        save_progress(out, report)  # with the stimulus that ended the run, before the world takes its time to stop
         try:
             if world.running(layout):
                 world.stop(layout, log=log)
