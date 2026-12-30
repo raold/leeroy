@@ -169,9 +169,10 @@ EARLY_LINES = re.compile(
     r"sc_encounter boss=corborus event=\w+ ms=\d+ alive=\d+ deaths=\d+|"
     r"dojo_sc_fight boss=corborus pull=\d+ result=\w+ ms=\d+ tank_loss_pct_s=[\d.]+|"
     r"dojo_sc_loot boss=corborus items=[\d,]* credit=\d+|"
-    r"dojo_sc_reentry boss=corborus victim=\d+ role=\w+ hazard=\w+ out_ms=\d+ move=\w+|"
+    rf"dojo_sc_reentry boss=corborus victim=\d+ role=(?:{'|'.join(ROLES)}) hazard=(?:{'|'.join(HAZARDS)}) "
+    r"out_ms=\d+ move=\w+|"
     r"dojo_sc_intro intro=corborus step=\w+ ms=\d+ progress=\d+|"
-    r"dojo_sc_hit spell=81828 victim=\d+ role=\w+ src=\d+ ms=\d+ pct=[\d.]+ dist=[\d.]+|"
+    rf"dojo_sc_hit spell=81828 victim=\d+ role=(?:{'|'.join(ROLES)}) src=\d+ ms=\d+ pct=[\d.]+ dist=[\d.]+|"
     r"dojo_sc_door entry=\d+ guid=\d+ pull=0 state=open ms=na|dojo_sc_(?:gone|gold|m1) entry=(\d+) "
     r"(?:guid=\d+ ms=-?\d+|summon=[01] copper=\d+ items=[\d,]*|ms=\d+))\s*$")
 EARLY_COUNTS = ("done_mask", "millhouse_gone_10s", "last_group_party_kills")
