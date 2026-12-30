@@ -1,6 +1,6 @@
-From b6ab0d12bd8a21b6b04ac3463d7b8130447214c0 Mon Sep 17 00:00:00 2001
+From f36bbd97d4de65ab34654c01318af28c657f21df Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:10:46 -0500
+Date: Wed, 30 Dec 2026 13:39:58 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Keep Beauty's spread near the tank
 
 Beauty's Magma Spit and Flamebreak want ranged bots and healers 8 yd
@@ -15,10 +15,12 @@ This one action now has a rule of its own.
 - A bot steps away from the nearest member, to 9 yd from it. On the same
   spot each goes to its own side, decided by the GUIDs.
 - If a wall is there, the next of 16 directions. A way that is cut short
-  counts as blocked. With none free it stays, and lower rules go on.
-- Never farther than 28 yd from the tank. With no living tank in sight a
-  damage dealer stays within the healer's range. Whoever is farther out
-  already is not taken farther still.
+  counts as blocked. With none free it stays, and lower rules go on. Where
+  a way ends a little short, the rule has to hold for its end.
+- Never farther than 28 yd from the tank. Whoever is farther out already,
+  or can't see the tank, is not taken farther still. With no living tank a
+  damage dealer stays within the healer's range.
+- A healer that sees the tank goes only where it still sees it.
 - Not into Flamebreak: no nearer than 13 yd to her, or than it is.
 - A healer stays if everyone too close to it is a bot that deals damage
   from range, since those make room.
@@ -28,13 +30,13 @@ Playerbots.BrcBeautySpreadNearTank = 0 brings the old spread back.
 MoveFromGroup itself is unchanged, so nothing moves elsewhere.
 ---
  conf/playerbots.conf.dist            |   5 +
- src/Ai/Dungeon/BRC/BRCActions.cpp    |  23 ++++-
- src/Ai/Dungeon/BRC/BRCBeautySpread.h | 131 +++++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp   |  33 +++++++
+ src/Ai/Dungeon/BRC/BRCActions.cpp    |  29 +++++-
+ src/Ai/Dungeon/BRC/BRCBeautySpread.h | 146 +++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp   |  45 +++++++++
  src/Ai/Dungeon/BRC/BRCTriggers.h     |   5 +
  src/PlayerbotAIConfig.cpp            |   4 +
  src/PlayerbotAIConfig.h              |   1 +
- 7 files changed, 201 insertions(+), 1 deletion(-)
+ 7 files changed, 234 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCBeautySpread.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -54,10 +56,10 @@ index b040e2e0..cefa14d7 100644
  # Default: 1 (enabled)
  Playerbots.AutoAvoidAoe = 1
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 2e08d427..3a03743f 100644
+index 2e08d427..20dd67eb 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
-@@ -173,7 +173,28 @@ bool BrcKarshLavaAction::Execute(Event /*event*/)
+@@ -173,7 +173,34 @@ bool BrcKarshLavaAction::Execute(Event /*event*/)
  
  bool BrcBeautySpreadAction::Execute(Event /*event*/)
  {
@@ -71,16 +73,22 @@ index 2e08d427..3a03743f 100644
 +    // On its way. MoveTo would refuse each of the spots, after a look at the map for every one.
 +    if (IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
 +        return false;
++    BrcRules::SpreadScene const scene = BrcBeautyScene(bot);
 +    int tried = 0;
-+    for (BrcRules::SpreadSpot const& spot : BrcRules::BeautySpots(BrcBeautyScene(bot)))
++    for (BrcRules::SpreadSpot const& spot : BrcRules::BeautySpots(scene))
 +    {
 +        ++tried;
 +        Position to;
++        if (!BrcFreeSpot(bot, spot.at, to))
++            continue;
++        // The way there may end up to a yard short of the spot, so the rule has to hold for its end as well.
++        std::optional<BrcRules::SpreadSpot> const end =
++            BrcRules::BeautySpotAt(scene, { to.GetPositionX(), to.GetPositionY() });
 +        // MoveTo refuses the spot of its last order for 5 s, so a way that didn't work doesn't hold up the next.
-+        if (!BrcFreeSpot(bot, spot.at, to) || !MoveToSpot(to))
++        if (!end || !MoveToSpot(to))
 +            continue;
 +        LOG_INFO("playerbots", "brc_beauty_spread instance={} bot={} to_yd={:.1f} tank_yd={:.1f} tried={}",
-+                 bot->GetInstanceId(), bot->GetGUID().GetCounter(), spot.gap, spot.tankYd, tried);
++                 bot->GetInstanceId(), bot->GetGUID().GetCounter(), end->gap, end->tankYd, tried);
 +        return true;
 +    }
 +    return false;
@@ -89,10 +97,10 @@ index 2e08d427..3a03743f 100644
  bool BrcObsidiusShadowAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCBeautySpread.h b/src/Ai/Dungeon/BRC/BRCBeautySpread.h
 new file mode 100644
-index 00000000..18aedcd0
+index 00000000..104b69ea
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCBeautySpread.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,146 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -110,8 +118,8 @@ index 00000000..18aedcd0
 +
 +#include "BRCRules.h"
 +
-+// Patch 0114: where a ranged bot or a healer steps at Beauty while somebody is too close to it. No game objects here, so
-+// that the tests can run it.
++// Patch 0114: where a ranged bot or a healer steps at Beauty while somebody is too close to it. No game objects here,
++// so that the tests can run it.
 +namespace BrcRules
 +{
 +constexpr float SPREAD_GAP = 8.0f;        // nearer than this is too close
@@ -126,7 +134,7 @@ index 00000000..18aedcd0
 +    Point at;
 +    std::uint64_t guid = 0;
 +    bool heals = false;
-+    bool tank = false;        // a tank, in sight of the bot
++    bool tank = false;
 +    bool goesItself = false;  // a bot that deals damage from range: it makes room, so a healer beside it can stay
 +    bool seen = true;         // by the bot
 +};
@@ -176,10 +184,36 @@ index 00000000..18aedcd0
 +    return toTank + HALF_TURN / 2.0f + 2.0f * HALF_TURN * static_cast<float>(before) / static_cast<float>(together);
 +}
 +
++// What the bot has from standing there, or none where it must not go: every place it goes to opens the gap, and none is
++// farther than 28 yd from the tank, or for a damage dealer without a living tank out of the healer's range, nor within
++// Flamebreak. A bot already past such a limit is not taken farther, nor is one that can't see the tank.
++inline std::optional<SpreadSpot> BeautySpotAt(SpreadScene const& scene, Point at)
++{
++    Point const from = scene.bot.at;
++    auto const anyone = [](SpreadMember const&) { return true; };
++    SpreadMember const* nearest = NearestOf(scene.others, from, anyone);
++    if (!nearest)
++        return std::nullopt;
++    float const gap = Distance(NearestOf(scene.others, at, anyone)->at, at);
++    if (gap <= Distance(nearest->at, from) ||
++        (scene.beauty && Distance(at, *scene.beauty) < (std::min)(FLAMEBREAK_KEEP, Distance(*scene.beauty, from))))
++        return std::nullopt;
++
++    SpreadMember const* tank = NearestOf(scene.others, from, [](SpreadMember const& other) { return other.tank; });
++    SpreadMember const* healer =
++        scene.bot.heals ? nullptr
++                        : NearestOf(scene.others, from, [](SpreadMember const& other) { return other.heals; });
++    if (SpreadMember const* staysNear = tank ? tank : healer)
++    {
++        float const reach = !tank ? scene.healRange : tank->seen ? SPREAD_TANK : 0.0f;
++        if (Distance(at, staysNear->at) > (std::max)(reach, Distance(staysNear->at, from)))
++            return std::nullopt;
++    }
++    return SpreadSpot{ at, gap, tank ? Distance(at, tank->at) : -1.0f };
++}
++
 +// The spots the bot can step to, the best first; none when nobody is too close, or when it stays. Straight away from
-+// the nearest member first, then ever farther to either side. No spot is farther than 28 yd from the tank, or for a
-+// damage dealer with no tank in sight out of the healer's range, nor within Flamebreak. A bot already past such a limit
-+// is not taken farther. Every spot opens the gap: those clear of everyone come first, then the widest.
++// the nearest member first, then ever farther to either side. Those clear of everyone come first, then the widest.
 +inline std::vector<SpreadSpot> BeautySpots(SpreadScene const& scene)
 +{
 +    Point const from = scene.bot.at;
@@ -194,27 +228,16 @@ index 00000000..18aedcd0
 +        return {};
 +
 +    SpreadMember const* tank = NearestOf(scene.others, from, [](SpreadMember const& other) { return other.tank; });
-+    SpreadMember const* healer =
-+        scene.bot.heals ? nullptr
-+                        : NearestOf(scene.others, from, [](SpreadMember const& other) { return other.heals; });
-+    SpreadMember const* staysNear = tank ? tank : healer;
-+    float const most =
-+        staysNear ? (std::max)(tank ? SPREAD_TANK : scene.healRange, Distance(staysNear->at, from)) : 0.0f;
-+    float const least = scene.beauty ? (std::min)(FLAMEBREAK_KEEP, Distance(*scene.beauty, from)) : 0.0f;
-+    float const gapNow = Distance(nearest->at, from);
 +    float const straight = WayFrom(scene, nearest->at, tank ? &tank->at : nullptr);
++    float const step = SPREAD_STEP_TO - Distance(nearest->at, from);
 +
 +    std::vector<SpreadSpot> spots;
 +    for (int way = 0; way < SPREAD_WAYS; ++way)
 +    {
 +        int const aside = way % 2 ? (way + 1) / 2 : -(way / 2);
 +        float const bearing = straight + 2.0f * HALF_TURN * static_cast<float>(aside) / static_cast<float>(SPREAD_WAYS);
-+        Point const at = Around(from, bearing, SPREAD_STEP_TO - gapNow);
-+        float const gap = Distance(NearestOf(scene.others, at, anyone)->at, at);
-+        if (gap <= gapNow || (staysNear && Distance(at, staysNear->at) > most) ||
-+            (scene.beauty && Distance(at, *scene.beauty) < least))
-+            continue;
-+        spots.push_back({ at, gap, tank ? Distance(at, tank->at) : -1.0f });
++        if (std::optional<SpreadSpot> const spot = BeautySpotAt(scene, Around(from, bearing, step)))
++            spots.push_back(*spot);
 +    }
 +    std::vector<SpreadSpot>::iterator const rest = std::stable_partition(
 +        spots.begin(), spots.end(), [](SpreadSpot const& spot) { return spot.gap >= SPREAD_GAP; });
@@ -225,10 +248,10 @@ index 00000000..18aedcd0
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index a8233561..c3afd327 100644
+index a8233561..79852b57 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -447,6 +447,39 @@ bool BrcBeautyCrowded(Player* bot)
+@@ -447,6 +447,51 @@ bool BrcBeautyCrowded(Player* bot)
      return false;
  }
  
@@ -251,10 +274,10 @@ index a8233561..c3afd327 100644
 +        member.at = PointOf(player->GetPosition());
 +        member.guid = player->GetGUID().GetRawValue();
 +        member.heals = PlayerbotAI::IsHeal(player);
-+        bool const tanks = PlayerbotAI::IsTank(player);
-+        member.tank = tanks && bot->IsWithinLOSInMap(player);
++        member.tank = PlayerbotAI::IsTank(player);
++        member.seen = bot->IsWithinLOSInMap(player);
 +        // The same rule moves it. Whether a person makes room is not for a bot to say.
-+        member.goesItself = !tanks && !member.heals && PlayerbotAI::IsRanged(player) && GET_PLAYERBOT_AI(player);
++        member.goesItself = !member.tank && !member.heals && PlayerbotAI::IsRanged(player) && GET_PLAYERBOT_AI(player);
 +        scene.others.push_back(member);
 +    }
 +    return scene;
@@ -262,14 +285,26 @@ index a8233561..c3afd327 100644
 +
 +bool BrcFreeSpot(Player* bot, BrcRules::Point spot, Position& to)
 +{
-+    return FreeSpot(bot, spot, bot->GetPositionZ(), to);
++    if (!FreeSpot(bot, spot, bot->GetPositionZ(), to))
++        return false;
++    // A healer that sees the tank must see it from there, too: no rule of stock's brings a healer back to a member that
++    // it can't see.
++    Group* group = PlayerbotAI::IsHeal(bot) ? bot->GetGroup() : nullptr;
++    for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
++    {
++        Player* tank = ref->GetSource();
++        if (tank && tank->IsAlive() && tank->GetMapId() == bot->GetMapId() && PlayerbotAI::IsTank(tank) &&
++            bot->IsWithinLOSInMap(tank) && !tank->IsWithinLOS(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ()))
++            return false;
++    }
++    return true;
 +}
 +
  Unit* BrcShadowOnBot(Player* bot)
  {
      if (!BrcEngagedBoss(bot, NPC_ASCENDANT_LORD_OBSIDIUS))
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 3fcd921a..ca8d81a6 100644
+index 3fcd921a..be813216 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -8,6 +8,7 @@
@@ -286,7 +321,7 @@ index 3fcd921a..ca8d81a6 100644
  bool BrcBeautyCrowded(Player* bot);
 +// Patch 0114. Beauty: what the choice of its spot looks at.
 +BrcRules::SpreadScene BrcBeautyScene(Player* bot);
-+// Whether the bot can walk there; `to` is the spot made walkable.
++// Whether the bot can walk there, and a healer still sees the tank from it; `to` is the spot made walkable.
 +bool BrcFreeSpot(Player* bot, BrcRules::Point spot, Position& to);
  // Obsidius: a shadow that follows the bot and is close to it.
  Unit* BrcShadowOnBot(Player* bot);

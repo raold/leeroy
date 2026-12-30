@@ -414,6 +414,7 @@ int main()
         pull.hunter.role = Role::Melee;
         pull.warlock.at = { 40.0f, 0.0f, 70.0f };
         pull.tank.corner = 6.0f;
+        pull.warlock.corner = -1000.0f;  // only the tank's sight counts
         check(pull.Decides() && pull.action.orders.back().y <= 6.0f, "round a corner the healer would lose the tank");
         check(!pull.tank.askedAt.empty() && pull.tank.askedAt.back() == 75.0f, "asked at the ground there");
         pull.action = BrcBeautySpreadAction();

@@ -53,11 +53,14 @@ the first it can walk to:
   the order of their GUIDs, so that they don't swap.
 - **A wall there:** the next of 16 directions, ever farther to either side. A way that the map's collision check cuts
   short counts as blocked. With none free the bot stays, and the rules below this one get their turn.
-- **The tank:** no spot farther than 28 yd from it. With no living tank in sight a damage dealer stays within
-  `Playerbots.HealDistance` of the nearest healer. A bot that is farther out already is not taken farther still.
+- **The tank:** no spot farther than 28 yd from it. A bot that is farther out already, or can't see the tank, is not
+  taken farther out than it is. A healer that sees the tank only takes a spot from which it still does, since no rule of
+  stock's brings a healer back to a member it can't see. With no living tank a damage dealer stays within
+  `Playerbots.HealDistance` of the nearest healer.
 - **Beauty:** no spot within 13 yd of her, since Flamebreak (76032) knocks back everyone within 12 yd. The old spread
   never went inward; this one may.
-- **The gap:** every spot opens it. Those with 8 yd to everyone come first, then the widest.
+- **The gap:** every spot opens it. Those with 8 yd to everyone come first, then the widest. The way there may end up to
+  a yard short, so all of these limits are asked again for the place where it ends.
 - **A healer stays** if everyone within 8 yd of it is a bot that deals damage from range: those make room. Beside a
   person, a melee bot, a tank or another healer it goes itself.
 - **On its way** a bot is left alone, and no spot is looked for.
@@ -66,7 +69,7 @@ It says nothing about her fear (Terrifying Roar, 4 s, the tank included) and her
 charge always goes to the farthest player, so the old spread also chose whom she charged.
 
 Each step writes `brc_beauty_spread instance=77 bot=11 to_yd=9.0 tank_yd=23.0 tried=1` to `Playerbots.log`: how far the
-spot is from the nearest member and from the tank (-1.0 with none in sight), and how many spots it took.
+place it ends at is from the nearest member and from the tank (-1.0 with none alive), and how many spots it took.
 `Playerbots.BrcBeautySpreadNearTank = 0` brings the old spread back. `MoveFromGroup` itself is unchanged.
 
 The rule was tried on the places recorded in two dojo fights and in a model, on flat ground. No world has run it yet.
