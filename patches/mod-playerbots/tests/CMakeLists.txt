@@ -323,6 +323,8 @@ target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DI
 # Patch 0119: ... and that it goes up before it rests, by the strategy's own hook into a rest under way.
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
     "bool TottRestsAbove(Player*" TottRestsAbove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottMayClimb(Player*" TottMayClimb)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
     "float TottRestMultiplier::GetValue(" TottRestMultiplier)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
@@ -338,7 +340,7 @@ string(FIND "${update_ai}" "    EndRestEarly();\n    if (!CanUpdateAI())" end_re
 file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h" tott_strategy_header)
 string(FIND "${tott_strategy_header}" "bool MayEndRest() const override { return true; }" tott_may_end_rest)
 file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp" tott_strategy)
-string(FIND "${tott_strategy}" "multipliers.push_back(new TottRestMultiplier(botAI));" tott_rest_multiplier)
+string(FIND "${tott_strategy}" "multipliers.push_back(new TottRestMultiplier(botAI, climb));" tott_rest_multiplier)
 if(end_rest LESS 0 OR tott_may_end_rest LESS 0 OR tott_rest_multiplier LESS 0)
     message(FATAL_ERROR "Throne of the Tides' rest above is not wired: UpdateAI, MayEndRest or TottRestMultiplier")
 endif()

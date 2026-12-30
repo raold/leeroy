@@ -1,6 +1,6 @@
-From 926e6e1fbe38895d668342d3d765f4c0e622c7db Mon Sep 17 00:00:00 2001
+From eaf7cc9311d21377eefc1e9615d388ef11afe37d Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 16:58:14 -0500
+Date: Wed, 30 Dec 2026 17:36:33 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Go up to the leader before resting
 
 R13 sends a bot left below its leader to the elevator, but a bot low on
@@ -15,23 +15,25 @@ two floors for that long.
   with a flag the engine collects as it does for forced targets).
 - As before in combat, while the leader is dead or on the way down, and
   while a hostile creature the bot can see is within 25 yd of its way.
+- It ends by itself: a bot that comes no nearer to the elevator for 10 s
+  rests where it is. The walk itself never says that there is no path.
 ---
- src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 ++++++++
- src/Ai/Dungeon/TOTT/TOTTMultipliers.h   |  9 +++++++++
- src/Ai/Dungeon/TOTT/TOTTRules.h         | 21 +++++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 +++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  2 ++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 21 +++++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  3 +++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 ++++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 12 +++++++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 33 +++++++++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 ++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  6 +++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 26 +++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  6 +++++
  src/Bot/Engine/Engine.cpp               |  2 ++
  src/Bot/Engine/Engine.h                 |  2 ++
- src/Bot/Engine/Strategy/Strategy.h      |  4 ++++
- src/Bot/PlayerbotAI.cpp                 | 20 ++++++++++++++++++++
+ src/Bot/Engine/Strategy/Strategy.h      |  4 +++
+ src/Bot/PlayerbotAI.cpp                 | 20 +++++++++++++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 12 files changed, 100 insertions(+)
+ 12 files changed, 127 insertions(+)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
-index 30318f21..c49d98dc 100644
+index 30318f21..c1afb879 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 @@ -8,6 +8,7 @@
@@ -50,17 +52,17 @@ index 30318f21..c49d98dc 100644
 +{
 +    if (!dynamic_cast<DrinkAction*>(action) && !dynamic_cast<EatAction*>(action))
 +        return 1.0f;
-+    return TottRestsAbove(bot) ? 0.0f : 1.0f;
++    return TottRestsAbove(bot, climb) ? 0.0f : 1.0f;
 +}
 +
  float TottAbsorbMagicMultiplier::GetValue(Action* action)
  {
      CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.h b/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
-index a6c3d98f..a38f9e87 100644
+index a6c3d98f..0cf36306 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
-@@ -25,6 +25,15 @@ public:
+@@ -25,6 +25,18 @@ public:
      float GetValue(Action* action) override;
  };
  
@@ -69,18 +71,21 @@ index a6c3d98f..a38f9e87 100644
 +class TottRestMultiplier : public Multiplier
 +{
 +public:
-+    TottRestMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "tott rest") {}
++    TottRestMultiplier(PlayerbotAI* botAI, TottRules::Climb& climb) : Multiplier(botAI, "tott rest"), climb(climb) {}
 +    float GetValue(Action* action) override;
++
++private:
++    TottRules::Climb& climb;  // the strategy's, which asks as well while the bot sits
 +};
 +
  // No stock move takes a bot back into a hazard or Magma Splash, away from Neptulon in phase 3, or off its way to the
  // elevator.
  class TottPositionMultiplier : public Multiplier
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
-index 065e0bcf..f7dd039f 100644
+index 065e0bcf..b9af8923 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTRules.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
-@@ -81,6 +81,10 @@ constexpr float NEPTULON_RETURN = 15.0f;
+@@ -81,6 +81,13 @@ constexpr float NEPTULON_RETURN = 15.0f;
  constexpr float NEPTULON_FRONT = 8.0f;
  // Farther than this above or below its leader, a bot is on the other floor.
  constexpr float FLOOR_GAP = 60.0f;
@@ -88,10 +93,13 @@ index 065e0bcf..f7dd039f 100644
 +// way to the elevator up is in that way.
 +constexpr float COMES_DOWN = 40.0f;
 +constexpr float WAY_CLEARANCE = 25.0f;
++// A bot that comes no nearer to the elevator up, by this step within this time (in ms), can't get there.
++constexpr float CLIMB_STEP = 2.0f;
++constexpr uint32_t CLIMB_PATIENCE = 10000;
  constexpr float HALF_TURN = 3.14159265f;
  
  struct Point
-@@ -391,6 +395,23 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
+@@ -391,6 +398,32 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
      return Elevator::None;
  }
  
@@ -112,18 +120,27 @@ index 065e0bcf..f7dd039f 100644
 +    return Distance(creature, closest) > WAY_CLEARANCE;
 +}
 +
++// R13: one bot's way up before it rests, which ends by itself. The walk never says that there is no path, so the bot's
++// own distance to the elevator tells. Given up, it stays so for as long as the bot is asked, as it is while it rests.
++class Climb
++{
++public:
++    bool GoesOn(float /*distance*/, uint32_t /*now*/) { return true; }
++    void End() {}
++};
++
  // I4: the bottom of an area trigger box, where the elevator's platform is.
  inline float PlatformZ(float centreZ, float height) { return centreZ - height / 2.0f; }
  
 diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
-index 89bed8a0..01da02f3 100644
+index 89bed8a0..11f7b042 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
 @@ -36,6 +36,7 @@ void CataDungeonTottStrategy::InitMultipliers(std::vector<Multiplier*>& multipli
      multipliers.push_back(new TottForcedTargetMultiplier(botAI));
      multipliers.push_back(new TottAbsorbMagicMultiplier(botAI));
      multipliers.push_back(new TottPositionMultiplier(botAI));
-+    multipliers.push_back(new TottRestMultiplier(botAI));
++    multipliers.push_back(new TottRestMultiplier(botAI, climb));
  }
  
  // Never a target: the hazard stalkers, and Naz'jar while Waterspout shields her (R2).
@@ -134,34 +151,50 @@ index 89bed8a0..01da02f3 100644
 +// R13: a bot that sat down before its leader went up gets up and follows.
 +bool CataDungeonTottStrategy::EndsRest()
 +{
-+    return TottRestsAbove(botAI->GetBot());
++    return TottRestsAbove(botAI->GetBot(), climb);
 +}
 +
  // R8's member only: "invalid target" refuses a charmed teammate. The other rules' targets are creatures it accepts.
  Unit* CataDungeonTottStrategy::GetForcedTarget()
  {
 diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.h b/src/Ai/Dungeon/TOTT/TOTTStrategy.h
-index 8a9e528d..ef96bd0d 100644
+index 8a9e528d..44b3184d 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTStrategy.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.h
-@@ -20,6 +20,8 @@ public:
+@@ -8,6 +8,7 @@
+ #define PLAYERBOTS_TOTTSTRATEGY_H
+ 
+ #include "Strategy.h"
++#include "TOTTRules.h"
+ 
+ class CataDungeonTottStrategy : public Strategy
+ {
+@@ -20,6 +21,11 @@ public:
      void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
      bool HasForcedTarget() const override { return true; }
      Unit* GetForcedTarget() override;
 +    bool MayEndRest() const override { return true; }
 +    bool EndsRest() override;
++
++private:
++    TottRules::Climb climb;
  };
  
  #endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-index bfbc04e1..efef273b 100644
+index bfbc04e1..6ba38b6c 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-@@ -485,6 +485,27 @@ uint32 TottElevatorFor(Player* bot)
+@@ -485,6 +485,32 @@ uint32 TottElevatorFor(Player* bot)
  
  bool TottTakesElevator(Player* bot) { return TottElevatorFor(bot); }
  
-+bool TottRestsAbove(Player* bot)
++bool TottRestsAbove(Player* bot, TottRules::Climb& /*climb*/)
++{
++    return TottMayClimb(bot);
++}
++
++bool TottMayClimb(Player* bot)
 +{
 +    if (bot->IsInCombat() || TottElevatorFor(bot) != AREATRIGGER_TOTT_ELEVATOR_UP)
 +        return false;
@@ -186,16 +219,19 @@ index bfbc04e1..efef273b 100644
  {
      // The floor under the box's centre, the elevator's own platform included; the box reaches below it.
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
-index b7843a8b..d377f2cd 100644
+index b7843a8b..a240107d 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
-@@ -48,6 +48,9 @@ bool TottBackToNeptulon(Player* bot, Position& to);
+@@ -48,6 +48,12 @@ bool TottBackToNeptulon(Player* bot, Position& to);
  // R13: the elevator trigger a bot left on the other floor takes, else 0.
  uint32 TottElevatorFor(Player* bot);
  bool TottTakesElevator(Player* bot);
-+// R13: whether a bot left below its leader goes up before it eats or drinks, so that a rest does not split the group.
-+// Not in combat, not while the leader is dead or on the way down, and not past a hostile creature it can see.
-+bool TottRestsAbove(Player* bot);
++// R13: whether a bot left below its leader may go up tired. Not in combat, not while the leader is dead or on the way
++// down, and not past a hostile creature it can see.
++bool TottMayClimb(Player* bot);
++// R13: whether it goes up before it eats or drinks, so that a rest does not split the group. Not once it has come no
++// nearer to the elevator for a while: then it rests where it is.
++bool TottRestsAbove(Player* bot, TottRules::Climb& climb);
  // R13: where a bot walks to take an elevator trigger: the floor under the box's centre, else the box's bottom.
  Position TottElevatorAim(Player* bot, AreaTrigger const* at);
  // R6: whether the bot has magic under way at Ghur'sha while Absorb Magic is on him. With stop, the bot ends it.

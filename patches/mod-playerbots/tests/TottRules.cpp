@@ -318,6 +318,22 @@ int main()
     check(!ClearOfWay({-215.0f, 830.0f, 258.0f}, platform, platform) &&
               ClearOfWay({-215.0f, 832.0f, 258.0f}, platform, platform),
           "R13: on the platform the way is one spot");
+    // R13: a tired bot's way up ends once it has come no nearer to the elevator, by 2 yd, for 10 s.
+    Climb climb;
+    check(climb.GoesOn(40.0f, 1000) && climb.GoesOn(40.0f, 10999), "R13: it has 10 s to get anywhere");
+    check(!climb.GoesOn(40.0f, 11000), "R13: and no more");
+    check(!climb.GoesOn(39.0f, 15000), "R13: a yard is no way, it may just be pushed about");
+    check(climb.GoesOn(38.0f, 16000), "R13: two are");
+    check(climb.GoesOn(60.0f, 20000) && climb.GoesOn(40.0f, 25000) && !climb.GoesOn(38.0f, 26000),
+          "R13: a way in circles gets nowhere");
+    check(!climb.GoesOn(38.0f, 36000), "R13: given up, it stays so while the bot is asked");
+    check(climb.GoesOn(90.0f, 46001), "R13: asked after more than 10 s it begins anew, from wherever it is");
+    check(!climb.GoesOn(90.0f, 56001), "R13: with 10 s again");
+    climb.End();
+    check(climb.GoesOn(90.0f, 56002), "R13: and it begins anew once something else has ended it");
+    climb.End();
+    check(climb.GoesOn(40.0f, 0xFFFFF000u) && climb.GoesOn(40.0f, 5903) && !climb.GoesOn(40.0f, 5904),
+          "R13: the clock may start over meanwhile");
     // I4: the walk to the elevator aims at the bottom of the trigger box, where the platform is, not its middle.
     check(same(PlatformZ(256.7f, 6.0f), 253.7f), "I4/R13: a box 6 yd high centred at 256.7 stands on 253.7");
     // R14 (a healer heals Neptulon below 60%) is designed only: it is built if gate C4 fails, with its own test.

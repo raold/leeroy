@@ -1,6 +1,7 @@
-// Patch 0119: a bot left below its leader goes up before it eats or drinks. TottRestsAbove, TottRestMultiplier and the
-// strategy's part come from the applied module; the elevator's trigger, the leader and the creatures are game
-// boundaries.
+// Patch 0119: a bot left below its leader goes up before it eats or drinks, for as long as it gets anywhere.
+// TottRestsAbove, TottMayClimb, TottRestMultiplier and the strategy's part come from the applied module; the elevator's
+// trigger, the leader, the creatures and the clock are game boundaries.
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -121,6 +122,10 @@ ObjectMgr objectMgr;
 uint32 elevator = 0;
 uint32 TottElevatorFor(Player* /*bot*/) { return elevator; }
 
+uint32 nowMs = 1000;
+uint32 getMSTime() { return nowMs; }
+
+#include "TottMayClimb.inc"
 #include "TottRestsAbove.inc"
 
 class Action
@@ -136,11 +141,12 @@ class EatAction : public UseItemAction {};
 class TottRestMultiplier
 {
 public:
-    explicit TottRestMultiplier(Player* player) : bot(player) {}
+    TottRestMultiplier(Player* player, TottRules::Climb& climb) : bot(player), climb(climb) {}
     float GetValue(Action* action);
 
 private:
     Player* bot;
+    TottRules::Climb& climb;
 };
 #include "TottRestMultiplier.inc"
 
@@ -149,6 +155,7 @@ class CataDungeonTottStrategy
 public:
     explicit CataDungeonTottStrategy(PlayerbotAI* ai) : botAI(ai) {}
     bool EndsRest();
+    TottRules::Climb climb;
 
 private:
     PlayerbotAI* botAI;
@@ -165,8 +172,8 @@ int main()
     bot.ai = &ai;
     ai.bot = &bot;
     ai.leader = &leader;
-    TottRestMultiplier multiplier(&bot);
     CataDungeonTottStrategy strategy(&ai);
+    TottRestMultiplier multiplier(&bot, strategy.climb);
     DrinkAction drink;
     EatAction eat;
     UseItemAction potion;
@@ -229,6 +236,47 @@ int main()
     check(goesUp(), "R13: nor one that is gone");
     creatures[1].at = {-215.3f, 790.0f, 258.0f};
     check(!goesUp(), "R13: one by the platform is");
+    ai.context.hostile.value.clear();
+
+    // It ends by itself. The milliseconds until the bot rests, asked twice a second for a minute, 0 if it never does;
+    // `step` moves the world on before each question.
+    auto const restsAfter = [&](auto const& step) -> uint32
+    {
+        nowMs += 60000;  // nobody has asked for a while
+        bot.at = {-255.3f, 806.2f, 258.0f};
+        check(goesUp(), "R13: each way up begins as a new one");
+        for (uint32 ms = 500; ms <= 60000; ms += 500)
+        {
+            nowMs += 500;
+            step(ms);
+            if (!goesUp())
+                return ms;
+        }
+        return 0;
+    };
+    check(restsAfter([](uint32) {}) == 10000, "R13: with no path, or held fast, it rests where it is after 10 s");
+    for (uint32 ms = 500; ms <= 30000; ms += 500)
+    {
+        nowMs += 500;
+        check(!goesUp(), "R13: and doesn't get up again while it rests there");
+    }
+    nowMs += 10500;
+    check(goesUp(), "R13: once it has rested, its next way up is a new one");
+    check(restsAfter([&](uint32 ms) { leader.alive = ms < 4000; }) == 4000, "R13: it rests as the leader above dies");
+    leader.alive = true;
+    check(restsAfter(
+              [&](uint32 ms)
+              {
+                  leader.moving = ms >= 4000;
+                  leader.facing = ms >= 4000 ? TottRules::HALF_TURN : 0.0f;
+              }) == 4000,
+          "R13: and as the leader sets out down");
+    leader.moving = false;
+    leader.facing = 0.0f;
+    // A yard a second: 40 s to the platform, whose trigger then doesn't take it up.
+    uint32 const slowly = restsAfter([&](uint32) { bot.at.x = std::min(bot.at.x + 0.5f, -215.3f); });
+    check(slowly > 40000, "R13: however slowly it goes, it goes on as long as it comes nearer");
+    check(slowly <= 50000, "R13: and rests by an elevator that doesn't take it up");
 
     std::cout << "tott rest: ok\n";
     return 0;
