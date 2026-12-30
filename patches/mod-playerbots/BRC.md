@@ -22,6 +22,9 @@ list of units that are no target, playerbots' own pick with it, and "brc leave z
 the spells as the client's data has them. The `patches` workflow builds them all against the patched
 module.
 
+A switch here (`Playerbots.Brc...`) changed in the file takes effect after `.reload config` and then
+`playerbots rndbot reload`: the first only rereads the file. A value that is neither on nor off means off (0117).
+
 ## The fights
 
 | Boss | What the bots do |
