@@ -223,9 +223,7 @@ struct boss_sha_of_doubt : public JadeBossAI
     void Reset() override
     {
         _Reset();
-        figmentsMade = 0;
-        figmentsDead = 0;
-        boundsUp = false;
+        wave.Clear();
         // In Reset rather than at creation only, so an evade, which takes every aura off him, keeps it.
         me->CastSpell(me, SPELL_INVISIBILITY_DETECTION, true);
         Talk(TALK_RESET);
@@ -246,32 +244,36 @@ struct boss_sha_of_doubt : public JadeBossAI
 
     uint32 GetData(uint32 type) const override
     {
-        return type == BOUNDS_GENERATION ? bounds : 0;
+        return type == BOUNDS_GENERATION ? wave.Generation() : 0;
     }
 
     // A figment died: once every figment of this Bounds of Reality is dead, the Sha comes back into reality. One left
     // from an earlier Bounds counts for nothing (M4).
     void SetData(uint32 type, uint32 generation) override
     {
-        if (type != FIGMENT_DIED || !boundsUp || generation != bounds)
+        if (type == FIGMENT_DIED && wave.FigmentDied(generation))
+            EndBounds();
+    }
+
+    // Bounds of Reality is channeled: the core casts it in his next update, after CastSpell has returned.
+    void SpellHit(Unit* caster, SpellInfo const* spellInfo) override
+    {
+        JadeBossAI::SpellHit(caster, spellInfo);
+        if (spellInfo->Id != SPELL_BOUNDS_OF_REALITY || !me->HasAura(SPELL_BOUNDS_OF_REALITY))
             return;
 
-        if (++figmentsDead < figmentsMade)
-            return;
-
-        boundsUp = false;
-        Note(instance, DATA_SHA_OF_DOUBT, "bounds_end", "figments");
-        me->RemoveAurasDueToSpell(SPELL_BOUNDS_OF_REALITY);
+        if (wave.AuraUp())
+            EndBounds();
     }
 
     // I3: Bounds that ran its 30 s out, with figments still alive.
     void OnAuraRemove(AuraApplication* aurApp, AuraRemoveMode mode) override
     {
-        if (!boundsUp || mode != AURA_REMOVE_BY_EXPIRE || aurApp->GetBase()->GetId() != SPELL_BOUNDS_OF_REALITY)
+        if (aurApp->GetBase()->GetId() != SPELL_BOUNDS_OF_REALITY)
             return;
 
-        boundsUp = false;
-        Note(instance, DATA_SHA_OF_DOUBT, "bounds_end", "expiry");
+        if (wave.AuraGone() && mode == AURA_REMOVE_BY_EXPIRE)
+            Note(instance, DATA_SHA_OF_DOUBT, "bounds_end", "expiry");
     }
 
     void KilledUnit(Unit* victim) override
@@ -311,7 +313,12 @@ struct boss_sha_of_doubt : public JadeBossAI
             return;
 
         while (uint32 eventId = events.ExecuteEvent())
+        {
             ExecuteEvent(eventId);
+            // Two events can come due in one update, and the others ask for the Bounds' aura, not up before his next.
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+        }
 
         if (!me->HasAura(SPELL_BOUNDS_OF_REALITY))
             DoMeleeAttackIfReady();
@@ -358,28 +365,29 @@ private:
     void BoundsOfReality()
     {
         Talk(TALK_FIGMENT);
-        me->CastSpell(me, SPELL_BOUNDS_OF_REALITY, true);
-        boundsUp = me->HasAura(SPELL_BOUNDS_OF_REALITY);
-        ++bounds;
-        figmentsDead = 0;
 
         std::vector<Player*> const members = Members(me->GetMap());
         std::vector<bool> alive;
         for (Player* member : members)
             alive.push_back(member->IsAlive());
-        figmentsMade = FigmentCount(alive);
+        wave.Begin(FigmentCount(alive));
+        me->CastSpell(me, SPELL_BOUNDS_OF_REALITY, true);
 
         for (Player* member : members)
             if (member->IsAlive())
                 member->CastSpell(member, SPELL_FIGMENT_OF_DOUBT_2, true);
     }
 
+    void EndBounds()
+    {
+        Note(instance, DATA_SHA_OF_DOUBT, "bounds_end", "figments");
+        me->RemoveAurasDueToSpell(SPELL_BOUNDS_OF_REALITY);
+    }
+
     // C6: at the Sha's death or evade, the figments go, Bounds ends unlogged, and nobody keeps the fight's auras.
     void Cleanup()
     {
-        boundsUp = false;
-        figmentsMade = 0;
-        figmentsDead = 0;
+        wave.Clear();
 
         std::list<Creature*> figments;
         me->GetCreatureListWithEntryInGrid(figments, NPC_FIGMENT_OF_DOUBT, FigmentReach);
@@ -404,11 +412,8 @@ private:
             figment->DespawnOrUnsummon();
     }
 
-    uint32 figmentsMade = 0;
-    uint32 figmentsDead = 0;
-    // M4: the current Bounds' number, never reset, so no figment of an earlier pull's Bounds shares it.
-    uint32 bounds = 0;
-    bool boundsUp = false;
+    // M4: never made anew, so no figment of an earlier pull's Bounds shares a number with this one's.
+    BoundsWave wave;
 };
 
 // A member's doubt: it takes the member's looks (the instance gives them), holds the member as its only target, and
@@ -458,7 +463,7 @@ struct npc_figment_of_doubt : public ScriptedAI
         if (Player* member = ObjectAccessor::GetPlayer(*me, memberGUID))
             member->RemoveAurasDueToSpell(SPELL_DRAW_DOUBT, me->GetGUID());
 
-        if (!instance)
+        if (!instance || released)
             return;
 
         if (Creature* sha = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_SHA_OF_DOUBT)))
@@ -520,6 +525,7 @@ private:
         }
 
         me->RemoveAurasDueToSpell(SPELL_GATHERING_DOUBT);
+        released = true;
         me->CastSpell(me, SPELL_RELEASE_DOUBT, true);
         me->KillSelf();
         return true;
@@ -530,6 +536,8 @@ private:
     FigmentRole role = FigmentRole::None;
     // M4: the number of the Bounds that made it.
     uint32 bounds = 0;
+    // It released its doubt and kills itself: that ends no Bounds, which run out in the same second.
+    bool released = false;
 };
 
 // Release Doubt: its damage only on players, its heal only on the Sha. Both effects are area targets with no
