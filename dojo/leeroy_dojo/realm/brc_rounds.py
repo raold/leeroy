@@ -233,8 +233,7 @@ def full_report(out: Path, state: dict, t: Try) -> dict:
                   seconds=None, deaths=None, lost=None, lost_at=None, bars={}, unreadable={}, mech={}, fights=[],
                   gear=entry.get("gear"), rest=rest.measured(record), dc=t.shown["dc"], look=t.look,
                   faults=brc_diag._faults(t), problem=None)
-    unproven = [t.unproven] if t.unproven and not any(t.unproven in why for why in t.harness) else []  # won or lost
-    if wrong := [*t.harness, *unproven, *([down] if (down := brc_diag.down(entry)) else
+    if wrong := [*t.harness, *filter(None, [t.unproven]), *([down] if (down := brc_diag.down(entry)) else
                                           [f"stopped at the runner's own limit of {sets.HARD_CAP_S} s"]
                                           if entry.get("manual") else
                                           ["dungeon-clear aborted the run"] if record.get("result") == "aborted" else
