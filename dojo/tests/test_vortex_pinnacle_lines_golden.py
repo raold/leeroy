@@ -71,7 +71,7 @@ class VortexPinnacleLinesGoldenTest(unittest.TestCase):
         which the member's own 86299 only calls (ert_edge_avoidable counts those casts)."""
         ids = {name: int(value) for name, value in re.findall(r"\b([A-Z]\w+) = (\d+)\b", RUN_H.read_text("utf-8"))}
         self.assertEqual({ids[name] for name in ("EdgeDamage", "CycloneShield", "LightningBlast", "BreathDamage",
-                                                 "Supremacy")}, vp.HIT_SPELLS)
+                                                 "Supremacy")}, set(vp.HIT_SPELLS))
         self.assertEqual((ids["EdgeDamage"], ids["EdgeStrike"]), (86309, 86299))
 
     def test_every_run_line_stimulus_and_step_has_a_line(self):

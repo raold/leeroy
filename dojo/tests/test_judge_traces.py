@@ -2,7 +2,8 @@
 there, so every line and every count that names a boss or a step of the event has to put the run there. Those that do
 are played here, each alone in a run that otherwise ended earlier; the others stand in a short list with the reason
 why they tell nothing. The names come from the native sources that write the lines, the observers' golden lines and
-the judges' own tags: a new one fails here until it is sorted."""
+the judges' own tags: a new one fails here until it is sorted. A line may also name a boss by his entry alone, as the
+mob that fought, killed or was killed: EntryTest puts each boss's into every field that can hold one."""
 
 import re
 import unittest
@@ -10,9 +11,10 @@ from pathlib import Path
 
 import test_brc_judge as brc_runs
 import test_stonecore_judge as sc_runs
+import test_tjs_judge as tjs_runs
 import test_tott_judge as tott_runs
 import test_vortex_pinnacle_judge as vp_runs
-from leeroy_dojo.realm import brc, stonecore, tott, vortex_pinnacle
+from leeroy_dojo.realm import brc, gates, stonecore, tjs, tott, vortex_pinnacle
 
 MODULES = Path(__file__).resolve().parents[2] / "modules"
 SOURCES = [p for module in ("mod-dojo", "mod-leeroy") for p in sorted((MODULES / module / "src").rglob("*"))
@@ -36,6 +38,16 @@ def counts(prefix, schema):
     golden = (FIXTURES / f"{prefix}_lines.jsonl").read_text(encoding="utf-8")
     line, = re.findall(rf'"(dojo_{prefix}_mech [^"]*)"', golden)[:1]
     return set(schema) | set(re.findall(r"(\w+)=", line)) - {"instance"}
+
+
+def fields(prefix):
+    """Every (line, field) of a dungeon, in its native strings and its golden lines, but for the mech line's counts."""
+    line = rf'"((?:dojo_)?{prefix}_\w+)'
+    found = [(m[1], " ".join(LITERAL.findall('"' + m[2]))) for p in SOURCES
+             for m in re.finditer(line + r"([^;]*);", p.read_text(encoding="utf-8"))]
+    found += [(m[1], m[2]) for p in sorted(FIXTURES.glob(f"{prefix}*_lines.jsonl"))
+              for m in re.finditer(line + r'([^"]*)"', p.read_text(encoding="utf-8"))]
+    return {(name, key) for name, text in found for key in re.findall(r"(\w+)=", text) if not name.endswith("_mech")}
 
 
 STIMULUS = "a stimulus's own line, never a set's run"
@@ -67,12 +79,13 @@ class BlackrockTest(TraceCase):
            "dojo_brc_unbeamed": ("corla", "dojo_brc_unbeamed instance=7 pull=1 zealot=2 x=573.10 y=980.20 from_ms=900 "
                                           "to_ms=16900 ended=taken"),
            "dojo_brc_flat": ("corla", "dojo_brc_flat spell=76561 amount=4000"),  # Gravity Strike is hers alone
+           # A start behind the entrance: the bosses before the one it names are done, and he is next.
+           "dojo_brc_stage": ("karsh", "dojo_brc_stage instance=7 from=brc-karsh"),
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
            "dojo_brc_obsidius": ("obsidius", "dojo_brc_obsidius instance=7 pull=1 twitchy_t=0")}
     ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
-             "dojo_brc_stage": "where a trial began, before any pull",
              "dojo_brc_follow": "the `dojo brcfollow` command's, never a set's run", "dojo_brc_stim": STIMULUS,
              **dict.fromkeys(("dojo_brc_chain", "dojo_brc_window", "dojo_brc_spill", "dojo_brc_skull",
                               "dojo_brc_skull_hit", "dojo_brc_skull_landed"), ROMOGG),
@@ -141,10 +154,16 @@ class ThroneTest(TraceCase):
            "tott_agony_interrupted": (("tott_agony_interrupted spell=1766", (C2,)),),
            "dojo_tott_neptulon": (("dojo_tott_neptulon pull=1 result=wipe min_pct=10", (C2, C3)),),
            "dojo_tott_flat": (("dojo_tott_flat spell=76155 amount=2000", (C2, C3)),),  # Tidal Surge is Ozumat's
-           "tott_surge_renewed": (("tott_surge_renewed player=4103", (C2, C3)),)}
+           "tott_surge_renewed": (("tott_surge_renewed player=4103", (C2, C3)),),
+           # A spawned mob's or boss's fight with the party. The wing with the sentries and the corruptions, Ghur'sha
+           # and Erunak lie behind Ulthok; Naz'jar and what else fights before the defense system tell nothing.
+           "dojo_tott_trash": tuple(
+               (f"dojo_tott_trash instance=7 event={event} entry={entry} spawn=5401140 ms=61000", bars)
+               for entry, bars in ((40765, (C2,)), (40925, (C2,)), (40923, (C2,)), (40788, (C2,)), (40825, (C2,)),
+                                   (44566, (C2, C3)), (40586, ()), (40936, ()), (407880, ()), (4078, ()))
+               for event in ("join", "died", "left"))}
     DIAGNOSIS = "the `dojo tott diag` command's, never a set's run"
     QUIET = {"dojo_tott_open": CREATED, "dojo_tott_mech": "one line of counts, sorted below",
-             "dojo_tott_trash": "a mob's fight by its entry, no boss and no step: no bar reads it (2026-12-24, #811)",
              "dojo_tott_stim": STIMULUS, "dojo_tott_regen": STIMULUS,
              **dict.fromkeys(("dojo_tott_diag_case", "dojo_tott_nz_add", "dojo_tott_nz_boss", "dojo_tott_nz_event",
                               "dojo_tott_nz_party", "dojo_tott_r8", "dojo_tott_r8_after", "dojo_tott_r8_damage",
@@ -183,10 +202,12 @@ class ThroneTest(TraceCase):
 
 
 class MaskCase(TraceCase):
-    """The Stonecore and the Vortex Pinnacle leave a run out of a boss's bars by its done mask alone, which names his
-    kill though every line of it is lost. Without a readable mask the run is unread for every boss whose done line it
-    lacks, so no other line has to speak up. What a torn mask hides is not read here yet (review r1 of #820, M8)."""
+    """The Stonecore and the Vortex Pinnacle leave a run out of a boss's bars by its done mask, which names his kill
+    though every line of it is lost. Without a readable mask the run is unread for every boss whose done line it lacks.
+    Beside a mask that lacks his kill, a line that tells of him while no encounter line does, or one of his death,
+    leaves it unread too. What a torn mask hides is not read here yet (review r1 of #820, M8)."""
     MASK = "the done mask says whether he was killed, and without one the run is unread"
+    ENTRY = "a mob by its entry: EntryTest puts each boss's in"
 
     def mask_decides(self, runs, set_a, judge, bars, lines):
         for boss, bar in bars.items():
@@ -198,6 +219,14 @@ class MaskCase(TraceCase):
                 with self.subTest(boss=boss, bar=bar, line=line):
                     log = [*runs.run_lines(**early, mech=False), *([line.format(boss)] if line else [])]
                     self.assertEqual(set_a({"log": log})[bar].verdict, "no data")
+                    if line:  # beside a whole mech line, whose mask lacks him
+                        log = [*runs.run_lines(**early), line.format(boss)]
+                        self.assertEqual(set_a({"log": log})[bar].verdict, "no data")
+            wiped = [*runs.run_lines(**early), runs.enc(boss, "engage"), runs.enc(boss, "wipe", 40000, 0, 5)]
+            self.assertEqual(set_a({"log": wiped})[bar].verdict, "pass", f"{boss} fought, not killed")
+            for line in (x for x in lines if re.search("kill|_loot|_back", x)):
+                with self.subTest(boss=boss, bar=bar, dead=line):
+                    self.assertEqual(set_a({"log": [*wiped, line.format(boss)]})[bar].verdict, "no data")
 
 
 class StonecoreTest(MaskCase):
@@ -206,10 +235,8 @@ class StonecoreTest(MaskCase):
              "dojo_sc_reentry boss={} victim=12 role=dps hazard=well out_ms=600 move=follow")
     WAY = "no bar leaves a run out by it: C1 and C2 read every run"
     QUIET = {**dict.fromkeys(("sc_encounter", "dojo_sc_fight", "dojo_sc_loot", "dojo_sc_reentry"), MaskCase.MASK),
-             "dojo_sc_door": "Slabhide's walls: " + MaskCase.MASK,
-             **dict.fromkeys(("dojo_sc_intro", "dojo_sc_gone"), WAY),
-             **dict.fromkeys(("dojo_sc_hit", "dojo_sc_gold", "dojo_sc_m1"),
-                             "names a spell or a mob, no boss and no step"),
+             "dojo_sc_door": "Slabhide's walls: " + MaskCase.MASK, "dojo_sc_intro": WAY,
+             **dict.fromkeys(("dojo_sc_gone", "dojo_sc_hit", "dojo_sc_gold", "dojo_sc_m1"), MaskCase.ENTRY),
              "dojo_sc_open": CREATED, "dojo_sc_xp": "S5's clear alone, which is read whole or not at all",
              "dojo_sc_mech": "the mask's own line: C4 to C10 need it whole", "dojo_sc_stim": STIMULUS,
              "dojo_sc_step": STIMULUS,
@@ -220,6 +247,16 @@ class StonecoreTest(MaskCase):
         self.sorted_out(names("sc", stonecore), {}, self.QUIET)
         self.mask_decides(sc_runs, lambda over: sc_runs.judged(a=sc_runs.set_a(replace={4: over})), stonecore,
                           {"slabhide": "C3", "azil": "C8"}, self.NAMED)
+
+    def test_slabhide_s_walls_and_a_boss_s_spells_tell_of_a_pull(self):
+        early = {"skip": stonecore.BOSSES[1:]}
+        for line, want in (("dojo_sc_door entry=204381 guid=5403003 pull=1 state=closed ms=4000", "no data"),
+                           ("dojo_sc_door entry=204381 guid=5403003 pull=0 state=open ms=na", "pass"),
+                           ("dojo_sc_hit spell=80807 victim=2 role=dps src=0 ms=9000 pct=4.00 dist=9.00", "no data"),
+                           ("dojo_sc_hit spell=81828 victim=2 role=dps src=0 ms=9000 pct=4.00 dist=9.00", "pass")):
+            with self.subTest(line=line):
+                got = sc_runs.judged(a=sc_runs.set_a(replace={4: {**early, "extra": (line,)}}))["C5"]
+                self.assertEqual(got.verdict, want, got.detail)
 
 
 class VortexPinnacleTest(MaskCase):
@@ -233,7 +270,7 @@ class VortexPinnacleTest(MaskCase):
              **dict.fromkeys(("dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch"), WAY),
              **dict.fromkeys(("vp_catch_noisland", "vp_relocate", "vp_save"),
                              "the watch lines', which judge nothing"),
-             **dict.fromkeys(("dojo_vp_hit", "dojo_vp_gold"), "names a spell or a mob, no boss and no step"),
+             **dict.fromkeys(("dojo_vp_hit", "dojo_vp_gold"), MaskCase.ENTRY),
              "dojo_vp_open": CREATED, "dojo_vp_xp": "S6's clear alone, which is read whole or not at all",
              "dojo_vp_mech": "the mask's own line: a kill's readings need it whole", "dojo_vp_stim": STIMULUS,
              "dojo_vp_step": STIMULUS}
@@ -242,3 +279,205 @@ class VortexPinnacleTest(MaskCase):
         self.sorted_out(names("vp", vortex_pinnacle), {}, self.QUIET)
         self.mask_decides(vp_runs, lambda over: vp_runs.judged(a=vp_runs.set_a({4: over})), vortex_pinnacle,
                           {"altairus": "C8", "asaad": "C6"}, self.NAMED)
+
+
+class EntryTest(unittest.TestCase):
+    """Codex on #820, 2026-12-30: a boss's entry in any line tells of him as his name does, in the field of a mob that
+    fought, killed or was killed. The entries are the judge's own (ENTRIES, MET), and so are the fields that can hold
+    one (gates.MOB_FIELDS)."""
+    # How a field holds an entry among its other values, as the native source writes it.
+    FORM = {"entry": "{}", "killer": "{}", "src": "{}", "casters": "0,{}", "trash": "39994:2,{}:1",
+            "taken5": "player/spell:133=900,{}/melee=4100,other=5",
+            "zealots": "91/39990/100.00/573.10/980.20/4;92/{}/9.00",
+            "m": "11/t/90.00/na/3.00/66.00/0/boss;12/d/81.50/40.00/22.00/66.00/1/{};13/h/70.00/9.00/1.00/2.00/0/none"}
+    # A set's run that ended before the boss, and bars that leave it out: with his entry in a line none may pass. The
+    # first boss of Blackrock Caverns and of the Throne has no such run: without a pull of his it is unread as it is.
+    BRC = {"corla": (("romogg", "G7"), ("corla", "C9")), "karsh": (("corla", "C9"), ("karsh", "G7")),
+           "beauty": (("karsh", "G7"),), "obsidius": (("obsidius", "G7"), ("obsidius", "C3"))}
+    TOTT = {"ulthok": ("C2",), "ghursha": ("C2", "G7"), "ozumat": ("C2", "C3", "C4", "G7", "G12")}
+    SC = {"slabhide": ("C3", "C5", "C8", "G7"), "ozruk": ("C8",), "azil": ("C5", "C8", "C9", "C10")}
+    VP = {"ertan": ("C5", "C6", "C7"), "altairus": ("C5", "C6", "C7", "C8"), "asaad": ("C5", "C6", "C7")}
+    TJS = {"mari": (("AT_MARI", ("C1", "C3", "C5", "C6", "G7")),),
+           "lorewalker": (("AT_LOREWALKER", ("C3", "G7", "G12")),),
+           "liu": (("AT_COURTYARD", ("C2", "C3", "C5", "G7")), ("AT_LOREWALKER", ("C1",))),
+           "sha": (("AT_SHA", ("C1", "C4", "C8")), ("AT_COURTYARD", ("C2",)))}
+    NATIVE = {  # the observers' own constants, which the judges' lists have to match
+        "brc": ("DojoBrc.h", brc, ("Romogg", "Corla", "Karsh", None, "Obsidius")),
+        "tott": ("DojoTott.h", tott, ("Nazjar", "Ulthok", "Ghursha", "Ozumat")),
+        "sc": ("DojoStonecoreRun.h", stonecore, ("CorborusEntry", "SlabhideEntry", "OzrukEntry", "AzilEntry")),
+        "vp": ("DojoVortexPinnacleRun.h", vortex_pinnacle, ("ErtanEntry", "AltairusEntry", "AsaadEntry")),
+        "tjs": ("DojoTjsRun.h", tjs, ("Mari", "Lorewalker", "Liu", "Sha"))}
+    # Every other field of a line, and what it holds instead. A new one fails here until it is sorted.
+    NO_MOB = {
+        "a boss's name, which the judges read as such": "boss",
+        "a player or a member, by guid or number": "bot ctarget enslaved forced guid member party player victim",
+        "a guid or a spawn beside the entry, or in a line that is a trace itself": "add spawn zealot",
+        "a member's own creatures, or the pool's as the instance opens, which nobody met": "by entries",
+        "a spell, an item or money": "blow cast casting copper credit cut_by items spell",
+        "a word":
+            "by_role case clock end end_cause ended ending engine evade event floor_band from hazard intro island "
+            "kick mode move name path plan raz reason result role spot state step to unit variant why",
+        "a yes or no":
+            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half held hostile in_danger "
+            "in_reach killed live los on past post range rooted sel shield summon",
+        "a time":
+            "after after_ms at at_ms back_ms channel_end_ms end_ms first_d_ms first_h_ms first_t_ms free_min "
+            "free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms since_shield_ms to_ms up_ms",
+        "a place or a distance": "box camp_yd dist home_yd moved x xy y yd yd_at_free",
+        "a health, a power, damage or a share":
+            "blow_dmg boss_pct dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hp hp_pct low_hp max max_hp min_pct "
+            "nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total",
+        "a count, a number or an amount":
+            "adds_alive amount anchor breath_tank_raw carrying chain chain_bots chains chains_killed chains_up "
+            "changed charge_d charge_h charge_t cleave_nontank dead dead_kills deaths dps_alive dps_hit free_out "
+            "gained gained5 heal_breaks heal_hit heatwave_hits heatwave_nontank helpers helpers_fighting hits "
+            "instance killed_d killed_h killed_t level lib_elites_killed limit looks lost melee_far needed no_los "
+            "of on_chain paying_kills pool progress pull pups_at_engage pups_joined ranged_on_chain reheat_stacks "
+            "roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit shadow_melee shadows_engage "
+            "shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned splash_hits stacks stuck_bots "
+            "tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t wave wave_alive"}
+    IS_STIMULUS = re.compile(r"_(?:stim|step)$")  # their own fields' judges type them, and no set's run has one
+
+    def lines(self, prefix, entry):
+        """Every line of the dungeon with a field for a mob, the entry in it: whole, cut right behind the entry, and
+        with its head torn off."""
+        for name, key in sorted(fields(prefix)):
+            if key in gates.MOB_FIELDS and not self.IS_STIMULUS.search(name):
+                value = self.FORM[key].format(entry)
+                cut = value[:value.index(str(entry)) + len(str(entry))]
+                yield f"{name} instance=7 pull=1 boss=none {key}={value} ms=900"
+                yield f"{name} instance=7 pull=1 {key}={cut}"
+                yield f"o_{prefix}_{name.split(prefix + '_')[1]} {key}={value} ms=900"
+
+    def no_pass(self, prefix, boss, bars, judged):
+        base = judged(())
+        self.assertEqual({bar: base[bar].verdict for bar in bars}, dict.fromkeys(bars, "pass"), boss)
+        lines = list(self.lines(prefix, self.NATIVE[prefix][1].ENTRIES[boss]))
+        self.assertTrue(lines)
+        for line in lines:
+            got = judged((line,))
+            for bar in bars:
+                with self.subTest(boss=boss, bar=bar, line=line):
+                    self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
+
+    def test_every_field_is_sorted(self):
+        got = {key for prefix in self.NATIVE for name, key in fields(prefix) if not self.IS_STIMULUS.search(name)}
+        other = {key for keys in self.NO_MOB.values() for key in keys.split()}
+        self.assertEqual(sorted(got - other - set(gates.MOB_FIELDS)), [], "new: can it hold a mob's entry?")
+        self.assertEqual(sorted(other - got), [], "nobody writes it any more")
+        self.assertEqual(sorted(other & set(gates.MOB_FIELDS)), [])
+        self.assertEqual(set(self.FORM), set(gates.MOB_FIELDS))
+
+    def test_the_judges_entries_are_the_observers_own(self):
+        for prefix, (header, judge, names_) in self.NATIVE.items():
+            path, = (p for p in SOURCES if p.name == header)
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(tuple(judge.ENTRIES), judge.BOSSES)
+            for boss, name in zip(judge.BOSSES, names_):
+                with self.subTest(dungeon=prefix, boss=boss):
+                    entry = judge.ENTRIES[boss]
+                    self.assertEqual(judge.MET[entry], boss)
+                    if name:
+                        self.assertRegex(text, rf"\b{name} = {entry}[,;]")
+
+    def test_a_boss_s_own_mobs_and_spells_are_the_native_sources(self):
+        """Each number stands there under a name, and with the boss that the observer's own tables give it."""
+        text = "\n".join(p.read_text(encoding="utf-8") for p in SOURCES)
+        named = {int(n) for n in re.findall(r"\w = (\d+)\b", text)} | {43357}  # Slabhide's falling stalactite, a number
+        for prefix, (_, judge, _) in self.NATIVE.items():
+            self.assertEqual(sorted(set(judge.MET) - named), [], prefix)
+        for lib, judge, tables in (("DojoStonecoreRun", stonecore, ("Summoned", "HitRules")),
+                                   ("DojoVortexPinnacleRun", vortex_pinnacle, ("Summons", "HitRules"))):
+            header, source = ("\n".join(p.read_text(encoding="utf-8") for p in SOURCES if p.name == lib + end)
+                              for end in (".h", ".cpp"))
+            number = {name: int(n) for name, n in re.findall(r"\b(\w+) = (\d+)\b", header)}
+            summons, hits = ({number[key] if key in number else int(key): boss.lower() for key, boss in re.findall(
+                r"\{ (\w+), Boss::(\w+)", re.search(rf" {table} = \{{(.*?)\}};", source, re.S)[1])} for table in tables)
+            with self.subTest(judge=lib):
+                self.assertEqual(judge.HIT_SPELLS, hits)
+                # The followers and the stalker are not his alone.
+                self.assertEqual({n: judge.MET.get(n) for n in summons}, {
+                    n: None if n in (number.get("DevoutFollower"), number.get("InvisibleStalker")) else boss
+                    for n, boss in summons.items()})
+
+    def test_an_entry_is_read_wherever_it_stands_and_only_whole(self):
+        for prefix, (_, judge, _) in self.NATIVE.items():
+            for entry, step in judge.MET.items():
+                for line in self.lines(prefix, entry):
+                    with self.subTest(line=line):
+                        self.assertIn(step, gates.told([line], prefix, judge.MET))
+                for other in (f"{entry}0", str(entry)[:-1], f"1{entry}"):
+                    for line in self.lines(prefix, other):
+                        with self.subTest(line=line):
+                            self.assertNotIn(step, gates.told([line], prefix, judge.MET))
+        for line in ("dojo_tott_open entry=39698", "misc_brc_x entry=1", "Creature (entry=39698) has no AI",
+                     "dojo_brc_window m=11/t/3.00/1.00/2.00/3.00/0/1/39698/39698/39698/boss/39698 ms=39698",
+                     "dojo_brc_spill by=11/d/39698/melee/39698/39698 total=39698", "dojo_brc_pool entries=39698"):
+            with self.subTest(line=line):
+                self.assertNotIn("karsh", gates.told([line], "brc", brc.MET))
+
+    def test_blackrock_caverns(self):
+        for boss, rows in self.BRC.items():
+            for before, bar in rows:
+                early = brc_runs.ended(before)
+                self.no_pass("brc", boss, (bar,), lambda extra: brc_runs.gates(
+                    set_82=brc_runs.mixed({**early, "extra": list(extra)}, 1)))
+
+    def test_a_boss_as_the_killer_in_another_s_pull(self):
+        """The line names one boss as the pull and another as the mob."""
+        for line in ("dojo_brc_death instance=7 pull=1 boss=romogg at_ms=21000 player=12 role=t killer=39698",
+                     "dojo_brc_death instance=7 pull=0 boss=none at_ms=-1 player=12 role=t killer=39987 blow=melee",
+                     "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39698 spawn=1 reason=hit"):
+            with self.subTest(line=line):
+                got = brc_runs.gates(set_82=brc_runs.mixed({**brc_runs.ended("corla"), "extra": [line]}, 1))
+                self.assertEqual(got["C9"].verdict, "no data", got["C9"].detail)
+
+    def test_the_throne(self):
+        early = {"C2": tott_runs.MechanicsTest.BEFORE_DEFENSE, "C3": tott_runs.MechanicsTest.BEFORE_SENTRY_4}
+        for boss, bars in self.TOTT.items():
+            for bar in bars:
+                lost = early.get(bar) or (early["C3"] if boss == "ozumat" else early["C2"])
+                self.no_pass("tott", boss, (bar,), lambda extra: tott_runs.gates(
+                    tott_runs.mixed({**lost, "extra": extra}, 1)))
+
+    def test_the_stonecore(self):
+        for boss, bars in self.SC.items():
+            early = {"skip": stonecore.BOSSES[stonecore.BOSSES.index(boss):]}
+            self.no_pass("sc", boss, bars, lambda extra: sc_runs.judged(
+                a=sc_runs.set_a(replace={4: {**early, "extra": extra}})))
+
+    def test_the_vortex_pinnacle(self):
+        for boss, bars in self.VP.items():
+            early = {"skip": vortex_pinnacle.BOSSES[vortex_pinnacle.BOSSES.index(boss):]}
+            self.no_pass("vp", boss, bars, lambda extra: vp_runs.judged(
+                a=vp_runs.set_a({4: {**early, "at": {"end": extra}}})))
+
+    def test_the_temple_of_the_jade_serpent(self):
+        for boss, rows in self.TJS.items():
+            for lost, bars in rows:
+                early = getattr(tjs_runs, lost)
+                self.no_pass("tjs", boss, bars, lambda extra: tjs_runs.judged(
+                    a=tjs_runs.set_a({3: {**early, "extra": extra}})))
+
+    def test_the_temple_s_lines_that_name_a_boss_are_traces_of_him(self):
+        for boss, rows in self.TJS.items():
+            for line in (f"tjs_engaged boss={boss} by=player entry=0", f"tjs_engaged boss={boss}",
+                         f"tjs_credit_lost boss={boss} entry=0", f"dojo_tjs_end instance=7 pull=1 boss={boss}"):
+                for lost, bars in rows:
+                    got = tjs_runs.judged(a=tjs_runs.set_a({3: {**getattr(tjs_runs, lost), "extra": (line,)}}))
+                    for bar in bars:
+                        with self.subTest(line=line, bar=bar):
+                            self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
+        scroll = {3: {**tjs_runs.AT_LOREWALKER, "extra": ("tjs_scroll_back path=object",)}}
+        self.assertEqual(tjs_runs.judged(a=tjs_runs.set_a(scroll))["C3"].verdict, "no data")
+
+    def test_a_breach_still_fails_beside_a_run_with_such_a_line(self):
+        """It takes a pass away and hides no fail."""
+        line = ("dojo_tjs_hit spell=106736 victim=2 role=dps src=56439 ms=900 floor_band=dry pct=9.00",)
+        runs = tjs_runs.set_a({3: {**tjs_runs.AT_SHA, "extra": line}, 0: {"mech": {"figments_wrong": 1}}})
+        self.assertEqual(tjs_runs.judged(a=runs)["C4"].verdict, "fail")
+        line = ("dojo_tott_trash instance=7 event=join entry=44566 spawn=1 ms=9",)
+        runs = tott_runs.mixed({**tott_runs.MechanicsTest.BEFORE_SENTRY_4, "extra": line}, 1)
+        runs[-1] = tott_runs.run(mech={"door4_after_ms": 2001}, neptulon=1)
+        got = tott_runs.gates(runs)
+        self.assertEqual((got["C3"].verdict, got["C4"].verdict), ("fail", "fail"))

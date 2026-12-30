@@ -574,6 +574,8 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
         out.append(f"dojo_sc_fight boss={boss} pull={pull} result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}")
         items = (loot or {}).get(boss, GOOD_LOOT[boss])
         out.append(f"dojo_sc_loot boss={boss} items={items} credit=5")
+    if hits is HITS and "azil" in set(skip) - set(wipes):  # nobody stands in the well of a boss that was never pulled
+        hits = ()
     out += list(golds) + list(hits) + list(xp)
     if fields is not None:
         out.append(mech_line(fields))

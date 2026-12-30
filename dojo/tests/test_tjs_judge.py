@@ -562,7 +562,9 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
         out.append(f"dojo_tjs_fight boss={boss} pull=2 result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f} "
                    f"variant={tag}")
     out += [xp_line(m, variant) for m in range(1, 6)] if xp is None else list(xp)
-    out += list(hits)
+    # Nobody is hit by a boss that was never pulled, unless the test says so.
+    out += [h for h in hits if hits is not HITS or tjs.HIT_SPELLS[int(h.split("spell=")[1].split()[0])] not in
+            set(skip) - set(wipes)]
     if fields is not None:
         out.append(mech_line(fields))
     return out + list(extra)

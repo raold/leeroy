@@ -92,6 +92,12 @@ def mixed(bad: dict, count: int, **good):
     return [run(**bad) for _ in range(count)] + [run(**good) for _ in range(10 - count)]
 
 
+def never(*bosses, **mech):
+    """A run that never got to these bosses: no line, no bit and no count of theirs."""
+    mask = sum(1 << i for i, boss in enumerate(tott.BOSSES) if boss not in bosses)
+    return {"skip": bosses, "mech": {"done_mask": mask, **{k: 0 for b in bosses for k in COUNTED.get(b, ())}, **mech}}
+
+
 def regen(unit, health=1000, half=500, after=500, ms=3000):
     return f"dojo_tott_regen unit={unit} max={health} half={half} after={after} ms={ms}"
 
@@ -344,14 +350,14 @@ class MechanicsTest(unittest.TestCase):
     def test_an_every_kill_bar_with_no_kill_reads_nothing(self):
         """#686 review r1 (h): G7's bars over every kill of one boss have no reading, never a pass, when no read run
         killed him; with Ozumat never killed, nothing else in G7 fails, and the bar is no data."""
-        cases = {"nazjar": (14, 0, "both shield phases in Naz'jar kills"),
-                 "ghursha": (11, 4, "Erunak let go at 45-50%, then friendly"),
-                 "ozumat": (7, 8, "Neptulon alive, three sappers dead, Tidal Surge on everyone")}
-        for boss, (mask, part, label) in cases.items():
+        cases = {"nazjar": (0, "both shield phases in Naz'jar kills"),
+                 "ghursha": (4, "Erunak let go at 45-50%, then friendly"),
+                 "ozumat": (8, "Neptulon alive, three sappers dead, Tidal Surge on everyone")}
+        for boss, (part, label) in cases.items():
             with self.subTest(boss=boss):
-                runs = [tott._Parsed.of(run(skip=(boss,), mech={"done_mask": mask}), i) for i in range(1, 11)]
+                runs = [tott._Parsed.of(run(**never(boss)), i) for i in range(1, 11)]
                 self.assertEqual(tott._mechanics(runs, 0)[part], (None, f"{label}: no runs to judge"))
-        g = gates([run(skip=("ozumat",), mech={"done_mask": 7}) for _ in range(10)])["G7"]
+        g = gates([run(**never("ozumat")) for _ in range(10)])["G7"]
         self.assertEqual(g.verdict, "no data")
         self.assertIn("Neptulon alive, three sappers dead, Tidal Surge on everyone: no runs to judge", g.detail)
 
@@ -533,6 +539,38 @@ class MechanicsTest(unittest.TestCase):
                 with self.subTest(line=early, gate=name):
                     self.assertEqual(verdict(name, set_82=mixed({**lost, "extra": (early,)}, 1)), "pass")
 
+    @staticmethod
+    def trash(event, entry=40925, spawn=5401160, ms=1500000):
+        return f"dojo_tott_trash instance=7 event={event} entry={entry} spawn={spawn} ms={ms}"
+
+    def test_a_fight_behind_ulthok_says_that_the_run_used_the_defense_system(self):
+        """Codex on #820: the observer's line of a mob's fight names the bosses and the sentries too."""
+        for entry in (40925, 40788, 40825):
+            for line in (self.trash("join", entry), f"dojo_tott_trash instance=7 event=join entry={entry}"):
+                with self.subTest(line=line):
+                    got = gates(mixed({**self.BEFORE_DEFENSE, "extra": (line,)}, 1))["C2"]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn("no reading in run 1 (the defense system never used, though ", got.detail)
+
+    def test_four_sentries_deaths_say_that_the_fourth_died(self):
+        """The script counts deaths, and a sentry that came back dies again: four lines are four deaths, of four spawns
+        or fewer. Three are never read as four, whatever other mobs died."""
+        four = range(5401160, 5401164)
+        torn = "dojo_tott_trash instance=7 event=died entry=40925"
+        for name, extra, want in (
+                ("four spawns", [self.trash("died", spawn=n) for n in four], "no data"),
+                ("one came back", [self.trash("died", spawn=n, ms=n) for n in (*four[:3], four[0])], "no data"),
+                ("one line torn", [*(self.trash("died", spawn=n) for n in four[:3]), torn], "no data"),
+                ("three", [self.trash("died", spawn=n) for n in four[:3]], "pass"),
+                ("three, and one more fight", [*(self.trash("died", spawn=n) for n in four[:3]),
+                                               self.trash("join", spawn=four[3]), self.trash("left", spawn=four[3])],
+                 "pass"),
+                ("four others", [self.trash("died", 40936, n) for n in four], "pass"),
+                ("an entry cut short", [*(self.trash("died", spawn=n) for n in four[:3]), torn[:-1]], "pass")):
+            with self.subTest(name):
+                got = gates(mixed({**self.BEFORE_SENTRY_4, "extra": extra}, 1))["C3"]
+                self.assertEqual(got.verdict, want, got.detail)
+
     def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
         """It is a failed run, not a missing one, only for G2 and G3."""
         got = gates(mixed(CRASHED, 1))
@@ -554,9 +592,7 @@ class MechanicsTest(unittest.TestCase):
 
     def test_a_bar_over_every_kill_needs_nine_of_them(self):
         """Rule E: the run left out is a non-clear, which G2 counts. A breach fails at any count."""
-        ozumat = {"skip": ("ozumat",), "mech": {"done_mask": 7}}
-        ghursha = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 0}}
-        nazjar = {"skip": ("nazjar",), "mech": {"done_mask": 14}}
+        ozumat, ghursha, nazjar = never("ozumat"), never("ghursha", "ozumat"), never("nazjar")
         cases = (("G7", nazjar, {"mech": {"nazjar_shields": 1}}), ("G7", ghursha, {"mech": {"erunak_friendly": 0}}),
                  ("G7", ozumat, {"mech": {"surge_all": 0}}), ("G12", ozumat, {"mech": {"p3_ms": 90001}}),
                  ("C4", ozumat, {"neptulon": 29}), ("C5", ghursha, {"mech": {"charm_after_ms_max": 2001}}))
@@ -676,8 +712,13 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual(verdict("C4", set_82=mixed(lost, 10)), "no data")
 
     def test_a_kill_bar_counts_only_runs_that_killed_the_boss(self):
-        no_ghursha = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "erunak_friendly": 0}}
-        self.assertEqual(verdict("G7", set_82=mixed(no_ghursha, 1)), "pass")
+        self.assertEqual(verdict("G7", set_82=mixed(never("ghursha", "ozumat"), 1)), "pass")
+        """A count of his without any encounter line: they are lost, and nobody can say whether he died."""
+        for count in ({"erunak_friendly": 1}, {"absorb_casts": 2}):
+            with self.subTest(count=count):
+                got = gates(mixed(never("ghursha", "ozumat", **count), 1))["G7"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertIn("run 1: ghursha's encounter lines are lost", got.detail)
 
     def test_neptulon_under_30_percent_in_a_kill_fails_c4_and_every_attempt_is_reported(self):
         g = gates(mixed({"neptulon": 29}, 1))["C4"]
@@ -693,7 +734,7 @@ class MechanicsTest(unittest.TestCase):
         """C4 reads no mech line, but its done mask tells lost lines from a fight never reached (rule E). Without one
         the run is unread, unless it did kill him."""
         early = {"killed": 3, "skip": ("ozumat",)}
-        self.assertEqual(verdict("C4", set_82=mixed(early | {"mech": {"done_mask": 7}}, 1)), "pass")
+        self.assertEqual(verdict("C4", set_82=mixed(early | never("ozumat"), 1)), "pass")
         for mech in (False, {"done_mask": "x"}):
             with self.subTest(mech=mech):
                 g = gates(mixed(early | {"mech": mech}, 1))["C4"]
@@ -825,7 +866,7 @@ class EnslaveTest(unittest.TestCase):
         engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
         for seen in (True, False):
             with self.subTest(seen=seen):
-                closed = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3},
+                closed = {**never("ghursha", "ozumat", enslave_ms_max=19000),
                           "extra": [engage, *window(), *window(end=False, seen=seen)]}
                 g = gates(mixed(closed, 1))["G7"]
                 self.assertEqual(g.verdict, "pass", g.detail)
@@ -876,7 +917,7 @@ class EnslaveTest(unittest.TestCase):
 
     def test_a_lost_pull_s_enslaves_count_and_a_run_without_his_kill_needs_none(self):
         self.assertEqual(self.judged(window(), wipes=("ghursha",), enslaves_wiped=(HELD,)).verdict, "fail")
-        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3}}
+        lost = never("ghursha", "ozumat")
         self.assertEqual(verdict("G7", set_82=mixed(lost, 1)), "pass")
         held = {**lost, "wipes": ("ghursha",), "enslaves_wiped": (HELD,)}
         self.assertEqual(verdict("G7", set_82=mixed(held, 1)), "fail")
