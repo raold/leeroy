@@ -636,13 +636,21 @@ if ($rulesPath -and (Test-Path -LiteralPath $rulesPath -PathType Leaf)) {
 # A layout may opt into one named overlay: reviewed exceptions to the rules, each key a value and a reason.
 # An overlay may also set a file the rules do not render (conf.EXTRA_FILES): never its isolation keys, and its identity
 # keys only as a fill marker, which provisioning resolves from the dojo's own database. Turning mod-leeroy on fills both.
-$DojoOverlayExtraFiles = @{
+# A file with allowed keys takes no other. Provisioning puts its stock keys back to the .dist's values before it writes
+# the overlay's. Names count by their exact case, as for the core.
+$DojoOverlayExtraFiles = [System.Collections.Hashtable]::new(@{
     'modules/mod_leeroy.conf' = @{
         isolation = @('Leeroy.Bridge.Host', 'Leeroy.Bridge.Port')
         fills = @{ 'Leeroy.HumanGuid' = 'fixture-owner'; 'Leeroy.GuildId' = 'fixture-guild' }
         switch = 'Leeroy.Enable'
     }
-}
+    'modules/mod_dungeon_clear.conf' = @{
+        allowed = @('DungeonClear.RestManaPct')
+        stock = @('DungeonClear.RestManaPct', 'DungeonClear.RestHealthPct', 'DungeonClear.SmartRest', 'DungeonClear.TestRun.PauseGraceS')
+        isolation = @()
+        fills = @{}
+    }
+}, [System.StringComparer]::Ordinal)
 $overlayValues = @{}
 $overlayExtras = @{}
 $overlayName = Get-DojoValue $DojoLayout 'rules_overlay'
@@ -684,6 +692,8 @@ if ($null -ne $overlayName) {
                         $overlayWhy = if ($overlayEntry -is [System.Collections.IDictionary]) { [string] (Get-DojoValue $overlayEntry 'why') } else { '' }
                         if ($key -in $fileIsolation) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file is an isolation key, checked apart")
+                        } elseif ($null -ne $extraSpec -and $extraSpec.ContainsKey('allowed') -and $key -cnotin $extraSpec.allowed) {
+                            $overlayProblems.Add("overlay '$overlayName': $key in $file is no key an overlay may set")
                         } elseif ($overlayEntry -isnot [System.Collections.IDictionary] -or [string]::IsNullOrWhiteSpace($overlayWhy)) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file needs a value and a reason")
                         } elseif ($fileFills.ContainsKey($key)) {
@@ -700,7 +710,7 @@ if ($null -ne $overlayName) {
                             $fileValues[$key] = [string] $overlayEntry.value
                         }
                     }
-                    if ($null -ne $extraSpec -and $fileValues.ContainsKey($extraSpec.switch) -and $fileValues[$extraSpec.switch] -ne '0') {
+                    if ($null -ne $extraSpec -and $extraSpec.ContainsKey('switch') -and $fileValues.ContainsKey($extraSpec.switch) -and $fileValues[$extraSpec.switch] -ne '0') {
                         foreach ($fillKey in $fileFills.Keys) {
                             if (-not $overlayEntries.Contains($fillKey)) {
                                 $overlayProblems.Add("overlay '$overlayName': $($extraSpec.switch) on in $file needs both $(@($fileFills.Keys | Sort-Object) -join ' and ') filled")
@@ -790,6 +800,44 @@ if ($rules -isnot [System.Collections.IDictionary] -or (Get-DojoValue $rules 'ki
         } else {
             foreach ($p in ($problems | Select-Object -First 20)) { Add-DojoCheck 'FAIL' "rules $file" $p }
             if ($problems.Count -gt 20) { Add-DojoCheck 'FAIL' "rules $file" "and $($problems.Count - 20) more" }
+        }
+    }
+
+    # The stock keys of a file the rules do not render: the overlay's value where it sets one, else the .dist's. A realm
+    # whose overlay sets the file fails on a difference. Elsewhere it is a note: `realm poison` sets SmartRest for its
+    # rest case right before its own start, which runs this check.
+    foreach ($file in $DojoOverlayExtraFiles.Keys) {
+        $stockKeys = $DojoOverlayExtraFiles[$file]['stock']
+        if ($null -eq $stockKeys) { continue }
+        $held = if ($overlayExtras.ContainsKey($file)) { $overlayExtras[$file] } else { $null }
+        $wrong = if ($null -ne $held) { 'FAIL' } else { 'note' }
+        $confPath = "$configs/$file"
+        if (-not (Test-Path -LiteralPath $confPath -PathType Leaf)) {
+            if ($null -ne $held) { Add-DojoCheck 'note' "rest $file" "$confPath not provisioned yet" }
+            continue
+        }
+        $dist = if ($distDir) { Read-DojoConf "$distDir/$file.dist" } else { @{} }
+        $conf = Read-DojoConf $confPath
+        $confLines = [System.IO.File]::ReadAllLines($confPath)
+        foreach ($key in $stockKeys) {
+            $want = if ($null -ne $held -and $held.ContainsKey($key)) { $held[$key] } elseif ($dist.ContainsKey($key)) { $dist[$key] } else { $null }
+            if ($null -eq $want) {
+                Add-DojoCheck $wrong "rest $file" "the .dist has no $key to compare with"
+                continue
+            }
+            # The core takes the first of two lines, Read-DojoConf the last, and the core knows a key by its exact case.
+            $line = "^\s*$([regex]::Escape($key))\s*="
+            $found = @($confLines | Where-Object { $_ -match $line })
+            if ($found.Count -gt 1) {
+                Add-DojoCheck $wrong "rest $file" "$key stands $($found.Count) times (by any case)"
+            } elseif ($found.Count -eq 0 -or $found[0] -cnotmatch $line) {
+                Add-DojoCheck $wrong "rest $file" "$key is missing, or not in its exact case"
+            } elseif ($conf[$key] -cne $want) {
+                $by = if ($key -ceq 'DungeonClear.SmartRest') { "'realm poison' sets it for its rest case and leaves it when it is cut off; " } else { '' }
+                Add-DojoCheck $wrong "rest $file" "$key is '$($conf[$key])', not '$want'; $by'realm provision' puts it back"
+            } else {
+                Add-DojoCheck 'ok' "rest $file" "$key is '$want'"
+            }
         }
     }
 

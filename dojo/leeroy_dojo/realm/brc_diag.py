@@ -53,7 +53,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import brc, gates, gear, mysql, presence, sets, world
+from . import brc, gates, gear, mysql, presence, rest, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -651,8 +651,8 @@ def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine:
     record = entry["record"] or {}
     if entry.get("mismatch"):
         return [f"its record is not the seed's run: {entry['mismatch']}"]
-    if entry.get("gear_fault"):
-        return [entry["gear_fault"]]
+    if wrong := [entry[key] for key in ("gear_fault", "rest_fault") if entry.get(key)]:
+        return wrong
     if entry.get("gone"):
         return []
     if record.get("result") == sets.SETUP_FAILED:  # at any stage: nobody pulled, whoever died there
@@ -1152,6 +1152,8 @@ def text(report: dict) -> str:
              f"paused: {report['paused']}" if report.get("paused") else
              "finished" if report["finished"] else "not finished")
     out = [report["diagnosis"], "", f"{LABEL}: {state} ({report['out']})"]
+    rested = report.get("settings", "not measured")
+    out.append("Rest settings: " + (rested if isinstance(rested, str) else ", ".join(f"{k} {v}" for k, v in rested.items())))
     if "shutdown_error" in report:
         out.append("Its world may still run: `realm world-stop` ends it")
     out += [f"The world ended by itself {end['when']}: {end.get('reason', 'no reason yet')} ({end['log']})"
@@ -1414,6 +1416,8 @@ def _settle(layout, out: Path, state: dict) -> None:
                     entry["gear"], why = sets.dressed(layout, spec, record)
                     if why:
                         entry["gear_fault"] = why
+                    if why := sets.rested(TABLE, record):
+                        entry["rest_fault"] = why
 
 
 def _spec(name: str) -> sets.SetSpec:
@@ -1437,7 +1441,7 @@ def _resumed(layout, out: Path, checked: sets.Checked, reason: str | None) -> di
     now = dict(sql=checked.sql, cap=checked.cap, overlay=layout.rules_overlay)
     if changed := [name for name, value in now.items() if state.get(name) != value]:
         raise LayoutError(f"the realm's {', '.join(changed)} changed since the run began; start a new one")
-    if why := gear.refuse_older(state):
+    if why := gear.refuse_older(state) or rest.refuse_older(state, TABLE.rest):
         raise LayoutError(f"the diagnosis can't be resumed: {why}")
     died = [session for session in state["sessions"][-1:] if "native_logs" not in session]
     sets._recover_logs(layout, out, state)
@@ -1496,7 +1500,7 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> Non
 
 def _blank(state: dict, out: Path) -> dict:
     return dict(diagnosis=NOTICE, kind=KIND, format=1, out=str(out), source=state["source"], sql=state["sql"],
-                overlay=state["overlay"], paused=None)
+                overlay=state["overlay"], settings=state.get("settings", "not measured"), paused=None)
 
 
 def reread(out) -> dict:
@@ -1534,8 +1538,8 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         sets._explain(None, {}, reason)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-brc-diag-" + uuid.uuid4().hex[:8])
         state = dict(kind=KIND, format=1, source=checked.source, sql=checked.sql, cap=checked.cap,
-                     overlay=layout.rules_overlay, quality=gear.QUALITY, sessions=[], runs=[], faults=[],
-                     inflight=None)
+                     overlay=layout.rules_overlay, quality=gear.QUALITY, settings=dict(TABLE.rest), sessions=[],
+                     runs=[], faults=[], inflight=None)
     _follow_at(state, follow)
     rulings = read_rulings(out)
     found = _read(out, state, rulings)  # a ruling that fits no try is refused before anything starts

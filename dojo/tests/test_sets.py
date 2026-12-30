@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, gear, ids, runs, sets, tjs, tott
+from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 REPLACE = os.replace  # before any test patches it
@@ -117,6 +117,7 @@ class FakeDc:
         self.pending = pending  # replies of "driver logging in" before the first start
         self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
         self.blue = set()
+        self.rested = {}  # a plan's record fields when its run rested otherwise than registered
         self.drain = 0
         self.late, self.slow_stop = {}, set()
         self.comps, self.lose, self.unread = {}, set(), set()
@@ -230,7 +231,9 @@ class FakeDc:
                       gearQuality=p["quality"],
                       compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=killed, durationS=60,
                       deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]),
+                      settings=dict(restManaPct=65, restHealthPct=0, smartRest=False), watchdog=dict(pauseGraceS=60),
                       result="aborted" if stopped else "success" if killed == 5 else "wipe")
+        record.update(self.rested.get(plan, {}))
         if "setup" in p:
             stage, reason = p["stage"]
             record.update(instanceId=i if stage in FROM_ENTRY[1:] else 0, bossesKilled=killed and 0, comp=p["setup"],
@@ -2491,6 +2494,35 @@ class SetsTest(unittest.TestCase):
         self.dc.refuse = {3: 1}
         self.assertNotIn("error", self.run_sets(resume=out, reason="read its log"))
 
+    def test_a_launched_run_that_the_report_settles_ends_the_row_too(self):
+        """Codex on #826: the error that says why skipped the loop's own word on it, and the old count came back."""
+        wrong = {"tp-3": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        for how, again, counted in (("never saved", 3, "lost run"), ("cut off", 3, None),
+                                    ("in blue gear", 2, "gear fault"), ("under another setting", 2, "settings fault")):
+            with self.subTest(how=how):
+                self.setUp()
+                self.dc.refuse = {2: 1}  # tp-2 is a fault, and the world ends under or after tp-3
+                if how == "cut off":
+                    out, report = self.cut_off(3)
+                else:
+                    self.dc.fall, self.dc.rested = {"tp-3"}, wrong if how == "under another setting" else {}
+                    worn = {"never saved": self.UNSAVED, "in blue gear": (196.0, 193.0)}.get(how)
+                    self.wear = {"tp-3": worn} if worn else {}
+                    report = self.run_sets()
+                    out = Path(report["out"])
+                    self.assertEqual(report["failed_setups"][-1]["counted"], counted)
+                self.dc.refuse, self.dc.rested = {again: 1}, {}
+                report = self.run_sets(resume=out, reason="read its log")
+                self.assertIsNone(report.get("error"))
+                self.assertEqual(self.seeds_started(), [1, 2, 2, *([2, 2] if again == 2 else [3]), 3, 11, 12, 16])
+
+    def test_a_launched_run_whose_setup_failed_ends_no_row(self):
+        self.dc.refuse, self.dc.setup, self.dc.setup_kills = {2: 1}, {2: [[]]}, True
+        out, report = self.cut_off(3, recorded=True)
+        self.assertEqual([f["seed"] for f in self.state_of(report)["faults"]], [2, 2])
+        self.dc.refuse = {2: 1}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="read its log").get("error", ""))
+
     def test_a_run_after_the_resume_ends_the_row(self):
         self.dc.die = {2: 1}
         out = Path(self.run_sets()["out"])
@@ -2971,11 +3003,13 @@ class SetsTest(unittest.TestCase):
         state = self.state_of(report)
         self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]), ([1], [2]))
 
+    UNSAVED = gear.Unread("1 of its 5 characters still online")
+
     def test_a_run_whose_world_ended_before_its_characters_were_saved_is_a_crash(self):
         """PM, 2026-12-30: it stays lost and its seed never runs again, whatever its record says, or a lost run would
         get a second chance. The world is gone as the record is found, or goes during the reading, or the runner is cut
         off in it."""
-        unread = gear.Unread("1 of its 5 characters still online")
+        unread = self.UNSAVED
         for lose, result in ((set(), "success"), ({2}, "wipe")):
             for how in ("one poll", "in the reading", "cut off"):
                 with self.subTest(result=result, how=how):
@@ -3008,6 +3042,43 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual([g["seed"] for g in report["gear"]], [1, 3, 11, 12, 16])
                     kept = [r.lines for r in self.judged[0]["a"]]
                     self.assertEqual([bool(lines) for lines in kept], [True, False, True])  # no other run has its lines
+
+    def test_a_record_that_names_another_rest_setting_is_a_fault_though_its_group_was_never_saved(self):
+        """PM, 2026-12-30: the proof was saved, whatever the equipment says, so the run says nothing either way."""
+        for named in (dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False)),
+                      dict(settings=dict(smartRest=True))):  # beside one it doesn't name
+            for lose, result in ((set(), "success"), ({2}, "wipe")):
+                with self.subTest(named=named, result=result):
+                    self.setUp()
+                    self.dc.lose, self.dc.fall, self.dc.rested = lose, {"tp-2"}, {"tp-2": named}
+                    self.wear = {"tp-2": self.UNSAVED}
+                    report = self.run_sets()
+                    state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+                    self.assertEqual((self.ends(report), [r["seed"] for r in state["runs"]]),
+                                     ([("after set A seed 2", None)], [1]))
+                    [listed] = report["failed_setups"]
+                    self.assertRegex(listed.pop("why"), "1 of its 5 characters still online; its group's rest settings: "
+                                                        "(restManaPct 0, not 65|.*smartRest True, not False)")
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="gear and settings fault", result=result))
+                    self.dc.lose, self.dc.rested = set(), {}
+                    self.run_sets(resume=Path(report["out"]), reason="read its log")
+                    self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+
+    def test_a_record_that_names_no_rest_settings_proves_nothing_about_a_group_never_saved(self):
+        """PM, 2026-12-30: that run stays lost, as one with the right settings does."""
+        for lose, result in ((set(), "success"), ({2}, "wipe")):
+            with self.subTest(result=result):
+                self.setUp()
+                self.dc.lose, self.dc.fall, self.dc.rested = lose, {"tp-2"}, {"tp-2": dict(settings=None)}
+                self.wear = {"tp-2": self.UNSAVED}
+                report = self.run_sets()
+                [listed] = report["failed_setups"]
+                self.assertRegex(listed.pop("why"), "^its world ended before its characters were saved: "
+                                                    ".*1 of its 5 characters still online$")
+                self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
+                self.dc.lose, self.dc.rested = set(), {}
+                self.run_sets(resume=Path(report["out"]), reason="read its log")
+                self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
 
     def test_a_group_read_as_dressed_otherwise_stays_a_fault_though_its_world_ended(self):
         """What it wore was saved, so the end cost the run nothing."""
@@ -3095,6 +3166,105 @@ class SetsTest(unittest.TestCase):
         out = Path(self.run_sets()["out"])
         began_before(out)
         self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
+    # How the groups rest (PM 2026-12-25 03:08): 65 % mana from then on, and the record says what applied
+
+    def test_a_run_under_other_rest_settings_stops_the_sets_and_counts_for_nothing(self):
+        for rested, why in ((dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False)),
+                             "restManaPct 0, not 65"),
+                            (dict(watchdog=dict(pauseGraceS=300)), "pauseGraceS 300, not 60"),
+                            (dict(settings=None), "restManaPct not in the record")):
+            for lose, result in ((set(), "success"), ({2}, "wipe")):
+                with self.subTest(why=why, result=result):
+                    self.setUp()
+                    self.dc.lose, self.dc.rested = lose, {"tp-2": rested}
+                    report = self.run_sets()
+                    self.assertIn(why, report.get("error", ""))
+                    self.assertEqual((report["ok"], self.seeds_started(), self.judged), (False, [1, 2], []))
+                    state = self.state_of(report)
+                    self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]),
+                                     ([1], [2]))
+                    [listed] = report["failed_setups"]
+                    self.assertIn(why, listed.pop("why"))
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="settings fault", result=result))
+                    self.dc.lose, self.dc.rested = set(), {}
+                    report = self.run_sets(resume=report["out"])
+                    self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+                    self.assertTrue(report["ok"], report)
+
+    def test_gear_and_settings_that_are_both_wrong_are_named_together(self):
+        """Else the next run stops on the second one."""
+        self.wear = {"tp-2": (196.0, 193.0)}
+        self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.run_sets()
+        [listed] = report["failed_setups"]
+        for said in (report.get("error", ""), listed.pop("why")):
+            self.assertIn("average 196.0", said)
+            self.assertIn("restManaPct 0, not 65", said)
+        self.assertEqual(listed, dict(set="A", seed=2, counted="gear and settings fault", result="success"))
+
+    def test_a_settings_fault_keeps_what_the_group_wore(self):
+        self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.run_sets()
+        [fault] = self.state_of(report)["faults"]
+        self.assertEqual((fault.get("gear") or {}).get("average"), 238.0)
+        self.assertEqual((fault.get("settings") or {}).get("restManaPct"), 0)
+        self.assertEqual([listed["counted"] for listed in report["failed_setups"]], ["settings fault"])
+
+    def test_a_fault_from_before_reads_as_it_did(self):
+        """An older folder's fault names no `counted` of its own."""
+        state = dict(runs=[], faults=[dict(set="A", seed=2, why="x", gear=dict(average=196.0), result="success"),
+                                      dict(set="A", seed=3, why="y")])
+        self.assertEqual([f["counted"] for f in sets._failed_setups(state)], ["gear fault", "setup fault"])
+
+    def test_a_table_that_registers_another_pause_is_held_to_its_own(self):
+        self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
+        report = self.run_sets()
+        self.assertIn("pauseGraceS 60, not 300", report.get("error", ""))
+        self.setUp()
+        self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
+        self.dc.rested = {f"tp-{n}": dict(watchdog=dict(pauseGraceS=300)) for n in range(1, 7)}
+        report = self.run_sets()
+        self.assertEqual((report["ok"], report["settings"]["pauseGraceS"]), (True, 300))
+
+    def test_every_dungeon_registers_the_gates_values(self):
+        tables = [table for table in vars(sets).values() if isinstance(table, sets.Sets)]
+        self.assertGreaterEqual(len(tables), 3)
+        for table in tables:
+            with self.subTest(table=table.key):
+                self.assertEqual(table.rest, rest.GATE)
+
+    def test_the_report_names_the_settings_every_counted_run_had(self):
+        report = self.run_sets()
+        self.assertEqual((report.get("settings"), self.state_of(report).get("settings")), (rest.GATE, rest.GATE))
+
+    def test_a_failed_setup_s_settings_are_not_read(self):
+        """It never began, so its record holds none; lost in the instance, it stays the sample's."""
+        self.dc.setup, self.dc.stages = {2: [A24_PARTIES[1][:2]]}, {2: DEAD}
+        self.dc.rested = {"tp-2": dict(settings=None)}
+        report = self.run_sets()
+        self.assertNotIn("error", report)
+        self.assertEqual(self.judged[0]["a"][1].record["result"], "setup_failed")
+
+    def test_sets_begun_before_the_settings_were_measured_take_no_new_run_and_are_judged_as_they_were(self):
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+
+        def began_before(out):
+            state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+            state.pop("settings", None)
+            for r in state["runs"]:
+                r["record"].pop("settings", None)
+            (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        began_before(out)
+        with self.assertRaisesRegex(LayoutError, "rest settings"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.setUp()
+        out = Path(self.run_sets()["out"])
+        began_before(out)
+        report = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((report["ok"], report.get("settings")), (True, "not measured"))
 
     def test_a_record_that_is_not_the_seed_s_run_is_refused(self):
         """M3: the record must be the run the runner asked for: its seed, level and gear."""

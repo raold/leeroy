@@ -2561,6 +2561,25 @@ included, and the runner holds the realm between runs:
   was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since its world ended
   first is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too; there the run is a
   harness fault like any other, no try, and its seed does not run again.
+- **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone
+  has 65 % mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group
+  up. The gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's
+  record what applied to its tank: `settings` (`restManaPct`, `restHealthPct`, `smartRest`), beside
+  `watchdog.pauseGraceS`. A value other than registered (65, 0, off, 60 s), or one the record doesn't name, is a
+  harness fault as for the gear: the run counts for nothing, whatever its result, the sets stop, and `failed_setups`
+  lists it as `settings fault` (or `gear and settings fault`). So the sets need a build with 0037. The values are
+  those of the run's start: a `.reload config` or an override later in the run doesn't show. A crashed run and a setup
+  lost in the instance have no reading either; they count as lost all the same. A run folder from before takes no new
+  run; it is judged as it was, and its report says `settings: not measured`. The two never count together. The
+  diagnosis goes by the same values, and its report names them. `--resume` runs such a seed again only when the file
+  was right and the world was older than it. Mending the file changes what the run was begun with (`source` holds the
+  config's fingerprint), so `--resume` is refused: start a new run, stimuli included. Beside `mod_leeroy.conf`,
+  `mod_dungeon_clear.conf` is the only file outside the rules that an overlay may set, and of it only this one key;
+  `conf.py` and `preflight.ps1` each hold that list. Every provision first puts the four keys behind these values back
+  to the module's stock (its `.dist`), then writes the overlay's, since the file is rendered from the realm's own
+  copy. Preflight compares all four before each start: a difference fails in a realm whose overlay sets the file, and
+  is a note elsewhere, where `realm poison` sets `SmartRest` for its rest case. A poison run that is killed leaves it
+  at 1; the next provision puts it back.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.
@@ -2691,8 +2710,10 @@ included, and the runner holds the realm between runs:
   session's end) are none of these, and neither is Ctrl+C in a world that runs. Ctrl+C after the world is gone, or an
   error nobody foresaw, hides nothing: the runner looks once more before it closes the session.
   - **A record without its characters** (PM, 2026-12-30): if the world ends before a run's characters are saved, nobody
-    can read what its group wore. That is a crash and no harness fault: the run stays lost whatever its record says, and
-    its seed never runs again. `failed_setups` lists it as a lost run, with the record's result.
+    can read what its group wore. That is a crash and no harness fault: the run stays lost whatever its result, and its
+    seed never runs again. `failed_setups` lists it as a lost run, with the record's result. So is one whose record
+    doesn't name how the group rested. Only a record that names another rest setting than registered is still a harness
+    fault: that proof was saved, so the run says nothing either way and its seed runs again.
   - **New sets instead of a resume** ask for no reason, since a person starts them. Every report of theirs names each
     earlier folder of the build whose world ended by itself, with the place and the time (`earlier_ends`; whole in
     `attempts`).
@@ -2702,7 +2723,8 @@ included, and the runner holds the realm between runs:
     2026-12-25): the guard ends the runner before it shuts a world down. The run's record is its end, also when the
     runner finds both in the same look.
   - **A file that cannot be read** is a `void_error`, and the end stays to be explained unless the mended file names the
-    attempt it was under.
+    attempt it was under. If the runner never learned that attempt's plan, no hold explains it later: `--resume`
+    asks for a person's reason then.
   - **A world that ends while it starts** stops the sets with its own error. The report lists it, and no reason is asked.
   - **Not seen:** a world that ends after the runner's last look at it or during its own shutdown (no run was in it), and
     one that ends while no runner is left to look.
