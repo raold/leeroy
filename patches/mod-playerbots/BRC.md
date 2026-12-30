@@ -55,37 +55,54 @@ for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
   two members to save and two spells for them starts at 4 s.
 - **For whom:** the healer, the bot itself, the other damage dealers, the tank. A bot with something of its own
   ready is left to itself. A person's own spells don't count, since no bot can tell whether they will use them.
+- **Ready means that the game would let the bot use it:** no cooldown, the right stance, a shield for Shield Wall, the
+  mana, no Forbearance (25771) and no mark of Avenging Wrath (61987). Only the global cooldown and a cast of its own
+  are left out, since both are over in time. playerbots' `CanCastSpell` can't answer this: it leaves the spell's
+  scripts unloaded, and the paladin's marks are checked there. A warrior who doesn't tank has nothing by this rule.
+  Nor has a stunned member: the game would let a mage use Ice Block then, playerbots doesn't. Runes aren't asked for,
+  which concerns only Bone Shield, and that saves nobody from this blow.
 - **With what,** in this order: a leap out of the zone, Deterrence, an immunity, Guardian Spirit, less damage. What
   only the bot itself can have goes first within a kind. Less damage is used only when the member survives with it,
-  worked out from the most the blow can deal, its armour, its auras and its health now.
+  worked out from the most the blow can deal, its armour, its auras and its health now. The bot's glyphs count: Shield
+  Wall takes off 40% with its glyph, not 60%. What a script adds, as to Icebound Fortitude, does not.
 - **Never on a tank:** an immunity or a leap. He would turn to the others.
 - **How a spell is recognised:** by its data. It is instant, has a cooldown, ends by itself, goes on the caster or
   an ally, and leaps, deflects spells, gives immunity to physical damage or lessens it. Guardian Spirit (47788) is
   known by its id, since a script does its work. Cloak of Shadows and Anti-Magic Shell don't pass: the blow is
   physical.
-- **The root (82192) has no mechanic,** so freedom effects, trinkets and shapeshifts do nothing against it. Blink
-  works. It goes straight away from him if it can, else in the next of 16 directions that ends 13 yd or more from
-  him.
+- **The root (82192) has no mechanic,** so freedom effects, trinkets and shapeshifts do nothing against it. An
+  immunity to physical damage takes it off as it lands, and ends with the blow: a mage could do nothing in Ice Block
+  for seconds more, nor a rogue hit anything under Hand of Protection. Blink works too. It goes straight away from him
+  if it can, else in the next of 16 directions that ends 13 yd or more from him.
 - **Deterrence** turns the blow aside only from the front, by the core's code. The bot turns to him and keeps facing
   him for the last 2.5 s. No world has shown yet that it works, so it counts as safe nowhere.
 - **A cast in the way** is cut 3.9 s and 2.4 s before the end, only for a bot with something to use, and that bot
-  decides at once.
+  decides at once. A bot immune until the blow has landed keeps its cast and isn't woken. Its way out is searched all
+  the same, since it runs out at its next turn: no world has shown yet that the immunity holds. A channel isn't kept,
+  since a bot that channels goes on deciding.
+- **Avenging Wrath no longer waits for a chain** (it did since 0098, and 0104 cast it at the first hit on one). Its
+  mark keeps Divine Shield, Divine Protection and Hand of Protection off the paladin for 30 s, and the blow lands
+  within 15 s of a chain. Cast at the pull, it is over before the first one (45 s in). A second one, after the first
+  blow, nearly always blocks them, since it goes off as soon as it is ready. That matters only in fights over about
+  2.5 minutes.
 
 `Playerbots.BrcSkullcrackerDefenses = 0` turns all of it off. Three lines about it go to `Playerbots.log`, and a fourth,
 with the switch off too, tells how long a bot stood after its root dropped:
 
 | Line | When | Fields |
 |---|---|---|
-| `brc_defense_used` | something was used | `instance bot cast spell kind target left_ms yd rooted` (`yd` and `rooted` are the target's) |
+| `brc_defense_used` | something was used | `instance bot cast spell kind target left_ms yd rooted` (`yd` and `rooted` are the target's, read before the spell lands) |
 | `brc_defense_unused` | the blow comes and something ready was not used | `instance bot cast spell kind target why`: `gcd`, `casting`, `refused` (the game says no) or `turn` (the bot had none in time) |
 | `brc_defense_result` | the blow was dealt, one line per use | `instance bot cast spell kind target struck miss alive`: `miss` is the core's code (7 immune, 9 deflected), -1 when not in reach |
-| `brc_escape_start` | the blow comes, one line for each living bot | `instance bot cast freed_left_ms step_ms`: what the cast had left when the bot's root dropped in the blast, and the time from there to its first step |
+| `brc_escape_start` | the blow comes, one line for each living bot | `instance bot cast freed_left_ms step_ms chain_left_ms`: what the cast had left when the bot's root dropped in the blast, the time from there to its first step, and what the cast had left when the last chain died |
 
-For example `brc_escape_start instance=77 bot=11 cast=2 freed_left_ms=5000 step_ms=100`. `freed_left_ms` is `na` for a
-bot that was not rooted in this cast, whose root dropped outside the zone, or that is still rooted. `step_ms` is `na`
-then too, and for one that never set off. A step is any way of leaving the spot, a leap included. Only the first root of
-a cast is timed, to the update of the world in which the bot set off. A blow without these lines means the log is
-broken, not that nobody was rooted.
+For example `brc_escape_start instance=77 bot=11 cast=2 freed_left_ms=5000 step_ms=100 chain_left_ms=6100`.
+`freed_left_ms` is `na` for a bot that was not rooted in this cast, whose root dropped outside the zone or by an
+immunity, or that is still rooted. `chain_left_ms` is `up` while a chain still stands, and `na` when none died in this
+cast. A root outlasts its chain by up to 2 s, so it says which roots would have ended in time without any help.
+`step_ms` is `na` then too, and for one that never set off. A step is any way of leaving the spot, a leap included.
+Only the first root of a cast is timed, to the update of the world in which the bot set off. A blow without these
+lines means the log is broken, not that nobody was rooted.
 
 `kind` is `leap`, `deflect`, `immune`, `spirit` or `reduce`.
 
