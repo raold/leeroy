@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from leeroy_mind.console.native_switch_keys import LEEROY, PLAYERBOTS
-from leeroy_mind.console.native_switches import invalid_reads, values as conf_values
+from leeroy_mind.console.native_switches import server_state, values as conf_values
 from leeroy_mind.console.switches import SWITCHES, default as switch_default, is_number
 
 from .logscan import CODE, SOURCES, Signature, Tally, scan
@@ -218,10 +218,7 @@ def switch_states(features, data: Path, native_dir: Path, deadline: float) -> di
             configured, readable = {}, False
         for key in keys:
             value = configured.get(key, "unset" if readable else "unknown")
-            state = invalid_reads(key) if value == "invalid" else value
-            if state in ("unset", "default"):
-                state = "on" if wanted[source, key].default else "off"
-            out[source, key] = (state, value)
+            out[source, key] = (server_state(key, value, wanted[source, key].default), value)
     return out
 
 
