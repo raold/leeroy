@@ -87,6 +87,13 @@ out=$(run) || { printf '%s\n' "$out" >&2; fail "snapshot refused a patches/ fold
 [ ! -e "$pb/0099-stale.patch" ] || fail "a stale patch survived the snapshot"
 [ "$(cd "$pb" && ls -- *.patch)" = "0001-local.patch" ] || fail "the series is not the module's local commits"
 
+# A patch names the versions it changes in full: CI's clones of upstream hold no file contents, and git can fetch a
+# version it lacks only by its full name (`git am --3way`, on an upstream that already has the change).
+for m in mod-playerbots mod-ollama-chat mod-dungeon-clear mod-individual-progression; do
+    names=$(git -C "$AC_ROOT/azerothcore-wotlk/modules/$m" rev-parse up:f main:f | paste -sd ' ' | sed 's/ /../')
+    grep -q "^index $names 100644\$" "$AC_ROOT/patches/$m/0001-local.patch" || fail "$m: a short name in an index line"
+done
+
 # A private address in patches/ makes the check fail, naming the file but not the address.
 r="$AC_ROOT/azerothcore-wotlk/modules/mod-playerbots"
 echo 'host = 192.168.77.88' > "$r/f"

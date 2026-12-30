@@ -418,6 +418,12 @@ class StimuliTest(unittest.TestCase):
         self.assertEqual(verdict("G8", stimuli=self.stim(restart=STIMULI["restart"] + [bad])), "fail")
         self.assertEqual(verdict("G8", stimuli=self.stim(restart=[bad] + STIMULI["restart"])), "fail")
         self.assertEqual(verdict("G8", stimuli=self.stim(wipe=[])), "no data")
+        short, wiped = "dojo_brc_stim name=wipe obsidius_attackable=1", bad.replace("restart", "wipe")  # one cut off
+        for lost in ([], [short]):  # a line that fails does so whatever the other stimulus lacks (review of #807, I1)
+            self.assertEqual(verdict("G8", stimuli=self.stim(wipe=lost, restart=[bad])), "fail")
+            self.assertEqual(verdict("G8", stimuli=self.stim(restart=lost, wipe=[wiped])), "fail")
+        self.assertEqual(gates(stimuli=self.stim(wipe=[], restart=[]))["G8"].detail,
+                         "no wipe stimulus; no restart stimulus")
         for odd in ("obsidius_attackable=yes engaged=1 forced=0", "obsidius_attackable=1 engaged=1",
                     "obsidius_attackable=1 engaged=1 forced=x"):
             wipe = [f"dojo_brc_stim name=wipe {odd}"]
@@ -442,6 +448,11 @@ class StimuliTest(unittest.TestCase):
         left = STIMULI["quickkill"][:4] + ["dojo_brc_stim name=quickkill boss=obsidius auras_left=1"]
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=left)), "fail")
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=STIMULI["quickkill"][:4])), "no data")
+        early = STIMULI["quickkill"][:1] + ["dojo_brc_stim name=quickkill boss=corla auras_left=2"]
+        got = gates(stimuli=self.stim(quickkill=early))["G9"]  # an aura left fails whatever boss is missing
+        self.assertEqual(got.verdict, "fail")
+        self.assertIn("corla=2", got.detail)
+        self.assertIn("no quick kill of karsh, beauty, obsidius", got.detail)
         again = STIMULI["quickkill"] + ["dojo_brc_stim name=quickkill boss=karsh auras_left=2"]
         self.assertEqual(verdict("G9", stimuli=self.stim(quickkill=again)), "fail")
         odd = STIMULI["quickkill"] + ["dojo_brc_stim name=quickkill boss=nobody auras_left=0"]
@@ -715,6 +726,26 @@ def with_round_zero(log):
         else:
             out.append(line)
     return out
+
+
+# The chain window's lines (PM, 2026-12-25), as modules/mod-dojo/tests/TestBrc.cpp has them.
+WINDOW = ["dojo_brc_window instance=1 pull=1 ms=33500 chains=1 casting=1 camp_yd=27.13 "
+          "m=12/d/14.40/230.50/912.25/190.00/0/1/8/0/54785/boss/250;"
+          "98/h/3.46/228.00/905.00/190.50/1/0/0/48782/0/none/-1",
+          "dojo_brc_window instance=1 pull=1 ms=0 chains=0 casting=0 camp_yd=na m=none",
+          "dojo_brc_spill instance=1 pull=1 chain=2 ms=8400 total=8400 early=3100 pets=1400 "
+          "by=12/d/0/dot:47843/5200/2100,12/d/26125/spell:47468/1400/0,33/t/0/melee/900/100,98/h/0/none/900/900",
+          "dojo_brc_spill instance=1 pull=1 chain=1 ms=0 total=0 early=0 pets=0 by=none"]
+
+
+class ChainWindowLinesTest(unittest.TestCase):
+    def test_no_verdict_changes_with_the_window_and_spill_lines(self):
+        for label, kw in (("passing", {}), ("failing", {"killed": 0, "result": "wipe"})):
+            with self.subTest(sets=label):
+                plain = gates(set_82=[run(**kw) for _ in range(10)], set_80=[run(level=80, **kw) for _ in range(5)])
+                more = gates(set_82=[run(extra=WINDOW, **kw) for _ in range(10)],
+                             set_80=[run(level=80, extra=WINDOW, **kw) for _ in range(5)])
+                self.assertEqual(more, plain)
 
 
 class RoundZeroLinesTest(unittest.TestCase):

@@ -340,6 +340,92 @@ int main()
     check(searched == 3, "and searches again");
     check(!cache.Known(1, other, 2, known), "another Rom'ogg's cast is another cast");
 
+    // Patch 0108: whether a bot is on its way out of the blast, asked once in each of its updates. Every case is read
+    // before the program fails.
+    int failed = 0;
+    auto const expect = [&failed](bool pass, char const* what)
+    {
+        if (pass)
+            return;
+        std::cerr << "brc rules regression (0108): " << what << "\n";
+        ++failed;
+    };
+    expect(KILLING_SPREE == 51690 && RUN_ASTRAY == 2 && same(RUN_PROGRESS, 0.1f), "0108's numbers");
+    {
+        EscapeRuns runs;
+        expect(runs.Astray(1, him, 1, false, 5.0f, 12.0f), "one that stands still isn't on its way: at once");
+        expect(runs.Astray(1, him, 1, false, 5.0f, 12.0f), "nor at the next, if the order got it nowhere");
+        expect(!runs.Astray(1, him, 1, true, 5.7f, 11.3f), "it moves and gets further from him: on its way");
+        expect(!runs.Astray(1, him, 1, true, 6.4f, 10.6f), "and still");
+        expect(runs.Astray(1, him, 1, false, 6.4f, 10.6f), "it stops: at once again");
+    }
+    {
+        EscapeRuns runs;
+        expect(!runs.Astray(1, him, 1, true, 5.0f, 12.0f), "moving at its first update: nothing to compare with yet");
+        expect(!runs.Astray(1, him, 1, true, 5.0f, 12.0f), "it moves and gets nowhere: once is not enough");
+        expect(runs.Astray(1, him, 1, true, 4.3f, 12.7f), "twice in a row is: it isn't on its way");
+        expect(!runs.Astray(1, him, 1, true, 4.3f, 12.7f), "then the count starts over: never at every update");
+        expect(runs.Astray(1, him, 1, true, 4.35f, 12.65f), "and less than 0.1 yd is no way made");
+    }
+    {
+        EscapeRuns runs;
+        runs.Astray(1, him, 1, true, 5.0f, 12.0f);
+        runs.Astray(1, him, 1, true, 5.0f, 12.0f);
+        expect(!runs.Astray(1, him, 1, true, 5.7f, 11.3f) && !runs.Astray(1, him, 1, true, 5.7f, 11.3f),
+               "way made in between: the count starts over");
+        expect(runs.Astray(1, him, 1, true, 5.7f, 11.3f), "until there are two again");
+    }
+    {
+        EscapeRuns runs;
+        runs.Astray(1, him, 1, true, 5.0f, 22.0f);
+        expect(!runs.Astray(1, him, 1, true, 4.3f, 21.3f) && !runs.Astray(1, him, 1, true, 3.6f, 20.6f) &&
+                   !runs.Astray(1, him, 1, true, 2.9f, 19.9f),
+               "a way out that leads past him first is a way: it gets nearer its spot");
+        runs.Astray(2, him, 1, true, 5.0f, 0.0f);
+        expect(!runs.Astray(2, him, 1, true, 5.7f, 0.0f) && !runs.Astray(2, him, 1, true, 6.4f, 0.0f),
+               "with no spot (the old step-out), getting further from him is enough");
+    }
+    {
+        EscapeRuns runs;
+        runs.Astray(1, him, 1, true, 5.0f, 12.0f);
+        runs.Astray(1, him, 1, true, 5.0f, 12.0f);
+        expect(!runs.Astray(1, him, 2, true, 5.0f, 12.0f) && !runs.Astray(1, him, 2, true, 5.0f, 12.0f),
+               "a new cast starts afresh");
+        expect(!runs.Astray(1, other, 2, true, 5.0f, 12.0f), "and so does another Rom'ogg's");
+        expect(!runs.Astray(2, him, 2, true, 5.0f, 12.0f), "each bot has its own count");
+    }
+    {
+        EscapeRuns runs;
+        expect(runs.Ordered(1, him, 1) == 1 && runs.Ordered(1, him, 1) == 2 && runs.Ordered(1, him, 1) == 3,
+               "the orders of a cast are counted");
+        expect(runs.Ordered(2, him, 1) == 1, "for each bot");
+        expect(runs.Ordered(1, him, 2) == 1 && runs.Ordered(1, other, 2) == 1, "and each cast of each Rom'ogg");
+        expect(runs.FirstHeld(1, him, 1, 54785) && !runs.FirstHeld(1, him, 1, 54785),
+               "a spell held again in the same cast isn't the first time");
+        expect(runs.FirstHeld(1, him, 1, 51690), "another spell is");
+        expect(runs.FirstHeld(2, him, 1, 54785) && runs.FirstHeld(1, him, 2, 54785), "and so is another bot, or cast");
+    }
+    {
+        // All bots' roots drop together, so their searches would all come in one update of the map.
+        EscapeCache shared;
+        expect(SEARCH_PATHS == 32, "an update that has tried 32 paths begins no other search");
+        expect(shared.MaySearch(1, him, 1, 1000), "the first search of an update may run");
+        shared.Tried(him, 1000, 18);
+        expect(shared.MaySearch(2, him, 1, 1000), "after 18 paths another may");
+        shared.Tried(him, 1000, 14);
+        expect(!shared.MaySearch(3, him, 1, 1000), "after 32 the next one waits");
+        expect(shared.MaySearch(3, him, 1, 1050), "for the next update");
+        shared.Tried(him, 1050, 18);
+        expect(shared.MaySearch(3, him, 1, 1050), "where the count starts over");
+        shared.Tried(him, 1050, 18);
+        expect(!shared.MaySearch(3, him, 1, 1050), "and runs on again");
+        expect(shared.MaySearch(3, other, 1, 1050), "another Rom'ogg's bots don't wait for his");
+        shared.For(4, him, 1, search);
+        expect(shared.MaySearch(4, him, 1, 1050), "nor does a bot that was searched already: it tries nothing");
+        expect(!shared.MaySearch(4, him, 2, 1050), "in that cast alone");
+    }
+    check(failed == 0, "patch 0108's cases above");
+
     std::cout << "brc rules: ok\n";
     return 0;
 }
