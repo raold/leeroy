@@ -116,7 +116,8 @@ COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
                                        "skull_hits", "chain_bots", "run_bots", "stuck_bots")),
     "karsh": ("dojo_brc_karsh", ("cleave_nontank",), ("reheat_stacks",)),
-    "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d")),
+    "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d", "pups_at_engage",
+                                                     "pups_joined", "pup_deaths_ms", "runty_hit")),
     "obsidius": ("dojo_brc_obsidius", ("twitchy_h", "twitchy_d", "veil_max_h", "veil_max_d"), ())}
 # (boss, seconds, line, fields, what): fields that are all 0 or none though the pull lasted that long. The bosses'
 # timers in mod-leeroy's BlackrockCaverns scripts, and a margin; the lava and plan times are the runner's own.

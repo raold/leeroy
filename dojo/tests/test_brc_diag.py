@@ -52,7 +52,7 @@ CHAIN = ("dojo_brc_chain instance=77 pull=1 chain=1 up_ms=30000 end_ms=38000 kil
 ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh helpers=3 helpers_fighting=1 chains=2 "
           "chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 stuck_bots=2")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
-          "charge_d=2 breath_tank_raw=5100")
+          "charge_d=2 breath_tank_raw=5100 pups_at_engage=3 pups_joined=2 pup_deaths_ms=12000,18500 runty_hit=1")
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
@@ -580,7 +580,20 @@ class ReadTest(unittest.TestCase):
                            ("obsidius", dict(twitchy_h=0, twitchy_d=4, veil_max_h=0, veil_max_d=2))):
             with self.subTest(boss=boss):
                 self.assertEqual(read(boss).shown.get("avoidable"), want)
-        self.assertEqual(read("beauty").shown.get("counted"), dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2))
+        self.assertEqual(read("beauty").shown.get("counted"),
+                         dict(roar_fears=2, charge_t=0, charge_h=1, charge_d=2, pups_at_engage=3, pups_joined=2,
+                              pup_deaths_ms="12000,18500", runty_hit=1))
+
+    def test_her_puppies_are_no_data_where_nobody_read_them_and_in_older_lines(self):
+        """They are shown and judge nothing: neither value makes the try a fault or one to look at."""
+        pups = ("pups_at_engage", "pups_joined", "pup_deaths_ms", "runty_hit")
+        unread = {name: "na" for name in pups}
+        older = [re.sub(r" pups_at_engage=.*", "", line) for line in pull_lines("beauty", 77)]
+        for case, lines in (("na", swap(pull_lines("beauty", 77), "dojo_brc_beauty", **unread)), ("older", older)):
+            with self.subTest(case=case):
+                t = read("beauty", lines)
+                self.assertEqual({k: t.shown["counted"].get(k, 0) for k in pups}, dict.fromkeys(pups))
+                self.assertEqual((t.pull, t.harness, t.look), ("kill", [], []))
 
     def test_a_normal_wipe_is_a_lost_pull_and_never_a_fault(self):
         for boss in FIVE:
