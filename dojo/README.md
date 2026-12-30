@@ -1699,9 +1699,14 @@ not home, or not answering the second pull.
 A stimulus that ends so twice in a row on one build is not run a third time (PM, 2026-12-30), or a setup fault would be
 a way to repeat a stimulus until it passes: `realm <key>-stim` refuses while the last two runs that began the same
 stimulus (a quick kill's boss included, and a run's second restart apart from its first) both ended it on a fault with
-no line for its gate, and names both. A void stimulus counts neither way, and other commits are another build. Only a
-person lets one more run go, with an `again.json` in the folder of the build's newest stimulus run that names the two
-runs, the earlier first (`runs`), the `reason` and who says so (`by`). The next run uses it up.
+no line for its gate, and names both. One cut off by a crash or a lost connection has no reading either (`cut off in
+<state>`). A void stimulus or a run with a `guard-void.json` counts neither way, and other commits are another build.
+Only a person lets one more run go, with an `again.json` in the folder of the build's newest stimulus run that names the
+two runs, the earlier first (`runs`), the `reason` and who says so (`by`). The next run uses it up, a held one too. The
+file names one pair of runs, so when two stimuli are stopped over different pairs, no file serves both: only a build of
+new commits does. A run whose `report.json` and `progress.json` are there but can both not be read may hide a fault:
+nothing starts over it until a person has cleared it in its `cleared.json`, the same word the sets take (`run`,
+`reason`, `by`).
 
 A dungeon's table (`stim.Dungeon`) can switch on two options that no dungeon used before the Vortex Pinnacle:
 

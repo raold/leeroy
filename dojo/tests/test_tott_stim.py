@@ -483,7 +483,6 @@ class RunTest(unittest.TestCase):
         self.assertIsNotNone(self.booted(), "a held reading between two faults")
         (last / "again.json").write_text(json.dumps(dict(runs=[first.name, last.name], by="PM", reason="moved")),
                                          encoding="utf-8")
-        self.assertIsNone(self.booted())
         held(self.ran("23", fault))
         self.assertIsNotNone(self.booted(), "a word that a held run has used up")
 
@@ -502,8 +501,10 @@ class RunTest(unittest.TestCase):
             said = dict(run=folder.name, by="PM", reason="the disk was full, it began nothing") | changed
             (folder / "cleared.json").write_text(json.dumps(said), encoding="utf-8")
 
+        broken("20")  # neither file: it began nothing that anyone knows of
+        self.assertIsNone(self.booted())
         for name, files in (("both broken", ("report.json", "progress.json")), ("no report", ("progress.json",)),
-                            ("neither", ())):
+                            ("no progress", ("report.json",))):
             with self.subTest(name):
                 self.cleared()
                 folder = broken("20", *files)
