@@ -27,11 +27,11 @@ from leeroy_mind.gpucontrol import KEY as GPU_PAUSED  # the owner's Free GPU
 
 from . import plan as planning
 from . import results, score, sheet
-from .capture import RETENTION_S
 from .config import CandidateError, load_candidates
 from .generate import BEAT_PREDICT, trimmed
 
 SOURCES = ("first", "sent")
+WINDOW_S = 14 * 86400     # what a run asks again: the capture keeps more, every row with its whole prompt
 WINDOWS_MAX = 60
 EMBED_BATCH = 64
 EMBED_MAX_CHARS = 4000
@@ -160,7 +160,7 @@ class _Context:
 
 def _plan(store, ctx, args, *, until: float, stored: dict | None):
     from leeroy_mind.turing.corpus import read_lines
-    since = stored["since"] if stored else until - RETENTION_S
+    since = stored["since"] if stored else until - WINDOW_S
     until = stored["until"] if stored else until
     seed = stored["seed"] if stored else args.seed
     lines = read_lines(store.conn, human=ctx.human, start=since, end=until)
@@ -446,8 +446,12 @@ async def _go(root, store, cfg, candidates, args, out, make_llm, make_admin, clo
         for line in _summary(captured, built):
             print(line)
         if not built.turns:
-            print("nothing to ask: turn on [bakeoff] capture in mind.toml and let the guild talk "
-                  "first (only turns of the last 14 days that are in the Turing corpus count)")
+            days = WINDOW_S // 86400
+            print("nothing to ask: " + (
+                f"none of the {len(captured)} turns captured in the last {days} days is in the Turing corpus and "
+                "of the --kinds asked for" if captured else
+                f"nothing was captured in the last {days} days. Let the guild talk first, and turn on [bakeoff] "
+                "capture in mind.toml if it is off"))
             return 1
         _store_plan(res, built, ctx, args=args, candidates=candidates)
         personas = PersonaCache(store)
