@@ -79,7 +79,7 @@ class Ready(Made):
         (rig.data / "mind.toml").write_text(f'[models]\nlive = "{LIVE}"\n[ollama]\nurl = "{ollama.url}"\n',
                                             encoding="utf-8")
         assert load_config(rig.data / "mind.toml").models.live == LIVE
-        self.add_to_dataset({"preset.json": json.dumps(PRESET).encode(), "bench_prompts.jsonl": b"{}\n"})
+        self.add_to_dataset({"preset.json": json.dumps(PRESET).encode(), "bench_prompts.jsonl": b"{}\n" * 100})
         self.contexts = self.train / "picker" / "contexts.jsonl"
         self.contexts.parent.mkdir(parents=True)
         self.write_contexts()
@@ -208,6 +208,22 @@ def test_a_run_whose_gate_cannot_pass_is_not_prepared(ready, capsys):
     err = capsys.readouterr().err
     assert "199" in err and "200" in err and len(err.splitlines()) == 1
     assert not ready.run().exists() and not (ready.rig.data / ledger.PLANS).exists()
+
+
+def test_a_dataset_with_too_few_prompts_for_the_bench_is_not_prepared(ready, ollama, capsys):
+    """The run's first phase would refuse it, after his go."""
+    ready.add_to_dataset({"bench_prompts.jsonl": b"{}\n" * 99})
+    assert ready.prepare() == 2
+    err = capsys.readouterr().err
+    assert "99" in err and "100" in err and "bench" in err and len(err.splitlines()) == 1
+    assert ollama.asked == [] and not ready.run().exists() and not (ready.rig.data / ledger.PLANS).exists()
+
+
+def test_the_bench_takes_as_many_prompts_as_prepare_asks_for():
+    got = subprocess.run([sys.executable, "-B", "-c", "from leeroy_picker.bench import PROMPTS_MIN; print(PROMPTS_MIN)"],
+                         cwd=PICKER, capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr
+    assert int(got.stdout) == pickerrun.PROMPTS_MIN
 
 
 @pytest.mark.parametrize("held_out, nicks, says", [

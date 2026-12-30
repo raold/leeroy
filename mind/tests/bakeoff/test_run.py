@@ -69,6 +69,15 @@ def test_a_run_asks_scores_and_never_writes_mind_db(data, tmp_path, clock, capsy
     assert "too tidy" not in md  # whispers: the judge's phrases are never kept from them
 
 
+def test_a_run_takes_the_last_fourteen_days_of_what_is_kept(data, store, tmp_path, clock, capsys):
+    """The capture keeps 90 days; a bake-off of them all would load every prompt and compare months."""
+    seed(store, clock.now() - 20 * 86400, members=(101, 102), per=8)
+    assert store.conn.execute("SELECT count(*) FROM bakeoff_turn").fetchone()[0] == 56
+    llm, admin, _ = ollama(data)
+    assert run(data, tmp_path, "--dry-run", llm=llm, admin=admin, clock=clock) == 0
+    assert "captured: 40 turns" in capsys.readouterr().out
+
+
 def test_candidates_get_the_first_request_with_their_model_think_and_variant(data, tmp_path, clock):
     llm, admin, cfg = ollama(data, loaded={cfg_live := "live-model"})
     assert run(data, tmp_path, "--turns", "40", "--windows", "0", "--out", str(tmp_path / "o"),
