@@ -107,6 +107,7 @@ class BlackrockTest(TraceCase):
     ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
              "dojo_brc_follow": "the `dojo brcfollow` command's, never a set's run", "dojo_brc_stim": STIMULUS,
+             "dojo_brc_roar": "whom Beauty's roar feared, for the reading of her tries: no judge reads it",
              **dict.fromkeys(("dojo_brc_chain", "dojo_brc_window", "dojo_brc_spill", "dojo_brc_skull",
                               "dojo_brc_skull_hit", "dojo_brc_skull_landed"), ROMOGG),
              **dict.fromkeys(("brc_body_changed", "brc_deadline", "brc_entrance_missing", "brc_left_instance",
@@ -412,8 +413,8 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             "by_role case clock end end_cause ended ending engine evade event floor_band from hazard intro island "
             "kick mode move name path plan raz reason result role spot state step to unit variant why",
         "a yes or no":
-            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half held hostile in_danger "
-            "in_reach killed live los on past post range rooted sel shield spirit summon",
+            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half heal held hostile in_danger "
+            "in_reach killed live los on past post range rooted sel shield spirit summon tank",
         "a time":
             "after after_ms at at_ms back_ms blow_ms channel_end_ms died_ms end_ms first_d_ms first_h_ms first_t_ms "
             "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms since_shield_ms "
