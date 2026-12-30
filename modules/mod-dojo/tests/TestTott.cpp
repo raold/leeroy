@@ -4,6 +4,7 @@
 // dojo/tests/test_tott_lines_golden.py reads back through the judge) and the run each map 643 instance keeps.
 
 #include "DojoTott.h"
+#include "DojoTottHall.h"
 #include "DojoTottOzumat.h"
 #include "TestHarness.h"
 
@@ -137,6 +138,30 @@ std::string TottFormat(nlohmann::json const& c)
                                                     : std::optional<uint32_t>(f.at("spell").get<uint32_t>()),
                             f.at("hits").get<uint32_t>(), f.at("damage").get<uint64_t>(),
                             f.at("hit_max").get<uint32_t>() });
+    if (kind == "dealt")
+        return FormatDealt({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             static_cast<OzumatPhase>(f.at("phase").get<int>()), f.at("player").get<uint64_t>(),
+                             f.at("to").get<uint32_t>(), f.at("hits").get<uint32_t>(), f.at("damage").get<uint64_t>(),
+                             f.at("hit_max").get<uint32_t>() });
+    if (kind == "pace")
+        return FormatPace({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            f.at("player").get<uint64_t>(), f.at("s").get<uint32_t>(), f.at("moving").get<uint32_t>(),
+                            f.at("idle").get<uint32_t>() });
+    if (kind == "hall")
+    {
+        // The line counts the ten: those in `living` live, the first of the others are absent, the rest dead.
+        HallLine line{ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), {} };
+        std::set<uint32_t> const living = f.at("living").get<std::set<uint32_t>>();
+        uint32_t absent = f.at("absent").get<uint32_t>();
+        for (uint32_t const spawn : Id::HallSpawns)
+            if (living.count(spawn))
+                line.seen[spawn] = true;
+            else if (absent)
+                --absent;
+            else
+                line.seen[spawn] = false;
+        return FormatHall(line);
+    }
     if (kind == "sapper")
         return FormatSapper({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
                               f.at("sapper").get<uint32_t>(), f.at("event") == "died", f.at("pct").get<double>(),
@@ -160,7 +185,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(41));
+    CHECK_EQ(cases.size(), std::size_t(45));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }

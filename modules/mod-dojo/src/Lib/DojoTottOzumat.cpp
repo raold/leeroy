@@ -33,6 +33,10 @@ std::string FormatHurt(HurtLine const& line)
            " damage=" + std::to_string(line.damage) + " hit_max=" + std::to_string(line.hitMax);
 }
 
+std::string FormatDealt(DealtLine const& /*line*/) { return {}; }
+
+std::string FormatPace(PaceLine const& /*line*/) { return {}; }
+
 std::string FormatSapper(SapperLine const& line)
 {
     return Start("sapper", line.instance, line.pull) + " sapper=" + std::to_string(line.sapper) +
@@ -136,6 +140,10 @@ void OzumatWatch::Hurt(uint64_t player, uint64_t attacker, uint32_t from, uint32
     tally.damage += std::min(damage, health);
     tally.hitMax = std::max(tally.hitMax, damage);
 }
+
+void OzumatWatch::Dealt(uint64_t /*player*/, uint32_t /*to*/, uint32_t /*damage*/, uint32_t /*health*/) { }
+
+void OzumatWatch::Acted(uint64_t /*player*/) { }
 
 std::vector<std::string> OzumatWatch::Died(uint64_t guid, uint32_t entry, uint64_t nowMs)
 {

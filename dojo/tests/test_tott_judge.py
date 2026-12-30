@@ -138,6 +138,10 @@ class EveryGateTest(unittest.TestCase):
             "dojo_tott_sapper instance=7 pull=1 sapper=1 event=alive pct=40.25 ms=185600",
             "dojo_tott_beast instance=7 pull=1 beast=1 event=comes after=na alive=2 ms=110000",
             "dojo_tott_puddle instance=7 pull=1 player=4101 s=3",
+            "dojo_tott_dealt instance=7 pull=1 phase=2 player=4103 to=44752 hits=41 damage=92400 hit_max=6200",
+            "dojo_tott_pace instance=7 pull=1 player=4103 s=85 moving=31 idle=22",
+            "dojo_tott_hall instance=7 pull=1 alive=2 dead=7 absent=1 living=5401141,5401150",
+            "dojo_tott_dealt to=", "dojo_tott_pace s=x", "dojo_tott_hall living=x",
             "dojo_tott_hurt instance=7 pull=x", "dojo_tott_sapper", "dojo_tott_beast pull=", "dojo_tott_puddle s=-1"])
 
     def _change_no_verdict(self, told):

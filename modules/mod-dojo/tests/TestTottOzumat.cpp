@@ -40,6 +40,19 @@ std::string BeastOf(uint32_t number, std::string const& event, std::string const
            " after=" + after + " alive=" + std::to_string(alive) + " ms=" + std::to_string(ms);
 }
 
+std::string DealtOf(int phase, uint64_t player, uint32_t to, uint32_t hits, uint64_t damage, uint32_t hitMax)
+{
+    return "dojo_tott_dealt instance=77 pull=1 phase=" + std::to_string(phase) + " player=" + std::to_string(player) +
+           " to=" + std::to_string(to) + " hits=" + std::to_string(hits) + " damage=" + std::to_string(damage) +
+           " hit_max=" + std::to_string(hitMax);
+}
+
+std::string PaceOf(uint64_t player, uint32_t seconds, uint32_t moving, uint32_t idle)
+{
+    return "dojo_tott_pace instance=77 pull=1 player=" + std::to_string(player) + " s=" + std::to_string(seconds) +
+           " moving=" + std::to_string(moving) + " idle=" + std::to_string(idle);
+}
+
 OzumatNow Phase2()
 {
     OzumatNow now;
@@ -194,6 +207,66 @@ DOJO_TEST(TottOzumatCountsTheSecondsEachMemberStoodInABlight)
     watch.Read(true, now, 4000);
     CHECK(watch.Close(5000) == (Lines{ "dojo_tott_puddle instance=77 pull=1 player=4101 s=3",
                                        "dojo_tott_puddle instance=77 pull=1 player=4103 s=1" }));
+}
+
+DOJO_TEST(TottOzumatTalliesWhatEachMemberDealtToWhatInEachPhase)
+{
+    OzumatWatch watch(Inst);
+    watch.Dealt(Dealer, Invader, 900, 5000);  // before the pull
+    watch.Read(true, {}, 1000);
+    watch.Dealt(Dealer, Invader, 900, 5000);
+    watch.Dealt(Dealer, Invader, 1300, 4100);
+    watch.Read(true, Phase2(), 100000);
+    watch.Dealt(Dealer, Id::Sapper, 2500, 200000);
+    watch.Dealt(Dealer, Id::Sapper, 0, 197500);  // absorbed or immune
+    watch.Dealt(Tank, Id::BlightBeast, 800, 300);  // the killing blow, up to the health left
+    watch.Dealt(Tank, Id::Sapper, 700, 197500);
+    CHECK(watch.Read(false, {}, 120000) ==
+          (Lines{ DealtOf(1, Dealer, Invader, 2, 2200, 1300), DealtOf(2, Tank, Id::Sapper, 1, 700, 700),
+                  DealtOf(2, Tank, Id::BlightBeast, 1, 300, 800), DealtOf(2, Dealer, Id::Sapper, 1, 2500, 2500) }));
+    watch.Dealt(Dealer, Invader, 900, 5000);
+    CHECK(watch.Close(130000).empty());
+}
+
+DOJO_TEST(TottOzumatCountsEachMembersSecondsOnTheMoveAndWithNothingDone)
+{
+    OzumatWatch watch(Inst);
+    OzumatNow one;
+    one.members = { { Healer, { true, false } }, { Dealer, { false, false } } };
+    watch.Read(true, one, 1000);  // phase 1 counts nothing
+    OzumatNow now = Phase2();
+    now.members = { { Healer, { true, false } }, { Dealer, { false, true } } };
+    watch.Read(true, now, 2000);   // the healer runs and does nothing, the dealer is casting
+    watch.Acted(Healer);
+    now.members = { { Healer, { true, false } }, { Dealer, { true, false } } };
+    watch.Read(true, now, 3000);   // an instant cast on the run; the dealer runs
+    watch.Read(true, now, 4000);   // that cast was the second before's
+    now.members = { { Dealer, { false, false } } };
+    watch.Acted(Dealer);
+    watch.Acted(Dealer);
+    watch.Read(true, now, 5000);   // the healer is dead
+    now.attackable = true;
+    watch.Read(true, now, 6000);   // phase 3 counts nothing
+    CHECK(watch.Close(7000) == (Lines{ PaceOf(Healer, 3, 3, 2), PaceOf(Dealer, 4, 2, 2) }));
+}
+
+DOJO_TEST(TottOzumatWritesEachLivingSappersHealthEveryTenSeconds)
+{
+    OzumatWatch watch(Inst);
+    watch.Read(true, {}, 1000);
+    OzumatNow now = Phase2();
+    now.sappers = { { SapperA, 100.0 }, { SapperB, 100.0 } };
+    CHECK(watch.Read(true, now, 101000).empty());
+    now.sappers = { { SapperA, 100.0 }, { SapperB, 61.5 } };
+    CHECK(watch.Read(true, now, 110000).empty());
+    CHECK(watch.Read(true, now, 111000) ==
+          (Lines{ SapperOf(1, "alive", "100.00", 110000), SapperOf(2, "alive", "61.50", 110000) }));
+    CHECK(watch.Read(true, now, 112000).empty());
+    watch.Died(SapperB, Id::Sapper, 115000);
+    now.sappers = { { SapperA, 80.0 } };
+    CHECK(watch.Read(true, now, 121400) == Lines{ SapperOf(1, "alive", "80.00", 120400) });
+    CHECK(watch.Read(true, now, 131000).empty());  // 9.6 s after the last
+    CHECK(watch.Read(true, now, 131400) == Lines{ SapperOf(1, "alive", "80.00", 130400) });
 }
 
 DOJO_TEST(TottOzumatPhaseNeverGoesBack)

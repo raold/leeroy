@@ -27,7 +27,7 @@ KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerR
 # lines of a lost Ozumat pull moved the Throne's on 2026-12-30.
 GOLDEN_SHA256 = {
     "brc_lines.jsonl": "261e57da0942c7c69805982357e9ebace249b23d66f4aee2f046e965daee50cb",
-    "tott_lines.jsonl": "8f4955770b66db993d2323335fe1e3e6e62518f5ffe409639db157c0efe43717",
+    "tott_lines.jsonl": "726387f1717f7323406c85859f469bcb11925acbd7b02d827777e680d3cbb192",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",

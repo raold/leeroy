@@ -1,9 +1,10 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
 // What Ozumat's fight does to the party, for a person to read, above all when the pull is lost: who took how much from
-// what in each phase, the Faceless Sappers' deaths, whom each Blight Beast is after, and who stood in the Blight. No
-// judge reads any of it. Apart from Run (DojoTott.h), so that nothing here can change a line the judge reads. The
-// runtime feeds it from the world (src/Runtime/DojoTottWatch.cpp).
+// what in each phase and dealt how much to what, how long each moved or did nothing in phase 2, the Faceless Sappers'
+// health and deaths, whom each Blight Beast is after, and who stood in the Blight. No judge reads any of it. Apart from
+// Run (DojoTott.h), so that nothing here can change a line the judge reads. The runtime feeds it from the world
+// (src/Runtime/DojoTottWatch.cpp).
 
 #ifndef MOD_DOJO_TOTT_OZUMAT_H
 #define MOD_DOJO_TOTT_OZUMAT_H
@@ -47,7 +48,34 @@ struct HurtLine
 };
 std::string FormatHurt(HurtLine const& line);
 
-// A Sapper's death as it comes, or one that outlived the pull with its last health: how far the group was from phase 3.
+// What one member, pets and totems included, dealt to one kind of creature in one phase, written as the pull ends.
+struct DealtLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    OzumatPhase phase = OzumatPhase::One;
+    uint64_t player = 0;
+    uint32_t to = 0;      // the creature's entry
+    uint32_t hits = 0;
+    uint64_t damage = 0;  // the health it cost
+    uint32_t hitMax = 0;  // the hardest single hit, with what it had over the health left
+};
+std::string FormatDealt(DealtLine const& line);
+
+// How one member spent phase 2, a reading a second while they lived, written as the pull ends.
+struct PaceLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    uint64_t player = 0;
+    uint32_t seconds = 0;
+    uint32_t moving = 0;  // of them, those that found them on the move
+    uint32_t idle = 0;    // and those with no swing and no cast, begun or done, since the reading before
+};
+std::string FormatPace(PaceLine const& line);
+
+// A Sapper's death as it comes; or a living one's health, every 10 s and as the pull ends: when the killing stops, and
+// how far the group was from phase 3.
 struct SapperLine
 {
     uint32_t instance = 0;
@@ -80,6 +108,12 @@ std::string FormatBeast(BeastLine const& line);
 
 std::string FormatPuddle(uint32_t instance, uint32_t pull, uint64_t player, uint32_t seconds);
 
+struct MemberNow
+{
+    bool moving = false;
+    bool casting = false;  // a cast or a channel is on
+};
+
 // What the runtime reads of the fight each second.
 struct OzumatNow
 {
@@ -88,6 +122,7 @@ struct OzumatNow
     std::map<uint64_t, double> sappers;                       // the living ones' health
     std::map<uint64_t, std::optional<uint64_t>> beasts;       // the living ones: the player each is after
     std::set<uint64_t> inBlight;                              // the living members in a phase 2 Blight
+    std::map<uint64_t, MemberNow> members;                    // the living members
 };
 
 class OzumatWatch
@@ -100,6 +135,10 @@ public:
     void Struck(uint64_t player, uint64_t attacker, uint32_t spell, uint64_t nowMs);
     // The damage after armor and absorb, 0 too, with the health it finds.
     void Hurt(uint64_t player, uint64_t attacker, uint32_t from, uint32_t damage, uint32_t health, uint64_t nowMs);
+    // A member's damage to a creature, pets' and totems' included, with the health it finds.
+    void Dealt(uint64_t player, uint32_t to, uint32_t damage, uint32_t health);
+    // A member's own swing or cast. Damage says nothing here: what they cast long ago may still tick.
+    void Acted(uint64_t player);
     std::vector<std::string> Died(uint64_t guid, uint32_t entry, uint64_t nowMs);
     // The party has gone: the open pull's last lines.
     std::vector<std::string> Close(uint64_t nowMs);

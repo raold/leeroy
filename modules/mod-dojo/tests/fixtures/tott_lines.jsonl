@@ -39,3 +39,7 @@
 {"kind": "beast", "fields": {"instance": 77, "pull": 1, "beast": 1, "event": "died", "after": 4102, "alive": 1, "ms": 113500}, "line": "dojo_tott_beast instance=77 pull=1 beast=1 event=died after=4102 alive=1 ms=113500"}
 {"kind": "beast", "fields": {"instance": 77, "pull": 1, "beast": 2, "event": "gone", "after": 4101, "alive": 0, "ms": 114000}, "line": "dojo_tott_beast instance=77 pull=1 beast=2 event=gone after=4101 alive=0 ms=114000"}
 {"kind": "puddle", "fields": {"instance": 77, "pull": 1, "player": 4101, "s": 3}, "line": "dojo_tott_puddle instance=77 pull=1 player=4101 s=3"}
+{"kind": "dealt", "fields": {"instance": 77, "pull": 1, "phase": 2, "player": 4103, "to": 44752, "hits": 41, "damage": 92400, "hit_max": 6200}, "line": "dojo_tott_dealt instance=77 pull=1 phase=2 player=4103 to=44752 hits=41 damage=92400 hit_max=6200"}
+{"kind": "pace", "fields": {"instance": 77, "pull": 1, "player": 4103, "s": 85, "moving": 31, "idle": 22}, "line": "dojo_tott_pace instance=77 pull=1 player=4103 s=85 moving=31 idle=22"}
+{"kind": "hall", "fields": {"instance": 77, "pull": 1, "alive": 0, "dead": 10, "absent": 0, "living": []}, "line": "dojo_tott_hall instance=77 pull=1 alive=0 dead=10 absent=0 living="}
+{"kind": "hall", "fields": {"instance": 77, "pull": 2, "alive": 2, "dead": 7, "absent": 1, "living": [5401141, 5401150]}, "line": "dojo_tott_hall instance=77 pull=2 alive=2 dead=7 absent=1 living=5401141,5401150"}
