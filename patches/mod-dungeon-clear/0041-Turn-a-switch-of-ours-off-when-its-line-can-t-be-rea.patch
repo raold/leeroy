@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 15:20:36 -0500
+Date: Wed, 30 Dec 2026 15:22:08 -0500
 Subject: [PATCH] Turn a switch of ours off when its line can't be read
 
 GetOption<bool> returns the default for a value it can't read. A typo in
@@ -17,15 +17,15 @@ Either way the log says so once per key, at start and at each reload. A
 test lists upstream's switches that are on by default; any other one has
 to be marked unreadableIsOff in its row.
 ---
- .../DungeonClear/Settings/DcSettings.cpp      | 22 ++++-
+ .../DungeonClear/Settings/DcSettings.cpp      | 21 ++++-
  .../Settings/DcSettingsRegistry.h             | 13 ++-
- .../Dungeon/DungeonClear/Settings/DcSwitch.h  | 35 ++++++++
- t/TestSettingsRegistry.cpp                    | 90 +++++++++++++++++++
- 4 files changed, 155 insertions(+), 5 deletions(-)
+ .../Dungeon/DungeonClear/Settings/DcSwitch.h  | 35 +++++++
+ t/TestSettingsRegistry.cpp                    | 93 +++++++++++++++++++
+ 4 files changed, 157 insertions(+), 5 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
-index fe9b89c3..844190e5 100644
+index fe9b89c3..68007dbd 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
 @@ -10,6 +10,9 @@
@@ -46,7 +46,7 @@ index fe9b89c3..844190e5 100644
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
  
  namespace
-@@ -50,6 +54,22 @@ namespace
+@@ -50,6 +54,21 @@ namespace
          return FullKey(keySuffix) + ".Raid";
      }
  
@@ -60,16 +60,15 @@ index fe9b89c3..844190e5 100644
 +        DcSwitchRead const read = DcReadSwitch(
 +            d, raw == unset ? std::nullopt : std::optional<std::string_view>(raw));
 +        if (read.unreadable)
-+            LOG_WARN("playerbots.dungeonclear",
-+                     "[DC] {} is neither 1 nor 0 (nor yes/no, on/off, true/false) -> {}", full,
-+                     read.on ? "on, its default" : "off");
++            LOG_ERROR("server.loading", "{} has a value that is neither on nor off, so it {}. Use 1 or 0.", full,
++                      d.unreadableIsOff ? "counts as off" : "keeps its default");
 +        return read.on ? 1.0 : 0.0;
 +    }
 +
      // Read one registry key straight from conf (uncached), as a double.
      //
      // showLogs=false on every GetOption call: by default the core logs a
-@@ -69,7 +89,7 @@ namespace
+@@ -69,7 +88,7 @@ namespace
          switch (d.type)
          {
              case DcType::Bool:
@@ -168,7 +167,7 @@ index 00000000..ac4422b0
 +
 +#endif
 diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
-index 57d998e2..ce64a11b 100644
+index 57d998e2..2b13b18a 100644
 --- a/t/TestSettingsRegistry.cpp
 +++ b/t/TestSettingsRegistry.cpp
 @@ -4,6 +4,7 @@
@@ -187,7 +186,7 @@ index 57d998e2..ce64a11b 100644
  
  // Invariants of the settings table itself. The resolution CHAIN
  // (override -> heroic conf -> heroic default -> conf -> default) needs a live
-@@ -242,3 +244,91 @@ TEST(DcSettingsRegistryTest, TrashBandClampedToHeroicCap)
+@@ -242,3 +244,94 @@ TEST(DcSettingsRegistryTest, TrashBandClampedToHeroicCap)
      ASSERT_TRUE(DcHasHeroicDefault(*d));
      EXPECT_EQ(d->heroicVal, 42);
  }
@@ -273,7 +272,10 @@ index 57d998e2..ce64a11b 100644
 +                                "static std::string const unset = \"\\n\"; "
 +                                "std::string const raw = sConfigMgr->GetOption<std::string>(full, unset, false); "
 +                                "DcSwitchRead const read = DcReadSwitch( d, raw == unset ? std::nullopt : "
-+                                "std::optional<std::string_view>(raw)); if (read.unreadable) LOG_WARN("));
++                                "std::optional<std::string_view>(raw)); if (read.unreadable) "
++                                "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
++                                "it {}. Use 1 or 0.\", full, "
++                                "d.unreadableIsOff ? \"counts as off\" : \"keeps its default\");"));
 +    EXPECT_TRUE(SourceText::Has(settings, "return read.on ? 1.0 : 0.0;"));
 +    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full, d.defVal"), 0);
 +    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full, false, false) ? 1.0 : 0.0;"), 2);
