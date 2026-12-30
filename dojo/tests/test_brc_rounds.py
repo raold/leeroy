@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import test_brc_diag as diag
 import test_brc_judge as judged
-from leeroy_dojo.realm import brc, brc_diag, brc_rounds, cli, rest, sets
+from leeroy_dojo.realm import brc, brc_diag, brc_rounds, cli, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
 
@@ -613,6 +613,37 @@ class SessionTest(Base):
                 self.assertEqual((self.ran()[-1], report["may_start"]), (("brc", 47), "no"))
                 self.assertRegex(" ".join(report["because"]), "the full run has no usable result|stopped on an error")
                 self.assertTrue(self.full(report)["problem"])
+                self.doCleanups()
+
+    def hangs(self, plan, **kw):
+        """That plan's world hangs after its record, so nobody can read what its group wore (PM, 2026-12-30)."""
+        def unread():
+            raise gear.Unread("1 of its 5 characters still online")
+        self.wear = {plan: unread}
+        with patch.object(sets.world, "stop", side_effect=sets.world.WorldError("still running 180 s after shutdown")):
+            report = self.play(**kw)
+        self.running = False  # by a person's hand
+        return report
+
+    def test_a_full_run_whose_group_was_never_saved_is_no_result_won_or_lost(self):
+        for lost_at in (None, "beauty"):
+            with self.subTest(lost_at=lost_at):
+                self.setUp()
+                self.realm.lost_at = lost_at
+                report = self.hangs("tp-1", only=("full",))
+                self.assertRegex(self.full(report)["problem"] or "", "what its group wore can't be read: .*still online$")
+                self.assertEqual(self.full(report)["problem"].count("can't be read"), 1)
+                self.doCleanups()
+
+    def test_a_win_whose_group_was_never_saved_counts_for_nothing_and_a_loss_stays_one(self):
+        for play, counts in (("kill", (3, 0, [1])), ("wipe", (3, 1, []))):
+            with self.subTest(play=play):
+                self.setUp()
+                self.realm.plays[("brc-corla", 1)] = play
+                report = self.play(resume=self.hangs("tp-1", only=("corla",))["out"], only=("corla",), reason="it hung")
+                corla = self.round(report, "corla")
+                self.assertEqual((corla["wins"], corla["losses"], [t["seed"] for t in corla["tries"] if t["harness"]]), counts)
+                self.assertEqual(self.seeds("brc-corla").count(1), 1)
                 self.doCleanups()
 
     def test_the_full_run_runs_once_and_a_ruling_on_it_is_refused(self):
