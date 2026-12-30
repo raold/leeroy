@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 16:01:49 -0500
+Date: Wed, 30 Dec 2026 16:02:48 -0500
 Subject: [PATCH] Pull Beauty's puppies one at a time before her
 
 On normal, Spot, Lucky and Buster can each be pulled without Beauty; she
@@ -30,19 +30,22 @@ counts them. Every other room hands over to the normal engage as before.
 ---
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcActionShared.cpp    |  19 +-
+ .../DungeonClear/Action/DcPullActions.cpp     |  47 ++-
  .../Data/DcNeverTargetRegistry.cpp            |   4 +
  .../DungeonClear/Data/RoomAggroRegistry.cpp   |  38 ++
  .../DungeonClear/Data/RoomAggroRegistry.h     |  18 +
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   3 +
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |  38 +-
  .../DungeonClear/Util/DcFirstContact.cpp      |  52 ++-
  .../Dungeon/DungeonClear/Util/DcPullRetry.h   |  60 +++
  src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h |  51 +++
- .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  29 +-
- .../Dungeon/DungeonClear/Util/DcTargeting.h   |   8 +
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  60 ++-
+ .../Dungeon/DungeonClear/Util/DcTargeting.h   |  13 +
+ .../Value/DungeonClearRoomTrashValue.cpp      |  11 +-
  t/TestBeautysRoom.cpp                         | 353 ++++++++++++++++++
  t/TestBlackrockCavernsRoom.cpp                |   3 +-
  t/TestRoomDifficulty.cpp                      |  15 +-
- 14 files changed, 671 insertions(+), 18 deletions(-)
+ 17 files changed, 751 insertions(+), 35 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcPullRetry.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoomPull.h
  create mode 100644 t/TestBeautysRoom.cpp
@@ -110,6 +113,104 @@ index 87369116..a0dfddb0 100644
                  return ResolvedPullSpell{spellId, pick->minRange, pick->maxRange};
          }
          // No class opener, or the tank never trained it (the level-70 warrior case).
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+index 0174a4fb..462c1225 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+@@ -171,6 +171,27 @@ namespace
+         pull.scriptedEngageSince = 0;
+     }
+ 
++    // This pull is given up, and the walk-in engage gets the mob (abortTarget). Not so in a
++    // room taken one mob at a time: there it would get nobody, so the mob is pulled again
++    // (DcPullRetry), from scratch. Returns what becomes of it, for the log.
++    char const* GiveUpPull(Player* bot, AiObjectContext* context, DcPullContext& pull, Unit const* mob)
++    {
++        if (!DcTargeting::IsPulledAgain(bot, context, mob))
++        {
++            pull.abortTarget = mob->GetGUID();
++            return "normal engage";
++        }
++        pull.retry.GaveUp(mob->GetGUID());
++        DcRun::Of(context).AddTestExtra("roomPullGivenUp");
++        pull.tagTarget = ObjectGuid::Empty;
++        pull.laneTarget = ObjectGuid::Empty;
++        pull.ClearDynamicVerdict();
++        context->GetValue<ObjectGuid>(DcKey::PullTarget)->Reset();
++        context->GetValue<GuidVector>(DcKey::RoomTrashRemaining)->Reset();
++        return pull.retry.Of(mob->GetGUID()) < DcPullRetry::kMost ? "pulled again, another one first"
++                                                                  : "the room is given up";
++    }
++
+     // Is the stage this pull is executing authored as a BODY pull — walk in and take
+     // the tag by contact, never with a ranged opener? False for an ordinary pull and
+     // for a ranged scripted row.
+@@ -1372,12 +1393,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                 // Hand this pack to the normal walk-in engage so the run never hangs —
+                 // which means unlatching a scripted stage too, or "so the run never
+                 // hangs" is exactly what it stops doing (see AbandonScriptedStage).
+-                pull.abortTarget = trash->GetGUID();
++                char const* const then = GiveUpPull(bot, context, pull, trash);
+                 AbandonScriptedStage(pull);
+                 DcSetPullPhase(context, DcPullPhase::Idle);
+                 DC_PULL_INFO("[DC:{}] advanced-pull: tag timed out (target {} at "
+-                             "{:.1f}yd) -> normal engage", bot->GetName(),
+-                             trash->GetGUID().ToString(), bot->GetExactDist(trash));
++                             "{:.1f}yd) -> {}", bot->GetName(),
++                             trash->GetGUID().ToString(), bot->GetExactDist(trash), then);
+                 return false;
+             }
+ 
+@@ -1491,12 +1512,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                 }
+                 if (chase == DungeonClearMath::ChaseVerdict::GiveUp)
+                 {
+-                    pull.abortTarget = trash->GetGUID();
++                    char const* const then = GiveUpPull(bot, context, pull, trash);
+                     DcSetPullPhase(context, DcPullPhase::Idle);
+                     DC_PULL_INFO("[DC:{}] advanced-pull: {} kept walking away from the "
+-                                 "spot we planned the pull against ({:.1f}yd out) -> "
+-                                 "normal engage", bot->GetName(),
+-                                 trash->GetGUID().ToString(), bot->GetExactDist(trash));
++                                 "spot we planned the pull against ({:.1f}yd out) -> {}",
++                                 bot->GetName(), trash->GetGUID().ToString(),
++                                 bot->GetExactDist(trash), then);
+                     return false;
+                 }
+             }
+@@ -2114,12 +2135,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+             // Couldn't move, not moving, and not there: navmesh wedge. Abort to normal
+             // engage. Unlatch any scripted stage on the way out — see
+             // AbandonScriptedStage for what leaving it latched costs.
+-            pull.abortTarget = trash->GetGUID();
++            char const* const then = GiveUpPull(bot, context, pull, trash);
+             AbandonScriptedStage(pull);
+             DcSetPullPhase(context, DcPullPhase::Idle);
+             DC_PULL_INFO("[DC:{}] advanced-pull: tag navmesh-wedged ({:.1f}yd to "
+-                         "target, {:.1f}yd short of the aim point) -> normal engage",
+-                         bot->GetName(), bot->GetExactDist(trash), toAim);
++                         "target, {:.1f}yd short of the aim point) -> {}",
++                         bot->GetName(), bot->GetExactDist(trash), toAim, then);
+             return false;
+         }
+ 
+@@ -2231,13 +2252,13 @@ namespace
+                 // combat when its target became unreachable.
+                 if (handoff)
+                 {
+-                    pull.abortTarget = pull.fizzleTarget;
++                    char const* const then = GiveUpPull(bot, context, pull, pulled);
+                     DC_PULL_INFO("[DC:{}] advanced-pull: pull of {} fizzled {}x "
+                                  "(alive and idle after the camp fight, {:.0f}% hp, "
+-                                 "{:.1f}yd) -> handing to normal engage",
++                                 "{:.1f}yd) -> {}",
+                                  bot->GetName(), pull.fizzleTarget.ToString(),
+                                  pull.fizzleCount, pulled->GetHealthPct(),
+-                                 bot->GetExactDist(pulled));
++                                 bot->GetExactDist(pulled), then);
+                 }
+                 else
+                     DC_PULL_DEBUG("[DC:{}] advanced-pull: pull of {} fizzled "
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
 index fd14927f..f4fbbb75 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
@@ -126,7 +227,7 @@ index fd14927f..f4fbbb75 100644
          // hostile (faction 14) triggers, NOT_SELECTABLE, which the targeting
          // filter should already drop. Insurance, as for Nefarius above.
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index ec1ef8c9..f276a759 100644
+index ec1ef8c9..9aea5005 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 @@ -365,6 +365,28 @@ namespace
@@ -175,7 +276,7 @@ index ec1ef8c9..f276a759 100644
 +
 +bool RoomAggroRegistry::PulledAgain(RoomAggroBoss const* room, uint32 entry)
 +{
-+    return !room || !room->oneAtATime || !IsMemberEntry(*room, entry);  // every answer wrong
++    return room && room->oneAtATime && IsMemberEntry(*room, entry);
 +}
 +
  bool RoomAggroRegistry::InRoomBand(RoomAggroBoss const& boss, float worldY)
@@ -217,6 +318,27 @@ index 6afbf2b2..526358cc 100644
      // Pure geometric membership predicate for one candidate creature, factored
      // out of DungeonClearRoomTrashValue so it can be tested without a live map.
      // True when the candidate (entry `entry`, `distToBoss` yards from the live
+diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+index 567b8131..f09aa3c7 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
++++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+@@ -9,6 +9,7 @@
+ #include <vector>
+ 
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcPullRetry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRoundFight.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRoundWait.h"
+ #include "ObjectGuid.h"
+@@ -404,6 +405,8 @@ struct DcPullContext
+ 
+     // --- per-target latches -----------------------------------------------
+     ObjectGuid  abortTarget;                     // pack a pull gave up on; don't re-pull
++    DcPullRetry retry;                           // the same in a room taken one mob at a
++                                                 // time, where it is pulled again
+     ObjectGuid  tagTarget;                        // "already tagged, hold for aggro" /
+                                                   // pull-spell-opener dedupe (was
+                                                   // "dungeon clear last pull target")
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
 index 4d0bb80c..33a39f43 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
@@ -377,7 +499,7 @@ index ecbc4d7c..e3578577 100644
      uint32 const alreadyFighting = CountPartyAlreadyInCombat(bot) + (bot->IsInCombat() ? 1 : 0);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullRetry.h b/src/Ai/Dungeon/DungeonClear/Util/DcPullRetry.h
 new file mode 100644
-index 00000000..2569143b
+index 00000000..63411546
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullRetry.h
 @@ -0,0 +1,60 @@
@@ -426,14 +548,14 @@ index 00000000..2569143b
 +    // Is the room given up, with `left` alive?
 +    bool Spent(GuidVector const& left) const
 +    {
-+        return std::none_of(left.begin(), left.end(), [this](ObjectGuid guid) { return Of(guid) >= kMost; });
++        return std::any_of(left.begin(), left.end(), [this](ObjectGuid guid) { return Of(guid) >= kMost; });
 +    }
 +
 +    // May `mob` be pulled, with `left` alive? Whose pull was given up least often goes first.
 +    bool MayPull(ObjectGuid mob, GuidVector const& left) const
 +    {
-+        return !Spent(left) || std::any_of(left.begin(), left.end(),
-+                                           [&](ObjectGuid guid) { return Of(guid) < Of(mob); });
++        return !Spent(left) && std::none_of(left.begin(), left.end(),
++                                            [&](ObjectGuid guid) { return Of(guid) < Of(mob); });
 +    }
 +
 +private:
@@ -499,7 +621,7 @@ index 00000000..84daf1a4
 +
 +#endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-index 5cec9f7c..876494a7 100644
+index 5cec9f7c..a7d9aca7 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 @@ -864,6 +864,16 @@ bool DcTargeting::IsBossSummon(Unit const* u)
@@ -529,7 +651,7 @@ index 5cec9f7c..876494a7 100644
          return false;
  
      // A pack a prior pull gave up on is handed to the normal walk-in engage;
-@@ -1343,6 +1354,22 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
+@@ -1343,6 +1354,34 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
  
      return IsRoomClearActive(bot, ctx) || DcBossRoundLive::ForcesDrag(bot, ctx) ? skirt : 0.0f;
  }
@@ -549,11 +671,64 @@ index 5cec9f7c..876494a7 100644
 +
 +    return IsRoomClearActive(bot, ctx) ? room : nullptr;
 +}
++bool DcTargeting::IsPulledAgain(Player* bot, AiObjectContext* ctx, Unit const* u)
++{
++    if (!bot || !ctx || !u)
++        return false;
++
++    std::optional<DungeonBossInfo> next =
++        ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
++    return next.has_value() &&
++           RoomAggroRegistry::PulledAgain(
++               RoomAggroRegistry::Find(bot->GetMapId(), next->entry, DcDifficulty::Of(bot->GetMap())),
++               u->GetEntry());
++}
  RoomAggroBoss const* DcTargeting::ActiveRoomCampBox(Player* bot, AiObjectContext* ctx)
  {
      if (!bot || !ctx)
+@@ -1390,6 +1429,21 @@ namespace
+         return pull;
+     }
+ 
++    // Whose pull was given up more often than another's goes after it; nobody goes once the
++    // room is given up (DcPullRetry).
++    void LeaveWhoWasGivenUp(DcPullContext const& pull, std::vector<Unit*>& live)
++    {
++        GuidVector left;
++        for (Unit const* const u : live)
++            left.push_back(u->GetGUID());
++        live.erase(std::remove_if(live.begin(), live.end(),
++                                  [&](Unit const* u)
++                                  {
++                                      return !pull.retry.MayPull(u->GetGUID(), left);
++                                  }),
++                   live.end());
++    }
++
+     bool InLaneRefused(DcPullContext const& pull, ObjectGuid guid)
+     {
+         return std::find(pull.laneRefused.begin(), pull.laneRefused.end(), guid) !=
+@@ -1448,6 +1502,7 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
+ 
+     std::vector<Unit*> live = LiveRoomTrash(bot, ctx);
+     DcPullContext const& pull = PrunedLaneRefusals(ctx, live.size());
++    LeaveWhoWasGivenUp(pull, live);
+ 
+     // A room whose off-level packs count however long their route is
+     // (RoomAggroBoss::detourReachable) pulls them last: a balcony straight
+@@ -1504,8 +1559,9 @@ bool DcTargeting::HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit*
+     if (!bot || !ctx)
+         return false;
+ 
+-    std::vector<Unit*> const live = LiveRoomTrash(bot, ctx);
++    std::vector<Unit*> live = LiveRoomTrash(bot, ctx);
+     DcPullContext const& pull = PrunedLaneRefusals(ctx, live.size());
++    LeaveWhoWasGivenUp(pull, live);
+     // The boss-side ring is no clean alternative while anything outside it lives:
+     // PickRoomTrashIndex takes it only after the rest, refused or not. Counting it
+     // here would refuse an outside pack, hand it straight back as the pick, and
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-index 2b649f83..0dfa25f2 100644
+index 2b649f83..9d119332 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 @@ -139,6 +139,10 @@ public:
@@ -567,7 +742,7 @@ index 2b649f83..0dfa25f2 100644
      // Validity predicate for KEEPING the sticky pull target between scans:
      // alive, hostile, not a dungeon boss, not the pull context's abort target,
      // within the scan look-ahead plus a slack band, level-reachable, and no
-@@ -305,6 +309,10 @@ public:
+@@ -305,6 +309,15 @@ public:
      // stops at the room's edge instead of walking out of the door.
      static RoomAggroBoss const* ActiveRoomCampBox(Player* bot, AiObjectContext* ctx);
  
@@ -575,9 +750,51 @@ index 2b649f83..0dfa25f2 100644
 +    // (RoomAggroBoss::oneAtATime); nullptr otherwise.
 +    static RoomAggroBoss const* ActiveRoomOneAtATime(Player* bot, AiObjectContext* ctx);
 +
++    // Is `u` pulled again when its pull is given up (RoomAggroRegistry::PulledAgain)? By the
++    // next boss's row alone, not by what is left of the room: the list is empty while the
++    // last one runs home.
++    static bool IsPulledAgain(Player* bot, AiObjectContext* ctx, Unit const* u);
++
      // The nearest remaining room-trash unit (from "dungeon clear room trash
      // remaining"), or nullptr. Nearest-first so the tank clears the room from
      // its edge inward and reaches the boss's own aggro sphere last, minimising
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
+index d3148afb..b22cab44 100644
+--- a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearRoomTrashValue.cpp
+@@ -28,6 +28,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
++#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+ #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
+ 
+ GuidVector DungeonClearRoomTrashValue::Calculate()
+@@ -374,7 +375,10 @@ GuidVector DungeonClearRoomTrashValue::Calculate()
+         (bot->IsInCombat() || DcBossRoundLive::Waiting(bot) ||
+          !DcTickMemoAccess::BetweenPullsReady(bot, context, /*requireNoLoot*/ true));
+     uint32 const timeoutMs = DcSettings::GetUInt(bot, "RoomClearTimeout") * 1000u;
+-    if (DungeonClearMath::RoomClearGiveUpDue(clock, remaining, inRoom, busy, now, timeoutMs))
++    // Nor is there anything to wait for once one mob's pull was given up too often.
++    bool const pullsSpent = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get().retry.Spent(out);
++    if (pullsSpent ||
++        DungeonClearMath::RoomClearGiveUpDue(clock, remaining, inRoom, busy, now, timeoutMs))
+     {
+         gaveUp = true;
+         if (!noteSent && DcLeaderSignal::IsDungeonClearLeader(bot))
+@@ -385,9 +389,10 @@ GuidVector DungeonClearRoomTrashValue::Calculate()
+                            " — pulling anyway (some adds will join).");
+         }
+         LOG_INFO("playerbots.dungeonclear",
+-                 "[DC:{}] room-clear gave up on {} ({} left after {}s) -> pulling boss",
++                 "[DC:{}] room-clear gave up on {} ({} left, {}) -> pulling boss",
+                  bot->GetName(), next->name, remaining,
+-                 DcSettings::GetUInt(bot, "RoomClearTimeout"));
++                 pullsSpent ? std::string("one's pull given up too often")
++                            : "after " + std::to_string(timeoutMs / 1000u) + "s");
+         DcRun::Of(context).NoteRoomClearGaveUp(room->bossEntry, remaining);
+         out.clear();
+     }
 diff --git a/t/TestBeautysRoom.cpp b/t/TestBeautysRoom.cpp
 new file mode 100644
 index 00000000..1a2d472e
