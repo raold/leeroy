@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 14:52:04 -0500
+Date: Wed, 30 Dec 2026 16:01:49 -0500
 Subject: [PATCH] Pull Beauty's puppies one at a time before her
 
 On normal, Spot, Lucky and Buster can each be pulled without Beauty; she
@@ -580,7 +580,7 @@ index 2b649f83..0dfa25f2 100644
      // its edge inward and reaches the boss's own aggro sphere last, minimising
 diff --git a/t/TestBeautysRoom.cpp b/t/TestBeautysRoom.cpp
 new file mode 100644
-index 00000000..58895ae1
+index 00000000..1a2d472e
 --- /dev/null
 +++ b/t/TestBeautysRoom.cpp
 @@ -0,0 +1,353 @@
@@ -775,9 +775,9 @@ index 00000000..58895ae1
 +
 +TEST(BeautysRoomRetryTest, AnotherPuppyFirstIfThereIsOne)
 +{
-+    ObjectGuid const spot(HighGuid::Unit, Spot, 1);
-+    ObjectGuid const lucky(HighGuid::Unit, Lucky, 2);
-+    ObjectGuid const buster(HighGuid::Unit, Buster, 3);
++    ObjectGuid const spot(HighGuid::Unit, Spot, 1u);
++    ObjectGuid const lucky(HighGuid::Unit, Lucky, 2u);
++    ObjectGuid const buster(HighGuid::Unit, Buster, 3u);
 +    DcPullRetry retry;
 +    EXPECT_TRUE(retry.MayPull(spot, { spot, lucky, buster }));
 +    retry.GaveUp(spot);
@@ -793,8 +793,8 @@ index 00000000..58895ae1
 +
 +TEST(BeautysRoomRetryTest, TheThirdTimeTheRoomIsGivenUpAtOnce)
 +{
-+    ObjectGuid const spot(HighGuid::Unit, Spot, 1);
-+    ObjectGuid const lucky(HighGuid::Unit, Lucky, 2);
++    ObjectGuid const spot(HighGuid::Unit, Spot, 1u);
++    ObjectGuid const lucky(HighGuid::Unit, Lucky, 2u);
 +    DcPullRetry retry;
 +    retry.GaveUp(spot);
 +    retry.GaveUp(spot);
