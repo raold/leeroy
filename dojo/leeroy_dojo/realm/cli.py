@@ -93,6 +93,18 @@ def add_parser(sub) -> None:
     diag.add_argument("--follow-again", action="store_true", help="with --resume: run the follower check once more, "
                       "where its only run read \"no data\"; a pass or a fail is final")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
+    from .brc_rounds import NAMES as ROUNDS
+    rounds = cmds.add_parser("brc-rounds", help="the registered rounds on a new Blackrock Caverns build, before its "
+                             "sets: which seeds, and when each ends, is one table in the code",
+                             epilog="One call starts one world. Whatever took it down, going on needs --resume and "
+                             "--reason. Ctrl+C stops the world and writes the report.")
+    rounds.add_argument("--only", action="append", choices=ROUNDS, help="play only these rounds now")
+    folder = rounds.add_mutually_exclusive_group()
+    folder.add_argument("--resume", type=Path, help="go on with the rounds in this directory; needs --reason")
+    rounds.add_argument("--reason", help="why this call goes on, or why it plays seeds again that the same build has "
+                        "played under another configuration, in a person's words; the report keeps it")
+    folder.add_argument("--report", type=Path, help="write the report of the rounds in this directory again, with the "
+                        "rulings in its rulings.json; starts nothing")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "

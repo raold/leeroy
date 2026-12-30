@@ -175,6 +175,7 @@ class Try:
     died: str | None = None  # what killed the party on its way to him: no try at the boss
     named: list[dict] = field(default_factory=list)  # the mobs of NAMED in the boss's first pull
     doubt: str | None = None  # why nobody can tell whether one of them was in it
+    spoiled: str | None = None  # what makes a win say nothing and leaves a loss one (`realm brc-rounds`)
     cut: bool = False  # the runner died or was stopped in it, and no pull of it had ended
     entrance_stage: bool = False  # a run from the entrance that shows a later start's line
     ruling: dict | None = None  # a person's: ruling (kill, lost, disturbed or none), reason, by
