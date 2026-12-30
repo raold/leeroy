@@ -121,6 +121,12 @@ class PuppiesTest(unittest.TestCase):
         early = dict(roomPulls=2, roomPull1="meant=40011 in=40011 boss=1 left=3", roomPull2=ALONE["roomPull4"])
         self.assertTrue(self.read(early).disturbed)
 
+    def test_a_pull_that_was_given_up_leaves_the_others_readable(self):
+        """dungeon-clear 0039 counts them in a field of its own beside the numbered pulls (two, 2026-12-30)."""
+        self.assertEqual(self.read(dict(ALONE, roomPullGivenUp=2)).counted, "kill")
+        self.assertTrue(self.read(dict(ONE_LEFT, roomPullGivenUp=3, roomClearGaveUp=1, roomClearLeft39700=1)).disturbed)
+        self.assertTrue(self.read(dict(ALONE, roomPulls=5, roomPullGivenUp=1)).open)  # and stands in for none
+
     def test_where_nobody_can_tell_a_win_waits_for_a_person_and_a_loss_stands(self):
         for name, extras in (("no key", {}), ("none", None), ("no boss", dict(ALONE, roomPull4=ALONE["roomPull3"])),
                              ("torn", dict(ALONE, roomPull4="meant=none in=none bo")), ("a pull short", dict(ALONE, roomPulls=5)),
@@ -298,6 +304,15 @@ class SessionTest(Base):
         report = self.play()
         self.assertEqual((self.seeds("brc-beauty"), self.round(report, "beauty")["wins"]), ([42, 43, 44, 45], 3))
         self.assertRegex(brc_rounds.text(report), r"seed 42.*1 of her puppies was alive")
+
+    def test_the_report_shows_her_room_as_the_record_has_it(self):
+        """Whether 0039 took effect is a person's to say (PM, 2026-12-30): each puppy with boss=0, she with left=0."""
+        self.realm.rooms.update({42: dict(ALONE, roomPullGivenUp=1, other=5), 43: {}})
+        said = brc_rounds.text(self.play())
+        self.assertIn("  seed 42, her room: roomPulls 4, roomPull1 meant=40011 in=40011 boss=0 left=na, roomPull2 meant=40008 "
+                      "in=40008 boss=0 left=na, roomPull3 meant=40013 in=40013 boss=0 left=na, roomPull4 meant=none in=none "
+                      "boss=1 left=0, roomPullGivenUp 1\n", said)
+        self.assertNotIn("seed 43, her room", said)
 
     def test_with_a_guard_file_nobody_can_read_a_living_puppy_is_no_disturbed_try(self):
         """The machine may have been paused under it: only a person can say what it was."""
