@@ -2862,6 +2862,16 @@ class SessionTest(unittest.TestCase):
         report = self.diag(resume=out, only=("karsh",))
         self.assertEqual((report.get("error"), self.verdicts(report, "karsh")), (None, ["kill"] * 5))
 
+    def test_a_plan_cut_off_by_a_hang_still_counts_after_the_resume(self):
+        self.realm.refuse, self.realm.plays = {("brc-karsh", 2): 1}, {("brc-karsh", 2): "never"}
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            out, report = self.cut_off(3, gone=False)
+        self.running = False
+        self.assertEqual(self.ends(report), [("at Karsh seed 2", None)])
+        self.realm.refuse, self.realm.plays = {("brc-karsh", 2): 1}, {}
+        report = self.diag(resume=out, only=("karsh",), reason="a deadlock")
+        self.assertIn("2 plans in a row never launched", report.get("error", ""))
+
     def test_a_launch_ends_the_count_a_crash_left(self):
         self.realm.plays = {("brc-karsh", 2): "early"}
         out = Path(self.diag(only=("karsh",))["out"])

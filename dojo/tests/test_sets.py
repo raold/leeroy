@@ -2513,6 +2513,15 @@ class SetsTest(unittest.TestCase):
         self.dc.refuse, self.dc.late = {2: 1}, {}
         self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="read its log").get("error", ""))
 
+    def test_the_count_survives_a_hang(self):
+        self.dc.refuse, self.dc.late = {2: 1}, {2: 9}
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            out, report = self.cut_off(3, gone=False)
+        self.running = False
+        self.assertEqual(self.ends(report), [("at set A seed 2", None)])
+        self.dc.refuse, self.dc.late = {2: 1}, {}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="a deadlock").get("error", ""))
+
     def test_the_count_survives_a_second_resume(self):
         self.dc.die = {2: 1}
         out = Path(self.run_sets()["out"])
