@@ -65,8 +65,8 @@ def add_parser(sub) -> None:
     dungeon_sets.add_argument("--dungeon", required=True, choices=sorted(TABLES))
     dungeon_sets.add_argument("--only", action="append", choices=("A", "B", "S5"), help="run only these sets")
     dungeon_sets.add_argument("--resume", type=Path, help="go on with the run in this directory")
-    dungeon_sets.add_argument("--reason", help="with --resume, after a world that ended by itself: why it did, in a "
-                                               "person's words; the report keeps it")
+    dungeon_sets.add_argument("--reason", help="with --resume, after a world that ended by itself or hung: why it did, "
+                                               "in a person's words; the report keeps it")
     once = dungeon_sets.add_mutually_exclusive_group()
     once.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
     once.add_argument("--seeds", action=SeedCounts, metavar="SET=N",
@@ -83,8 +83,8 @@ def add_parser(sub) -> None:
     diag.add_argument("--only", action="append", choices=DIAG_PARTS, help="run only these parts now")
     folder = diag.add_mutually_exclusive_group()
     folder.add_argument("--resume", type=Path, help="go on with the diagnosis in this directory")
-    diag.add_argument("--reason", help="with --resume, after a world that ended by itself: why it did, in a person's "
-                                       "words; the report keeps it")
+    diag.add_argument("--reason", help="with --resume, after a world that ended by itself or hung: why it did, in a "
+                                       "person's words; the report keeps it")
     folder.add_argument("--report", type=Path, help="write the report of the diagnosis in this directory again, with "
                         "the rulings in its rulings.json; starts nothing")
     diag.add_argument("--follow", nargs=4, type=float, metavar=("X", "Y", "Z", "PAST_X"),
@@ -368,7 +368,7 @@ def run(args: argparse.Namespace) -> int:
                      + "): no gate verdict" if report.get("partial") and not report.get("left") else "NOT passed")
             print(f"{table.label} sets: {state} ({report['out']})")
             for end in report.get("earlier_ends", []):
-                print(f"     an earlier run's world ended by itself: {end['folder']}, {end['when']}, {end['at']}: "
+                print(f"     an earlier run's {sets.how_ended(end)[4:]}: {end['folder']}, {end['when']}, {end['at']}: "
                       + end.get("reason", "no reason yet"))
             if report.get("mode"):
                 print(f"     mode: {report['mode']}")
@@ -401,7 +401,7 @@ def run(args: argparse.Namespace) -> int:
                 print("     void: " + ", ".join(f"{v['set']} {v['seed']} {v['result']} ({v['void']})" for v in held)
                       + f"; losses: {lost} of {len(held)}")
             for end in report.get("world_ended", []):
-                print(f"     the world ended by itself {end['when']}: {end.get('reason', 'no reason yet')} ({end['log']})")
+                print(f"     {sets.how_ended(end)} {end['when']}: {end.get('reason', 'no reason yet')} ({end['log']})")
             for key in ("void_cap", "void_error"):
                 if report.get(key):
                     print(f"     {report[key]}")

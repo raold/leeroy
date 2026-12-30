@@ -82,7 +82,7 @@ PATHLESS = re.compile(r"can't (?:path to|reach)|dead-ends|no path|UNREACHABLE", 
 UNRAISED = re.compile(r"\bdied\b|\bresurrect|\bwiped\b")  # dungeon-clear's reasons to disable a run of the dead
 BLAMED = re.compile(r"(?:party wiped (?:on|to trash:)|killed by(?: trash:)?) (.+?)(?: \(last standing: .*\))?$")
 SCRIPT_ERROR = re.compile(r"script|SmartAI|CreatureAI|InstanceData", re.IGNORECASE)
-WENT_DOWN = "the server went down"  # fault 5, unless a script logged an error
+WENT_DOWN = "the server went down"  # fault 5, as is a hang (sets.HUNG), unless a script logged an error
 SHUTDOWN = re.compile(r"Server (?:shutdown|restart)")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 OPENED = re.compile(r"\[DC\] steep pass map=645 polys=(\d+) opened")
@@ -209,12 +209,13 @@ def settled(t: Try) -> str | None:
     first pull (`_fought`), "disturbed" for such a loss with a mob of NAMED in the pull, and None for everything else.
     Nothing else decides it. The try is compared whole, so whatever was found beside the pull leaves it open, also under
     a name or in a field that is new. Where nobody can tell whether the try was disturbed, only a kill stands; once a
-    mob is named, it was. A loss whose group was never saved stays one, also beside the world's end: that came after its
-    record (PM, 2026-12-30)."""
-    unsaved = t.unproven is not None and t.pull == "lost"  # and a win is a harness fault already
+    mob is named, it was. A loss with its record is over, so it stays one whatever became of its world then: a crash or
+    a hang stands beside it, and so does a group that was never saved (PM, 2026-12-30)."""
+    lost = t.pull == "lost"
+    over = lost and t.shown.get("dc", {}).get("result") is not None  # its record is there
     plain = Try(t.seed, pull=t.pull, named=t.named, doubt=t.doubt if t.named or t.pull == "kill" else None,
-                ruling=t.ruling, shown=t.shown, unproven=t.unproven if unsaved else None,
-                fault5=t.fault5 if unsaved and t.fault5 == WENT_DOWN else None)
+                ruling=t.ruling, shown=t.shown, unproven=t.unproven if lost else None,  # a win is a harness fault
+                fault5=t.fault5 if over and t.fault5 in (WENT_DOWN, sets.HUNG) else None)
     if t.pull not in ("kill", "lost") or t != plain:
         return None
     return "disturbed" if t.pull == "lost" and t.named else t.pull
@@ -678,6 +679,11 @@ def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine:
     return ["a stage line in a run from the entrance"] if stages and not part.later else []
 
 
+def down(entry: dict) -> str | None:
+    """Fault 5 of a try whose world ended by itself or hung."""
+    return None if not entry.get("gone") else sets.HUNG if entry.get("hung") else WENT_DOWN
+
+
 def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, set[int], list[str]]:
     """A run's try as far as no pull is needed, the instances that its record and dungeon-clear's log name, and its own
     lines: none where those are two."""
@@ -690,7 +696,7 @@ def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, set[int], list[
     except gates.Malformed as error:  # its message names fields alone
         faults = [f"an unreadable line ({error})"]
     found = Try(seed=entry["seed"], harness=faults, cut=bool(entry.get("cut") and faults),
-                fault5=WENT_DOWN if entry.get("gone") else None, unproven=entry.get("unsaved"),
+                fault5=down(entry), unproven=entry.get("unsaved"),
                 entrance_stage=not part.later and any("dojo_brc_stage" in line for line in mine))
     last = (record.get("statusTimeline") or [{}])[-1]
     found.shown = dict(plan=entry["plan"], session=entry["session"], instance=instance, result=None, ms=None,
@@ -1167,7 +1173,7 @@ def text(report: dict) -> str:
     out.append("Rest settings: " + (rested if isinstance(rested, str) else ", ".join(f"{k} {v}" for k, v in rested.items())))
     if "shutdown_error" in report:
         out.append("Its world may still run: `realm world-stop` ends it")
-    out += [f"The world ended by itself {end['when']}: {end.get('reason', 'no reason yet')} ({end['log']})"
+    out += [f"T{sets.how_ended(end)[1:]} {end['when']}: {end.get('reason', 'no reason yet')} ({end['log']})"
             for end in report.get("world_ended", [])]
     if report["left"]:
         out.append(f"Left to run: {', '.join(report['left'])}")
@@ -1232,10 +1238,10 @@ def _keep_errors(layout, out: Path, session: dict) -> None:
 class Sessions(sets.Sessions):
     """The sets' sessions, which also keep Errors.log whole: some script errors are written nowhere else."""
 
-    def end(self) -> None:
+    def end(self, where) -> None:
         session = self.live
         try:
-            super().end()
+            super().end(where)
         finally:
             if session is not None:
                 _keep_errors(self.layout, self.out, session)
@@ -1403,9 +1409,9 @@ def _until(layout, part: Part, entry: dict, at):
 
 def _settle(layout, out: Path, state: dict) -> None:
     """A run cut off before its result: its record if one came, a harness fault otherwise, and it never runs again. A
-    plan cut off before its launch runs again. Where the session's world ended by itself, the server went down. A record
-    whose group nobody can read, since the runner never closed that world, is `unsaved`: a win says nothing, a loss
-    stays one (PM, 2026-12-30), but for a record that names another rest setting."""
+    plan cut off before its launch runs again. Where the session's world ended by itself or hung, that is the finding.
+    A record whose group nobody can read, since the runner never closed that world, is `unsaved`: a win says nothing, a
+    loss stays one (PM, 2026-12-30), but for a record that names another rest setting."""
     if (cut := state["inflight"]) is not None:
         launch, _ = sets.plan_events(sets._dc_log(layout) + (out / cut["session"] / "DungeonClear.log",), cut["plan"])
         record = sets.find_record(layout, cut["plan"])
@@ -1415,12 +1421,12 @@ def _settle(layout, out: Path, state: dict) -> None:
         else:
             state["faults"].append(dict(cut, why="cut off before its launch"))
         state["inflight"] = None
-    ended = {end["session"] for end in state.get("world_ended", [])}
+    ended = {end["session"]: end for end in state.get("world_ended", [])}
     for entry in state["runs"]:
         if entry.pop("pending", False):
             state.pop("faults_in_row", None)  # it launched, also where the runner stopped before it read so
-            if entry["session"] in ended:  # under it, or before the runner was done with it
-                entry["gone"] = True
+            if (end := ended.get(entry["session"])) is not None:  # under it, or before the runner was done with it
+                entry.update(gone=True, hung=bool(end.get("hung")))
             entry["record"] = record = sets.find_record(layout, entry["plan"])
             if record is None:
                 entry["cut"] = not entry.get("gone")
@@ -1610,7 +1616,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
                         and world.running(layout)):
                     if not _disarm(layout, entry) and world.running(layout):
                         log(f"{LABEL}: the follower check does not stop, so the next run gets a new world")
-                        sessions.end()
+                        sessions.end(lambda: where("after {}")[0])
                     sets._save(out, state)
             if sessions.up and not world.running(layout):  # since the last try, or under the commands above
                 by_itself("after {}")
@@ -1716,9 +1722,10 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
                     keep_count()
                     sessions.note_end(where("at {}")[0])
             finally:
-                sessions.end()
+                sessions.end(lambda: where("at {}")[0])
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
+        sets.say_hung(state, report)
         report.update(finished=False, left=[part.name for part in parts], sessions=len(state["sessions"]),
                       sets_wait="undecided", waits_for=[], open=[], voids=[], faults_first=[], follower=None,
                       follower_before=[], bosses=[])

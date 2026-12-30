@@ -2675,7 +2675,7 @@ class SessionTest(unittest.TestCase):
         """M1 of #847's second review: after a plain resume this said "The sets wait: no", and nothing named the hang."""
         def reads():
             raise self.UNSAVED
-        self.realm.plays, self.wear = {("brc-karsh", 2): "wipe"}, {"tp-3": reads}
+        self.realm.plays, self.wear = {("brc-karsh", 2): "wipe"}, {"tp-13": reads}  # after 5 + 1 + 5 others
         with patch.object(sets.world, "stop", side_effect=self.HANGS):
             report = self.diag()
         self.assertIn("still online", report["error"])
