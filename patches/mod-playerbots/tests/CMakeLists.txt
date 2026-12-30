@@ -320,6 +320,28 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
 add_executable(tott_elevator_test TottElevator.cpp)
 target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0119: ... and that it goes up before it rests, by the strategy's own hook into a rest under way.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottRestsAbove(Player*" TottRestsAbove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottRestMultiplier::GetValue(" TottRestMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
+    "bool CataDungeonTottStrategy::EndsRest()" TottEndsRest)
+add_executable(tott_rest_test TottRest.cpp)
+target_include_directories(tott_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::EndRestEarly()" EndRestEarly)
+add_executable(end_rest_test EndRest.cpp)
+target_include_directories(end_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# The wait has to end before UpdateAI asks it, and the strategy has to say that it may and hold food and drink.
+string(FIND "${update_ai}" "    EndRestEarly();\n    if (!CanUpdateAI())" end_rest)
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h" tott_strategy_header)
+string(FIND "${tott_strategy_header}" "bool MayEndRest() const override { return true; }" tott_may_end_rest)
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp" tott_strategy)
+string(FIND "${tott_strategy}" "multipliers.push_back(new TottRestMultiplier(botAI));" tott_rest_multiplier)
+if(end_rest LESS 0 OR tott_may_end_rest LESS 0 OR tott_rest_multiplier LESS 0)
+    message(FATAL_ERROR "Throne of the Tides' rest above is not wired: UpdateAI, MayEndRest or TottRestMultiplier")
+endif()
 # ... and the magic a bot already has under way at Ghur'sha when Absorb Magic comes up, with the hold on its pets
 # and guardians.
 set(tott_triggers "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp")
@@ -1031,6 +1053,8 @@ add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
+add_test(NAME tott_rest_test COMMAND tott_rest_test)
+add_test(NAME end_rest_test COMMAND end_rest_test)
 add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)

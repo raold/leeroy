@@ -294,6 +294,30 @@ int main()
     check(ElevatorFor(796.5f, 230.5f) == Elevator::Down, "R13: left on the upper floor: down");
     check(ElevatorFor(250.0f, 305.0f) == Elevator::None, "R13: 55 yd apart is the same floor");
     check(ElevatorFor(796.5f, 806.0f) == Elevator::None, "R13: so is the top's own height");
+    // R13: the elevator down stands 30 yd west of where the elevator up puts one down (facing 0 is east).
+    Point const down{-190.0f, 806.2f, 799.6f};
+    Point const arrival{-160.0f, 802.0f, 796.8f};
+    check(ComesDown(arrival, HALF_TURN, true, down), "R13: a leader walking at the elevator down is on the way down");
+    check(!ComesDown(arrival, HALF_TURN, false, down), "R13: one that stands is not");
+    check(!ComesDown(arrival, 0.0f, true, down), "R13: nor one that walks away from it");
+    check(ComesDown(arrival, HALF_TURN * 0.8f, true, down) && !ComesDown(arrival, HALF_TURN * 0.7f, true, down),
+          "R13: within 45 degrees of it");
+    check(!ComesDown({-145.0f, 806.2f, 796.8f}, HALF_TURN, true, down), "R13: nor one 45 yd off");
+    // R13: a creature within 25 yd of the straight way is in it, ahead of the bot and beside it, but not one past that.
+    Point const below{-300.0f, 806.0f, 258.0f};
+    Point const platform{-215.0f, 806.0f, 258.0f};
+    check(!ClearOfWay({-250.0f, 830.0f, 258.0f}, below, platform), "R13: 24 yd beside the way is in it");
+    check(ClearOfWay({-250.0f, 832.0f, 258.0f}, below, platform), "R13: 26 yd beside it is clear");
+    check(!ClearOfWay({-191.0f, 806.0f, 258.0f}, below, platform) &&
+              ClearOfWay({-189.0f, 806.0f, 258.0f}, below, platform),
+          "R13: past the platform the distance to it counts");
+    check(!ClearOfWay({-324.0f, 806.0f, 258.0f}, below, platform) &&
+              ClearOfWay({-326.0f, 806.0f, 258.0f}, below, platform),
+          "R13: and behind the bot the distance to the bot");
+    check(ClearOfWay({-250.0f, 806.0f, 296.0f}, below, platform), "R13: height counts");
+    check(!ClearOfWay({-215.0f, 830.0f, 258.0f}, platform, platform) &&
+              ClearOfWay({-215.0f, 832.0f, 258.0f}, platform, platform),
+          "R13: on the platform the way is one spot");
     // I4: the walk to the elevator aims at the bottom of the trigger box, where the platform is, not its middle.
     check(same(PlatformZ(256.7f, 6.0f), 253.7f), "I4/R13: a box 6 yd high centred at 256.7 stands on 253.7");
     // R14 (a healer heals Neptulon below 60%) is designed only: it is built if gate C4 fails, with its own test.

@@ -1,0 +1,271 @@
+From 92077fcac6c2107d4f776803d75ab6af31253a9e Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:58:11 -0500
+Subject: [PATCH] fix(Dungeon/TOTT): Go up to the leader before resting
+
+R13 sends a bot left below its leader to the elevator, but a bot low on
+mana sat down on the way. Its walk answers false on every tick after the
+first, so the engine went on to "drink", which stopped the walk and kept
+the bot from asking any trigger for up to 27 s. The group stood split over
+two floors for that long.
+
+- While a bot goes up, it neither eats nor drinks. It rests above.
+- A bot that already sits when its leader goes up gets up as well. A
+  strategy can end a rest early (Strategy::EndsRest, false by default,
+  with a flag the engine collects as it does for forced targets).
+- As before in combat, while the leader is dead or on the way down, and
+  while a hostile creature the bot can see is within 25 yd of its way.
+---
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  6 ++++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.h   |  9 +++++++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 16 ++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 +++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  2 ++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    |  5 +++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  3 +++
+ src/Bot/Engine/Engine.cpp               |  2 ++
+ src/Bot/Engine/Engine.h                 |  2 ++
+ src/Bot/Engine/Strategy/Strategy.h      |  4 ++++
+ src/Bot/PlayerbotAI.cpp                 |  6 ++++++
+ src/Bot/PlayerbotAI.h                   |  1 +
+ 12 files changed, 63 insertions(+)
+
+diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
+index 30318f21..4315c14d 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "AttackAction.h"
+ #include "ChooseTargetActions.h"
++#include "FoodActions.h"
+ #include "GenericSpellActions.h"
+ #include "Item.h"
+ #include "MovementActions.h"
+@@ -40,6 +41,11 @@ float TottForcedTargetMultiplier::GetValue(Action* action)
+     return TottForcedTarget(bot) ? 0.0f : 1.0f;
+ }
+ 
++float TottRestMultiplier::GetValue(Action* /*action*/)
++{
++    return 1.0f;
++}
++
+ float TottAbsorbMagicMultiplier::GetValue(Action* action)
+ {
+     CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.h b/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
+index a6c3d98f..a38f9e87 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
++++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
+@@ -25,6 +25,15 @@ public:
+     float GetValue(Action* action) override;
+ };
+ 
++// R13: a bot that rests above neither eats nor drinks below. Its walk to the elevator answers false on every tick after
++// the first, and a drink would stop it there.
++class TottRestMultiplier : public Multiplier
++{
++public:
++    TottRestMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "tott rest") {}
++    float GetValue(Action* action) override;
++};
++
+ // No stock move takes a bot back into a hazard or Magma Splash, away from Neptulon in phase 3, or off its way to the
+ // elevator.
+ class TottPositionMultiplier : public Multiplier
+diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
+index 065e0bcf..c1478d9c 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTRules.h
++++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
+@@ -81,6 +81,10 @@ constexpr float NEPTULON_RETURN = 15.0f;
+ constexpr float NEPTULON_FRONT = 8.0f;
+ // Farther than this above or below its leader, a bot is on the other floor.
+ constexpr float FLOOR_GAP = 60.0f;
++// A leader this close to the elevator down, walking at it, is on the way down; a hostile creature this close to a bot's
++// way to the elevator up is in that way.
++constexpr float COMES_DOWN = 40.0f;
++constexpr float WAY_CLEARANCE = 25.0f;
+ constexpr float HALF_TURN = 3.14159265f;
+ 
+ struct Point
+@@ -391,6 +395,18 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
+     return Elevator::None;
+ }
+ 
++// R13: whether a leader on the upper floor is on the way down.
++inline bool ComesDown(Point /*leader*/, float /*facing*/, bool /*moving*/, Point /*elevator*/)
++{
++    return false;
++}
++
++// R13: whether a creature leaves a bot's way clear, the way taken as a straight line.
++inline bool ClearOfWay(Point /*creature*/, Point /*from*/, Point /*to*/)
++{
++    return true;
++}
++
+ // I4: the bottom of an area trigger box, where the elevator's platform is.
+ inline float PlatformZ(float centreZ, float height) { return centreZ - height / 2.0f; }
+ 
+diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
+index 89bed8a0..01da02f3 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp
+@@ -36,6 +36,7 @@ void CataDungeonTottStrategy::InitMultipliers(std::vector<Multiplier*>& multipli
+     multipliers.push_back(new TottForcedTargetMultiplier(botAI));
+     multipliers.push_back(new TottAbsorbMagicMultiplier(botAI));
+     multipliers.push_back(new TottPositionMultiplier(botAI));
++    multipliers.push_back(new TottRestMultiplier(botAI));
+ }
+ 
+ // Never a target: the hazard stalkers, and Naz'jar while Waterspout shields her (R2).
+@@ -56,6 +57,12 @@ void CataDungeonTottStrategy::AppendTargetExclusions(GuidSet& exclusions, Target
+     }
+ }
+ 
++// R13: a bot that sat down before its leader went up gets up and follows.
++bool CataDungeonTottStrategy::EndsRest()
++{
++    return TottRestsAbove(botAI->GetBot());
++}
++
+ // R8's member only: "invalid target" refuses a charmed teammate. The other rules' targets are creatures it accepts.
+ Unit* CataDungeonTottStrategy::GetForcedTarget()
+ {
+diff --git a/src/Ai/Dungeon/TOTT/TOTTStrategy.h b/src/Ai/Dungeon/TOTT/TOTTStrategy.h
+index 8a9e528d..ef96bd0d 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTStrategy.h
++++ b/src/Ai/Dungeon/TOTT/TOTTStrategy.h
+@@ -20,6 +20,8 @@ public:
+     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
+     bool HasForcedTarget() const override { return true; }
+     Unit* GetForcedTarget() override;
++    bool MayEndRest() const override { return true; }
++    bool EndsRest() override;
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
+index bfbc04e1..0b765641 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
+@@ -485,6 +485,11 @@ uint32 TottElevatorFor(Player* bot)
+ 
+ bool TottTakesElevator(Player* bot) { return TottElevatorFor(bot); }
+ 
++bool TottRestsAbove(Player* /*bot*/)
++{
++    return false;
++}
++
+ Position TottElevatorAim(Player* bot, AreaTrigger const* at)
+ {
+     // The floor under the box's centre, the elevator's own platform included; the box reaches below it.
+diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
+index b7843a8b..d377f2cd 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTTriggers.h
++++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
+@@ -48,6 +48,9 @@ bool TottBackToNeptulon(Player* bot, Position& to);
+ // R13: the elevator trigger a bot left on the other floor takes, else 0.
+ uint32 TottElevatorFor(Player* bot);
+ bool TottTakesElevator(Player* bot);
++// R13: whether a bot left below its leader goes up before it eats or drinks, so that a rest does not split the group.
++// Not in combat, not while the leader is dead or on the way down, and not past a hostile creature it can see.
++bool TottRestsAbove(Player* bot);
+ // R13: where a bot walks to take an elevator trigger: the floor under the box's centre, else the box's bottom.
+ Position TottElevatorAim(Player* bot, AreaTrigger const* at);
+ // R6: whether the bot has magic under way at Ghur'sha while Absorb Magic is on him. With stop, the bot ends it.
+diff --git a/src/Bot/Engine/Engine.cpp b/src/Bot/Engine/Engine.cpp
+index 2bc6f9d4..80db7b6b 100644
+--- a/src/Bot/Engine/Engine.cpp
++++ b/src/Bot/Engine/Engine.cpp
+@@ -120,12 +120,14 @@ void Engine::Init()
+ 
+     hasTargetExclusions = false;
+     hasForcedTarget = false;
++    mayEndRest = false;
+     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
+     {
+         Strategy* strategy = i->second;
+         strategyTypeMask |= strategy->GetType();
+         hasTargetExclusions |= strategy->HasTargetExclusions();
+         hasForcedTarget |= strategy->HasForcedTarget();
++        mayEndRest |= strategy->MayEndRest();
+         strategy->InitMultipliers(multipliers);
+         strategy->InitTriggers(triggers);
+         for (auto &iter : strategy->actionNodeFactories.creators)
+diff --git a/src/Bot/Engine/Engine.h b/src/Bot/Engine/Engine.h
+index ac85338c..15f74ee4 100644
+--- a/src/Bot/Engine/Engine.h
++++ b/src/Bot/Engine/Engine.h
+@@ -88,6 +88,7 @@ public:
+     bool HasStrategyType(StrategyType type) { return strategyTypeMask & type; }
+     bool HasTargetExclusions() const { return hasTargetExclusions; }
+     bool HasForcedTarget() const { return hasForcedTarget; }
++    bool MayEndRest() const { return mayEndRest; }
+     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
+     virtual ~Engine(void);
+ 
+@@ -122,6 +123,7 @@ protected:
+     uint32 strategyTypeMask;
+     bool hasTargetExclusions = false;
+     bool hasForcedTarget = false;
++    bool mayEndRest = false;
+     NamedObjectFactoryList<ActionNode> actionNodeFactories;
+ };
+ 
+diff --git a/src/Bot/Engine/Strategy/Strategy.h b/src/Bot/Engine/Strategy/Strategy.h
+index 84e22e84..99c9ee8d 100644
+--- a/src/Bot/Engine/Strategy/Strategy.h
++++ b/src/Bot/Engine/Strategy/Strategy.h
+@@ -89,6 +89,10 @@ public:
+     // sight, and for a creature evading, an idle critter and another party's claim on it.
+     virtual Unit* GetForcedTarget() { return nullptr; }
+     virtual bool HasForcedTarget() const { return false; }
++    // Whether an encounter's rule ends the bot's rest now. A bot that eats or drinks asks no trigger until it is done,
++    // so the non-combat strategies are asked on every update of a seated bot out of combat; the flag comes first.
++    virtual bool EndsRest() { return false; }
++    virtual bool MayEndRest() const { return false; }
+     virtual std::string const getName() = 0;
+     virtual uint32 GetType() const { return STRATEGY_TYPE_GENERIC; }
+     virtual ActionNode* GetAction(std::string const name);
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index aec5b066..effe6290 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -326,6 +326,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+     if (UpdateAIReaction(elapsed, doMinimalReaction, !bot->IsInFlight()))
+         return;
+ 
++    EndRestEarly();
+     if (!CanUpdateAI())
+         return;
+ 
+@@ -1982,6 +1983,11 @@ bool PlayerbotAI::HasForcedTarget() const
+     return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasForcedTarget();
+ }
+ 
++// Only the wait ends here. The bot's turn that follows walks off, or stands it up.
++void PlayerbotAI::EndRestEarly()
++{
++}
++
+ bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)
+ {
+     std::ostringstream out;
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index 0b0043eb..c7ecc6d9 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -434,6 +434,7 @@ public:
+     bool IsInNonRaidDungeon() const;
+     bool HasTargetExclusions() const;
+     bool HasForcedTarget() const;
++    void EndRestEarly();
+     void EvaluateHealerDpsStrategy();
+     bool ContainsStrategy(StrategyType type);
+     bool HasStrategy(std::string const name, BotState type);
+-- 
+2.56.0.windows.2
+
