@@ -141,11 +141,7 @@ def missing_rows(layout, sources) -> dict[str, int]:
 def content_refusal(layout, d):
     """Why the dojo world lacks the dungeon's content, or None: each of its slugs' --sql-out files, readable, and every
     row they name in the dojo world; its spell layer's files, every spell_dbc row of them in the dojo world (#716 review
-    r1 I1); each RowCount's rows, exactly as many; and damage of its own for each spell counted as a hit (SELECT
-    only)."""
-    if d.hits is None:
-        return (f"the {d.label} stimuli's table names no hit spells: give Dungeon.hits each spell the judge or the "
-                "observer counts as a hit, or () where none does")
+    r1 I1); and each RowCount's rows, exactly as many (SELECT only)."""
     folder = Path(layout.data) / "sql"
     paths = [sql_path(layout, slug) for slug in d.slugs]
     missing = [slug for slug, path in zip(d.slugs, paths) if not path.is_file()]
@@ -161,7 +157,6 @@ def content_refusal(layout, d):
         sources = ids.by_source(paths)
         spells = ids.by_source(spell_paths, tables={"spell_dbc"}) if spell_paths else {}
         counted = [(c, ids.count_rows(sql_path(layout, c.slug), c.table, dict(c.where))) for c in d.counts]
-        harmless = ids.without_damage(paths, spell_paths, frozenset(d.hits))
     except ids.SqlOutError as error:
         return str(error)
     for c, n in counted:
@@ -169,10 +164,6 @@ def content_refusal(layout, d):
             where = ", ".join(f"{column}={value}" for column, value in c.where)
             return (f"{c.slug}.sql holds {n} {c.table} rows with {where}, not the {c.count} {c.why}: install it "
                     "again from the overlay")
-    if harmless:
-        return (f"the {d.label} judge or observer counts hits of spells its files give no damage: "
-                + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
-                + "; count the spell that does the damage")
     if gaps := missing_rows(layout, sources):
         return (f"the dojo world lacks rows of the {d.label} --sql-out files: "
                 + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
@@ -180,6 +171,22 @@ def content_refusal(layout, d):
         return (f"the dojo world lacks the {d.label} spell layer ({', '.join(d.spell_slugs)}): "
                 + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load it first")
     return None
+
+
+def hit_layers(layout, d) -> tuple[str | None, dict[str, str]]:
+    if d.hits is None:
+        return (f"the {d.label} stimuli's table names no hit spells: give Dungeon.hits each spell the judge or the "
+                "observer counts as a hit, or () where none does"), {}
+    try:
+        harmless = ids.without_damage([sql_path(layout, slug) for slug in d.slugs],
+                                      [sql_path(layout, slug) for slug in d.spell_slugs], frozenset(d.hits))
+    except ids.SqlOutError as error:
+        return str(error), {}
+    if harmless:
+        return (f"the {d.label} judge or observer counts hits of spells its files give no damage: "
+                + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
+                + "; count the spell that does the damage"), {}
+    return None, {}
 
 
 def deadline_s(d, name, arg):
@@ -546,6 +553,9 @@ def run(layout, d, log=print):
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     if why := content_refusal(layout, d):
         raise LayoutError(why)
+    why, hits = hit_layers(layout, d)
+    if why:
+        raise LayoutError(why)
     source = raids.provenance(layout)
     if why := unread_twice(layout, d, source):
         raise LayoutError(why)
@@ -554,7 +564,7 @@ def run(layout, d, log=print):
     out.mkdir(parents=True, exist_ok=False)
     report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, preflight=preflight,
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
-                  native_logs={}, scope=d.scope)
+                  native_logs={}, scope=d.scope, hits=hits)
     save_progress(out, report)
     booted = []  # (session, boot time) of each boot whose native logs are not kept yet
     begun = []  # (session, the stimuli before it) of every boot

@@ -184,6 +184,7 @@ class RunTest(RunHarness):
         self.assertEqual([(g["name"], g["verdict"]) for g in report["gates"]],
                          [("G8", "pass"), ("G9", "pass"), ("C8", "pass")])
         self.assertIn("G10", report["scope"])
+        self.assertEqual(report["hits"], {str(s): "blackrock-caverns-creatures.sql" for s in brc_stim.DUNGEON.hits})
         self.assertTrue(report["stopped"])
 
     def test_the_world_restarts_between_restart_prep_and_restart(self):
