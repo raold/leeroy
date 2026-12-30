@@ -1,0 +1,232 @@
+From 01c82554ba6fa2228998a6a3788696e865c3ecd3 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:04:30 -0500
+Subject: [PATCH] Write a run's rest settings into its record
+
+A test run's record named the gear, level and seed it was asked for, but
+nothing showed how the party rested: no line, no field, no command. The
+config file is only the request; the world may have been started before
+it changed.
+
+`settings` holds DungeonClear.RestManaPct, RestHealthPct and SmartRest as
+the run's tank had them when the run began, read through DcSettings
+(ReadRestSettings, which a test reads from a config of its own). It is
+null for a run that never began, as 0 is a real value. The pause grace a
+run used is in `watchdog` already. The schema number stays at 14: the
+numbers are upstream's to give, and a record without the key is from
+before it.
+---
+ src/TestRun/DcTestRunJob.cpp    |  7 +++
+ src/TestRun/DcTestRunJob.h      |  3 ++
+ src/TestRun/DcTestRunRecord.cpp |  9 +++-
+ src/TestRun/DcTestRunRecord.h   | 15 ++++++
+ t/TestTestRunRecord.cpp         | 82 +++++++++++++++++++++++++++++++++
+ 5 files changed, 115 insertions(+), 1 deletion(-)
+
+diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
+index acdcb4e9c6bf0f0fcb4a8d28851942d0b4b061a3..df89ab796941d7d501ce39beae1e6057aa35410d 100644
+--- a/src/TestRun/DcTestRunJob.cpp
++++ b/src/TestRun/DcTestRunJob.cpp
+@@ -296,6 +296,12 @@ void DcTestRunJob::InitIdentity(Player* gm, DcTestDungeonRegistry::Row const& ro
+     _record.overallS = _limits.overallTimeoutMs / 1000;
+ }
+ 
++DcTestRunRecord::RestSettings ReadRestSettings(Player* tank)
++{
++    return { DcSettings::GetUInt(tank, "RestManaPct"), DcSettings::GetUInt(tank, "RestHealthPct"),
++             DcSettings::GetBool(tank, "SmartRest") };
++}
++
+ std::unique_ptr<DcTestRunJob> DcTestRunJob::Create(Player* gm, DcTestDungeonRegistry::Row const& row,
+                                                    uint32 levelOverride, uint32 seed, uint32 size,
+                                                    bool heroic,
+@@ -1641,6 +1647,7 @@ void DcTestRunJob::TickStarting()
+             _lastMask = inst->GetCompletedEncounterMask();
+         _lastAnchors =
+             ctx->GetValue<std::unordered_set<uint32>&>(DcKey::ClearedAnchors)->Get().size();
++        _record.settings = ReadRestSettings(tank);
+         LOG_INFO("playerbots.dungeonclear",
+                  "TESTRUN {} running: instance {} with {} bosses/objectives",
+                  _record.runId, _record.instanceId, _record.bossesTotal);
+diff --git a/src/TestRun/DcTestRunJob.h b/src/TestRun/DcTestRunJob.h
+index 7271d1fd7dfe80f5d76c39859c6858d41ba27086..c05debf8df3189833f83d43e9a236c63390629af 100644
+--- a/src/TestRun/DcTestRunJob.h
++++ b/src/TestRun/DcTestRunJob.h
+@@ -555,4 +555,7 @@ private:
+     std::vector<DcTestRunRecord::LootEntry> _loot;
+ };
+ 
++// The rest settings that apply to `tank`'s run now, for its record; without a tank, the config's own.
++DcTestRunRecord::RestSettings ReadRestSettings(Player* tank);
++
+ #endif  // _PLAYERBOT_DCTESTRUNJOB_H
+diff --git a/src/TestRun/DcTestRunRecord.cpp b/src/TestRun/DcTestRunRecord.cpp
+index f937076671bdf486ba83a1aee5e649b772330d93..c3fa22e51fbd7da80140f5a4bf102cc62cc2d8c3 100644
+--- a/src/TestRun/DcTestRunRecord.cpp
++++ b/src/TestRun/DcTestRunRecord.cpp
+@@ -263,7 +263,14 @@ namespace DcTestRunRecord
+           << ",\"stallGraceS\":" << rec.stallGraceS
+           << ",\"noProgressS\":" << rec.noProgressS
+           << ",\"overallS\":" << rec.overallS
+-          << "},\"setupStage\":";
++          << "},\"settings\":";
++        if (rec.settings)
++            s << "{\"restManaPct\":" << rec.settings->restManaPct
++              << ",\"restHealthPct\":" << rec.settings->restHealthPct
++              << ",\"smartRest\":" << (rec.settings->smartRest ? "true" : "false") << '}';
++        else
++            s << "null";
++        s << ",\"setupStage\":";
+         AppendEscaped(s, rec.setupStage);
+         s << ",\"stallAtEnd\":";
+         AppendEscaped(s, rec.stallAtEnd);
+diff --git a/src/TestRun/DcTestRunRecord.h b/src/TestRun/DcTestRunRecord.h
+index 971e98faeb0f0189d346121c9895a764820e531b..7c97dafcae5a0a4944def00a73cf3894a59a8585 100644
+--- a/src/TestRun/DcTestRunRecord.h
++++ b/src/TestRun/DcTestRunRecord.h
+@@ -7,6 +7,7 @@
+ #define _PLAYERBOT_DCTESTRUNRECORD_H
+ 
+ #include <cstdint>
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -101,6 +102,17 @@ namespace DcTestRunRecord
+         std::uint32_t sourceEntry = 0;
+     };
+ 
++    // How the party rests between fights, as the run's tank really had it when the run began: read through DcSettings,
++    // so from the config the world runs on and any override for this run. A config file alone says only what was asked
++    // for. A `.reload config` or an override later in the run doesn't show. The pause grace the run really used is in
++    // `watchdog` already.
++    struct RestSettings
++    {
++        std::uint32_t restManaPct = 0;
++        std::uint32_t restHealthPct = 0;
++        bool smartRest = false;
++    };
++
+     // One pull the Dynamic governor took a verdict on, with what the classifier
+     // PREDICTED would come and how many mobs actually turned up.
+     //
+@@ -218,6 +230,9 @@ namespace DcTestRunRecord
+         std::uint32_t finalMap = 0;
+         float finalX = 0.f, finalY = 0.f, finalZ = 0.f;
+         std::uint32_t pauseGraceS = 0, stallGraceS = 0, noProgressS = 0, overallS = 0;
++        // Written as `settings`, null for a run that never began. No new schema number, which is upstream's to give: a
++        // record without the key is from before it.
++        std::optional<RestSettings> settings;
+         std::string setupStage;   // non-empty only for setup_failed:* records
+ 
+         // The stall reason and phase token as they stood when the run ended.
+diff --git a/t/TestTestRunRecord.cpp b/t/TestTestRunRecord.cpp
+index f6da713e444419b6536420ff274866adc45650b9..81fa75b6635bbf00610b0a5fd074e5a026444e65 100644
+--- a/t/TestTestRunRecord.cpp
++++ b/t/TestTestRunRecord.cpp
+@@ -6,9 +6,16 @@
+ #include "gtest/gtest.h"
+ 
+ #include <cstdlib>
++#include <filesystem>
++#include <fstream>
+ #include <string>
++#include <vector>
++
++#include "Config.h"
+ 
+ #include "Ai/Dungeon/DungeonClear/DcRunState.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "TestRun/DcTestRunJob.h"
+ #include "TestRun/DcTestRunRecord.h"
+ 
+ using DcTestRunRecord::CompEntry;
+@@ -52,6 +59,55 @@ namespace
+             ++n;
+         return n;
+     }
++
++    // The process's config for as long as this lives: these lines and nothing else. The one before comes back however
++    // the test ends, so no other test reads these values. No test program loads a config, so that is mostly none at
++    // all: a file without a line leaves every option at its default.
++    class ConfigOf
++    {
++    public:
++        explicit ConfigOf(std::string const& lines)
++            : _before(sConfigMgr->GetFilename()), _args(sConfigMgr->GetArguments()),
++              _path((std::filesystem::temp_directory_path() / "dc_rest_settings_test.conf").string())
++        {
++            Load(lines);
++        }
++
++        ~ConfigOf()
++        {
++            Load("");
++            std::filesystem::remove(_path);
++            sConfigMgr->Configure(_before, _args);
++            if (!_before.empty())
++                sConfigMgr->LoadAppConfigs();
++            DcSettings::InvalidateConfCache();
++        }
++
++        ConfigOf(ConfigOf const&) = delete;
++        ConfigOf& operator=(ConfigOf const&) = delete;
++
++    private:
++        void Load(std::string const& lines)
++        {
++            std::ofstream(_path, std::ios::trunc) << lines;
++            ConfigPolicy quiet;
++            quiet.missingFileSeverity = ConfigSeverity::Skip;  // what the core calls a file without a line
++            sConfigMgr->Configure(_path, {}, {}, quiet);
++            sConfigMgr->LoadAppConfigs();
++            DcSettings::InvalidateConfCache();
++        }
++
++        std::string const _before;
++        std::vector<std::string> const _args;
++        std::string const _path;
++    };
++
++    void ExpectRest(DcTestRunRecord::RestSettings const& got, std::uint32_t manaPct, std::uint32_t healthPct, bool smart)
++    {
++        EXPECT_EQ(got.restManaPct, manaPct);
++        EXPECT_EQ(got.restHealthPct, healthPct);
++        EXPECT_EQ(got.smartRest, smart);
++    }
+ }
+ 
+ // ---- escaping --------------------------------------------------------------------
+@@ -126,6 +182,32 @@ TEST(DcTestRunRecordTest, WipeFieldsAreAlwaysPresentAndDefaultEmpty)
+     EXPECT_NE(line.find("\"wipeOpponent\":\"\""), std::string::npos);
+ }
+ 
++TEST(DcTestRunRecordTest, RestSettingsSerializeAsTheyApplied)
++{
++    Record r = SampleRecord();
++    r.settings = { 65, 85, true };
++    EXPECT_EQ(Count(ToJsonl(r), "\"settings\":{\"restManaPct\":65,\"restHealthPct\":85,\"smartRest\":true}"), 1u);
++
++    r.settings = { 0, 0, false };
++    EXPECT_EQ(Count(ToJsonl(r), "\"settings\":{\"restManaPct\":0,\"restHealthPct\":0,\"smartRest\":false}"), 1u);
++}
++
++// Three values that are neither the defaults nor each other's: a constant, a misspelt key or two swapped ones show.
++TEST(DcTestRunRecordTest, RestSettingsAreReadFromTheConfigTheProcessRunsOn)
++{
++    {
++        ConfigOf config("DungeonClear.RestManaPct = 65\nDungeonClear.RestHealthPct = 50\nDungeonClear.SmartRest = 1\n");
++        ExpectRest(ReadRestSettings(nullptr), 65, 50, true);
++    }
++    ExpectRest(ReadRestSettings(nullptr), 0, 0, false);
++}
++
++// 0 is a real value (inherit playerbots' own), so a run that never began must not write it.
++TEST(DcTestRunRecordTest, ARunThatNeverBeganHasNoRestSettings)
++{
++    EXPECT_EQ(Count(ToJsonl(SampleRecord()), "\"settings\":null"), 1u);
++}
++
+ // ---- death log + roster ----------------------------------------------------------
+ 
+ TEST(DcTestRunRecordTest, DeathsSerializeWhoDiedAndToWhat)

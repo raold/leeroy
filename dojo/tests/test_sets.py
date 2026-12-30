@@ -12,11 +12,12 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, gear, ids, runs, sets, tjs, tott
+from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 REPLACE = os.replace  # before any test patches it
@@ -113,6 +114,7 @@ class FakeDc:
         self.pending = pending  # replies of "driver logging in" before the first start
         self.refuse, self.die, self.idle, self.slow, self.wrong = {}, {}, {}, {}, {}
         self.blue = set()
+        self.rested = {}  # a plan's record fields when its run rested otherwise than registered
         self.drain = 0
         self.late, self.slow_stop = {}, set()
         self.comps, self.lose, self.unread = {}, set(), set()
@@ -226,7 +228,9 @@ class FakeDc:
                       gearQuality=p["quality"],
                       compSeed=self.wrong.get(p["seed"], p["seed"]), bossesKilled=killed, durationS=60,
                       deaths=[], comp=self.comps.get(p["seed"], A24_PARTIES[1]),
+                      settings=dict(restManaPct=65, restHealthPct=0, smartRest=False), watchdog=dict(pauseGraceS=60),
                       result="aborted" if stopped else "success" if killed == 5 else "wipe")
+        record.update(self.rested.get(plan, {}))
         if "setup" in p:
             stage, reason = p["stage"]
             record.update(instanceId=i if stage in FROM_ENTRY[1:] else 0, bossesKilled=killed and 0, comp=p["setup"],
@@ -1307,6 +1311,12 @@ class SetsTest(unittest.TestCase):
         source = source if isinstance(source, dict) else dict(source=source)
         (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
                                        encoding="utf-8")
+        self.date(d / "report.json")
+
+    def date(self, path):
+        """A stimulus run's file as old as its folder's name says, since the runner's clock stands at 12:00 there."""
+        at = datetime.strptime(path.parent.name[:15], "%Y%m%d_%H%M%S").timestamp()
+        os.utime(path, (at, at))
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -1418,6 +1428,7 @@ class SetsTest(unittest.TestCase):
         cut = self.root / "data/runs/20261222_093000-brc-stim-cut"
         cut.mkdir()
         (cut / "report.json").write_text('{"kind": "dojo-brc-stim", "sou', encoding="utf-8")
+        self.date(cut / "report.json")
         self.stim("20261222_094000", "foreign", source="other", gates=self.read_gates(G8="fail"))
         self.stim("20261222_094500", "kind", kind="dojo-other-stim", gates=self.read_gates(G8="fail"))
         (self.root / "data/runs/20261222_095000-tott-stim-another").mkdir()
@@ -2383,6 +2394,105 @@ class SetsTest(unittest.TestCase):
         began_before(out)
         self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
 
+    # How the groups rest (PM 2026-12-25 03:08): 65 % mana from then on, and the record says what applied
+
+    def test_a_run_under_other_rest_settings_stops_the_sets_and_counts_for_nothing(self):
+        for rested, why in ((dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False)),
+                             "restManaPct 0, not 65"),
+                            (dict(watchdog=dict(pauseGraceS=300)), "pauseGraceS 300, not 60"),
+                            (dict(settings=None), "restManaPct not in the record")):
+            for lose, result in ((set(), "success"), ({2}, "wipe")):
+                with self.subTest(why=why, result=result):
+                    self.setUp()
+                    self.dc.lose, self.dc.rested = lose, {"tp-2": rested}
+                    report = self.run_sets()
+                    self.assertIn(why, report.get("error", ""))
+                    self.assertEqual((report["ok"], self.seeds_started(), self.judged), (False, [1, 2], []))
+                    state = self.state_of(report)
+                    self.assertEqual(([r["seed"] for r in state["runs"]], [f["seed"] for f in state["faults"]]),
+                                     ([1], [2]))
+                    [listed] = report["failed_setups"]
+                    self.assertIn(why, listed.pop("why"))
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="settings fault", result=result))
+                    self.dc.lose, self.dc.rested = set(), {}
+                    report = self.run_sets(resume=report["out"])
+                    self.assertEqual(self.seeds_started(), [1, 2, 2, 3, 11, 12, 16])
+                    self.assertTrue(report["ok"], report)
+
+    def test_gear_and_settings_that_are_both_wrong_are_named_together(self):
+        """Else the next run stops on the second one."""
+        self.wear = {"tp-2": (196.0, 193.0)}
+        self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.run_sets()
+        [listed] = report["failed_setups"]
+        for said in (report.get("error", ""), listed.pop("why")):
+            self.assertIn("average 196.0", said)
+            self.assertIn("restManaPct 0, not 65", said)
+        self.assertEqual(listed, dict(set="A", seed=2, counted="gear and settings fault", result="success"))
+
+    def test_a_settings_fault_keeps_what_the_group_wore(self):
+        self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+        report = self.run_sets()
+        [fault] = self.state_of(report)["faults"]
+        self.assertEqual((fault.get("gear") or {}).get("average"), 238.0)
+        self.assertEqual((fault.get("settings") or {}).get("restManaPct"), 0)
+        self.assertEqual([listed["counted"] for listed in report["failed_setups"]], ["settings fault"])
+
+    def test_a_fault_from_before_reads_as_it_did(self):
+        """An older folder's fault names no `counted` of its own."""
+        state = dict(runs=[], faults=[dict(set="A", seed=2, why="x", gear=dict(average=196.0), result="success"),
+                                      dict(set="A", seed=3, why="y")])
+        self.assertEqual([f["counted"] for f in sets._failed_setups(state)], ["gear fault", "setup fault"])
+
+    def test_a_table_that_registers_another_pause_is_held_to_its_own(self):
+        self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
+        report = self.run_sets()
+        self.assertIn("pauseGraceS 60, not 300", report.get("error", ""))
+        self.setUp()
+        self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
+        self.dc.rested = {f"tp-{n}": dict(watchdog=dict(pauseGraceS=300)) for n in range(1, 7)}
+        report = self.run_sets()
+        self.assertEqual((report["ok"], report["settings"]["pauseGraceS"]), (True, 300))
+
+    def test_every_dungeon_registers_the_gates_values(self):
+        tables = [table for table in vars(sets).values() if isinstance(table, sets.Sets)]
+        self.assertGreaterEqual(len(tables), 3)
+        for table in tables:
+            with self.subTest(table=table.key):
+                self.assertEqual(table.rest, rest.GATE)
+
+    def test_the_report_names_the_settings_every_counted_run_had(self):
+        report = self.run_sets()
+        self.assertEqual((report.get("settings"), self.state_of(report).get("settings")), (rest.GATE, rest.GATE))
+
+    def test_a_failed_setup_s_settings_are_not_read(self):
+        """It never began, so its record holds none; lost in the instance, it stays the sample's."""
+        self.dc.setup, self.dc.stages = {2: [A24_PARTIES[1][:2]]}, {2: DEAD}
+        self.dc.rested = {"tp-2": dict(settings=None)}
+        report = self.run_sets()
+        self.assertNotIn("error", report)
+        self.assertEqual(self.judged[0]["a"][1].record["result"], "setup_failed")
+
+    def test_sets_begun_before_the_settings_were_measured_take_no_new_run_and_are_judged_as_they_were(self):
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+
+        def began_before(out):
+            state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+            state.pop("settings", None)
+            for r in state["runs"]:
+                r["record"].pop("settings", None)
+            (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        began_before(out)
+        with self.assertRaisesRegex(LayoutError, "rest settings"):
+            sets.run(self.layout, self.table, resume=out, log=lambda _: None)
+        self.assertEqual(self.seeds_started(), [1, 2])
+        self.setUp()
+        out = Path(self.run_sets()["out"])
+        began_before(out)
+        report = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((report["ok"], report.get("settings")), (True, "not measured"))
+
     def test_a_record_that_is_not_the_seed_s_run_is_refused(self):
         """M3: the record must be the run the runner asked for: its seed, level and gear."""
         self.dc.wrong = {2: 99}
@@ -2993,7 +3103,9 @@ class SetsTest(unittest.TestCase):
 
     def note_stim(self, name, **hold):
         """A hold during a stimulus run: one attempt, named by its folder."""
-        self.note(self.root / "data/runs" / name, dict(plan=name, set=None, seed=None, state="stimuli"), **hold)
+        folder = self.root / "data/runs" / name
+        self.note(folder, dict(plan=name, set=None, seed=None, state="stimuli"), **hold)
+        self.date(folder / "guard-void.json")
 
     def set_folders(self):
         return sorted((self.root / "data/runs").glob(f"*-{self.table.key}-sets-*/state.json"))
@@ -3288,6 +3400,7 @@ class SetsTest(unittest.TestCase):
         report = self.root / "data/runs" / self.HELD / "report.json"
         if left == "cut short":
             report.write_text(report.read_text(encoding="utf-8")[:40], encoding="utf-8")
+            self.date(report)
         if left == "none":
             report.unlink()
         self.note_stim(self.HELD, reason=reason)

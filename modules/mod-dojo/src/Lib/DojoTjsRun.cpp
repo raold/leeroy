@@ -353,6 +353,15 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
     return lines;
 }
 
+void Run::Baseline(std::array<uint8_t, BossCount> const& states)
+{
+    if (lastRead)
+        return;
+    watch.Start(states);
+    lastStates = states;
+    lastRead = openMs;
+}
+
 void Run::Read(Sample const& sample, uint64_t nowMs)
 {
     uint64_t const before = lastRead.value_or(nowMs);  // a start seen only by a sample errs long

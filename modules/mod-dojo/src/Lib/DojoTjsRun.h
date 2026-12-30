@@ -185,9 +185,12 @@ public:
     Run(uint32_t instance, uint64_t openMs) : instance(instance), openMs(openMs) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses as the first player enters: the run's start and its first reading, so a pull begun before the first
+    // tick is this run's. The rest of the party entering changes nothing.
+    void Baseline(std::array<uint8_t, BossCount> const& states);
     // Each second: the bosses' events first (fight lines), then the sample. A boss's done second is not one of its
     // pull's samples, except that the instance's counters (volleys, wash and waters ticks) are read once more at the
-    // end. The first reading is the run's baseline.
+    // end.
     std::vector<std::string> Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs);
     // Counted in every open pull, up to the health the tank had.
     void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
