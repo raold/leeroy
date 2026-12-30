@@ -345,10 +345,13 @@ def dead(lines, dungeon: str, entries: dict[str, int], own=None, at_kill=None) -
     return found
 
 
-# What a field can hold that says how far a run got: a list has a digit in it, unless it is empty (`none`). A boss's
-# name stands beside them, and every other field that a line always has holds something.
+# What a field can hold that says how far a run got: a list has a digit in it, unless it is empty (`none`), and each of
+# dojo_brc_state's members ends in what it is on, so that a cut one shows. A boss's name stands beside them, and every
+# other field that a line always has holds something.
+_MEMBER = r"\d+/[thd](?:/[^/;]+){5}/(?:none|boss|chain|trash|\d{5,})"
 CAN_HOLD = {**dict.fromkeys(("dead", "entry", "post", "pull", "spell", "src", "stacks", "to"), COUNT.pattern),
-            **dict.fromkeys(("m", "taken5", "trash"), r"none|\w.*\d.*"), "killer": r"none|env|player|\d+",
+            **dict.fromkeys(("taken5", "trash"), r"none|\w.*\d.*"), "killer": r"none|env|player|\d+",
+            "m": f"none|{_MEMBER}(?:;{_MEMBER})*",
             "event": "join|died|left|engage|wipe|done|beaten|bounds_end|breath_retry|hydro_rearm|burst_rearm",
             "result": "kill|wipe|reset|lost|unknown"}
 TORN = "a line of its log can't be read"
@@ -357,15 +360,21 @@ TORN = "a line of its log can't be read"
 def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) -> bool:
     """Whether a run has a line that may have told how far it got and can't be read. `holds` has the names of the lines
     that tell so, each with the fields that say it and the one right behind them, without which the line was cut there.
-    Such a line has other text glued to its front, lacks its head or one of these fields, or has something in one that
-    never stands there, as a boss that the dungeon doesn't know. Nobody can say what it told, so no bar may leave its
-    run out (PM, 2026-12-30)."""
+    Such a line has other text glued to its front, inside its name or right behind it, lacks its head or one of these
+    fields, or has something in one that never stands there, as a boss that the dungeon doesn't know. A boss whose name
+    no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run out (PM,
+    2026-12-30)."""
     can = {**CAN_HOLD, "boss": "|".join((*bosses, "none")), "from": rf"\d+|{dungeon}-(?:{'|'.join(bosses)})"}
     own = re.compile(rf"(?:dojo_)?(?:{'|'.join({name.removeprefix('dojo_') for name in holds})})(?!\w)")
-    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$")  # inside its name, where no field stands yet
+    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|"  # inside its name, where no field stands yet
+                     rf"{_start(dungeon)}[a-z0-9_]*[^a-z0-9_\s]")  # or where other text follows
+    him = re.compile(rf"\bboss=(?:{'|'.join(bosses)})\b")
+    ours = re.compile(rf"{_start(dungeon)}\w+ .*\bboss=")
     for line in lines:
         head = re.match(r"(\w{3,}|m1) \w+=", line)
-        if cut.search(line) or head and head[1] not in holds and any(name.endswith(head[1]) for name in holds):
+        if cut.search(line) or him.search(line) and not ours.search(line):
+            return True
+        if head and head[1] not in holds and any(name.endswith(head[1]) for name in holds):
             return True
         for at in own.finditer(line):
             if at[0] not in holds or at.start() and not line[at.start() - 1].isspace():
