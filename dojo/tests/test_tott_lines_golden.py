@@ -27,7 +27,17 @@ TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FI
                                       "blow_ms": "count|na"}),
         # A mob's fight with the party, for reading a short try: no judge reads it either.
         "trash": ("dojo_tott_trash", {"instance": "count", "event": ("join", "died", "left"), "entry": "count",
-                                      "spawn": "count", "ms": "count"})}
+                                      "spawn": "count", "ms": "count"}),
+        # What Ozumat's fight did to the party, for reading a lost pull: no judge reads these four.
+        "hurt": ("dojo_tott_hurt", {"instance": "count", "pull": "count1", "phase": "count1", "player": "count",
+                                    "from": "count", "spell": "count|na", "hits": "count1", "damage": "count",
+                                    "hit_max": "count"}),
+        "sapper": ("dojo_tott_sapper", {"instance": "count", "pull": "count1", "sapper": "count1",
+                                        "event": ("died", "alive"), "pct": "rate", "ms": "count"}),
+        "beast": ("dojo_tott_beast", {"instance": "count", "pull": "count1", "beast": "count1",
+                                      "event": ("comes", "turns", "died", "gone"), "after": "count|na",
+                                      "alive": "count", "ms": "count"}),
+        "puddle": ("dojo_tott_puddle", {"instance": "count", "pull": "count1", "player": "count", "s": "count1"})}
 
 
 def load_cases():

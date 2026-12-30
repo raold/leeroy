@@ -1,0 +1,150 @@
+// This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
+
+// What Ozumat's fight does to the party, for a person to read, above all when the pull is lost: who took how much from
+// what in each phase, the Faceless Sappers' deaths, whom each Blight Beast is after, and who stood in the Blight. No
+// judge reads any of it. Apart from Run (DojoTott.h), so that nothing here can change a line the judge reads. The
+// runtime feeds it from the world (src/Runtime/DojoTottObserver.cpp).
+
+#ifndef MOD_DOJO_TOTT_OZUMAT_H
+#define MOD_DOJO_TOTT_OZUMAT_H
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <vector>
+
+namespace Dojo::Tott
+{
+namespace Id
+{
+inline constexpr uint32_t BlightBeast = 44841;
+inline constexpr uint32_t BlightPuddle = 83561;  // on whoever stands in a phase 2 Blight of Ozumat
+}
+
+// Two from Ozumat's arrival, three once he can be attacked.
+enum class OzumatPhase : uint8_t
+{
+    One = 1,
+    Two,
+    Three
+};
+
+// What one member took from one source in one phase, written as the pull ends.
+struct HurtLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    OzumatPhase phase = OzumatPhase::One;
+    uint64_t player = 0;
+    uint32_t from = 0;              // the attacker's creature entry; 0: a player, or nobody
+    std::optional<uint32_t> spell;  // 0: melee; none: the core named none
+    uint32_t hits = 0;
+    uint64_t damage = 0;            // the health it cost
+    uint32_t hitMax = 0;            // the hardest single hit, with what it had over the health left
+};
+std::string FormatHurt(HurtLine const& line);
+
+// A Sapper's death as it comes, or one that outlived the pull with its last health: how far the group was from phase 3.
+struct SapperLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    uint32_t sapper = 0;  // its number in the pull, from 1
+    bool died = false;
+    double pct = 0.0;
+    uint64_t ms = 0;      // into the pull
+};
+std::string FormatSapper(SapperLine const& line);
+
+enum class BeastEvent : uint8_t
+{
+    Comes,
+    Turns,  // after somebody else, or nobody any more
+    Died,
+    Gone    // despawned alive
+};
+struct BeastLine
+{
+    uint32_t instance = 0;
+    uint32_t pull = 0;
+    uint32_t beast = 0;             // its number in the pull, from 1
+    BeastEvent event = BeastEvent::Comes;
+    std::optional<uint64_t> after;  // the player it is after
+    uint32_t alive = 0;             // the Beasts alive with this event
+    uint64_t ms = 0;                // into the pull
+};
+std::string FormatBeast(BeastLine const& line);
+
+std::string FormatPuddle(uint32_t instance, uint32_t pull, uint64_t player, uint32_t seconds);
+
+// What the runtime reads of the fight each second.
+struct OzumatNow
+{
+    bool there = false;       // Ozumat has come
+    bool attackable = false;  // and can be attacked
+    std::map<uint64_t, double> sappers;                       // the living ones' health
+    std::map<uint64_t, std::optional<uint64_t>> beasts;       // the living ones: the player each is after
+    std::set<uint64_t> inBlight;                              // the living members in a phase 2 Blight
+};
+
+class OzumatWatch
+{
+public:
+    explicit OzumatWatch(uint32_t instance) : instance(instance) { }
+    // Each second. A pull begins with the first reading that finds the fight on, and ends with the first that does not.
+    std::vector<std::string> Read(bool fighting, OzumatNow const& now, uint64_t nowMs);
+    // A hit on a member as it is reckoned: its source, kept until the damage comes, in the same tick.
+    void Struck(uint64_t player, uint64_t attacker, uint32_t spell, uint64_t nowMs);
+    // The damage after armor and absorb, 0 too, with the health it finds.
+    void Hurt(uint64_t player, uint64_t attacker, uint32_t from, uint32_t damage, uint32_t health, uint64_t nowMs);
+    std::vector<std::string> Died(uint64_t guid, uint32_t entry, uint64_t nowMs);
+    // The party has gone: the open pull's last lines.
+    std::vector<std::string> Close(uint64_t nowMs);
+
+private:
+    struct Sapper
+    {
+        uint32_t number = 0;
+        double pct = 0.0;
+        bool died = false;
+    };
+    struct Beast
+    {
+        uint32_t number = 0;
+        std::optional<uint64_t> after;
+    };
+    struct Tally
+    {
+        uint32_t hits = 0;
+        uint64_t damage = 0;
+        uint32_t hitMax = 0;
+    };
+    struct Pull
+    {
+        uint64_t since = 0;
+        OzumatPhase phase = OzumatPhase::One;
+        std::map<std::tuple<OzumatPhase, uint64_t, uint32_t, std::optional<uint32_t>>, Tally> hurt;
+        std::map<uint64_t, Sapper> sappers;
+        std::map<uint64_t, Beast> beasts;  // the living
+        uint32_t beastsSeen = 0;
+        std::map<uint64_t, uint32_t> blightS;
+    };
+    struct Note
+    {
+        uint64_t attacker = 0;
+        uint32_t spell = 0;
+        uint64_t atMs = 0;
+    };
+    std::vector<std::string> End(uint64_t nowMs);
+
+    uint32_t instance;
+    uint32_t pulls = 0;
+    std::optional<Pull> open;
+    std::map<uint64_t, Note> notes;  // each member's last hit, until its damage comes
+};
+}  // namespace Dojo::Tott
+
+#endif
