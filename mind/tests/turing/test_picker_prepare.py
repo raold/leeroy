@@ -211,7 +211,7 @@ def test_a_run_whose_gate_cannot_pass_is_not_prepared(ready, capsys):
 
 
 def test_a_dataset_with_too_few_prompts_for_the_bench_is_not_prepared(ready, ollama, capsys):
-    """The run's first phase would refuse it, after his go."""
+    """The run's first phase would refuse it, after the owner's go."""
     ready.add_to_dataset({"bench_prompts.jsonl": b"{}\n" * 99})
     assert ready.prepare() == 2
     err = capsys.readouterr().err

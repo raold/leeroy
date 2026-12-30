@@ -118,7 +118,7 @@ def _export(conn, args, root: Path) -> int:
               "no town is", file=sys.stderr)
     if not local.owner_life:
         print("warning: turing/blind.toml lists no owner_life: a blind set for outside judges would keep lines "
-              "about his private life; this export keeps them with or without the list", file=sys.stderr)
+              "about the owner's private life; this export keeps them with or without the list", file=sys.stderr)
     return 0
 
 

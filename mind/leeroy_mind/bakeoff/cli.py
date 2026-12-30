@@ -446,8 +446,12 @@ async def _go(root, store, cfg, candidates, args, out, make_llm, make_admin, clo
         for line in _summary(captured, built):
             print(line)
         if not built.turns:
-            print("nothing to ask: turn on [bakeoff] capture in mind.toml and let the guild talk "
-                  "first (only turns of the last 14 days that are in the Turing corpus count)")
+            days = WINDOW_S // 86400
+            print("nothing to ask: " + (
+                f"none of the {len(captured)} turns captured in the last {days} days is in the Turing corpus and "
+                "of the --kinds asked for" if captured else
+                f"nothing was captured in the last {days} days. Let the guild talk first, and turn on [bakeoff] "
+                "capture in mind.toml if it is off"))
             return 1
         _store_plan(res, built, ctx, args=args, candidates=candidates)
         personas = PersonaCache(store)

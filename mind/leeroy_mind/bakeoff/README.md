@@ -55,9 +55,19 @@ and each night by the model-free stage `bakeoff` (after `threads`), which is att
 switch is on or captured rows remain. Logs: `bakeoff_capture on= pruned= left=` at start,
 `bakeoff_pruned night= rows=`.
 
+**Rolling back.** A mind from before the 90 days deletes every row older than 14 days at its first
+start. Right before starting older code, copy `bakeoff_turn` (`python -m leeroy_mind db --data-dir
+"$D" snapshot` copies all of `mind.db`); a snapshot from before the release lacks what was captured
+since.
+
 **Privacy.** A captured turn holds the full prompt: the persona card, her memories, the chat
-she was shown and his own private lines, explicit DMs included. It stays in `mind.db` on this
-machine and is never exported: no console view, no CLI that prints it, no log. But:
+she was shown and his own private lines, explicit DMs included. It stays on this machine:
+no console view, no CLI that prints it, no log. But:
+- Three commands write whole prompts, unmasked, into files of their own. **Nothing prunes those**: they
+  outlive the 90 days until somebody deletes them. `turing picker export` writes the newest reply
+  turns' (at most 200) to `bench_prompts.jsonl` in its `--out`, `<repo>/picker-data/datasets/<YYYYMMDD>/`;
+  `eval bank build` writes one with each case to `<data>/eval/bank/<version>/`; `sandbox replay --save`
+  writes the case's to a file in `<data>/turing/cases/`.
 - `ac-guild-backup.sh` copies the whole `mind.db` (an SQLite online backup), so captured rows of
   the last 90 days ride along in the off-machine guild backup, as do the mind's own snapshots
   (`mind-data/snapshots`). Turn capture off and restart the mind before a backup if they must not.

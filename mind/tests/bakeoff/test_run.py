@@ -294,7 +294,8 @@ def test_live_and_first_are_cut_like_a_candidate_when_num_predict_cut_a_discord_
 def test_kinds_filter_the_turns(data, tmp_path, clock, capsys):
     llm, admin, _ = ollama(data)
     assert run(data, tmp_path, "--kinds", "dm,guild", llm=llm, admin=admin, clock=clock) == 1
-    assert "nothing to ask" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "nothing to ask: none of the 40 turns" in out and "[bakeoff] capture" not in out
 
 
 def test_nothing_captured_says_how_to_start(store, clock, tmp_path, capsys):
@@ -304,6 +305,16 @@ def test_nothing_captured_says_how_to_start(store, clock, tmp_path, capsys):
     llm, admin, _ = ollama(root)
     assert run(root, tmp_path, llm=llm, admin=admin, clock=clock) == 1
     assert "turn on [bakeoff] capture" in capsys.readouterr().out
+
+
+def test_quiet_weeks_are_not_taken_for_a_capture_that_is_off(store, clock, tmp_path, capsys):
+    """The rows from before the window are kept: it was on."""
+    root = seed(store, clock.now() - 20 * 86400, members=(101,), per=2)
+    llm, admin, _ = ollama(root)
+    assert run(root, tmp_path, llm=llm, admin=admin, clock=clock) == 1
+    out = capsys.readouterr().out
+    assert "nothing to ask: nothing was captured in the last 14 days" in out
+    assert "[bakeoff] capture in mind.toml if it is off" in out
 
 
 @pytest.mark.parametrize("text,why", [

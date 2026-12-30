@@ -913,7 +913,7 @@ def test_no_listed_places_is_exported_with_a_warning(db, capsys, places, warned)
 
 @pytest.mark.parametrize("listed, warned", [("owner_life = []", True), ("", True),
                                             ('owner_life = ["quillonfarm"]', False)], ids=["empty", "no_key", "listed"])
-def test_an_empty_list_of_his_private_life_is_said(db, capsys, listed, warned):
+def test_an_empty_list_of_the_owners_private_life_is_said(db, capsys, listed, warned):
     """The list screens what an outside judge is shown; no pair is left out for it, and the warning says both."""
     (db.root / "turing" / "blind.toml").write_text(
         f'guild_names = ["Nightfall"]\nplaces = ["Ashford"]\nexplicit = ["zork"]\n{listed}\n', encoding="utf-8")
@@ -921,7 +921,8 @@ def test_an_empty_list_of_his_private_life_is_said(db, capsys, listed, warned):
     assert cli(db, "--out", str(out)) == 0 and len(read_rows(out)) == 3
     said = [x for x in capsys.readouterr().err.splitlines() if "owner_life" in x]
     assert len(said) == warned
-    assert all("blind set" in x and "this export" in x and "quillonfarm" not in x for x in said)
+    assert all("the owner's private life" in x and "blind set" in x and "this export" in x
+               and "quillonfarm" not in x for x in said)
 
 
 def test_the_command_prints_counts_and_no_text(db, capsys):
