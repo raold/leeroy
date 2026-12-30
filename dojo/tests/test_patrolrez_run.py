@@ -344,7 +344,8 @@ class RunTest(SessionTest):
         for case in ("control", "H", "R2", "R3", "R4"):
             self.assertIn(f"  {case}: not run", said)
         report = self.scenarios()  # the others, in a session of their own
-        self.assertEqual(([case for case, _ in self.cases(report)], report["ok"]), (["control", "H", "R2", "R3", "R4"], True))
+        self.assertEqual(([case for case, _ in self.cases(report)], report["ok"]),
+                         (["control", "H", "R2", "R3", "R4"], True))
         self.assertTrue(patrolrez_run.text(report).startswith("Patrol scenarios: passed"))
 
     def test_the_report_says_whether_a_used_self_res_was_ever_written(self):
@@ -487,6 +488,39 @@ class RunTest(SessionTest):
                 self.assertIn("R1: a person looks at it first", report["error"])
                 self.assertFalse(report["ok"])
 
+    def test_a_run_in_the_wrong_gear_is_no_data_for_a_person_whatever_it_showed(self):
+        """The sets rule such a run out as well: neither its pass nor its fail is one."""
+        def unread():
+            raise sets.gear.Unread("1 of its 5 characters still online")
+        blue = dict(average=196.0, lowest=193.0)
+        for play, worn, why in (("pass", blue, "196"), ("fail", blue, "196"), ("pass", unread, "still online")):
+            with self.subTest(play=play, why=why):
+                self.setUp()
+                self.realm.plays = {"R1": [play]}
+                wears = (lambda *_: unread()) if worn is unread else (
+                    lambda *_, worn=worn: dict(worn, looted=0, above=0, members=[]))
+                with patch.object(sets.gear, "worn", side_effect=wears):
+                    report = self.scenarios(only=("R1", "R2"))
+                self.assertEqual(self.cases(report), [("R1", "no data")])
+                self.assertIn(why, report["attempts"][0]["detail"])
+                self.assertIn("R1: a person looks at it first", report.get("error", "no error"))
+
+    def test_a_run_in_the_wrong_gear_whose_world_is_gone_is_a_crash_and_no_fail(self):
+        self.realm.plays = {"R1": ["after"]}
+        with patch.object(sets.gear, "worn", side_effect=sets.gear.Unread("1 of its 5 characters still online")):
+            report = self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(report), [("R1", "no data")])
+        self.assertTrue(report["attempts"][0]["crashed"])
+        self.assertIn("the world ended by itself after R1", report.get("error", "no error"))
+
+    def test_a_read_back_in_the_wrong_gear_shows_no_limit(self):
+        worn = [dict(average=n, lowest=n, looted=0, above=0, members=[]) for n in (238.0, 196.0)]
+        with patch.object(sets.gear, "worn", side_effect=lambda *_: worn.pop(0)):
+            report = self.scenarios(only=("R1",))
+        self.assertEqual((report["read_back"], self.cases(report)), (None, [("R1", "pass")]))
+        self.assertIn("196", report.get("error", "no error"))
+        self.assertNotIn("by itself", report.get("error", ""))
+
     def test_the_owner_coming_online_pauses_it(self):
         self.owner = [None, "the owner is online"]
         report = self.scenarios()
@@ -589,12 +623,18 @@ class CrashTest(SessionTest):
                 self.assertTrue(report["attempts"][-1]["crashed"])
                 self.assertIn("the world ended by itself", report["error"])
                 self.assertIn(str(Path(report["out"]) / "s1"), report["error"])  # where its last logs are
+                self.assertEqual([(end["set"], end["seed"], end["session"], "reason" in end)
+                                  for end in self.state(report)["world_ended"]], [("R1", 1, "s1", False)])
                 self.assertEqual((len(self.realm.grace), self.limit()), (worlds + 1, "60"))
+
+    def state(self, report):
+        state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+        return dict(world_ended=[]) | state
 
     def stops_for_a_person(self, *words):
         report = self.scenarios(only=("R1", "R2"))
         for word in ("the world ended by itself", str(Path(report["out"]) / "s"), *words):
-            self.assertIn(word, report["error"])
+            self.assertIn(word, report.get("error", "no error"))
         self.assertEqual((self.limit(), report["ok"]), ("60", False))
         with self.assertRaisesRegex(LayoutError, "the world ended by itself.*--go-on"):
             self.scenarios(only=("R1", "R2"))
@@ -602,7 +642,7 @@ class CrashTest(SessionTest):
 
     def test_a_world_that_goes_down_between_two_runs(self):
         self.owner = [None, lambda: setattr(self, "running", False)]
-        self.assertEqual(self.cases(self.stops_for_a_person("between two runs")), [("R1", "pass")])
+        self.assertEqual(self.cases(self.stops_for_a_person("after R1")), [("R1", "pass")])
 
     def test_a_world_that_goes_down_before_a_plan(self):
         real = self.realm.start
@@ -613,7 +653,7 @@ class CrashTest(SessionTest):
                 raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
             return real(text)
         with patch.object(self.realm, "start", start):
-            self.assertEqual(self.cases(self.stops_for_a_person()), [("R1", "pass")])
+            self.assertEqual(self.cases(self.stops_for_a_person("at R2")), [("R1", "pass")])
 
     def test_a_world_that_goes_down_as_the_limit_is_read_back(self):
         def poll():
@@ -621,6 +661,62 @@ class CrashTest(SessionTest):
             self.running = self.running and self.realm.grace != [300, 60]
         self.clock.on_sleep = poll
         self.assertEqual(self.cases(self.stops_for_a_person("read-back")), [("R1", "pass"), ("R2", "pass")])
+
+    def test_a_world_that_goes_down_as_the_owner_comes_online_is_no_pause(self):
+        def comes():
+            self.running = False
+            return "the owner is online"
+        self.owner = [None, comes]
+        self.assertIsNone(self.stops_for_a_person("after R1")["paused"])
+
+    def test_the_end_is_written_down_before_the_guard_s_file_is_read(self):
+        """#826: a file nobody can read must not hide that the world ended."""
+        self.realm.plays = {"R1": ["crash"]}
+        self.guard(after=0, text="{")
+        report = self.scenarios(only=("R1",))
+        self.assertEqual([end["set"] for end in self.state(report)["world_ended"]], ["R1"])
+        (Path(report["out"]) / "guard-void.json").unlink()
+        self.clock.on_sleep = self.realm.tick
+        self.goes_on_only_with_a_reason("the world ended by itself under R1")
+
+    def goes_on_only_with_a_reason(self, words):
+        worlds, refusal = len(self.realm.grace), "it started"
+        try:
+            self.scenarios(only=("R1",))
+        except LayoutError as error:
+            refusal = str(error)
+        self.assertRegex(refusal, f"{words}.*--go-on")
+        self.assertEqual(len(self.realm.grace), worlds)
+
+    def test_a_world_that_was_gone_at_ctrl_c_ended_by_itself(self):
+        """Ctrl+C never takes the world along: it is in a process group of its own."""
+        def interrupted():
+            if self.started():
+                self.running = False
+                raise KeyboardInterrupt
+        self.clock.on_sleep = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            self.scenarios(only=("R1",))
+        self.clock.on_sleep = self.realm.tick
+        self.goes_on_only_with_a_reason("the world ended by itself at R1")
+
+    def test_a_world_that_hangs_at_its_stop_waits_for_a_person_on_any_build(self):
+        """PM, 2026-12-30: a hang holds everything like a crash."""
+        self.stuck = True
+        report = self.scenarios(only=("R1",))
+        self.assertIn(sets.HUNG, report.get("error", ""))
+        self.assertEqual(self.cases(report), [("R1", "pass")])
+        self.stuck, self.running, self.source = False, False, dict(source="def")  # by a person's hand
+        self.goes_on_only_with_a_reason(sets.HUNG)
+        self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
+
+    def test_a_world_that_never_came_up_asks_for_no_reason(self):
+        died = sets.world.StartExited("the server exited with code 1")
+        with patch.object(sets.world, "start", side_effect=died):
+            report = self.scenarios(only=("R1",))
+        self.assertIn("exited with code 1", report["error"])
+        self.assertEqual([bool(end.get("reason")) for end in self.state(report)["world_ended"]], [True])
+        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
 
     def test_the_guards_word_may_come_a_moment_later(self):
         self.realm.plays = {"R1": ["crash"]}
@@ -641,13 +737,15 @@ class CrashTest(SessionTest):
     def test_a_held_attempt_never_counts_whatever_it_showed(self):
         for case in ("R1", "control"):
             with self.subTest(case):
-                self.realm.plays, self.source, held = {case: ["after"]}, dict(source=case), []
+                self.source, held = dict(source=case), []
 
                 def poll():
                     self.realm.tick()
-                    if not self.running and self.realm.plans and not held:
+                    last = max(self.realm.plans, key=lambda plan: int(plan[3:]), default=None)
+                    if last and self.realm.plans[last]["case"] == case and not held:
+                        self.running = False
                         out = max((self.root / "data/runs").iterdir(), key=lambda p: p.stat().st_mtime)
-                        held.append(max(self.realm.plans, key=lambda plan: int(plan[3:])))
+                        held.append(last)
                         (out / "guard-void.json").write_text(json.dumps(dict(format=1, unreadable=[], void=[dict(
                             hold=1, instance="x", reason="wow", at="now", tries=[
                                 dict(plan=held[0], set=case, seed=1, state="launched")])])), encoding="utf-8")
@@ -655,6 +753,18 @@ class CrashTest(SessionTest):
                 report = self.scenarios(only=(case,))
                 self.assertEqual(self.cases(report), [(case, "no data"), (case, "pass")])
                 self.assertFalse(report["attempts"][0]["crashed"])
+
+    def test_a_hold_does_not_excuse_an_end_after_the_record(self):
+        """PM, 2026-12-25 and 2026-12-30: the record ends the attempt, and the guard ends the runner before it shuts a
+        world down. The held attempt still counts for nothing."""
+        self.realm.plays = {"R1": ["after"]}
+        self.guard(after=0)
+        report = self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(report), [("R1", "no data")])
+        self.assertIn("the guard held it: wow", report["attempts"][0]["detail"])
+        self.assertIn("the world ended by itself after R1", report.get("error", ""))
+        self.clock.on_sleep = self.realm.tick
+        self.goes_on_only_with_a_reason("the world ended by itself after R1")
 
     def test_what_broke_before_the_hold_began_counts(self):
         """Review I-2: a contact at second 5 of the watch, in instance 1; the guard names the hold's own second."""
@@ -765,6 +875,50 @@ class EarlierTest(SessionTest):
         self.scenarios(only=("R1",))
         self.source = dict(source="def")
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
+
+    def on(self, **other):
+        """This build, with something else than its commits changed."""
+        self.source = dict(revisions=dict(source="a" * 40), judge="b", worldserver_sha256="1", layout_sha256="2",
+                           rows_sha256="3", configs={"a.conf": "4"}) | other
+
+    def test_a_fail_holds_for_the_same_commits_whatever_else_changed(self):
+        """As in the sets (#807, #836): no provisioning, build or judge clears a failed case."""
+        for other in (dict(judge="c"), dict(worldserver_sha256="x"), dict(rows_sha256="x"),
+                      dict(configs={"a.conf": "x"})):
+            with self.subTest(**other):
+                self.setUp()
+                self.on()
+                self.realm.plays = {"R1": ["fail"]}
+                self.scenarios(only=("R1",))
+                self.on(**other)
+                report = self.scenarios(only=("R1", "R2"))
+                self.assertEqual(self.cases(report), [("R2", "pass")])
+                self.assertEqual(report["cases"]["R1"]["verdict"], "fail")
+
+    def test_a_pass_counts_only_where_nothing_else_changed(self):
+        self.on()
+        self.scenarios(only=("R1",))
+        self.on(judge="c", configs={"a.conf": "x"})
+        report = self.scenarios(only=("R1", "R2"))
+        self.assertEqual(self.cases(report), [("R1", "pass"), ("R2", "pass")])
+        self.assertEqual([folder.get("differs") for folder in report["earlier"]], [["judge", "configs"]])
+        self.assertIn("other judge, configs than now, so its passes don't count", patrolrez_run.text(report))
+        report = self.scenarios()  # what passed on this very source needs no second run
+        self.assertEqual([case for case, _ in self.cases(report)], ["control", "H", "R3", "R4"])
+
+    def test_two_without_data_count_over_what_else_changed(self):
+        self.on()
+        self.realm.plays, self.owner = {"R1": ["setup", "setup"]}, [None, "the owner is online"]
+        self.scenarios(only=("R1",))
+        self.on(rows_sha256="x")
+        self.assertIn("R1: no data 2 times in a row", self.scenarios(only=("R1",)).get("error", "no error"))
+
+    def test_the_report_says_where_and_when_an_earlier_world_ended(self):
+        self.realm.plays = {"R1": ["crash"]}
+        crashed = self.scenarios(only=("R1",))
+        [end] = json.loads((Path(crashed["out"]) / "state.json").read_text(encoding="utf-8")).get("world_ended") or [{}]
+        said = patrolrez_run.text(self.scenarios(only=("R1",), go_on="read: an assert in another module"))
+        self.assertIn(f"the world ended by itself under R1, {end.get('at')}", said)
 
     def test_after_a_crash_only_a_written_reason_goes_on(self):
         self.realm.plays = {"R1": ["crash"]}
