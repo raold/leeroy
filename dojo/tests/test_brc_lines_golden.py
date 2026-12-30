@@ -10,7 +10,7 @@ from leeroy_dojo.realm import brc
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "brc_lines.jsonl"
 # Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
-EXPOSURE = {"raz_near_samples": "count", "stall_samples": "count"}
+EXPOSURE = {"raz_near_samples": "count", "stall_samples": "count", "dark_command_casts": "count|na"}
 TAGS = {"fight": ("dojo_brc_fight", brc.FIGHT), "mech": ("dojo_brc_mech", {**brc.MECH, **EXPOSURE}),
         "pool": ("dojo_brc_pool", brc.POOL), "flat": ("dojo_brc_flat", brc.FLAT),
         "beam": ("dojo_brc_beam", brc.BEAM)}
@@ -52,12 +52,19 @@ class BrcLinesGoldenTest(unittest.TestCase):
             self.assertEqual(list(raw), ["instance", *TAGS["mech"][1]])
 
     def test_only_the_plan_counters_may_read_na(self):
-        """PM, 2026-12-24: a run beside a second instance has no plan counter to give; every other field stays a count."""
-        shared = [c for c in load_cases() if c["kind"] == "mech" and None in c["fields"].values()]
+        """PM, 2026-12-24: a run beside a second instance has no plan counter to give; every other field the judge reads
+        stays a count."""
+        unread = [{k for k in brc.MECH if c["fields"][k] is None} for c in load_cases() if c["kind"] == "mech"]
+        shared = [names for names in unread if names]
         self.assertEqual(len(shared), 1)
-        plans = {k for k, v in shared[0]["fields"].items() if v is None}
+        plans = shared[0]
         self.assertEqual(plans, {k for k, kind in brc.MECH.items() if kind == "count|na"})
         self.assertEqual(plans, {"flicker_max_10s", "tank_released", "beam_plans", "karsh_plans"})
+
+    def test_dark_command_casts_read_na_without_a_kill_of_corla(self):
+        """0 would say that she never began one."""
+        got = [c["fields"]["dark_command_casts"] for c in load_cases() if c["kind"] == "mech"]
+        self.assertEqual(got, [11, 0, None])
 
     def test_the_fixture_covers_every_line_and_stimulus(self):
         kinds = {c["kind"] for c in load_cases()}
