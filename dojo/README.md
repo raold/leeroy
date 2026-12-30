@@ -2842,6 +2842,10 @@ names everything that is missing. A full run lost elsewhere is named beside the 
   disturbed tries that stop her. Where the record doesn't tell, a win waits for a ruling and a loss stands. The
   report shows all her room's fields beside each seed, `roomPullGivenUp` too, since whether 0039 took effect is a
   person's to say. The diagnosis itself doesn't read these fields.
+- **Pulls given up at Rom'ogg.** The report counts them for each of his tries, from dungeon-clear's log, and says whether
+  he was named after one: the tank's own first contact with him, nobody fighting yet, mobs left in his room, the room not
+  given up. If he came while others fought already, that is noted and proves nothing. The first line names each such
+  seed for the PM; the answer about the sets doesn't change.
 - **An early stop** ends its round alone; the others and the full run still play. Only Rom'ogg's fresh seeds are not
   spent once his readings stopped early.
 - **One call starts one world.** Whatever took it down, the guard included, the rounds go on only with

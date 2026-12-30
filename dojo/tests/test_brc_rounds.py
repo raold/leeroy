@@ -205,6 +205,7 @@ class GivenUpTest(unittest.TestCase):
                 ("another member", (self.UP, self.kept(9), self.he("Irnath")), False, None),
                 ("a mob of the room", (self.UP, self.kept(9), self.he(name="Twilight Flame Caller")), False, None),
                 ("he joined a fight", (self.UP, self.kept(9), self.he(fighting=3)), False, 3),
+                ("he joined, and was named at a later pull", (self.UP, self.kept(9), self.he(fighting=3), self.he()), False, 3),
                 ("no pull was given up", (self.kept(9), self.he()), False, None),
                 ("given up after him", (self.kept(9), self.he(), self.UP), False, None)):
             with self.subTest(name=name):
@@ -249,6 +250,7 @@ class Realm(diag.FakeRealm):
 
     def end(self, plan, **fields):
         p = self.plans[plan]
+        self.dc(f"TESTRUN START tr-{plan} dungeon=brc map=645 level=82 heroic=0")
         self.dc(f"TESTRUN tr-{plan} provisioned Melelor (bear pve tank, level 82, gear <= ilvl 245 quality epic)")
         for line in self.said.get(p["seed"], ()):
             self.dc(line)
@@ -379,9 +381,13 @@ class SessionTest(Base):
                      "seed 33: 2 pulls given up, Rom'ogg was not named, but he came with 2 already fighting",
                      "seed 41: 0 pulls given up"):
             self.assertIn(f"  {line}\n", said)
-        self.assertEqual(said.count("given up"), 5 + 10 + 1)  # his tries alone, and the first line
+        self.assertEqual(said.count("given up"), 5 + 10)  # his tries alone
         self.assertIn("Rom'ogg was named after a given-up pull in seed 2, for the PM", said.splitlines()[0])
         self.assertEqual(report["may_start"], "yes")
+
+    def test_a_named_one_is_in_the_first_line_before_the_full_run_too(self):
+        self.realm.said = {2: (GivenUpTest.UP, GivenUpTest.kept(9), GivenUpTest.he())}
+        self.assertIn("in seed 2, for the PM", brc_rounds.text(self.play(only=["romogg-readings"])).splitlines()[0])
 
     def test_the_report_shows_her_room_as_the_record_has_it(self):
         """Whether 0039 took effect is a person's to say (PM, 2026-12-30): each puppy with boss=0, she with left=0."""

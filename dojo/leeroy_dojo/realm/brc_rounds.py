@@ -54,6 +54,11 @@ LABELS = {part.boss: part.label for part in brc_diag.PARTS}
 
 FOLDER = re.compile(r"-brc-(?:diag|rounds)-")
 ROOM_PULL = re.compile(r"meant=(?:none|\d+) in=(?:none|\d+(?:,\d+)*) boss=([01]) left=(na|\d+)")  # DcRoomPull::Text
+# dungeon-clear's own lines (DcPullActions, DungeonClearRoomTrashValue, DcFirstContact); it has no record field for these
+GIVEN_UP = re.compile(r"\badvanced-pull: .*(?:-> normal engage|handing to normal engage)")
+ROOM_LEFT = re.compile(r"\broom-trash Rom'ogg Bonecrusher: kept=(\d+) ")
+ROOM_GIVEN_UP = "room-clear gave up on Rom'ogg"
+HE_CAME = r"\[DC:{}\] first contact: Rom'ogg Bonecrusher \[OBJECTIVE\] .*\bparty already fighting: (\d+)"
 
 
 @dataclass(frozen=True)
@@ -131,7 +136,30 @@ def _puppies(room: dict) -> tuple[int | None, str | None]:
 
 
 def _given_up(dc, run: str) -> dict | None:
-    return None
+    """How often the tank gave up a pull in a run at Rom'ogg, and whether he was named after one (PM, 2026-12-30): the
+    tank's own first contact, nobody fighting yet, mobs left in his room and the room not given up. `joined`: how many
+    fought already as he came after one, which proves nothing. None if the log doesn't hold the run."""
+    begun, ended, he_came = False, f"TESTRUN END {run} ", None
+    tank = re.compile(rf"TESTRUN {re.escape(run)} provisioned (\S+) \(.* tank, ")
+    times, waiting, left, named, joined = 0, False, 0, False, None
+    for line in dc:
+        if not begun:
+            begun = f"TESTRUN START {run} " in line
+        elif ended in line or "TESTPLAN START " in line:  # a crashed run has no end of its own
+            break
+        elif found := tank.search(line):
+            he_came = re.compile(HE_CAME.format(re.escape(found.group(1))))
+        elif GIVEN_UP.search(line):
+            times, waiting = times + 1, True
+        elif found := ROOM_LEFT.search(line):
+            left = int(found.group(1))
+        elif ROOM_GIVEN_UP in line:
+            waiting = False
+        elif waiting and he_came and (found := he_came.search(line)):
+            waiting, fighting = False, int(found.group(1))
+            joined = fighting or joined
+            named = named or not fighting and left > 0
+    return dict(times=times, named=named, joined=joined) if begun else None
 
 
 def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
@@ -141,6 +169,8 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
         brc_diag._errors(found, errors)
         return found
     found = brc_diag.read_try(part, entry, server, dc, errors)
+    if part.boss == "romogg":
+        found.shown["given_up"] = _given_up(dc, entry["run"])
     if part.boss == "beauty":
         room = _room(entry["record"])
         left, why = _puppies(room)
@@ -243,14 +273,26 @@ def _full_held(full: dict | None) -> str | None:
     return None
 
 
-def _beside(full: dict | None) -> list[str]:
+def _given_up_text(told: dict | None) -> str:
+    if told is None:
+        return "dungeon-clear's log doesn't hold this run, so nobody can tell whether a pull was given up"
+    said = f"{told['times']} pull{'s' * (told['times'] != 1)} given up"
+    if told["times"]:
+        said += (f", Rom'ogg was named after {'it' if told['times'] == 1 else 'one of them'}" if told["named"] else
+                 ", Rom'ogg was not named")
+    return said + (f", but he came with {told['joined']} already fighting" if told["joined"] else "")
+
+
+def _beside(full: dict | None, rounds: list[dict]) -> list[str]:
     """What the first line names beside its answer. A bar of a boss that a lost run never killed has nothing to read, so
     there only the lines that can't be read are named."""
+    seeds = [row["seed"] for boss in rounds for row in boss["tries"] if (row.get("given_up") or {}).get("named")]
+    named = [f"Rom'ogg was named after a given-up pull in {brc_diag._seeds(seeds)}, for the PM"] * bool(seeds)
     if full is None or full["problem"]:
-        return []
+        return named
     unread = (list(full["unreadable"]) if full["lost"] else
               [name for name, said in full["bars"].items() if said not in ("readable", "not from this run")])
-    return ([f"the full run was lost {full['lost']}"] * bool(full["lost"] and full["lost_at"] not in TO_THE_PM)
+    return (named + [f"the full run was lost {full['lost']}"] * bool(full["lost"] and full["lost_at"] not in TO_THE_PM)
             + [f"the judge could not read {', '.join(unread)} from the full run"] * bool(unread))
 
 
@@ -301,6 +343,8 @@ def text(report: dict) -> str:
         if boss["tries"]:
             out += brc_diag._tries_text(boss)
         for row in boss["tries"]:
+            if "given_up" in row:
+                out.append(f"  seed {row['seed']}: {_given_up_text(row['given_up'])}")
             if told := row.get("puppies"):
                 out.append(f"  seed {row['seed']}: " + (row["spoiled"] or (
                     "every puppy was dead as she was engaged" if told["alive"] == 0 else
@@ -396,7 +440,7 @@ class Rounds(brc_diag.Diagnosis):
         because = [*ended, *filter(None, [*(_held(part, found.tries, left) for part in ROUNDS if part.boss),
                                           _full_held(full)])]
         faults = [f"{boss['label']} {why}" for boss in rounds for why in boss["faults"]]
-        return dict(may_start="no" if because else "yes", because=because, beside=_beside(full),
+        return dict(may_start="no" if because else "yes", because=because, beside=_beside(full, rounds),
                     faults_first=faults + [f"the full run: {why}" for why in (full["faults"] if full else [])],
                     resumed=state["resumed"], played_before=state["played_before"], rounds=rounds, full=full)
 
