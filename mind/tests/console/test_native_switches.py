@@ -127,7 +127,13 @@ def last_readers(series):
 def test_every_switch_of_the_local_playerbots_patches_reads_an_unreadable_value_as_off():
     # AGENTS.md: an invalid value means off. GetOption<bool> takes its default for one, so a switch of ours goes through
     # patch 0117's SwitchOption. SotaTactics judges its text itself (patch 0096).
-    readers = last_readers(Path(__file__).resolve().parents[3] / "patches/mod-playerbots")
-    assert len(readers) >= 18
+    series = Path(__file__).resolve().parents[3] / "patches/mod-playerbots"
+    readers = last_readers(series)
+    # What the template offers as 0 or 1 is a switch, however the code reads it.
+    offered = {key for path in series.glob("*.patch")
+               for key in re.findall(r'^\+(Playerbots\.[A-Za-z0-9_.]+)\s*=\s*"?[01]"?\s*$',
+                                     path.read_text(encoding="utf-8"), re.M)}
+    assert len(offered) >= 18
+    assert not sorted(offered - set(readers)), "read these with SwitchOption (PlayerbotAIConfig.cpp)"
     assert readers.pop("Playerbots.SotaTactics").startswith("Sota::TacticsOn")
     assert not sorted(key for key, reader in readers.items() if reader != "SwitchOption")
