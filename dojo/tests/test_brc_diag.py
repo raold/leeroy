@@ -2367,6 +2367,18 @@ class SessionTest(unittest.TestCase):
         report = self.went_on(report, "after Karsh seed 2")
         self.assertEqual(([s for _, s in self.ran()], self.starts), ([1, 2, 2, 3, 4, 5], 2))
 
+    def test_a_world_that_dies_under_a_command_between_two_tries_ended_after_the_first(self):
+        """Its plan is drained before the next one starts; a hold of it excuses nothing any more."""
+        self.pause("tp-1")
+
+        def drained(*_):
+            self.running = False
+            raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+        with patch.object(sets, "_drain", drained):
+            report = self.diag(only=("karsh",))
+        self.assertRegex(report["error"], "^the world ended by itself after Karsh seed 1; .*10054")
+        self.assertEqual((self.ends(report), len(self.ran())), ([("after Karsh seed 1", None)], 1))
+
     def test_a_late_hold_of_the_try_before_excuses_no_end_whose_plan_nobody_read(self):
         self.realm.plays = {("brc-karsh", 2): "unread"}
         self.named_late("tp-1", 1, state="done")
