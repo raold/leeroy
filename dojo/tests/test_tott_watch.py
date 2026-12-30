@@ -75,13 +75,18 @@ class TottWatchWiringTest(unittest.TestCase):
                          r"attacker \? attacker->GetGUID\(\)\.GetRawValue\(\) : 0, spell, Now\(\)\);\n$")
 
     def test_a_reading_has_every_living_member(self):
-        """Busy is a cast, a channel or the global cooldown: who acts as often as they can is never idle (review of
-        #866, I2)."""
+        """Busy is a cast, a channel, the global cooldown or the wait for the next swing at a target in reach: who acts
+        as often as they can is never idle, and neither is a tank (review of #866, I2 and N1)."""
         body = self.function("OzumatNow OzumatNowOf(Map* map, InstanceScript* script)")
         self.assertRegex(body, r"map->DoForAllPlayers\(\[&\]\(Player\* player\) \{\n"
                                r"        if \(!player->IsAlive\(\)\)\n            return;\n")
         self.assertRegex(body, r"\n        now\.members\[guid\] = MemberNow\{ player->isMoving\(\), "
-                               r"player->IsNonMeleeSpellCast\(false, false, true\),\s+OnGlobalCooldown\(player\) \};\n")
+                               r"player->IsNonMeleeSpellCast\(false, false, true\),\s+"
+                               r"OnGlobalCooldown\(player\) \|\| Swinging\(player\) \};\n")
+        swings = re.findall(r"^bool Swinging\(Player\* player\)\n\{\n(.*?)^\}$", self.text, re.M | re.S)
+        self.assertEqual(swings, ["    Unit* victim = player->GetVictim();\n"
+                                  "    return victim && player->HasUnitState(UNIT_STATE_MELEE_ATTACKING) && "
+                                  "player->IsWithinMeleeRange(victim);\n"])
         self.assertRegex(self.function("bool OnGlobalCooldown(Player* player)"),
                          r"sSpellMgr->GetSpellInfo\(Id::Fireball\);\n"
                          r"    return \w+ && player->GetSpellHistory\(\)->HasGlobalCooldown\(\w+\);\n$")
@@ -112,8 +117,8 @@ class TottWatchWiringTest(unittest.TestCase):
                          r"AfterKind::Npc, 0 \};\n$")
 
     def test_who_stands_in_a_blight_is_who_one_has_only_just_hit(self):
-        """What a Blight leaves on a member lasts 6 s after they have walked out (review of #866, I1). Each puddle's is
-        an aura of its own, so any one of them may be the fresh one."""
+        """What a Blight leaves on a member lasts 6 s after they have walked out (review of #866, I1). Where two
+        overlap, the newest hit's aura takes the other's place."""
         body = self.function("OzumatNow OzumatNowOf(Map* map, InstanceScript* script)")
         self.assertRegex(body, r"\n        if \(StandsInBlight\(player\)\)\n"
                                r"            now\.inBlight\.insert\(guid\);\n")
@@ -129,6 +134,9 @@ class TottWatchWiringTest(unittest.TestCase):
         C1)."""
         body = self.method("OnUnitDeath")
         self.assertRegex(body, r"if \(!unit \|\| !Tott\(unit->FindMap\(\)\)\)\n            return;\n")
+        # also while nobody is inside, and only if the core calls it at all
+        self.assertRegex(body, r"= WatchesOf\(unit->FindMap\(\)\);\n        if \(!found\)\n            return;\n")
+        self.assertRegex(self.text, r'UnitScript\("DojoTottWatchUnits", true, \{[^}]*\bUNITHOOK_ON_UNIT_DEATH\b[^}]*\}')
         self.assertRegex(body, r"if \(unit->IsPlayer\(\)\)\n            Write\(found->ozumat\.MemberDied\("
                                r"unit->GetGUID\(\)\.GetRawValue\(\), Now\(\)\)\);\n")
         self.assertRegex(body, r"else if \(Creature\* creature = unit->ToCreature\(\)\)\n        \{\n"
@@ -152,6 +160,7 @@ class TottWatchWiringTest(unittest.TestCase):
 
     def test_the_halls_deaths_are_kept_until_the_map_goes(self):
         """PM, 2026-12-30: not only until the last player leaves, as a group does to run back from a wipe."""
+        self.assertRegex(self.text, r'AllMapScript\("DojoTottWatchMaps", \{[^}]*\bALLMAPHOOK_ON_DESTROY_MAP\b[^}]*\}')
         left = self.method("OnPlayerLeaveAll")
         self.assertRegex(left, r"\n        Left\(map->GetInstanceId\(\)\);\n$")
         self.assertRegex(self.function("void Left(uint32 instance)"),
