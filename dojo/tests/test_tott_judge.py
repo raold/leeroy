@@ -575,6 +575,36 @@ class EnslaveTest(unittest.TestCase):
         self.assertIn("every Enslave over in 20 s 10/10", g.detail)
         self.assertIn("run 1: timer at 96.30%", g.detail)
 
+    def over(self, runs):
+        """G7's part "every Enslave over in 20 s" by itself: its verdict and its text."""
+        part, = [part for part in tott._mechanics([tott._Parsed.of(r) for r in runs], 0) if "over in 20 s" in part[1]]
+        return part
+
+    def test_over_in_20_s_needs_an_enslave_that_was_timed(self):
+        """Rule A (review of #797, M3): with nobody enslaved in any run, none could have lasted too long. The part says
+        so itself, whatever the counted Enslaves beside it say."""
+        never = {"enslaves": (), "mech": {"enslave_ms_max": 0}}
+        self.assertEqual(self.over([run(**never) for _ in range(10)]),
+                         (None, "every Enslave over in 20 s 10/10, timed in 0 of 10 runs"))
+        self.assertEqual(self.over(mixed(never, 9)), (True, "every Enslave over in 20 s 10/10, timed in 1 of 10 runs"))
+        self.assertEqual(self.over([run() for _ in range(10)]),
+                         (True, "every Enslave over in 20 s 10/10, timed in 10 of 10 runs"))
+        long = {"mech": {"enslave_ms_max": 20001}}
+        self.assertEqual(self.over([run(**long)] + [run(**never) for _ in range(9)]),
+                         (False, "every Enslave over in 20 s 9/10, timed in 1 of 10 runs"))
+
+    def test_an_enslave_the_observer_never_timed_is_no_reading(self):
+        """The script's lines tell of one, and the longest time still says 0: nobody knows how long it was."""
+        lost = {"mech": {"enslave_ms_max": 0}}
+        for count in (1, 10):
+            with self.subTest(runs=count):
+                g = gates(mixed(lost, count))["G7"]
+                self.assertEqual(g.verdict, "no data", g.detail)
+                self.assertIn(f"every Enslave over in 20 s 10/10, timed in {10 - count} of 10 runs, not timed in run 1",
+                              g.detail)
+        runs = [run(**lost), run(mech={"enslave_ms_max": 20001})] + [run() for _ in range(8)]
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
+
     def test_a_break_is_half_health_before_the_timer(self):
         for ms, hp, why, want in ((19999, "50.00", "half", "pass"), (400, "3.10", "half", "pass"),
                                   (19999, "50.01", "half", "fail"), (20000, "50.00", "half", "fail"),

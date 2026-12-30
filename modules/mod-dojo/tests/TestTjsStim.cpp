@@ -306,6 +306,42 @@ DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
     CHECK_EQ(touch.HoldersMax(), 2u);
 }
 
+// S5 reads the second Bounds' figments. They are made in its cast's call, so they are seen before its aura is.
+DOJO_TEST(TjsStimS5SortsFigmentsByTheirBounds)
+{
+    BoundsFigments sorted;
+    CHECK_EQ(sorted.Count(), 0u);
+    sorted.Cast(5);
+    for (uint64_t guid = 1; guid <= 5; ++guid)
+        sorted.Figment(guid);
+    CHECK_EQ(sorted.Count(), 0u);  // cast, its aura not up yet
+    sorted.Up();
+    CHECK_EQ(sorted.Count(), 1u);
+    CHECK_EQ(sorted.Living(), 5u);
+    CHECK_EQ(sorted.Made(), 5u);
+
+    sorted.Cast(4);
+    for (uint64_t guid : { 4, 5, 11, 12, 13, 14, 11, 12 })  // two of the first still live; each is seen every update
+        sorted.Figment(guid);
+    sorted.Up();
+    for (uint64_t guid : { 5, 13, 14 })
+        sorted.Figment(guid);
+    CHECK_EQ(sorted.Count(), 2u);
+    CHECK_EQ(sorted.Living(), 4u);
+    CHECK_EQ(sorted.Made(), 4u);
+
+    BoundsFigments cancelled;
+    cancelled.Cast(5);
+    for (uint64_t guid = 1; guid <= 5; ++guid)
+        cancelled.Figment(guid);
+    cancelled.Cast(5);  // the first one's aura never came: no Bounds
+    for (uint64_t guid = 6; guid <= 9; ++guid)
+        cancelled.Figment(guid);
+    cancelled.Up();
+    CHECK_EQ(cancelled.Count(), 1u);
+    CHECK_EQ(cancelled.Made(), 4u);
+}
+
 DOJO_TEST(TjsStimS5StartsOnlyWithTheWholePartyInHisRoom)
 {
     // A scene: his door at the origin, his home 50 yd south of it, the room in between and about him.

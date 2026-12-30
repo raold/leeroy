@@ -308,6 +308,30 @@ DOJO_TEST(BrcStimKeepsBeautyOutOnlyIfSheNeverJoins)
     CHECK(!watch.BeautyOut());
 }
 
+DOJO_TEST(BrcStimAPullNobodyAnswersTakesOneStepBeforeItIsPressed)
+{
+    CHECK(NextPullMove(0, false, false) == PullMove::Wait);
+    CHECK(NextPullMove(StepAfterMs - 1, false, false) == PullMove::Wait);
+    CHECK(NextPullMove(StepAfterMs, false, false) == PullMove::Step);
+    CHECK(NextPullMove(StepAfterMs + 1, true, false) == PullMove::Wait);  // one step only
+    CHECK(NextPullMove(ForceAfterMs - 1, true, false) == PullMove::Wait);
+    CHECK(NextPullMove(ForceAfterMs, true, false) == PullMove::Press);
+    CHECK(NextPullMove(ForceAfterMs, false, false) == PullMove::Press);  // a long tick over both: the press is due
+    CHECK(NextPullMove(ForceAfterMs, true, true) == PullMove::Swing);
+    CHECK(NextPullMove(EngageWaitMs, true, true) == PullMove::Swing);
+    CHECK(ForceAfterMs >= StepAfterMs + 1000);  // time for him to hear of the step: up to 450 ms on a server this empty
+}
+
+DOJO_TEST(BrcStimAPullSaysWhatHeAnswered)
+{
+    CHECK_EQ(PullAnswer(true, false, false), "standing"sv);
+    CHECK_EQ(PullAnswer(true, true, false), "step"sv);
+    CHECK_EQ(PullAnswer(true, true, true), "press"sv);
+    CHECK_EQ(PullAnswer(true, false, true), "press"sv);
+    CHECK_EQ(PullAnswer(false, true, true), "none"sv);
+    CHECK_EQ(PullAnswer(false, false, false), "none"sv);
+}
+
 DOJO_TEST(BrcStimWipeNeedsAFirstPullThatEngaged)
 {
     CHECK_EQ(PullFailure(Kind::Wipe, false, false), "first_pull_failed"sv);  // no wipe, so nothing to read after one

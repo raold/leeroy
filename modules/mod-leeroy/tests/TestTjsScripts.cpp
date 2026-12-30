@@ -789,6 +789,94 @@ LEEROY_TEST(TjsScripts_ShaLogsBoundsEnd)
     CHECK(Has(sha, "\"expiry\""));
 }
 
+// 117665 is channeled, so CastSpell returns before its aura is up. The Bounds' state follows what happened: the aura on
+// him in SpellHit, a figment's death, the aura run out.
+LEEROY_TEST(TjsScripts_BoundsFollowTheirAura)
+{
+    std::string const sha = Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct boss_sha_of_doubt");
+    std::string const cast = Block(sha, "void BoundsOfReality()");
+    CHECK(Before(cast, "alive.push_back(member->IsAlive());", "wave.Begin(FigmentCount(alive));"));
+    CHECK(Before(cast, "wave.Begin(FigmentCount(alive));", "SPELL_BOUNDS_OF_REALITY, true)"));
+    CHECK(Before(cast, "SPELL_BOUNDS_OF_REALITY, true)", "SPELL_FIGMENT_OF_DOUBT_2"));
+    CHECK(!Has(cast, "HasAura("));
+
+    std::string const hit = Block(sha, "void SpellHit(Unit* caster, SpellInfo const* spellInfo) override");
+    CHECK(Has(hit, "JadeBossAI::SpellHit(caster, spellInfo);"));
+    std::string const notUp = "if (spellInfo->Id != SPELL_BOUNDS_OF_REALITY || !me->HasAura(SPELL_BOUNDS_OF_REALITY))";
+    CHECK(Before(hit, notUp, "return;"));
+    CHECK(Before(hit, "return;", "if (wave.AuraUp())"));
+    CHECK(Before(hit, "if (wave.AuraUp())", "EndBounds();"));
+
+    std::string const died = Block(sha, "void SetData(uint32 type, uint32 generation) override");
+    CHECK(Before(died, "wave.FigmentDied(generation)", "EndBounds();"));
+    std::string const end = Block(sha, "void EndBounds()");
+    CHECK(Before(end, "\"figments\"", "RemoveAurasDueToSpell(SPELL_BOUNDS_OF_REALITY)"));
+    std::string const gone = Block(sha, "void OnAuraRemove(AuraApplication* aurApp, AuraRemoveMode mode) override");
+    CHECK(Before(gone, "if (aurApp->GetBase()->GetId() != SPELL_BOUNDS_OF_REALITY)", "return;"));
+    CHECK(Before(gone, "return;", "wave.AuraGone()"));
+    CHECK(Before(gone, "wave.AuraGone()", "mode == AURA_REMOVE_BY_EXPIRE"));
+    CHECK(Before(gone, "mode == AURA_REMOVE_BY_EXPIRE", "\"expiry\""));
+    CHECK(Has(Block(sha, "void Cleanup()"), "wave.Clear();"));
+}
+
+// Between the cast and its aura he does nothing else: two of his events can come due in one update, and Wither Will and
+// Touch of Nothingness ask for the aura, which isn't up yet.
+LEEROY_TEST(TjsScripts_NothingGoesOffWhileTheBoundsWait)
+{
+    std::string const update =
+        Block(Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct boss_sha_of_doubt"), "void UpdateAI(uint32 diff) override");
+    std::string const loop = Block(update, "while (uint32 eventId = events.ExecuteEvent())");
+    CHECK(Before(loop, "ExecuteEvent(eventId);", "if (me->HasUnitState(UNIT_STATE_CASTING))"));
+    CHECK(Before(loop, "if (me->HasUnitState(UNIT_STATE_CASTING))", "return;"));
+}
+
+// A figment that released its doubt was not killed: it releases in the second the Bounds run out in, and must not turn
+// that end into one by its figments.
+LEEROY_TEST(TjsScripts_AReleasedFigmentIsNoKill)
+{
+    std::string const figment = Block(Code(ReadTjs("ShaOfDoubt.cpp")), "struct npc_figment_of_doubt");
+    CHECK(Has(figment, "bool released = false;"));
+    CHECK_EQ(Count(figment, "released = "), std::size_t(2));  // its declaration, and at the release:
+    std::string const release = Block(figment, "bool ReleaseDoubt()");
+    CHECK(Before(release, "return false;", "released = true;"));  // past the stacks it waits for
+    CHECK(Before(release, "released = true;", "SPELL_RELEASE_DOUBT, true)"));
+    CHECK(Before(release, "SPELL_RELEASE_DOUBT, true)", "me->KillSelf();"));
+    std::string const died = Block(figment, "void JustDied(Unit* /*killer*/) override");
+    CHECK(Before(died, "if (!instance || released)", "return;"));
+    CHECK(Before(died, "return;", "SetData(FIGMENT_DIED, bounds)"));
+}
+
+// Every dungeon: a cast's aura is not asked for right after it. A channeled spell's isn't there yet, triggered or not,
+// nor is one with a cast time. The ones named here are neither.
+LEEROY_TEST(DungeonScripts_NoAuraAskedRightAfterItsCast)
+{
+    std::set<std::string> const allowed = { "Ozumat.cpp SPELL_TIDAL_SURGE_2", "WiseMari.cpp SPELL_HYDROLANCE_PULSE" };
+    std::set<std::string> asked;
+    for (auto const& entry : std::filesystem::recursive_directory_iterator(LEEROY_SOURCE "/Dungeons"))
+    {
+        if (entry.path().extension() != ".cpp")
+            continue;
+        std::string const text = Code(ReadPath(entry.path()));
+        std::regex const cast(R"re(\b(?:Do)?Cast(?:Spell|CustomSpell|Self|Victim|AOE)?\([^;]*?\b(SPELL_\w+)[^;]*;)re");
+        for (std::sregex_iterator it(text.begin(), text.end(), cast), end; it != end; ++it)
+        {
+            std::size_t const from = static_cast<std::size_t>(it->position() + it->length());
+            std::string const after = text.substr(from, text.find('}', from) - from);
+            if (std::regex_search(after, std::regex("(Has|Get)Aura\\w*\\(\\s*" + (*it)[1].str() + "\\b")))
+                asked.insert(entry.path().filename().string() + " " + (*it)[1].str());
+        }
+    }
+    std::string extra, missing;
+    for (std::string const& pair : asked)
+        if (!allowed.count(pair))
+            extra += pair + "; ";
+    for (std::string const& pair : allowed)
+        if (!asked.count(pair))
+            missing += pair + "; ";
+    CHECK_EQ(extra, std::string());    // asked right after its cast: listen for the aura instead, or name it above
+    CHECK_EQ(missing, std::string());  // named above, but no longer asked
+}
+
 // N-M5 and N3-M7: the kneel takes the residue's owners away, corpses too, and only the living droplets, before it
 // strips Mari's auras from the players.
 LEEROY_TEST(TjsScripts_KneelClearsTheResidue)
@@ -1024,14 +1112,20 @@ LEEROY_TEST(TjsScripts_FigmentsCountForTheirOwnBounds)
 {
     std::string const text = Code(ReadTjs("ShaOfDoubt.cpp"));
     std::string const sha = Block(text, "struct boss_sha_of_doubt");
-    CHECK(Before(Block(sha, "void BoundsOfReality()"), "++bounds;", "SPELL_FIGMENT_OF_DOUBT_2"));
-    CHECK(!Has(Block(sha, "void Reset() override"), "bounds = 0;"));
-    CHECK(Has(Block(sha, "uint32 GetData(uint32 type) const override"), "BOUNDS_GENERATION"));
+    CHECK(Before(Block(sha, "void BoundsOfReality()"), "wave.Begin(", "SPELL_FIGMENT_OF_DOUBT_2"));
+    // One numbering for his whole life: a wave made anew would hand an earlier pull's numbers out again.
+    CHECK(Has(sha, "BoundsWave wave;"));
+    CHECK(!std::regex_search(sha, std::regex(R"re(\bwave\s*(=|\{|\())re")));
+    CHECK(Has(Block(sha, "void Reset() override"), "wave.Clear();"));
+    CHECK(Has(Block(sha, "uint32 GetData(uint32 type) const override"),
+        "return type == BOUNDS_GENERATION ? wave.Generation() : 0;"));
     std::string const died = Block(sha, "void SetData(uint32 type, uint32 generation) override");
-    CHECK(Before(died, "generation != bounds", "++figmentsDead"));
+    CHECK(Before(died, "if (type == FIGMENT_DIED && wave.FigmentDied(generation))", "EndBounds();"));
 
     std::string const figment = Block(text, "struct npc_figment_of_doubt");
-    CHECK(Has(Block(figment, "void IsSummonedBy(WorldObject* summoner) override"), "GetData(BOUNDS_GENERATION)"));
+    CHECK(Has(Block(figment, "void IsSummonedBy(WorldObject* summoner) override"),
+        "bounds = sha->AI()->GetData(BOUNDS_GENERATION);"));
+    CHECK_EQ(Count(figment, "bounds = "), std::size_t(2));  // that one, and where it is declared
     CHECK(Has(Block(figment, "void JustDied(Unit* /*killer*/) override"), "SetData(FIGMENT_DIED, bounds)"));
     CHECK(!Has(text, "ACTION_FIGMENT_DIE"));
 }
