@@ -33,9 +33,10 @@ NOBODY = ["README.md", "AGENTS.md", "LICENSE", "references.bib", "config/**", "s
           "patches/mod-individual-progression/**", "patches/dojo/**"]
 
 # The mind's own code, and what it or its test doubles read: the fake bridge accepts only the command types that
-# mod-leeroy's source registers, the Realm's places and items come from the module's templates, and the fake selfie
-# worker answers with the real protocol.
-MIND = ["mind/**", "modules/mod-leeroy/src/**", "modules/mod-leeroy/conf/**", "selfie/leeroy_selfie/**"]
+# mod-leeroy's source registers, the Realm's places and items come from the module's templates, the fake selfie
+# worker answers with the real protocol, and the picker's run needs the packages its project file pins.
+MIND = ["mind/**", "modules/mod-leeroy/src/**", "modules/mod-leeroy/conf/**", "selfie/leeroy_selfie/**",
+        "picker/pyproject.toml"]
 
 # One of the dojo's tests scans every module source and every patch.
 DOJO = ["dojo/**", "modules/mod-dojo/**", "modules/mod-leeroy/**", "patches/dojo/**",
@@ -50,11 +51,13 @@ DOJO_ABSENT = ["patches/mod-playerbots/dojo**"]
 SUITES = {
     "leeroy-tests": (["modules/mod-leeroy/**"], []),
     "mind": ([*MIND, "modules/mod-leeroy/tests/*.cpp", "patches/mod-playerbots/*.patch", "scripts/ac-mind.py",
-              "scripts/ac-soap.py", "scripts/ac-console-schedule.ps1"],
+              "scripts/ac-soap.py", "scripts/ac-console-schedule.ps1", "picker/leeroy_picker/**",
+              "picker/tests/fixtures/**", "picker/tests/standin.py"],  # both packages in one chain
              ["scripts/*", "dojo/README.md"]),  # the console guide's links
     "console-e2e": (MIND, ["scripts/*"]),
     "voice": (["voice/**"], []),
     "selfie": (["selfie/**"], []),
+    "picker": (["picker/**"], []),
     "dojo-tests": (["modules/mod-dojo/**", "dojo/scenarios/**"], []),
     "dojo": (DOJO, DOJO_ABSENT),
     "dojo-microsim": (DOJO, DOJO_ABSENT),

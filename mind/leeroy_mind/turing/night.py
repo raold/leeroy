@@ -24,6 +24,7 @@ text."""
 import asyncio
 import json
 import sqlite3
+import threading
 from pathlib import Path
 
 from leeroy_mind.logs import log
@@ -99,9 +100,10 @@ def his_names(ident) -> tuple[str, ...]:
                                            ident.real_name) if n and n.strip()))
 
 
-async def _read(ctx, question):
+async def _read(ctx, question, *, stop: threading.Event | None = None):
     """question(conn) on a fresh read-only connection in a worker thread; the store's own
-    connection when it has no file (an in-memory test database)."""
+    connection when it has no file (an in-memory test database). A cancel does not end the thread:
+    it sets `stop`, for a question that looks at it."""
     with ctx.store.transaction():
         path = ctx.store.conn.execute("PRAGMA database_list").fetchone()[2]
     if not path:
@@ -113,7 +115,12 @@ async def _read(ctx, question):
             return question(conn)
         finally:
             conn.close()
-    return await asyncio.to_thread(go)
+    try:
+        return await asyncio.to_thread(go)
+    except asyncio.CancelledError:
+        if stop:
+            stop.set()
+        raise
 
 
 def make_stage(cfg):

@@ -43,6 +43,7 @@ class CastSpellAction : public Action
 {
 public:
     using Action::Action;
+    std::string const getSpell() { return getName(); }
 };
 class CastReachTargetSpellAction : public CastSpellAction {};
 
@@ -67,6 +68,10 @@ bool BrcSkullcrackerComing(Player*) { return holds.skullcracker; }
 bool BrcHoldsBeamPost(Player*) { return holds.beamPost; }
 bool BrcWaitsOutEvolution(Player*) { return holds.waitsOut; }
 bool BrcHoldsKarsh(Player*) { return holds.karsh; }
+
+// Patch 0108: the one spell the rule holds, by its name; the rule itself is tested in BrcEscapeWiring.cpp.
+std::string heldCharge;
+bool BrcHoldsCharge(Player*, std::string const& name) { return !heldCharge.empty() && name == heldCharge; }
 
 // Patch 0098: whether the bot has a chain to kill, and whether the burst waits for one.
 struct Unit {};
@@ -161,6 +166,17 @@ int main()
     check(multiplier.GetValue(&follow) == 0.0f, "Karsh's tank holds stock movement");
     holds = {};
     check(multiplier.GetValue(&follow) == 1.0f, "every hold released: stock movement runs again");
+
+    // Patch 0108: a cast that would take the bot to its target is no move to playerbots (Demon Charge is a plain cast),
+    // so the hold on stock moves lets it through. The rule says which one is held; every other cast still runs.
+    CastSpellAction demonCharge("demon charge");
+    CastSpellAction shadowBolt("shadow bolt");
+    check(multiplier.GetValue(&demonCharge) == 1.0f, "nothing held: a charge runs");
+    heldCharge = "demon charge";
+    check(multiplier.GetValue(&demonCharge) == 0.0f, "the charge the rule holds waits");
+    check(multiplier.GetValue(&shadowBolt) == 1.0f && multiplier.GetValue(&follow) == 1.0f,
+          "and nothing else does");
+    heldCharge.clear();
 
     // Patch 0098: while a bot has a chain to kill, neither the damage dealers' nor the tank's own target pick takes it
     // back to Rom'ogg. Anything else still runs, and with no chain to kill nothing is held.

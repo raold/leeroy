@@ -24,10 +24,10 @@ FIXTURES = RUNTIME / "DojoFixtures.cpp"
 GOLDEN = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures"
 KILL_REWARDER = re.compile(r"PLAYERHOOK_ON_REWARD_KILL_REWARDER|void\s+OnPlayerRewardKillRewarder\s*\(")
 # Blackrock Caverns' and Throne of the Tides' golden lines, as they stand before the observer: B changes neither (Q1).
-# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24.
+# Blackrock Caverns' own fields for its round 3 moved its pin on 2026-12-24, and gate rule H's counts moved both.
 GOLDEN_SHA256 = {
-    "brc_lines.jsonl": "569ca9fb2759857c3b5925ebc82c7321e4d4a79ab58e53d058938aef7ba86ce0",
-    "tott_lines.jsonl": "753b27326ac284024feab5a7c3bc5fbc4312b40a8092dd0320690ba237cd34f7",
+    "brc_lines.jsonl": "261e57da0942c7c69805982357e9ebace249b23d66f4aee2f046e965daee50cb",
+    "tott_lines.jsonl": "d246589cf8ee5b1f887968c9fc6bebc7102f5e12d5d201da93810a24370a11e8",
 }
 # Every hook the B design's section 7 feeds the run from, by the core's own method name.
 HOOKS = ("OnPlayerEnterAll", "OnPlayerLeaveAll", "OnCreateMap", "OnDestroyMap", "OnMapUpdate", "OnDamage",
@@ -148,6 +148,19 @@ class ObserverSourceTest(unittest.TestCase):
         for hook in HOOKS:
             with self.subTest(hook=hook):
                 self.assertHas(text, rf"void {hook}\(")
+
+    def test_a_bounds_is_told_with_the_living_at_its_cast(self):
+        """#818 review N3, N4: the living are counted at the Bounds' cast alone, and nobody can forget to say them."""
+        text = observer()
+        hooks = {}
+        for hook in ("OnSpellPrepare", "OnAuraApply"):
+            body, = re.findall(rf"void {hook}\(.*?\n    \}}\n", text, re.S)
+            hooks[hook] = " ".join(body.split())
+        self.assertIn("run->Prepared(caster->GetEntry(), spellInfo->Id, Now(), "
+                      "spellInfo->Id == Id::Bounds ? Living(caster->FindMap()) : 0);", hooks["OnSpellPrepare"])
+        self.assertNotIn("Living(", hooks["OnAuraApply"])
+        header = (ROOT / "modules/mod-dojo/src/Lib/DojoTjsRun.h").read_text(encoding="utf-8")
+        self.assertIn("void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living);", header)
 
     def test_it_classes_a_hit_by_the_floor_under_the_victim(self):
         """C6 reads the collision floor at the victim's x, y, searched down from its z + 2, never the victim's own z
