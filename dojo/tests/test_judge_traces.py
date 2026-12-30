@@ -110,8 +110,8 @@ class BlackrockTest(TraceCase):
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
              "dojo_brc_stage": "where a trial began, before any pull",
              "dojo_brc_follow": DIAGNOSIS, "dojo_brc_stim": STIMULUS,
-             **dict.fromkeys(("dojo_brc_chain", "dojo_brc_skull", "dojo_brc_skull_hit", "dojo_brc_skull_landed"),
-                             ROMOGG),
+             **dict.fromkeys(("dojo_brc_chain", "dojo_brc_window", "dojo_brc_spill", "dojo_brc_skull",
+                              "dojo_brc_skull_hit", "dojo_brc_skull_landed"), ROMOGG),
              **dict.fromkeys(("brc_body_changed", "brc_deadline", "brc_entrance_missing", "brc_left_instance",
                               "brc_script_missing", "brc_script_unresolved", "brc_spawns_missing",
                               "brc_wardens_missing"), STOPPED)}

@@ -69,7 +69,6 @@ constexpr uint32 FixtureLevel = 80;
 constexpr uint32 TrialMs = 180000;      // the whole stimulus, cleanup aside
 constexpr uint32 EnterMs = 30000;       // the far teleport into map 645
 constexpr uint32 SettleMs = 3000;       // at the staging spot: his grid active, FreeIfUnlocked's second gone
-constexpr uint32 ForceAfterMs = 3000;   // a pull nobody answered by proximity is forced
 constexpr uint32 ReturnMs = 45000;      // DespawnOnEvade's 30 s and the respawn
 constexpr uint32 AppearMs = 2000;       // after he is back: OnAppear's FreeIfUnlocked comes a second later
 constexpr uint32 AnswerMs = 3000;       // a puppy answering a pull
@@ -81,6 +80,7 @@ constexpr float WardenYards = 60.0f;    // Obsidius' own warden scan
 constexpr float StageYards = 35.0f;
 constexpr float WatchYards = 80.0f;
 constexpr float NearYards = 4.0f;
+constexpr float StepYards = 2.5f;       // the step nearer: 1.5 yd, since the server announces a move from 1 yd on
 constexpr float MeleeYards = 0.5f;      // past both reaches: inside melee range (both reaches + 4/3)
 constexpr float Pi = 3.14159265f;
 constexpr uint32 LavaDrool = 76628;     // Beauty's puppies' pool: a persistent area aura, which AddAura cannot place
@@ -283,6 +283,7 @@ struct Trial
     S::Spot stage{};
     std::string afterRevive;
     bool wiped = false, gone = false, back = false, forced = false, attackable = false;
+    bool stepped = false;                    // an unanswered pull's one step nearer, or the press's
     bool pressing = false, pressed = false;  // the press: the fixture inside his melee range, then its swing
     bool counted = false;                    // ...counted for this pull
     uint32 forcedPulls = 0;                  // the pulls that needed it
@@ -353,7 +354,7 @@ struct Trial
         failure.clear(); lines.clear(); notes.clear();
         facts = json::object();
         elapsed = instance = backMs = pull = forcedPulls = 0;
-        cleanup = wiped = gone = back = forced = attackable = pressing = pressed = false;
+        cleanup = wiped = gone = back = forced = attackable = stepped = pressing = pressed = false;
         clock = S::QuickKill();
         watch = S::PuppyWatch();
         lucky.Clear();
@@ -536,18 +537,25 @@ struct Trial
         Phase("pull");
     }
 
-    // A pull by walking up to him. One he does not answer by proximity is pressed: the fixture steps inside his melee
-    // range, faces him and swings. It reads as forced only once a swing put them in combat or he engaged after it.
+    // The fixture beside a boss, so many yards past both reaches and facing him.
+    void StandBy(Player* player, Creature* boss, float yards)
+    {
+        float x, y, z;
+        boss->GetNearPoint(player, x, y, z, player->GetCombatReach(), yards, boss->GetOrientation());
+        player->NearTeleportTo(x, y, z, boss->GetAngle(x, y) + Pi);
+    }
+
+    // A pull by walking up to him. One he does not answer gets one step nearer, since the server tells him of a fixture
+    // that stands still only once, and is then pressed: the fixture steps inside his melee range, faces him and swings.
+    // It reads as forced only once a swing put them in combat or he engaged after it; `_answer` says what he answered.
     void Pull(Player* player, Map* map)
     {
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
         if (!obsidius) { FailTested("obsidius_missing"); return; }
         if (First())
         {
-            pressing = pressed = counted = false;
-            float x, y, z;
-            obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, obsidius->GetOrientation());
-            player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
+            stepped = pressing = pressed = counted = false;
+            StandBy(player, obsidius, NearYards);
             return;
         }
         bool const engaged = Engaged(obsidius, map, Boss::Obsidius);
@@ -560,24 +568,30 @@ struct Trial
         }
         if (!engaged && phaseMs < S::EngageWaitMs)
         {
-            if (!pressing && phaseMs >= ForceAfterMs)
+            switch (S::NextPullMove(phaseMs, stepped, pressing))
             {
-                // No swing reaches him from the pull spot: in first, facing him.
-                pressing = true;
-                float x, y, z;
-                obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), MeleeYards,
-                    obsidius->GetOrientation());
-                player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
-            }
-            else if (pressing && !pressed)
-            {
-                player->SetFacingToObject(obsidius);
-                pressed = player->Attack(obsidius, true);
+                case S::PullMove::Wait:
+                    break;
+                case S::PullMove::Step:
+                    stepped = true;
+                    StandBy(player, obsidius, StepYards);
+                    break;
+                case S::PullMove::Press:  // no swing reaches him from the pull spot: in first, facing him
+                    stepped = pressing = true;
+                    StandBy(player, obsidius, MeleeYards);
+                    break;
+                case S::PullMove::Swing:
+                    if (pressed)
+                        break;
+                    player->SetFacingToObject(obsidius);
+                    pressed = player->Attack(obsidius, true);
+                    break;
             }
             return;
         }
         facts[which + "_engaged"] = engaged;
         facts[which + "_ms"] = phaseMs;
+        facts[which + "_answer"] = std::string(S::PullAnswer(engaged, stepped, pressed));
         player->AttackStop();
         if (std::string_view why = S::PullFailure(start.kind, wiped, engaged); !why.empty())
         { FailTested(why); return; }
@@ -641,9 +655,7 @@ struct Trial
     {
         Creature* boss = BossCreature(map, start.boss);
         if (!boss || !boss->IsAlive()) { Fail("boss_missing"); return; }
-        float x, y, z;
-        boss->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, boss->GetOrientation());
-        player->NearTeleportTo(x, y, z, boss->GetAngle(x, y) + Pi);
+        StandBy(player, boss, NearYards);
         forced = false;
         Phase("engage");
     }
@@ -655,7 +667,7 @@ struct Trial
         player->SetFullHealth();
         if (!Engaged(boss, map, start.boss))
         {
-            if (!forced && phaseMs >= ForceAfterMs)
+            if (!forced && phaseMs >= S::ForceAfterMs)
             {
                 forced = true;
                 facts["forced_pull"] = true;
