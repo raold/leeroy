@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import re
+import shutil
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -487,27 +488,113 @@ class SessionTest(Base):
 
     def test_another_build_s_seeds_are_free_and_another_configuration_s_need_a_reason(self):
         build = dict(revisions="a", worldserver_sha256="a")
-        self.source = dict(build, configs="old")
+        self.source = dict(build, configs={"a.conf": "old"})
         old = self.diag(only=("corla",))
-        self.source = dict(build, configs="new")
+        self.source = dict(build, configs={"a.conf": "new"})
         self.refused("another configuration.*--reason", only=("corla",))
         report = self.play(only=("corla",), reason="the mana value was wrong")
         self.assertEqual(self.round(report, "corla")["wins"], 3)
-        self.assertRegex(brc_rounds.text(report), rf"{Path(old['out']).name}.*the mana value was wrong")
-        self.source = dict(build, worldserver_sha256="b")  # built again without a new commit
+        self.assertRegex(brc_rounds.text(report), rf"{Path(old['out']).name}.*a\.conf.*the mana value was wrong")
+        self.source = dict(build, configs={}, worldserver_sha256="b")  # built again without a new commit
         self.refused("another configuration.*--reason", only=("corla",))
         self.source = dict(build, revisions="b")
         self.assertEqual(self.round(self.play(only=("corla",)), "corla")["wins"], 3)
 
     def test_a_resume_names_only_the_seeds_it_plays_again_itself(self):
         build = dict(revisions="a", worldserver_sha256="a")
-        self.source = dict(build, configs="old")
+        self.source = dict(build, configs={"a.conf": "old"})
         self.diag(only=("corla",))
-        self.source, self.owner = dict(build, configs="new"), [None, None, "the owner is online"]
+        self.source, self.owner = dict(build, configs={"a.conf": "new"}), [None, None, "the owner is online"]
         report = self.play(only=("corla",), reason="the mana value was wrong")
         self.assertEqual(self.seeds("brc-corla"), [1, 2, 3, 4, 5, 1, 2])
         again = self.play(resume=report["out"], only=("corla",), reason="the owner has left")
-        self.assertEqual([p["what"] for p in again["played_before"]], ["Corla, seeds 1, 2, 3, 4, 5", "Corla, seeds 3, 4, 5"])
+        self.assertEqual([(p["what"], p["reason"]) for p in again["played_before"]],
+                         [("Corla, seeds 1, 2, 3, 4, 5", "the mana value was wrong")])  # the resume's is no change
+
+    def replay(self, *lost, source=({"a.conf": "old"}, {"a.conf": "new"}), **kw):
+        """Corla's round on a configuration that lost these seeds, then every round on another one."""
+        build = dict(revisions="a", worldserver_sha256="a")
+        self.source = dict(build, configs=source[0])
+        self.lose("brc-corla", *lost)
+        old = self.play(only=("corla",))
+        self.source = dict(build, configs=source[1])
+        for seed in lost:
+            del self.realm.plays["brc-corla", seed]
+        return Path(old["out"]), self.play(reason="the mana value was wrong", **kw)
+
+    def test_seeds_played_again_under_another_configuration_never_say_yes(self):
+        old, report = self.replay(1, 3, 4)
+        self.assertEqual(self.round(report, "corla")["answer"], "three wins")
+        self.assertEqual(report["may_start"], "to the PM")
+        self.assertRegex(brc_rounds.text(report).splitlines()[0],
+                         rf"^May the sets start\? to the PM: Corla, seeds 1, 2, 3, 4 .*played before.*{old.name}")
+        self.assertEqual(brc_rounds.reread(report["out"])["may_start"], "to the PM")
+
+    def test_a_no_stays_a_no_beside_seeds_played_again(self):
+        _, report = self.replay(1, 3, 4, only=("corla",))
+        self.assertEqual(report["may_start"], "no")
+        self.assertRegex("; ".join(report["because"]),
+                         "the full run: not played.*Corla, seeds 1, 2, 3, 4 .*played before")
+
+    def test_the_older_tries_keep_their_place_and_their_result(self):
+        old, report = self.replay(1, 3, 4, only=("corla",))
+        shutil.rmtree(old)
+        [before] = brc_rounds.reread(report["out"])["played_before"]
+        self.assertEqual([(t["seed"], t["counted"]) for t in before.get("tries", [])],
+                         [(1, "lost"), (2, "kill"), (3, "lost"), (4, "lost")])
+        self.assertRegex(brc_rounds.text(report),
+                         "(?s)the mana value was wrong.*seed 1: lost pull.*seed 2: kill.*seed 4: lost")
+
+    def test_an_older_result_is_the_one_a_person_gave_it(self):
+        self.source, self.realm.plays["brc-corla", 1] = dict(revisions="a", configs={"a.conf": "old"}), "noend"
+        old = self.play(only=("corla",))
+        plan = next(t["plan"] for t in self.round(old, "corla")["tries"] if t["seed"] == 1)
+        self.write(old, "rulings.json", [dict(plan=plan, seed=1, ruling="lost", reason="read", by="PM")])
+        self.source, self.realm.plays["brc-corla", 1] = dict(revisions="a", configs={"a.conf": "new"}), "kill"
+        [before] = self.play(only=("corla",), reason="the mana value was wrong")["played_before"]
+        self.assertEqual([(t["seed"], t["counted"]) for t in before.get("tries", [])],
+                         [(1, "lost"), (2, "kill"), (3, "kill"), (4, "kill")])
+
+    def test_an_older_full_run_keeps_its_end_too(self):
+        for lost_at, said in ((None, "all five killed"), ("beauty", "lost at Beauty")):
+            with self.subTest(lost_at=lost_at):
+                self.setUp()
+                self.source = dict(revisions="a", configs={"a.conf": "old"})
+                self.realm.lost_at = lost_at
+                self.play(only=("full",))
+                self.source, self.realm.lost_at = dict(revisions="a", configs={"a.conf": "new"}), None
+                [before] = self.play(only=("full",), reason="the mana value was wrong")["played_before"]
+                self.assertEqual([(t["seed"], t["verdict"]) for t in before.get("tries", [])], [(47, said)])
+
+    def test_an_older_folder_whose_tries_nobody_can_read_says_so(self):
+        self.source = dict(revisions="a", configs={"a.conf": "old"})
+        self.write(self.play(only=("corla",)), "rulings.json", "no list")
+        self.source = dict(revisions="a", configs={"a.conf": "new"})
+        report = self.play(only=("corla",), reason="the mana value was wrong")
+        [before] = report["played_before"]
+        self.assertEqual([(t["seed"], t["counted"]) for t in before.get("tries", [])],
+                         [(1, None), (2, None), (3, None)])
+        self.assertRegex(brc_rounds.text(report), "seed 1: can't be read .*rulings.json")
+        self.assertEqual(self.round(report, "corla")["wins"], 3)
+
+    def test_an_older_run_that_the_guard_held_is_no_try_and_says_so(self):
+        self.source = dict(revisions="a", configs={"a.conf": "old"})
+        old = self.play(only=("corla",))
+        plan = next(t["plan"] for t in self.round(old, "corla")["tries"] if t["seed"] == 1)
+        self.write(old, sets.VOID_FILE, dict(void=[dict(reason="game", tries=[
+            dict(plan=plan, set="corla", seed=1, state="done")])]))
+        self.source = dict(revisions="a", configs={"a.conf": "new"})
+        [before] = self.play(only=("corla",), reason="the mana value was wrong")["played_before"]
+        self.assertEqual([(t["seed"], t["counted"], t["verdict"]) for t in before.get("tries", [])],
+                         [(1, None, "no try: held by the guard or cut off"), (2, "kill", "kill"), (3, "kill", "kill")])
+
+    def test_what_changed_is_measured_and_named_file_by_file(self):
+        old = {"worldserver.conf": "1", "modules/mod_dungeon_clear.conf": "2"}
+        _, report = self.replay(source=(old, {**old, "modules/mod_dungeon_clear.conf": "3"}), only=("corla",))
+        [before] = report["played_before"]
+        self.assertEqual(before.get("changed"), ["modules/mod_dungeon_clear.conf"])
+        self.source = dict(self.source, worldserver_sha256="b")
+        self.refused("what changed: the worldserver, modules/mod_dungeon_clear.conf$", only=("corla",))
 
     def test_a_reason_without_anything_to_explain_is_refused(self):
         self.refused("--reason", reason="because")
