@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 15:22:08 -0500
+Date: Wed, 30 Dec 2026 17:15:18 -0500
 Subject: [PATCH] Turn a switch of ours off when its line can't be read
 
 GetOption<bool> returns the default for a value it can't read. A typo in
@@ -17,13 +17,32 @@ Either way the log says so once per key, at start and at each reload. A
 test lists upstream's switches that are on by default; any other one has
 to be marked unreadableIsOff in its row.
 ---
- .../DungeonClear/Settings/DcSettings.cpp      | 21 ++++-
+ README.md                                     |  7 ++
+ .../DungeonClear/Settings/DcSettings.cpp      | 21 +++-
  .../Settings/DcSettingsRegistry.h             | 13 ++-
  .../Dungeon/DungeonClear/Settings/DcSwitch.h  | 35 +++++++
- t/TestSettingsRegistry.cpp                    | 93 +++++++++++++++++++
- 4 files changed, 157 insertions(+), 5 deletions(-)
+ t/TestSettingsRegistry.cpp                    | 97 +++++++++++++++++++
+ 5 files changed, 168 insertions(+), 5 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
 
+diff --git a/README.md b/README.md
+index c6230546..10d41eb5 100644
+--- a/README.md
++++ b/README.md
+@@ -187,6 +187,13 @@ A few mod-playerbots ranges also affect runs (`LootDistance`, `ReactDistance`,
+ `SightDistance`, `FollowDistance`). The rest gate tracks playerbots' own eat and
+ drink thresholds automatically, so no playerbots config change is required.
+ 
++A switch whose line is neither on nor off is reported in the server log, at start
++and at each `.reload config`. `OfflineValithria`, `SteepPass`,
++`RoomClearHoldRoundCamp` and `RoomClearWaitForRound` count as off then; every
++other switch keeps its default. `Enable` and `SteepPass` are read only once per
++server run: what a `.reload config` reports about these two holds only after a
++restart.
++
+ ## How it integrates
+ 
+ mod-playerbots exposes no extension API, so this module appends its context
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
 index fe9b89c3..68007dbd 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
@@ -167,7 +186,7 @@ index 00000000..ac4422b0
 +
 +#endif
 diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
-index 57d998e2..2b13b18a 100644
+index 57d998e2..0f6aed70 100644
 --- a/t/TestSettingsRegistry.cpp
 +++ b/t/TestSettingsRegistry.cpp
 @@ -4,6 +4,7 @@
@@ -186,7 +205,7 @@ index 57d998e2..2b13b18a 100644
  
  // Invariants of the settings table itself. The resolution CHAIN
  // (override -> heroic conf -> heroic default -> conf -> default) needs a live
-@@ -242,3 +244,94 @@ TEST(DcSettingsRegistryTest, TrashBandClampedToHeroicCap)
+@@ -242,3 +244,98 @@ TEST(DcSettingsRegistryTest, TrashBandClampedToHeroicCap)
      ASSERT_TRUE(DcHasHeroicDefault(*d));
      EXPECT_EQ(d->heroicVal, 42);
  }
@@ -252,7 +271,11 @@ index 57d998e2..2b13b18a 100644
 +        if (d.type == DcType::Bool && d.defVal != 0.0)
 +            EXPECT_TRUE(listed || d.unreadableIsOff) << d.key;
 +        if (d.unreadableIsOff)
++        {
 +            EXPECT_EQ(d.type, DcType::Bool) << d.key;
++            // Either default would win over the line that can't be read, and leave the switch on there.
++            EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
++        }
 +    }
 +    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound" })
 +    {
