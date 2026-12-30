@@ -264,9 +264,11 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   YYYY-MM-DD --bank-version V [--seed S] --data-dir D` (`pickerdata.py`): the reply picker's masked
   training pairs and holdouts, with a manifest of counts. The drafts from after the cut are marked
   `gate_only`: no training step may read them, and the baseline's stops with an error at one. It
-  prints counts only, but the files hold private text: they stay in the ignored `picker-data/`. **The
-  manifest stays with the data and never goes to an outside judge**: it holds the seed, and with it
-  the opaque speaker and conversation ids can be worked back to the members' guids.
+  prints counts only, and warns when `turing/blind.toml` lists no `places` (no town is masked) or no
+  `owner_life` (which screens blind sets, never this export). The files hold private text: they stay
+  in the ignored `picker-data/`. **The manifest stays with the data and never goes to an outside
+  judge**: it holds the seed, and with it the opaque speaker and conversation ids can be worked back
+  to the members' guids.
 - `turing picker baseline --dataset DIR --out FILE [--score HOLDOUTS] [--score-out FILE]`
   (`pickerbase.py`) trains the standard-library baseline on the dataset's `train` pairs and scores
   the held-out ones, the public pairs of HOLDOUTS, and from mind.db the night judge's pairs and the
@@ -292,10 +294,10 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   so the judged pairs of later nights do not count. The contexts and the replies that were there are copied into that
   folder too, and the plan's inputs are the copies: another run's go adds to `replies.jsonl` in the train root. It
   refuses when the dataset, the contexts or the base model is missing, when a package of picker/'s `train` extra is
-  missing in its venv or not the pinned one, when the export was made with another live model, when replies are there,
-  few or all, that were asked for with another card or preset (`leeroy_picker public check`), and when `train` would
-  refuse what is there: fewer than 200 contexts of people held out or, with the replies there, whatever
-  `leeroy_picker pairs check` ends with. It warns when the night judge has fewer pairs from after the cut than the
+  missing in its venv or not the pinned one, when the export was made with another live model or has fewer than the
+  100 prompts `bench` takes, when replies are there, few or all, that were asked for with another card or preset
+  (`leeroy_picker public check`), and when `train` would refuse what is there: fewer than 200 contexts of people
+  held out or, with the replies there, whatever `leeroy_picker pairs check` ends with. It warns when the night judge has fewer pairs from after the cut than the
   gate takes. A run that was stopped goes on with the
   same plan and another go; once `train.jsonl` is there, `prepare` refuses that id. When the live
   model's tag has other weights by then, the go ends with `live_model_changed`, and the picker of the new weights
@@ -334,8 +336,9 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
 - The judge is the same reflection model every night and sees a small sample; read its rate as
   a trend over a week or more of valid nights, not night to night. Six pairs per control make a
   coarse gate: one control pair moves its share by about 8 to 17 points.
-- The negative control's drafts come from `bakeoff_turn`, which keeps 14 days, so the baseline
-  has no controls of its own: it is read on the same judge, not on a validated night.
+- The negative control's drafts come from `bakeoff_turn`, which holds nothing from the baseline's
+  fortnight (the capture came later), so the baseline has no controls of its own: it is read on the
+  same judge, not on a validated night.
 - An optional reply scorer exists and is not part of a night: `lab.judge.score_lines(reasoner,
   lines)` scores the replies of a window of `corpus.Line` 1-5 on the live model (lab/README.md,
   "The judge"). It is below the lab's bar for agreement with a strong grader, so nothing here

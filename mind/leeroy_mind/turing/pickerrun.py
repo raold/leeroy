@@ -35,6 +35,7 @@ from .pickerpanel import Reader, Said
 from .pickertext import context_hash
 
 TRAIN_ROOT = Path("F:/leeroy-train")    # where picker/ keeps its corpora, replies and base model
+PROMPTS_MIN = 100       # what picker/'s bench takes at least (leeroy_picker/bench.py)
 REPLIES_MIN = 0.95      # of the contexts: a reply that failed is not worth another half hour
 TORCH_BUILD = "cu128"   # the index picker/README.md names; torch from PyPI has no CUDA on Windows
 ANSWER_S = 300.0        # what a question to picker/'s Python may take
@@ -217,6 +218,11 @@ def prepare(data: pickergate.Dataset, run: str, *, data_dir: Path, out: Path, li
     with pickergate.reading("the dataset's preset.json"):
         if json.loads(preset.read_text(encoding="utf-8"))["model"] != live:
             raise Refused("the dataset was exported with another live model: export a new one")
+    with pickergate.reading("the dataset's bench_prompts.jsonl"):
+        prompts = len(_rows((data.path / "bench_prompts.jsonl").read_bytes()))
+    if prompts < PROMPTS_MIN:
+        raise Refused(f"the dataset has {prompts} prompts for the bench, which takes no fewer than {PROMPTS_MIN}: "
+                      "export a new one when the guild has talked more")
     contexts = Path(train_root) / "picker" / "contexts.jsonl"
     if not contexts.is_file():
         raise Refused(f"no public contexts: `leeroy_picker public sample --out {contexts}` first")

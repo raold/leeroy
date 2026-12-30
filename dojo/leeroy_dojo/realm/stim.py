@@ -31,6 +31,8 @@ LEEROY = "modules/mod_leeroy.conf"
 STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins, by this PC's clock
 DATED = re.compile(r"\d{8}_\d{6}-")  # a name that begins so
 AGAIN_FILE = "again.json"  # a person's word, in a stimulus run's folder, that one more may follow (unread_twice)
+CLEARED_FILE = "cleared.json"  # a person's word, in a stimulus run's folder, that its unread lines fail nothing
+VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 ABORT_WAIT_S = 60
 LIVE_REALM = "the live realm: "  # before its reason, where the runner's own guard stops a run over it
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
@@ -290,21 +292,51 @@ def _json(path):
     return said if isinstance(said, dict) else None
 
 
+def _word(path, **about):
+    """Whether this file holds a person's word about just these runs, with the reason and who gave it."""
+    said = _json(path) or {}
+    return all(said.get(key) == value for key, value in about.items()) and all(
+        isinstance(said.get(key), str) and said[key].strip() for key in ("reason", "by"))
+
+
+def _fault(observed, d):
+    """Why a stimulus has no reading, None if it has a line for its gate. A crash or a lost connection leaves its last
+    poll, without a failure: only a native that is done has none and needs none, a prep step's."""
+    if any(f"dojo_{d.key}_stim " in line for line in observed.get("lines") or []):
+        return None
+    state = observed.get("state")
+    if observed.get("failure") or state == "done":
+        return observed.get("failure") or None
+    return f"cut off in {state}" if state else "cut off at its start"
+
+
 def unread_twice(layout, d, source):
     """Why no run may start: the last two runs of this build that began one stimulus both ended it on a fault of its
     own, with no line for its gate (PM, 2026-12-30). A fault is no data, which a later run clears, so what the stimulus
     tests could make its setup fail until one run passes. None without such a stimulus, or once a person has let one
     more run go: an again.json in this build's newest run, whatever that one began, with both runs, the reason and who.
     The next run is then the newest, so the file lets no second one go. A build is its commits, as for a failing line
-    (sets.py). A void stimulus says nothing either way."""
+    (sets.py). A void stimulus, or a run the machine's guard held, says nothing either way. A run whose files
+    are there but tell nobody its build may hide a fault, so none starts over it until a person has cleared it, as in
+    the sets (cleared.json)."""
     ends, newest = {}, None
     for folder in sorted((layout.data / "runs").glob(f"*-{d.key}-stim-*"), key=lambda p: p.name, reverse=True):
-        report = _json(folder / "report.json") or _json(folder / "progress.json") or {}
+        ended = _json(folder / "report.json")
+        report = ended or _json(folder / "progress.json") or {}
         built = report.get("source") or {}
-        if not built or built != source and (not built.get("revisions")
-                                             or built["revisions"] != source.get("revisions")):
+        if built and built != source and (not built.get("revisions")
+                                          or built["revisions"] != source.get("revisions")):
             continue
         newest = newest or folder
+        if (folder / VOID_FILE).exists():
+            continue
+        if not built:  # a folder with neither file began nothing that anyone knows of
+            broken = any((folder / file).exists() for file in ("report.json", "progress.json"))
+            if broken and not _word(folder / CLEARED_FILE, run=folder.name):
+                return (f"{folder.name} can't be read, so nobody knows its build or what its stimuli ended on. No "
+                        f"other run starts until a person has cleared it in {folder / CLEARED_FILE} (run: its name, "
+                        "reason, by)")
+            continue
         begun = Counter()
         for case in report.get("stimuli") or []:
             stimulus = case["name"]
@@ -313,17 +345,14 @@ def unread_twice(layout, d, source):
             begun[stimulus] += 1
             if begun[stimulus] > 1:  # Stonecore's second restart, into its other instance
                 stimulus += f" (no. {begun[stimulus]})"
-            observed = case.get("observation")
-            if case.get("void") or not observed:
+            observed = case.get("observation") or {}
+            if case.get("void") or case.get("refused") or not (observed or ended):  # killed with it: nobody knows
                 continue
-            read = any(f"dojo_{d.key}_stim " in line for line in observed.get("lines") or [])
-            ends.setdefault(stimulus, []).append((folder, None if read else observed.get("failure")))
+            ends.setdefault(stimulus, []).append((folder, _fault(observed, d)))
     for stimulus, ((later, last), *before) in ends.items():
         if last and before and before[0][1]:
             earlier, first = before[0]
-            word = _json(newest / AGAIN_FILE) or {}
-            if word.get("runs") != [earlier.name, later.name] or not all(
-                    isinstance(word.get(key), str) and word[key].strip() for key in ("reason", "by")):
+            if not _word(newest / AGAIN_FILE, runs=[earlier.name, later.name]):
                 return (f"{stimulus} had no reading twice in a row on this build: {first} in {earlier.name}, {last} in "
                         f"{later.name}. No other run starts until a person lets one go in {newest / AGAIN_FILE} (runs: "
                         "those two in this order, reason, by)")

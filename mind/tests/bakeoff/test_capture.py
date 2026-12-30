@@ -250,11 +250,11 @@ def test_the_sent_words_pick_their_call_and_a_line_not_the_model_s_is_not_kept(s
     assert len(rows(store)) == 2 and meta.bakeoff_requests == []
 
 
-def test_prune_keeps_fourteen_days(store):
+def test_prune_keeps_ninety_days(store):
     turn = Turn(TurnKind.REPLY_HUMAN, 101, "guild", max_lines=1)
     now = 2_000_000_000.0
     with store.transaction():
-        for i, age in enumerate((15, 13)):
+        for i, age in enumerate((91, 89)):
             record(store, turn, _meta(), i, now=now - age * 86400)
         assert capture.prune(store.conn, now=now) == 1
     assert [r["line_id"] for r in rows(store)] == [1]
@@ -289,7 +289,7 @@ def test_attach_reads_the_switch_prunes_and_adds_the_night_prune_only_when_neede
     assert [s[:3] for s in app.night_runner.stages] == [("bakeoff", "threads", None)]
     turn = Turn(TurnKind.REPLY_HUMAN, 101, "guild", max_lines=1)
     with store.transaction():
-        for i, age in enumerate((20, 1)):
+        for i, age in enumerate((100, 80)):
             record(store, turn, _meta(), i, now=clock.now() - age * 86400)
     app = _app(store, clock, tmp_path, OFF)  # off again, but a row is still there to prune
     capture.attach(app)
@@ -300,7 +300,7 @@ def test_attach_reads_the_switch_prunes_and_adds_the_night_prune_only_when_neede
 def test_the_night_stage_prunes_once(store, clock):
     turn = Turn(TurnKind.REPLY_HUMAN, 101, "guild", max_lines=1)
     with store.transaction():
-        record(store, turn, _meta(), 1, now=clock.now() - 30 * 86400)
+        record(store, turn, _meta(), 1, now=clock.now() - 100 * 86400)
     done = set()
 
     def commit(stage, unit, write):

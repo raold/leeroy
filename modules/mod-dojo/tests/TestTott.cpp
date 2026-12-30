@@ -445,6 +445,40 @@ DOJO_TEST(TottRunWritesHowEachPullEnded)
     CHECK(left.size() == 3 && left[1] == "dojo_tott_end instance=643000 pull=1 boss=ulthok result=lost ms=2000 "
                                          "boss_pct=88.00 alive=3");
 
+    // Ghur'sha, seed 43 (2026-12-30): the encounter stayed on after the last death, and the party left raised.
+    Run raised(TottInstance);
+    raised.Tick(Calm(), see(100.0, 5), 0);
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(88.0, 5), 1000);
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(53.26, 0), 9000);
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(60.0, 0), 10000);  // the first second all were dead stands
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(100.0, 5), 23000);
+    std::vector<std::string> const after =
+        raised.Close(Only(Boss::Ulthok, Enc::InProgress), see(100.0, 5), 24000);
+    CHECK_EQ(after.size(), std::size_t(3));
+    CHECK_EQ(after.size() == 3 ? after[0] : "",  // the judge's line stays the whole pull's
+             std::string("dojo_tott_fight boss=ulthok pull=1 result=wipe ms=23000 tank_loss_pct_s=0.00"));
+    CHECK_EQ(after.size() == 3 ? after[1] : "",
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=wipe ms=8000 "
+                         "boss_pct=53.26 alive=0"));
+
+    Run stood(TottInstance);  // one stands up again before the encounter ends itself: still a wipe, at its own time
+    stood.Tick(Calm(), see(100.0, 5), 0);
+    stood.Tick(Only(Boss::Ulthok, Enc::InProgress), see(88.0, 5), 1000);
+    stood.Tick(Only(Boss::Ulthok, Enc::InProgress), see(70.0, 0), 4000);
+    CHECK_EQ(last(stood.Tick(Only(Boss::Ulthok, Enc::Fail), see(100.0, 1), 6000)),
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=wipe ms=5000 "
+                         "boss_pct=70.00 alive=0"));
+    stood.Tick(Only(Boss::Ulthok, Enc::InProgress), see(77.0, 5), 20000);  // the next pull knows nothing of it
+    CHECK_EQ(last(stood.Tick(Only(Boss::Ulthok, Enc::Fail), see(100.0, 2), 21000)),
+             std::string("dojo_tott_end instance=643000 pull=2 boss=ulthok result=reset ms=1000 "
+                         "boss_pct=77.00 alive=2"));
+
+    Run won(TottInstance);  // the last one dead with him, or a member back in time: a kill is a kill
+    won.Tick(Calm(), see(100.0, 5), 0);
+    won.Tick(Only(Boss::Ulthok, Enc::InProgress), see(1.5, 0), 1000);
+    CHECK_EQ(last(won.Tick(Only(Boss::Ulthok, Enc::Done), see(std::nullopt, 1), 2000)),
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=kill ms=1000 boss_pct=1.50 alive=1"));
+
     Run blind(TottInstance);  // nothing read: never a wipe by default
     blind.Tick(Calm(), {}, 0);
     CHECK_EQ(last(TottPull(blind, Boss::Nazjar, 1000, 5000, Enc::Fail)),

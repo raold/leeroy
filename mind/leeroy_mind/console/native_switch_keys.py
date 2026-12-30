@@ -2,8 +2,8 @@
 
 Leeroy keys come from GetOption<bool> and BoolSwitch (which reads an invalid value
 as off) in modules/mod-leeroy/src. Playerbots keys
-come from GetOption<bool> in the pinned mod-playerbots source and the reviewed
-raid additions queued with this console change (2026-11-22).
+come from GetOption<bool> in the pinned mod-playerbots source, and from
+SwitchOption (an invalid value reads as off) for those our patches add.
 Keep this allowlist when updating that pin; numeric modes, counts, identifiers,
 connection strings and arbitrary newly added keys are deliberately not exposed.
 This is a key catalogue, not evidence of the running binary or its defaults.

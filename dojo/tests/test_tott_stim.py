@@ -364,7 +364,7 @@ class RunTest(unittest.TestCase):
         """An earlier stimulus run's folder, named by its time: each stimulus's name, argument, failure and lines."""
         folder = self.layout.data / "runs" / f"202612{stamp}_120000-tott-stim-0000{stamp}"
         folder.mkdir(parents=True)
-        cases = [dict(name=name, arg=arg, observation=dict(failure=failure, lines=list(lines)), **more)
+        cases = [dict(name=name, arg=arg, observation=dict(state="done", failure=failure, lines=list(lines))) | more
                  for name, arg, failure, lines, more in ((*s, {})[:5] for s in stimuli)]
         (folder / file).write_text(json.dumps(dict(kind="dojo-tott-stim", source=self.source(commits), stimuli=cases)),
                                    encoding="utf-8")
@@ -428,6 +428,107 @@ class RunTest(unittest.TestCase):
             self.cleared()
             self.ran("20", fault, commits="b")
             self.ran("21", fault)
+            self.assertIsNone(self.booted())
+
+    def last_poll(self, state, lines=()):
+        """What a crash or a lost connection leaves of a stimulus under way: its last poll."""
+        return ("restart", 8, None, (), dict(observation=dict(state=state, failure="", lines=list(lines))))
+
+    def test_a_stimulus_cut_off_without_its_line_has_no_reading_either(self):
+        """PM, 2026-12-30: a stimulus that crashes the server must not be repeated until it passes. Its last poll has an
+        empty failure, which counted as a reading."""
+        fault, cut = ("restart", 7, self.DIED, ()), self.last_poll("engage")
+        at_once = ("restart", 8, None, (), dict(observation=None))  # gone before the first poll
+        for name, runs, said in (("between two faults", ([fault], [cut], [fault]), "cut off in engage"),
+                                 ("twice", ([cut], [cut]), "cut off in engage"),
+                                 ("at its start", ([fault], [at_once]), "cut off at its start")):
+            with self.subTest(name):
+                self.cleared()
+                for n, stimuli in enumerate(runs):
+                    self.ran(f"{20 + n}", *stimuli)
+                refused = self.booted()
+                self.assertIsNotNone(refused, "a further run started")
+                self.assertIn(said, refused)
+
+    def test_a_prep_step_or_a_stimulus_with_its_line_is_no_fault(self):
+        prep = ("restart-prep", None, "", ())  # done, and it has no line
+        lined = self.last_poll("cleanup", LINES["restart"])
+        fault = ("restart", 7, self.DIED, ())
+        never_began = ("restart", 8, None, (), dict(observation=None, refused="fixture_busy"))
+        for name, runs in (("two preps", ([prep], [prep])), ("cut off after its line", ([fault], [lined])),
+                           ("a refused start", ([fault], [never_began]))):
+            with self.subTest(name):
+                self.cleared()
+                for n, stimuli in enumerate(runs):
+                    self.ran(f"{20 + n}", *stimuli)
+                self.assertIsNone(self.booted())
+        with self.subTest("killed with the runner"):  # nobody knows how it would have ended
+            self.cleared()
+            self.ran("20", fault)
+            self.ran("21", ("restart", 8, None, (), dict(observation=None)), file="progress.json")
+            self.assertIsNone(self.booted())
+
+    def test_a_run_the_machine_s_guard_held_says_nothing_but_uses_the_word_up(self):
+        """PM, 2026-12-30: two holds by the guard must not block the third run. A held run is void whatever is in it."""
+        def held(folder):
+            (folder / "guard-void.json").write_text("{", encoding="utf-8")  # whatever is in it
+
+        fault, cut = ("restart", 7, self.DIED, ()), self.last_poll("engage")
+        for day in ("20", "21"):
+            held(self.ran(day, cut))
+        self.assertIsNone(self.booted())
+        self.cleared()
+        first, last = self.ran("20", fault), self.ran("22", fault)
+        held(self.ran("21", ("restart", 8, "", LINES["restart"])))
+        self.assertIsNotNone(self.booted(), "a held reading between two faults")
+        (last / "again.json").write_text(json.dumps(dict(runs=[first.name, last.name], by="PM", reason="moved")),
+                                         encoding="utf-8")
+        held(self.ran("23", fault))
+        self.assertIsNotNone(self.booted(), "a word that a held run has used up")
+
+    def test_a_run_nobody_can_read_stops_the_next_until_a_person_has_cleared_it(self):
+        """PM, 2026-12-30: refuse, as the sets do. Passed over, it would hide its fault and leave a used word valid."""
+        fault = ("restart", 7, self.DIED, ())
+
+        def broken(day, *files):
+            folder = self.ran(day, fault)
+            (folder / "report.json").unlink()
+            for file in files:
+                (folder / file).write_text("{", encoding="utf-8")
+            return folder
+
+        def clear(folder, **changed):
+            said = dict(run=folder.name, by="PM", reason="the disk was full, it began nothing") | changed
+            (folder / "cleared.json").write_text(json.dumps(said), encoding="utf-8")
+
+        broken("20")  # neither file: it began nothing that anyone knows of
+        self.assertIsNone(self.booted())
+        for name, files in (("both broken", ("report.json", "progress.json")), ("no report", ("progress.json",)),
+                            ("no progress", ("report.json",))):
+            with self.subTest(name):
+                self.cleared()
+                folder = broken("20", *files)
+                refused = self.booted()
+                self.assertIsNotNone(refused, "a run started over it")
+                self.assertIn(folder.name, refused)
+                self.assertIn("cleared.json", refused)
+        for name, changed in (("another run's", dict(run="another")), ("no reason", dict(reason=" ")),
+                              ("nobody's", dict(by=None))):
+            with self.subTest(name):
+                clear(folder, **changed)
+                self.assertIsNotNone(self.booted())
+        clear(folder)
+        self.assertIsNone(self.booted())
+        with self.subTest("a used word"):
+            self.cleared()
+            first, last = self.ran("20", fault), self.ran("21", fault)
+            (last / "again.json").write_text(json.dumps(dict(runs=[first.name, last.name], by="PM", reason="moved")),
+                                             encoding="utf-8")
+            clear(broken("22", "report.json"))
+            self.assertIsNotNone(self.booted(), "a word that an unreadable run has used up")
+        with self.subTest("held"):
+            self.cleared()
+            (broken("20", "report.json") / "guard-void.json").write_text("{}", encoding="utf-8")
             self.assertIsNone(self.booted())
 
     def test_two_restarts_of_one_run_are_two_stimuli(self):
@@ -704,6 +805,8 @@ class NativeStimulusTest(unittest.TestCase):
         self.assertTrue(lost.startswith("        if (player->IsAlive())\n            return false;\n"))
         self.assertIn("if (start.kind == S::Kind::Restart && S::FightBegan(death))", lost)
         self.assertIn("Line(Dojo::Tott::FormatRestartStim(summoned, true, forced));", lost)
+        # he can't kill the fixture without being there, even in the tick he first shows
+        self.assertRegex(lost, r"S::FightBegan\(death\)\)\s+\{\s+summoned = true;")
         self.assertIn("Fail(S::FixtureDied(death));", lost)
         self.assertEqual(self.native().count("FormatRestartStim(summoned, true,"), 1)
 

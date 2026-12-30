@@ -1061,6 +1061,7 @@ struct Trial
             { "at_ms", death.atMs }, { "phase", state } };
         if (start.kind == S::Kind::Restart && S::FightBegan(death))
         {
+            summoned = true;  // he may have killed it in the tick he first showed
             Line(Dojo::Tott::FormatRestartStim(summoned, true, forced));
             Phase("cleanup");
         }
