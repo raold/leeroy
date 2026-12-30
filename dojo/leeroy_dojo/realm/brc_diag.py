@@ -1609,9 +1609,11 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
                 sets._save(out, state)
 
             def launched(plan, run, entry=entry):
+                nonlocal faults_in_row
                 entry.update(state["inflight"], run=run, record=None, manual=False, pending=True)
                 state["inflight"] = None
                 state["runs"].append(entry)
+                faults_in_row = 0
                 state.pop("faults_in_row", None)
                 sets._save(out, state)
 
