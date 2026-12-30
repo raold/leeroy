@@ -301,7 +301,7 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
     if got.ask:
         raise ForAPerson(f"{case}: a person looks at it first: {got.detail}")
     if gone:
-        sessions.end()
+        sessions.end(lambda: _here(case))
         return
     with world.ra(layout) as client:  # a case that its run left waiting must not begin in the next one
         client.command("dojo patrolrez stop")
@@ -342,9 +342,13 @@ def _read_back(layout, out: Path, state: dict, sessions, report: dict, log) -> s
     return None
 
 
+def _here(case: str = NAME) -> dict:
+    return dict(when=f"at {case}", set=case, seed=SEED, plan=None)
+
+
 def _end(sessions, report: dict) -> bool:
     try:
-        sessions.end()
+        sessions.end(_here)
     except Exception as error:  # the report is always written
         report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
     return "shutdown_error" not in report
