@@ -555,6 +555,14 @@ class SessionTest(Base):
         self.assertEqual([(t["seed"], t["counted"]) for t in before.get("tries", [])],
                          [(1, "lost"), (2, "kill"), (3, "kill"), (4, "kill")])
 
+    def test_an_older_result_is_that_boss_s_own(self):
+        self.source = dict(revisions="a", configs={"a.conf": "old"})
+        self.lose("brc-corla", 1)
+        self.diag(only=("corla", "karsh"))  # Karsh was won on the same seed
+        self.source = dict(revisions="a", configs={"a.conf": "new"})
+        [before] = self.play(only=("corla",), reason="the mana value was wrong")["played_before"]
+        self.assertEqual([t["counted"] for t in before["tries"]][:2], ["lost", "kill"])
+
     def test_an_older_full_run_keeps_its_end_too(self):
         for lost_at, said in ((None, "all five killed"), ("beauty", "lost at Beauty")):
             with self.subTest(lost_at=lost_at):
