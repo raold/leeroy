@@ -750,11 +750,20 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 name = line.split()[0]
                 for n in range(1, len(name) + 1):
                     with self.subTest(line=name, written_at=n):
-                        self.assertTrue(gates.torn([line[:n] + self.OTHER, line[n:]], prefix,
-                                                   self.JUDGES[prefix].BOSSES, self.JUDGES[prefix].LINES))
+                        for other in (self.OTHER, "hazard_avoid_on guid=5"):
+                            self.assertTrue(gates.torn([line[:n] + other, line[n:]], prefix,
+                                                       self.JUDGES[prefix].BOSSES, self.JUDGES[prefix].LINES))
                         if n >= len(name) - len(name.split(f"{prefix}_", 1)[1]):
                             self.assertTrue(self.torn(prefix, line[:n] + self.OTHER))
                             self.assertTrue(self.torn(prefix, line[:n] + self.OTHER + line[n:]))
+
+    def test_a_line_that_begins_with_a_field_is_torn(self):
+        for prefix, lines in self.WHOLE.items():
+            for line in lines:
+                for at in [m.start() for m in re.finditer(r" \w+=", line)]:
+                    with self.subTest(line=line[at:]):
+                        self.assertTrue(self.torn(prefix, line[at:]))
+                        self.assertTrue(self.torn(prefix, line[at + 1:]))
 
     def test_a_boss_s_name_without_the_line_s_own_is_torn(self):
         for prefix, lines in self.WHOLE.items():
@@ -787,7 +796,10 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 ("brc", "brc_encounter boss=romogg evenPlayer 'X' attempt to client control 'X', which is charmed by "
                         "GUID GUID Full: 0xf130009aff0000b1 Type: Creature Entry: 39679  Low: 177"),
                 ("tjs", "dojo_tjs_fight boss=sha pullAuras: unknown creature id = 54295 (only need its modelid)"),
-                ("tjs", "dojo_tjs_hit spell=0 victim=1 roAuras: unknown creature id = 54295")):
+                ("tjs", "dojo_tjs_hit spell=0 victim=1 roAuras: unknown creature id = 54295"),
+                # The rests of three lines, each on a line of its own.
+                ("tjs", "t=done ms=2015 alive=1 deaths=0"), ("tjs", "le=dps src=56439 ms=1481 floor_band=dry pct=30.94"),
+                ("brc", "l=645011 spawned=1 limit=1 entries=39980")):
             with self.subTest(line=line):
                 self.assertTrue(self.torn(prefix, line))
         for line in ("Creature (entry=39698) has no AI", "misc_sc_x entry=1", "Player boss=x", "World: end of the map"):
