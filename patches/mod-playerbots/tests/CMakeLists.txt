@@ -270,6 +270,8 @@ extract_method("${brc}/BRCMultipliers.cpp" "float BrcBeamCastMultiplier::GetValu
     BrcBeamCastMultiplier)
 extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : public AllSpellScript"
     BrcEvolutionListener)
+extract_method("${brc}/BRCActions.cpp" "bool BrcMovementAction::MoveToSpot(Position const& to)" BrcMoveToSpot)
+extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
