@@ -85,6 +85,7 @@ PATHLESS = re.compile(r"can't (?:path to|reach)|dead-ends|no path|UNREACHABLE", 
 UNRAISED = re.compile(r"\bdied\b|\bresurrect|\bwiped\b")  # dungeon-clear's reasons to disable a run of the dead
 BLAMED = re.compile(r"(?:party wiped (?:on|to trash:)|killed by(?: trash:)?) (.+?)(?: \(last standing: .*\))?$")
 SCRIPT_ERROR = re.compile(r"script|SmartAI|CreatureAI|InstanceData", re.IGNORECASE)
+WENT_DOWN = "the server went down"  # fault 5, unless a script logged an error
 SHUTDOWN = re.compile(r"Server (?:shutdown|restart)")
 STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 OPENED = re.compile(r"\[DC\] steep pass map=645 polys=(\d+) opened")
@@ -117,9 +118,10 @@ OWN_LINES = dict(  # of his pulls, without his name
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
-                                       "skull_hits", "chain_bots", "run_bots", "stuck_bots")),
+                                       "skull_hits", "chain_bots", "run_bots", "stuck_bots", "danger_yd")),
     "karsh": ("dojo_brc_karsh", ("cleave_nontank",), ("reheat_stacks",)),
-    "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d")),
+    "beauty": ("dojo_brc_beauty", ("splash_hits",), ("roar_fears", "charge_t", "charge_h", "charge_d", "pups_at_engage",
+                                                     "pups_joined", "pup_deaths_ms", "runty_hit")),
     "obsidius": ("dojo_brc_obsidius", ("twitchy_h", "twitchy_d", "veil_max_h", "veil_max_d"), ())}
 # (boss, seconds, line, fields, what): fields that are all 0 or none though the pull lasted that long. The bosses'
 # timers in mod-leeroy's BlackrockCaverns scripts, and a margin; the lava and plan times are the runner's own.
@@ -180,6 +182,7 @@ class Try:
     doubt: str | None = None  # why nobody can tell whether one of them was in it
     spoiled: str | None = None  # what makes a win say nothing and leaves a loss one (`realm brc-rounds`)
     cut: bool = False  # the runner died or was stopped in it, and no pull of it had ended
+    unproven: str | None = None  # why nobody can tell what its group wore: its runner never closed its world
     entrance_stage: bool = False  # a run from the entrance that shows a later start's line
     ruling: dict | None = None  # a person's: ruling (kill, lost, disturbed or none), reason, by
     shown: dict = field(default_factory=dict)  # the table's other readings
@@ -210,9 +213,12 @@ def settled(t: Try) -> str | None:
     first pull (`_fought`), "disturbed" for such a loss with a mob of NAMED in the pull, and None for everything else.
     Nothing else decides it. The try is compared whole, so whatever was found beside the pull leaves it open, also under
     a name or in a field that is new. Where nobody can tell whether the try was disturbed, only a kill stands; once a
-    mob is named, it was. A spoiled try is the other way round: its kill is "disturbed" and its loss stays one."""
+    mob is named, it was. A spoiled try is the other way round: its kill is "disturbed" and its loss stays one. A loss
+    whose group was never saved stays one, also beside the world's end: that came after its record (PM, 2026-12-30)."""
+    unsaved = t.unproven is not None and t.pull == "lost"  # and a win is a harness fault already
     plain = Try(t.seed, pull=t.pull, named=t.named, doubt=t.doubt if t.named or t.pull == "kill" else None,
-                spoiled=t.spoiled, ruling=t.ruling, shown=t.shown)
+                spoiled=t.spoiled, ruling=t.ruling, shown=t.shown, unproven=t.unproven if unsaved else None,
+                fault5=t.fault5 if unsaved and t.fault5 == WENT_DOWN else None)
     if t.pull not in ("kill", "lost") or t != plain:
         return None
     if t.pull == "kill" and t.spoiled:
@@ -450,7 +456,8 @@ def _number(text: str) -> float | None:
 
 
 def members(text: str) -> list[dict]:
-    """A state line's `m`: guid/role/health/mana/yards/z/rooted/target of each member. A dead one shows 0 health."""
+    """A state line's `m`: guid/role/health/mana/yards/z/rooted/target of each member. A dead one shows 0 health. The
+    target is `boss`, `chain`, `none` or a mob's entry, for which a log from before 2026-12-25 says `trash`."""
     out = []
     for member in [] if text == "none" else text.split(";"):
         fields = member.split("/")
@@ -693,7 +700,7 @@ def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, set[int], list[
     except gates.Malformed as error:  # its message names fields alone
         faults = [f"an unreadable line ({error})"]
     found = Try(seed=entry["seed"], harness=faults, cut=bool(entry.get("cut") and faults),
-                fault5="the server went down" if entry.get("gone") else None,
+                fault5=WENT_DOWN if entry.get("gone") else None, unproven=entry.get("unsaved"),
                 entrance_stage=not part.later and any("dojo_brc_stage" in line for line in mine))
     last = (record.get("statusTimeline") or [{}])[-1]
     found.shown = dict(plan=entry["plan"], session=entry["session"], instance=instance, result=None, ms=None,
@@ -712,7 +719,8 @@ def _errors(found: Try, errors) -> None:
         return
     told = [(n, bool(SCRIPT_ERROR.search(text))) for n, text in errors if text.strip() and not SHUTDOWN.search(text)]
     if scripts := [n for n, script in told if script]:
-        found.fault5 = found.fault5 or f"a script logged an error (Errors.log line {', '.join(map(str, scripts))})"
+        said = f"a script logged an error (Errors.log line {', '.join(map(str, scripts))})"
+        found.fault5 = f"{found.fault5}; {said}" if found.fault5 else said
     if others := [n for n, script in told if not script]:
         found.look.append(f"an error or warning that names no script (Errors.log line {', '.join(map(str, others))})")
 
@@ -825,6 +833,8 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
     except gates.Malformed as error:  # its message names fields alone
         if (why := f"an unreadable line ({error})") not in found.harness:
             found.harness.append(why)
+    if found.unproven and found.pull == "kill":
+        found.harness.append(f"a win, and {found.unproven}")
     if part.boss == "corla" and (found.shown["began"] or not _faults(found) and settled(found) is None):
         found.shown["beams"] = beams(mine)  # an open run may hide a fight
     return found
@@ -930,7 +940,8 @@ def verdict(t: Try) -> str:
         also = ["disturbed"] * (t.disturbed and t.ruling["ruling"] != "disturbed")
         return "; ".join([f"ruled {t.ruling['ruling']}", *_faults(t), *also])
     if read := settled(t):
-        return {"lost": "lost pull"}.get(read, read) + ", disturbed" * (t.disturbed and read != "disturbed")
+        read = {"lost": "lost pull"}.get(read, read) + ", disturbed" * (t.disturbed and read != "disturbed")
+        return "; ".join([read, *_faults(t)])
     found = (["harness fault"] if t.harness else []) + _faults(t)
     if not found and t.pull is None:
         found = [f"no pull: the party died on its way ({t.died})" if t.died else "no pull"]
@@ -989,7 +1000,7 @@ def rows(tries) -> list[dict]:
     """The report's row of each try."""
     return [dict(seed=t.seed, verdict=verdict(t), faults=_faults(t), harness=t.harness, look=t.look, settled=settled(t),
                  open=t.open, ruling=t.ruling, disturbed=t.disturbed, named=t.named, doubt=t.doubt, spoiled=t.spoiled,
-                 **t.shown) for t in tries]
+                 unproven=t.unproven, **t.shown) for t in tries]
 
 
 def boss_report(part: Part, tries) -> dict:
@@ -1073,6 +1084,8 @@ def _notes(row: dict) -> list[str]:
         notes.append(f"{at}{waits} nobody can tell whether it was disturbed: {row['doubt']}")
     if row["open"] and not notes:
         notes = [f"{at} (plan {row['plan']}): {row['verdict']}"]
+    if row["unproven"] and row["result"] != "kill":
+        notes.append(f"{at} (plan {row['plan']}): {row['unproven']}, which only a win would need")
     if (ruling := row["ruling"]) is not None:
         notes.append(f"{at} (plan {row['plan']}), ruled {ruling['ruling']} by {ruling['by']}: {ruling['reason']}")
     if notes or row["faults"] or row["result"] is None:
@@ -1097,6 +1110,21 @@ def _notes(row: dict) -> list[str]:
 def _table(rows: list[list[str]], indent: str) -> list[str]:
     wide = [max(len(cells[i]) for cells in rows) for i in range(len(rows[0]))]
     return [indent + " | ".join(cell.ljust(w) for cell, w in zip(cells, wide)).rstrip() for cells in rows]
+
+
+def _zone_note(boss: dict) -> list[str]:
+    """Rom'ogg's `run_bots` and `stuck_bots` count to the edge of the bots' danger zone, which has moved twice."""
+    zones = {}
+    for row in boss["tries"]:
+        if boss["boss"] == "romogg" and any(value is not None for value in row["counted"].values()):
+            zones.setdefault(row["counted"]["danger_yd"], []).append(row["seed"])
+    if len(zones) < 2:
+        return []
+    said = [f"{zone} yd in {_seeds(zones[zone])}" for zone in sorted(zone for zone in zones if zone is not None)]
+    if None in zones:
+        said.append(f"not on the line in {_seeds(zones[None])} (17 yd, or 16 in rounds 0 and 1)")
+    return [f"  run_bots and stuck_bots count the bots in his danger zone, and that differs: {', '.join(said)}. They "
+            "compare only where it is the same."]
 
 
 def _beam_notes(boss: dict) -> list[str]:
@@ -1171,6 +1199,7 @@ def _tries_text(boss: dict) -> list[str]:
     head = ["seed", "end", "time", "boss health", "alive", "first death", "hits",
             *(["all within 100 yd by 30 s"] if boss["boss"] == "karsh" else []), "reads as"]
     out = _table([head] + [_cells(row, boss["boss"]) for row in boss["tries"]], "  ")
+    out += _zone_note(boss)
     out += [f"  {note}" for row in boss["tries"] for note in _notes(row)]
     return out + (_beam_notes(boss) if "beams" in boss else [])
 
@@ -1451,7 +1480,9 @@ def _until(layout, part: Part, entry: dict, at):
 
 def _settle(layout, out: Path, state: dict) -> None:
     """A run cut off before its result: its record if one came, a harness fault otherwise, and it never runs again. A
-    plan cut off before its launch runs again."""
+    plan cut off before its launch runs again. Where the session's world ended by itself, the server went down. A record
+    whose group nobody can read, since the runner never closed that world, is `unsaved`: a win says nothing, a loss
+    stays one (PM, 2026-12-30), but for a record that names another rest setting."""
     if (cut := state["inflight"]) is not None:
         launch, _ = sets.plan_events(sets._dc_log(layout) + (out / cut["session"] / "DungeonClear.log",), cut["plan"])
         record = sets.find_record(layout, cut["plan"])
@@ -1461,8 +1492,12 @@ def _settle(layout, out: Path, state: dict) -> None:
         else:
             state["faults"].append(dict(cut, why="cut off before its launch"))
         state["inflight"] = None
+    ended = {end["session"] for end in state.get("world_ended", [])}
     for entry in state["runs"]:
         if entry.pop("pending", False):
+            state.pop("faults_in_row", None)  # it launched, also where the runner stopped before it read so
+            if entry["session"] in ended:  # under it, or before the runner was done with it
+                entry["gone"] = True
             entry["record"] = record = sets.find_record(layout, entry["plan"])
             if record is None:
                 entry["cut"] = not entry.get("gone")
@@ -1472,6 +1507,11 @@ def _settle(layout, out: Path, state: dict) -> None:
                     entry["mismatch"] = why
                 else:
                     entry["gear"], why = sets.dressed(layout, spec, record)
+                    if (why and entry["gear"] is None and entry["set"] != FOLLOWER.name
+                            and sets.never_closed(state, entry["session"])
+                            and not rest.names_another(record, TABLE.rest)):
+                        entry["unsaved"] = why
+                        continue
                     if why:
                         entry["gear_fault"] = why
                     if why := sets.rested(TABLE, record):
@@ -1602,16 +1642,21 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     report = dict(_blank(state, out, game), preflight=checked.preflight)
     sessions, begun = Sessions(layout, out, state, game.label, log), len(state["sessions"])
 
-    def where(when: str) -> dict:
-        return dict(when=when.format(f"{part.label} seed {seed}"), set=part.name, seed=seed,
-                    plan=plan if attempt else None)
+    def where(when: str) -> tuple[dict, bool]:
+        """Where the run is, and whether its try is under way: its record ends it, as in the sets."""
+        under_way = attempt and (plan is None or not sets.over(layout, plan))
+        return dict(when=(when if under_way else "after {}").format(f"{part.label} seed {seed}"), set=part.name,
+                    seed=seed, plan=plan if under_way else None), under_way
+
+    def keep_count() -> None:
+        if 0 < faults_in_row < sets.FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
+            state["faults_in_row"] = faults_in_row
 
     def by_itself(when: str) -> None:
         """The world is gone, and the runner did not stop it: the sets' own rule."""
         log(f"{game.label}: the world went down")
-        if 0 < faults_in_row < sets.FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
-            state["faults_in_row"] = faults_in_row
-        sessions.by_itself(where(when), attempt)
+        keep_count()
+        sessions.by_itself(*where(when))
 
     def keep_not_noted() -> None:
         """A plan the guard held before the runner noted goes to the faults, as in the sets. Known by name, it excuses
@@ -1722,28 +1767,35 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     except sets.VoidsUnread as error:
         report.update(error=str(error), paused=None)
         if sessions.up and not world.running(layout):  # the file says nothing of that
-            end = sessions.note_end(where("at {}" if attempt else "after {}"))
+            end = sessions.note_end(where("at {}")[0])
             report["error"] = f"{sets._ended_text(end)} ({error})"
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         report["error"] = world.ra_error_text(error)
         if isinstance(error, world.StartExited):  # no try was in it
-            sessions.note_end(where("while it started for {}"), reason="it never came up; no reason asked")
-        if state["runs"] and state["runs"][-1].get("pending") and not world.running(layout):
-            state["runs"][-1]["gone"] = True
+            sessions.note_end(where("while it started for {}")[0], reason="it never came up; no reason asked")
         if sessions.up and not world.running(layout):  # it died under one of the runner's commands
             try:
-                by_itself("at {}" if attempt else "after {}")
+                by_itself("at {}")
             except sets.WorldEnded as ended:
                 report["error"] = f"{ended} ({report['error']})"
             except sets.VoidsUnread as unread:
                 report["error"] = f"{sets._ended_text(sets._no_reason_yet(state))} ({report['error']}; {unread})"
     finally:
         try:
-            sessions.end()
+            try:
+                # Ctrl+C never takes the world along (it is in a process group of its own), and an error may be named
+                # nowhere above: look once more, or its end is hidden.
+                if sessions.up and not world.running(layout):
+                    keep_count()
+                    sessions.note_end(where("at {}")[0])
+            finally:
+                sessions.end()
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
         report.update(finished=False, left=[part.name for part in parts], sessions=len(state["sessions"]), voids=[],
                       **game.unread())
+        if state.get("world_ended"):  # also in the report of a run that can't be read
+            report["world_ended"] = state["world_ended"]
         try:
             _settle(layout, out, state)
             state["ended"] = {k: report[k] for k in ("paused", *ERRORS) if report.get(k)}

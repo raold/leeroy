@@ -18,7 +18,7 @@ stricter, or new, here:
                   alone, and he goes to the PM. Rom'ogg's fresh seeds are not spent once his readings stopped early
     one world     a call starts one world at most. Whatever took it down, going on needs --resume and --reason
     a seed once   a round does not start while another folder of the same build has played one of its seeds from the same
-                  start, or can't be read. The same build under another configuration needs a --reason
+                  start, or can't be read. The same commits under another configuration or binary need a --reason
 
 The full run is played as a set's run is, and read by the sets' own judge (`brc.judge`). The report says for each bar
 whether the judge could read it, never what it says. Its folder is `<data>/runs/<stamp>-brc-rounds-<id>`, whose name and
@@ -329,7 +329,8 @@ def text(report: dict) -> str:
     out = [f"{first}{beside}. {SCOPE}", report["notice"], "",
            *brc_diag._session_text(report, Rounds.label)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
-    out += [f"Played before on this build under another configuration, {again['folder']}: {again['what']}. Played again: "
+    out += [f"Played before on this build under another configuration or binary, {again['folder']}: {again['what']}. "
+            "Played again: "
             f"{again['reason']}" for again in report["played_before"]]
     if report["faults_first"]:
         out.append("Faults to fix before the sets run: " + "; ".join(report["faults_first"]))
@@ -374,7 +375,7 @@ def _launched(folder: Path) -> tuple[object, list[tuple[str, int]]]:
 
 def _played(layout, out: Path, state: dict, parts) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """The other folders that have played what is left of the rounds, as (folder, what): those of the same build and
-    configuration, and those of the same build under another configuration."""
+    configuration, and those of the same commits under another configuration or binary."""
     mine = {(run["set"], run["seed"]) for run in state["runs"]}
     same, other = [], []
     for folder in sorted((Path(layout.data) / "runs").glob("*")):
@@ -412,7 +413,7 @@ class Rounds(brc_diag.Diagnosis):
             raise LayoutError("this build has played these seeds: " + "; ".join(f"{what} in {name}" for name, what in same)
                               + ". Go on in that folder with --resume and --reason, or leave the round out with --only")
         if other and not reason:
-            raise LayoutError("this build has played these seeds under another configuration: "
+            raise LayoutError("this build has played these seeds under another configuration or binary: "
                               + "; ".join(f"{what} in {name}" for name, what in other)
                               + ". They are played again only with --reason \"...\"")
         if reason and not resumed and not other:

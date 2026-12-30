@@ -486,7 +486,7 @@ class SessionTest(Base):
         self.assertEqual(self.round(self.play(only=("romogg",)), "romogg")["wins"], 10)
 
     def test_another_build_s_seeds_are_free_and_another_configuration_s_need_a_reason(self):
-        build = {key: "a" for key in sets.BUILD}
+        build = dict(revisions="a", worldserver_sha256="a")
         self.source = dict(build, configs="old")
         old = self.diag(only=("corla",))
         self.source = dict(build, configs="new")
@@ -494,11 +494,13 @@ class SessionTest(Base):
         report = self.play(only=("corla",), reason="the mana value was wrong")
         self.assertEqual(self.round(report, "corla")["wins"], 3)
         self.assertRegex(brc_rounds.text(report), rf"{Path(old['out']).name}.*the mana value was wrong")
-        self.source = {key: "b" for key in sets.BUILD}
+        self.source = dict(build, worldserver_sha256="b")  # built again without a new commit
+        self.refused("another configuration.*--reason", only=("corla",))
+        self.source = dict(build, revisions="b")
         self.assertEqual(self.round(self.play(only=("corla",)), "corla")["wins"], 3)
 
     def test_a_resume_names_only_the_seeds_it_plays_again_itself(self):
-        build = {key: "a" for key in sets.BUILD}
+        build = dict(revisions="a", worldserver_sha256="a")
         self.source = dict(build, configs="old")
         self.diag(only=("corla",))
         self.source, self.owner = dict(build, configs="new"), [None, None, "the owner is online"]
