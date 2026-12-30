@@ -682,17 +682,15 @@ def _unavailable(e: sqlite3.Error) -> bool:
 
 
 def _native_flag(root: Path, key: str, default: bool) -> bool | None:
-    """A boolean key of the live mod_leeroy.conf (only that key is read); None when the file
-    cannot be read. A missing key is native's compiled default, `default`."""
+    """A boolean key of the live mod_leeroy.conf (only that key is read) as the server reads it;
+    None when the file cannot be read. A missing key is native's compiled default, `default`."""
+    from .console.native_switches import server_state, values
     path = bin_dir(root) / "configs" / "modules" / "mod_leeroy.conf"
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    found = re.findall(rf'^[ \t]*{re.escape(key)}[ \t]*=[ \t]*"?([^"\s#]*)', text, re.MULTILINE)
-    if not found:
-        return default
-    return found[-1].lower() in ("1", "true", "yes")
+    return server_state(key, values(text, {key}).get(key, "unset"), default) == "on"
 
 
 def _telemetry(conn, root: Path, data: Path, now: float) -> Check:

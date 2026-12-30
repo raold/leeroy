@@ -527,6 +527,8 @@ int main()
     choice = choose(east, [&](std::size_t i, Point spot)
                     { return i == 5 ? way(spot, 14.0f, 7.0f) : way(spot, 12.0f + 0.1f * i, 7.4f); });
     quick(choice.index == 0, "the same time among the farther ones: the shortest way");
+    choice = choose(east, [&](std::size_t i, Point spot) { return way(spot, i == 2 ? 12.0f : 14.0f, 7.0f); });
+    quick(choice.index == 2 && choice.shortest == 2, "also when it isn't the first of them");
 
     choice = choose(east,
                     [&](std::size_t i, Point spot)

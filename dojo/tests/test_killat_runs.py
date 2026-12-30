@@ -1,5 +1,6 @@
 """A run the harness killed a member in (`dojo killat`) never helps a dungeon's judge: no clear, no fight, no death."""
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,8 +36,9 @@ class EveryJudgeTest(unittest.TestCase):
 
     def test_blackrock_caverns(self):
         t = test_brc_judge
-        self.runless(self.struck(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)]),
-                     "G1", "G8", "G9", "G10", "C8")
+        still = self.struck(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)])
+        self.assertIn("9/9 (needs 8), 1 unread", still.pop("C2"))  # rule E: whatever the struck one held, eight of ten
+        self.runless(still, "G1", "G8", "G9", "G10", "C8")
 
     def test_throne_of_the_tides(self):
         t = test_tott_judge
@@ -59,6 +61,82 @@ class EveryJudgeTest(unittest.TestCase):
         for name, count in counted.items():
             self.assertIn(count, still.pop(name), name)
         self.runless(still, "G1", "G8", "G9", "G11", "C4", "C9")
+
+
+class CountedBarsTest(unittest.TestCase):
+    """The "n of 10" bars over all ten runs (PM, 2026-12-24): a struck run is unread and counts as the worst case. It is
+    never a good one, and its bar is no data only if it could decide it."""
+
+    # The gate, what its detail calls the row, how many runs it needs, and what a bad run has otherwise.
+    BRC = (("C2", "5 stacks of 75846", 8, dict(mech={"karsh_stacks_max": 4})),
+           ("G7", "Skullcracker cast, nobody hit", 8, dict(mech={"skull_hits": 1})),
+           ("G7", "no zealot evolved", 8, dict(mech={"zealots_evolved": 1})),
+           ("G7", "nobody mind-controlled", 9, dict(mech={"mind_controlled": 1})),
+           ("G7", "Dark Command interrupted", 8, dict(mech={"dark_command_interrupts": 0})))
+    TOTT = (("G7", "nobody hit by a Geyser eruption", 8, dict(mech={"geyser_hits": 1})),
+            ("G7", "Shock Blast interrupted", 8, dict(mech={"shock_interrupts": 0})),
+            ("G7", "nobody in Dark Fissure 3 s in a row", 8, dict(mech={"fissure_streak_s_max": 3})),
+            ("G7", "Absorb Magic healed under 5%", 8, dict(mech={"absorb_heal_pct": "5.00"})),
+            ("G7", "Unrelenting Agony interrupted", 8, dict(mech={"agony_interrupts": 0})))
+    STONECORE = (("G7", "nobody hit by Thrashing Charge 81828", 8, dict(mech={"corb_charge_hits": 1})),
+                 ("G7", "nobody hit by Lava Fissure 80800 and no non-tank by Sand Blast 80807", 8,
+                  dict(mech={"slab_fissure_hits": 1})),
+                 ("G7", "nobody hit by Shatter 78807 and no non-tank by Ground Slam 78903", 8,
+                  dict(mech={"ozr_shatter_hits": 1})),
+                 ("G7", "nobody in Gravity Well 3 s in a row", 8, dict(mech={"azil_shard_hits": 1})),
+                 ("C4", "no wipe in the pack's pull", 9, dict(mech={"fol_wipe": 1, "fol_deaths": 5})))
+    VORTEX = (("G7", "nobody hit by an avoidable Storm's Edge or by a vortex", 8, dict(mech={"ert_vortex_hits": 1})),
+              ("G7", "nobody by another member's Chilling Breath", 8, dict(mech={"alt_blast_hits": 1})),
+              ("G7", "nobody hit by Supremacy of the Storm 87553", 8, dict(mech={"asa_supremacy_hits": 1})),
+              ("C3", "both gales crossed with nobody caught", 8,
+               dict(at={"b": test_vortex_pinnacle_judge.caught(102, "b")})))
+
+    def edges(self, bars, judged, run, passing=()):
+        """`passing`: the gates in which nothing but such rows is read, so that enough good runs pass them beside the
+        struck one. In the others a bar over every run or kill is no data beside it, whatever the row says."""
+        for name, row, need, bad in bars:
+            for good, struck, want in ((need, 1, "pass" if name in passing else "no data"), (need - 1, 1, "no data"),
+                                       (need - 2, 1, "fail"), (need, 0, "pass"), (need - 1, 0, "fail")):
+                with self.subTest(name, row=row, good=good, struck=struck):
+                    runs = [STRUCK] * struck + [run() for _ in range(good)]
+                    gate = judged(runs + [run(**bad) for _ in range(10 - len(runs))])[name]
+                    self.assertEqual(gate.verdict, want, gate.detail)
+                    self.assertRegex(gate.detail, rf"{re.escape(row)} {good}/(10|{10 - struck}) \(needs {need}\)")
+                    if struck:
+                        self.assertIn(KILLED, gate.detail)
+
+    def test_blackrock_caverns(self):
+        t = test_brc_judge
+        self.edges(self.BRC, t.gates, t.run, ("C2",))
+
+    def test_the_rows_of_blackrock_s_g7_alone(self):
+        """The bars over every kill beside them leave the gate no data, so the rows are read by themselves."""
+        t = test_brc_judge
+        for _, row, need, bad in self.BRC[1:]:
+            for good, want in ((need, True), (need - 1, None), (need - 2, False)):
+                runs = [t.run() for _ in range(good)] + [t.run(**bad) for _ in range(9 - good)]
+                parts = t.brc._mechanics([t.brc._Parsed.of(r) for r in runs], 1)
+                self.assertEqual([ok for ok, detail in parts if detail.startswith(row)], [want], (row, good))
+
+    def test_blackrock_s_c4_allows_two_slow_runs_and_the_struck_one_may_be_one(self):
+        t = test_brc_judge
+        slow = dict(mech={"zealot_unbeamed_s_max": 16})
+        for count, struck, want in ((2, 1, "no data"), (3, 1, "fail"), (2, 0, "pass"), (3, 0, "fail")):
+            runs = [STRUCK] * struck + [t.run(**slow) for _ in range(count)]
+            gate = t.gates(runs + [t.run() for _ in range(10 - len(runs))])["C4"]
+            self.assertEqual(gate.verdict, want, gate.detail)
+            self.assertIn(f"over 15 s in {count}/{10 - struck} runs (max 2)", gate.detail)
+
+    def test_throne_of_the_tides(self):
+        self.edges(self.TOTT, test_tott_judge.gates, test_tott_judge.run)
+
+    def test_the_stonecore(self):
+        t = test_stonecore_judge
+        self.edges(self.STONECORE, t.judged, t.set_run)
+
+    def test_the_vortex_pinnacle(self):
+        t = test_vortex_pinnacle_judge
+        self.edges(self.VORTEX, t.judged, t.set_run, ("G7", "C3"))
 
 
 def attempt(seed, session="s1", record=True, manual=False, **more):

@@ -562,7 +562,9 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
         out.append(f"dojo_tjs_fight boss={boss} pull=2 result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f} "
                    f"variant={tag}")
     out += [xp_line(m, variant) for m in range(1, 6)] if xp is None else list(xp)
-    out += list(hits)
+    # Nobody is hit by a boss that was never pulled, unless the test says so.
+    out += [h for h in hits if hits is not HITS or tjs.HIT_SPELLS[int(h.split("spell=")[1].split()[0])] not in
+            set(skip) - set(wipes)]
     if fields is not None:
         out.append(mech_line(fields))
     return out + list(extra)
@@ -1208,13 +1210,13 @@ class LateFightTest(unittest.TestCase):
                 gates_ = judged(a=set_a({3: self.with_mech(AT_MARI, **trace)}))
                 for name in ("C1", "C6"):
                     self.assertEqual(gates_[name].verdict, "no data", gates_[name].detail)
-                self.assertIn("run 4: no Mari pull, though she, the courtyard or a later boss was reached",
+                self.assertIn("run 4: no Mari pull, though she, the courtyard or a later boss may have been reached",
                               gates_["C1"].detail)
                 self.assertIn("10 of 10 runs got there", gates_["C6"].detail)
                 gate = judged(a=set_a({3: self.with_mech(AT_LOREWALKER, **trace)}))["C1"]
                 self.assertEqual(gate.verdict, "no data", gate.detail)
-                self.assertIn("run 4: Mari and Lorewalker not both done, though the courtyard or a later boss was "
-                              "reached", gate.detail)
+                self.assertIn("run 4: Mari and Lorewalker not both done, though the courtyard or a later boss "
+                              "may have been reached", gate.detail)
 
     def test_an_end_line_alone_says_that_the_run_got_there(self):
         """The observer's other line for a pull, when the script's and the fight line are lost."""

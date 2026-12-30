@@ -69,7 +69,8 @@ enum Powers
 enum ShapeshiftForm
 {
     FORM_NONE = 0,
-    FORM_TREE = 2
+    FORM_TREE = 2,
+    FORM_MOONKIN = 31
 };
 enum BotState
 {
@@ -490,6 +491,8 @@ int main()
         s.dealer.healthPct = 100.0f;
         s.healer.group = nullptr;
         check(s.Asks(), "without a group it looks at itself");
+        s.healer.healthPct = 60.0f;
+        check(!s.Asks(), "and heals itself first then, too");
     }
     // While somebody attacks the group it is stock's.
     {
@@ -509,6 +512,10 @@ int main()
         check(s.Asks(), "nor does his chain");
         s.Attack(s.tank, s.mob);
         check(!s.Asks(), "a mob beside him does");
+        s.tank.attackers.clear();
+        s.Attack(s.tank, s.mob);
+        s.Attack(s.dealer, s.romogg);
+        check(!s.Asks(), "and on one member while he hits a later one");
     }
     // Who asks, and when not.
     {
@@ -563,6 +570,8 @@ int main()
         check(!s.Asks(), "not for one at 25%");
         s.healer.form = FORM_NONE;
         check(s.Asks(), "out of its tree it hits that one, too");
+        s.healer.form = FORM_MOONKIN;
+        check(s.Asks(), "and in a form that is no tree");
     }
     {
         Scene s(ClassId::Priest);
@@ -637,6 +646,14 @@ int main()
         s.Hurt(s.mob);
         check(s.healer.cut.empty() && s.healer.ai->delay == 2500, "only a player of this dungeon counts");
         s.dealer.mapId = BRC_MAP_ID;
+        // Another instance's bots are updated by its own thread: nothing here may touch one.
+        Map other;
+        s.healer.map = &other;
+        s.healer.healthPct = 60.0f;
+        s.Hurt(s.dealer);
+        check(s.healer.cut.empty() && s.healer.ai->delay == 2500, "nor is a healer in another instance touched");
+        s.healer.healthPct = 100.0f;
+        s.healer.map = &s.map;
         PlayerbotAI* const ai = s.healer.ai;
         s.healer.ai = nullptr;
         s.Hurt(s.dealer);
@@ -695,6 +712,7 @@ int main()
         check(logged.size() == 1 && logged[0].find(" hits=1 own=0 ") != std::string::npos &&
                   logged[0].find(" looks=1 ") != std::string::npos,
               "stock's hits are counted the same way: one a cast, the healer's only, at the chain only");
+        check(BrcRules::ChainHealers().Take(s.dealer.GetGUID().GetRawValue()).hits == 0, "a dealer's aren't even kept");
         sPlayerbotAIConfig.BrcChainHealer = true;
     }
     {
