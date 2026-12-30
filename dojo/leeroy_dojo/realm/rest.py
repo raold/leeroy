@@ -25,6 +25,11 @@ def fault(record: dict, expected: dict) -> str | None:
     return f"its group's rest settings: {'; '.join(wrong)}" if wrong else None
 
 
+def names_another(record: dict, expected: dict) -> bool:
+    """Whether the record names a setting that isn't the registered one. One it doesn't name proves nothing."""
+    return fault(record, {k: want for k, want in expected.items() if k in measured(record)}) is not None
+
+
 def refuse_older(state: dict, expected: dict) -> str | None:
     """Why a run folder takes no new run, or None: what it holds was run under other rest settings, or nobody
     measured them."""
