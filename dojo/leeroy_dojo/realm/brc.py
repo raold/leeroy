@@ -111,12 +111,12 @@ SHARED = "a second instance was open, so its plan counters cannot tell how far i
 OWN_LINES = {boss: rf"dojo_brc_(?:{boss}|stage .*\bfrom=brc-{boss})" for boss in BOSSES} | {
     "corla": r"dojo_brc_(?:beam|unbeamed|stage .*\bfrom=brc-corla|flat .*\bspell=76561|"
              r"mech .*\bdark_command_casts=(?!na(?:\s|$))\S*)"}
-# The bosses' entries, and beside them the mobs that only one boss's fight has: Corla's zealots, Karsh's Bound Flames,
-# Beauty's puppies, Obsidius's shadows. The Element Wardens before Obsidius are fought without him.
+# The bosses' entries, and beside them the mobs that cannot be fought without their boss: Corla's kneeling zealots and
+# Karsh's Bound Flames. Beauty's puppies can, evolved zealots patrol the caverns, and a pulled shadow may not wake
+# Obsidius (NO_PROOF in tests/test_judge_traces.py): none of them proves its boss.
 ENTRIES = {"romogg": 39665, "corla": 39679, "karsh": 39698, "beauty": 39700, "obsidius": 39705}
 MET = {entry: boss for boss, entry in ENTRIES.items()} | {
-    50284: "corla", 39987: "corla", 50417: "karsh", 40008: "beauty", 40011: "beauty", 40013: "beauty", 40015: "beauty",
-    40817: "obsidius"}
+    50284: "corla", 50417: "karsh"}
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
 

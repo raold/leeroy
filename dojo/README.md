@@ -1342,13 +1342,14 @@ runs that reached it, needs at least nine of set A's ten and is `no data` with f
 and a run whose lines are lost is unread, never one that didn't get there. So is one whose record (here) or done mask
 (the other judges) can't be read to tell the two apart, and one that got past the fight by any trace of it: a later
 boss, an end line, a death, a count or a step of the event behind it. A boss is told of by his name, or by his entry or
-that of a mob that only his fight has (each judge's `MET`), in any line and in whatever boss's pull, torn or not, while
-the entry can still be read. `tests/test_judge_traces.py` takes the names and the fields of the lines from the native
-sources and wants each one sorted, as such a trace or as one that tells nothing. Diagnostic lines are traces too, though
-no gate judges their numbers. A crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no
-data`. Where the mask says that a boss was never killed, a bar over his kills has nothing to read in that run, whatever
-it did after him, unless another line tells of his death, or of him while no encounter line does: then his lines are
-lost, and the run is unread. Rule D: G10 judges the members alive at every paid kill.
+that of a mob that cannot be fought without him (each judge's `MET`; Beauty's puppies can), in any line and in whatever
+boss's pull, torn or not, while the entry can still be read. `tests/test_judge_traces.py` takes the names and the
+fields of the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing.
+Diagnostic lines are traces too, though no gate judges their numbers. A crashed run has no line at all (`runs.py`), so
+it leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has
+nothing to read in that run, whatever it did after him, unless another line tells of his death, or of him while no
+encounter line does: then his lines are lost, and the run is unread. Rule D: G10 judges the members alive at every paid
+kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.

@@ -133,13 +133,11 @@ WELL_DAMAGE = 79249
 # none (the gate audit's stonecore-1).
 HIT_SPELLS = {81828: "corborus", 80800: "slabhide", 80807: "slabhide", 78807: "ozruk", 78903: "ozruk", 79021: "azil",
               WELL_DAMAGE: "azil", 79358: "azil"}
-# The bosses' entries, and beside them the summons and stalkers that only one boss's fight has: a line with one of them
-# tells of him. The Devout Followers are not among them, for some fight before Azil's pull. Slabhide's walls have her
-# pull in their line.
+# The bosses' entries: a line with one of them tells of him. No other mob is known to be fought in his pull alone, and
+# some of Azil's followers fight before hers (NO_PROOF in tests/test_judge_traces.py). Slabhide's walls have her pull in
+# their line.
 ENTRIES = {"corborus": 43438, "slabhide": 43214, "ozruk": 42188, "azil": 42333}
-MET = {entry: boss for boss, entry in ENTRIES.items()} | {
-    43917: "corborus", 43743: "corborus", 43159: "slabhide", 43242: "slabhide", 43357: "slabhide", 42189: "ozruk",
-    42355: "azil", 42499: "azil"}
+MET = {entry: boss for boss, entry in ENTRIES.items()}
 OWN_LINES = {"slabhide": r"dojo_sc_door .*\bpull=[1-9]\d*"}
 
 # The span's boundaries: sets.py pairs each span with its dc record by instance, which the judge never reads

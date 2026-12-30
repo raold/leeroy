@@ -447,12 +447,12 @@ HIT_GROUPS = (("hydrolance", (106267, 106105, 106104)), ("wash_away", (106334,))
 CORRUPTED_WATERS = 115167
 HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
 HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
-# The bosses' entries, and beside them the mobs that only one boss's fight has: Mari's waters, the suns, Strife and
-# Peril of Lorewalker's story, Yu'lon and the Jade Fire, the Sha's figments. A line with one of them tells of him, and
-# the Scroll comes back only after a wipe on Lorewalker.
+# The bosses' entries, and beside them the mobs that cannot be fought without their boss: Mari's waters, the suns,
+# Strife and Peril of Lorewalker's story, Yu'lon and the Jade Fire, the Sha's figments. A line with one of them tells
+# of him, and the Scroll comes back only after a wipe on Lorewalker.
 ENTRIES = {"mari": 56448, "lorewalker": 56843, "liu": 56732, "sha": 56439}
 MET = {entry: boss for boss, entry in ENTRIES.items()} | {
-    **dict.fromkeys((56511, 56542, 56586), "mari"), **dict.fromkeys((56915, 59051, 59726), "lorewalker"),
+    56511: "mari", **dict.fromkeys((56915, 59051, 59726), "lorewalker"),
     **dict.fromkeys((56762, 56893), "liu"), 56792: "sha"}
 OWN_LINES = {"lorewalker": "tjs_scroll_back"}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))

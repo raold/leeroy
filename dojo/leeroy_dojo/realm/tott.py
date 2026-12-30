@@ -196,8 +196,9 @@ TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .
         (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
         (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
         (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
-# The bosses' entries, and beside them the other mobs that prove a step: those that only one boss's fight has (Naz'jar's
-# two adds, Erunak, whom Ghur'sha holds, and Ozumat's adds), and the wing's sentries and corruptions behind Ulthok.
+# The bosses' entries, and beside them the other mobs that prove a step: those that cannot be fought without their boss
+# (the adds that Naz'jar and Ozumat's fight summon, and Erunak, whom Ghur'sha holds), and the sentries and corruptions
+# of the wing, which the tentacles bar until the defense system is used and which lies behind Ulthok's hall.
 ENTRIES = {"nazjar": 40586, "ulthok": 40765, "ghursha": 40788, "ozumat": 44566}
 MET = {entry: boss for boss, entry in ENTRIES.items()} | {
     40633: "nazjar", 44404: "nazjar", 40825: "ghursha", 40925: "ulthok_summoned", 40923: "ulthok_summoned",
