@@ -1722,6 +1722,8 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         report.update(finished=False, left=[part.name for part in parts], sessions=len(state["sessions"]),
                       sets_wait="undecided", waits_for=[], open=[], voids=[], faults_first=[], follower=None,
                       follower_before=[], bosses=[])
+        if state.get("world_ended"):  # also in the report of a run that can't be read
+            report["world_ended"] = state["world_ended"]
         try:
             _settle(layout, out, state)
             state["ended"] = {k: report[k] for k in ("paused", *ERRORS) if report.get(k)}

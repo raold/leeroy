@@ -2573,7 +2573,10 @@ class SessionTest(unittest.TestCase):
                 raise PermissionError(13, "Permission denied")
             return find(layout, plan)
         with patch.object(sets, "find_record", side_effect=locked):
-            report = self.diag(only=("karsh",))
+            try:
+                report = self.diag(only=("karsh",))
+            except OSError as error:
+                self.fail(f"a raw {type(error).__name__}")
         self.assertEqual(self.ends(report), [("after Karsh seed 2", None)])
         self.assertIn("the world ended by itself after Karsh seed 2", report["error"])
         self.realm.plays = {}
