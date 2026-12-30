@@ -1109,6 +1109,7 @@ class SetsTest(unittest.TestCase):
         but a resume with a written reason goes on, whose reason every later report has."""
         out = Path(report["out"])
         self.assertRegex(report["error"], rf"the world ended by itself {when}; its last log: .*[\\/]s1[\\/]Server\.log")
+        self.assertEqual(report["error"].count("its last log"), 1)
         self.assertTrue((out / "s1/Server.log").is_file())
         self.assertEqual((self.seeds_started(), report["ok"], report["paused"]), (seeds, False, None))
         self.assertEqual([c[0] for c in self.calls].count("start"), 1)

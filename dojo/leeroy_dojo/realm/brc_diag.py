@@ -211,11 +211,10 @@ def settled(t: Try) -> str | None:
     a name or in a field that is new. Where nobody can tell whether the try was disturbed, only a kill stands; once a
     mob is named, it was. A loss with its record is over, so it stays one whatever became of its world then: a crash or
     a hang stands beside it, and so does a group that was never saved (PM, 2026-12-30)."""
-    lost = t.pull == "lost"
-    over = lost and t.shown.get("dc", {}).get("result") is not None  # its record is there
+    lost = t.pull == "lost" and t.shown.get("dc", {}).get("result") is not None  # and its record is there
     plain = Try(t.seed, pull=t.pull, named=t.named, doubt=t.doubt if t.named or t.pull == "kill" else None,
-                ruling=t.ruling, shown=t.shown, unproven=t.unproven if lost else None,  # a win is a harness fault
-                fault5=t.fault5 if over and t.fault5 in (WENT_DOWN, sets.HUNG) else None)
+                ruling=t.ruling, shown=t.shown, unproven=t.unproven if lost else None,
+                fault5=t.fault5 if lost and t.fault5 in (WENT_DOWN, sets.HUNG) else None)
     if t.pull not in ("kill", "lost") or t != plain:
         return None
     return "disturbed" if t.pull == "lost" and t.named else t.pull

@@ -2176,6 +2176,7 @@ class SessionTest(unittest.TestCase):
         out, starts, ran = Path(report["out"]), self.starts, self.ran()
         said = f"the world ended by itself {when}; its last log: "
         self.assertIn(said, report.get("error", ""))
+        self.assertEqual(report["error"].count("its last log"), 1)
         self.assertEqual((report["finished"], report["paused"], self.running), (False, None, False))
         [end] = report["world_ended"]
         self.assertEqual((end["when"], "reason" in end), (when, False))
