@@ -135,7 +135,8 @@ class PuppiesTest(unittest.TestCase):
                 self.assertEqual((loss.counted, loss.open), ("lost", False))
 
     def test_no_ruling_makes_such_a_win_a_kill(self):
-        self.assertNotIn("kill", brc_diag.rulable(Try(42, pull="kill", spoiled="one alive", look=["?"])))
+        self.assertEqual(brc_diag.rulable(Try(42, pull="kill", spoiled="one alive", look=["?"])), ("disturbed",))
+        self.assertIn("lost", brc_diag.rulable(Try(42, pull="lost", spoiled="one alive", look=["?"])))
         self.assertIn("kill", brc_diag.rulable(Try(42, pull="kill", look=["?"])))
 
     def test_two_of_them_stop_her_won_or_lost(self):
@@ -298,6 +299,25 @@ class SessionTest(Base):
         self.assertEqual((self.seeds("brc-beauty"), self.round(report, "beauty")["wins"]), ([42, 43, 44, 45], 3))
         self.assertRegex(brc_rounds.text(report), r"seed 42.*1 of her puppies was alive")
 
+    def test_with_a_guard_file_nobody_can_read_a_living_puppy_is_no_disturbed_try(self):
+        """The machine may have been paused under it: only a person can say what it was."""
+        self.realm.rooms.update({42: ONE_LEFT, 43: ONE_LEFT})
+        report = self.play(only=("beauty",))
+        self.assertIn("two disturbed tries", " ".join(report["because"]))
+        self.write(report, sets.VOID_FILE, "{")
+        again = brc_rounds.reread(report["out"])
+        self.assertNotIn("Beauty stopped", " ".join(again["because"]))
+        self.assertRegex(again["because"][0], r"guard-void\.json: unreadable")
+
+    def test_an_error_after_the_last_round_keeps_the_answer_at_no(self):
+        self.play()
+        self.dies_as_asked(2 * len(self.ran()))
+        with patch.object(brc_rounds, "_played", return_value=([], [])):
+            report = self.play()
+        self.assertEqual((report["left"], report["may_start"], len(report["because"])), ([], "no", 1))
+        self.assertRegex(report["because"][0], "^the session stopped on an error: the world ended by itself after ")
+        self.assertEqual(brc_rounds.reread(report["out"])["because"], report["because"])
+
     def test_only_the_rounds_asked_for_run_and_the_rest_keeps_the_answer_at_no(self):
         report = self.play(only=("corla", "beauty"))
         self.assertEqual(sorted({token for token, _ in self.ran()}), ["brc-beauty", "brc-corla"])
@@ -377,6 +397,16 @@ class SessionTest(Base):
         self.assertRegex(brc_rounds.text(report), rf"{Path(old['out']).name}.*the mana value was wrong")
         self.source = {key: "b" for key in sets.BUILD}
         self.assertEqual(self.round(self.play(only=("corla",)), "corla")["wins"], 3)
+
+    def test_a_resume_names_only_the_seeds_it_plays_again_itself(self):
+        build = {key: "a" for key in sets.BUILD}
+        self.source = dict(build, configs="old")
+        self.diag(only=("corla",))
+        self.source, self.owner = dict(build, configs="new"), [None, None, "the owner is online"]
+        report = self.play(only=("corla",), reason="the mana value was wrong")
+        self.assertEqual(self.seeds("brc-corla"), [1, 2, 3, 4, 5, 1, 2])
+        again = self.play(resume=report["out"], only=("corla",), reason="the owner has left")
+        self.assertEqual([p["what"] for p in again["played_before"]], ["Corla, seeds 1, 2, 3, 4, 5", "Corla, seeds 3, 4, 5"])
 
     def test_a_reason_without_anything_to_explain_is_refused(self):
         self.refused("--reason", reason="because")
