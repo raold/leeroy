@@ -10,9 +10,10 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
-from leeroy_dojo.realm import brc_stim, found_run, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
+from leeroy_dojo.realm import brc_stim, fggame, found_run, sets, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 import test_tjs_stim  # the same
 from test_stonecore_judge import azil_wipe as judge_azil_wipe
@@ -329,6 +330,71 @@ class GuardedRunTest(unittest.TestCase):
         self.assertIn("fg_game", report["error"])
         self.assertFalse(report["ok"])
         self.assertTrue(report["stopped"])
+
+    FAILING = "dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=1"
+
+    def stopped(self, tags, live=(), fg=(), never_done=()):
+        """A run whose wipe reports a failing line unless it never ends, and is stopped there: how the sets list it, the
+        runs they wait for, and the wipe's token."""
+        self.setUp()
+        self.native = test_brc_stim.FakeNative(lines=test_brc_stim.LINES | {"wipe": [self.FAILING]},
+                                               never_done=never_done)
+        self.live = list(live)
+        report = self.run_with(replace(self.GUARDED, log_tags=tags), fg=fg)
+        [case], source = report["stimuli"], report["source"]
+        self.assertEqual(sets.failing(self.layout, sets.BRC, source), {})
+        [listed] = sets.attempts(self.layout, sets.BRC, Path("none"), source)
+        return listed, sets.uncleared(self.layout, sets.BRC, source), case["token"]
+
+    PLAYER = [None, None, None, "owner online"]  # as above: the owner comes after the wipe
+
+    def lists_and_holds_nothing(self, tags):
+        for why, said, how in (("fg_game: busy", self.FAILING, dict(fg=[None, "fg_game: busy"])),
+                               ("fg_game: busy", "no line", dict(fg=["fg_game: busy"], never_done={"wipe"})),
+                               ("the live realm: owner online", self.FAILING, dict(live=self.PLAYER))):
+            with self.subTest(why=why, said=said):
+                listed, held, token = self.stopped(tags, **how)
+                self.assertEqual(listed.get("guarded_lines"), [f"{token} void: {why}; it reported: {said}"])
+                self.assertEqual(({"unread_lines", "clearing"} & set(listed), held), (set(), {}))
+
+    def test_the_vortex_pinnacles_lines_a_guard_voided_are_listed_and_hold_no_set(self):
+        """PM, 2026-12-24: the runner's own guard counts as the machine's. The stimulus runs again anyway. Its table has
+        log_tags."""
+        self.lists_and_holds_nothing(("dojo_brc_stim",))
+
+    def test_the_stonecores_lines_a_guard_voided_are_listed_and_hold_no_set(self):
+        """The same for a table without log_tags, where nobody saw them before."""
+        self.assertEqual((stonecore_stim.DUNGEON.live_guards, stonecore_stim.DUNGEON.log_tags), (True, ()))
+        self.lists_and_holds_nothing(())
+
+    def test_a_guard_that_could_not_tell_holds_the_sets(self):
+        """Its own two causes are a game started and the owner there. Without an answer it stops the run too, but then
+        nobody knows that the stimulus was disturbed: a person reads what it reported."""
+        silent = "the live realm did not answer for 15 min"
+        unread = fggame.now(Path(__file__), run=lambda *_, **__: SimpleNamespace(
+            returncode=0, stdout="1\n", stderr="12:00:00 busy: process list failed\n"))
+        for tags in (("dojo_brc_stim",), ()):
+            for why, how in (("fg_game: no reading (exit 1)", dict(fg=[None, "fg_game: no reading (exit 1)"])),
+                             (unread, dict(fg=[None, unread])),
+                             (f"the live realm: {silent}", dict(live=[None, None, None, silent]))):
+                with self.subTest(tags=tags, why=why):
+                    listed, held, token = self.stopped(tags, **how)
+                    line = f"{token} void: {why}; it reported: {self.FAILING}"
+                    self.assertEqual(held, {listed["folder"]: dict(lines=[line], why="no cleared.json")})
+                    self.assertNotIn("guarded_lines", listed)
+
+    def test_what_a_stimulus_reported_is_kept_before_the_guard_is_asked_after_it(self):
+        """Second look at the unread lines, m6: the guard may wait 15 min for the live realm, and a run killed by then
+        left the finished stimulus as one under way, whose failing line nobody saw."""
+        left = {}
+
+        def asked(script):
+            [folder] = (self.layout.data / "runs").iterdir()
+            stimuli = json.loads((folder / "progress.json").read_text(encoding="utf-8"))["stimuli"]
+            left[len(stimuli)] = stimuli  # the last time it is asked with so many begun: after the last of them
+        self.fg_now = asked
+        report = self.run_with(self.GUARDED)
+        self.assertEqual(left, {count: report["stimuli"][:count] for count in range(1, 10)})
 
     def test_the_check_runs_at_each_ra_poll_through_a_stimulus(self):
         """r1 M-4: design §2's guard, at each of the runner's RA polls, never throttled."""
