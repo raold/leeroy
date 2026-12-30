@@ -718,8 +718,9 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
     if dungeon-clear wrote one, a crashed run otherwise, and it never runs again. One cut off before its launch, or
     whose record is a setup_fault, is a setup fault and runs again. A record that is not the seed's run is a fault,
     never a run. If the session's world ended by itself and nobody can read what the group wore, that end came before
-    its characters were saved: a crash, whatever the record says (PM, 2026-12-30), or a lost run would get a second
-    chance."""
+    its characters were saved: a crash, whatever the run's result (PM, 2026-12-30), or a lost run would get a second
+    chance. Only a record that names another rest setting than registered still makes it a harness fault: that proof
+    was saved."""
     specs = {spec.name: spec for spec in table.specs}
     if (cut := state.get("inflight")) is not None:
         logs = _dc_log(layout) + (out / cut["session"] / "DungeonClear.log",)
@@ -744,8 +745,9 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             ruled_out = {}
             if not why:
                 entry["gear"], gear_fault = dressed(layout, spec, entry["record"])
-                if gear_fault and entry["gear"] is None and any(end["session"] == entry["session"]
-                                                                for end in state.get("world_ended", [])):
+                unsaved = gear_fault and entry["gear"] is None and any(end["session"] == entry["session"]
+                                                                       for end in state.get("world_ended", []))
+                if unsaved and not rest.names_another(entry["record"], table.rest):
                     entry.update(crashed=True, unsaved=gear_fault)
                     continue
                 wrong = {"gear": gear_fault, "settings": rested(table, entry["record"])}
