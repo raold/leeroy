@@ -124,7 +124,9 @@ class PuppiesTest(unittest.TestCase):
     def test_where_nobody_can_tell_a_win_waits_for_a_person_and_a_loss_stands(self):
         for name, extras in (("no key", {}), ("none", None), ("no boss", dict(ALONE, roomPull4=ALONE["roomPull3"])),
                              ("torn", dict(ALONE, roomPull4="meant=none in=none bo")), ("a pull short", dict(ALONE, roomPulls=5)),
-                             ("no count", {k: v for k, v in ALONE.items() if k != "roomPulls"})):
+                             ("no count", {k: v for k, v in ALONE.items() if k != "roomPulls"}),
+                             ("her pull without a number", dict(ALONE, roomPull4="meant=none in=none boss=1 left=na")),
+                             ("a number without her", dict(ALONE, roomPull3="meant=40013 in=40013 boss=0 left=0"))):
             with self.subTest(name=name):
                 win, loss = self.read(extras), self.read(extras, "wipe")
                 self.assertEqual((win.counted, win.open), (None, True))
@@ -301,6 +303,17 @@ class SessionTest(Base):
         self.assertEqual(sorted({token for token, _ in self.ran()}), ["brc-beauty", "brc-corla"])
         self.assertEqual((report["may_start"], report["left"]), ("no", ["romogg-readings", "romogg", "full"]))
         self.refused("no round karsh", only=("karsh",))
+
+    def test_a_single_round_that_was_not_played_keeps_the_answer_at_no(self):
+        names = [part.name for part in brc_rounds.ROUNDS]
+        for part in brc_rounds.ROUNDS:
+            with self.subTest(left=part.name):
+                self.setUp()
+                report = self.play(only=[name for name in names if name != part.name])
+                self.assertEqual((report["may_start"], report["left"]), ("no", [part.name]))
+                self.assertEqual(report["because"], ["the full run: not played" if part.name == "full" else
+                                                     f"{part.called}: not played to the end"])
+                self.doCleanups()
 
     # One call, one world
 
