@@ -8,6 +8,7 @@
 #define MOD_DOJO_BRC_STIM_H
 
 #include "DojoBrc.h"
+#include "DojoFixtureDeath.h"
 
 #include <nlohmann/json.hpp>
 
@@ -125,6 +126,22 @@ private:
 // S1 and S2: how long a pull may take to engage Obsidius before it reads as not engaged.
 inline constexpr uint64_t EngageWaitMs = 10000;
 
+// S1 and S2: what the fixture does while he hasn't answered a pull. A creature is told of a player who moves, and of one
+// who stands still only once, so after StepAfterMs it steps nearer, once; from ForceAfterMs it is pressed.
+inline constexpr uint64_t StepAfterMs = 1500;
+inline constexpr uint64_t ForceAfterMs = 3000;
+enum class PullMove : uint8_t
+{
+    Wait,
+    Step,   // a yard and more nearer
+    Press,  // into his melee range
+    Swing
+};
+PullMove NextPullMove(uint64_t ms, bool stepped, bool pressing);
+// What he answered, for the facts and no gate: the fixture standing where it came, its step nearer (or into his melee
+// range, before a swing), the press, or none.
+std::string_view PullAnswer(bool engaged, bool stepped, bool pressed);
+
 // The calls between a stimulus's line and a failure with none, which the judge reads as no data. Each gives the
 // failure, or an empty view to go on.
 // S1 and S2: a pull that engaged or whose wait ran out. Wipe's first pull must engage, or there is no wipe to read
@@ -144,6 +161,35 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered);
 // fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
 // pull was wiped (tested), a restart's as the fixture is back in the instance.
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
+// That beginning: S1's wipe, S2's restart, S4's first pull. `pulls` are the ones the caller counts, made or answered.
+bool TestBegun(Kind kind, bool wiped, uint32_t pulls);
+// ...and once a gate's fail was seen (PM, 2026-12-30), each later ending writes the failing line, a timeout, an abort
+// and a fault of the setup too, or the fail would read as no data. For C8 that is Beauty in, from the first pull on,
+// for G8 Obsidius read as locked after the wipe or the restart.
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool locked, std::string_view failure);
+// S2 with no staging spot left: wardens who are back take the spots away, and that is the very fail it looks for. Only
+// they and his own death are asked. He frees himself a second after his grid is active, and the fixture still stands at
+// the entrance, 590 yd away, so whether he is immune says nothing yet.
+bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive);
+// S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Only the killer counts,
+// never who summoned it: Obsidius summons his shadows and Beauty her puppies, and nothing brings either to their
+// fights. A warden's kill is no fight of Obsidius' either, since he is locked while one of them lives.
+inline constexpr uint32_t BeautyEntry = 39700;
+enum class DeathReads : uint8_t
+{
+    Nothing,     // the stimulus's own fault: fixture_died, no line
+    Fought,      // Obsidius killed him: engaged, and before the wipe, the wipe
+    Locked,      // a warden is back, and Obsidius can't be attacked: not engaged
+    Answered,    // Lucky killed him: that pull was answered
+    BeautyCame   // she killed him, or is or was in: fixture_died beside the failing line
+};
+// `tested` as for FailureWritesLine, but S4's begins with the first pull itself: before it, a fight at the pull spot is
+// a spot badly chosen. `attackable` is Obsidius' reading at the death: while he can be attacked, a warden's kill tells
+// nothing. `beautyIn`: she is or was in since the first pull, which comes before the question whose kill it was.
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dungeon::FixtureDeath const& death);
+// Whether he can be attacked, for ReadDeath: as he is now, and by this round's reading once there is one. A warden may
+// be back since that reading, and either of the two says that he is locked.
+bool AttackableAtDeath(bool read, bool reading, bool now);
 // S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
 using Dungeon::KillFailure;
 using Dungeon::KillMoment;

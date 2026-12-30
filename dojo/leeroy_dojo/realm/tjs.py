@@ -3,9 +3,9 @@ re-registered, and Task 10's observer contract as the PM ruled it on 2026-12-22,
 sets of dungeon-clear test runs (ten at level 86, five forcing the suns and five the trial, each run's force on its open
 line; five at 85), the stimulus runs and the boot log. Shared parts and field types: gates.py.
 
-The stimulus part, S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim), is stimulus_gates: G7's S7 clause, G8,
-G9, G11, C1's restart and Scroll clauses (#696 review r1 C1, its re-review r2 N2), C2's restart clause, and C4 and C8
-at S5. judge() reads those gates as they stand, and ANDs each clause into its gate.
+The stimulus part, S1-S7's lines (modules/mod-dojo, DojoTjs.h's Format*Stim), is stimulus_gates: G7's S7 and S5
+clauses, G8, G9, G11, C1's restart and Scroll clauses (#696 review r1 C1, its re-review r2 N2), C2's restart clause,
+and C4 and C8 at S5. judge() reads those gates as they stand, and ANDs each clause into its gate.
 
 Inputs per set run: its dc_testruns.jsonl record and the Server.log lines written while it ran: mod-leeroy's
 `tjs_encounter` and the dojo observer's lines (DojoTjs.h's Format*). A boss is mari, lorewalker, liu or sha.
@@ -119,9 +119,11 @@ the bars over every kill in G7, C3, C4 and C5, G12 (Lorewalker's kills in either
 runs), C8 (the runs that engaged the Sha), C6 and C1's door for Mari (those that engaged her), C1's twin doors (those
 with Mari and Lorewalker done), its door for the Sha (those that engaged him) and C2 (those with a 17th courtyard
 kill). It needs REACHED_NEED of set A's ten, each of which has to meet the bar; with fewer it is no data. C1, C2 and C6
-name the others. A run that fought a boss behind that point did get there, whichever of its lines says so, and so did
-one behind the doors past Mari and Lorewalker, or one that ended within 10 s of its 17th kill: without the reading they
-are unread, never left out.
+name the others. A run that fought a boss behind that point did get there, whichever of its lines says so, by his name
+or a mob's entry, and so did one behind the doors past Mari and Lorewalker, or one that ended within 10 s of its 17th
+kill: without the reading they are unread, never left out. So is a run for a bar over a boss's kills, when it tells of
+his death, or of him while no encounter line does. And so is one with any of these lines glued to other text or damaged,
+for nobody can say what it told (gates.torn; PM, 2026-12-30).
 
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
@@ -165,6 +167,8 @@ SUN_TRIGGERS = 5  # G8 S4: the next suns pull's
 LIU_SUMMON_MS = 10000  # G8 S2 and C2
 ULTIMATE_MS = 3000  # G7 S7 (a)
 FIGMENT_DEAD_MS = 2000  # G7 S7 (b)
+BOUNDS_BACK_MS = 1000  # G7 S5 (A30): from the last figment's death to the end of the Bounds
+BOUNDS_FIGHT_MS = 10000  # and on to his first blow or cast on a member
 ARRIVAL_YD = 1.0  # G11
 BOTS = 4
 BOTS_MS = 30000
@@ -179,17 +183,20 @@ S7_PARTS = {"a": {"stack10_ms": "count", "ultimate_ms": "count", "intensity_afte
                   "ultimate_aura": "flag", "intensity_on": "flag|na", "blows_landed": "count",
                   "since_blow_ms": "count|na"},
             "b": {"release_heals": "count", "figment_dead_ms": "count"}}
+BOUNDS_REASONS = ("figments", "expired", "reset", "early", "na")  # why S5's first Bounds ended; na: it still held
 STIM = {"wipe": {"phase3": "flag", "summons_left": "count", "liu_back_ms": "count", "phase2_again": "flag"},
         "quickkill": {"boss": "boss", "kill_ms": "count", "auras_left": "ids", "casters": "ids"},
         "lorewalker-wipe": LOREWALKER,
         "s7": {"s7_part": tuple(S7_PARTS)},
         "restart": {"kills_saved": "count", "twin_open": "flag", "exits_open": "flag", "liu_ms": "count"},
+        "bounds": {"living": "count1", "figments_made": "count", "held": "flag", "back_ms": "count|na",
+                   "fights_ms": "count|na", "reason": BOUNDS_REASONS},
         "figments": {"living": "count1", "figments_made": "count", "killed_before_ms": "count",
                      "touch_applications": "count", "touch_holders_max": "count"},
         "entrance": {"arrived": "flag", "arrival_dist": "rate", "bots": "count", "bots_ms_max": "count",
                      "exit_dist": "rate", "refused79": "flag"}}
 # C1-S2 and C1-S4 are clauses of C1, whose verdict is the AND of its clauses (PM, 2026-12-22).
-STIM_GATES = ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5", "C1-S4")
+STIM_GATES = ("G7-S7", "G7-S5", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5", "C1-S4")
 
 
 def stim_schema(name: str, fields: dict) -> dict:
@@ -202,6 +209,7 @@ def stim_schema(name: str, fields: dict) -> dict:
     return schema
 
 
+WRITTEN_BY = {"bounds": "figments"}  # S5 writes two kinds of line; every other stimulus writes its own
 ENDED = "ended"  # beside the lines in stimulus_gates: how each stimulus without a line ended, by its name (and part)
 
 
@@ -212,20 +220,23 @@ def _ended(stimuli: dict, name: str) -> str:
 
 
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
-    """Every line given for one stimulus, typed; a line of another stimulus, or a quick kill whose auras and casters do
-    not pair up, is malformed."""
+    """Every line of one name, typed; a line of another stimulus, or a quick kill whose auras and casters do not pair
+    up, is malformed."""
+    writer = WRITTEN_BY.get(name, name)
     try:
         out = []
-        for fields in g.raw(stimuli.get(name, []), STIM_TAG):
-            if fields.get("name") != name:
+        for fields in g.raw(stimuli.get(writer, []), STIM_TAG):
+            if WRITTEN_BY.get(fields.get("name"), fields.get("name")) != writer:
                 raise Malformed(f"stimulus {name}: a line of another stimulus")
+            if fields["name"] != name:
+                continue
             row = g.typed(fields, stim_schema(name, fields), f"stimulus {name}", BOSSES)
             if name == "quickkill" and len(row["auras_left"]) != len(row["casters"]):
                 raise Malformed("stimulus quickkill: auras and casters unpaired")
             out.append(row)
     except Malformed as e:
         return None, str(e)
-    return (out, "") if out else (None, f"no {name} stimulus{_ended(stimuli, name)}")
+    return (out, "") if out else (None, f"no {name} stimulus{_ended(stimuli, writer)}")
 
 
 def _each(rows: list[dict] | None, why: str, ok, label: str):
@@ -259,6 +270,22 @@ def _s7(stimuli: dict) -> Gate:
                               f"{r['blows_landed']} blows landed in {r['since_blow_ms'] or 0} ms" for r in mine)
         parts.append((verdict, detail))
     return g.gate("G7-S7", parts, fail_first=True)
+
+
+def _bounds_end(stimuli: dict) -> Gate:
+    """G7's S5 (A30): the first Bounds makes one figment for each living member, holds while one of them lives, ends by
+    the last one's death and with it, and he fights a member again. A time that is missing was never reached, and
+    fails."""
+    def ok(r):
+        return (r["figments_made"] == r["living"] and r["held"] == 1 and r["reason"] == "figments"
+                and r["back_ms"] is not None and r["back_ms"] <= BOUNDS_BACK_MS
+                and r["fights_ms"] is not None and r["fights_ms"] <= BOUNDS_FIGHT_MS)
+    rows, why = _stim(stimuli, "bounds")
+    verdict, detail = _each(rows, why, ok, "S5: one figment for each member, the Bounds held, ended by the last one's "
+                                           "death within 1 s, and he fought again within 10 s")
+    return g.gate("G7-S5", [(verdict, detail + "".join(
+        f"; {r['figments_made']} figments for {r['living']}, held {r['held']}, reason {r['reason']}, "
+        f"back {r['back_ms']} ms, fighting {r['fights_ms']} ms" for r in rows or ()))])
 
 
 def _registered(rows: list[dict] | None, why: str):
@@ -361,7 +388,7 @@ def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None =
     verdict without a line, how that stimulus ended."""
     stimuli = {**stimuli, ENDED: ended or {}}
     return [
-        _s7(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
+        _s7(stimuli), _bounds_end(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
         _restart(stimuli, "C1-S2", lambda r: r["twin_open"] == 1 and r["exits_open"] == 1,
                  "every door open after the restart"),
         _restart(stimuli, "C2-S2", lambda r: r["liu_ms"] <= LIU_SUMMON_MS, "Liu within 10 s of the 17th kill"),
@@ -419,7 +446,20 @@ GUARD_KILLS = ("no_kill", "no_breath")  # A10: no_killer is no I16 retry
 HIT_GROUPS = (("hydrolance", (106267, 106105, 106104)), ("wash_away", (106334,)), ("jade_fire", (107110,)),
               ("wither_will", (106736,)), ("sha_melee", (0,)))
 CORRUPTED_WATERS = 115167
-HIT_SPELLS = frozenset(s for _, ids in HIT_GROUPS for s in ids) | {CORRUPTED_WATERS}
+HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
+HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"tjs_encounter": "boss event ms", "dojo_tjs_fight": "boss pull result ms", "dojo_tjs_end": "boss result ms",
+         "tjs_engaged": "boss by entry", "tjs_credit_lost": "boss entry", "tjs_scroll_back": "path",
+         "dojo_tjs_hit": "spell src ms"}
+# The bosses' entries, and beside them the mobs that cannot be fought without their boss: Mari's waters, the suns,
+# Strife and Peril of Lorewalker's story, Yu'lon and the Jade Fire, the Sha's figments. A line with one of them tells
+# of him, and the Scroll comes back only after a wipe on Lorewalker.
+ENTRIES = {"mari": 56448, "lorewalker": 56843, "liu": 56732, "sha": 56439}
+MET = {entry: boss for boss, entry in ENTRIES.items()} | {
+    56511: "mari", **dict.fromkeys((56915, 59051, 59726), "lorewalker"),
+    **dict.fromkeys((56762, 56893), "liu"), 56792: "sha"}
+OWN_LINES = {"lorewalker": "tjs_scroll_back"}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
 
 EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")
@@ -512,6 +552,7 @@ class _Parsed:
     done: dict[str, dict] = field(default_factory=dict)
     engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
+    unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     pulls: dict[str, list[_Pull]] = field(default_factory=dict)
     kills: dict[str, dict] = field(default_factory=dict)
     fought: set[str] = field(default_factory=set)  # the bosses with a fight line: the observer saw a pull
@@ -521,6 +562,9 @@ class _Parsed:
     xp: list[dict] = field(default_factory=list)
     script_expiry: int = 0  # the script's bounds_end reason=expiry lines in the Sha's kill pull (A15, A20)
     mask_suspect: bool = False  # the done mask disagrees with the done lines, so it is no reading of its own
+    told: set[str] = field(default_factory=set)  # the bosses that any line tells of, torn or not
+    dead: set[str] = field(default_factory=set)  # those whose death one tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run, number: int = 0, forcing: bool = False) -> "_Parsed":
@@ -535,6 +579,10 @@ class _Parsed:
                 step()
             except Malformed as e:
                 p.bad[kind] = str(e)
+        p.unended = g.unended(run.lines, "tjs_encounter", "dojo_tjs_fight")
+        p.told = g.told(run.lines, "tjs", MET, HIT_SPELLS, OWN_LINES)
+        p.dead = g.dead(run.lines, "tjs", ENTRIES)
+        p.torn = g.torn(run.lines, "tjs", BOSSES, LINES)
         return p
 
     def _record(self):
@@ -751,12 +799,28 @@ def _reached(runs: list[_Parsed], *bosses: str):
 
 
 def _fought(p: _Parsed, *bosses: str) -> bool:
-    """Whether the run may have fought one of these bosses: an encounter line, a fight or end line, torn or not, its
-    mask or the fields of the last pull say so, or its encounter lines can't be read."""
-    return "encounter" in p.bad or any(
-        b in p.engaged or _m(p, "done_mask") >> BOSSES.index(b) & 1
-        or any(_m(p, k) is not None for k in LAST_PULL.get(b, ()))
-        or any(re.search(rf"dojo_tjs_(?:fight|end) .*\bboss={b}(?:\s|$)", x) for x in p.run.lines) for b in bosses)
+    """Whether the run may have fought one of these bosses: any line that names him or a mob of his, torn or not, a hit
+    of his, its mask or the fields of the last pull say so, or one of its lines that may tell so can't be read."""
+    return "encounter" in p.bad or p.torn or any(
+        b in p.engaged | p.told or _m(p, "done_mask") >> BOSSES.index(b) & 1
+        or any(_m(p, k) is not None for k in LAST_PULL.get(b, ())) for b in bosses)
+
+
+def _lost(p: _Parsed, boss: str) -> bool:
+    """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
+    anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
+    none of his kills."""
+    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged and _fought(p, boss))
+
+
+def _lost_note(lost: list[_Parsed], boss: str) -> str:
+    return "".join(f"; run {p.number}: {g.TORN if p.torn else f"{boss}'s encounter lines are lost"}" for p in lost)
+
+
+def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int, floor=lambda p: True):
+    """A bar over every kill of a boss; a kill at or above its floor alone can pass it (A14)."""
+    lost = [p for p in runs if _lost(p, boss)]
+    return _with(_floored_every(_killed(runs, boss), unread + len(lost), floor, ok, label), _lost_note(lost, boss))
 
 
 def _counted_any(p: _Parsed, names: tuple[str, ...]) -> bool:
@@ -960,7 +1024,6 @@ def _mechanics(stim: dict[str, Gate]):
 
         def unread_of(variant):
             return sum(1 for p in unread + apart if p.forced == variant)
-        suns_kills = [p for p in _forced(told, "suns") if "lorewalker" in p.done]
         note = _variant_note(apart)
         off = _forces(runs + unread)
 
@@ -971,9 +1034,9 @@ def _mechanics(stim: dict[str, Gate]):
         pairs = sum(_m(p, "hydro_pairs") for p in mari)
         again = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "burst_rearm")
         return [
-            g.every(mari, lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
-                    f"four waters, then Bubble Burst (cast again after a loss: {again}), in every Mari kill", u),
-            g.every(mari, lambda p: _m(p, "bubble_dmg") == 0, "no damage on Mari while bubbled", u),
+            _every_kill(runs, "mari", lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
+                        f"four waters, then Bubble Burst (cast again after a loss: {again}), in every Mari kill", u),
+            _every_kill(runs, "mari", lambda p: _m(p, "bubble_dmg") == 0, "no damage on Mari while bubbled", u),
             _row(runs, u, "mari", (
                 ("Hydrolance", _clause(_hydro_floor, lambda p: _m(p, "hydro_members_max") <= HYDRO_MEMBERS,
                                        "Hydrolance below its floor", valid=True)),
@@ -981,17 +1044,18 @@ def _mechanics(stim: dict[str, Gate]):
                                       lambda p: _m(p, "wash_hits_max") <= WASH_HITS, "Wash Away below its floor"))),
                  ROW_NEED, f"Hydrolance on at most {HYDRO_MEMBERS} members a volley (re-arms {rearms}, pairs {pairs})"
                  f" and nobody hit by Wash Away more than {WASH_HITS} times"),
-            per_variant(g.every(
-                suns_kills, lambda p: _m(p, "suns_dead") == SUNS and _m(p, "zao_corrupted") == 1,
+            per_variant(_every_kill(
+                _forced(told, "suns"), "lorewalker",
+                lambda p: _m(p, "suns_dead") == SUNS and _m(p, "zao_corrupted") == 1,
                 "five suns dead, then Zao corrupted, in every suns kill", unread_of("suns"))),
             per_variant(_floored_ratio(
                 _forced(told, "trial"), unread_of("trial") + _short(runs + unread, "trial"), "lorewalker",
                 lambda p: _m(p, "intensity_max_59051") >= 1 and _m(p, "intensity_max_59726") >= 1,
                 lambda p: _m(p, "ultimate_casts") <= 1, TRIAL_NEED,
                 "Ultimate Power at most once in the trial's kills")),
-            g.every(_killed(runs, "liu"),
-                    lambda p: lo_e <= _m(p, "essence_pct") <= hi_e and lo_y <= _m(p, "yulon_pct") <= hi_y,
-                    f"Jade Essence at {lo_e:g}-{hi_e:g}% and Yu'lon at {lo_y:g}-{hi_y:g}% in every Liu kill", u),
+            _every_kill(runs, "liu",
+                        lambda p: lo_e <= _m(p, "essence_pct") <= hi_e and lo_y <= _m(p, "yulon_pct") <= hi_y,
+                        f"Jade Essence at {lo_e:g}-{hi_e:g}% and Yu'lon at {lo_y:g}-{hi_y:g}% in every Liu kill", u),
             _floored_ratio(runs, u, "liu", lambda p: _m(p, "jade_fire_puddles") >= 1,
                            lambda p: _m(p, "jade_fire_streak_s_max") < STREAK_S, ROW_NEED,
                            f"nobody in Jade Fire {STREAK_S} s in a row"),
@@ -1004,6 +1068,7 @@ def _mechanics(stim: dict[str, Gate]):
                  "Nothingness dispelled"),
             _reached(runs, "mari", "lorewalker", "liu"),
             _part(stim["G7-S7"]),
+            _part(stim["G7-S5"]),
         ]
     return parts
 
@@ -1074,7 +1139,7 @@ def _suns(runs: list[_Parsed], unread: list[_Parsed]):
     five, a fail still fails and anything else is no data (A22 N3)."""
     told, apart = _told_apart(runs)
     off = _forces(runs + unread)
-    kills = [p for p in _forced(told, "suns") if "lorewalker" in p.done]
+    suns = _forced(told, "suns")
     blank = sum(1 for p in unread + apart if p.forced == "suns")
 
     def floor(p):
@@ -1083,9 +1148,9 @@ def _suns(runs: list[_Parsed], unread: list[_Parsed]):
     def ok(p):
         return (_m(p, "sun_ms_max") <= SUN_MS and _m(p, "sha_ms_max") <= HAUNTING_MS
                 and _m(p, "shas_released") == SUNS and _m(p, "shas_melee_hit") == _m(p, "shas_released"))
-    misses = sum(1 for p in kills if _reading(p, floor, ok) is False)
-    verdict, detail = _floored_every(kills, blank, floor, ok, "every sun dead within 60 s and five Haunting Shas, each "
-                                     "dead within 30 s with a melee hit, in suns kills")
+    misses = sum(1 for p in _killed(suns, "lorewalker") if _reading(p, floor, ok) is False)
+    verdict, detail = _every_kill(suns, "lorewalker", ok, "every sun dead within 60 s and five Haunting Shas, each "
+                                  "dead within 30 s with a melee hit, in suns kills", blank, floor)
     if misses >= L2_AT:
         detail += f"; {misses} misses: L1 out, build L2"
     return [_with(_counted((verdict, detail), off), _variant_note(apart)), _reached(runs, "lorewalker")]
@@ -1117,6 +1182,9 @@ def _doors(stim: dict[str, Gate]):
         def both(p):
             return _m(p, "done_mask") & MARI_AND_LOREWALKER == MARI_AND_LOREWALKER
 
+        def lost(p):
+            return _lost(p, "mari") or _lost(p, "lorewalker")
+
         def twin(p):
             return (_m(p, "twin_opened") == 1 and _m(p, "twin_after_ms") <= DOOR_MS and _m(p, "exits_opened") == 1
                     and _m(p, "exits_after_ms") <= DOOR_MS and _m(p, "doors_early") == 0)
@@ -1126,13 +1194,17 @@ def _doors(stim: dict[str, Gate]):
                         ((lambda p: unsampled(p, "mari") and "mari" in p.engaged,
                           "door 213545 never loaded in Mari's fight"),
                          (lambda p: unsampled(p, "mari") and "mari" not in p.engaged,
-                          "no Mari pull, though she, the courtyard or a later boss was reached")),
+                          "no Mari pull, though she, the courtyard or a later boss may have been reached")),
                         lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights"),
             # An early opening is a known fail even without both DONEs (A19 M10, A20).
             _every_read(runs, u, (lambda p: not both(p) and not _m(p, "doors_early") and not _fought(p, "liu", "sha")
-                                  and not _counted_any(p, BEHIND_DOORS), "Mari and Lorewalker not both done"),
-                        ((lambda p: not both(p) and not _m(p, "doors_early"),
-                          "Mari and Lorewalker not both done, though the courtyard or a later boss was reached"),),
+                                  and not _counted_any(p, BEHIND_DOORS) and not lost(p),
+                                  "Mari and Lorewalker not both done"),
+                        ((lambda p: not both(p) and not _m(p, "doors_early") and not lost(p),
+                          "Mari and Lorewalker not both done, though the courtyard or a later boss may have been "
+                          "reached"),
+                         (lambda p: not both(p) and not _m(p, "doors_early") and lost(p),
+                          "Mari and Lorewalker not both done, though the encounter lines of one may be lost")),
                         twin,
                         "door 213544 and both exits open within 2 s of the second DONE, none before it"),
             _every_read(runs, u, (lambda p: unsampled(p, "sha") and not _fought(p, "sha")
@@ -1170,23 +1242,23 @@ def _credit(runs: list[_Parsed], unread: list[_Parsed]):
         holder = (_m(p, "lore_holder") == ZAO if p.forced == "suns"
                   else _m(p, "lore_holder") in TRIAL_FOES and _m(p, "first_loot_empty") == 1)
         return _m(p, "lore_credit") == 1 and _m(p, "lore_loot") == 1 and holder
-    return [g.every(_killed(runs, "mari"), lambda p: _m(p, "mari_loot") == 1 and _m(p, "mari_credit") == 1,
-                    "Mari's loot and credit in every kill", u),
-            _with(_counted(g.every(_killed(told, "lorewalker"), lore, "Lorewalker's credit, its holder's loot and the "
-                                   "trial's empty first list in every kill", u + len(apart)), off),
+    return [_every_kill(runs, "mari", lambda p: _m(p, "mari_loot") == 1 and _m(p, "mari_credit") == 1,
+                        "Mari's loot and credit in every kill", u),
+            _with(_counted(_every_kill(told, "lorewalker", lore, "Lorewalker's credit, its holder's loot and the "
+                                       "trial's empty first list in every kill", u + len(apart)), off),
                   _variant_note(apart)),
-            g.every(_killed(runs, "liu"), lambda p: _m(p, "liu_loot") == 1 and _m(p, "liu_credit") == 1,
-                    "Liu's loot and credit in every kill", u),
+            _every_kill(runs, "liu", lambda p: _m(p, "liu_loot") == 1 and _m(p, "liu_credit") == 1,
+                        "Liu's loot and credit in every kill", u),
             _reached(runs, "mari", "lorewalker", "liu")]
 
 
 def _figment_count(stim: dict[str, Gate]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         # No line tells a stunned member's figment apart: only mod-leeroy's TjsScripts_FigmentSummonIsTriggered does.
-        return [_with(_floored_every(_killed(runs, "sha"), len(unread), lambda p: _m(p, "bounds_casts") >= 1,
-                                     lambda p: _m(p, "figments_wrong") == 0
-                                     and _m(p, "figments_made") == _m(p, "figments_expected"),
-                                     "one figment per living member at each Bounds, in every Sha kill"),
+        return [_with(_every_kill(runs, "sha", lambda p: _m(p, "figments_wrong") == 0
+                                  and _m(p, "figments_made") == _m(p, "figments_expected"),
+                                  "one figment per living member at each Bounds, in every Sha kill", len(unread),
+                                  lambda p: _m(p, "bounds_casts") >= 1),
                       "; a stunned member's figment: nothing to check in a run"), _reached(runs, "sha"),
                 _part(stim["C4-S5"])]
     return parts
@@ -1245,7 +1317,11 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
     mari = [p for p in killed if _m(p, "waters") >= 4]
     short = [f"run {p.number}: Mari killed with {_m(p, 'waters')} waters, no reading" for p in killed
              if _m(p, "waters") < 4]
-    opened = [(p, *_mari_open(p)) for p in runs]
+    def known(p, boss, got, why):  # a run outside the bar that lost the boss's lines is unread
+        lines = g.TORN if p.torn else f"{boss}'s encounter lines are lost"
+        return (None, f"run {p.number}: {lines}, no reading") if (
+            got in ("out", "gone") and _lost(p, boss)) else (got, why)
+    opened = [(p, *known(p, "mari", *_mari_open(p))) for p in runs]
     stuck = [p for p, got, _ in opened if got is False]
     blank = [why for _, got, why in opened if got is None]
     gone = [why for _, got, why in opened if got == "gone"]
@@ -1254,7 +1330,7 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
                         and _m(p, "burst_end_to_bubble_gone_ms") <= BUBBLE_GONE_MS,
                         "Bubble Burst within 7 s of the fourth water, the bubble gone 2 s after it, in every Mari pull "
                         "that reached the fourth water", u + len(short) + len(blank))
-    guards = {id(p): _liu_guard(p) for p in runs}
+    guards = {id(p): known(p, "liu", *_liu_guard(p)) for p in runs}
     liu = [p for p in runs if guards[id(p)][0] is True or guards[id(p)][0] is False]
     closed = [guards[id(p)][1] for p in runs if guards[id(p)][0] is None]
     return [
@@ -1311,7 +1387,8 @@ def _touch(stim: dict[str, Gate]):
                                          lambda p: _m(p, "touch_holders_max") <= 1
                                          and (_m(p, "touch_applications") == 0 or _m(p, "touch_holders_max") == 1),
                                          "one Touch of Nothingness holder at a time, in every run's Sha pulls")
-        detail += "".join(f"; run {p.number}: the Sha's encounter lines are lost" for p in lost)
+        detail += "".join(f"; run {p.number}: " + (g.TORN if p.torn else "the Sha's encounter lines are lost")
+                          for p in lost)
         detail += f"; Nothingness {hits / pulses:.2f} hits a pulse" if pulses else "; no Nothingness pulse"
         return [(verdict, detail), (True if len(pulls) >= REACHED_NEED else None,
                                     f"the Sha pulled in {len(pulls)} of {SET_86} (needs {REACHED_NEED})"),

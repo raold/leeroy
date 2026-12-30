@@ -1,12 +1,12 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "TrainingTap.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyDummyDamage.h"
 #include "LeeroyModule.h"
 #include "LeeroyTrainingProtocol.h"
 #include "LeeroyTrainingSlot.h"
 #include "LeeroyTrainingTags.h"
 #include "AiFactory.h"
-#include "Config.h"
 #include "Creature.h"
 #include "InstanceScript.h"
 #include "Log.h"
@@ -290,8 +290,8 @@ bool TrainingTap::TakeTrainingTurnedOff() { return _impl->turnedOff.exchange(fal
 
 void TrainingTap::LoadConfig()
 {
-    bool telemetry = sConfigMgr->GetOption<bool>("Leeroy.Telemetry.Enable", true);
-    bool training = sConfigMgr->GetOption<bool>("Leeroy.Training.Enable", true);
+    bool telemetry = FeatureOn("Leeroy.Telemetry.Enable", true);
+    bool training = FeatureOn("Leeroy.Training.Enable", true);
     bool oldTelemetry = _impl->telemetry.exchange(telemetry);
     bool oldTraining = _impl->training.exchange(training);
     if (oldTraining && !training)

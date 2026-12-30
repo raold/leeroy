@@ -15,6 +15,8 @@ pass. Verdicts carry ids and counts only, never a log line's text or a raw value
 
 from __future__ import annotations
 
+import collections
+import math
 import re
 import statistics
 from dataclasses import dataclass
@@ -24,6 +26,11 @@ COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
 RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
 NUMBER = re.compile(r"\b\d+\b")
 WORLD_READY = re.compile(r"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
+# The fields of the dungeons' own lines that hold a creature's entry, and where it stands in them. Every other field
+# holds a name, a guid, a spell, a time or a count: tests/test_judge_traces.py has each one sorted.
+MOB_FIELDS = {**dict.fromkeys(("entry", "killer", "src"), r"^(\d+)"), "casters": r"(?:^|,)(\d+)",
+              "taken5": r"(?:^|,)(\d+)(?=/|$)", "trash": r"(?:^|,)(\d+)(?=:|$)", "zealots": r"(?:^|;)\d+/(\d+)(?=/|$)",
+              "m": r"(?:^|;)\d+/\w+(?:/[^/;]*){4}/[01]/(\d+)(?=;|$)"}  # dojo_brc_state's members, the mob each is on
 
 
 def map_line(map_id: int) -> re.Pattern:
@@ -182,11 +189,11 @@ def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
 
 
-def set_gate(name: str, runs: list, size: int, kinds: tuple[str, ...], parts_of) -> Gate:
+def set_gate(name: str, runs: list, size: int, kinds: tuple[str, ...], parts_of, fail_first: bool = False) -> Gate:
     why = problem(runs, size, kinds)
     if why:
         return Gate(name, "no data", why)
-    return gate(name, parts_of(runs))
+    return gate(name, parts_of(runs), fail_first)
 
 
 def load(boot: Boot | tuple[Boot, ...] | None, ids: LoadIds, counts: dict[str, int] | None, map_id: int,
@@ -273,18 +280,138 @@ def fight_length(runs: list, bosses: tuple[str, ...], windows_ms: dict[str, tupl
     return parts
 
 
+def unended(lines, encounter: str, fight: str) -> set[str]:
+    """The bosses with a pull whose end the script's encounter lines do not tell: an engage that neither a wipe nor a
+    done follows, or a wipe or kill of which only the observer's fight lines tell. A run stopped inside a fight has one
+    too. A line that cannot be read tells nothing here; its own kind's parser judges it."""
+    def told(tag, name):
+        for line in lines:
+            try:
+                yield from ((r["boss"], r[name]) for r in raw([line], tag) if "boss" in r and name in r)
+            except Malformed:
+                continue
+
+    lost, inside, ends = set(), set(), collections.Counter()
+    for boss, event in told(encounter, "event"):
+        if event == "engage":
+            lost |= {boss} & inside
+            inside.add(boss)
+        elif event in ("wipe", "done"):
+            inside.discard(boss)
+            ends[boss, event] += 1
+    seen = collections.Counter((boss, {"kill": "done"}.get(result, result)) for boss, result in told(fight, "result"))
+    return lost | inside | {boss for boss, event in seen - ends}
+
+
+def _start(dungeon: str) -> str:
+    """How a dungeon's own line begins, with its `dojo_` or without. Blackrock's is read with other text glued to its
+    front too, as a torn log has it; `sc_` and `vp_` also end other words."""
+    return "brc_" if dungeon == "brc" else rf"(?<![a-zA-Z0-9-]){dungeon}_"
+
+
+def told(lines, dungeon: str, met: dict[int, str], spells=None, own=None) -> set[str]:
+    """What a dungeon's own lines tell of, torn or not: a boss by his name, a boss or a step by the entry of a mob
+    (`met`), whoever's pull the line is of, by the spell of a hit (`spells`) or by a line of his alone (`own`). An entry
+    counts as long as it can still be read."""
+    tag, found = re.compile(rf"{_start(dungeon)}\w+"), set()
+    own = {what: re.compile(rf"(?:{line})(?:\s|$)") for what, line in (own or {}).items()}
+    for line in lines:
+        if not (at := tag.search(line)):
+            continue
+        for key, value in FIELD.findall(line, at.end()):
+            if key == "boss":
+                found.add(value)
+            elif key in MOB_FIELDS:
+                found |= {met[int(n)] for n in re.findall(MOB_FIELDS[key], value) if int(n) in met}
+            elif key == "spell" and spells and at[0].endswith("_hit") and COUNT.fullmatch(value):
+                found |= {spells[int(value)]} if int(value) in spells else set()
+        found |= {what for what, line_of in own.items() if line_of.search(line)}
+    return found
+
+
+def dead(lines, dungeon: str, entries: dict[str, int], own=None, at_kill=None) -> set[str]:
+    """The bosses whose death a dungeon's own lines tell of, torn or not: a pull's result (`own`: his lines that have
+    one and don't name him), a line that stands at his kill alone (`at_kill`), his loot or credit, a mob of his back
+    after it, or his body by its entry."""
+    found = set()
+    for boss, entry in entries.items():
+        alone = f"{at_kill[boss]}(?:\\s|$)|" if boss in (at_kill or {}) else ""
+        line = re.compile(rf"{_start(dungeon)}(?:{alone}\w+ .*\bboss={boss} .*\bresult=kill(?:\s|$)|"
+                          rf"(?:{(own or {}).get(boss, boss)}) .*\bresult=kill(?:\s|$)|"
+                          rf"(?:loot|back|credit_lost) .*\bboss={boss}(?:\s|$)|"
+                          rf"(?:gold|trash .*\bevent=died) .*\bentry={entry}(?!\d))")
+        if any(line.search(x) for x in lines):
+            found.add(boss)
+    return found
+
+
+# What a field can hold that says how far a run got: a list has a digit in it, unless it is empty (`none`), and each of
+# dojo_brc_state's members ends in what it is on, so that a cut one shows. A boss's name stands beside them, and every
+# other field that a line always has holds something.
+_MEMBER = r"\d+/[thd](?:/[^/;]+){5}/(?:none|boss|chain|trash|\d{5,})"
+CAN_HOLD = {**dict.fromkeys(("dead", "entry", "post", "pull", "spell", "src", "stacks", "to"), COUNT.pattern),
+            **dict.fromkeys(("taken5", "trash"), r"none|\w.*\d.*"), "killer": r"none|env|player|\d+",
+            "m": f"none|{_MEMBER}(?:;{_MEMBER})*",
+            "event": "join|died|left|engage|wipe|done|beaten|bounds_end|breath_retry|hydro_rearm|burst_rearm",
+            "result": "kill|wipe|reset|lost|unknown"}
+TORN = "a line of its log can't be read"
+
+
+def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) -> bool:
+    """Whether a run has a line that may have told how far it got and can't be read. `holds` has the names of the lines
+    that tell so, each with the fields that say it and the one right behind them, without which the line was cut there.
+    Such a line has other text glued to its front, inside its name or right behind it, lacks its head or one of these
+    fields, or has something in one that never stands there, as a boss that the dungeon doesn't know. A boss whose name
+    no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run out (PM,
+    2026-12-30)."""
+    can = {**CAN_HOLD, "boss": "|".join((*bosses, "none")), "from": rf"\d+|{dungeon}-(?:{'|'.join(bosses)})"}
+    own = re.compile(rf"(?:dojo_)?(?:{'|'.join({name.removeprefix('dojo_') for name in holds})})(?!\w)")
+    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|"  # inside its name, where no field stands yet
+                     rf"{_start(dungeon)}[a-z0-9_]*[^a-z0-9_\s]")  # or where other text follows
+    him = re.compile(rf"\bboss=(?:{'|'.join(bosses)})\b")
+    ours = re.compile(rf"{_start(dungeon)}\w+ .*\bboss=")
+    for line in lines:
+        head = re.match(r"(\w*)\s?\b\w+=", line)  # what is left of its name, if only the field that it begins with
+        if cut.search(line) or him.search(line) and not ours.search(line):
+            return True
+        if head and head[1] not in holds and any(name.endswith(head[1]) for name in holds):
+            return True
+        for at in own.finditer(line):
+            if at[0] not in holds or at.start() and not line[at.start() - 1].isspace():
+                return True
+            fields = FIELD.findall(line, at.end())
+            for name in holds[at[0]].split():
+                got = [value for key, value in fields if key == name]
+                if not got or not all(re.fullmatch(can.get(name, r"\S+"), value) for value in got):
+                    return True
+    return False
+
+
 def deaths(runs: list, bosses: tuple[str, ...]):
+    """G5. A run with an unended pull of a boss may hold one more wipe or kill of them than its lines tell: neither
+    bar passes that such a run could still fail. What the lines do tell can always fail one."""
     cleared = [p.deaths for p in runs if p.cleared()]
     parts = [(statistics.median(cleared) <= 2, f"median deaths a clear {statistics.median(cleared):g} (max 2)")
              if cleared else (None, "deaths a clear: no cleared run")]
     for boss in bosses:
         kill_deaths = [p.done[boss]["deaths"] for p in runs if boss in p.done]
-        parts.append((statistics.median(kill_deaths) <= 1,
-                      f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)")
-                     if kill_deaths else (None, f"{boss}: no kills"))
-        wipes = sum(1 for p in runs if boss in p.wiped)
-        parts.append((wipes <= 2, f"{boss} wiped in {wipes}/{len(runs)} runs (max 2)"))
+        lost = [p for p in runs if boss in p.unended]
+        if kill_deaths:
+            ok, hidden = statistics.median(kill_deaths) <= 1, sum(1 for p in lost if boss not in p.done)
+            if ok and statistics.median(kill_deaths + [math.inf] * hidden) > 1:
+                ok = None
+            parts.append((ok, f"{boss} kill-pull deaths median {statistics.median(kill_deaths):g} (max 1)"
+                              + _lost_ends(hidden)))
+        else:
+            parts.append((None, f"{boss}: no kills"))
+        wipes, hidden = sum(1 for p in runs if boss in p.wiped), sum(1 for p in lost if boss not in p.wiped)
+        parts.append((False if wipes > 2 else None if wipes + hidden > 2 else True,
+                      f"{boss} wiped in {wipes}/{len(runs)} runs (max 2)" + _lost_ends(hidden)))
     return parts
+
+
+def _lost_ends(count: int) -> str:
+    return f", {count} with a pull whose end is lost" if count else ""
 
 
 def not_trivial(runs: list, bosses: tuple[str, ...], need: int):

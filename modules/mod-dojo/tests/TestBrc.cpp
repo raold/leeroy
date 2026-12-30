@@ -1189,11 +1189,11 @@ DOJO_TEST(BrcRomoggLinesFormat)
     CHECK_EQ(FormatRomogg({ 77, 2, false, 41057, true, 3, 1, 2, 1, 2, 1, 5, 3, 1, 2 }),
              std::string("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh helpers=3 helpers_fighting=1 "
                          "chains=2 chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=5 chain_bots=3 run_bots=1 "
-                         "stuck_bots=2"));
+                         "stuck_bots=2 danger_yd=13"));
     CHECK_EQ(FormatRomogg({ 77, 1, true, 5, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }),
              std::string("dojo_brc_romogg instance=77 pull=1 result=kill ms=5 clock=tick helpers=0 helpers_fighting=0 "
                          "chains=0 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
-                         "stuck_bots=0"));
+                         "stuck_bots=0 danger_yd=13"));
     // Round 1's fields follow dmg_h: end_cause is killed at a death whatever the channel said, the channel's cause at
     // its end, and other at the pull's; a reading never taken and a role that never hit it are -1.
     CHECK_EQ(FormatChain({ 77, 1, 2, 30500, 39000, ChainEnd::Death, ChainAnchor::Aura, 3, 2, true, false, 120000, 9000,
@@ -1234,7 +1234,7 @@ DOJO_TEST(BrcRomoggLinesFormat)
              std::string("channel_end"));
     CHECK_EQ(FormatSkull({ 77, 1, 2, 68000, 1, 5, 4, 3, 5 }),
              std::string("dojo_brc_skull instance=77 pull=1 cast=2 at_ms=68000 chains_up=1 alive=5 in_reach=4 "
-                         "rooted_in_reach=3 in_danger=5"));
+                         "rooted_in_reach=3 in_danger=5 danger_yd=13"));
     CHECK_EQ(FormatSkullHit({ 77, 1, 2, 1001, Role::Tank, 3.456, true, Plan::Go, 60000, 30000, 45000 }),
              std::string("dojo_brc_skull_hit instance=77 pull=1 cast=2 player=1001 role=t yd=3.46 rooted=1 plan=go "
                          "raw_dmg=60000 hp=30000 max_hp=45000 free_ms=-1 yd_at_free=-1"));
@@ -1292,7 +1292,7 @@ DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
     run.ChainUp(C1, 33000, 3, false);  // the scan's later sighting changes nothing
     std::vector<std::string> lines = run.SkullcrackerBegins(1, 5, 4, 3, 5, 33600);
     CHECK(lines == std::vector<std::string>{ "dojo_brc_skull instance=77 pull=1 cast=1 at_ms=33000 chains_up=1 alive=5 "
-                                             "in_reach=4 rooted_in_reach=3 in_danger=5" });
+                                             "in_reach=4 rooted_in_reach=3 in_danger=5 danger_yd=13" });
     run.PlanChanged(P1, PlanSkull, Plan::Stay, Plan::Stuck, 34000);
     run.PlanChanged(P2, PlanSkull, Plan::Stay, Plan::Go, 34000);
     run.PlanChanged(P2, PlanSkull, Plan::Go, Plan::Stay, 36000);
@@ -1333,14 +1333,14 @@ DOJO_TEST(BrcRunWritesARomoggLineAtEveryPullEndWipesIncluded)
     CHECK_EQ(lines.size() > 3 ? lines[3] : std::string(),
              std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=75000 clock=cfh helpers=3 helpers_fighting=1 "
                          "chains=2 chains_killed=1 skull_begun=2 skull_landed=1 skull_hits=2 chain_bots=1 run_bots=1 "
-                         "stuck_bots=1"));
+                         "stuck_bots=1 danger_yd=13"));
 
     // The next pull starts afresh, its clock at the tick when no Call for Help came.
     lines = Pull(run, Boss::Romogg, 90000, 130000, Done);
     CHECK_EQ(lines.size() > 1 ? lines[1] : std::string(),
              std::string("dojo_brc_romogg instance=77 pull=2 result=kill ms=40000 clock=tick helpers=0 helpers_fighting=0 "
                          "chains=0 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
-                         "stuck_bots=0"));
+                         "stuck_bots=0 danger_yd=13"));
     std::map<std::string, std::string> const mech = Closed(run);
     CHECK_EQ(mech.at("skull_hits"), std::string("2"));  // the mech's own counters are unchanged
     CHECK_EQ(mech.at("chain_up"), std::string("0"));
@@ -1364,7 +1364,7 @@ DOJO_TEST(BrcRunWritesTheRomoggLinesOfAPullLostAtCloseBeforeTheMechLine)
     CHECK_EQ(lines.size() == 6 ? lines[2] : std::string(),
              std::string("dojo_brc_romogg instance=77 pull=1 result=wipe ms=39000 clock=tick helpers=0 helpers_fighting=0 "
                          "chains=1 chains_killed=0 skull_begun=0 skull_landed=0 skull_hits=0 chain_bots=0 run_bots=0 "
-                         "stuck_bots=0"));
+                         "stuck_bots=0 danger_yd=13"));
     CHECK_EQ(lines.size() == 6 ? lines[3] : std::string(),
              std::string("dojo_brc_spill instance=77 pull=1 chain=1 ms=9000 total=0 early=0 pets=0 by=none"));
     CHECK(lines.size() == 6 && lines[5].rfind("dojo_brc_mech instance=77 ", 0) == 0);
@@ -2282,6 +2282,41 @@ DOJO_TEST(BrcEndLineTellsAWipeFromAResetAndALostPull)
     run.See(Boss::Corla, Now(77.0), 7000);
     CHECK_EQ(LineOf(run.Close(8000), "dojo_brc_end"),  // the party left mid-fight; the last pull's readings are gone
              std::string("dojo_brc_end instance=77 pull=2 boss=corla result=lost ms=2000 boss_pct=77.00 alive=0 raz=0"));
+}
+
+DOJO_TEST(BrcEndLineEndsAPullOnceTheWholePartyIsDead)
+{
+    auto const seen = [](Run& run) {
+        run.Tick(Quiet(), 0, false, 0);
+        run.Tick(With(Boss::Corla, InProgress), 0, false, 1000);
+        auto const see = [&run](double pct, bool one, bool two, uint64_t ms) {
+            PullNow now = Now(pct);
+            now.members = { Member(P1, one), Member(P2, two) };
+            run.See(Boss::Corla, now, ms);
+        };
+        see(60.0, true, false, 5000);
+        see(41.5, false, false, 9000);
+        see(55.0, false, false, 10000);  // the first reading that found them all dead stands
+        see(100.0, true, true, 23000);   // raised where they lay, the encounter still on
+    };
+    Run left(Instance);
+    seen(left);
+    std::vector<std::string> const lines = left.Close(24000);
+    CHECK_EQ(LineOf(lines, "dojo_brc_end"),
+             std::string("dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=8000 "
+                         "boss_pct=41.50 alive=0 raz=0"));
+    CHECK_EQ(LineOf(lines, "dojo_brc_fight"),  // the judge's line stays the whole pull's
+             std::string("dojo_brc_fight boss=corla pull=1 result=wipe ms=23000 tank_loss_pct_s=0.00"));
+    Run ended(Instance);  // the encounter ended itself: still a wipe, at its own time
+    seen(ended);
+    CHECK_EQ(LineOf(ended.Tick(With(Boss::Corla, Fail), 0, false, 24000), "dojo_brc_end"),
+             std::string("dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=23000 "
+                         "boss_pct=41.50 alive=0 raz=0"));
+    Run won(Instance);
+    seen(won);
+    CHECK_EQ(LineOf(won.Tick(With(Boss::Corla, Done), 0, false, 24000), "dojo_brc_end"),
+             std::string("dojo_brc_end instance=77 pull=1 boss=corla result=kill ms=23000 "
+                         "boss_pct=100.00 alive=2 raz=0"));
 }
 
 namespace

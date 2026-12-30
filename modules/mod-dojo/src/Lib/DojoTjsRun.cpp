@@ -12,6 +12,9 @@ namespace
 {
 namespace Enc = Dungeon::Encounter;
 
+// A Bounds without its aura this long after its cast isn't on its way any more: the aura follows in his next update.
+constexpr uint64_t LostBoundsMs = 2000;
+
 std::size_t Index(Boss boss)
 {
     return static_cast<std::size_t>(boss);
@@ -131,13 +134,6 @@ void Run::Engage(Boss boss, uint64_t nowMs)
     open[Index(boss)] = true;
     counts[Index(boss)] = PullCounts{};
     counts[Index(boss)].engaged = nowMs;
-}
-
-void Run::CloseWave(PullCounts& c)
-{
-    if (c.wave && c.wave->second != c.wave->first)
-        ++c.figmentsWrong;
-    c.wave.reset();
 }
 
 void Run::FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs)
@@ -300,18 +296,32 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
         }
         case Boss::Sha:
         {
-            CloseWave(c);
             if (!kill)
                 break;
+            uint32_t expected = 0, made = c.strayFigments, wrong = 0;
+            for (PullCounts::Wave const& wave : c.waves)
+            {
+                if (!wave.up)
+                {
+                    // Cut by his own death: no Bounds. He fought on without it: one was lost, and its figments say so.
+                    if (closeMs > wave.at + LostBoundsMs)
+                        made += wave.made;
+                    continue;
+                }
+                expected += wave.living;
+                made += wave.made;
+                if (wave.made != wave.living)
+                    ++wrong;
+            }
             mech.Set(MechId::BoundsCasts, c.bounds);
             mech.Set(MechId::BoundsByFigments, c.boundsByFigments);
             mech.Set(MechId::BoundsExpired, c.boundsExpired);
             mech.Set(MechId::GatheringDoubtSeen, c.doubtSeen);
             mech.Set(MechId::ReleaseHeals, c.releaseHeals);
             mech.Set(MechId::TouchDispels, c.touchDispels);
-            mech.Set(MechId::FigmentsExpected, c.figmentsExpected);
-            mech.Set(MechId::FigmentsMade, c.figmentsMade);
-            mech.Set(MechId::FigmentsWrong, c.figmentsWrong);
+            mech.Set(MechId::FigmentsExpected, expected);
+            mech.Set(MechId::FigmentsMade, made);
+            mech.Set(MechId::FigmentsWrong, wrong);
             break;
         }
     }
@@ -341,6 +351,15 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
     lastStates = states;
     Read(sample, nowMs);
     return lines;
+}
+
+void Run::Baseline(std::array<uint8_t, BossCount> const& states)
+{
+    if (lastRead)
+        return;
+    watch.Start(states);
+    lastStates = states;
+    lastRead = openMs;
 }
 
 void Run::Read(Sample const& sample, uint64_t nowMs)
@@ -421,8 +440,13 @@ void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
         pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
 }
 
-void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
+void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living)
 {
+    if (casterEntry == Id::Sha && spell == Id::Bounds && Open(Boss::Sha))
+    {
+        Of(Boss::Sha).waves.push_back({ nowMs, living, 0, false });
+        return;
+    }
     if (casterEntry != Id::Mari || spell != Id::BubbleBurst || !Open(Boss::Mari))
         return;
     PullCounts& c = Of(Boss::Mari);
@@ -528,7 +552,7 @@ void Run::Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint6
         Of(Boss::Lorewalker).shasHit.insert(victim.guid);
 }
 
-void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t)
+void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint64_t)
 {
     if (spell == Id::Touch && who.IsPlayer())
     {
@@ -552,10 +576,9 @@ void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living,
     else if (spell == Id::Bounds && who.entry == Id::Sha && Open(Boss::Sha))
     {
         PullCounts& c = Of(Boss::Sha);
-        CloseWave(c);  // a wave's figments are those made before the next Bounds
         ++c.bounds;
-        c.figmentsExpected += living;
-        c.wave = std::make_pair(living, 0u);
+        if (!c.waves.empty())
+            c.waves.back().up = true;
     }
 }
 
@@ -607,9 +630,7 @@ void Run::Created(Who who, uint64_t nowMs)
             if (Open(Boss::Sha))
             {
                 PullCounts& c = Of(Boss::Sha);
-                ++c.figmentsMade;
-                if (c.wave)
-                    ++c.wave->second;
+                ++(c.waves.empty() ? c.strayFigments : c.waves.back().made);
             }
             break;
         default:

@@ -15,6 +15,7 @@ import sys
 import time
 
 PLAYERS = re.compile(r"Connected players:\s*(\d+)")
+ONLINE = "owner online"  # a player is there; any other reason is an answer the live realm did not give
 GUARD_RETRY_S = 60
 GUARD_WAIT_S = 15 * 60
 LIVE_WORLDSERVER = ("build", "bin", "RelWithDebInfo", "worldserver.exe")
@@ -94,7 +95,7 @@ def owner_offline(layout, log=print, label="A/B"):
         if players == 0:
             return None
         if players is not None:
-            return "owner online"
+            return ONLINE
         if _now() - started >= GUARD_WAIT_S:
             break
         log(f"{label}: the live realm gave no player count; asking again in {GUARD_RETRY_S} s")

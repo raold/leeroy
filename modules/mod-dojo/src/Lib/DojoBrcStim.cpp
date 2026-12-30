@@ -140,6 +140,22 @@ void PuppyWatch::SawBeauty(bool engaged)
         out = false;
 }
 
+PullMove NextPullMove(uint64_t ms, bool stepped, bool pressing)
+{
+    if (pressing)
+        return PullMove::Swing;
+    if (ms >= ForceAfterMs)
+        return PullMove::Press;
+    return ms >= StepAfterMs && !stepped ? PullMove::Step : PullMove::Wait;
+}
+
+std::string_view PullAnswer(bool engaged, bool stepped, bool pressed)
+{
+    if (!engaged)
+        return "none";
+    return pressed ? "press" : stepped ? "step" : "standing";
+}
+
 std::string_view PullFailure(Kind kind, bool wiped, bool engaged)
 {
     return kind == Kind::Wipe && !wiped && !engaged ? "first_pull_failed" : std::string_view();
@@ -160,6 +176,53 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
     if (answered)
         return {};
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
+}
+
+bool AttackableAtDeath(bool read, bool reading, bool now)
+{
+    return now && (!read || reading);
+}
+
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dungeon::FixtureDeath const& death)
+{
+    switch (kind)
+    {
+        case Kind::Wipe:
+        case Kind::Restart:
+            if (death.by == Brc::Id::Obsidius)
+                return DeathReads::Fought;
+            return tested && !attackable && death.by == Brc::Id::Warden ? DeathReads::Locked : DeathReads::Nothing;
+        case Kind::Puppy:
+            if (!tested)
+                return DeathReads::Nothing;
+            if (beautyIn || death.by == BeautyEntry)
+                return DeathReads::BeautyCame;
+            return death.by == Brc::Id::PupLucky ? DeathReads::Answered : DeathReads::Nothing;
+        default:
+            return DeathReads::Nothing;
+    }
+}
+
+bool TestBegun(Kind kind, bool wiped, uint32_t pulls)
+{
+    switch (kind)
+    {
+        case Kind::Wipe: return wiped;
+        case Kind::Restart: return true;
+        case Kind::Puppy: return pulls > 0;
+        default: return false;
+    }
+}
+
+bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive)
+{
+    return kind == Kind::Restart && (livingWardens > 0 || !obsidiusAlive);
+}
+
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool locked, std::string_view failure)
+{
+    bool const failSeen = kind == Kind::Puppy ? beautyIn : (kind == Kind::Wipe || kind == Kind::Restart) && locked;
+    return failSeen || FailureWritesLine(kind, tested, failure);
 }
 
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
