@@ -28,7 +28,7 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "e592bef526ad3a98c23bd8f6080b4c3e4a60fb71c715de3b0942b86b45b11b02",
+    "dojo/leeroy_dojo/realm/tott.py": "a6849cb6d7670ef398d15b7cdb3c7d7c8d6ad5e231fa6930236157320d0db875",
     "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "d9a7be0e780c1455c851933ace1336b360702a01f7f46185c6e5e3cb5b8a3c16",

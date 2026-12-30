@@ -164,9 +164,16 @@ DEVOUT_FOLLOWER = 42428  # the pack's before Azil, and her own summons
 FROM_SLABHIDE = frozenset((43214, 43159, 43242, 43357, 42188, 42189, 42333, 42355, 42499, DEVOUT_FOLLOWER))
 BEFORE_SLABHIDE = 5
 # What a run that ended before her intro may have written.
-EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_sc_(?:open|mech) .*|(?:sc_encounter|dojo_sc_(?:fight|loot|reentry)) "
-                         r"boss=corborus .*|dojo_sc_intro intro=corborus .*|dojo_sc_hit spell=81828 .*|"
-                         r"dojo_sc_door .*\bpull=0 state=open .*|dojo_sc_(?:gone|gold|m1) entry=(\d+) .*)$")
+EARLY_LINES = re.compile(
+    r"(?:^|\s)(?:dojo_sc_open instance=\d+|dojo_sc_mech instance=\d+ .*|"
+    r"sc_encounter boss=corborus event=\w+ ms=\d+ alive=\d+ deaths=\d+|"
+    r"dojo_sc_fight boss=corborus pull=\d+ result=\w+ ms=\d+ tank_loss_pct_s=[\d.]+|"
+    r"dojo_sc_loot boss=corborus items=[\d,]* credit=\d+|"
+    r"dojo_sc_reentry boss=corborus victim=\d+ role=\w+ hazard=\w+ out_ms=\d+ move=\w+|"
+    r"dojo_sc_intro intro=corborus step=\w+ ms=\d+ progress=\d+|"
+    r"dojo_sc_hit spell=81828 victim=\d+ role=\w+ src=\d+ ms=\d+ pct=[\d.]+ dist=[\d.]+|"
+    r"dojo_sc_door entry=\d+ guid=\d+ pull=0 state=open ms=na|dojo_sc_(?:gone|gold|m1) entry=(\d+) "
+    r"(?:guid=\d+ ms=-?\d+|summon=[01] copper=\d+ items=[\d,]*|ms=\d+))\s*$")
 EARLY_COUNTS = ("done_mask", "millhouse_gone_10s", "last_group_party_kills")
 
 # The span's boundaries: sets.py pairs each span with its dc record by instance, which the judge never reads

@@ -253,8 +253,9 @@ SENTRIES = 4
 STEPS_DONE = {"defense_used": 5, "sentry4_dead": 9}
 BEFORE_NAZJAR = 3
 # What a run that ended before Naz'jar may have written, and the counts that begin before her.
-EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_tott_(?:open|mech) .*|tott_progress from=(?:0 to=1|1 to=2)|"
-                         r"dojo_tott_trash .*\bentry=(\d+)(?:\s.*)?)\s*$")
+EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_tott_open instance=\d+|dojo_tott_mech instance=\d+ .*|"
+                         r"tott_progress from=(?:0 to=1|1 to=2)|"
+                         r"dojo_tott_trash instance=\d+ event=\w+ entry=(\d+) spawn=\d+ ms=\d+)\s*$")
 WHOLE_WAY = ("door1_samples", "door1_shut", "corruptions_before_max", "stall_samples")
 ENSLAVE = {"player": "count", "hp": "rate"}
 PARTY_ENSLAVE = {"player": "count", "free_min": "count", "looks": "count", "on": "count", "of": "count"}

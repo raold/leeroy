@@ -132,8 +132,10 @@ COUNTED = {"corla": ("zealots_evolved", "mind_controlled", "dark_command_interru
 PLAN_COUNTERS = ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans")
 # What a run that ended before Rom'ogg may have written beside its pools and its mech line: the flat amounts of the
 # trash before him and a death outside of any pull. And the counts that begin before him.
-EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_brc_(?:pool|mech) .*|dojo_brc_flat spell=(?:76478|76512|77568) amount=-?\d+|"
-                         r"dojo_brc_death instance=\d+ pull=0 boss=none .*\bkiller=(\w+) .*\balive=\d)\s*$")
+EARLY_LINES = re.compile(r"(?:^|\s)(?:dojo_brc_(?:pool (?:instance=\d+ )?pool=|mech (?:instance=\d+ )?chain_up=).*|"
+                         r"dojo_brc_flat spell=(?:76478|76512|77568) amount=-?\d+|dojo_brc_death instance=\d+ pull=0 "
+                         r"boss=none at_ms=-?\d+ player=\d+ role=[tdh] killer=(\w+) blow=[a-z]+(?::\d+)? blow_dmg=\d+ "
+                         r"overkill=\d+ taken5=\S+ heal5=\d+ alive=\d)\s*$")
 WHOLE_WAY = ("raz_stall_near", "raz_near_samples", "stall_samples")
 SHARED = "a second instance was open, so its plan counters cannot tell how far it got"
 # The lines of one boss's pulls that don't name him: Gravity Strike (76561) is Corla's, and so are the Dark Commands in
