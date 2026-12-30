@@ -449,6 +449,11 @@ std::string FormatUnbeamed(UnbeamedLine const& line)
            " ended=" + Ends[static_cast<std::size_t>(line.ended)];
 }
 
+std::string FormatRoar(RoarLine const& /*line*/)
+{
+    return "";
+}
+
 std::string FormatTrash(TrashLine const& line)
 {
     static constexpr std::array<char const*, 4> Reasons = { "fighting", "call_for_help", "hit", "unknown" };
@@ -976,6 +981,11 @@ void Run::MemberAura(uint32_t spell, Role role, uint32_t stacks)
         his.veilMax[RoleSlot(role)] = std::max(his.veilMax[RoleSlot(role)], stacks);
         ++his.shadowMelee;
     }
+}
+
+std::vector<std::string> Run::Roared(std::vector<RoarMember> const& /*members*/, uint64_t /*nowMs*/)
+{
+    return { "" };
 }
 
 void Run::ShadowStruck(uint64_t attacker, uint64_t shadow, Role role, uint64_t nowMs)
