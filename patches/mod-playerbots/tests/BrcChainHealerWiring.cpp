@@ -340,6 +340,7 @@ public:
     virtual void OnDamage(Unit* /*attacker*/, Unit* /*victim*/, uint32& /*damage*/) {}
     std::vector<uint16> asked;
 };
+#include "BrcChainHealerBlow.inc"
 #include "BrcChainHealerSpellListener.inc"
 ;
 #include "BrcChainHealerDamageListener.inc"

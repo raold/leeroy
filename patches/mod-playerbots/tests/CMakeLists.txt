@@ -236,6 +236,10 @@ extract_method("${brc_chain_healer}" "class BrcChainHealerSpellListenerScript : 
     BrcChainHealerSpellListener)
 extract_method("${brc_chain_healer}" "class BrcChainHealerDamageListenerScript : public UnitScript"
     BrcChainHealerDamageListener)
+# The blow's spell by the source's own number: the test has its own to compare.
+file(READ "${brc_chain_healer}" chain_healer_text)
+string(REGEX MATCH "constexpr uint32 SKULLCRACKER_LANDS = [0-9]+" skullcracker_lands "${chain_healer_text}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BrcChainHealerBlow.inc" "${skullcracker_lands};\n")
 add_executable(brc_chain_healer_wiring_test BrcChainHealerWiring.cpp)
 target_include_directories(brc_chain_healer_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 
