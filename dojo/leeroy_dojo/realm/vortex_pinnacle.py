@@ -58,8 +58,9 @@ The judge reads a run's lines in order and works out which legs are open from th
 asks the instance's own rule whether a leg was live (R14). In an "n of 10" bar a run without a reading counts as not
 clean: the bar passes when it is met anyway, and is no data when reading that run could decide it. Fail closed: a set of
 the wrong size, a missing or malformed line, a population too small or a zero that nothing could have broken makes a
-gate "no data", never a pass, and a known fail beats no data (R1). A run is left out of a bar as one that never got to
-a boss only by a done mask that nothing contradicts, and G5's pass needs each run's own lines to agree (gates.ends).
+gate "no data", never a pass, and a known fail beats no data (R1). A run is left out of a bar as one that never killed a
+boss only by a done mask that nothing contradicts, and only if dungeon-clear's record says so as well (PM, 2026-12-30);
+G5's pass needs each run's own lines to agree (gates.ends).
 Verdicts carry ids and counts only, never a log line's text or a bot's name.
 
 G1 also fails on another dungeon's boot error that holds one of SPAWN_GROUPS' numbers, a spawn id for example: read the
@@ -853,17 +854,46 @@ class _Parsed:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
         there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line. So it is
         beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
-        does, or can't be read: a run that fought him and never killed him has those."""
+        does, or can't be read: a run that fought him and never killed him has those. And so it is when the run got to
+        a boss behind him, or when dungeon-clear's record doesn't say as well that it ended before his kill."""
         mask = self._sound_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) if mask is None or mask >> i & 1 else
-                g.TORN if self.torn else f"{b}'s encounter lines are lost"
-                for i, b in enumerate(BOSSES) if b not in self.done and (
-                    mask is None or mask >> i & 1 or self.torn or b in self.dead
-                    or b in self.told and not self.pulled[b])}
+        lost = {}
+        for i, b in enumerate(BOSSES):
+            if b in self.done:
+                continue
+            behind = next((x for x in BOSSES[i + 1:] if x in self.told or self.pulled[x]), None)
+            if mask is None or mask >> i & 1:
+                lost[b] = why.format(b)
+            elif self.torn:
+                lost[b] = g.TORN
+            elif b in self.dead or b in self.told and not self.pulled[b]:
+                lost[b] = f"{b}'s encounter lines are lost"
+            elif behind:
+                lost[b] = f"{b} has no kill, but the run got to {behind}"
+            elif reason := self._recorded(b):
+                lost[b] = reason
+        return lost
+
+    def _recorded(self, boss: str) -> str | None:
+        """What keeps dungeon-clear's record from saying too that the run never killed the boss (PM, 2026-12-30): it
+        can't be read or is a success, it names his kill, or it names him or one behind him and no line shows a pull.
+        Its bossesKilled isn't read, for it may count objectives."""
+        record = self.run.record
+        if "record" in self.bad or not isinstance(record, dict):
+            return self.bad.get("record", "record: missing")
+        try:
+            named = g.named(record)
+        except Malformed as why:
+            return str(why)
+        if not isinstance(record.get("result"), str) or record["result"] == "success":
+            return "its record is a success or has no result"
+        kills = g.killed(record)
+        return next((f"dungeon-clear's record names {b}" for b in BOSSES[BOSSES.index(boss):]
+                     if ENTRIES[b] in kills or ENTRIES[b] in named and not self.pulled[b]), None)
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""

@@ -307,15 +307,15 @@ class MaskCase(TraceCase):
             for line in ("", *lines):
                 with self.subTest(boss=boss, bar=bar, line=line):
                     log = [*runs.run_lines(**early, mech=False), *([line.format(boss)] if line else [])]
-                    self.assertEqual(set_a({"log": log})[bar].verdict, "no data")
+                    self.assertEqual(set_a({**early, "log": log})[bar].verdict, "no data")
                     if line:  # beside a whole mech line, whose mask lacks him
                         log = [*runs.run_lines(**early), line.format(boss)]
-                        self.assertEqual(set_a({"log": log})[bar].verdict, "no data")
+                        self.assertEqual(set_a({**early, "log": log})[bar].verdict, "no data")
             wiped = [*runs.run_lines(**early), runs.enc(boss, "engage"), runs.enc(boss, "wipe", 40000, 0, 5)]
-            self.assertEqual(set_a({"log": wiped})[bar].verdict, "pass", f"{boss} fought, not killed")
+            self.assertEqual(set_a({**early, "log": wiped})[bar].verdict, "pass", f"{boss} fought, not killed")
             for line in (x for x in lines if re.search("kill|_loot|_back", x)):
                 with self.subTest(boss=boss, bar=bar, dead=line):
-                    self.assertEqual(set_a({"log": [*wiped, line.format(boss)]})[bar].verdict, "no data")
+                    self.assertEqual(set_a({**early, "log": [*wiped, line.format(boss)]})[bar].verdict, "no data")
 
 
 class StonecoreTest(MaskCase):

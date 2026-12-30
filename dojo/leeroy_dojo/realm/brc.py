@@ -147,7 +147,9 @@ LINES = {"brc_encounter": "boss event ms", "dojo_brc_fight": "boss pull result m
          "dojo_brc_state": "boss trash m", "dojo_brc_death": "boss killer taken5 heal5",
          "dojo_brc_trash": "boss event entry spawn", "dojo_brc_beam": "post stacks left_ms",
          "dojo_brc_flat": "spell amount", "dojo_brc_stage": "from", "dojo_brc_romogg": "result ms",
-         "dojo_brc_unbeamed": "pull", "dojo_brc_karsh": "pull", "dojo_brc_beauty": "pull", "dojo_brc_obsidius": "pull"}
+         "dojo_brc_unbeamed": "pull", "dojo_brc_karsh": "pull", "dojo_brc_beauty": "pull", "dojo_brc_obsidius": "pull",
+         **dict.fromkeys(("dojo_brc_chain", "dojo_brc_window", "dojo_brc_spill", "dojo_brc_skull",
+                          "dojo_brc_skull_hit", "dojo_brc_skull_landed"), "pull")}  # Rom'ogg's
 # The bosses' entries, and beside them the mobs that cannot be fought without their boss: Corla's kneeling zealots and
 # Karsh's Bound Flames. Beauty's puppies can, evolved zealots patrol the caverns, and a pulled shadow may not wake
 # Obsidius (NO_PROOF in tests/test_judge_traces.py): none of them proves its boss.
@@ -322,10 +324,8 @@ class _Parsed:
         names his or can't be read, nor can a line that may tell of him, another one still tells of his death, or of him
         while no encounter line does, the run fought a boss behind him, or its plan counters read na: no mask says here
         that he was never killed."""
-        record = self.run.record if isinstance(self.run.record, dict) else {}
-        kills = {"bossTimeline": record.get("bossTimeline")}
         return not seen and (self.torn or self.killed is None or self.killed > len(self.done) or self.plans_shared()
-                             or any(MET.get(entry) == boss for entry in g.met(kills))
+                             or any(MET.get(entry) == boss for entry in g.killed(self.run.record))
                              or boss in self.dead or (self.traced(boss) and boss not in self.engaged | self.wiped)
                              or any(self.traced(b) or self.recorded(b) for b in BOSSES[BOSSES.index(boss) + 1:]))
 

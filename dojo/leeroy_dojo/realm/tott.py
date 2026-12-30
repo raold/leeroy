@@ -555,10 +555,12 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
 
 
 def _lost(p: _Parsed, boss: str) -> bool:
-    """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
-    anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
-    none of his kills."""
-    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged | p.wiped and _fought(p, boss))
+    """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read,
+    dungeon-clear's record names his kill, or anything tells of him while no encounter line does. A run that fought him
+    and never killed him has those, and is none of his kills."""
+    return boss not in p.done and (
+        p.torn or boss in p.dead or any(MET.get(entry) == boss for entry in g.killed(p.run.record))
+        or boss not in p.engaged | p.wiped and _fought(p, boss))
 
 
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):

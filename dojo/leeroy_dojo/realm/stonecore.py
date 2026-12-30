@@ -55,8 +55,8 @@ Gate rule H (PM, 2026-12-24): a bar that passes on a 0 (G7's hits and well strea
 very count above 0 once in the build, in a mech line of any run or stimulus; for G7 a hit line of the very spell is as
 good, which the observer writes where it raises the count. A hit line that its kill's count lacks leaves the run unread
 for that row, and so do deaths at the followers in dungeon-clear's record that fol_deaths lacks for C4. G5's pass needs
-each run's own lines to agree (gates.ends). C5 has no data until the observer writes azil_followers_max (#824), the most
-of Azil's followers alive at one sample of the kill pull: without it nothing says that the reading 5 s after her done
+each run's own lines to agree (gates.ends). C5 needs azil_followers_max, the most of Azil's followers alive at one
+sample of the kill pull: a build without it has no data there, for nothing says that the reading 5 s after her done
 would have seen one."""
 
 from __future__ import annotations
@@ -144,7 +144,8 @@ HIT_SPELLS = {81828: "corborus", 80800: "slabhide", 80807: "slabhide", 78807: "o
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"sc_encounter": "boss event ms", "dojo_sc_fight": "boss pull result ms", "dojo_sc_loot": "boss credit",
          "dojo_sc_reentry": "boss victim", "dojo_sc_door": "entry pull state", "dojo_sc_gone": "entry guid",
-         "dojo_sc_gold": "entry summon", "dojo_sc_m1": "entry ms", "dojo_sc_hit": "spell src ms"}
+         "dojo_sc_gold": "entry summon", "dojo_sc_m1": "entry ms", "dojo_sc_hit": "spell src ms",
+         "dojo_sc_intro": "intro step ms"}
 # The bosses' entries: a line with one of them tells of him. No other mob stands here: the hits of the summons that only
 # his fight has tell of him by their spell, and some of Azil's followers fight before her pull (NO_PROOF in
 # tests/test_judge_traces.py). Slabhide's walls have her pull in their line.
@@ -205,8 +206,8 @@ KILL_FIELDS = {
     "azil": ("azil_grips", "azil_grip_interrupts", "azil_shards", "azil_shard_hits", "azil_wells",
              "azil_well_streak_s_max", "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil",
              "reentries_azil")}
-# A kill pull's count that this build's observer doesn't write yet (#824 does), read on its own: the most Devout
-# Followers (42428) of Azil's own alive at one sample. Without it C5 has no reading of her kill (PM, 2026-12-25).
+# A kill pull's count that builds before #824 don't write, read on its own: the most Devout Followers (42428) of
+# Azil's own alive at one sample. Without it C5 has no reading of her kill (PM, 2026-12-25).
 KILL_LATER = {"azil": ("azil_followers_max",)}
 MECH_LATER = {name: "count|na" for names in KILL_LATER.values() for name in names}
 # C5's floors (the gate audit's stonecore-4): what each boss summons, seen in the kill pull.
@@ -662,9 +663,12 @@ class _Parsed:
 
     def follower_deaths(self) -> int:
         """The deaths at a Devout Follower in dungeon-clear's record, less the ones of Azil's pulls: her summons are
-        Devout Followers too, and a death while nobody is on her is filed under one of them."""
-        deaths = self.run.record.get("deaths") if isinstance(self.run.record, dict) else None
-        return sum(1 for d in deaths or () if isinstance(d, dict) and d.get("opponentEntry") == DEVOUT_FOLLOWER
+        Devout Followers too, and a death while nobody is on her is filed under one of them. A record without its list
+        of them is malformed."""
+        deaths = self.run.record.get("deaths") if isinstance(self.run.record, dict) else []
+        if not isinstance(deaths, list):
+            raise Malformed("record: bad deaths")
+        return sum(1 for d in deaths if isinstance(d, dict) and d.get("opponentEntry") == DEVOUT_FOLLOWER
                    and not d.get("onBoss")) - self.died["azil"]
 
     def _loot(self):
@@ -1055,8 +1059,12 @@ def _followers(runs: list[_Parsed], most: dict) -> Gate:
         statistics.median(deaths) <= FOLLOWER_DEATHS,
         f"median deaths in the pack's pull {statistics.median(deaths):g} (max {FOLLOWER_DEATHS})")
     wipes = g.ratio(read, lambda p: _m(p, "fol_wipe") == 0, FOLLOWER_NEED, "no wipe in the pack's pull", len(unread))
-    unread += [f"run {p.number}: fol_deaths lacks deaths at the followers in dungeon-clear's record" for p in read
-               if p.follower_deaths() > _m(p, "fol_deaths")]
+    for p in read:
+        try:
+            if p.follower_deaths() > _m(p, "fol_deaths"):
+                unread.append(f"run {p.number}: fol_deaths lacks deaths at the followers in dungeon-clear's record")
+        except Malformed as why:
+            unread.append(f"run {p.number}: {why}")
     parts = [g.shown(part, most, "fol_deaths") for part in (median, wipes)]
     return g.gate("C4", parts + ([(None, "; ".join(unread))] if unread else []), fail_first=True)
 

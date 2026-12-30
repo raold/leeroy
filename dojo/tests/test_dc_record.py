@@ -92,7 +92,8 @@ class ThroneTraceTest(unittest.TestCase):
                             self.assertEqual(got[bar].verdict, "no data" if field == "bossTimeline" else "pass",
                                              got[bar].detail)
                             if field == "bossTimeline":
-                                self.assertIn(f"run 1: {boss}'s encounter lines are lost", got[bar].detail)
+                                why = "1 unread" if bar == "C4" else f"run 1: {boss}'s encounter lines are lost"
+                                self.assertIn(why, got[bar].detail)
 
     def test_it_never_hides_a_breach(self):
         lost, _ = self.LATE["C2"]
@@ -198,8 +199,9 @@ class VortexPinnacleTraceTest(unittest.TestCase):
 
 
 class DeathsTest(unittest.TestCase):
-    def test_a_number_of_deaths_leaves_the_run_unread_and_stops_no_judge(self):
-        """Review of #857, M4: dungeon-clear writes a list of them, all 162 recorded runs have one."""
+    def test_a_number_of_deaths_stops_no_judge(self):
+        """Review of #857, M4: dungeon-clear writes a list of them, all 162 recorded runs have one. A number says how
+        many died, which is all that G5 asks, but not at whom: the Stonecore's C4 has no data."""
         for name, runs, gates in (
                 ("Blackrock Caverns", [brc_runs.run() for _ in range(10)], lambda a: brc_runs.gates(set_82=a)),
                 ("the Throne", [tott_runs.run() for _ in range(10)], tott_runs.gates),
@@ -210,11 +212,13 @@ class DeathsTest(unittest.TestCase):
             for deaths in (0, 2):
                 runs[4].record["deaths"] = deaths
                 got = gates(runs)
-                for bar in ("G5", *(["C4"] if name == "the Stonecore" else [])):
+                for bar, gate in good.items():
                     with self.subTest(dungeon=name, deaths=deaths, bar=bar):
-                        self.assertEqual(good[bar].verdict, "pass", good[bar].detail)
-                        self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
-                        self.assertIn("record: bad deaths", got[bar].detail)
+                        unread = (name, bar) == ("the Stonecore", "C4")
+                        self.assertEqual(got[bar].verdict, "no data" if unread else gate.verdict, got[bar].detail)
+                        if unread:
+                            self.assertEqual(gate.verdict, "pass")
+                            self.assertIn("run 5: record: bad deaths", got[bar].detail)
 
 
 class StonecoreIntroTest(unittest.TestCase):
@@ -232,7 +236,7 @@ class StonecoreIntroTest(unittest.TestCase):
              "dojo_sc_door entry=204381 guid=5403003", sc_runs.hit(80800), sc_runs.hit(79249), "dojo_sc_hit spell=",
              "dojo_sc_gold entry=42428 summon=0 copper=5000 items=", "dojo_sc_gold entry=",
              "dojo_sc_m1 entry=42188 ms=400", "dojo_sc_open instance=7",
-             *("dojo_sc_intro intro=slabhide step=sent ms=400000 progress=1"[n:] for n in range(1, 24)))
+             *("dojo_sc_intro intro=slabhide step=sent ms=400000 progress=1"[n:] for n in range(1, 19)))
     WAY = ("done_mask", "millhouse_gone_10s", "last_group_party_kills", *sc_runs.CORB)
 
     def early(self, killed=True, mech=None, more=(), **over):

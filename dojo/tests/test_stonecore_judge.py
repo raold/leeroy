@@ -477,7 +477,7 @@ OZR = dict(ozr_shatters=2, ozr_shatter_hits=0, ozr_slams=4, ozr_slam_nontank_hit
 AZIL = dict(azil_grips=3, azil_grip_interrupts=2, azil_shards=4, azil_shard_hits=0, azil_wells=3,
             azil_well_streak_s_max=1, azil_land_ms=90000, azil_p3_melee_hits=12, summons_alive_5s_azil=0,
             reentries_azil=0)
-AZIL_LATER = dict(azil_followers_max=12)  # this build's observer doesn't write it yet, #824's does
+AZIL_LATER = dict(azil_followers_max=12)  # builds before #824 don't write it
 RUN_FIELDS = dict(done_mask=15, intro_order_ok=1, millhouse_gone_10s=1, last_group_party_kills=0, fol_engaged=60,
                   fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0, azil_evades=0)
 # The fields a boss's kill writes, na in a run without it (R9: each carries a written bit in the observer).

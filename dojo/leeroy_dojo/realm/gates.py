@@ -184,6 +184,16 @@ def met(record) -> frozenset[int]:
     return frozenset(_mobs(record))
 
 
+def killed(record) -> frozenset[int]:
+    """The mobs whose kill dungeon-clear's record names, as far as it can be read."""
+    return met({"bossTimeline": record.get("bossTimeline")} if isinstance(record, dict) else None)
+
+
+def named(record) -> frozenset[int]:
+    """The mobs that the record names, or Malformed if one of its lists can't be read."""
+    return frozenset(_mobs(record, True))
+
+
 def got_no_further(run: Run, mobs, most: int) -> None:
     """Rule E, for a run that its lines say ended before a boss (PM, 2026-12-25): dungeon-clear's own record has to say
     so too, or this is malformed. The record is whole and no success, counts at most the `most` kills and objectives
@@ -196,8 +206,8 @@ def got_no_further(run: Run, mobs, most: int) -> None:
     read_record(run)
     if record["bossesKilled"] > most:
         raise Malformed(f"its record counts {record['bossesKilled']} kills and objectives")
-    if named := sorted(set(mobs).intersection(_mobs(record, True))):
-        raise Malformed(f"its record names {named[0]}")
+    if seen := sorted(named(record).intersection(mobs)):
+        raise Malformed(f"its record names {seen[0]}")
 
 
 def met_no_boss(run: Run, mobs, most: int) -> None:
@@ -538,7 +548,7 @@ CAN_HOLD = {**dict.fromkeys(("dead", "entry", "post", "pull", "spell", "src", "s
             **dict.fromkeys(("taken5", "trash"), r"none|\w.*\d.*"), "killer": r"none|env|player|\d+",
             "m": f"none|{_MEMBER}(?:;{_MEMBER})*",
             "event": "join|died|left|engage|wipe|done|beaten|bounds_end|breath_retry|hydro_rearm|burst_rearm",
-            "result": "kill|wipe|reset|lost|unknown"}
+            "result": "kill|wipe|reset|lost|unknown", "step": "sent|moved|attackable"}
 TORN = "a line of its log can't be read"
 
 

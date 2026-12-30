@@ -657,7 +657,8 @@ def only_the_mask_names_ertan():
 def set_run(killed=3, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=("[DC:Tank] queued",), bots=(), no_lines=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
+        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
+        "durationS": duration, "level": level,
         "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "vortex-pinnacle",
         "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
@@ -1373,7 +1374,8 @@ class CurrentsTest(GateCase):
         self.check("pass", skip=("altairus", "asaad"))
         self.check("no data", 2, skip=("altairus", "asaad"))
         self.check("pass", 2, skip=("asaad",))  # Altairus's kill only
-        self.check("pass", skip=("altairus",))  # past him, but the mask says that he was never killed
+        past = self.check("no data", skip=("altairus",))
+        self.assertIn("altairus has no kill, but the run got to asaad", past.detail)
 
     def test_a_kill_whose_lines_are_lost_is_unread_never_a_boss_not_reached(self):
         """Rule E: the mask still names his kill, or there is no mask to tell."""
@@ -1686,8 +1688,16 @@ class SoundMaskTest(unittest.TestCase):
                     with self.subTest(boss=boss, name=name, mech={k: v for k, v in torn.items() if v != "na"}):
                         self.assertEqual(got[name].verdict, "no data", got[name].detail)
                         self.assertIn(f"no done mask tells whether {boss} was killed", got[name].detail)
-            got = judged(a=set_a({4: self.lost(boss, whole)}))
-            self.assertEqual({got[name].verdict for name in names}, {"pass"}, boss)
+            behind = BOSSES[BOSSES.index(boss) + 1:]
+            for over, want, why in (
+                    (self.lost(boss, whole), "no data",
+                     f"but the run got to {behind[0]}" if behind else "is a success"),
+                    (dict(skip=(boss, *behind)), "pass", "")):
+                got = judged(a=set_a({4: over}))
+                for name in names:
+                    with self.subTest(boss=boss, name=name, want=want):
+                        self.assertEqual(got[name].verdict, want, got[name].detail)
+                        self.assertIn(why, got[name].detail)
 
     def test_it_never_hides_a_fail(self):
         torn = self.lost("ertan", {"done_mask": 6})
