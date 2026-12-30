@@ -1,6 +1,6 @@
-From 92077fcac6c2107d4f776803d75ab6af31253a9e Mon Sep 17 00:00:00 2001
+From 926e6e1fbe38895d668342d3d765f4c0e622c7db Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 16:58:11 -0500
+Date: Wed, 30 Dec 2026 16:58:14 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Go up to the leader before resting
 
 R13 sends a bot left below its leader to the elevator, but a bot low on
@@ -16,22 +16,22 @@ two floors for that long.
 - As before in combat, while the leader is dead or on the way down, and
   while a hostile creature the bot can see is within 25 yd of its way.
 ---
- src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  6 ++++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 ++++++++
  src/Ai/Dungeon/TOTT/TOTTMultipliers.h   |  9 +++++++++
- src/Ai/Dungeon/TOTT/TOTTRules.h         | 16 ++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 21 +++++++++++++++++++++
  src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 +++++++
  src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  2 ++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    |  5 +++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 21 +++++++++++++++++++++
  src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  3 +++
  src/Bot/Engine/Engine.cpp               |  2 ++
  src/Bot/Engine/Engine.h                 |  2 ++
  src/Bot/Engine/Strategy/Strategy.h      |  4 ++++
- src/Bot/PlayerbotAI.cpp                 |  6 ++++++
+ src/Bot/PlayerbotAI.cpp                 | 20 ++++++++++++++++++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 12 files changed, 63 insertions(+)
+ 12 files changed, 100 insertions(+)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
-index 30318f21..4315c14d 100644
+index 30318f21..c49d98dc 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 @@ -8,6 +8,7 @@
@@ -42,13 +42,15 @@ index 30318f21..4315c14d 100644
  #include "GenericSpellActions.h"
  #include "Item.h"
  #include "MovementActions.h"
-@@ -40,6 +41,11 @@ float TottForcedTargetMultiplier::GetValue(Action* action)
+@@ -40,6 +41,13 @@ float TottForcedTargetMultiplier::GetValue(Action* action)
      return TottForcedTarget(bot) ? 0.0f : 1.0f;
  }
  
-+float TottRestMultiplier::GetValue(Action* /*action*/)
++float TottRestMultiplier::GetValue(Action* action)
 +{
-+    return 1.0f;
++    if (!dynamic_cast<DrinkAction*>(action) && !dynamic_cast<EatAction*>(action))
++        return 1.0f;
++    return TottRestsAbove(bot) ? 0.0f : 1.0f;
 +}
 +
  float TottAbsorbMagicMultiplier::GetValue(Action* action)
@@ -75,7 +77,7 @@ index a6c3d98f..a38f9e87 100644
  // elevator.
  class TottPositionMultiplier : public Multiplier
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
-index 065e0bcf..c1478d9c 100644
+index 065e0bcf..f7dd039f 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTRules.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
 @@ -81,6 +81,10 @@ constexpr float NEPTULON_RETURN = 15.0f;
@@ -89,20 +91,25 @@ index 065e0bcf..c1478d9c 100644
  constexpr float HALF_TURN = 3.14159265f;
  
  struct Point
-@@ -391,6 +395,18 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
+@@ -391,6 +395,23 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
      return Elevator::None;
  }
  
 +// R13: whether a leader on the upper floor is on the way down.
-+inline bool ComesDown(Point /*leader*/, float /*facing*/, bool /*moving*/, Point /*elevator*/)
++inline bool ComesDown(Point leader, float facing, bool moving, Point elevator)
 +{
-+    return false;
++    return moving && InCone(leader, facing, elevator, 90.0f, COMES_DOWN);
 +}
 +
 +// R13: whether a creature leaves a bot's way clear, the way taken as a straight line.
-+inline bool ClearOfWay(Point /*creature*/, Point /*from*/, Point /*to*/)
++inline bool ClearOfWay(Point creature, Point from, Point to)
 +{
-+    return true;
++    Point const way{to.x - from.x, to.y - from.y, to.z - from.z};
++    float const length = way.x * way.x + way.y * way.y + way.z * way.z;
++    float const along = (creature.x - from.x) * way.x + (creature.y - from.y) * way.y + (creature.z - from.z) * way.z;
++    float const part = length > 0.0f ? std::clamp(along / length, 0.0f, 1.0f) : 0.0f;
++    Point const closest{from.x + way.x * part, from.y + way.y * part, from.z + way.z * part};
++    return Distance(creature, closest) > WAY_CLEARANCE;
 +}
 +
  // I4: the bottom of an area trigger box, where the elevator's platform is.
@@ -147,16 +154,32 @@ index 8a9e528d..ef96bd0d 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-index bfbc04e1..0b765641 100644
+index bfbc04e1..efef273b 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-@@ -485,6 +485,11 @@ uint32 TottElevatorFor(Player* bot)
+@@ -485,6 +485,27 @@ uint32 TottElevatorFor(Player* bot)
  
  bool TottTakesElevator(Player* bot) { return TottElevatorFor(bot); }
  
-+bool TottRestsAbove(Player* /*bot*/)
++bool TottRestsAbove(Player* bot)
 +{
-+    return false;
++    if (bot->IsInCombat() || TottElevatorFor(bot) != AREATRIGGER_TOTT_ELEVATOR_UP)
++        return false;
++    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
++    Player* leader = botAI->GetGroupLeader();
++    AreaTrigger const* down = sObjectMgr->GetAreaTrigger(AREATRIGGER_TOTT_ELEVATOR_DOWN);
++    if (!leader->IsAlive() || (down && TottRules::ComesDown(PointOf(leader), leader->GetOrientation(),
++                                                            leader->isMoving(), {down->x, down->y, down->z})))
++        return false;
++    AreaTrigger const* up = sObjectMgr->GetAreaTrigger(AREATRIGGER_TOTT_ELEVATOR_UP);
++    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("nearest hostile npcs")->Get())
++    {
++        Creature* creature = ObjectAccessor::GetCreature(*bot, guid);
++        if (creature && creature->IsAlive() && !creature->IsTrigger() && creature->IsValidAttackTarget(bot) &&
++            !TottRules::ClearOfWay(PointOf(creature), PointOf(bot), {up->x, up->y, up->z}))
++            return false;
++    }
++    return true;
 +}
 +
  Position TottElevatorAim(Player* bot, AreaTrigger const* at)
@@ -231,7 +254,7 @@ index 84e22e84..99c9ee8d 100644
      virtual uint32 GetType() const { return STRATEGY_TYPE_GENERIC; }
      virtual ActionNode* GetAction(std::string const name);
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index aec5b066..effe6290 100644
+index aec5b066..a00a0876 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -326,6 +326,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
@@ -242,13 +265,27 @@ index aec5b066..effe6290 100644
      if (!CanUpdateAI())
          return;
  
-@@ -1982,6 +1983,11 @@ bool PlayerbotAI::HasForcedTarget() const
+@@ -1982,6 +1983,25 @@ bool PlayerbotAI::HasForcedTarget() const
      return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasForcedTarget();
  }
  
 +// Only the wait ends here. The bot's turn that follows walks off, or stands it up.
 +void PlayerbotAI::EndRestEarly()
 +{
++    if (CanUpdateAI() || !bot->IsSitState() || bot->IsInCombat())
++        return;
++    Engine* engine = engines[BOT_STATE_NON_COMBAT];
++    if (!engine || !engine->MayEndRest())
++        return;
++    for (std::string const& name : engine->GetStrategies())
++    {
++        Strategy* strategy = engine->GetStrategy(name);
++        if (strategy && strategy->EndsRest())
++        {
++            ResetActionDuration();
++            return;
++        }
++    }
 +}
 +
  bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)
