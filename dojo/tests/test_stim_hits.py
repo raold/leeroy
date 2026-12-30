@@ -134,7 +134,7 @@ class StimHitsTest(unittest.TestCase):
         self.assertIsNone(table.hits)
 
     def test_the_stonecore_s_are_the_judge_s(self):
-        self.assertEqual(set(stonecore_stim.DUNGEON.hits), stonecore.HIT_SPELLS)
+        self.assertEqual(set(stonecore_stim.DUNGEON.hits), set(stonecore.HIT_SPELLS))
 
     def test_the_temple_s_are_the_observer_s(self):
         """The judge's hit lines leave out Nothingness, which the observer only counts, for the mechanics line."""
@@ -144,7 +144,7 @@ class StimHitsTest(unittest.TestCase):
         watched = re.search(r"bool Watched\(uint32 spell\) \{(.*?)\}", runtime).group(1)
         self.assertIn("HitBoss(spell)", watched)
         spells = named_ids("DojoTjsRun.h", boss + watched) - {0}  # 0 is the Sha's melee, no spell
-        self.assertLess(tjs.HIT_SPELLS - {0}, spells)
+        self.assertLess(set(tjs.HIT_SPELLS) - {0}, spells)
         self.assertEqual(set(tjs_stim.DUNGEON.hits), spells)
 
     def test_blackrock_s_are_the_observer_s(self):

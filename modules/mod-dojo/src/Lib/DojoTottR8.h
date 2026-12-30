@@ -1,8 +1,9 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 
-// The R8 capture's pure parts (`dojo tottdiag`, diagnostic only, no gate): what its start accepts, the five lines it
+// The R8 capture's pure parts (`dojo tottdiag`, diagnostic only, no gate): what its start accepts, the six lines it
 // writes beside the playerbots engine trace, which members the hold keeps whole, the Enslave windows, each hold's
-// clock and damage tally, the damage hook's gate and the capture's end. Naz'jar's case adds its own (DojoTottNazjar.h).
+// clock and damage tally, what becomes of a freed member, the damage hook's gate and the capture's end. Naz'jar's case
+// adds its own (DojoTottNazjar.h).
 // Training builds drive them from the world (src/Runtime/DojoTottDiag.cpp); the readings registered for them are
 // dojo/leeroy_dojo/realm/tott_diag.py's.
 
@@ -10,6 +11,7 @@
 #define MOD_DOJO_TOTT_R8_H
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -43,6 +45,7 @@ Parsed ParseStart(std::string_view args);
 inline constexpr uint64_t SampleMs = 200;   // the sampler's period from Ghur'sha's release
 inline constexpr uint64_t WatchMs = 120000; // the watch from his release: his Enslave at about 10, 40 and 70 s
 inline constexpr uint32_t WindowsWanted = 3;
+inline constexpr uint64_t AfterMs = 15000;  // how long a freed member is left alone and read after its release
 inline constexpr uint32_t EnslaveBuff = 76213;      // Ghur'sha's SPELL_ENSLAVE_BUFF, cast beside 76207
 inline constexpr float TargetRangeYards = 60.0f;    // R8's TARGET_RANGE for the enslaved member (patch 0094)
 
@@ -99,12 +102,27 @@ std::string BotLine(BotSample const& sample);     // dojo_tott_r8 ms= bot= role=
 std::string ReleaseLine(Release const& release);  // dojo_tott_r8_release ms= enslaved= held_ms= hp= max= alive= by=
                                                   // by_role= cut=
 std::string DamageLine(DamageSource const& hit);  // dojo_tott_r8_damage ms= enslaved= by= role= amount= hits=
+// What became of a member after its release: the party's swings and damage over time do not stop with the charm.
+struct Aftermath
+{
+    uint64_t ms;       // since Ghur'sha's release, at the end of the reading
+    uint64_t enslaved; // the member that was
+    uint64_t afterMs;  // from its release to the end: the first tick at AfterMs, or less if it died, was taken again or
+                       // the capture ended
+    bool alive;
+    double lowPct;     // its lowest health in that time
+    uint64_t lost;     // the health damage took off it, never more than it had
+    uint64_t party;    // the part of that its own party dealt
+};
+std::string AfterLine(Aftermath const& after);    // dojo_tott_r8_after ms= enslaved= after_ms= alive= low_hp= lost=
+                                                  // party=
 
 char RoleOf(bool tank, bool healer);  // h for a healer, t for a tank, d otherwise
 char EngineOf(uint8_t state);         // playerbots' BotState: c combat, n non-combat, d dead, r reaction, ? other
 
-// The hold keeps a member whole only while it is alive and not held by Ghur'sha (76207, or any charm).
-bool HoldsWhole(bool alive, bool enslaved);
+// The hold keeps a member whole only while it is alive, not held by Ghur'sha (76207, or any charm) and not freed less
+// than AfterMs ago: healed at once, a member the party would have killed would read as alive.
+bool HoldsWhole(bool alive, bool enslaved, bool freed);
 
 // The Enslave windows, from each sample's enslaved member: a window opens on a member and closes on a free sample or
 // on another member.
@@ -166,6 +184,32 @@ private:
     char crossedRole = '-';
 };
 
+// Each freed member for AfterMs from its release, several at a time if need be. A hit counts from the moment 76207 is
+// gone, which can be before the tick that reads the release.
+class AfterWatch
+{
+public:
+    std::optional<Aftermath> Held(uint64_t member, uint64_t ms);  // each tick it is held: its last reading ends here
+    void Hit(uint64_t member, bool fromParty, uint64_t damage, uint64_t healthBefore, uint64_t maxHealth);
+    void Freed(uint64_t member, uint64_t ms);
+    std::optional<Aftermath> See(uint64_t member, uint64_t ms, bool alive, double pct);  // the line once it is over
+    std::vector<Aftermath> Cut(uint64_t ms);  // the capture's end: every freed member's, short
+    bool Watches(uint64_t member) const;      // freed, and its reading not over
+    bool Open() const;                        // any such member
+
+private:
+    struct Watch
+    {
+        std::optional<uint64_t> freedMs;  // none while it is still held: only its hits count so far
+        bool alive = true;
+        double lowPct = 100.0;
+        uint64_t lost = 0;
+        uint64_t party = 0;
+    };
+    static Aftermath Read(uint64_t member, Watch const& watch, uint64_t ms);
+    std::map<uint64_t, Watch> watches;
+};
+
 // The damage hook counts a hit only while the capture watches, in its own instance, on one of its party under 76207.
 bool Counts(bool watching, bool sameInstance, bool partyMember, bool enslaved);
 
@@ -179,7 +223,8 @@ enum class Ending : uint8_t
     Wipe  // Naz'jar's case: the party dead
 };
 char const* EndingName(Ending ending);  // none, killed, reset, windows, deadline, wipe
-Ending EndOf(bool ghurshaDead, bool ghurshaInFight, uint32_t closedWindows, uint64_t sinceReleaseMs);
+// The windows and the deadline wait for a freed member's reading (afterOpen), at most AfterMs past the deadline.
+Ending EndOf(bool ghurshaDead, bool ghurshaInFight, uint32_t closedWindows, uint64_t sinceReleaseMs, bool afterOpen);
 }  // namespace Dojo::TottR8
 
 #endif

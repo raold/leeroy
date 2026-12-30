@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:53:25 -0500
+Subject: [PATCH] Hold the Vortex Pinnacle's test runs past their last kill too
+
+The dojo's judge reads Asaad's summons and his trash 5 s after his kill, and a .dc test run ends on that kill: the
+instance is gone before the read. The hold of dc 0020 now covers map 657 as well as The Stonecore. Every other map's
+runs end as before.
+---
+ .../Trigger/DungeonClearTriggers.cpp          |  5 +++--
+ .../Dungeon/DungeonClear/Util/DcFinalHold.h   | 21 ++++++++++---------
+ src/TestRun/DcTestRunVerdict.h                | 10 ++++-----
+ t/TestFinalHold.cpp                           | 12 ++++++-----
+ 4 files changed, 26 insertions(+), 22 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+index e27ed74..bdbbff5 100755
+--- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
+@@ -948,8 +948,9 @@ bool DungeonClearAllClearedTrigger::IsActive()
+     // Ending the run now tears it down before anyone opens the corpse, and the
+     // loot is lost. Hold while a roll is open or a boss corpse is unlooted, for
+     // at most kFinalLootWaitMs (a corpse nobody can loot must not hang the run).
+-    // A `.dc test` run on The Stonecore (DcFinalHold::kTestHoldMaps; its tank the
+-    // leader of a run a live DcTestRunJob monitors) is also held
++    // A `.dc test` run on a map its harness reads after the last kill
++    // (DcFinalHold::kTestHoldMaps; its tank the leader of a run a live DcTestRunJob
++    // monitors) is also held
+     // DcFinalHold::kTestRunMinHoldMs from its first all-cleared tick, so the
+     // harness's 5 s read still finds the instance; that tick tells its job, which
+     // counts the run cleared once every boss is done in the completion mask. Every
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+index a5564b3..5789be3 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcFinalHold.h
+@@ -19,14 +19,14 @@
+ // wait (DcLootPolicy::kFinalLootWaitMs: a corpse nobody can loot must not hang the
+ // run).
+ //
+-// THE TEST HOLD (`.dc test` runs on kTestHoldMaps only: The Stonecore): the end
+-// is also held until kTestRunMinHoldMs after the first tick the run read all
+-// cleared. That tick is never before the last boss's death, so such a run ends at
+-// least that long after it: long enough for a harness that samples the map 5 s
+-// after a boss's done (the dojo's Stonecore observer reading
+-// summons_alive_5s_azil, its 200 ms samples on whole world passes) to still find
+-// the instance. The two holds run side by side, and the run ends when both have
+-// let go; loot dealt with inside the test hold latches (lootDealt), so a second
++// THE TEST HOLD (`.dc test` runs on kTestHoldMaps only: The Stonecore and the
++// Vortex Pinnacle): the end is also held until kTestRunMinHoldMs after the first
++// tick the run read all cleared. That tick is never before the last boss's death,
++// so such a run ends at least that long after it: long enough for a harness that
++// samples the map 5 s after a boss's done (the dojo's observers reading
++// summons_alive_5s_azil and summons_alive_5s_asaad, their 200 ms samples on whole
++// world passes) to still find the instance. The two holds run side by side, and
++// the run ends when both have let go; loot dealt with inside the test hold latches (lootDealt), so a second
+ // loot hold never starts there. Its first tick tells the job, which counts the
+ // run cleared once every boss row's bit is also in the instance's completion
+ // mask (HeldClear, HoldWatch; DcTestRunVerdict's heldClear): a death in the hold
+@@ -39,10 +39,11 @@ namespace DcFinalHold
+ {
+     inline constexpr std::uint32_t kTestRunMinHoldMs = 5200;
+ 
+-    // The maps whose `.dc test` runs take the test hold: The Stonecore only (the
++    // The maps whose `.dc test` runs take the test hold: those whose harness reads
++    // the instance after the last kill, The Stonecore and the Vortex Pinnacle (the
+     // PM's scope ruling on #737 r1), so no other dungeon's registered duration or
+     // plan statistic moves.
+-    inline constexpr std::uint32_t kTestHoldMaps[] = { 725 };
++    inline constexpr std::uint32_t kTestHoldMaps[] = { 725, 657 };
+ 
+     inline bool HoldsOnMap(std::uint32_t mapId)
+     {
+diff --git a/src/TestRun/DcTestRunVerdict.h b/src/TestRun/DcTestRunVerdict.h
+index 240b680..4684748 100644
+--- a/src/TestRun/DcTestRunVerdict.h
++++ b/src/TestRun/DcTestRunVerdict.h
+@@ -47,9 +47,9 @@
+ //   (2) Abort is NOT bent: an operator stop, a vanished leader or a logged-out
+ //      GM ends the run as aborted whatever the predicate says.
+ //
+-// HELD test runs (dc 0020: a Stonecore `.dc test` run whose final hold began
+-// with every boss done in the completion mask, DcFinalHold::HeldClear) bend the
+-// same rungs, because the run is already cleared:
++// HELD test runs (dc 0020: a `.dc test` run on DcFinalHold::kTestHoldMaps whose
++// final hold began with every boss done in the completion mask,
++// DcFinalHold::HeldClear) bend the same rungs, because the run is already cleared:
+ //   (1) A disable with any reason during the hold is a Success (the death
+ //       bailout, a dc off).
+ //   (3)-(7) A watchdog tripping during the hold resolves to Success: a death
+@@ -105,8 +105,8 @@ namespace DcTestRun
+         bool scenarioSuccess = false;
+         bool graceExpired = false;
+ 
+-        // dc 0020: the run's final hold began (DcTestRunJob::OnTestHoldBegan, The
+-        // Stonecore's test runs only) and every boss row's bit is in the
++        // dc 0020: the run's final hold began (DcTestRunJob::OnTestHoldBegan, on
++        // DcFinalHold::kTestHoldMaps only) and every boss row's bit is in the
+         // completion mask (DcFinalHold::HeldClear): the run is cleared.
+         bool heldClear = false;
+     };
+diff --git a/t/TestFinalHold.cpp b/t/TestFinalHold.cpp
+index d9ff549..dd5e0ed 100644
+--- a/t/TestFinalHold.cpp
++++ b/t/TestFinalHold.cpp
+@@ -210,12 +210,14 @@ TEST(DcFinalHoldTest, AdvanceYieldsWhileEitherHoldIsOn)
+     EXPECT_TRUE(DcFinalHold::Holding(5, 5));
+ }
+ 
+-// r1 M3, the PM's scope ruling: the test hold acts on The Stonecore (map 725) only, from a one-entry list. BRC,
+-// ToT and TJS test runs end exactly as before, so no registered duration or plan statistic moves.
+-TEST(DcFinalHoldTest, TheTestHoldActsOnTheStonecoreOnly)
++// r1 M3, the PM's scope ruling: the test hold acts only on the maps whose harness reads after the last kill, The
++// Stonecore (725) and the Vortex Pinnacle (657). BRC, ToT and TJS test runs end exactly as before, so no registered
++// duration or plan statistic of theirs moves.
++TEST(DcFinalHoldTest, TheTestHoldActsOnTheMapsReadAfterTheLastKillOnly)
+ {
+-    EXPECT_EQ(std::size(DcFinalHold::kTestHoldMaps), 1u);
+-    EXPECT_TRUE(DcFinalHold::HoldsOnMap(725));
++    EXPECT_EQ(std::size(DcFinalHold::kTestHoldMaps), 2u);
++    for (std::uint32_t const map : {725u, 657u})
++        EXPECT_TRUE(DcFinalHold::HoldsOnMap(map)) << map;
+     for (std::uint32_t const map : {645u, 643u, 960u, 0u, 1u, 571u})  // BRC, ToT, TJS, and the open world
+         EXPECT_FALSE(DcFinalHold::HoldsOnMap(map)) << map;
+ }

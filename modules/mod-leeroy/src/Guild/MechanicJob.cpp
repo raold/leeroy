@@ -3,11 +3,11 @@
 #include "GuildPorts.h"
 #include "HazardJob.h"
 #include "HumanizerJob.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyHumanizer.h"
 #include "LeeroyMechanicPolicy.h"
 #include "OfflineRaidJob.h"
 #include "Realm/RealmPorts.h"
-#include "Config.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "GridNotifiers.h"
@@ -940,7 +940,7 @@ void Summarise(std::size_t members, std::size_t instances, Collected const& last
 
 void ReloadMechanics()
 {
-    enabled.store(sConfigMgr->GetOption<bool>("Leeroy.Mechanics.Enable", true), std::memory_order_relaxed);
+    enabled.store(FeatureOn("Leeroy.Mechanics.Enable", true), std::memory_order_relaxed);
     untilPass = 0;
 }
 

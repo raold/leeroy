@@ -8,7 +8,7 @@ The replays show bots only: the owner's own track never appears in the main clip
 ## What is here
 
 - `traces.py` recorded tracks (tg_track about 1 Hz, boss, deaths), always opened `mode=ro`.
-- `knobs.py` six knobs, each following the native humanizer (origin/claude/humanizer, `LeeroyHumanizer.*`,
+- `knobs.py` six knobs, each following the native humanizer (in `modules/mod-leeroy/src`, `LeeroyHumanizer.*`,
   `HumanizerJob.*`; file:line citations are in `variant.py`):
   - `space_r` 0-6 yd (3.25 is native: ranged and healers U(2.5, 4.0) yd, melee U(1, 2), tanks none). Native acts only on
     a hazard-exit, follow-off-hazard or mechanic answer spot, never on idle bots. The replay has no hazards, so it

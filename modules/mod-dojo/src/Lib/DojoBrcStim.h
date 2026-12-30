@@ -125,6 +125,22 @@ private:
 // S1 and S2: how long a pull may take to engage Obsidius before it reads as not engaged.
 inline constexpr uint64_t EngageWaitMs = 10000;
 
+// S1 and S2: what the fixture does while he hasn't answered a pull. A creature is told of a player who moves, and of one
+// who stands still only once, so after StepAfterMs it steps nearer, once; from ForceAfterMs it is pressed.
+inline constexpr uint64_t StepAfterMs = 1500;
+inline constexpr uint64_t ForceAfterMs = 3000;
+enum class PullMove : uint8_t
+{
+    Wait,
+    Step,   // a yard and more nearer
+    Press,  // into his melee range
+    Swing
+};
+PullMove NextPullMove(uint64_t ms, bool stepped, bool pressing);
+// What he answered, for the facts and no gate: the fixture standing where it came, its step nearer (or into his melee
+// range, before a swing), the press, or none.
+std::string_view PullAnswer(bool engaged, bool stepped, bool pressed);
+
 // The calls between a stimulus's line and a failure with none, which the judge reads as no data. Each gives the
 // failure, or an empty view to go on.
 // S1 and S2: a pull that engaged or whose wait ran out. Wipe's first pull must engage, or there is no wipe to read
@@ -140,6 +156,10 @@ std::string_view HomeFailure(bool inFight, bool evading);
 // S4: a pull once Lucky answered it or the wait ran out. The line needs both pulls answered (puppy_pull1_unanswered,
 // puppy_pull2_unanswered).
 std::string_view PuppyPullFailure(uint32_t pull, bool answered);
+// Rule B (PM, 2026-12-24): when the thing a stimulus tests goes wrong, its line is written beside the failure, so the gate
+// fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
+// pull was wiped (tested), a restart's as the fixture is back in the instance.
+bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
 // S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
 using Dungeon::KillFailure;
 using Dungeon::KillMoment;

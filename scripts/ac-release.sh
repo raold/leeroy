@@ -251,7 +251,7 @@ for commit in "${commits[@]}"; do
     while IFS= read -r -d '' path; do
         case "$path" in
             voice/*) voice_changes=1 ;;
-            mind/*|selfie/*|.github/*|CLAUDE.md|README.md|references.bib|.gitattributes|.gitleaksignore) ;;
+            mind/*|selfie/*|picker/*|.github/*|CLAUDE.md|README.md|references.bib|.gitattributes|.gitleaksignore) ;;
             # The live branch carries no dojo, whatever the flags.
             patches/dojo/*|modules/mod-dojo/*|scripts/dojo/*) bad "disallowed path: $path (the dojo is never released)"; paths_ok=0 ;;
             scripts/*) if ((!allow_scripts)); then bad "disallowed path: $path (requires --allow-scripts)"; paths_ok=0; fi ;;

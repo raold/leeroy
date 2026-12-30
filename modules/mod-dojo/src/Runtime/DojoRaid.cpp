@@ -1,6 +1,7 @@
 // This file is part of leeroy (mod-dojo), released under the GNU GPL v2. See LICENSE.
 #include "DojoRaid.h"
 #include "DojoOffline.h"
+#include "DojoFixtureWatch.h"
 #include "DojoHuman.h"
 #include "DojoLead.h"
 #include "DojoVehicle.h"
@@ -8,6 +9,8 @@
 #include "DojoYogg.h"
 #include "DojoPoison.h"
 #include "DojoFoundStimulus.h"
+#include "DojoBrcFollow.h"
+#include "DojoFellWatch.h"
 #include "DojoBrcObserver.h"
 #include "DojoBrcStimulus.h"
 #include "DojoTottDiag.h"
@@ -2054,6 +2057,7 @@ void AddSC_dojo_raid()
     new EncounterTicks();
     AddSC_dojo_offline();
     AddSC_dojo_human();
+    AddSC_dojo_fixture_watch();
     AddSC_dojo_lead();
     AddSC_dojo_vehicle();
     AddSC_dojo_sota();
@@ -2062,6 +2066,8 @@ void AddSC_dojo_raid()
     AddSC_dojo_found_stimulus();
     AddSC_dojo_brc();
     AddSC_dojo_brc_stimulus();
+    AddSC_dojo_brc_follow();
+    AddSC_dojo_fell();
     AddSC_dojo_tott();
     AddSC_dojo_tott_stimulus();
     AddSC_dojo_tott_diag();

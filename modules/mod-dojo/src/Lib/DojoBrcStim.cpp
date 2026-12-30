@@ -140,6 +140,22 @@ void PuppyWatch::SawBeauty(bool engaged)
         out = false;
 }
 
+PullMove NextPullMove(uint64_t ms, bool stepped, bool pressing)
+{
+    if (pressing)
+        return PullMove::Swing;
+    if (ms >= ForceAfterMs)
+        return PullMove::Press;
+    return ms >= StepAfterMs && !stepped ? PullMove::Step : PullMove::Wait;
+}
+
+std::string_view PullAnswer(bool engaged, bool stepped, bool pressed)
+{
+    if (!engaged)
+        return "none";
+    return pressed ? "press" : stepped ? "step" : "standing";
+}
+
 std::string_view PullFailure(Kind kind, bool wiped, bool engaged)
 {
     return kind == Kind::Wipe && !wiped && !engaged ? "first_pull_failed" : std::string_view();
@@ -160,5 +176,22 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
     if (answered)
         return {};
     return pull == 1 ? "puppy_pull1_unanswered" : "puppy_pull2_unanswered";
+}
+
+bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)
+{
+    if (!tested)
+        return false;
+    switch (kind)
+    {
+        case Kind::Wipe:
+            return failure == "obsidius_not_back" || failure == "obsidius_missing";
+        case Kind::Restart:
+            return failure == "obsidius_missing";
+        case Kind::Puppy:
+            return failure == "lucky_not_home" || failure == "lucky_missing" || failure == "puppy_pull2_unanswered";
+        default:
+            return false;
+    }
 }
 }  // namespace Dojo::BrcStim

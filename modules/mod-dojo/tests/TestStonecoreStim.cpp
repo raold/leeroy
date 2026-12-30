@@ -189,6 +189,7 @@ DOJO_TEST(StonecoreStimKindNamesAreTheRunnersWords)
     CHECK_EQ(std::string(KindName(Kind::QuickKill)), std::string("quickkill"));
     CHECK_EQ(std::string(KindName(Kind::Wipe)), std::string("wipe"));
     CHECK_EQ(std::string(KindName(Kind::AzilWipe)), std::string("azil-wipe"));
+    CHECK_EQ(std::string(KindName(Kind::AzilEvade)), std::string("azil-evade"));
     CHECK_EQ(std::string(KindName(Kind::Softlock)), std::string("softlock"));
     CHECK_EQ(std::string(KindName(Kind::RestartPrep)), std::string("restart-prep"));
     CHECK_EQ(std::string(KindName(Kind::Restart)), std::string("restart"));
@@ -213,7 +214,9 @@ DOJO_TEST(StonecoreStimParsesEachStartAndItsArgument)
     std::optional<Start> const teleport = ParseStart("teleport sc-teleport-0").start;
     std::optional<Start> const corborus = ParseStart("wipe sc-wipe-corborus-0 corborus").start;
     std::optional<Start> const first = ParseStart("restart-prep sc-restart-prep-corborus-0 corborus").start;
+    std::optional<Start> const evade = ParseStart("azil-evade sc-azil-evade-0").start;
     CHECK(azil && azil->kind == Kind::AzilWipe);
+    CHECK(evade && evade->kind == Kind::AzilEvade);
     CHECK(softlock && softlock->kind == Kind::Softlock);
     CHECK(teleport && teleport->kind == Kind::Teleport);
     CHECK(corborus && corborus->boss == Boss::Corborus);
@@ -233,6 +236,7 @@ DOJO_TEST(StonecoreStimRefusesEachBadStartByName)
         { "wipe", "invalid_token" },
         { "wipe SC-WIPE corborus", "invalid_token" },
         { "softlock sc-softlock-0 extra", "invalid_arguments" },
+        { "azil-evade sc-azil-evade-0 azil", "invalid_arguments" },
         { "quickkill sc-quickkill-0", "invalid_arguments" },
         { "restart sc-restart-0", "invalid_arguments" },
         { "quickkill sc-quickkill-0 millhouse", "unknown_boss" },
@@ -254,7 +258,8 @@ DOJO_TEST(StonecoreStimDeadlinesByKind)
 {
     CHECK_EQ(DeadlineMs(Kind::Softlock), SoftlockMs);
     CHECK_EQ(DeadlineMs(Kind::AzilWipe), AzilWipeMs);
-    for (Kind kind : { Kind::QuickKill, Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::Teleport })
+    for (Kind kind : { Kind::QuickKill, Kind::Wipe, Kind::AzilEvade, Kind::RestartPrep, Kind::Restart,
+                       Kind::Teleport })
         CHECK_EQ(DeadlineMs(kind), TrialMs);
     CHECK(TrialMs < AzilWipeMs && AzilWipeMs < SoftlockMs);
 }
@@ -286,6 +291,7 @@ DOJO_TEST(StonecoreStimPlansEachStimulusInTheDesignsOrder)
     CHECK_EQ(PlanWords("wipe sc-wipe-slabhide-0 slabhide"),
              S("corborus-intro clear-corborus slabhide-intro wipe-slabhide"));
     CHECK_EQ(PlanWords("azil-wipe sc-azil-wipe-0"), S("azil-wipe"));
+    CHECK_EQ(PlanWords("azil-evade sc-azil-evade-0"), S("azil-evade"));
     // S7: into 6070's box first (its trigger and the hold), then Corborus's intro and the clear in the instance's
     // order.
     CHECK_EQ(PlanWords("softlock sc-softlock-0"),
@@ -305,7 +311,8 @@ DOJO_TEST(StonecoreStimStepWordsAreTheJudgesStepWords)
 {
     // stonecore.py's STEP: [a-z0-9][a-z0-9_-]*
     for (char const* args : { "quickkill sc-q-0 slabhide", "wipe sc-w-0 slabhide", "azil-wipe sc-a-0",
-                              "softlock sc-s-0", "restart-prep sc-p-0 slabhide", "restart sc-r-0 1",
+                              "azil-evade sc-e-0", "softlock sc-s-0", "restart-prep sc-p-0 slabhide",
+                              "restart sc-r-0 1",
                               "teleport sc-t-0" })
     {
         Parsed const parsed = ParseStart(args);
@@ -371,4 +378,57 @@ DOJO_TEST(StonecoreStimSoftlockReadsTheHoldThenTheIntrosOrder)
     CHECK(!none.SlabMovedBefore());
     CHECK_EQ(none.ProgressMax(), uint32_t(0));
     CHECK(!none.OrderOk());
+}
+
+DOJO_TEST(StonecoreStimABossThatNeverCameBackReadsPastG11sBar)
+{
+    // The audit's rule B: the boss missing after the restart is what S4 tests, so its line is written and G11 fails.
+    CHECK_EQ(Dojo::Stonecore::FormatRestartStim(NotBack(Intro::Corborus, true)),
+             std::string("dojo_sc_stim name=restart point=corborus boss_dist=9999.00 attackable=0 door_open=1 "
+                         "planned_path_yd=na near_millhouse=na"));
+    CHECK_EQ(Dojo::Stonecore::FormatRestartStim(NotBack(Intro::Slabhide, false)),
+             std::string("dojo_sc_stim name=restart point=slabhide boss_dist=9999.00 attackable=0 door_open=0 "
+                         "planned_path_yd=na near_millhouse=na"));
+}
+
+DOJO_TEST(StonecoreStimReadsTheFixturesHealthUpToItsOwnWipe)
+{
+    // S8 refills him every tick, so his line says what her fight took from him in one: a fixture too weak for it dies,
+    // and that is the stimulus's fault, never Azil's.
+    FixtureWatch none;
+    CHECK_EQ(none.MaxHp(), uint32_t(0));
+    CHECK_EQ(none.MinHp(), uint32_t(0));
+    CHECK(!none.Died());
+
+    FixtureWatch held;
+    held.Sample(24500, 24500);
+    held.Sample(12400, 24500);  // a shard, before the refill
+    held.Sample(24500, 24500);
+    held.Sample(17300, 26000);  // his maximum is the start's
+    CHECK_EQ(held.MaxHp(), uint32_t(24500));
+    CHECK_EQ(held.MinHp(), uint32_t(12400));
+    CHECK(!held.Died());
+
+    held.Wiped();
+    held.Sample(0, 24500);     // the stimulus's own blow
+    held.Sample(9000, 24500);  // her second pull, for the kill
+    CHECK_EQ(held.MinHp(), uint32_t(12400));
+    CHECK(!held.Died());
+
+    FixtureWatch died;
+    died.Sample(24500, 24500);
+    died.Sample(0, 24500);
+    CHECK_EQ(died.MaxHp(), uint32_t(24500));
+    CHECK_EQ(died.MinHp(), uint32_t(0));
+    CHECK(died.Died());
+
+    FixtureWatch hurt;  // he logs in as he was saved: the first sample is before any refill, so no hit of her fight
+    hurt.Sample(9500, 24500);
+    hurt.Sample(21000, 24500);
+    CHECK_EQ(hurt.MinHp(), uint32_t(21000));
+
+    FixtureWatch deadAtOnce;
+    deadAtOnce.Sample(0, 24500);
+    CHECK_EQ(deadAtOnce.MinHp(), uint32_t(0));
+    CHECK(deadAtOnce.Died());
 }

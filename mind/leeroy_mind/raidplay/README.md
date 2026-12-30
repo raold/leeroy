@@ -14,8 +14,8 @@ Nothing here calls a model, opens `mind.db` or talks to the bridge.
 ## Interactive raid mechanics
 
 The local playerbots patch adds the `toc` instance strategy for map 649. Its
-`toc twin essence` action is gated by **`Playerbots.TwinValkyrInteractions = 0`**
-in the playerbots configuration template. It defaults off. With the setting on
+`toc twin essence` action is gated by **`Playerbots.TwinValkyrInteractions = 1`**
+in the playerbots configuration template (on since patch 0054; 0 turns it off). With the setting on
 and instance strategies enabled, bots approach the real essence NPC and use its
 gossip within four yards. They take the opposite colour to their current twin
 target for damage, switch to the vortex colour through its cast and five-second

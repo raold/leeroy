@@ -1,3 +1,27 @@
+# mod-leeroy
+
+The guild's native module for AzerothCore with mod-playerbots. It keeps the guild's bots online, runs
+their raids and group orders on the server, scripts the ported dungeons, and opens the bridge the mind
+connects to: newline-delimited JSON on `127.0.0.1:7878` (`Leeroy.Bridge.*`), one client at a time.
+
+- **Install.** The folder must sit in the core's `modules/` under exactly this name, `mod-leeroy`:
+  CMake skips `mod-leeroy.cmake` silently under any other. mod-playerbots, and mod-ollama-chat when it is
+  built in, must carry this repo's patches, or CMake stops with a message. Configure and build the core, then copy
+  `conf/mod_leeroy.conf.dist` to `mod_leeroy.conf` in the server's `configs/modules/`; each key is
+  explained there. A missing key uses its default.
+- **Switches.** Every boolean `Leeroy.*` key is read through `src/LeeroyConfigSwitch.h`, never by `GetOption<bool>`,
+  which takes the default for a value it can't read. `FeatureOn`: such a value is off, with one
+  `switch_invalid key= reason=switch_not_boolean state=off` line per config load (`BoolSwitch` is the same for a
+  switch that has a log code of its own). `GuardOn`: it stays on, with an error that says what it protects. The five
+  guards are `Leeroy.Enable`, `KeepCast`, `CastGuard`, `QueueFence.Enable` and `ExcludeFromOllamaChat`: off itself
+  would let something happen that they are there to prevent and that can't simply be taken back. 0 turns them off. A
+  new guard needs a ruling, and its name in the console's `native_switch_keys.py`.
+- **Check.** `tools/bridge_smoke.py` tests the bridge of a running server, while no mind is connected.
+- **Tests.** `tests/` holds the unit tests of the code that needs no game objects (`src/Lib`); CI runs
+  them on every pull request.
+
+Each section below documents one feature.
+
 # Ambient chat combat fence
 
 Native advertises `combat_quiet` in `hello`. A `say` command may include
@@ -1859,7 +1883,7 @@ the page rules (or repeats a guid) is left out of the roster instead of refusing
 and Server.log names it once per member and rule: `world roster skipped guid <n> (<rule>)`.
 Before this, one such row answered every roster request `world_roster_invalid`. Existing Realm
 actors and their `realm_say` path retain their behavior. The mind also requires
-its separate `[world]` opt-ins; world photos need `[selfies] enabled = true`.
+its separate `[world]` switches (on by default); world photos need `[selfies] enabled = true`.
 
 # The posted lineup in the owner's add picker
 
@@ -2017,8 +2041,10 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
 - **Switches.** `Leeroy.PvpStanding.Enable` (default 1; `Leeroy.Enable = 0` stops it too): 0 records nothing,
   ranks and applies nothing and leaves the HK line to the core; on `.reload config` it stops at once and resumes
   (applying everyone online again) when it was on at start; turned on when it was off at start it logs
-  `pvp_standing_needs_restart`. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and `BotHonorPercent`
-  (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number takes the default).
+  `pvp_standing_needs_restart`. A value that is not a boolean is off too, so one at a start costs the ranking until
+  the next restart, not only until it is corrected. `MinKills` (1-1000), `WindowDays` (1-60), `ResetHour` (0-23) and
+  `BotHonorPercent` (1-100) are clamped and apply from the next ranking (a value the core cannot read as a number
+  takes the default).
 - **Logs.** Also `pvp_standing_seeded characters= rows=`, `pvp_standing_unavailable reason=tables|counts` (the
   feature stays off until a restart, and no `pvp_standing_needs_restart` follows it; a table that is not there is
   never read, which would stop the core), `pvp_standing_seed_failed`, `pvp_standing_flush_failed cells=`,
@@ -2033,7 +2059,8 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
   `OnPlayerMapChanged` skips `AwardEarnedVanillaPvpTitles` and `CleanUpVanillaPvpTitles` for everyone and nothing
   else changes: its equip check keeps reading the byte this feature sets, and `.ipp` works as before. At startup,
   with this feature on, `pvp_standing_ipp_ranks_still_on` (a warning, once) means that key still reads 1 or is
-  missing from its live conf. A missing patch cannot be detected this way.
+  missing from its live conf. An unreadable value is off here and, since that module's patch 0004, there. A missing
+  patch cannot be detected this way.
 
 **Native rebuild required.**
 
@@ -2185,12 +2212,12 @@ itself at its next start, as it does every `.sql` under a module's `data/sql/`. 
 
 **Items.** `leeroy_level90_items_<dungeon>.sql` holds a dungeon's items, first Blackrock Caverns' 29 normal-mode ones,
 then Throne of the Tides' 21 (its three trinkets have no main stat, which the rules refuse, so they are left out),
-then Temple of the Jade Serpent's 15 (item level 410 at its own required level 85; not released yet),
+then Temple of the Jade Serpent's 15 (item level 410 at its own required level 85),
 then The Stonecore's 19 (item level 316 at required level 81; four trinkets without a main stat and two items that
-are no gear are left out; Tear of Blood has a stock healer's proc; not released yet),
-then The Vortex Pinnacle's 19 (item level 316 at required level 81; a trinket without a main stat is left out; not
-released yet), then Stormstout Brewery's 12 (item level 410 at its own required level 85; two quest items that are no
-gear are left out; not released yet).
+are no gear are left out; Tear of Blood has a stock healer's proc),
+then The Vortex Pinnacle's 19 (item level 316 at required level 81; a trinket without a main stat is left out),
+then Stormstout Brewery's 12 (item level 410 at its own required level 85; two quest items that are no gear are left
+out).
 They keep their real ids, names and item levels, but their stats, damage and armour follow our own curve
 (`tools/level90_items.py`), and each looks like a stock item. The rows alone drop nowhere: the dungeon needs loot rows.
 
@@ -2207,9 +2234,11 @@ it runs again. Those two were added to the live database by hand and are in no S
 Valley bracket. `data/sql/db-world/leeroy_level90_brackets.sql` widens row 115 where it exists. It runs once, so an SQL
 file that adds the row later must give it a maximum of 90 itself. `scripts/tests/test_pvp_brackets.py` runs all of it.
 
-# Cataclysm dungeon scripts (`src/Dungeons`)
+# Ported dungeon scripts (`src/Dungeons`)
 
-Scripts for Cataclysm's 5-mans, ported from the Cataclysm Preservation Project (GPL-2.0-or-later, based on TrinityCore).
+Scripts for Cataclysm's 5-mans, ported from the Cataclysm Preservation Project ("CPP"; GPL-2.0-or-later, based on
+TrinityCore), and for Pandaria's Temple of the Jade Serpent, ported from the Pandaria 5.4.8 Project
+(alexkulya/pandaria_5.4.8, GPL-2.0-or-later). Each ported file keeps its notice and names its source.
 The maps, creatures and spells they need are local data and not in this repo, so without them the scripts do nothing:
 they are bound by name to rows of `acore_world`. **Until those rows are installed, every worldserver start logs one
 `Script named '...' is not assigned in the database` error per script.** That is expected.
@@ -2217,8 +2246,8 @@ they are bound by name to rows of `acore_world`. **Until those rows are installe
 - **`CppCompat.h`** holds what CPP's core has and ours does not. Use it for the next dungeon. Its `Appearing` runs
   CPP's `JustAppeared()` once in each life (`src/Lib/LeeroyCppAppear.h`): our core calls both `InitializeAI()` and
   `JustRespawned()` for a creature that enters the world.
-- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy` and
-  `src/Lib/LeeroyStonecorePolicy` and are unit-tested.
+- **Decisions that need no game objects** live in `src/Lib/LeeroyBrcPolicy`, `src/Lib/LeeroyTottPolicy`,
+  `src/Lib/LeeroyTjsPolicy` and `src/Lib/LeeroyStonecorePolicy` and are unit-tested.
 
 **Blackrock Caverns** (map 645, `src/Dungeons/BlackrockCaverns`), normal mode. Where it differs from CPP on purpose:
 
@@ -2302,6 +2331,9 @@ health ends at `half` in the next update, whoever hit them; the first line's `hp
   the ones that are not dead. Ozruk and Azil stand in the rows and come back 30 seconds after a win, as in CPP.
 - Millhouse and his two formations are found by entry, formation and spawn id, not by stored guids. At Corborus's
   intro they go for a week, and any that the map creates again after it go at once, also after a restart.
+- Millhouse's Doom at his last stand never goes off, unless he is attacked during it: 15 to 20 s into its 30 s cast he
+  breaks it off and begins again 3 s later. An attack starts his events afresh, and that cast runs on. CPP means the
+  same, but its event waits for the cast to end. The 15 to 20 s are CPP's; no data give them.
 - The two teleporters are area triggers (30002 at the entrance, 30003 in Slabhide's room) that answer once Slabhide is
   dead. CPP's teleporter creatures and their spell clicks are not in the rows.
 - No vehicles (3.3.5a has none of these). Ozruk's eight Bouncer Spikes stand 3 yd round him and follow him, and go
@@ -2318,3 +2350,17 @@ health ends at `half` in the next update, whoever hit them; the first line's `hp
 
 **The encounter record.** As Blackrock Caverns': `sc_encounter boss=corborus|slabhide|ozruk|azil
 event=engage|wipe|done ms= alive= deaths=`, with ids and counts only.
+
+**Temple of the Jade Serpent** (map 960, `src/Dungeons/TempleOfTheJadeSerpent`). The files' headers list what was left
+out and where they differ from pandaria on purpose. The main ones:
+
+- Left out: the challenge mode and its scenario, Wise Mari's heroic and challenge branches, the valor points of
+  Lorewalker Stonestep's trial.
+- The instance saves the courtyard kills and Liu's summoning, so Liu Flameheart comes back after a restart. A wipe on
+  Lorewalker clears whichever of his two stories was told, and brings back the scroll that starts it.
+- Wise Mari and Liu die to their own script, which gives the kill to a living member and waits for one while nobody is
+  alive.
+- A boss that wins or dies takes the fight's auras off the players.
+
+**The encounter record.** As Blackrock Caverns': `tjs_encounter boss=mari|lorewalker|liu|sha event= ms= alive= deaths=`,
+with `reason=` when there is one. `event` is `engage`, `wipe` or `done`, or a fight's own note such as `beaten`.

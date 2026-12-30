@@ -384,12 +384,13 @@ struct instance_throne_of_the_tides : public InstanceScript
             case GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_1:
             case GO_DOODAD_ABYSSAL_LEVIATHAN_TENTACLE_2:
                 go->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
+                // For good: after the 2 h of its spawn row the core would show it again and tell nobody.
                 if (layout.corridorOpen)
-                    go->DespawnOrUnsummon();
+                    go->DespawnOrUnsummon(0ms, Seconds(YEAR));
                 break;
             case GO_DOODAD_ABYSSAL_CORAL_CHUNK_CEILING:
                 if (layout.coralBroken)
-                    go->DespawnOrUnsummon();
+                    go->DespawnOrUnsummon(0ms, Seconds(YEAR));
                 break;
             default:
                 break;
@@ -555,10 +556,10 @@ private:
                 go->SetGoState(GO_STATE_ACTIVE);
 
         if (GameObject* tentacle = GetGameObject(DATA_LEVIATHAN_TENTACLE_1))
-            tentacle->DespawnOrUnsummon(20s);
+            tentacle->DespawnOrUnsummon(20s, Seconds(YEAR));
 
         if (GameObject* tentacle = GetGameObject(DATA_LEVIATHAN_TENTACLE_2))
-            tentacle->DespawnOrUnsummon(15s);
+            tentacle->DespawnOrUnsummon(15s, Seconds(YEAR));
 
         scheduler.Schedule(17s, GROUP_DEFENSE, [this](TaskContext) { SummonGhurshaFloorAdds(); });
     }
@@ -581,7 +582,7 @@ private:
             if (GameObject* coral = GetGameObject(DATA_ABYSSAL_CORAL_CHUNK))
             {
                 coral->SendCustomAnim(0);
-                coral->DespawnOrUnsummon(800ms);
+                coral->DespawnOrUnsummon(800ms, Seconds(YEAR));
             }
 
             if (Creature* ulthok = GetCreature(DATA_COMMANDER_ULTHOK))

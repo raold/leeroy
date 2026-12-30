@@ -204,6 +204,9 @@ struct npc_tott_erunak_stonespeaker : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();

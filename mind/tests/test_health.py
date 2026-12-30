@@ -731,6 +731,16 @@ def test_telemetry_off_either_side_is_a_note(rig):
     assert checks["telemetry"].status == NOTE and "off in mind.toml" in checks["telemetry"].text
 
 
+@pytest.mark.parametrize("conf,off", [
+    ("= on", False), ("= Y", False), ('= "yes"', False), ("= n", True), ("= OFF", True),
+    ("= 1\nLeeroy.Telemetry.Enable = 0", False), ("= 0\nLeeroy.Telemetry.Enable = 1", True),
+    ("= 1 # on", True), ("= enabled", True), ("=", True)])
+def test_the_telemetry_switch_is_read_as_the_server_reads_it(rig, conf, off):
+    # The core's words in any case, its first assignment, and an unreadable value is off.
+    rig.conf(f"Leeroy.Telemetry.Enable {conf}\n")
+    assert ("off in mod_leeroy.conf" in rig.run()["telemetry"].text) is off
+
+
 def test_a_realm_hold_or_unknown_root_older_than_an_hour_fails(rig):
     rig.action("rearm", "dispatched", "inflight", [101, 102], NOW - 600)  # still young
     rig.action("announce", "unknown", "settled", [], NOW - 300)

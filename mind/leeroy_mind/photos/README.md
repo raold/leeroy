@@ -133,6 +133,10 @@ you a pic?"), "stop sending" and her old photos ("that pic", "your last selfie")
 
 ### Unsolicited selfies (`unsolicited`)
 
+Who may send one (owner, 2026-12-24): a member in lust whatever their closeness, a drawn one only
+from his closest 50 (`talk.circle.close_circle`, read once a tick). If that ranking is empty or
+unreadable, only members in lust, logged `selfie_unsolicited_circle_failed` with a code.
+
 Once a minute, while nothing else wants the GPU (no Free GPU pause; no WoW login, offline raid,
 voice or Discord desk lease, only the server's pin; no night running or due; no booth, bulk or
 request render; no request waiting; he offline from WoW for ten minutes), a draw at 1 in 30 may
@@ -157,16 +161,16 @@ failure was already recorded) and its unsent photos are closed; their files stay
 
 ### His words as her scene (`scene_from_words`)
 
-Owner, 2026-11-16: "sneak away from work and shoot me a selfie from the bathroom" should give her
-in her work clothes, in the bathroom. With the switch on, the enum choice above is replaced by one
+His words set the scene: "take one at the gym before you head home" should give her in her gym
+clothes, at the gym. With the switch on, the enum choice above is replaced by one
 structured call on the live model (`format` schema, `think: false`; `selfies/words_scene.py`):
 
 | field | kind | |
 |---|---|---|
-| `place` | free text, at most 8 words | "work bathroom mirror" |
+| `place` | free text, at most 8 words | "gym mirror" |
 | `framing` | `mirror_selfie`, `handheld_selfie`, `timer`, `from_behind_over_shoulder` | |
 | `wearing` | `work_uniform`, `gym`, `casual`, `going_out`, `swimwear`, `pyjamas`, `as_now` | resolved by code |
-| `moment` | free text, at most 8 words | "sneaked away, hurried" |
+| `moment` | free text, at most 8 words | "about to head home" |
 | `time` | `now`, `morning`, `evening`, `night` | `now` is her local hour |
 | `lighting` | `fluorescent`, `daylight`, `lamp`, `neon`, `phone_flash` | |
 | `prop` | free text, at most 4 words, or null | |

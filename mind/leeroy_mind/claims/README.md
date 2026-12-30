@@ -3,10 +3,10 @@
 Remember what a member said about their own facts, opinions and plans, so a later
 line can be checked for contradictions. Enabled live guards use this checker;
 the claims night stage attaches to both the app and standalone night runner.
-Neither switch is enabled by default.
+Both switches (`[claims]` and `[guards]`) are on by default.
 
-Enable the extension with `[claims] enabled = true` in `mind.toml`. It is off by
-default; an invalid table means off. `claims` runs after `notes` on the reflection
+Turn the extension off with `[claims] enabled = false` in `mind.toml`; an invalid
+table means off too. `claims` runs after `notes` on the reflection
 model. `NightlySettings.claims_per_night` defaults to 40 **members**, each with up
 to 40 unread `chat_line` rows where `from_guid` is that member and `origin='mind'`.
 Oldest unread input goes first, including deferred backlog. A night freezes its
@@ -69,8 +69,8 @@ automatically. A future integration must decide its own failure/timeout policy.
 
 ## The persona outranks chat (identity audit, 2026-11-15)
 
-A member once said his answer back as hers ("single, no kids") and invented a family
-for a married persona; both were stored as her claims, and `claim_conflict` would then have
+A member could say his answer back as hers (he has two cats, so now she has two cats) or invent
+a sister her persona does not have; both were stored as her claims, and `claim_conflict` would then have
 defended the inventions. Now:
 
 - Extraction never reads a line that echoes his last line in its conversation (his whisper

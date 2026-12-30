@@ -1,4 +1,4 @@
-import { $, api, arr, clear, el, num, obj, post, refused, setText, str } from "./core.mjs";
+import { $, api, arr, clear, el, num, obj, oneRead, post, refused, setText, str } from "./core.mjs";
 import { face } from "./faces.mjs";
 import { photoButton } from "./gallery.mjs";
 import { MORE_TITLE, countsText, currentText, forgetShots, historyRows, leadText, pageOf, pickLabel,
@@ -14,7 +14,7 @@ import { S } from "./state.mjs";
 // the "selfie" event.
 
 var JPEG = "data:image/jpeg;base64,";
-var SEL = null, busy = false, again = false, changing = false, at = 0, drawn = "", names = {};
+var SEL = null, changing = false, at = 0, drawn = "", names = {};
 // "guid:set" -> its images' answer. A ready set's files never change, but which slot is the photo
 // in force does: a change forgets that member's sets (forgetMemberShots)
 var SHOTS = new Map();
@@ -30,21 +30,18 @@ export function forgetMemberShots(guid) { forgetShots(SHOTS, guid); }
 
 export function pollSelfies() {
   if (S.tab !== "personas") { return; }
-  if (busy) { again = true; return; }
-  busy = true;
-  api("/api/selfies", { poll: true }).then(function (r) {
+  readSelfies();
+}
+var readSelfies = oneRead(pollSelfies, function () {
+  return api("/api/selfies", { poll: true }).then(function (r) {
     if (refused(r)) { return null; }
     return r.json().then(function (j) { return { status: r.status, j: j }; });
   }).then(function (x) {
     if (!x) { return; }
     if (x.status === 200) { SEL = x.j; renderSelfies(); }
     else { setText("sf-lead", str(x.j.error) || "mind.db could not be read."); }
-  }, function () { /* the strip says it */ })
-    .then(function () {
-      busy = false;
-      if (again) { again = false; pollSelfies(); }
-    });
-}
+  }, function () { /* the strip says it */ });
+});
 
 function renderSelfies() {
   if (!SEL) { return; }
@@ -64,9 +61,9 @@ function renderSelfies() {
   $("sf-next").disabled = at >= pg.pages - 1;
   var sig = JSON.stringify([pg.rows, ok, why, recent]);
   if (sig !== drawn) {  // a poll that changed nothing keeps the rows, and the focus in them
-    drawn = sig;
     drawQueue(pg.rows, ok, why);
     drawRecent(recent, ok, why);
+    drawn = sig;  // after both: a card that a throw left half drawn is drawn again at the next read
   }
   if (who.guid) { renderMemberPhoto(); }
 }
@@ -192,8 +189,13 @@ function change(args, status) {
   if (changing) { return; }
   changing = true;
   drawn = "";
-  renderSelfies();
-  say(status, DOING[args.action]);
+  try {
+    renderSelfies();
+    say(status, DOING[args.action]);
+  } catch (e) {  // nothing was sent, and the buttons must still work
+    changing = false;
+    throw e;
+  }
   var refused = true, guid = num(args.guid);
   post("/api/selfie", args).then(function (r) {
     if (r.ok !== true) { say(status, "Not done: " + (str(r.error) || "refused"), true); return; }
@@ -201,8 +203,8 @@ function change(args, status) {
     guid = num(r.guid) || guid;
     say(status, str(r.message) || "Done.", false, args.action === "pick" && typeof r.pick === "number" ? r.pick : 0);
   }, function () { say(status, "Not done: the console could not be reached.", true); })
+    .finally(function () { changing = false; })
     .then(function () {
-      changing = false;
       if (!refused && guid) { forgetShots(SHOTS, guid); }
       drawn = "";
       renderSelfies();
