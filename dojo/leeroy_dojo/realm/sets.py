@@ -603,7 +603,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
         if record is not None and (why := setup_fault(record)):
             raise PreLaunch(f"{label}: plan {plan}: {why}", record)
         worn, why = (None, None) if record is None else dressed(layout, spec, record)
-        if why := why or (record and rested(table, record)):
+        if why := "; ".join(filter(None, (why, record and rested(table, record)))):
             raise world.WorldError(f"{label}: plan {plan} counts for nothing: {why}")
         return dict(plan=plan, record=record, gear=worn, manual=manual, crashed=record is None, world_gone=gone)
 
@@ -673,10 +673,12 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             why = mismatch(entry["record"], table, spec, entry["seed"]) or setup_fault(entry["record"])
             ruled_out = {}
             if not why:
-                entry["gear"], why = dressed(layout, spec, entry["record"])
-                ruled_out = dict(gear=entry["gear"], result=entry["record"].get("result"))
-                if not why and (why := rested(table, entry["record"])):
-                    ruled_out = dict(settings=rest.measured(entry["record"]), result=entry["record"].get("result"))
+                entry["gear"], gear_fault = dressed(layout, spec, entry["record"])
+                wrong = {"gear": gear_fault, "settings": rested(table, entry["record"])}
+                why = "; ".join(filter(None, wrong.values()))
+                ruled_out = dict(gear=entry["gear"], settings=rest.measured(entry["record"]),
+                                 counted=f"{' and '.join(k for k, v in wrong.items() if v)} fault",
+                                 result=entry["record"].get("result"))
             if why:
                 state["runs"].remove(entry)
                 state["faults"].append(dict(set=entry["set"], seed=entry["seed"], session=entry["session"],
@@ -1065,8 +1067,8 @@ def _failed_setups(state: dict) -> list[dict]:
     guard held counts as neither: it is void, with the hold's reason."""
     keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
     return [dict({k: fault[k] for k in keep if k in fault},
-                 counted="void" if "void" in fault else "gear fault" if "gear" in fault else
-                 "settings fault" if "settings" in fault else "setup fault")
+                 counted="void" if "void" in fault else
+                 fault.get("counted") or ("gear fault" if "gear" in fault else "setup fault"))
             for fault in state.get("faults", [])] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
@@ -1081,7 +1083,9 @@ def _counts(table: Sets, out: Path, state: dict, report: dict) -> None:
     report["failed_setups"] = _failed_setups(state)
     report["gear"] = [dict(set=r["set"], seed=r["seed"], **{k: v for k, v in r["gear"].items() if k != "members"})
                       for r in state["runs"] if r.get("gear")]
-    report["settings"] = state.get("settings", "not measured")  # every counted run had them, or it would not count
+    # What every run with a record of its own rested by. A crashed run and a setup lost in the instance hold no reading;
+    # those count as lost all the same.
+    report["settings"] = state.get("settings", "not measured")
     report["voids"] = _void_list(table, out, state)
     if capped := _capped(state):
         report["void_cap"] = "; ".join(capped.values())

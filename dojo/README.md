@@ -2483,16 +2483,25 @@ included, and the runner holds the realm between runs:
   reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is judged as it
   was. A run whose world crashed, or whose setup failed, has no reading. The Blackrock Caverns diagnosis goes by the
   same bounds and stops too; there the run is a harness fault like any other, no try, and its seed does not run again.
-- **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone has 65 %
-  mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group up. The
-  gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's record what
-  applied to its tank: `settings` (`restManaPct`, `restHealthPct`, `smartRest`), beside `watchdog.pauseGraceS`. A value
-  other than registered (65, 0, off, 60 s), or one the record doesn't name, is a harness fault as for the gear: the run
-  counts for nothing, whatever its result, the sets stop, and `failed_setups` lists it as `settings fault`. So the sets
-  need a build with 0037. A run folder from before takes no new run; it is judged as it was, and its report says
-  `settings: not measured`. The two never count together. The diagnosis goes by the same values. Beside
-  `mod_leeroy.conf`, `mod_dungeon_clear.conf` is the only file outside the rules that an overlay may set, and of it only
-  this one key; `conf.py` and `preflight.ps1` each hold that list.
+- **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone
+  has 65 % mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group
+  up. The gates' overlays now set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's
+  record what applied to its tank: `settings` (`restManaPct`, `restHealthPct`, `smartRest`), beside
+  `watchdog.pauseGraceS`. A value other than registered (65, 0, off, 60 s), or one the record doesn't name, is a
+  harness fault as for the gear: the run counts for nothing, whatever its result, the sets stop, and `failed_setups`
+  lists it as `settings fault` (or `gear and settings fault`). So the sets need a build with 0037. The values are
+  those of the run's start: a `.reload config` or an override later in the run doesn't show. A crashed run and a setup
+  lost in the instance have no reading either; they count as lost all the same. A run folder from before takes no new
+  run; it is judged as it was, and its report says `settings: not measured`. The two never count together. The
+  diagnosis goes by the same values, and its report names them. `--resume` runs such a seed again only when the file
+  was right and the world was older than it. Mending the file changes what the run was begun with (`source` holds the
+  config's fingerprint), so `--resume` is refused: start a new run, stimuli included. Beside `mod_leeroy.conf`,
+  `mod_dungeon_clear.conf` is the only file outside the rules that an overlay may set, and of it only this one key;
+  `conf.py` and `preflight.ps1` each hold that list. Every provision first puts the four keys behind these values back
+  to the module's stock (its `.dist`), then writes the overlay's, since the file is rendered from the realm's own
+  copy. Preflight compares all four before each start: a difference fails in a realm whose overlay sets the file, and
+  is a note elsewhere, where `realm poison` sets `SmartRest` for its rest case. A poison run that is killed leaves it
+  at 1; the next provision puts it back.
 - **RA, one session at a time.**
   - The core serves RA one session at a time: its acceptor arms the next accept only once a session ends. So the
     runner opens RA only to send a command (a plan's start, its stop), never across its 30 s polls.

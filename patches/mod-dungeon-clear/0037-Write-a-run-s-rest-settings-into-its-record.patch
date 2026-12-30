@@ -1,6 +1,6 @@
-From c8b2b946c6e666364f45dcd7c1f12004980ee161 Mon Sep 17 00:00:00 2001
+From 01c82554ba6fa2228998a6a3788696e865c3ecd3 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 12:49:19 -0500
+Date: Wed, 30 Dec 2026 13:04:30 -0500
 Subject: [PATCH] Write a run's rest settings into its record
 
 A test run's record named the gear, level and seed it was asked for, but
@@ -16,30 +16,31 @@ run used is in `watchdog` already. The schema number stays at 14: the
 numbers are upstream's to give, and a record without the key is from
 before it.
 ---
- src/TestRun/DcTestRunJob.cpp    |  6 +++
+ src/TestRun/DcTestRunJob.cpp    |  7 +++
  src/TestRun/DcTestRunJob.h      |  3 ++
  src/TestRun/DcTestRunRecord.cpp |  9 +++-
  src/TestRun/DcTestRunRecord.h   | 15 ++++++
  t/TestTestRunRecord.cpp         | 82 +++++++++++++++++++++++++++++++++
- 5 files changed, 114 insertions(+), 1 deletion(-)
+ 5 files changed, 115 insertions(+), 1 deletion(-)
 
 diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
-index acdcb4e9c6bf0f0fcb4a8d28851942d0b4b061a3..071fbf52aff044f82c11978c186f6603834c192b 100644
+index acdcb4e9c6bf0f0fcb4a8d28851942d0b4b061a3..df89ab796941d7d501ce39beae1e6057aa35410d 100644
 --- a/src/TestRun/DcTestRunJob.cpp
 +++ b/src/TestRun/DcTestRunJob.cpp
-@@ -296,6 +296,11 @@ void DcTestRunJob::InitIdentity(Player* gm, DcTestDungeonRegistry::Row const& ro
+@@ -296,6 +296,12 @@ void DcTestRunJob::InitIdentity(Player* gm, DcTestDungeonRegistry::Row const& ro
      _record.overallS = _limits.overallTimeoutMs / 1000;
  }
  
-+DcTestRunRecord::RestSettings ReadRestSettings(Player* /*tank*/)
++DcTestRunRecord::RestSettings ReadRestSettings(Player* tank)
 +{
-+    return {};
++    return { DcSettings::GetUInt(tank, "RestManaPct"), DcSettings::GetUInt(tank, "RestHealthPct"),
++             DcSettings::GetBool(tank, "SmartRest") };
 +}
 +
  std::unique_ptr<DcTestRunJob> DcTestRunJob::Create(Player* gm, DcTestDungeonRegistry::Row const& row,
                                                     uint32 levelOverride, uint32 seed, uint32 size,
                                                     bool heroic,
-@@ -1641,6 +1646,7 @@ void DcTestRunJob::TickStarting()
+@@ -1641,6 +1647,7 @@ void DcTestRunJob::TickStarting()
              _lastMask = inst->GetCompletedEncounterMask();
          _lastAnchors =
              ctx->GetValue<std::unordered_set<uint32>&>(DcKey::ClearedAnchors)->Get().size();
@@ -80,7 +81,7 @@ index f937076671bdf486ba83a1aee5e649b772330d93..c3fa22e51fbd7da80140f5a4bf102cc6
          s << ",\"stallAtEnd\":";
          AppendEscaped(s, rec.stallAtEnd);
 diff --git a/src/TestRun/DcTestRunRecord.h b/src/TestRun/DcTestRunRecord.h
-index 971e98faeb0f0189d346121c9895a764820e531b..8d97187993705f4f2f248107c89aea4af93b6d98 100644
+index 971e98faeb0f0189d346121c9895a764820e531b..7c97dafcae5a0a4944def00a73cf3894a59a8585 100644
 --- a/src/TestRun/DcTestRunRecord.h
 +++ b/src/TestRun/DcTestRunRecord.h
 @@ -7,6 +7,7 @@
@@ -91,8 +92,8 @@ index 971e98faeb0f0189d346121c9895a764820e531b..8d97187993705f4f2f248107c89aea4a
  #include <string>
  #include <string_view>
  #include <vector>
-@@ -129,6 +130,17 @@ namespace DcTestRunRecord
-         bool wipedHere = false;           // the run ended while this pull was open
+@@ -101,6 +102,17 @@ namespace DcTestRunRecord
+         std::uint32_t sourceEntry = 0;
      };
  
 +    // How the party rests between fights, as the run's tank really had it when the run began: read through DcSettings,
@@ -106,9 +107,9 @@ index 971e98faeb0f0189d346121c9895a764820e531b..8d97187993705f4f2f248107c89aea4a
 +        bool smartRest = false;
 +    };
 +
-     struct Record
-     {
-         // 3: added diag (full failure snapshot) + stallAtEnd/phaseAtEnd
+     // One pull the Dynamic governor took a verdict on, with what the classifier
+     // PREDICTED would come and how many mobs actually turned up.
+     //
 @@ -218,6 +230,9 @@ namespace DcTestRunRecord
          std::uint32_t finalMap = 0;
          float finalX = 0.f, finalY = 0.f, finalZ = 0.f;

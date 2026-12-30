@@ -13,7 +13,7 @@ GATE = dict(restManaPct=65, restHealthPct=0, smartRest=False, pauseGraceS=60)
 def measured(record: dict) -> dict:
     """The registered settings as the record has them, without those it doesn't name."""
     settings, watchdog = (part if isinstance(part := record.get(key), dict) else {} for key in ("settings", "watchdog"))
-    found = {**{k: v for k, v in settings.items() if k != "pauseGraceS"}, "pauseGraceS": watchdog.get("pauseGraceS")}
+    found = {**settings, "pauseGraceS": watchdog.get("pauseGraceS")}
     return {k: found[k] for k in GATE if found.get(k) is not None}
 
 

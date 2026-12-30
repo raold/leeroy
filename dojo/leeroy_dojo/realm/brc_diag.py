@@ -649,10 +649,8 @@ def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine:
     record = entry["record"] or {}
     if entry.get("mismatch"):
         return [f"its record is not the seed's run: {entry['mismatch']}"]
-    if entry.get("gear_fault"):
-        return [entry["gear_fault"]]
-    if entry.get("rest_fault"):
-        return [entry["rest_fault"]]
+    if wrong := [entry[key] for key in ("gear_fault", "rest_fault") if entry.get(key)]:
+        return wrong
     if entry.get("gone"):
         return []
     if record.get("result") == sets.SETUP_FAILED:  # at any stage: nobody pulled, whoever died there
@@ -1137,6 +1135,8 @@ def text(report: dict) -> str:
              f"paused: {report['paused']}" if report.get("paused") else
              "finished" if report["finished"] else "not finished")
     out = [report["diagnosis"], "", f"{LABEL}: {state} ({report['out']})"]
+    rested = report.get("settings", "not measured")
+    out.append("Rest settings: " + (rested if isinstance(rested, str) else ", ".join(f"{k} {v}" for k, v in rested.items())))
     if "shutdown_error" in report:
         out.append("Its world may still run: `realm world-stop` ends it")
     if report["left"]:
@@ -1395,7 +1395,7 @@ def _settle(layout, out: Path, state: dict) -> None:
                     entry["gear"], why = sets.dressed(layout, spec, record)
                     if why:
                         entry["gear_fault"] = why
-                    elif why := sets.rested(TABLE, record):
+                    if why := sets.rested(TABLE, record):
                         entry["rest_fault"] = why
 
 
@@ -1470,7 +1470,7 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict) -> Non
 
 def _blank(state: dict, out: Path) -> dict:
     return dict(diagnosis=NOTICE, kind=KIND, format=1, out=str(out), source=state["source"], sql=state["sql"],
-                overlay=state["overlay"], paused=None)
+                overlay=state["overlay"], settings=state.get("settings", "not measured"), paused=None)
 
 
 def reread(out) -> dict:

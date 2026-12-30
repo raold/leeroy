@@ -23,7 +23,8 @@ class Fill:
 
 # Files an overlay may set that the rules do not render: each with its isolation keys, set by provision alone, and
 # the keys that are only ever filled, each by its one marker. An overlay that turns mod-leeroy on fills both. A file
-# with `allowed` keys takes no other. scripts/dojo/preflight.ps1 holds the same table.
+# with `allowed` keys takes no other. Its `stock` keys get the module's own values at every provision, before the
+# overlay's. scripts/dojo/preflight.ps1 holds the same table.
 EXTRA_FILES = {
     "modules/mod_leeroy.conf": {
         "isolation": frozenset({"Leeroy.Bridge.Host", "Leeroy.Bridge.Port"}),
@@ -32,6 +33,8 @@ EXTRA_FILES = {
     },
     "modules/mod_dungeon_clear.conf": {
         "allowed": frozenset({"DungeonClear.RestManaPct"}),
+        "stock": frozenset({"DungeonClear.RestManaPct", "DungeonClear.RestHealthPct", "DungeonClear.SmartRest",
+                            "DungeonClear.TestRun.PauseGraceS"}),
         "isolation": frozenset(),
         "fills": {},
     },
@@ -60,7 +63,7 @@ def render(dist_text: str, overrides: dict[str, str]) -> str:
         if m and not line.lstrip().startswith("#") and m.group(2) in overrides:
             key = m.group(2)
             if key in seen:
-                raise ConfError(f"{key} appears twice in the .dist")
+                raise ConfError(f"{key} appears twice in the file to render")
             seen.add(key)
             value = overrides[key]
             if any(c in value for c in '"\r\n'):
@@ -71,7 +74,7 @@ def render(dist_text: str, overrides: dict[str, str]) -> str:
             out.append(line)
     missing = sorted(set(overrides) - seen)
     if missing:
-        raise ConfError(f"the .dist has no {', '.join(missing)}; the rules or the .dist are out of date")
+        raise ConfError(f"the file to render has no {', '.join(missing)}; the rules or that file are out of date")
     return "\n".join(out) + "\n"
 
 

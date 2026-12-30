@@ -186,6 +186,16 @@ def bridge_refusal(layout: Layout, values: dict[str, str]) -> str | None:
     return None
 
 
+def stock_values(name: str, dist: Path) -> dict[str, str]:
+    """The module's own values of the keys that every provision puts back (conf.EXTRA_FILES): these files are rendered
+    from the realm's own copy, where a value would outlive the overlay or the run that wrote it."""
+    keys = conf.EXTRA_FILES.get(name, {}).get("stock", ())
+    values = conf.parse(dist.read_text(encoding="utf-8")) if keys else {}
+    if missing := sorted(set(keys) - set(values)):
+        raise LayoutError(f"{dist.name} has no {', '.join(missing)}, so its stock value is not known")
+    return {key: values[key] for key in keys}
+
+
 def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only: set[str] | None = None,
                   log=print) -> list[str]:
     """Writes the instance's training configs from the dojo build's .dist files and checks each against the rules."""
@@ -253,9 +263,10 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
         for name, overrides in extras.items():
             if only is not None and name not in only:
                 continue
-            target = layout.configs / name
-            template = target if target.exists() else dist_dir / (name + ".dist")
-            target.write_text(conf.render(template.read_text(encoding="utf-8"), overrides), encoding="utf-8")
+            target, dist = layout.configs / name, dist_dir / (name + ".dist")
+            template = target if target.exists() else dist
+            text = conf.render(template.read_text(encoding="utf-8"), {**stock_values(name, dist), **overrides})
+            target.write_text(text, encoding="utf-8")
             if norm(target) not in written:
                 written.append(norm(target))
     for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay).items():
