@@ -722,14 +722,19 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
     return the_run(record, not why, not world.running(layout))
 
 
+def never_closed(state: dict, name: str) -> bool:
+    """Whether a session's runner never stopped its world: it ended by itself, its runner died, or it hung. What its
+    characters wore may never have been saved then."""
+    return not any(session["name"] == name and session.get("closed") for session in state["sessions"])
+
+
 def _settle(layout, out: Path, state: dict, table: Sets) -> None:
     """A seed cut off before its result (RA dropped, the runner died) is the sample's once its run launched: its record
     if dungeon-clear wrote one, a crashed run otherwise, and it never runs again. One cut off before its launch, or
     whose record is a setup_fault, is a setup fault and runs again. A record that is not the seed's run is a fault,
-    never a run. If the session's world ended by itself and nobody can read what the group wore, that end came before
-    its characters were saved: a crash, whatever the run's result (PM, 2026-12-30), or a lost run would get a second
-    chance. Only a record that names another rest setting than registered still makes it a harness fault: that proof
-    was saved."""
+    never a run. If nobody can read what the group wore and the session's runner never closed its world, its characters
+    were never saved: a crash, whatever the run's result (PM, 2026-12-30), or a lost run would get a second chance. Only
+    a record that names another rest setting than registered still makes it a harness fault: that proof was saved."""
     specs = {spec.name: spec for spec in table.specs}
     if (cut := state.get("inflight")) is not None:
         logs = _dc_log(layout) + (out / cut["session"] / "DungeonClear.log",)
@@ -756,9 +761,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             ruled_out = {}
             if not why:
                 entry["gear"], gear_fault = dressed(layout, spec, entry["record"])
-                unsaved = gear_fault and entry["gear"] is None and any(end["session"] == entry["session"]
-                                                                       for end in state.get("world_ended", []))
-                if unsaved and not rest.names_another(entry["record"], table.rest):
+                if (gear_fault and entry["gear"] is None and never_closed(state, entry["session"])
+                        and not rest.names_another(entry["record"], table.rest)):
                     entry.update(crashed=True, unsaved=gear_fault)
                     continue
                 wrong = {"gear": gear_fault, "settings": rested(table, entry["record"])}
@@ -1359,10 +1363,11 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
 
 def _failed_setups(state: dict) -> list[dict]:
     """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed,
-    or whose world ended before what its group wore was saved; the stage and the reason are dungeon-clear's. A run its
+    or whose world was gone before what its group wore was saved; the stage and the reason are dungeon-clear's. A run its
     group's gear or rest ruled out names its result, and so does one never saved. One the guard held counts as neither:
     it is void, with the hold's reason."""
     keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
+    ended = {end["session"] for end in state.get("world_ended", [])}
     return [dict({k: fault[k] for k in keep if k in fault},
                  counted="void" if "void" in fault else
                  fault.get("counted") or ("gear fault" if "gear" in fault else "setup fault"))
@@ -1370,7 +1375,8 @@ def _failed_setups(state: dict) -> list[dict]:
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", result=r["record"].get("result"),
-             why=f"its world ended before its characters were saved: {r['unsaved']}")
+             why=("its world ended before its characters were saved: " if r["session"] in ended else
+                  "its runner never closed its world, and nobody can read what its group wore: ") + r["unsaved"])
         for r in state["runs"] if r.get("unsaved")] + [
         dict(set=r["set"], seed=r["seed"], counted="void", void=r["void"], **failure)
         for r in state.get("voids", []) if (failure := setup_failure(r["record"]))]
@@ -1529,7 +1535,9 @@ class Sessions:
         if self.live is None:
             return
         try:
+            up = world.running(self.layout)
             world.stop(self.layout, log=self.log)  # a world that went down: retires its pid record and temp files
+            self.live["closed"] = up  # it stopped as it was asked to, so whoever had logged out by then is saved
         finally:  # a stop that fails still keeps the session's logs
             self.live["native_logs"] = offline.retain_runtime_logs(self.layout, self.out / self.live["name"],
                                                                    self.live["started_at"])

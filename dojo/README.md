@@ -2711,9 +2711,10 @@ included, and the runner holds the realm between runs:
   error nobody foresaw, hides nothing: the runner looks once more before it closes the session.
   - **A record without its characters** (PM, 2026-12-30): if the world ends before a run's characters are saved, nobody
     can read what its group wore. That is a crash and no harness fault: the run stays lost whatever its result, and its
-    seed never runs again. `failed_setups` lists it as a lost run, with the record's result. So is one whose record
-    doesn't name how the group rested. Only a record that names another rest setting than registered is still a harness
-    fault: that proof was saved, so the run says nothing either way and its seed runs again.
+    seed never runs again. The same holds whenever the runner never closed that world: it was killed while it read the
+    gear, or the world hung after the record. `failed_setups` lists it as a lost run, with the record's result. So is
+    one whose record doesn't name how the group rested. Only a record that names another rest setting than registered is
+    still a harness fault: that proof was saved, so the run says nothing either way and its seed runs again.
   - **New sets instead of a resume** ask for no reason, since a person starts them. Every report of theirs names each
     earlier folder of the build whose world ended by itself, with the place and the time (`earlier_ends`; whole in
     `attempts`).
