@@ -140,6 +140,9 @@ enum class MechId : std::size_t
     CorruptionsNew,
     CharmedAtEnd,
     CharmAfterMsMax,
+    BeforeUlthokSamples,
+    CorruptionsBeforeMax,
+    StallSamples,
     Count
 };
 
@@ -149,7 +152,9 @@ inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames =
     "enslave_ms_max", "enslave_update_ms", "agony_interrupts", "neptulon_alive", "sappers_killed", "surge_all", "p3_ms",
     "p3_dealers", "p3_dealers_hit", "ozumat_reach", "door1_samples", "door1_shut", "defense_used", "ulthok_summoned",
     "ulthok_after_defense_ms", "stalls_before_ulthok", "sentry4_dead", "door4_opened", "door4_after_ms",
-    "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new", "charmed_at_end", "charm_after_ms_max"
+    "corruptions_read", "corruptions_65s", "corruptions_120s", "corruptions_new", "charmed_at_end",
+    "charm_after_ms_max", "before_ulthok_samples", "corruptions_before_max",
+    "stall_samples"
 };
 static_assert(
     [] {
@@ -252,6 +257,7 @@ struct Sample
     double ozumatReach = 0.0;
     bool surgeAll = false;          // Tidal Surge on every living member
     bool stalled = false;           // dungeon-clear's leader stalled
+    bool stallRead = false;         // a bot running dungeon-clear was there and its stall reason was read
     std::set<uint64_t> corruptions;  // the Unstable Corruptions alive
     std::set<uint64_t> charmed;      // the players charmed
     std::set<uint64_t> dealers;      // the damage dealers alive
@@ -290,6 +296,9 @@ public:
     explicit Run(uint32_t instance) : instance(instance) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses and the instance's progress as the first player enters: the run's start, so a pull begun or the defense
+    // used before the first tick is this run's. The rest of the party entering changes nothing.
+    void Baseline(std::array<uint8_t, BossCount> const& states, uint32_t progress, uint64_t nowMs);
     // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
     // pull then its Neptulon line, and its end line last. The bosses' events come first, then the sample is read: the
     // second of a boss's done is not one of its pull's samples, since his done can despawn what the pull is judged by.
@@ -383,12 +392,13 @@ private:
     };
     std::vector<std::string> CloseEnslaves(uint64_t nowMs);
     void EnslaveEnded(uint32_t ms, uint32_t updateMs);  // the longest keeps its update interval
+    void StartAt(uint32_t progress);                    // what is past already is not this run's
     void CountFree(Hold& hold) const;                   // lowers the hold's fewest free non-healers to what is seen
 
     uint32_t instance;
     bool closed = false;
     bool started = false;
-    std::optional<uint64_t> lastRead;  // the last sample's time
+    std::optional<uint64_t> lastRead;  // the last sample's time, the baseline's before the first
     std::optional<uint32_t> lastAlive;  // the members alive when last read
     BossWatch watch;
     Pulls pulls;
