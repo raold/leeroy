@@ -103,8 +103,11 @@ may end a rest (`MayEndRest`). It rests as before in combat, while its leader is
 down (walking at the elevator down within 40 yd of it), and while a living hostile creature it can see
 stands within 25 yd of the straight line to the elevator. A bot left above rests above first, as before.
 The hold ends by itself: a bot that comes no nearer to the elevator, by 2 yd, for 10 s (no path, held
-fast, or an elevator that doesn't take it up) rests where it is, and its next way up begins anew once it
-hasn't wanted a rest for 10 s (`TottRules::Climb`).
+fast, or an elevator that doesn't take it up) rests where it is. Time in which the way isn't free doesn't
+count. Given up, it stays so until the bot has rested (it hasn't wanted a rest for 10 s) or its leader is
+on its floor again; a leader who paces about above, or a creature that walks by, changes nothing
+(`TottRules::Climb`). All this holds under a real player as leader too, and the chat orders "drink" and
+"eat" aren't obeyed below either while the leader is above. There is no switch for it.
 
 `Map::GetHeight` looks down from the box's centre, so each centre must stand above the floor it
 serves. The rows as first staged did not: 30000's centre was below the platform's walkable top and

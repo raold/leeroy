@@ -1,6 +1,6 @@
-From 6587099643859ac9c73a43b90bdf8de305e504dd Mon Sep 17 00:00:00 2001
+From d696eab16653b8de4feaac4bf0cdfc041b221fde Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 18:17:03 -0500
+Date: Wed, 30 Dec 2026 18:17:04 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Go up to the leader before resting
 
 R13 sends a bot left below its leader to the elevator, but a bot low on
@@ -19,19 +19,19 @@ two floors for that long.
   rests where it is, until it has rested or its leader is on its floor
   again. The walk itself never says that there is no path.
 ---
- src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 ++++
- src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 12 ++++++
- src/Ai/Dungeon/TOTT/TOTTRules.h         | 55 +++++++++++++++++++++++++
- src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 ++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 +++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 12 +++++
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 72 +++++++++++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 +++
  src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  6 +++
- src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 37 +++++++++++++++++
+ src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 37 +++++++++++++
  src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  6 +++
  src/Bot/Engine/Engine.cpp               |  2 +
  src/Bot/Engine/Engine.h                 |  2 +
  src/Bot/Engine/Strategy/Strategy.h      |  4 ++
- src/Bot/PlayerbotAI.cpp                 | 20 +++++++++
+ src/Bot/PlayerbotAI.cpp                 | 20 +++++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 12 files changed, 160 insertions(+)
+ 12 files changed, 177 insertions(+)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 index 30318f21..c1afb879 100644
@@ -83,7 +83,7 @@ index a6c3d98f..0cf36306 100644
  // elevator.
  class TottPositionMultiplier : public Multiplier
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
-index 065e0bcf..760252ff 100644
+index 065e0bcf..0f1e636a 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTRules.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
 @@ -81,6 +81,13 @@ constexpr float NEPTULON_RETURN = 15.0f;
@@ -100,7 +100,7 @@ index 065e0bcf..760252ff 100644
  constexpr float HALF_TURN = 3.14159265f;
  
  struct Point
-@@ -391,6 +398,54 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
+@@ -391,6 +398,71 @@ inline Elevator ElevatorFor(float ownZ, float leaderZ)
      return Elevator::None;
  }
  
@@ -122,33 +122,50 @@ index 065e0bcf..760252ff 100644
 +}
 +
 +// R13: one bot's way up before it rests, which ends by itself. The walk never says that there is no path, so the bot's
-+// own distance to the elevator tells. Given up, it stays so for as long as the bot is asked, as it is while it rests.
++// own distance to the elevator tells. Given up, it stays so until the bot has rested, as it is asked while it rests, or
++// until End(). Time in which the way isn't free doesn't count, and doesn't begin a new way up either.
 +class Climb
 +{
 +public:
++    // The way is free: whether the bot goes on.
 +    bool GoesOn(float distance, uint32_t now)
 +    {
 +        if (!begun || now - askedAt > CLIMB_PATIENCE)
 +        {
 +            begun = true;
 +            nearest = distance;
-+            nearerAt = now;
++            stuck = 0;
++        }
++        else if (stuck < CLIMB_PATIENCE)
++        {
++            if (wasFree)
++                stuck += now - askedAt;
++            if (distance <= nearest - CLIMB_STEP)
++            {
++                nearest = distance;
++                stuck = 0;
++            }
 +        }
 +        askedAt = now;
-+        if (distance <= nearest - CLIMB_STEP)
-+        {
-+            nearest = distance;
-+            nearerAt = now;
-+        }
-+        return now - nearerAt < CLIMB_PATIENCE;
++        wasFree = true;
++        return stuck < CLIMB_PATIENCE;
 +    }
-+    void Waits(uint32_t /*now*/) { begun = false; }
++    // The way isn't free now.
++    void Waits(uint32_t now)
++    {
++        if (now - askedAt > CLIMB_PATIENCE)
++            begun = false;
++        askedAt = now;
++        wasFree = false;
++    }
++    // There is no way up to take.
 +    void End() { begun = false; }
 +
 +private:
 +    bool begun = false;
++    bool wasFree = false;
 +    float nearest = 0.0f;
-+    uint32_t nearerAt = 0;
++    uint32_t stuck = 0;  // ms without coming nearer
 +    uint32_t askedAt = 0;
 +};
 +
