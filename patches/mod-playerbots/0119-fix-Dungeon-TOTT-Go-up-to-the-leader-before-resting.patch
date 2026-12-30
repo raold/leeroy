@@ -1,6 +1,6 @@
-From d696eab16653b8de4feaac4bf0cdfc041b221fde Mon Sep 17 00:00:00 2001
+From 3a9e9d2fb94c71feafb95fd75bd6156b512d4130 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 18:17:04 -0500
+Date: Wed, 30 Dec 2026 18:23:43 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Go up to the leader before resting
 
 R13 sends a bot left below its leader to the elevator, but a bot low on
@@ -20,7 +20,7 @@ two floors for that long.
   again. The walk itself never says that there is no path.
 ---
  src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  8 +++
- src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 12 +++++
+ src/Ai/Dungeon/TOTT/TOTTMultipliers.h   | 13 +++++
  src/Ai/Dungeon/TOTT/TOTTRules.h         | 72 +++++++++++++++++++++++++
  src/Ai/Dungeon/TOTT/TOTTStrategy.cpp    |  7 +++
  src/Ai/Dungeon/TOTT/TOTTStrategy.h      |  6 +++
@@ -31,7 +31,7 @@ two floors for that long.
  src/Bot/Engine/Strategy/Strategy.h      |  4 ++
  src/Bot/PlayerbotAI.cpp                 | 20 +++++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 12 files changed, 177 insertions(+)
+ 12 files changed, 178 insertions(+)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 index 30318f21..c1afb879 100644
@@ -60,10 +60,18 @@ index 30318f21..c1afb879 100644
  {
      CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.h b/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
-index a6c3d98f..0cf36306 100644
+index a6c3d98f..88167583 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.h
-@@ -25,6 +25,18 @@ public:
+@@ -8,6 +8,7 @@
+ #define PLAYERBOTS_TOTTMULTIPLIERS_H
+ 
+ #include "Multiplier.h"
++#include "TOTTRules.h"
+ 
+ // R2, R8-R11: no stock target choice takes a bot off the target a rule gives it.
+ class TottForcedTargetMultiplier : public Multiplier
+@@ -25,6 +26,18 @@ public:
      float GetValue(Action* action) override;
  };
  
