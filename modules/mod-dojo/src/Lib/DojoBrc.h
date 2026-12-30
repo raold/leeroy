@@ -1114,6 +1114,12 @@ private:
         std::optional<PullNow> last;
         std::optional<double> bossPct;   // the last while he fought
         std::optional<uint64_t> linedMs;
+        struct Wipe
+        {
+            uint64_t ms = 0;
+            std::optional<double> bossPct;
+        };
+        std::optional<Wipe> wiped;  // the first that found the whole party dead, whoever stands up later
     };
     std::array<Reading, BossCount> readings{};
     // The trash in combat, its deaths since the last tick among it.
