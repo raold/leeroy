@@ -129,4 +129,33 @@ LEEROY_TEST(ConfigSwitch_AnUnreadableGuardStaysOnWithAnError)
                 "stays ON because it protects the members"}));
         }
 }
+
+// PvpStanding.cpp's question to the neighbour module, as it stands there.
+namespace Neighbour
+{
+namespace Leeroy
+{
+using ConfigSwitch::BoolSwitch;
+}
+#include "RanksSwitch.inc"
+}
+
+LEEROY_TEST(ConfigSwitch_TheNeighboursUnreadableRankTitlesAreOff)
+{
+    bool quiet = true;
+    auto const on = [&quiet](std::optional<std::string> const& value)
+    {
+        Set(std::nullopt);
+        if (value)
+            config.values["IndividualProgression.VanillaPvpRanks.Enable"] = *value;
+        bool const answer = Neighbour::IndividualProgressionRanksOn();
+        quiet = quiet && logged.empty() && config.missing.empty();
+        return answer;
+    };
+    CHECK(on(std::nullopt) && on("1"));   // on by default there
+    CHECK(!on("0"));
+    for (char const* const value : kUnreadable)
+        CHECK(!on(value));   // as that module reads it since its patch 0004
+    CHECK(quiet);   // its own read says so
+}
 }

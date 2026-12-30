@@ -44,6 +44,13 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ConfigSwitch.inc" "${config_switch_body}
 string(FIND "${config_switch_body}" "static SwitchValue Told(" bool_switch_size)
 string(SUBSTRING "${config_switch_body}" 0 ${bool_switch_size} bool_switch_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BoolSwitch.inc" "${bool_switch_body}")
+# The PvP standing's read of the neighbour module's switch stands above the part PvpStanding.inc takes.
+string(FIND "${standing_text}" "bool IndividualProgressionRanksOn()" ranks_switch_begin)
+string(SUBSTRING "${standing_text}" ${ranks_switch_begin} -1 ranks_switch_body)
+string(FIND "${ranks_switch_body}" "\n}" ranks_switch_size)
+math(EXPR ranks_switch_size "${ranks_switch_size}+3")
+string(SUBSTRING "${ranks_switch_body}" 0 ${ranks_switch_size} ranks_switch_body)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/RanksSwitch.inc" "${ranks_switch_body}")
 # Compile the actual instance-map feed against fakes that refuse reads of players on another map.
 set(instance_map_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/LeeroyInstanceMap.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${instance_map_source}")
