@@ -346,7 +346,15 @@ enum class MovementPriority
     MOVEMENT_FORCED
 };
 std::vector<Position> orders;
-bool busy = false;  // playerbots refuses an order while an earlier one runs
+// Why playerbots refuses an order: the same one was given within 5 s, the bot can't move, an earlier order still runs,
+// or something it doesn't say (a module keeps the bot out of a mechanic).
+struct
+{
+    bool again = false;
+    bool held = false;
+    bool earlier = false;
+    bool kept = false;
+} busy;
 class BrcMovementAction : public Action
 {
 public:
@@ -359,10 +367,14 @@ protected:
     {
         check(mapId == bot->GetMapId() && exactWaypoint && priority == MovementPriority::MOVEMENT_COMBAT,
               "a walk of the beams is ordered as before: to the point itself, as a move of the fight");
-        if (!busy)
+        bool const refused = busy.again || busy.held || busy.earlier || busy.kept;
+        if (!refused)
             orders.push_back({ x, y, z });
-        return !busy;
+        return !refused;
     }
+    bool IsDuplicateMove(float /*x*/, float /*y*/, float /*z*/) { return busy.again; }
+    bool IsMovingAllowed() { return !busy.held; }
+    bool IsWaitingForLastMove(MovementPriority /*priority*/) { return busy.earlier; }
     Player* bot;
 };
 class BrcCorlaBeamAction : public BrcMovementAction
@@ -766,16 +778,48 @@ int main()
         check(to(ordered(pull.ranged, RAMP), RELIEF_EAST) && paths == 0 && logged.empty(),
               "and to the east post it does from up there");
 
-        busy = true;
-        check(!ordered(pull.second, RAMP) && logged.empty(), "an order playerbots refuses is no order, with no line");
-        busy = false;
+        // What stops a bot is in the log, once for each call: its instance, the bot, its yards to the spot, and why.
+        uint32 instance = 100;
+        auto const told = [](uint32 where, uint64 who, std::string const& why)
+        {
+            return logged.size() == 1 && logged[0].rfind("brc_beam_no_way instance=", 0) == 0 &&
+                   logged[0].find(" | " + std::to_string(where) + " | " + std::to_string(who) + " | 50.") !=
+                       std::string::npos &&
+                   logged[0].size() > why.size() && logged[0].substr(logged[0].size() - why.size() - 3) == " | " + why;
+        };
+        auto const kept = [&](auto const& set, char const* why, char const* what)
+        {
+            Pull called(++instance);
+            called.map.ramp = true;
+            set();
+            check(!ordered(called.second, RAMP) && (why ? told(instance, 2, why) : logged.empty()), what);
+            check(!ordered(called.second, RAMP) && logged.empty(), "and not a second time for the same call");
+            busy = {};
+        };
+        kept([] { busy.held = true; }, "cannot_move", "a bot that can't move is not ordered, and the log says why");
+        kept([] { busy.earlier = true; }, "earlier_move", "nor is one that an earlier order still moves");
+        kept([] { busy.kept = true; }, "refused", "nor one that playerbots refuses for a reason of its own");
+        kept([] { busy.again = true; }, nullptr, "the same order within 5 s is no refusal: the bot walks on it");
+        kept([] { busy.again = busy.earlier = true; }, nullptr, "nor is it while that order still runs");
 
         // Whatever is wrong with the way, the bot does what it did before.
         Position const before = { RAMP.x - 0.5f, RAMP.y + 0.5f, FLOOR };
-        auto const refused = [&](std::optional<Way> const& way, char const* what)
+        auto const refused = [&](std::optional<Way> const& way, char const* what, char const* why = "no_path")
         {
+            Pull called(++instance);
+            called.map.ramp = true;
             navmesh = [&way](G3D::Vector3 const&) { return way; };
-            check(to(ordered(pull.second, RAMP), before) && logged.empty(), what);
+            check(to(ordered(called.second, RAMP), before), what);
+            check(why ? told(instance, 2, why) : logged.empty(), "and the log says why the way isn't taken");
+            check(to(ordered(called.second, RAMP), before) && logged.empty(), "once for the call");
+            Position spot;
+            for (uint32 waited = 0; waited < BrcRules::BEAM_RELIEF_WALK_MS; waited += 2400)
+            {
+                nowMs += 2400;
+                BrcBeamMove(&called.tank, spot);  // it never came, so the third dealer is called
+            }
+            check(to(ordered(called.third, RAMP), before) && (why ? told(instance, 3, why) : logged.empty()),
+                  "and again for the next call");
         };
         refused(std::nullopt, "no way at all: the straight line, as before");
         for (uint32 broken : { PATHFIND_SHORTCUT, PATHFIND_INCOMPLETE, PATHFIND_NOPATH, PATHFIND_NOT_USING_PATH,
@@ -787,15 +831,15 @@ int main()
         }
         Way way = round;
         way.end.x += 1.5f;
-        refused(way, "a way that ends beside the post: the straight line, as before");
+        refused(way, "a way that ends beside the post: the straight line, as before", "short");
         way = round;
         way.end.z += 2.5f;
-        refused(way, "a way that ends on another floor: the straight line, as before");
+        refused(way, "a way that ends on another floor: the straight line, as before", "level");
         way = round;
         way.points[1].z = 140.0f;
-        refused(way, "a way through lava: the straight line, as before");
+        refused(way, "a way through lava: the straight line, as before", "lava");
         sPlayerbotAIConfig.BrcBeamPath = false;
-        refused(round, "switched off: the straight line, as before");
+        refused(round, "switched off: the straight line, as before", nullptr);
         check(paths == 0, "and nothing is searched");
         sPlayerbotAIConfig.BrcBeamPath = true;
 
