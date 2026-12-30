@@ -371,7 +371,7 @@ def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) ->
     him = re.compile(rf"\bboss=(?:{'|'.join(bosses)})\b")
     ours = re.compile(rf"{_start(dungeon)}\w+ .*\bboss=")
     for line in lines:
-        head = re.match(r"(\w{3,}|m1) \w+=", line)
+        head = re.match(r"(\w*)\s?\b\w+=", line)  # what is left of its name, if only the field that it begins with
         if cut.search(line) or him.search(line) and not ours.search(line):
             return True
         if head and head[1] not in holds and any(name.endswith(head[1]) for name in holds):
