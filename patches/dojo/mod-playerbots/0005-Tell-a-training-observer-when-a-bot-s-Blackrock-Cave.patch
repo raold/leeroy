@@ -116,8 +116,8 @@ index 7a379aef..e27a1e9a 100644
  #include "BRCBeamTurns.h"
 +#include "BRCPlanHook.h"
  #include "BRCRules.h"
+ #include "GameTime.h"
  #include "Group.h"
- #include "LastSpellCastValue.h"
 @@ -223,6 +224,13 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
          return BrcRules::MovePlan::Stuck;
      return BrcRules::MovePlan::Go;
