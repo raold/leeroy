@@ -50,6 +50,14 @@ def fields(prefix):
     return {(name, key) for name, text in found for key in re.findall(r"(\w+)=", text) if not name.endswith("_mech")}
 
 
+def loose(prefix):
+    """The fields that the sources of a dungeon's lines write apart from any name, as a helper of several lines does."""
+    name = re.compile(rf'"(?:dojo_)?{prefix}_\w+')
+    texts = [text for text in (p.read_text(encoding="utf-8") for p in SOURCES) if name.search(text)]
+    return {key for text in texts for part in text.split(";") if not name.search(part)
+            for literal in LITERAL.findall(part) for key in re.findall(r"(?:^|\s)(\w+)=", literal)}
+
+
 STIMULUS = "a stimulus's own line, never a set's run"
 STOPPED = "why a stimulus or a diagnosis stopped, never a set's run"
 CREATED = "written as the instance opens"
@@ -323,7 +331,7 @@ class EntryTest(unittest.TestCase):
         "a time":
             "after after_ms at at_ms back_ms channel_end_ms end_ms first_d_ms first_h_ms first_t_ms free_min "
             "free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms since_shield_ms to_ms up_ms",
-        "a place or a distance": "box camp_yd dist home_yd moved x xy y yd yd_at_free",
+        "a place or a distance": "box camp_yd danger_yd dist home_yd moved x xy y yd yd_at_free",
         "a health, a power, damage or a share":
             "blow_dmg boss_pct dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hp hp_pct low_hp max max_hp min_pct "
             "nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total",
@@ -361,7 +369,11 @@ class EntryTest(unittest.TestCase):
                     self.assertEqual(got[bar].verdict, "no data", got[bar].detail)
 
     def test_every_field_is_sorted(self):
-        got = {key for prefix in self.NATIVE for name, key in fields(prefix) if not self.IS_STIMULUS.search(name)}
+        got = set()
+        for prefix in self.NATIVE:
+            stimuli = {key for name, key in fields(prefix) if self.IS_STIMULUS.search(name)}
+            got |= {key for name, key in fields(prefix) if not self.IS_STIMULUS.search(name)}
+            got |= loose(prefix) - stimuli - {"other"}  # the rest of the damage in `taken5`, a value of its own
         other = {key for keys in self.NO_MOB.values() for key in keys.split()}
         self.assertEqual(sorted(got - other - set(gates.MOB_FIELDS)), [], "new: can it hold a mob's entry?")
         self.assertEqual(sorted(other - got), [], "nobody writes it any more")
