@@ -17,6 +17,7 @@ import os
 import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
@@ -29,6 +30,7 @@ from .ra import RaError
 LEEROY = "modules/mod_leeroy.conf"
 STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins, by this PC's clock
 DATED = re.compile(r"\d{8}_\d{6}-")  # a name that begins so
+AGAIN_FILE = "again.json"  # a person's word, in a stimulus run's folder, that one more may follow (unread_twice)
 ABORT_WAIT_S = 60
 LIVE_REALM = "the live realm: "  # before its reason, where the runner's own guard stops a run over it
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
@@ -279,6 +281,55 @@ def undated(name):
     return f"{name} begins with no date, so every new run would come before it by its name: give it back its old name"
 
 
+def _json(path):
+    """What a JSON file of an earlier run holds, or None: one that can't be read says nothing."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return said if isinstance(said, dict) else None
+
+
+def unread_twice(layout, d, source):
+    """Why no run may start: the last two runs of this build that began one stimulus both ended it on a fault of its
+    own, with no line for its gate (PM, 2026-12-30). A fault is no data, which a later run clears, so what the stimulus
+    tests could make its setup fail until one run passes. None without such a stimulus, or once a person has let one
+    more run go: an again.json in this build's newest run, whatever that one began, with both runs, the reason and who.
+    The next run is then the newest, so the file lets no second one go. A build is its commits, as for a failing line
+    (sets.py). A void stimulus says nothing either way."""
+    ends, newest = {}, None
+    for folder in sorted((layout.data / "runs").glob(f"*-{d.key}-stim-*"), key=lambda p: p.name, reverse=True):
+        report = _json(folder / "report.json") or _json(folder / "progress.json") or {}
+        built = report.get("source") or {}
+        if not built or built != source and (not built.get("revisions")
+                                             or built["revisions"] != source.get("revisions")):
+            continue
+        newest = newest or folder
+        begun = Counter()
+        for case in report.get("stimuli") or []:
+            stimulus = case["name"]
+            if isinstance(case.get("arg"), str):  # a number is its run's own instance, and says nothing
+                stimulus += f"-{case['arg']}"
+            begun[stimulus] += 1
+            if begun[stimulus] > 1:  # Stonecore's second restart, into its other instance
+                stimulus += f" (no. {begun[stimulus]})"
+            observed = case.get("observation")
+            if case.get("void") or not observed:
+                continue
+            read = any(f"dojo_{d.key}_stim " in line for line in observed.get("lines") or [])
+            ends.setdefault(stimulus, []).append((folder, None if read else observed.get("failure")))
+    for stimulus, ((later, last), *before) in ends.items():
+        if last and before and before[0][1]:
+            earlier, first = before[0]
+            word = _json(newest / AGAIN_FILE) or {}
+            if word.get("runs") != [earlier.name, later.name] or not all(
+                    isinstance(word.get(key), str) and word[key].strip() for key in ("reason", "by")):
+                return (f"{stimulus} had no reading twice in a row on this build: {first} in {earlier.name}, {last} in "
+                        f"{later.name}. No other run starts until a person lets one go in {newest / AGAIN_FILE} (runs: "
+                        "those two in this order, reason, by)")
+    return None
+
+
 def save_progress(out, report):
     """What a run killed before its report leaves of it: its build and the stimuli it began, whose failing lines count
     (sets.py); of the one under way only that it began. report.json comes at the end only: the machine's guard takes it
@@ -456,6 +507,8 @@ def run(layout, d, log=print):
     if why := content_refusal(layout, d):
         raise LayoutError(why)
     source = raids.provenance(layout)
+    if why := unread_twice(layout, d, source):
+        raise LayoutError(why)
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
