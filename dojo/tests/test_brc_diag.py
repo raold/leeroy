@@ -2564,6 +2564,25 @@ class SessionTest(unittest.TestCase):
                 report = self.diag(resume=out, only=("karsh",), reason="read its log")
                 self.assertEqual(self.verdicts(report, "karsh")[1], "fault 5: the server went down, to look at")
 
+    def test_a_world_s_end_is_written_down_though_the_records_cannot_be_read_then(self):
+        """M1 of #826's third review: whether the try was over is asked first, and that error hid the end."""
+        find, self.realm.plays = sets.find_record, {("brc-karsh", 2): "crash"}
+
+        def locked(layout, plan):
+            if not self.running:
+                raise PermissionError(13, "Permission denied")
+            return find(layout, plan)
+        with patch.object(sets, "find_record", side_effect=locked):
+            report = self.diag(only=("karsh",))
+        self.assertEqual(self.ends(report), [("after Karsh seed 2", None)])
+        self.assertIn("the world ended by itself after Karsh seed 2", report["error"])
+        self.realm.plays = {}
+        with self.assertRaisesRegex(LayoutError, "after Karsh seed 2.*--reason"):
+            self.diag(resume=Path(report["out"]), only=("karsh",))
+        report = self.diag(resume=Path(report["out"]), only=("karsh",), reason="read its log")
+        self.assertEqual(([s for _, s in self.ran()], self.verdicts(report, "karsh")[1]),
+                         ([1, 2, 3, 4, 5], "fault 5: the server went down, to look at"))
+
     def test_a_try_cut_off_in_a_world_that_runs_is_still_a_harness_fault(self):
         self.realm.plays = {("brc-karsh", 2): "hang"}
         _, report = self.cut_off(2, gone=False)
