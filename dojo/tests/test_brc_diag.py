@@ -2587,16 +2587,26 @@ class SessionTest(unittest.TestCase):
                          ([1, 2, 3, 4, 5], "fault 5: the server went down, to look at"))
 
     def test_a_try_cut_off_in_a_world_that_runs_is_still_a_harness_fault(self):
-        self.realm.plays = {("brc-karsh", 2): "hang"}
-        _, report = self.cut_off(2, gone=False)
-        self.assertEqual(self.boss(report, "karsh")["tries"][1]["harness"], ["cut off before its result"])
+        """Also where an earlier session's world had ended by itself."""
+        self.realm.plays = {("brc-karsh", 1): "crash", ("brc-karsh", 2): "hang"}
+        out, _ = self.cut_off(1)
+
+        def stopped(seconds, after=self.clock.sleep):
+            after(seconds)
+            if len(self.realm.plans) == 2:
+                raise KeyboardInterrupt
+        with patch.object(self.clock, "sleep", stopped), self.assertRaises(KeyboardInterrupt):
+            self.diag(resume=out, only=("karsh",), reason="read its log")
+        report = json.loads((out / "diag-report.json").read_text(encoding="utf-8"))
+        self.assertEqual([(t["harness"], t["faults"]) for t in self.boss(report, "karsh")["tries"]],
+                         [([], ["fault 5: the server went down"]), (["cut off before its result"], [])])
 
     UNSAVED = gear.Unread("1 of its 5 characters still online")
 
-    def never_saved(self, how, play, **rested):
+    def never_saved(self, how, play, worn=None, **rested):
         """Karsh's seed 2 has its record, and nobody can read what its group wore: its world dies then (`dies`), Ctrl+C
         comes on top (`stopped`), the runner is killed hard (`killed`), or the world hangs and ends by a person's hand
-        (`hangs`). The report of the resume."""
+        (`hangs`). The report of the resume, which reads what they had `worn` if the saves landed after all."""
         self.realm.plays, self.realm.rested = {("brc-karsh", 2): play}, rested
         folders, kept, reason = self.root / "data/runs", {}, None if how in ("killed", "hangs") else "read its log"
 
@@ -2621,7 +2631,7 @@ class SessionTest(unittest.TestCase):
 
         def unread():
             raise self.UNSAVED
-        self.running, self.wear, self.realm.plays = False, {"tp-2": unread}, {}
+        self.running, self.wear, self.realm.plays = False, {"tp-2": worn or unread}, {}
         return self.diag(resume=out, only=("karsh",), reason=reason)
 
     def test_a_win_whose_group_was_never_saved_says_nothing_and_a_loss_stays_one(self):
@@ -2645,6 +2655,7 @@ class SessionTest(unittest.TestCase):
                         self.assertEqual(shown["verdict"], "; ".join(["harness fault", *down]) + ", to look at")
                     self.assertEqual(boss["to_look_at"], [2] * (play == "kill"))
                     self.assertRegex(brc_diag.text(report), "seed 2.*what its group wore can't be read: .*still online")
+                    self.assertEqual("which only a win would need" in brc_diag.text(report), play == "wipe")
 
     def test_a_group_nobody_can_read_in_a_world_the_runner_closed_is_a_harness_fault_as_before(self):
         for play in ("kill", "wipe"):
@@ -2656,6 +2667,14 @@ class SessionTest(unittest.TestCase):
                 self.realm.plays, self.wear = {("brc-karsh", 2): play}, {"tp-2": unread}
                 report = self.diag(only=("karsh",))
                 self.assertEqual(self.verdicts(report, "karsh")[1], "harness fault, to look at")
+
+    def test_a_group_read_after_all_counts_as_any_other_and_one_in_blue_is_a_harness_fault(self):
+        for worn, verdict in (((238.0, 236.0), "lost pull"), ((196.0, 193.0), "harness fault, to look at")):
+            with self.subTest(worn=worn):
+                self.setUp()
+                report = self.never_saved("killed", "wipe", worn)
+                self.assertEqual(self.verdicts(report, "karsh")[1], verdict)
+                self.assertNotIn("can't be read", brc_diag.text(report))
 
     def test_a_loss_never_saved_under_other_rest_settings_is_a_harness_fault(self):
         for how in ("dies", "killed"):
