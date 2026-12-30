@@ -2984,8 +2984,10 @@ names everything that is missing. A full run lost elsewhere is named beside the 
   `--resume <dir> --reason "<why the last call ended>"`. The report keeps every reason with its time.
 - **A seed is played once on a build.** A round doesn't start while another folder of the diagnosis or of the rounds has
   launched one of its seeds from the same start on the same build, or can't be read. The same commits under another
-  configuration or binary need a `--reason`, which the report shows with the older folder's name. Seeds of a build of
-  other commits are free.
+  configuration or binary need a `--reason` that names what changed. The report keeps it beside what differs by the
+  fingerprints, the older folder's name and how each of those tries read when the seeds were played again. The first
+  line then never says "yes" but "to the PM" (PM, 2026-12-30), or a changed setting would be a way to repeat lost tries.
+  Seeds of a build of other commits are free.
 - **The full run** is played as a set's run is. The sets' own judge reads it, with the boot log of its session, and the
   report says for each bar whether there was something to read, never what the bar says. The counts in those lines are of
   the one run taken as often as a set has runs. A setup that failed, gear that is wrong or that nobody can read, wrong

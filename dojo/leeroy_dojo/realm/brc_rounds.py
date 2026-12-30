@@ -18,7 +18,8 @@ stricter, or new, here:
                   alone, and he goes to the PM. Rom'ogg's fresh seeds are not spent once his readings stopped early
     one world     a call starts one world at most. Whatever took it down, going on needs --resume and --reason
     a seed once   a round does not start while another folder of the same build has played one of its seeds from the same
-                  start, or can't be read. The same commits under another configuration or binary need a --reason
+                  start, or can't be read. The same commits under another configuration or binary need a --reason,
+                  and then the answer is never "yes" but "to the PM"
 
 The full run is played as a set's run is, and read by the sets' own judge (`brc.judge`). The report says for each bar
 whether the judge could read it, never what it says. Its folder is `<data>/runs/<stamp>-brc-rounds-<id>`, whose name and
@@ -53,6 +54,8 @@ NOT_FROM_RUN = ("G8", "G9", "G10", "C8")  # the bars that read the stimuli
 LABELS = {part.boss: part.label for part in brc_diag.PARTS}
 
 FOLDER = re.compile(r"-brc-(?:diag|rounds)-")
+CHANGED = {"worldserver_sha256": "the worldserver", "layout_sha256": "the layout"}  # a configuration file by its name
+TO_ASK = "to the PM"  # with seeds played again the rounds never say yes by themselves (PM, 2026-12-30)
 ROOM_PULL = re.compile(r"meant=(?:none|\d+) in=(?:none|\d+(?:,\d+)*) boss=([01]) left=(na|\d+)")  # DcRoomPull::Text
 # dungeon-clear's own lines (DcPullActions, DungeonClearRoomTrashValue, DcFirstContact); it has no record field for these
 GIVEN_UP = re.compile(r"\badvanced-pull: .*(?:-> normal engage|handing to normal engage)")
@@ -330,9 +333,10 @@ def text(report: dict) -> str:
     out = [f"{first}{beside}. {SCOPE}", report["notice"], "",
            *brc_diag._session_text(report, Rounds.label)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
-    out += [f"Played before on this build under another configuration or binary, {again['folder']}: {again['what']}. "
-            "Played again: "
-            f"{again['reason']}" for again in report["played_before"]]
+    for before in report["played_before"]:
+        out += [f"Played before on this build under another configuration or binary, {before['folder']}: "
+                f"{before['what']}. What differs: {', '.join(before['changed'])}. Played again {before['at']}: {before['reason']}",
+                *(f"  seed {t['seed']}: {t['verdict']}" for t in before["tries"])]
     if report["faults_first"]:
         out.append("Faults to fix before the sets run: " + "; ".join(report["faults_first"]))
     out += brc_diag._voids_text(report)
@@ -361,34 +365,75 @@ def text(report: dict) -> str:
 # The session
 
 
-def _launched(folder: Path) -> tuple[object, list[tuple[str, int]]]:
-    """Another folder's source, and the start and the seed of each run that it launched, the void ones too."""
+@dataclass
+class Older:
+    """Seeds of a round that another folder of this build has played."""
+    folder: Path
+    state: dict
+    part: Round
+    seeds: list[int]
+
+    @property
+    def what(self) -> str:
+        return f"{self.part.called}, {brc_diag._seeds(self.seeds)}"
+
+    def changed(self, state: dict) -> list[str]:
+        """What differs from that run by the fingerprints, so that a person's reason can be held against it."""
+        old, new = ({**run["source"], **run["source"]["configs"], "configs": None} for run in (self.state, state))
+        return [CHANGED.get(name, name) for name in {**old, **new} if old.get(name) != new.get(name)]
+
+    def tries(self) -> list[dict]:
+        """How its runs of these seeds read now, by the rulings and the guard's notes in it. It is kept with the seeds
+        played again, so that no report of these leaves out how they ended before."""
+        game = {brc_diag.KIND: brc_diag.DIAGNOSIS, KIND: GAME}[self.state["kind"]]
+        try:
+            found = brc_diag._read(self.folder, self.state, brc_diag.read_rulings(self.folder), game=game)
+            read = {t.seed: t for part in game.parts if part.key == self.part.key
+                    for t in found.tries.get(part.name, ())}
+            return [dict(seed=seed, **self._read(read.get(seed))) for seed in self.seeds]
+        except (LayoutError, OSError, ValueError, LookupError, TypeError) as error:
+            return [dict(seed=seed, counted=None, verdict=f"can't be read ({error})") for seed in self.seeds]
+
+    def _read(self, t: Try | None) -> dict:
+        if t is None:
+            return dict(counted=None, verdict="no try: held by the guard or cut off")
+        if self.part.boss:
+            return dict(counted=t.counted, verdict=brc_diag.verdict(t))
+        full = full_report(self.folder, self.state, t)
+        end = f"lost {full['lost']}" if full["lost"] else "all five killed"
+        return dict(counted=None, verdict=full["problem"] or end)
+
+
+def _launched(folder: Path) -> tuple[object, dict, list[tuple[str, int]]]:
+    """Another folder's source and state, and the start and the seed of each run that it launched, the void ones too."""
     kinds = {brc_diag.KIND: brc_diag.PARTS, KIND: ROUNDS}
     try:
         state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
         keys = {part.name: part.key for part in kinds[state["kind"]]}
         cut = [state["inflight"]] if state["inflight"] else []
-        return state["source"], [(keys[run["set"]], run["seed"]) for run in [*state["runs"], *cut]]
+        return state["source"], state, [(keys[run["set"]], run["seed"]) for run in [*state["runs"], *cut]]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise LayoutError(f"{folder.name} can't be read ({type(error).__name__}), so nobody knows which seeds this build "
                           "has played") from error
 
 
-def _played(layout, out: Path, state: dict, parts) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """The other folders that have played what is left of the rounds, as (folder, what): those of the same build and
-    configuration, and those of the same commits under another configuration or binary."""
+def _played(layout, out: Path, state: dict, parts) -> tuple[list[Older], list[Older]]:
+    """What other folders have played of the seeds left: on the same build and configuration, and on the same commits
+    under another configuration or binary, but for what this run has a reason for already."""
     mine = {(run["set"], run["seed"]) for run in state["runs"]}
+    known = {(before["folder"], before["round"], seed) for before in state["played_before"] for seed in before["seeds"]}
     same, other = [], []
     for folder in sorted((Path(layout.data) / "runs").glob("*")):
         if not folder.is_dir() or not FOLDER.search(folder.name) or folder.name == out.name:
             continue
-        source, launched = _launched(folder)
+        source, older, launched = _launched(folder)
         if not sets._same_build(source, state["source"]):
             continue
+        again = source == state["source"]
         for part in parts:
-            if seeds := [s for s in part.seeds if (part.key, s) in launched and (part.name, s) not in mine]:
-                (same if source == state["source"] else other).append(
-                    (folder.name, f"{part.called}, {brc_diag._seeds(seeds)}"))
+            if seeds := [s for s in part.seeds if (part.key, s) in launched and (part.name, s) not in mine
+                         and (again or (folder.name, part.name, s) not in known)]:
+                (same if again else other).append(Older(folder, older, part, seeds))
     return same, other
 
 
@@ -411,18 +456,20 @@ class Rounds(brc_diag.Diagnosis):
                               "ended, in a person's words")
         same, other = _played(layout, out, state, parts)
         if same:
-            raise LayoutError("this build has played these seeds: " + "; ".join(f"{what} in {name}" for name, what in same)
+            raise LayoutError("this build has played these seeds: " + "; ".join(f"{o.what} in {o.folder.name}" for o in same)
                               + ". Go on in that folder with --resume and --reason, or leave the round out with --only")
         if other and not reason:
             raise LayoutError("this build has played these seeds under another configuration or binary: "
-                              + "; ".join(f"{what} in {name}" for name, what in other)
-                              + ". They are played again only with --reason \"...\"")
+                              + "; ".join(f"{o.what} in {o.folder.name}" for o in other)
+                              + ". They are played again only with --reason \"...\", which names what changed: "
+                              + ", ".join(dict.fromkeys(name for o in other for name in o.changed(state))))
         if reason and not resumed and not other:
             raise LayoutError("--reason says why the rounds go on, or why seeds are played again, and this is neither")
         now = time.strftime("%Y-%m-%d %H:%M")
         if resumed:
             state["resumed"].append(dict(at=now, reason=reason))
-        state["played_before"] += [dict(folder=name, what=what, at=now, reason=reason) for name, what in other]
+        state["played_before"] += [dict(folder=o.folder.name, round=o.part.name, seeds=o.seeds, what=o.what, at=now,
+                                        reason=reason, changed=o.changed(state), tries=o.tries()) for o in other]
 
     def read_try(self, part: Part, entry: dict, server, dc, errors) -> Try:
         return read_try(part, entry, server, dc, errors)
@@ -441,8 +488,11 @@ class Rounds(brc_diag.Diagnosis):
             full["problem"] = found.unread
         because = [*ended, *filter(None, [*(_held(part, found.tries, left) for part in ROUNDS if part.boss),
                                           _full_held(full)])]
+        again = [f"{before['what']} had been played before on this build under another configuration or binary "
+                 f"({before['folder']})" for before in state["played_before"]]
         faults = [f"{boss['label']} {why}" for boss in rounds for why in boss["faults"]]
-        return dict(may_start="no" if because else "yes", because=because, beside=_beside(full, rounds),
+        return dict(may_start="no" if because else TO_ASK if again else "yes", because=because + again,
+                    beside=_beside(full, rounds),
                     faults_first=faults + [f"the full run: {why}" for why in (full["faults"] if full else [])],
                     resumed=state["resumed"], played_before=state["played_before"], rounds=rounds, full=full)
 
