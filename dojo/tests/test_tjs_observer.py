@@ -148,6 +148,19 @@ class ObserverSourceTest(unittest.TestCase):
             with self.subTest(hook=hook):
                 self.assertHas(text, rf"void {hook}\(")
 
+    def test_a_bounds_is_told_with_the_living_at_its_cast(self):
+        """#818 review N3, N4: the living are counted at the Bounds' cast alone, and nobody can forget to say them."""
+        text = observer()
+        hooks = {}
+        for hook in ("OnSpellPrepare", "OnAuraApply"):
+            body, = re.findall(rf"void {hook}\(.*?\n    \}}\n", text, re.S)
+            hooks[hook] = " ".join(body.split())
+        self.assertIn("run->Prepared(caster->GetEntry(), spellInfo->Id, Now(), "
+                      "spellInfo->Id == Id::Bounds ? Living(caster->FindMap()) : 0);", hooks["OnSpellPrepare"])
+        self.assertNotIn("Living(", hooks["OnAuraApply"])
+        header = (ROOT / "modules/mod-dojo/src/Lib/DojoTjsRun.h").read_text(encoding="utf-8")
+        self.assertIn("void Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living);", header)
+
     def test_it_classes_a_hit_by_the_floor_under_the_victim(self):
         """C6 reads the collision floor at the victim's x, y, searched down from its z + 2, never the victim's own z
         (plan P:2043, Q3 as amended)."""
