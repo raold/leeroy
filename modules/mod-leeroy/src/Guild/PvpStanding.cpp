@@ -4,11 +4,11 @@
 // day and at start (Lib/LeeroyPvpStandingPolicy; a random-bot account's honor counts at BotHonorPercent), and each
 // character gets its rank title, lifetime rank byte and, off random-bot accounts, the hidden rank quests
 // (Lib/LeeroyPvpStandingService).
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyModule.h"
 #include "LeeroyPvpStandingPolicy.h"
 #include "LeeroyPvpStandingService.h"
 #include "Realm/RealmPorts.h"
-#include "Config.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -70,11 +70,11 @@ bool OnBotAccount(std::uint32_t guid)
     return Leeroy::Realm::IsOnRandomBotAccount(guid);
 }
 
-// mod-individual-progression's kill-count rank titles (its local patch's switch, on by default). Its own read logs a
-// missing key, so this one stays quiet.
+// mod-individual-progression's kill-count rank titles (its local patch's switch, on by default; an unreadable value is
+// off there too). Its own read logs a missing or unreadable key, so this one stays quiet.
 bool IndividualProgressionRanksOn()
 {
-    return sConfigMgr->GetOption<bool>("IndividualProgression.VanillaPvpRanks.Enable", true, false);
+    return Leeroy::BoolSwitch("IndividualProgression.VanillaPvpRanks.Enable", true).on;
 }
 }
 
