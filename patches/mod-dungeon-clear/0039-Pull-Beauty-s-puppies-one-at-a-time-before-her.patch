@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:08:47 -0500
+Date: Wed, 30 Dec 2026 13:14:53 -0500
 Subject: [PATCH] Pull Beauty's puppies one at a time before her
 
 On normal, Spot, Lucky and Buster can each be pulled without Beauty; she
@@ -469,7 +469,7 @@ index 8f40adf8..ea36c065 100644
  {
      if (!bot || !ctx)
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-index 7090ca05..86497f30 100644
+index b224b585..e3669912 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 @@ -139,6 +139,10 @@ public:
@@ -483,7 +483,7 @@ index 7090ca05..86497f30 100644
      // Validity predicate for KEEPING the sticky pull target between scans:
      // alive, hostile, not a dungeon boss, not the pull context's abort target,
      // within the scan look-ahead plus a slack band, level-reachable, and no
-@@ -303,6 +307,10 @@ public:
+@@ -305,6 +309,10 @@ public:
      // stops at the room's edge instead of walking out of the door.
      static RoomAggroBoss const* ActiveRoomCampBox(Player* bot, AiObjectContext* ctx);
  

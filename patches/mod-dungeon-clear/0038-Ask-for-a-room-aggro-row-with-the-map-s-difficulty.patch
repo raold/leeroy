@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:07:40 -0500
+Date: Wed, 30 Dec 2026 13:14:53 -0500
 Subject: [PATCH] Ask for a room-aggro row with the map's difficulty
 
 A row of RoomAggroRegistry can now say on which difficulties it counts, in
@@ -193,7 +193,7 @@ index 3bc7fd57..5d521a0b 100755
          return false;
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-index 6df61f3a..e83b1635 100644
+index d4a90dde..a09500d8 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 @@ -183,7 +183,8 @@ std::optional<DcBossRoundLive::RoomBoss> DcBossRoundLive::Room(Player* bot, AiOb
