@@ -2840,7 +2840,8 @@ names everything that is missing. A full run lost elsewhere is named beside the 
 - **Beauty's puppies.** Each run's record tells who was alive as she came into her first pull (dungeon-clear 0039's
   `roomPull` fields). With a living puppy a win says nothing and a loss stays a loss, and both count towards the two
   disturbed tries that stop her. Where the record doesn't tell, a win waits for a ruling and a loss stands. The
-  diagnosis itself doesn't read these fields.
+  report shows all her room's fields beside each seed, `roomPullGivenUp` too, since whether 0039 took effect is a
+  person's to say. The diagnosis itself doesn't read these fields.
 - **An early stop** ends its round alone; the others and the full run still play. Only Rom'ogg's fresh seeds are not
   spent once his readings stopped early.
 - **One call starts one world.** Whatever took it down, the guard included, the rounds go on only with

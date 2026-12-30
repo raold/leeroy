@@ -109,11 +109,16 @@ def _over(part: Round, tries: dict[str, list[Try]]) -> str | None:
 # Reading a run
 
 
-def _puppies(record: dict | None) -> tuple[int | None, str | None]:
-    """How many of Beauty's puppies were alive as she came into her first pull, or why nobody can tell."""
+def _room(record: dict | None) -> dict:
+    """What dungeon-clear 0039 left in the run's record of the pulls in Beauty's room."""
     extras = (record or {}).get("extras")
-    pulls = {key: value for key, value in extras.items() if key.startswith("roomPull")} if isinstance(extras, dict) else {}
-    count = str(pulls.pop("roomPulls", ""))
+    return {k: v for k, v in extras.items() if re.match("roomPull|roomClear", k)} if isinstance(extras, dict) else {}
+
+
+def _puppies(room: dict) -> tuple[int | None, str | None]:
+    """How many of Beauty's puppies were alive as she came into her first pull, or why nobody can tell."""
+    pulls = {key: value for key, value in room.items() if re.fullmatch(r"roomPull\d+", key)}
+    count = str(room.get("roomPulls", ""))
     if not re.fullmatch(r"[1-9]\d*", count):
         return None, "the run's record counts no room pulls"
     if set(pulls) != {f"roomPull{n}" for n in range(1, int(count) + 1)}:
@@ -133,8 +138,9 @@ def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
         return found
     found = brc_diag.read_try(part, entry, server, dc, errors)
     if part.boss == "beauty":
-        left, why = _puppies(entry["record"])
-        found.shown["puppies"] = dict(alive=left, why=why)
+        room = _room(entry["record"])
+        left, why = _puppies(room)
+        found.shown["puppies"] = dict(alive=left, why=why, room=room)
         if left:
             found.spoiled = f"{left} of her puppies {'was' if left == 1 else 'were'} alive as she was engaged"
         elif why and found.pull == "kill":
@@ -295,6 +301,8 @@ def text(report: dict) -> str:
                 out.append(f"  seed {row['seed']}: " + (row["spoiled"] or (
                     "every puppy was dead as she was engaged" if told["alive"] == 0 else
                     f"nobody can tell whether a puppy was alive as she was engaged ({told['why']})")))
+                if told["room"]:
+                    out.append(f"  seed {row['seed']}, her room: " + ", ".join(f"{k} {v}" for k, v in told["room"].items()))
     if report["full"]:
         out += ["", *_full_text(report["full"])]
     return "\n".join(out) + "\n"
