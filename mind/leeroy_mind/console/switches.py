@@ -115,7 +115,7 @@ SWITCHES = (
     ('raidlead','briefs','Boss briefs','raidlead.enabled',True),
     ('raidplay','respond','Mechanic responder','training.playbooks; Leeroy.Mechanics.Enable = 1',True),
     ('turing','enabled','Turing judge','',True),
-    ('bakeoff','capture','Bake-off capture (stores full prompts, 14 days)','',True),
+    ('bakeoff','capture','Bake-off capture (stores full prompts, 90 days)','',True),
     ('prune','enabled','Nightly retention prune','',True),
     ('lab','enabled','Conversation lab','learn.bandit and learn.apply for its arms to reach live talk',True),
     ('lab','promote','Lab winners proposed to the weekly gate','lab.enabled; grader = "tells" (refused with the rubric)'),
