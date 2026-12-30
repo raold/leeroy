@@ -734,6 +734,7 @@ class FloorsTest(unittest.TestCase):
                   "free_out=1 rooted_out=0 hits={} killed={} killed_t=0 killed_h=0 killed_d=0 died_in_cast=0")
         dead = "dojo_brc_death instance=1 pull=2 boss=romogg at_ms=45403 player=210 role=d killer=39665 blow={} alive=4"
         told = (landed.format(0, 1), landed.format(2, 0), *round_zero_cast(2)[1:2], *round_zero_end(2, "kill")[1:],
+                "x hp=9" + landed.format(2, 0), "x hp=9" + round_zero_cast(2)[1],
                 dead.format("spell:75428 blow_dmg=33818 overkill=26073 taken5=39665/spell:75428=33818"),
                 dead.format("melee blow_dmg=818 overkill=73 taken5=39665/spell:75428=33818,39982/melee=6724"))
         for line in told:

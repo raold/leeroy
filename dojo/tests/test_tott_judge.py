@@ -1127,7 +1127,7 @@ class FloorsTest(unittest.TestCase):
     def test_an_enslave_line_beside_a_longest_enslave_of_0_ms_is_unread(self):
         """Both come from the same aura."""
         clause = "every Enslave over in 20 s"
-        for kept in window():  # any one of its lines
+        for kept in (*window(), *("x hp=9" + x for x in window())):  # any one of its lines, glued to another too
             with self.subTest(kept=kept):
                 got = gates(mixed({"enslaves": ([kept],), "mech": {"enslave_ms_max": 0, "enslave_update_ms": 0}},
                                   1))["G7"]

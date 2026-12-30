@@ -1,7 +1,7 @@
 """What dungeon-clear's own record says of how far a run got (second look at #820, S2 and S3): a trace beside the
-log's lines, and with them the proof that a run ended before its first boss. Every bar on a
-fight leaves such a run out, the first boss's own too (rule E, and the owner's decision of 2026-12-30), at most one of
-set A's ten, and only when both sources say so (PM, 2026-12-25)."""
+log's lines, and with them the proof that a run ended before its first boss. Every bar on a fight leaves such a run out,
+the first boss's own too (rule E, and the owner's decision of 2026-12-30), at most one of set A's ten, and only when
+both sources say so (PM, 2026-12-25) and every line of it can be read (PM, 2026-12-30)."""
 
 import unittest
 
@@ -197,8 +197,13 @@ class StonecoreIntroTest(unittest.TestCase):
 
     def test_every_other_line_says_that_it_got_there(self):
         for name in sorted(traces.names("sc", stonecore) - self.EVER):
-            with self.subTest(line=name):
-                self.unread(self.early(more=(f"{name} instance=7",)))
+            for front in ("", "x hp=9"):
+                with self.subTest(line=front + name):
+                    self.unread(self.early(more=(f"{front}{name} instance=7",)))
+        for line in ("x hp=9dojo_sc_gold entry=43430 summon=0 copper=5000 items=", "c_gold entry=43430 summon=0",
+                     "dojo_sc_gold entry=43430", "dojo_"):
+            with self.subTest(damaged=line):
+                self.unread(self.early(more=(line,)))
         for line in (*self.TELLS, *(f"dojo_sc_gold entry={x} summon=0 copper=5000 items=" for x in self.LATER)):
             with self.subTest(line=line):
                 self.unread(self.early(more=(line,)))
@@ -347,8 +352,9 @@ class EarlyCase:
                 with self.subTest(gone=gone, left=len(lost)):
                     self.unread({**early, "log": lost})
         for name in sorted(traces.names(self.PREFIX, self.judge) - self.EVER):
-            with self.subTest(line=name):
-                self.unread({**early, "log": [*early["log"], f"{name} instance=7"]})
+            for front in ("", "x hp=9"):
+                with self.subTest(line=front + name):
+                    self.unread({**early, "log": [*early["log"], f"{front}{name} instance=7"]})
         for line in self.TELLS:
             with self.subTest(line=line):
                 self.unread({**early, "log": [*early["log"], line]})
@@ -385,7 +391,12 @@ class ThroneEarlyTest(EarlyCase, unittest.TestCase):
     NEEDED = ("dojo_tott_open", "dojo_tott_mech")
     TELLS = ("tott_progress from=2 to=3", "tott_progress from=1", "tott_progress", "dojo_tott_open instance=7",
              *(f"dojo_tott_trash instance=7 event=join entry={x} spawn=5401140 ms=61000" for x in BOSSES),
-             "dojo_tott_trash instance=7 event=join", "dojo_tott_trash instance=7 event=join entry=")
+             "dojo_tott_trash instance=7 event=join", "dojo_tott_trash instance=7 event=join entry=",
+             # Such a line can be read in full when it is a whole one, and only then (PM, 2026-12-30).
+             "x hp=9dojo_tott_trash instance=7 event=join entry=40577 spawn=5401133 ms=61000",
+             "ott_trash instance=7 event=join entry=40577 spawn=5401133 ms=61000",
+             "dojo_tott_trash instance=7 event=x entry=40577 spawn=5401133 ms=61000",
+             "dojo_tott_trash instance=7 event=join entry=40577", "x hp=9tott_progress from=0 to=1", "dojo_")
     # The four recorded set runs that ended in Naz'jar's gauntlet (sets of 2026-12-22 and 12-23): their timelines, the
     # mobs of their pulls and their samples of door 1. Their build's mech line lacked the counts added since.
     RECORDED = (((134, 298), (39616, 40577), 410), ((79, 429), (39616, 40577), 563),
@@ -439,7 +450,10 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
              "dojo_brc_trash instance=7 pull=1 boss=romogg ms=900 event=join entry=39994 spawn=1 reason=hit",
              "dojo_brc_flat spell=76561 amount=4000", "dojo_brc_flat spell=76478", "dojo_brc_flat spell=76478 amount=",
              "dojo_brc_flat spell=764780 amount=750", death(pull=1), death().rsplit(" ", 1)[0], death(boss="romogg"),
-             *(death(killer=x) for x in BOSSES))
+             *(death(killer=x) for x in BOSSES),
+             # Such a line can be read in full when it is a whole one, and only then (PM, 2026-12-30).
+             "x hp=9dojo_brc_flat spell=76478 amount=750", "c_flat spell=76478 amount=750", "x hp=9" + death(),
+             death().replace("taken5=", "taken="), "dojo_")
 
     def gates(self, runs):
         return brc_runs.gates(set_82=runs)

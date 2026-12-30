@@ -1552,10 +1552,21 @@ class FollowTest(unittest.TestCase):
                     self.assertEqual((verdict, [check for check, ok in checks.items() if ok is False]),
                                      ("not passed", [answer]) if answer else ("no data", []))
 
+    def test_a_line_glued_to_another_tells_of_his_pull(self):
+        for boss, line in (("corla", "dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=40000"),
+                           ("corla", "dojo_brc_beam instance=77 pull=1 member=12 post=1"),
+                           ("romogg", "dojo_brc_skull_hit instance=77 pull=1 cast=1")):
+            for other in ("x hp=9", "dojo_brc_flat spell=76478 amount="):
+                with self.subTest(line=line, other=other):
+                    self.assertEqual(brc_diag._of_his_pulls([other + line, "dojo_brc_end boss=karsh"], boss),
+                                     [other + line])
+
     def test_a_result_that_is_none_is_a_no_also_in_a_line_that_cannot_be_read(self):
         for line in (made(TELEPORTED, ms="x"), LATE + " ms=1", DIED.replace(" past=0", "")):
             with self.subTest(line=line):
                 self.assertEqual(self.follow(WALKING, line), ("not passed", dict(walked=False, path=True, opened=True)))
+        self.assertEqual(self.follow(WALKING, PASS, "x hp=9" + TELEPORTED),
+                         ("not passed", dict(walked=False, path=True, opened=True)))
         self.assertEqual(self.follow(WALKING, made(PASS, ms="x"))[1]["walked"], None)
         found = brc_diag.read_follow(entry("follow", record(), follow="done"), [STAGE, PASS, TELEPORTED], [], [], "")
         self.assertRegex(found["checks"]["walked"]["detail"], "^teleported at 5.0 s")
