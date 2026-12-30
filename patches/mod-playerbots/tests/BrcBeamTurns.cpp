@@ -400,6 +400,8 @@ int main()
         // The relief's cast is cut once for this call, and it starts none before it is there. Nobody else's is.
         check(turns.TakeCut(2, false) && !turns.TakeCut(2, false), "a called dealer's cast is cut, once");
         check(turns.HoldsCasts(2) && !turns.HoldsCasts(1) && !turns.HoldsCasts(3), "it walks before it casts again");
+        // Patch 0118. A bot without a post has no way to tell of, and doesn't use up the relief's one line.
+        check(!turns.TakeNoWay(3) && turns.TakeNoWay(2) && !turns.TakeNoWay(2), "why it can't walk is told once");
         check(turns.Of(3).duty == BeamDuty::None && !turns.TakeCut(3, false) && !turns.TakeCut(1, true),
               "a dealer nobody called and a holder that may stay keep their casts");
         Read(turns, one, { Bot(1, 65, post), Bot(2, 1, relief), Bot(3, 0, { 575.0f, 1000.0f }) });

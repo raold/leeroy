@@ -55,7 +55,8 @@ without failing it, so a move that "succeeds" can still leave the bot in the bea
 In the dojo bots that were called to a post stood still on the ramp above her floor, one until 76 s into the fight, and
 the beam fed the zealot meanwhile. A bot walks to its spot in a straight line, and where a navmesh wall cuts the line
 short it walks to that point and stays there. The navmesh says that from the ramp above its foot at (588.8, 956.8) the
-line to the west post is cut at the ramp's edge. So this is most likely why they stood. To the east post it isn't cut.
+line to the west post is cut at the ramp's edge. From the ramp's west edge, where they stood, it is cut to the east post
+as well (up to about x 591.2 at y 940 and 589.1 at y 952). So this is most likely why they stood.
 
 Now a bot that no straight line takes to within 1 yd of its spot asks the navmesh for a way. It takes the way if it is
 whole, touches no lava or slime, and ends within 1 yd of the spot and 2 yd of the zealot's floor. The move is then
@@ -63,7 +64,15 @@ ordered to the spot itself, and the core walks the navmesh round the corner. Wit
 So it does wherever the straight line reaches, and then nothing is searched. The ramp is nowhere in the rule.
 
 Each such order writes `brc_beam_way instance bot yd way_yd` to `Playerbots.log`: the yards in a straight line and those
-of the way. playerbots takes the same order again after 5 s, so a long walk can write two.
+of the way. playerbots takes the same order again after 5 s, so a long walk can write two. Such a line for the east post
+is no fault: the ramp's west edge has no straight line there either.
+
+Where the straight line is cut and the way isn't taken, `brc_beam_no_way instance bot yd why` says so, once for each call
+to a post. `why` is the first reason that holds: `no_path` (no whole way), `lava`, `level` (it ends on another floor),
+`short` (it ends beside the spot); or playerbots refused the order: `cannot_move` (rooted, feared and the like),
+`earlier_move` (an earlier order still runs) or `refused` (for a reason of its own, such as a module's boss mechanic). The
+same order within 5 s of the last one is no refusal and writes nothing. So for a called bot that stands without either line
+the straight line was open from its place, or this action never ran (or the switch is off).
 
 `Playerbots.BrcBeamPath = 0` turns it off. The places come from recorded tries and the navmesh; no world has run it yet.
 

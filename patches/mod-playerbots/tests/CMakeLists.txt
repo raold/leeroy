@@ -272,7 +272,10 @@ extract_method("${brc}/BRCMultipliers.cpp" "float BrcBeamCastMultiplier::GetValu
     BrcBeamCastMultiplier)
 extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : public AllSpellScript"
     BrcEvolutionListener)
-extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeamWay(Player* bot, Position const& to, float& yards)" BrcBeamWay)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeamWay(Player* bot, Position const& to, float& yards, char const*& why)"
+    BrcBeamWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcBeamNoWay(Player* bot, Position const& to, char const* why)"
+    BrcBeamNoWay)
 extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")

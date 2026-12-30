@@ -385,6 +385,7 @@ public:
 };
 #include "BrcWayOnFloor.inc"
 #include "BrcBeamWay.inc"
+#include "BrcBeamNoWay.inc"
 #include "BrcMoveToSpot.inc"
 #include "BrcCorlaBeamExecute.inc"
 
@@ -816,9 +817,9 @@ int main()
             for (uint32 waited = 0; waited < BrcRules::BEAM_RELIEF_WALK_MS; waited += 2400)
             {
                 nowMs += 2400;
-                BrcBeamMove(&called.tank, spot);  // it never came, so the third dealer is called
+                BrcBeamMove(&called.tank, spot);  // it never came, so the ranged dealer is called
             }
-            check(to(ordered(called.third, RAMP), before) && (why ? told(instance, 3, why) : logged.empty()),
+            check(to(ordered(called.ranged, RAMP), before) && (why ? told(instance, 1, why) : logged.empty()),
                   "and again for the next call");
         };
         refused(std::nullopt, "no way at all: the straight line, as before");
