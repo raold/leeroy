@@ -1109,6 +1109,8 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
         count = {spec.name: 0 for spec in table.specs}
         for r in state["runs"]:
             count[r["set"]] += r.get("plan") not in void
+        for end in state.get("world_ended") or []:
+            _end_said(end)
         return dict(runs=count, faults=len(state.get("faults") or []),
                     **{key: state[key] for key in ("partial", "stopped_early", "world_ended") if state.get(key)})
 
@@ -1138,11 +1140,18 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     return [dict(folder=name, **said) for name, said in sorted(found.items())]
 
 
+def _end_said(end: dict) -> dict:
+    """What a report's head says of an end of another run's world; a TypeError or a KeyError for one nobody can read."""
+    said = {key: end[key] for key in ("when", "at", *(["reason"] if "reason" in end else []))}
+    if not all(isinstance(value, str) for value in said.values()):
+        raise TypeError("world_ended")
+    return said
+
+
 def _earlier_ends(tried: list[dict]) -> dict:
     """Every world of the other runs in `attempts` that ended by itself, for the head of a report; nothing without one.
     New sets need no reason for it, since a person starts them (PM, 2026-12-30)."""
-    ends = [dict(folder=a["folder"], **{key: end[key] for key in ("when", "at", "reason") if key in end})
-            for a in tried for end in a.get("world_ended", [])]
+    ends = [dict(folder=a["folder"], **_end_said(end)) for a in tried for end in a.get("world_ended", [])]
     return dict(earlier_ends=ends) if ends else {}
 
 
