@@ -112,7 +112,8 @@ Role RoleOf(Player* player)
     return PlayerbotAI::IsTank(player) ? Role::Tank : PlayerbotAI::IsHeal(player) ? Role::Healer : Role::Dps;
 }
 
-// The living non-GM players in the map.
+// The living non-GM players in the map. One on a far teleport still counts, as it does for the script, which makes each
+// Bounds' figments from the same list. As the last player leaves, everybody on it is out of the world already.
 uint32 Living(Map* map)
 {
     uint32 living = 0;
@@ -238,7 +239,7 @@ void OpenRun(Map* map)
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance, Now()));
+    runs.emplace(instance, Run(instance, Now())).first->second.Baseline(States(ScriptOf(map)));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance, setup.ForcedOf(instance).value_or(Variant::None)) });
 }
