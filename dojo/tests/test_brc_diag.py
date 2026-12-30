@@ -2388,7 +2388,10 @@ class SessionTest(unittest.TestCase):
         self.assertEqual((failed, self.ends(report)), ([True], [("under Karsh seed 2", None)]))
 
     def test_a_world_that_exits_while_it_starts_is_listed_and_no_reason_is_asked(self):
-        with patch.object(sets.world, "start", side_effect=sets.world.StartExited("worldserver exited during start")):
+        def exits(*_, **__):
+            self.log("Server.log", "Could not connect to the world database.")
+            raise sets.world.StartExited("worldserver exited during start")
+        with patch.object(sets.world, "start", exits):
             report = self.diag(only=("karsh",))
         self.assertEqual(report["error"], "worldserver exited during start")
         self.assertEqual(self.ends(report),

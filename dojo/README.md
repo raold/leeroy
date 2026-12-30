@@ -2712,8 +2712,14 @@ A world that ends by itself stops the diagnosis, as it stops the sets (above), w
 a try, before a plan launched, between two tries, after the last one or under one of the runner's commands. The `error`
 says `the world ended by itself`, with the try and the path of the last `Server.log`, and `world_ended` lists it. Only
 `diag --resume <dir> --reason "<why it ended>"` goes on, also when nothing is left to run: until then the diagnosis
-isn't finished. The crashed try stays a fault 5 and its seed never runs again; one whose plan never launched does.
+isn't finished. The crashed try stays a fault 5 and its seed never runs again; one whose plan never launched does, and
+counts on after the resume: two such plans in a row stop the diagnosis.
 `--report` shows an end that nobody has explained yet and returns 1 for it, but asks for no reason.
+
+The rest is the sets' own rule too: only a hold of the guard's that names the try the world ended under excuses it, and
+the end is listed with that reason; a world that ends while it starts is listed and needs none. Not seen is an end after
+the runner's last look, as in a crash that is still writing its dump, or with no runner left: such a try reads as cut
+off before its result.
 
 For Corla the report also prints each pull's length and every leave of her beams in it (`dojo_brc_beam`: who left, with
 how many stacks, and how long the way back took), whether the hand-offs worked (no zealot unbeamed over 15 s, none
