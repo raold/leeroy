@@ -34,7 +34,8 @@ LATE = CUT + 3600.0
 OPTIONS = {"temperature": 0.9, "num_ctx": 4096}
 # words of the invented lines that must never reach a manifest or a terminal
 WORDS = ("belra", "around", "zork", "lovely", "quokka", "heard", "hello", "recount")
-LOCAL = 'guild_names = ["Nightfall"]\nplaces = ["Ashford"]\nexplicit = ["zork"]\n'
+LOCAL = ('guild_names = ["Nightfall"]\nplaces = ["Ashford"]\nexplicit = ["zork"]\n'
+         'owner_life = ["quillonfarm"]\n')
 
 
 class TEXT_RE:
@@ -908,6 +909,20 @@ def test_no_listed_places_is_exported_with_a_warning(db, capsys, places, warned)
     err = capsys.readouterr().err
     assert ("lists no places: only the US members' home states are masked; no town is" in err) == warned
     assert "Ashford" not in err and "home towns" not in err
+
+
+@pytest.mark.parametrize("listed, warned", [("owner_life = []", True), ("", True),
+                                            ('owner_life = ["quillonfarm"]', False)], ids=["empty", "no_key", "listed"])
+def test_an_empty_list_of_the_owners_private_life_is_said(db, capsys, listed, warned):
+    """The list screens what an outside judge is shown; no pair is left out for it, and the warning says both."""
+    (db.root / "turing" / "blind.toml").write_text(
+        f'guild_names = ["Nightfall"]\nplaces = ["Ashford"]\nexplicit = ["zork"]\n{listed}\n', encoding="utf-8")
+    out = db.out()
+    assert cli(db, "--out", str(out)) == 0 and len(read_rows(out)) == 3
+    said = [x for x in capsys.readouterr().err.splitlines() if "owner_life" in x]
+    assert len(said) == warned
+    assert all("the owner's private life" in x and "blind set" in x and "this export" in x
+               and "quillonfarm" not in x for x in said)
 
 
 def test_the_command_prints_counts_and_no_text(db, capsys):

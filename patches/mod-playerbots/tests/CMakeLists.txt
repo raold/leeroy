@@ -383,6 +383,11 @@ target_include_directories(sota_plan_test PRIVATE "${sota}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sota_plan_test PRIVATE -Wall -Wextra -Werror)
 endif()
+# Patch 0117: how one of our switches is read. A value the core can't read as a boolean means off.
+extract_method("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp" "static bool SwitchOption(std::string const&"
+    SwitchOption)
+add_executable(config_switch_test ConfigSwitch.cpp)
+target_include_directories(config_switch_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0096: Playerbots.SotaTactics is read as text and judged by Sota::TacticsOn (TestSwitch), so an unrecognised
 # value switches the tactics off and a missing key keeps the compiled default, on (AGENTS.md: invalid means off).
 set(config_cpp "${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp")
@@ -961,15 +966,15 @@ require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
 # Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSkullcrackerKeepRunning = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
+    "BrcSkullcrackerKeepRunning = SwitchOption(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerKeepRunning = 1\n")
 # ... and patch 0109's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSkullcrackerQuickestWay = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
+    "BrcSkullcrackerQuickestWay = SwitchOption(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
 # ... and patch 0112's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSpareKneelingZealots = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSpareKneelingZealots\", true);")
+    "BrcSpareKneelingZealots = SwitchOption(\"Playerbots.BrcSpareKneelingZealots\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
 # Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
@@ -984,17 +989,58 @@ foreach(pick Tank Dps)
 endforeach()
 # So is patch 0114's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcBeautySpreadNearTank = sConfigMgr->GetOption<bool>(\"Playerbots.BrcBeautySpreadNearTank\", true);")
+    "BrcBeautySpreadNearTank = SwitchOption(\"Playerbots.BrcBeautySpreadNearTank\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcBeautySpreadNearTank = 1\n")
 # ... and patch 0115's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcSkullcrackerDefenses = sConfigMgr->GetOption<bool>(\"Playerbots.BrcSkullcrackerDefenses\", true);")
+    "BrcSkullcrackerDefenses = SwitchOption(\"Playerbots.BrcSkullcrackerDefenses\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerDefenses = 1\n")
 # And patch 0116's.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
-    "BrcChainHealer = sConfigMgr->GetOption<bool>(\"Playerbots.BrcChainHealer\", true);")
+    "BrcChainHealer = SwitchOption(\"Playerbots.BrcChainHealer\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
+# Patch 0107: a bot follows its master through a portal. The decision itself is tested in the module (tests/).
+set(base "${PLAYERBOTS_SOURCE}/src/Ai/Base")
+extract_method("${base}/Trigger/WorldPacketTrigger.h" "class AreaTriggerPacketTrigger : public WorldPacketTrigger"
+    PortalPacketClass)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::ExternalEvent(" PortalPacketEvent)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::Reset()" PortalPacketReset)
+extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPacketHandlerStrategy::InitTriggers("
+    PortalStrategy)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
+extract_method("${base}/Trigger/WithinAreaTrigger.cpp" "bool WithinAreaTrigger::IsActive()" PortalTrigger)
+extract_method("${base}/Actions/FoodActions.cpp" "bool UseItemAction::WalksToPortal()" PortalWalks)
+extract_method("${base}/Actions/FoodActions.cpp" "bool DrinkAction::isUseful()" PortalDrink)
+extract_method("${base}/Actions/FoodActions.cpp" "bool EatAction::isUseful()" PortalEat)
+extract_method("${base}/Actions/TeleportAction.cpp" "bool TeleportAction::Execute(Event /*event*/)" PortalTeleport)
+# Whether the bot stands in the trigger is the core's to say, asked as its own handler asks. No second box check.
+file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_asks REGEX "IsInAreaTriggerRadius\\(at, 0\\.0f\\)")
+list(LENGTH portal_asks portal_ask_count)
+file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_box REGEX "(->|\\.)(radius|length|width|height|orientation)")
+file(STRINGS "${base}/Trigger/WithinAreaTrigger.cpp" portal_old_box REGEX "(->|\\.)(radius|length|width|height|orientation)")
+if(NOT portal_ask_count EQUAL 1 OR portal_box OR portal_old_box)
+    message(FATAL_ERROR "The portal's box is the core's alone: ${portal_asks} ${portal_box} ${portal_old_box}")
+endif()
+# The strategy's nodes run in the test; what its names stand for is only read here.
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"area trigger\"] = &WorldPacketTriggerContext::area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* area_trigger(PlayerbotAI* botAI) { return new AreaTriggerPacketTrigger(botAI); }")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"within area trigger\"] = &WorldPacketTriggerContext::within_area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* within_area_trigger(PlayerbotAI* botAI) { return new WithinAreaTrigger(botAI); }")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
+add_executable(portal_wiring_test PortalWiring.cpp)
+target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
 enable_testing()
+add_test(NAME config_switch_test COMMAND config_switch_test)
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
 add_test(NAME level_up_upkeep_test COMMAND level_up_upkeep_test)
@@ -1043,3 +1089,4 @@ add_test(NAME vortex_pinnacle_position_multiplier_test COMMAND vortex_pinnacle_p
 add_test(NAME vortex_pinnacle_world_test COMMAND vortex_pinnacle_world_test)
 add_test(NAME invalid_target_forced_test COMMAND invalid_target_forced_test)
 add_test(NAME tott_forced_member_test COMMAND tott_forced_member_test)
+add_test(NAME portal_wiring_test COMMAND portal_wiring_test)

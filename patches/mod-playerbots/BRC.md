@@ -22,6 +22,9 @@ list of units that are no target, playerbots' own pick with it, and "brc leave z
 the spells as the client's data has them. The `patches` workflow builds them all against the patched
 module.
 
+A switch here (`Playerbots.Brc...`) changed in the file takes effect after `.reload config` and then
+`playerbots rndbot reload`: the first only rereads the file. A value that is neither on nor off means off (0117).
+
 ## The fights
 
 | Boss | What the bots do |
@@ -136,7 +139,9 @@ for a member that cannot get out any more. `BRCDefenses.h` holds the rules.
 - **With what,** in this order: a leap out of the zone, Deterrence, an immunity, Guardian Spirit, less damage. What
   only the bot itself can have goes first within a kind. Less damage is used only when the member survives with it,
   worked out from the most the blow can deal, its armour, its auras and its health now. The bot's glyphs count: Shield
-  Wall takes off 40% with its glyph, not 60%. What a script adds, as to Icebound Fortitude, does not.
+  Wall takes off 40% with its glyph, not 60%. What a script adds, as to Icebound Fortitude, does not. Absorbs (Power
+  Word: Shield, Ice Barrier) are left out on purpose: somebody may get help they didn't need, never too little. Health
+  and armour from a buff count in full even if the buff ends before the blow, which matters only for a tank already low.
 - **What is on a member already** (an immunity, Guardian Spirit, less damage, Deterrence) counts only if it lasts until
   the blow lands. A second Pain Suppression takes the first one's place, as the core keeps no two ranks of a spell and
   no two of an exclusive `spell_group` on one target. So it saves nobody the first one doesn't. Different spells
