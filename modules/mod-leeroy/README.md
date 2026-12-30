@@ -2059,7 +2059,8 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
   `OnPlayerMapChanged` skips `AwardEarnedVanillaPvpTitles` and `CleanUpVanillaPvpTitles` for everyone and nothing
   else changes: its equip check keeps reading the byte this feature sets, and `.ipp` works as before. At startup,
   with this feature on, `pvp_standing_ipp_ranks_still_on` (a warning, once) means that key still reads 1 or is
-  missing from its live conf. A missing patch cannot be detected this way.
+  missing from its live conf. An unreadable value is off here and, since that module's patch 0004, there. A missing
+  patch cannot be detected this way.
 
 **Native rebuild required.**
 
