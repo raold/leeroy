@@ -107,6 +107,12 @@ class RulesTest(unittest.TestCase):
             self.assertIsNone(brc_rounds.ended(part(name), played("hwh"[:2], seeds)))
 
 
+    def test_no_path_in_a_try_the_harness_spoiled_is_no_fault_of_the_build(self):
+        tries = {p.name: [] for p in brc_rounds.ROUNDS}
+        tries["corla"] = [Try(1, fault1="no path"), Try(2, fault1="no path", harness=["no stage line"])]
+        self.assertEqual(brc_rounds._other_faults(tries), ["fault 1: Corla, seed 1"])
+
+
 class PuppiesTest(unittest.TestCase):
     """PM, 2026-12-25 03:55: with a living puppy at her engage a win says nothing and a loss stays a loss, and both count
     towards the two that stop her."""
@@ -175,6 +181,7 @@ class PuppiesTest(unittest.TestCase):
                 win, loss = self.read(extras, pups=pups), self.read(extras, "wipe", pups=pups)
                 self.assertEqual((win.counted, win.open, win.disturbed), (None, True, False))
                 self.assertIn(f"the harness counts {pups}", " ".join(win.look))
+                self.assertIn(f", but the harness counts {pups}", brc_rounds._puppies_text(loss.shown["puppies"]))
                 self.assertEqual(set(brc_diag.rulable(win)), {"kill", "lost", "disturbed", "none"})
                 self.assertEqual((loss.counted, loss.open, loss.disturbed), ("lost", False, False))
 
@@ -236,6 +243,8 @@ class GivenUpTest(unittest.TestCase):
                 ("he joined a pull of the tank's", (self.UP, self.kept(9), self.he(phase=2)), False,
                  "the tank in pull phase 2"),
                 ("he joined, and was named at a later pull",
+                 (self.UP, self.kept(9), self.he(fighting=3), self.UP, self.he()), True, "3 already fighting"),
+                ("he joined, and came again with no pull given up in between",
                  (self.UP, self.kept(9), self.he(fighting=3), self.he()), False, "3 already fighting"),
                 ("no pull was given up", (self.kept(9), self.he()), False, None),
                 ("given up after him", (self.kept(9), self.he(), self.UP), False, None)):
@@ -261,7 +270,7 @@ class Realm(diag.FakeRealm):
         self.rooms, self.lost_at, self.extra, self.took = {}, None, [], 1800
         self.engaged, self.counted = True, None  # the boss he lost at was pulled; the record's own number of the dead
         self.said = {}  # by seed, what dungeon-clear's log holds of a run beside its frame
-        self.script = False  # a script logs an error in seed 47
+        self.errors = []  # what Errors.log holds of seed 47
         self.plays[("brc", 47)] = "hang"
 
     def tick(self):
@@ -274,8 +283,7 @@ class Realm(diag.FakeRealm):
                 continue
             bosses, i = list(brc.BOSSES), p["instance"]
             dead = bosses[:bosses.index(self.lost_at)] if self.lost_at else bosses
-            if self.script:
-                self.test.log("Errors.log", "Script: `boss_x` Spell: `1` AuraScript::GetTarget called in a hook")
+            self.test.log("Errors.log", *self.errors)
             self.test.log("Server.log", *(line.replace("dojo_brc_pool ", f"dojo_brc_pool instance={i} ") for line in judged.POOLS),
                           *judged.lines(mech=False, pools=(), wipes=(self.lost_at,) if self.lost_at and self.engaged else (),
                                         skip=set(bosses) - set(dead)), *self.extra)
@@ -377,6 +385,11 @@ class SessionTest(Base):
         self.assertEqual((report["may_start"], self.round(report, "romogg")["answer"]), ("no", "the sets may start"))
         self.assertEqual(report["because"], ["Rom'ogg: the sets may start, to rule on: seeds 36, 41"])
 
+    def test_an_answer_that_holds_the_sets_names_what_waits_for_a_person_too(self):
+        self.lose("brc", *range(32, 37))
+        self.realm.plays[("brc", 41)] = "reset"
+        self.assertEqual(self.play()["because"], ["Rom'ogg: 4 wins, 5 losses, improve first, to rule on: seed 41"])
+
     def test_the_readings_give_no_verdict(self):
         self.lose("brc", *range(1, 6))
         report = self.play()
@@ -454,6 +467,8 @@ class SessionTest(Base):
                 self.assertEqual((report["may_start"], report["left"], len(report["because"])), ("no", [], 1))
                 self.assertRegex(report["because"][0], f"^Rom'ogg stopped: {why}.*to the PM$")
                 self.assertRegex(self.round(report, "romogg")["ended"] or "", why)
+                for name in ("romogg-readings", "romogg"):  # he stopped, not one round of his
+                    self.assertRegex(self.round(report, name)["stopped"] or "", why)
                 self.doCleanups()
 
     def test_a_win_with_a_living_puppy_is_shown_and_not_counted(self):
@@ -550,7 +565,7 @@ class SessionTest(Base):
 
     def test_any_other_fault_is_named_in_the_first_line_and_keeps_nothing_once_ruled(self):
         self.realm.plays.update({("brc", 4): "stall", ("brc-corla", 2): "stall", ("brc-beauty", 42): "script"})
-        self.realm.script = True
+        self.realm.errors = ["Script: `boss_x` Spell: `1` AuraScript::GetTarget called in a hook"]
         report = self.play()
         self.assertEqual((report["may_start"], len(report["because"])), ("no", 3))  # each waits for a person
         plans = {(t["seed"], t["plan"]) for name in ("romogg-readings", "corla", "beauty")
@@ -776,6 +791,7 @@ class SessionTest(Base):
                 ("torn-diag", {"state.json": '{"kind": "dojo-brc-diag", "format"'}, True),
                 ("only-its-report", {"rounds-report.json": "{}"}, True),
                 ("only-a-diagnosis", {"diag-report.json": "{}", "state.json": "[]"}, True),
+                ("without-its-kind", {"diag-report.json": "{}", "state.json": "{}"}, True),
                 ("a-set-torn", {"state.json": '{"kind": "dojo-brc-sets", "format"'}, False),
                 ("20261225_000000-brc-diag-aaaaaaaa", {"state.json": '{"kind": "dojo-brc-sets"}'}, False),
                 ("empty", {}, False), ("notes", {"state.json": "[]"}, False)):
@@ -889,11 +905,18 @@ class SessionTest(Base):
         self.assertEqual(self.full(report)["problem"], "the server went down")
         again = self.play(resume=report["out"], reason="a loose cable")
         self.assertEqual((self.seeds("brc").count(47), again["may_start"]), (1, "no"))
-        self.assertIn("the full run has no usable result: the server went down, to the PM", again["because"])
+        self.assertEqual([why for why in again["because"] if "went down" in why],
+                         ["the full run has no usable result: the server went down, to the PM"])  # once
 
     def test_a_bar_that_the_judge_can_t_read_stands_in_the_first_line(self):
         first = brc_rounds.text(self.play()).splitlines()[0]
         self.assertIn("yes (the judge could not read G1 from the full run). ", first)
+
+    def test_what_a_person_should_read_of_the_full_run_stands_in_the_first_line_and_holds_nothing(self):
+        self.realm.errors = ["Something nobody has read"]
+        report = self.play()
+        self.assertEqual((report["may_start"], report["because"]), ("yes", []))
+        self.assertIn("the full run has something to look at", brc_rounds.text(report).splitlines()[0])
 
     def test_a_full_run_without_a_usable_result_keeps_the_answer_at_no(self):
         for name, spoil in (("gear", lambda: self.wear.update({"tp-22": (196.0, 193.0)})),
