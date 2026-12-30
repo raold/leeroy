@@ -368,7 +368,7 @@ extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, bool nob
 add_executable(tott_ozumat_test TottOzumat.cpp)
 target_include_directories(tott_ozumat_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
-# Patch 0118: phase 2's shared target.
+# Patch 0120: phase 2's shared target.
 extract_method("${tott_triggers}" "bool Attackable(Player* bot, Unit* unit)" TottSharedAttackable)
 extract_method("${tott_triggers}" "template <class Rank>\nUnit* Ranked(" TottSharedRanked)
 add_executable(tott_shared_target_test TottSharedTarget.cpp)
