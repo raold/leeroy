@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 04:01:14 -0500
+Date: Wed, 30 Dec 2026 12:46:29 -0500
 Subject: [PATCH] Hold a room-clear fight at a camp the boss walks past
 
 A room-aggro row whose boss walks a round (Rom'ogg) drags its trash to a
@@ -38,22 +38,23 @@ Switch: DungeonClear.RoomClearHoldRoundCamp (1).
  conf/mod_dungeon_clear.conf.dist              |  14 +
  mod-dungeon-clear.cmake                       |   2 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  16 +-
- .../DungeonClear/Action/DcPullActions.cpp     | 145 ++++++-
+ .../DungeonClear/Action/DcPullActions.cpp     | 141 +++++-
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |  39 ++
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |  10 +
- .../Dungeon/DungeonClear/Util/DcBossRound.h   | 243 +++++++++++
- .../DungeonClear/Util/DcBossRoundLive.cpp     | 263 ++++++++++++
- .../DungeonClear/Util/DcBossRoundLive.h       |  54 +++
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   | 240 +++++++++++
+ .../DungeonClear/Util/DcBossRoundLive.cpp     | 271 ++++++++++++
+ .../DungeonClear/Util/DcBossRoundLive.h       |  53 +++
  .../DungeonClear/Util/DcLeaderSignal.cpp      |   5 +
  .../DungeonClear/Util/DcLeaderSignal.h        |   5 +
  .../DungeonClear/Util/DcPullPlanner.cpp       | 103 +++--
  .../Dungeon/DungeonClear/Util/DcPullPlanner.h |   8 +
  .../Dungeon/DungeonClear/Util/DcRoundFight.h  | 235 ++++++++++
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |   7 +-
  t/SourceText.h                                |  89 ++++
  t/TestBossRound.cpp                           | 380 +++++++++++++++++
  t/TestRoundFight.cpp                          | 403 ++++++++++++++++++
- 18 files changed, 1966 insertions(+), 52 deletions(-)
+ 19 files changed, 1971 insertions(+), 54 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
@@ -135,7 +136,7 @@ index 04320443..a049426e 100644
                                    "{} is {:.1f}yd off the camp and our reach is {:.1f}",
                                    bot->GetName(), followerLeash,
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
-index 65c3e9ac..98673153 100644
+index 65c3e9ac..c166879c 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 @@ -46,10 +46,12 @@
@@ -151,7 +152,7 @@ index 65c3e9ac..98673153 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcTankForm.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcSocialQuarantine.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
-@@ -586,30 +588,133 @@ namespace
+@@ -586,30 +588,129 @@ namespace
          pull.Transition(p, getMSTime());
      }
  
@@ -193,14 +194,10 @@ index 65c3e9ac..98673153 100644
 +                facts.boxed = true;
 +            }
 +            else if (std::optional<DcBossRoundLive::RoomBoss> const room =
-+                         DcBossRoundLive::OfPull(bot, ctx))
++                         DcBossRoundLive::Room(bot, ctx))
 +            {
-+                facts = {};
-+                facts.enabled = DcSettings::GetBool(bot, "RoomClearHoldRoundCamp");
-+                facts.forcesDrag = true;
-+                facts.walks = true;
++                facts = room->facts;
 +                facts.campToRound = DcBossRoundLive::DistanceTo(*room, pull.camp);
-+                facts.notice = room->notice;
 +                pull.roundBoss = room->boss->GetGUID();
 +            }
 +            // Neither: he is dead or gone, so what was known of the camp still stands.
@@ -257,7 +254,7 @@ index 65c3e9ac..98673153 100644
 -                     "{:.1f}) — tank leash {:.0f}yd, party leash {:.0f}yd",
 +
 +        DcAskRoomCampFacts(bot, ctx, pull);
-+        DcBossRound::CampHold const hold = DcBossRound::HoldCamp(pull.roundFacts);
++        DcBossRound::CampHold const hold = DcBossRound::RuleOn(pull.roundFacts).hold;
 +        bool const changed = hold.why != pull.roundHold;
 +        pull.roundHold = hold.why;
 +        if (hold.Holds())
@@ -296,7 +293,7 @@ index 65c3e9ac..98673153 100644
      }
  
      // HARD loss of control: the four states under which the drag-back is not happening
-@@ -2092,7 +2197,7 @@ namespace
+@@ -2092,7 +2193,7 @@ namespace
              // what advances the plan: the next Idle tick re-derives the due stage,
              // finds this pack's volume empty, and arms the following one.
              AbandonScriptedStage(pull);
@@ -305,7 +302,7 @@ index 65c3e9ac..98673153 100644
  
              DcSetPullPhase(context, DcPullPhase::Idle);
              DC_PULL_DEBUG("[DC:{}] advanced-pull: camp fight done -> idle, ready for "
-@@ -2401,6 +2506,9 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -2401,6 +2502,9 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
          char const* const leashTag =
              pull.scriptedStage >= 0 ? "scripted-pull" : "room-clear";
          float const toCamp = bot->GetExactDist(&camp);
@@ -315,7 +312,7 @@ index 65c3e9ac..98673153 100644
          // A TANK STANDING IN FIRE IS ALLOWED TO BE OFF THE CAMP. The leash and a
          // ground-effect step-out are both right and they want different places, so
          // the leash is the one that gives — see DcInGroundEffect. It suppresses the
-@@ -2408,7 +2516,7 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -2408,7 +2512,7 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
          // false the instant the tank is clear, so the leash re-arms by itself if the
          // step-out left it genuinely out of position.
          bool const inGroundEffect = DcInGroundEffect(context);
@@ -324,7 +321,7 @@ index 65c3e9ac..98673153 100644
          {
              pull.scriptedRecall = true;
              // Arm the ground ratchet at the distance the leash tripped at (see the
-@@ -2420,15 +2528,15 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -2420,15 +2524,15 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
              DcMovement::StopBot(bot, DcMovement::Stop::Hold);
              DcMovement::ClearMovementWait(bot);
              DC_PULL_INFO("[DC:{}] {}: tank strayed {:.1f}yd from the camp "
@@ -343,7 +340,7 @@ index 65c3e9ac..98673153 100644
              {
                  pull.scriptedRecall = false;
                  pull.scriptedRecallBest = 0.0f;
-@@ -3017,8 +3125,11 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+@@ -3017,8 +3121,11 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
      // only ground in reach that the rest of the room cannot see; planting "wherever
      // the pack glues on" would drop a six-mob fight in the doorway or, worse, back
      // inside the room next to the pack that has not been pulled yet.
@@ -479,10 +476,10 @@ index bdbbff5c..64cec077 100755
      // time it arrives, so there is nothing to steer. A scripted pull tags at range,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
 new file mode 100644
-index 00000000..e6ac41ce
+index 00000000..f74402b1
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,240 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -633,7 +630,7 @@ index 00000000..e6ac41ce
 +    {
 +        if (facts.boxed)
 +            return { Hold::Boxed, 0.0f };
-+        if (!facts.enabled || !facts.forcesDrag || !facts.walks)
++        if (!facts.enabled || !InHisRoom(facts))
 +            return {};
 +        if (facts.bossFighting)
 +            return { Hold::BossJoined, 0.0f };
@@ -658,11 +655,8 @@ index 00000000..e6ac41ce
 +
 +    inline Ruling RuleOn(CampFacts const& facts)
 +    {
-+        // Red: every answer turned round.
 +        bool const inRoom = InHisRoom(facts);
-+        CampHold const hold = HoldCamp(facts);
-+        return { !inRoom, !(inRoom && facts.enabled), !(inRoom && !facts.bossFighting),
-+                 { hold.Holds() ? Hold::Boxed : Hold::Round, hold.Holds() ? 1.0f : 2.0f } };
++        return { inRoom, inRoom && facts.enabled, inRoom && !facts.bossFighting, HoldCamp(facts) };
 +    }
 +
 +    // The log's word for a camp that isn't held, or nullptr.
@@ -728,10 +722,10 @@ index 00000000..e6ac41ce
 +#endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 new file mode 100644
-index 00000000..35ea08a3
+index 00000000..38455023
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,271 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -825,9 +819,15 @@ index 00000000..35ea08a3
 +        return ctx->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
 +    }
 +
-+    bool TrashLeft(AiObjectContext* ctx)
++    // For the name of a join only: the list is measured from where he is, and empty while he is far away.
++    DcRoundFight::Trash TrashOf(Player* bot, AiObjectContext* ctx)
 +    {
-+        return !ctx->GetValue<GuidVector>(DcKey::RoomTrashRemaining)->Get().empty();
++        if (!ctx->GetValue<GuidVector>(DcKey::RoomTrashRemaining)->Get().empty())
++            return DcRoundFight::Trash::Left;
++        std::optional<DungeonBossInfo> const next =
++            ctx->GetValue<std::optional<DungeonBossInfo>>(DcKey::NextDungeonBoss)->Get();
++        return next && DcEngageGeometry::TankReachedRoomByPath(bot, ctx, *next) ? DcRoundFight::Trash::None
++                                                                                : DcRoundFight::Trash::Unknown;
 +    }
 +
 +    // Creature::CanStartAttack's own range, for whoever he would notice first.
@@ -839,20 +839,18 @@ index 00000000..35ea08a3
 +        return farthest;
 +    }
 +
-+    // What the group does while nobody fights, by the gates that hold the tank (DcStatusPublisher reads the same).
++    // What the group does while nobody fights, by the gates that hold the tank (DcStatusPublisher reads the same), but
++    // for how far apart it is.
 +    DcRoundFight::From GroupDoes(Player* bot, AiObjectContext* ctx)
 +    {
-+        if (DcRezRecovery::IsPending(bot))
-+            return DcRoundFight::From::Rest;
-+        if (ctx->GetValue<bool>(DcKey::Stock::HasAvailableLoot)->Get() ||
-+            ctx->GetValue<bool>(DcKey::Stock::CanLoot)->Get() || DcPartyState::IsAnyPartyMemberLooting(bot))
-+            return DcRoundFight::From::Loot;
 +        DcPartyState::RestGate const rest = DcPartyState::GetRestGate(bot, ctx);
-+        DcPartyState::SpreadGate const gate = DcPartyState::GetSpreadGate(bot, ctx);
-+        bool const waits = (DcSmartRest::Enabled(bot) && DcSmartRest::IsLatched(bot)) ||
-+                           !DcPartyState::IsPartyReady(bot, rest.minHp, rest.minMp, gate.maxSpread, gate.anchor,
-+                                                       gate.maxTankGap);
-+        return waits ? DcRoundFight::From::Rest : DcRoundFight::From::Walk;
++        bool const recovers = DcRezRecovery::IsPending(bot) ||
++                              (DcSmartRest::Enabled(bot) && DcSmartRest::IsLatched(bot)) ||
++                              !DcPartyState::IsPartyReady(bot, rest.minHp, rest.minMp, /*maxSpread*/ 100000.0f);
++        bool const loots = ctx->GetValue<bool>(DcKey::Stock::HasAvailableLoot)->Get() ||
++                           ctx->GetValue<bool>(DcKey::Stock::CanLoot)->Get() ||
++                           DcPartyState::IsAnyPartyMemberLooting(bot);
++        return DcRoundFight::Does(recovers, loots);
 +    }
 +
 +    // INFO in a `.dc test` run, DEBUG everywhere else.
@@ -878,6 +876,7 @@ index 00000000..35ea08a3
 +            return;
 +        DcRoundFight::Join join;
 +        join.from = fight.JoinedFrom();
++        join.trash = TrashOf(bot, ctx);
 +        join.pet = !target->IsPlayer();
 +        join.dist = room.boss->GetExactDist(target);
 +        join.spotToRound = DcBossRoundLive::DistanceTo(room, target->GetPosition());
@@ -899,24 +898,27 @@ index 00000000..35ea08a3
 +    Creature* const boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry);
 +    if (!boss)
 +        return std::nullopt;
-+    RoomBoss room{ boss, ReadRound(boss), 0.0f };
-+    float const yards = row->radius + DC_ROOM_AGGRO_STANDOFF_BUFFER;
-+    if (!DcBossRound::Walks(room.round) ||
-+        (DistanceTo(room, bot->GetPosition()) > yards && bot->GetExactDist2d(boss) > yards))
++    RoomBoss room;
++    room.boss = boss;
++    room.round = ReadRound(boss);
++    room.facts.enabled = DcSettings::GetBool(bot, "RoomClearHoldRoundCamp");
++    room.facts.forcesDrag = true;
++    room.facts.walks = DcBossRound::Walks(room.round);
++    room.facts.bossFighting = boss->IsInCombat();
++    room.facts.tankToRound = DistanceTo(room, bot->GetPosition());
++    room.facts.tankToBoss = bot->GetExactDist2d(boss);
++    room.facts.roomYards = row->radius + DC_ROOM_AGGRO_STANDOFF_BUFFER;
++    if (!DcBossRound::RuleOn(room.facts).inRoom)
 +        return std::nullopt;
 +    room.notice = FarthestNotice(boss, bot);
++    room.facts.notice = room.notice;
 +    return room;
 +}
 +
-+std::optional<DcBossRoundLive::RoomBoss> DcBossRoundLive::Active(Player* bot, AiObjectContext* ctx)
++bool DcBossRoundLive::ForcesDrag(Player* bot, AiObjectContext* ctx)
 +{
 +    std::optional<RoomBoss> const room = Room(bot, ctx);
-+    return room && TrashLeft(ctx) ? room : std::nullopt;
-+}
-+
-+std::optional<DcBossRoundLive::RoomBoss> DcBossRoundLive::OfPull(Player* bot, AiObjectContext* ctx)
-+{
-+    return PullOf(ctx).roundFight.open ? Room(bot, ctx) : Active(bot, ctx);
++    return room && DcBossRound::RuleOn(room->facts).drags;
 +}
 +
 +float DcBossRoundLive::DistanceTo(RoomBoss const& room, Position const& spot)
@@ -980,14 +982,14 @@ index 00000000..35ea08a3
 +    SeeJoin(bot, ctx, *room);
 +    DcPullContext& pull = PullOf(ctx);
 +    DcRoundFight::Fight& fight = pull.roundFight;
-+    DcRoundFight::Step step;
-+    step.bossFighting = room->boss->IsInCombat();
-+    if (!fight.open && !(TrashLeft(ctx) && fight.Begins(!step.bossFighting)))
++    if (!fight.open && !fight.Begins(DcBossRound::RuleOn(room->facts).counts))
 +        return;
++    DcRoundFight::Step step;
++    step.bossFighting = room->facts.bossFighting;
 +    step.dragged = pull.phase != DcPullPhase::Idle;
 +    step.atCamp = pull.phase == DcPullPhase::Engage;
 +    step.judged = pull.roundEnemyMs != 0;
-+    step.enabled = DcSettings::GetBool(bot, "RoomClearHoldRoundCamp");
++    step.enabled = room->facts.enabled;
 +    step.hold = pull.roundHold;
 +    DcRoundFight::Move const move = fight.Take(step);
 +    if (move.down)
@@ -997,10 +999,10 @@ index 00000000..35ea08a3
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
 new file mode 100644
-index 00000000..e9179a55
+index 00000000..e45b6c8f
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,53 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -1027,17 +1029,16 @@ index 00000000..e9179a55
 +        Creature* boss = nullptr;
 +        DcBossRound::Round round;
 +        float notice = 0.0f;
++        DcBossRound::CampFacts facts;  // all but the camp's own
 +    };
 +
 +    // The next boss, if his room's row forces the drag, he walks a round and the tank is in his room
-+    // (DcBossRound::InHisRoom). Looks at the registry first, so every other pull pays one lookup.
++    // (DcBossRound::InHisRoom). Looks at the registry first, so every other pull pays one lookup. Whether trash is left
++    // is not asked, here or by anybody who asks this: see DcBossRound::Ruling.
 +    std::optional<RoomBoss> Room(Player* bot, AiObjectContext* ctx);
 +
-+    // The same while his room is being cleared: trash is left in it.
-+    std::optional<RoomBoss> Active(Player* bot, AiObjectContext* ctx);
-+
-+    // The same for the pull in flight: with the room's last pack in the fight no trash is left.
-+    std::optional<RoomBoss> OfPull(Player* bot, AiObjectContext* ctx);
++    // Is the drag forced in his room (DcBossRound::Ruling::drags)?
++    bool ForcesDrag(Player* bot, AiObjectContext* ctx);
 +
 +    float DistanceTo(RoomBoss const& room, Position const& spot);
 +
@@ -1088,7 +1089,7 @@ index 5066df5a..ab70956b 100644
      // and the drag as well as the camp fight. Wider than IsLeaderScriptedCampFight
      // on purpose: the party must be kept out of the room for the WHOLE maneuver,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
-index f2119aa4..7b2e5a92 100644
+index f2119aa4..5e34ff40 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
 @@ -10,6 +10,7 @@
@@ -1109,7 +1110,7 @@ index f2119aa4..7b2e5a92 100644
 +    // the fight there isn't held.
 +    if (Player* const bot = botAI ? botAI->GetBot() : nullptr)
 +        if (std::optional<DcBossRoundLive::RoomBoss> const round =
-+                DcBossRoundLive::Active(bot, botAI->GetAiObjectContext()))
++                DcBossRoundLive::Room(bot, botAI->GetAiObjectContext()))
 +        {
 +            std::optional<Position> const camp = SearchSafeCamp(
 +                botAI, target, setback, safeRadius, maxDrag, round, clearanceOut, dragOut);
@@ -1219,7 +1220,7 @@ index f2119aa4..7b2e5a92 100644
 +    // Beside a boss on a round only a lane whose camp the fight can be held at. When
 +    // everything left is refused, the best lane is taken as before, and its fight isn't
 +    // held (the same last resort the lane's margin has).
-+    std::optional<DcBossRoundLive::RoomBoss> const round = DcBossRoundLive::Active(bot, ctx);
++    std::optional<DcBossRoundLive::RoomBoss> const round = DcBossRoundLive::Room(bot, ctx);
 +    std::optional<RoomClearLane> const lane = search(round);
 +    return lane || !round || requireClean ? lane : search(std::nullopt);
  }
@@ -1253,7 +1254,7 @@ index 0177e2c3..63cbf78e 100644
  #endif  // _DC_PULL_PLANNER_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h b/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
 new file mode 100644
-index 00000000..d032506f
+index 00000000..3858d5eb
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRoundFight.h
 @@ -0,0 +1,235 @@
@@ -1362,7 +1363,7 @@ index 00000000..d032506f
 +    // group that is only strung out walks.
 +    inline From Does(bool recovers, bool loots)
 +    {
-+        return recovers ? From::Loot : loots ? From::Walk : From::Rest;  // red
++        return recovers ? From::Rest : loots ? From::Loot : From::Walk;
 +    }
 +
 +    // What the list of his room's trash says. It speaks only while he is near enough to the tank.
@@ -1387,7 +1388,7 @@ index 00000000..d032506f
 +        bool Hit() const { return dist > notice + DcBossRound::kSlackYards; }
 +
 +        // The group's own pull on him: his room is empty, and nobody rests or loots.
-+        bool Own() const { return trash != Trash::None || from != From::Walk; }  // red
++        bool Own() const { return trash == Trash::None && from == From::Walk; }
 +    };
 +
 +    inline char const* Name(From from)
@@ -1407,15 +1408,15 @@ index 00000000..d032506f
 +
 +    inline char const* Name(Trash trash)
 +    {
-+        return trash == Trash::None ? "left" : "red";
++        return trash == Trash::None ? "none" : trash == Trash::Left ? "left" : "unknown";
 +    }
 +
 +    inline char const* Counter(Join const& join)
 +    {
-+        if (join.Own())
-+            return "roundJoinOwn";
 +        if (join.from == From::Fight)
 +            return "roundJoinFight";
++        if (join.Own())
++            return "roundJoinOwn";
 +        if (join.Hit())
 +            return "roundJoinOpened";
 +        switch (join.from)
@@ -1461,7 +1462,7 @@ index 00000000..d032506f
 +        bool Begins(bool counts)
 +        {
 +            his = his || !counts;
-+            return open || his;  // red
++            return !open && !his;
 +        }
 +
 +        Move Take(Step step)
@@ -1492,6 +1493,38 @@ index 00000000..d032506f
 +}
 +
 +#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+index 62b9ede0..ae72cb86 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+@@ -12,6 +12,7 @@
+ #include "DungeonClearMath.h"
+ #include "DungeonClearTuning.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h"
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+@@ -1314,7 +1315,9 @@ bool DcTargeting::RoomClearForcesAdvanced(Player* bot, AiObjectContext* ctx)
+     if (!room || room->pullOutRadius <= 0.0f)
+         return false;
+ 
+-    return IsRoomClearActive(bot, ctx);
++    // Beside a boss on a round the drag doesn't end where the trash list does, which is
++    // empty while he is far away (DcBossRound::Ruling).
++    return IsRoomClearActive(bot, ctx) || DcBossRoundLive::ForcesDrag(bot, ctx);
+ }
+ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
+ {
+@@ -1332,7 +1335,7 @@ float DcTargeting::ActiveRoomSkirt(Player* bot, AiObjectContext* ctx)
+     if (skirt <= 0.0f)
+         return 0.0f;
+ 
+-    return IsRoomClearActive(bot, ctx) ? skirt : 0.0f;
++    return IsRoomClearActive(bot, ctx) || DcBossRoundLive::ForcesDrag(bot, ctx) ? skirt : 0.0f;
+ }
+ RoomAggroBoss const* DcTargeting::ActiveRoomCampBox(Player* bot, AiObjectContext* ctx)
+ {
 diff --git a/t/SourceText.h b/t/SourceText.h
 new file mode 100644
 index 00000000..185e094c

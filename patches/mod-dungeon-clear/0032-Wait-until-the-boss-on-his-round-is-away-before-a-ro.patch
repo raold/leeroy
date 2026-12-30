@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 04:01:14 -0500
+Date: Wed, 30 Dec 2026 12:46:29 -0500
 Subject: [PATCH] Wait until the boss on his round is away before a room-clear
  pull
 
@@ -30,7 +30,7 @@ Switch: DungeonClear.RoomClearWaitForRound (1).
 ---
  conf/mod_dungeon_clear.conf.dist              |  13 +
  mod-dungeon-clear.cmake                       |   1 +
- .../DungeonClear/Action/DcPullActions.cpp     |  62 +-
+ .../DungeonClear/Action/DcPullActions.cpp     |  80 ++-
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   6 +
  .../Settings/DcSettingsRegistry.h             |   4 +
  .../Trigger/DungeonClearTriggers.cpp          |   3 +-
@@ -46,7 +46,7 @@ Switch: DungeonClear.RoomClearWaitForRound (1).
  .../Value/DungeonClearRoomTrashValue.cpp      |   6 +-
  t/TestRoundWait.cpp                           | 643 ++++++++++++++++++
  t/replay_pull.cpp                             |   1 +
- 18 files changed, 1245 insertions(+), 12 deletions(-)
+ 18 files changed, 1262 insertions(+), 13 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRoundWait.h
  create mode 100644 t/TestRoundWait.cpp
 
@@ -87,10 +87,10 @@ index 3d212654..89612970 100644
              "${MOD_PATH}/t/TestThroneOfTheTides.cpp"
              "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
-index 98673153..3f2e1ed6 100644
+index c166879c..738a3e6e 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
-@@ -799,6 +799,35 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -795,6 +795,35 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
      if (phase != DcPullPhase::Idle)
          DcTankForm::EnsureBearForm(botAI);
  
@@ -126,7 +126,7 @@ index 98673153..3f2e1ed6 100644
      switch (phase)
      {
          case DcPullPhase::Idle:
-@@ -984,6 +1013,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -980,6 +1009,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                      pull.PublishCamp(pull.laneCamp, now);
                  else
                      pull.TouchCampOwnership(now);
@@ -135,7 +135,7 @@ index 98673153..3f2e1ed6 100644
                  float const toStand = bot->GetExactDist2d(&pull.laneStand);
                  if (toStand > DC_ROOM_LANE_ARRIVE)
                  {
-@@ -1010,8 +1041,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -1006,8 +1037,10 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                      float sb = 0.0f, sr = 0.0f, md = 0.0f;
                      DcResolveCampParams(bot, context, sb, sr, md);
                      float clr = 0.0f, drg = 0.0f;
@@ -148,7 +148,7 @@ index 98673153..3f2e1ed6 100644
                      {
                          if (!pull.HasCamp() || ahead->GetExactDist2d(trash) + 3.0f <
                                                     camp.GetExactDist2d(trash))
-@@ -1019,6 +1052,14 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -1015,6 +1048,14 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                          else
                              pull.TouchCampOwnership(now);
                      }
@@ -163,11 +163,19 @@ index 98673153..3f2e1ed6 100644
                      // Walk to the room trash, skirting the boss's aggro sphere if
                      // the direct line clips it (RoomAggroSkirtPoint) — the same
                      // detour EngageDirect applies, so the pull-idle approach can't
-@@ -1167,6 +1208,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -1155,6 +1196,7 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+             float clearance = 0.0f;
+             float drag = 0.0f;
+             std::optional<Position> camped;
++            bool keptCamp = !roomLane && keepsCamp(trash);
+             if (roomLane)
+             {
+                 // The lane's camp, straight back from where the tank stands.
+@@ -1163,6 +1205,12 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                  drag = bot->GetExactDist(&pull.laneCamp);
                  clearance = std::numeric_limits<float>::max();
              }
-+            else if (keepsCamp(trash))
++            else if (keptCamp)
 +            {
 +                camped = pull.camp;
 +                drag = bot->GetExactDist(&pull.camp);
@@ -176,16 +184,40 @@ index 98673153..3f2e1ed6 100644
              else
                  camped = DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius,
                                                          maxDrag, clearance, drag);
-@@ -1175,6 +1222,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -1171,6 +1219,22 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                                   : Position(bot->GetPositionX(), bot->GetPositionY(),
                                              bot->GetPositionZ()),
                               now);
 +            if (!roomLane && waitForRound(trash, bot->GetPosition(), /*formed*/ false))
 +                return true;
++            // The camp is as old as the wait that has just ended, and other packs have
++            // moved since. With no better one found the party stays where it stands.
++            float newClearance = 0.0f;
++            float newDrag = 0.0f;
++            if (keptCamp)
++                if (std::optional<Position> const anew =
++                        DcPullPlanner::ComputeSafeCamp(botAI, trash, setback, safeRadius,
++                                                       maxDrag, newClearance, newDrag))
++                {
++                    pull.PublishCamp(*anew, now);
++                    clearance = newClearance;
++                    drag = newDrag;
++                    keptCamp = false;
++                }
  
              // Record whether this is a line-of-sight pull (ranged pack, camp placed
              // to break LOS) so the addon status line can announce it. Mirrors the
-@@ -1255,6 +1304,15 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+@@ -1211,7 +1275,8 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
+                          bot->GetName(), trash->GetGUID().ToString(), toTrash,
+                          camp.GetPositionX(), camp.GetPositionY(), camp.GetPositionZ(),
+                          drag, clrDisp, safeRadius, setback, trailLen,
+-                         roomLane ? " | straight room-clear lane" : "");
++                         roomLane ? " | straight room-clear lane"
++                                  : keptCamp ? " | camp kept, clearance unknown" : "");
+             return true;
+         }
+ 
+@@ -1251,6 +1316,15 @@ bool DungeonClearPullAction::Execute(Event /*event*/)
                                "({}/{} ms)", bot->GetName(), now - since, setTimeoutMs);
                  return true;
              }
@@ -255,7 +287,7 @@ index 64cec077..1fe00f3f 100755
  
      // Razorgore's egg run stands this rung down too, and it matters most here: a
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-index 35ea08a3..1e8ee37d 100644
+index 38455023..6df61f3a 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 @@ -23,8 +23,10 @@
@@ -269,7 +301,7 @@ index 35ea08a3..1e8ee37d 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcSmartRest.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
-@@ -105,6 +107,23 @@ namespace
+@@ -111,6 +113,23 @@ namespace
          return farthest;
      }
  
@@ -290,10 +322,10 @@ index 35ea08a3..1e8ee37d 100644
 +        return where;
 +    }
 +
-     // What the group does while nobody fights, by the gates that hold the tank (DcStatusPublisher reads the same).
+     // What the group does while nobody fights, by the gates that hold the tank (DcStatusPublisher reads the same), but
+     // for how far apart it is.
      DcRoundFight::From GroupDoes(Player* bot, AiObjectContext* ctx)
-     {
-@@ -234,17 +253,20 @@ void DcBossRoundLive::Watch(Player* bot, AiObjectContext* ctx)
+@@ -242,17 +261,20 @@ void DcBossRoundLive::Watch(Player* bot, AiObjectContext* ctx)
          fight.Close();
      if (!room)
          return;
@@ -313,9 +345,9 @@ index 35ea08a3..1e8ee37d 100644
      SeeJoin(bot, ctx, *room);
 -    DcPullContext& pull = PullOf(ctx);
      DcRoundFight::Fight& fight = pull.roundFight;
-     DcRoundFight::Step step;
-     step.bossFighting = room->boss->IsInCombat();
-@@ -261,3 +283,63 @@ void DcBossRoundLive::WatchFight(Player* bot, AiObjectContext* ctx)
+     if (!fight.open && !fight.Begins(DcBossRound::RuleOn(room->facts).counts))
+         return;
+@@ -269,3 +291,63 @@ void DcBossRoundLive::WatchFight(Player* bot, AiObjectContext* ctx)
      if (move.up)
          DcRun::Of(ctx).AddTestExtra(move.up);
  }
@@ -324,7 +356,7 @@ index 35ea08a3..1e8ee37d 100644
 +{
 +    if (!DcSettings::GetBool(bot, "RoomClearWaitForRound"))
 +        return false;
-+    std::optional<RoomBoss> const room = Active(bot, ctx);
++    std::optional<RoomBoss> const room = Room(bot, ctx);
 +    if (!room)
 +        return false;
 +
@@ -362,7 +394,7 @@ index 35ea08a3..1e8ee37d 100644
 +
 +bool DcBossRoundLive::CanWaitHere(Player* bot, AiObjectContext* ctx)
 +{
-+    std::optional<RoomBoss> const room = Active(bot, ctx);
++    std::optional<RoomBoss> const room = Room(bot, ctx);
 +    return !room || DcRoundWait::WaitHere(DistanceTo(*room, bot->GetPosition()), room->notice,
 +                                          bot->GetExactDist2d(&PullOf(ctx).camp),
 +                                          DcSettings::GetFloat(bot, "PartyMaxSpread"));
@@ -370,7 +402,7 @@ index 35ea08a3..1e8ee37d 100644
 +
 +bool DcBossRoundLive::OwnsWait(Player* bot, AiObjectContext* ctx)
 +{
-+    return DcSettings::GetBool(bot, "RoomClearWaitForRound") && Active(bot, ctx).has_value();
++    return DcSettings::GetBool(bot, "RoomClearWaitForRound") && Room(bot, ctx).has_value();
 +}
 +
 +bool DcBossRoundLive::Waiting(Player* bot)
@@ -380,7 +412,7 @@ index 35ea08a3..1e8ee37d 100644
 +    return leaderAI && PullOf(leaderAI->GetAiObjectContext()).roundWait.Waiting(getMSTime());
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
-index e9179a55..474faa3b 100644
+index e45b6c8f..b54b949e 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
 @@ -16,7 +16,8 @@ class Player;
@@ -393,7 +425,7 @@ index e9179a55..474faa3b 100644
  namespace DcBossRoundLive
  {
      struct RoomBoss
-@@ -46,9 +47,23 @@ namespace DcBossRoundLive
+@@ -45,9 +46,23 @@ namespace DcBossRoundLive
      void LogCamp(Player* bot, DcPullContext& pull);
  
      // The record's account of his room (DcRoundFight), kept by the leader on every step: out of combat, a rest
@@ -468,7 +500,7 @@ index ee9e17b1..fd1c257a 100644
          return true;
      }
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
-index 7b2e5a92..423ea14f 100644
+index 5e34ff40..8cc7a648 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcPullPlanner.cpp
 @@ -892,6 +892,7 @@ void DcPullPlanner::UpdateDynamicPullMode(PlayerbotAI* botAI, AiObjectContext* c
