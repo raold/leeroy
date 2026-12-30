@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 12:54:47 -0500
+Date: Wed, 30 Dec 2026 13:07:28 -0500
 Subject: [PATCH] Clear the floor before Corla ahead of her pull
 
 A room-aggro row for Corla, Herald of Twilight: the six Twilight Zealots
@@ -23,19 +23,43 @@ RoomClearTimeout bounds the wait. A room given up now shows in the run's
 record as well as in the log, for every room row: roomClearGaveUp counts
 them, roomClearLeft<boss entry> says how many were left.
 ---
+ .../DungeonClear/Action/DcEngageActions.cpp   |   5 +-
  .../DungeonClear/Data/RoomAggroRegistry.cpp   |  56 ++++++
  .../DungeonClear/Data/RoomAggroRegistry.h     |  33 ++++
  src/Ai/Dungeon/DungeonClear/DcRunState.h      |   9 +
- .../Trigger/DungeonClearTriggers.cpp          |   2 +-
- .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  36 +++-
- .../Dungeon/DungeonClear/Util/DcTargeting.h   |   5 +
+ .../Trigger/DungeonClearTriggers.cpp          |   3 +-
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  57 +++++-
+ .../Dungeon/DungeonClear/Util/DcTargeting.h   |  11 ++
  .../Value/DungeonClearRoomTrashValue.cpp      |  23 ++-
  t/TestBlackrockCavernsRoom.cpp                | 176 +++++++++++++++++-
  t/TestTestRunRecord.cpp                       |  24 +++
- 9 files changed, 355 insertions(+), 9 deletions(-)
+ 10 files changed, 387 insertions(+), 10 deletions(-)
 
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 775cccc5..f9366de8 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -688,6 +688,8 @@ bool DungeonClearEngageTrashAction::Execute(Event /*event*/)
+     ObjectGuid const stickyGuid =
+         AI_VALUE(ObjectGuid, DcKey::EngageTrashTarget);
+     Unit* sticky = ResolveStickyTrashTarget(bot, stickyGuid);
++    if (sticky && DcTargeting::IsRoomTrashToWaitFor(bot, context, sticky))
++        sticky = nullptr;
+ 
+     // Prefer the wider DC-gated scan — it sees packs at the far end of
+     // long dungeon corridors that fall outside the default 100yd
+@@ -695,7 +697,8 @@ bool DungeonClearEngageTrashAction::Execute(Event /*event*/)
+     // is empty (e.g. very first tick, before its 500ms poll has run).
+     GuidVector const& farTargets = AI_VALUE(GuidVector, DcKey::FarTargets);
+     GuidVector const& possibleTargets = AI_VALUE(GuidVector, DcKey::Stock::PossibleTargets);
+-    GuidVector const& candidates = farTargets.empty() ? possibleTargets : farTargets;
++    GuidVector const candidates = DcTargeting::WithoutRoomTrashToWaitFor(
++        bot, context, farTargets.empty() ? possibleTargets : farTargets);
+ 
+     Unit* fresh = nullptr;
+     // The long-path corridor `fresh` was scanned on, when it was: the band the
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index f20b537c..a28698e4 100644
+index f20b537c..4526b07a 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 @@ -336,6 +336,35 @@ namespace
@@ -102,7 +126,7 @@ index f20b537c..a28698e4 100644
 +
 +bool RoomAggroRegistry::WaitsForRing(RoomAggroBoss const& boss, float distToBoss, bool fighting)
 +{
-+    return fighting || MayPick(boss, distToBoss);  // red
++    return !fighting && !MayPick(boss, distToBoss);
 +}
 +
  bool RoomAggroRegistry::InCampBox(RoomAggroBoss const& boss, float worldX, float worldY)
@@ -180,32 +204,43 @@ index e964e8a2..4d0bb80c 100644
      {
          eventProgressSeq = 0;
 diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-index 1fe00f3f..59e14f95 100755
+index 1fe00f3f..3bc7fd57 100755
 --- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-@@ -679,7 +679,7 @@ bool DungeonClearBlockingTrashTrigger::IsActive()
-         trash = DcTargeting::FindBlockingTrash(
-             bot, *next, DC_TRASH_CONE_RANGE, DC_TRASH_CONE_HALF_ANGLE, candidates);
+@@ -636,7 +636,8 @@ bool DungeonClearBlockingTrashTrigger::IsActive()
+     // run).
+     GuidVector const& farTargets = AI_VALUE(GuidVector, DcKey::FarTargets);
+     GuidVector const& possibleTargets = AI_VALUE(GuidVector, DcKey::Stock::PossibleTargets);
+-    GuidVector const& candidates = farTargets.empty() ? possibleTargets : farTargets;
++    GuidVector const candidates = DcTargeting::WithoutRoomTrashToWaitFor(
++        bot, context, farTargets.empty() ? possibleTargets : farTargets);
  
--    if (!trash)
-+    if (!trash || (!trash->IsInCombat() && DcTargeting::IsRoomTrashToWaitFor(bot, context, trash)))
-         return false;
- 
-     // Don't engage a pack on the FAR side of a closed door. Some doors aren't
+     Unit* trash = nullptr;
+     if (DC_USE_CORRIDOR_SCAN)
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-index ae72cb86..17d16575 100644
+index ae72cb86..5ed4413b 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-@@ -799,7 +799,7 @@ Unit* DcTargeting::FindPullTarget(PlayerbotAI* botAI, DungeonBossInfo const& nex
-             trash = FindBlockingTrash(bot, next, kConeRange, kConeHalfAngle, candidates);
-     }
+@@ -650,6 +650,8 @@ Unit* DcTargeting::FindEnRouteAggroPack(Player* bot, AiObjectContext* ctx,
+                                      if (IsDungeonBossEntry(ctx, u->GetEntry()) ||
+                                          IsBossSummon(u))
+                                          return true;
++                                     if (IsRoomTrashToWaitFor(bot, ctx, u))
++                                         return true;
+                                      return RoomAggroRegistry::Find(mapId, u->GetEntry()) != nullptr;
+                                  }),
+                   spheres.end());
+@@ -764,7 +766,8 @@ Unit* DcTargeting::FindPullTarget(PlayerbotAI* botAI, DungeonBossInfo const& nex
  
--    if (!trash)
-+    if (!trash || (!trash->IsInCombat() && IsRoomTrashToWaitFor(bot, context, trash)))
-         return nullptr;
+     GuidVector const& farTargets = context->GetValue<GuidVector>(DcKey::FarTargets)->Get();
+     GuidVector const& possibleTargets = context->GetValue<GuidVector>(DcKey::Stock::PossibleTargets)->Get();
+-    GuidVector const& candidates = farTargets.empty() ? possibleTargets : farTargets;
++    GuidVector const candidates = DcTargeting::WithoutRoomTrashToWaitFor(
++        bot, context, farTargets.empty() ? possibleTargets : farTargets);
  
-     // Never pull a boss: the dedicated at-boss path (engage-range gate, anchor
-@@ -918,6 +918,8 @@ bool DcTargeting::IsStickyPullTargetValid(Player* bot, AiObjectContext* ctx, Uni
+     Unit* trash = nullptr;
+     ChunkedPathfinder::Result const& path =
+@@ -918,6 +921,8 @@ bool DcTargeting::IsStickyPullTargetValid(Player* bot, AiObjectContext* ctx, Uni
      // it is pulled last (see NearestRoomTrash), so the latch must let go of it.
      if (IsRoomLaneRefused(bot, ctx, u->GetGUID()) && HasUnrefusedRoomTrash(bot, ctx, u))
          return false;
@@ -214,7 +249,7 @@ index ae72cb86..17d16575 100644
  
      if (bot->GetExactDist2d(u) > kPullLookAhead + kPullStickySlack)
          return false;
-@@ -1398,11 +1400,19 @@ namespace
+@@ -1398,11 +1403,19 @@ namespace
          bool offLevelLast = false;
          float bossSideLast = 0.0f;
          Creature* boss = nullptr;
@@ -234,7 +269,7 @@ index ae72cb86..17d16575 100644
      };
  
      RoomPickOrder RoomPickOrderFor(Player* bot, AiObjectContext* ctx)
-@@ -1416,6 +1426,11 @@ namespace
+@@ -1416,6 +1429,11 @@ namespace
                  order.bossSideLast = room->bossSideLastRadius;
                  if (order.bossSideLast > 0.0f)
                      order.boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry);
@@ -246,7 +281,7 @@ index ae72cb86..17d16575 100644
              }
          return order;
      }
-@@ -1426,7 +1441,7 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
+@@ -1426,7 +1444,7 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
      if (!bot || !ctx)
          return nullptr;
  
@@ -255,7 +290,7 @@ index ae72cb86..17d16575 100644
      DcPullContext const& pull = PrunedLaneRefusals(ctx, live.size());
  
      // A room whose off-level packs count however long their route is
-@@ -1435,6 +1450,9 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
+@@ -1435,6 +1453,9 @@ Unit* DcTargeting::NearestRoomTrash(Player* bot, AiObjectContext* ctx)
      // A boss-side ring (RoomAggroBoss::bossSideLastRadius) pulls the packs flanking
      // the boss after everything else, refused packs included (PickRoomTrashIndex).
      RoomPickOrder const order = RoomPickOrderFor(bot, ctx);
@@ -265,7 +300,7 @@ index ae72cb86..17d16575 100644
  
      std::vector<float> dist;
      std::vector<bool> refused;
-@@ -1497,7 +1515,7 @@ bool DcTargeting::HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit*
+@@ -1497,7 +1518,7 @@ bool DcTargeting::HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit*
                  break;
              }
      for (Unit* u : live)
@@ -274,7 +309,7 @@ index ae72cb86..17d16575 100644
              !(outsideRingLeft && order.InRing(u)))
              return true;
      return false;
-@@ -1515,6 +1533,18 @@ bool DcTargeting::IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGui
+@@ -1515,6 +1536,36 @@ bool DcTargeting::IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGui
      return InLaneRefused(pull, guid);
  }
  
@@ -284,27 +319,51 @@ index ae72cb86..17d16575 100644
 +        return false;
 +
 +    RoomPickOrder const order = RoomPickOrderFor(bot, ctx);
-+    if (order.MayPick(u))
++    if (!order.ringBoss ||
++        !RoomAggroRegistry::WaitsForRing(*order.pickRing, order.ringBoss->GetExactDist2d(u),
++                                         u->IsInCombat()))
 +        return false;
 +    std::vector<Unit*> const live = LiveRoomTrash(bot, ctx);
 +    return std::find(live.begin(), live.end(), u) != live.end();
++}
++
++GuidVector DcTargeting::WithoutRoomTrashToWaitFor(Player* bot, AiObjectContext* ctx,
++                                                  GuidVector const& candidates)
++{
++    GuidVector kept = candidates;
++    if (!bot || !ctx || !RoomPickOrderFor(bot, ctx).ringBoss)
++        return kept;
++    kept.erase(std::remove_if(kept.begin(), kept.end(),
++                              [&](ObjectGuid guid)
++                              {
++                                  Unit* const u = ObjectAccessor::GetUnit(*bot, guid);
++                                  return u && IsRoomTrashToWaitFor(bot, ctx, u);
++                              }),
++               kept.end());
++    return kept;
 +}
 +
  Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
                                             float px, float py, float pz,
                                             float radius, float zBand,
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-index 11b50b1d..871ae792 100644
+index 11b50b1d..7090ca05 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.h
-@@ -323,6 +323,11 @@ public:
+@@ -323,6 +323,17 @@ public:
      static bool HasUnrefusedRoomTrash(Player* bot, AiObjectContext* ctx, Unit* except);
      static bool IsRoomLaneRefused(Player* bot, AiObjectContext* ctx, ObjectGuid guid);
  
 +    // Is `u` room trash the tank leaves alone for now, because it stands outside the
 +    // row's pick ring (RoomAggroBoss::pickMaxRadius)? The corridor scans ask it too:
 +    // they would otherwise walk up to a patrol right beside the boss.
++    // Never one that is already fighting.
 +    static bool IsRoomTrashToWaitFor(Player* bot, AiObjectContext* ctx, Unit* u);
++
++    // `candidates` without those. Asked before a scan, not after it: the scan names only
++    // the nearest, and one to wait for would hide a real blocker behind it.
++    static GuidVector WithoutRoomTrashToWaitFor(Player* bot, AiObjectContext* ctx,
++                                                GuidVector const& candidates);
 +
      // The nearest reachable, attackable hostile within `radius` (2D) of the point
      // (px,py,pz) and within `zBand` vertically — or nullptr. Backs the ClearRadius
