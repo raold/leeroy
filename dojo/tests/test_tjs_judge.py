@@ -1210,13 +1210,13 @@ class LateFightTest(unittest.TestCase):
                 gates_ = judged(a=set_a({3: self.with_mech(AT_MARI, **trace)}))
                 for name in ("C1", "C6"):
                     self.assertEqual(gates_[name].verdict, "no data", gates_[name].detail)
-                self.assertIn("run 4: no Mari pull, though she, the courtyard or a later boss was reached",
+                self.assertIn("run 4: no Mari pull, though she, the courtyard or a later boss may have been reached",
                               gates_["C1"].detail)
                 self.assertIn("10 of 10 runs got there", gates_["C6"].detail)
                 gate = judged(a=set_a({3: self.with_mech(AT_LOREWALKER, **trace)}))["C1"]
                 self.assertEqual(gate.verdict, "no data", gate.detail)
-                self.assertIn("run 4: Mari and Lorewalker not both done, though the courtyard or a later boss was "
-                              "reached", gate.detail)
+                self.assertIn("run 4: Mari and Lorewalker not both done, though the courtyard or a later boss "
+                              "may have been reached", gate.detail)
 
     def test_an_end_line_alone_says_that_the_run_got_there(self):
         """The observer's other line for a pull, when the script's and the fight line are lost."""

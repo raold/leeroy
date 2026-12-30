@@ -81,6 +81,13 @@ is Neptulon's gossip).
         one per boss pull, for reading a lost one: the judge reads it as a trace of the boss, no more
     dojo_tott_trash instance=<count> event=join|died|left entry=<count> spawn=<count> ms=<count>
         a spawned mob's fight with the party, bosses included: a trace, of the sentries, Ghur'sha and Erunak, no more
+    dojo_tott_surge pull=<count1> lacking=<count1> player=<count> spirit=<flag> died_ms=<count|na>
+                  raised_ms=<count|na> renewed_ms=<count|na> blow_ms=<count|na>
+        at an Ozumat kill, one for each member alive without Tidal Surge at the last reading before his beaten blow,
+        whom surge_all=0 stands on. lacking: how many such lines there are; spirit: Spirit of Redemption, so dead
+        but for the core. From that reading, back: the member's last death in the pull, and the raise after
+        it; on: the surge's return, and the blow as it landed. na: not seen. The judge reads no value of it yet: that
+        it stands there shows the kill
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's
@@ -124,21 +131,22 @@ first boss. A run that got there without its reading is unread, never left out: 
 anything behind it (COURSE, TOLD, a mob's entry by MET, four sentries' deaths; tests/test_judge_traces.py holds every
 line), or whose count of a later boss cannot be read, although the reading says it never came so far, one closed before
 the corruptions' 120 s reading after door 4 opened, one whose mask names an Ozumat kill without his lines, or, for a
-bar over a boss's kills, one that tells of his death, or of him while no encounter line does. dungeon-clear's record
-tells of them too: the mobs that it names (gates.met, MET), and its bossesKilled (STEPS_DONE). A run that ended before
-Naz'jar has no encounter line. The bars with her in them (G4, G6, G7) can't read it. Those on later bosses alone (G12,
-C2 to C5, C7) leave it out, and G5 reads it as a run that fought nobody, if both sources say so (PM, 2026-12-25): the
-record, whole and no success, names no boss and counts no more than the three objectives before her, and the log has
-the opening line and a whole mech line with every count of a fight or a step at 0, and no line but those of the way to
-her (gates.leave_out_early). At most one of set A's ten is read so; if two ended there, both are unread. A crashed run
-has no line at all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need
-the fight lines, since every kill-pull reading is written with its kill line. An unread run makes the bar no data,
-never a pass. A known fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a
-read run failing an every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails
-it; a median bar (G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their
-own: one that cannot be read takes a pass away and hides no fail that other lines show, but a run's Enslaves are read
-only up to its first bad Enslave line. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs
-one fight line for each engage. Verdicts carry ids and counts only."""
+bar over a boss's kills, one that tells of his death, or of him while no encounter line does. So is one with any of
+these lines glued to other text or damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30).
+dungeon-clear's record tells of them too: the mobs that it names (gates.met, MET), and its bossesKilled (STEPS_DONE). A
+run that ended before Naz'jar has no encounter line. The bars with her in them (G4, G6, G7) can't read it. Those on
+later bosses alone (G12, C2 to C5, C7) leave it out, and G5 reads it as a run that fought nobody, if both sources say
+so (PM, 2026-12-25): the record, whole and no success, names no boss and counts no more than the three objectives
+before her, and the log has the opening line and a whole mech line with every count of a fight or a step at 0, and no
+line but those of the way to her (gates.leave_out_early). At most one of set A's ten is read so; if two ended there,
+both are unread. A crashed run has no line at all and is unread. A run whose lines a bar needs are unusable is unread
+the same way: G7 and G12 need the fight lines, since every kill-pull reading is written with its kill line. An unread
+run makes the bar no data, never a pass. A known fail beats no data (PM, 2026-12-21, #686 review r1): a count the
+unread runs could not rescue, a read run failing an every-run bar, at any count of runs, or one part of a bar failing
+while another has no data, fails it; a median bar (G4-G6) cannot know that and stays no data. The APART fields and the
+Enslave lines are read on their own: one that cannot be read takes a pass away and hides no fail that other lines show,
+but a run's Enslaves are read only up to its first bad Enslave line. A run's done_mask must name exactly the bosses
+with done lines, and Ozumat needs one fight line for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -215,14 +223,20 @@ COURSE = ("defense_used", "before_ulthok_samples", "ulthok_summoned", "ulthok_af
           "ulthok", "ghursha", "sentry4_dead", "door4_opened", "door4_after_ms", "corruptions_read", "corruptions_65s",
           "corruptions_120s", "corruptions_new", "ozumat")
 # The lines that name no boss, and the step of COURSE that each proves: the event's progress (3 the defense system, 4
-# Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, a fight with one of them, Ghur'sha or
-# Erunak (dojo_tott_trash names those too), Ghur'sha's Enslaves and Unrelenting Agony, and of Ozumat's fight Neptulon's
-# health and Tidal Surge, the one flat amount.
+# Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, Ghur'sha's Enslaves and Unrelenting
+# Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount. A boss's own lines tell of his
+# fight as his name does, and dojo_tott_surge of his death: it stands at a kill alone.
+OWN_LINES = {"ghursha": r"tott_(?:enslave|enslave_end|agony_interrupted)",
+             "ozumat": r"tott_(?:neptulon|flat|surge|surge_renewed)"}
 TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .*\b(?:from|to)=4", "ulthok_summoned"),
-        (r"tott_sentry", "ulthok_summoned"), (r"dojo_tott_trash .*\bentry=(?:40788|40825|40925)", "ulthok_summoned"),
-        (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
-        (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
-        (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
+        (r"tott_sentry", "ulthok_summoned"),
+        (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"))
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"tott_encounter": "boss event ms", "dojo_tott_fight": "boss pull result ms",
+         "dojo_tott_end": "boss result ms", "dojo_tott_trash": "event entry spawn", "tott_progress": "from to",
+         "tott_sentry": "dead", "dojo_tott_neptulon": "pull result min_pct", "tott_agony_interrupted": "spell",
+         "dojo_tott_flat": "spell amount", "dojo_tott_surge": "pull", "tott_enslave": "player hp",
+         "dojo_tott_enslave": "player free_min", "tott_enslave_end": "player ms", "tott_surge_renewed": "player"}
 # The bosses' entries, and beside them the other mobs that prove a step: those that cannot be fought without their boss
 # (the adds that Naz'jar and Ozumat's fight summon, and Erunak, whom Ghur'sha holds), and the sentries and corruptions
 # of the wing, which the tentacles bar until the defense system is used and which lies behind Ulthok's hall.
@@ -352,6 +366,7 @@ class _Parsed:
     flats: list[dict] = field(default_factory=list)
     told: set[str] = field(default_factory=set)  # the bosses and steps that a name or a mob's entry in any line proves
     dead: set[str] = field(default_factory=set)  # the bosses whose death any line tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run, number: int = 0, early: bool = False) -> "_Parsed":
@@ -367,8 +382,9 @@ class _Parsed:
             except Malformed as e:
                 p.bad[kind] = str(e)
         p.unended = g.unended(run.lines, "tott_encounter", "dojo_tott_fight")
-        p.told = g.told(run.lines, "tott", MET)
-        p.dead = g.dead(run.lines, "tott", ENTRIES, {"ozumat": "neptulon"})
+        p.told = g.told(run.lines, "tott", MET, own=OWN_LINES)
+        p.dead = g.dead(run.lines, "tott", ENTRIES, {"ozumat": "neptulon"}, {"ozumat": "surge"})
+        p.torn = g.torn(run.lines, "tott", BOSSES, LINES)
         if "mech" not in p.bad and "encounter" not in p.bad:
             mask = p.mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
@@ -539,9 +555,10 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
 
 
 def _lost(p: _Parsed, boss: str) -> bool:
-    """Whether a boss without a done line has lost his lines: another one tells of his death, or anything tells of him
-    while no encounter line does. A run that fought him and never killed him has those, and is none of his kills."""
-    return boss not in p.done and (boss in p.dead or boss not in p.engaged | p.wiped and _fought(p, boss))
+    """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
+    anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
+    none of his kills."""
+    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged | p.wiped and _fought(p, boss))
 
 
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
@@ -551,7 +568,7 @@ def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
 
 
 def _lost_note(lost: list[_Parsed], boss: str) -> str:
-    return "".join(f"; run {p.number}: {boss}'s encounter lines are lost" for p in lost)
+    return "".join(f"; run {p.number}: {g.TORN if p.torn else f"{boss}'s encounter lines are lost"}" for p in lost)
 
 
 def _reached(runs: list[_Parsed], *bosses: str):
@@ -696,8 +713,8 @@ def _fought(p: _Parsed, boss: str) -> bool:
 
 
 def _past(p: _Parsed, key: str) -> str:
-    """The first thing at or behind this step of COURSE that the run tells of beside its count, or nothing: its log
-    before dungeon-clear's record."""
+    """The first thing at or behind this step of COURSE that the run tells of beside its count, or may have told of in
+    a line that can't be read, or nothing: its log before dungeon-clear's record."""
     behind = COURSE[COURSE.index(key):]
     for step in behind:
         if step in BOSSES and _fought(p, step):
@@ -718,7 +735,7 @@ def _past(p: _Parsed, key: str) -> str:
             return f"dungeon-clear's record names {entry}"
     if p.killed is not None and any(p.killed >= n for step, n in STEPS_DONE.items() if step in behind):
         return f"dungeon-clear's record counts {p.killed} kills and objectives"
-    return ""
+    return g.TORN if p.torn else ""
 
 
 def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, label: str, torn=()):

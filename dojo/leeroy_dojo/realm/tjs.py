@@ -122,7 +122,8 @@ kill). It needs REACHED_NEED of set A's ten, each of which has to meet the bar; 
 name the others. A run that fought a boss behind that point did get there, whichever of its lines says so, by his name
 or a mob's entry, and so did one behind the doors past Mari and Lorewalker, or one that ended within 10 s of its 17th
 kill: without the reading they are unread, never left out. So is a run for a bar over a boss's kills, when it tells of
-his death, or of him while no encounter line does.
+his death, or of him while no encounter line does. And so is one with any of these lines glued to other text or damaged,
+for nobody can say what it told (gates.torn; PM, 2026-12-30).
 
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
@@ -447,6 +448,10 @@ HIT_GROUPS = (("hydrolance", (106267, 106105, 106104)), ("wash_away", (106334,))
 CORRUPTED_WATERS = 115167
 HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
 HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"tjs_encounter": "boss event ms", "dojo_tjs_fight": "boss pull result ms", "dojo_tjs_end": "boss result ms",
+         "tjs_engaged": "boss by entry", "tjs_credit_lost": "boss entry", "tjs_scroll_back": "path",
+         "dojo_tjs_hit": "spell src ms"}
 # The bosses' entries, and beside them the mobs that cannot be fought without their boss: Mari's waters, the suns,
 # Strife and Peril of Lorewalker's story, Yu'lon and the Jade Fire, the Sha's figments. A line with one of them tells
 # of him, and the Scroll comes back only after a wipe on Lorewalker.
@@ -559,6 +564,7 @@ class _Parsed:
     mask_suspect: bool = False  # the done mask disagrees with the done lines, so it is no reading of its own
     told: set[str] = field(default_factory=set)  # the bosses that any line tells of, torn or not
     dead: set[str] = field(default_factory=set)  # those whose death one tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run, number: int = 0, forcing: bool = False) -> "_Parsed":
@@ -576,6 +582,7 @@ class _Parsed:
         p.unended = g.unended(run.lines, "tjs_encounter", "dojo_tjs_fight")
         p.told = g.told(run.lines, "tjs", MET, HIT_SPELLS, OWN_LINES)
         p.dead = g.dead(run.lines, "tjs", ENTRIES)
+        p.torn = g.torn(run.lines, "tjs", BOSSES, LINES)
         return p
 
     def _record(self):
@@ -793,20 +800,21 @@ def _reached(runs: list[_Parsed], *bosses: str):
 
 def _fought(p: _Parsed, *bosses: str) -> bool:
     """Whether the run may have fought one of these bosses: any line that names him or a mob of his, torn or not, a hit
-    of his, its mask or the fields of the last pull say so, or its encounter lines can't be read."""
-    return "encounter" in p.bad or any(
+    of his, its mask or the fields of the last pull say so, or one of its lines that may tell so can't be read."""
+    return "encounter" in p.bad or p.torn or any(
         b in p.engaged | p.told or _m(p, "done_mask") >> BOSSES.index(b) & 1
         or any(_m(p, k) is not None for k in LAST_PULL.get(b, ())) for b in bosses)
 
 
 def _lost(p: _Parsed, boss: str) -> bool:
-    """Whether a boss without a done line has lost his lines: another one tells of his death, or anything tells of him
-    while no encounter line does. A run that fought him and never killed him has those, and is none of his kills."""
-    return boss not in p.done and (boss in p.dead or boss not in p.engaged and _fought(p, boss))
+    """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
+    anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
+    none of his kills."""
+    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged and _fought(p, boss))
 
 
 def _lost_note(lost: list[_Parsed], boss: str) -> str:
-    return "".join(f"; run {p.number}: {boss}'s encounter lines are lost" for p in lost)
+    return "".join(f"; run {p.number}: {g.TORN if p.torn else f"{boss}'s encounter lines are lost"}" for p in lost)
 
 
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int, floor=lambda p: True):
@@ -1186,16 +1194,17 @@ def _doors(stim: dict[str, Gate]):
                         ((lambda p: unsampled(p, "mari") and "mari" in p.engaged,
                           "door 213545 never loaded in Mari's fight"),
                          (lambda p: unsampled(p, "mari") and "mari" not in p.engaged,
-                          "no Mari pull, though she, the courtyard or a later boss was reached")),
+                          "no Mari pull, though she, the courtyard or a later boss may have been reached")),
                         lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights"),
             # An early opening is a known fail even without both DONEs (A19 M10, A20).
             _every_read(runs, u, (lambda p: not both(p) and not _m(p, "doors_early") and not _fought(p, "liu", "sha")
                                   and not _counted_any(p, BEHIND_DOORS) and not lost(p),
                                   "Mari and Lorewalker not both done"),
                         ((lambda p: not both(p) and not _m(p, "doors_early") and not lost(p),
-                          "Mari and Lorewalker not both done, though the courtyard or a later boss was reached"),
+                          "Mari and Lorewalker not both done, though the courtyard or a later boss may have been "
+                          "reached"),
                          (lambda p: not both(p) and not _m(p, "doors_early") and lost(p),
-                          "Mari and Lorewalker not both done, though the encounter lines of one are lost")),
+                          "Mari and Lorewalker not both done, though the encounter lines of one may be lost")),
                         twin,
                         "door 213544 and both exits open within 2 s of the second DONE, none before it"),
             _every_read(runs, u, (lambda p: unsampled(p, "sha") and not _fought(p, "sha")
@@ -1309,7 +1318,8 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
     short = [f"run {p.number}: Mari killed with {_m(p, 'waters')} waters, no reading" for p in killed
              if _m(p, "waters") < 4]
     def known(p, boss, got, why):  # a run outside the bar that lost the boss's lines is unread
-        return (None, f"run {p.number}: {boss}'s encounter lines are lost, no reading") if (
+        lines = g.TORN if p.torn else f"{boss}'s encounter lines are lost"
+        return (None, f"run {p.number}: {lines}, no reading") if (
             got in ("out", "gone") and _lost(p, boss)) else (got, why)
     opened = [(p, *known(p, "mari", *_mari_open(p))) for p in runs]
     stuck = [p for p, got, _ in opened if got is False]
@@ -1377,7 +1387,8 @@ def _touch(stim: dict[str, Gate]):
                                          lambda p: _m(p, "touch_holders_max") <= 1
                                          and (_m(p, "touch_applications") == 0 or _m(p, "touch_holders_max") == 1),
                                          "one Touch of Nothingness holder at a time, in every run's Sha pulls")
-        detail += "".join(f"; run {p.number}: the Sha's encounter lines are lost" for p in lost)
+        detail += "".join(f"; run {p.number}: " + (g.TORN if p.torn else "the Sha's encounter lines are lost")
+                          for p in lost)
         detail += f"; Nothingness {hits / pulses:.2f} hits a pulse" if pulses else "; no Nothingness pulse"
         return [(verdict, detail), (True if len(pulls) >= REACHED_NEED else None,
                                     f"the Sha pulled in {len(pulls)} of {SET_86} (needs {REACHED_NEED})"),

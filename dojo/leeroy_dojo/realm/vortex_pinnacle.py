@@ -136,8 +136,13 @@ PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "a
 # The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
 # own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
 HIT_SPELLS = {86309: "ertan", 86292: "ertan", 88357: "altairus", 88308: "altairus", 87553: "asaad"}
-# The bosses' entries: a line with one of them tells of him. No other mob is known to be fought in his pull alone
-# (NO_PROOF in tests/test_judge_traces.py). The Air Currents' line is of Altairus's pulls.
+# The lines that tell how far a run got, and the fields that say so (gates.torn).
+LINES = {"vp_encounter": "boss event ms", "dojo_vp_fight": "boss pull result ms", "dojo_vp_end": "boss pull result ms",
+         "dojo_vp_loot": "boss credit", "dojo_vp_back": "boss guid", "dojo_vp_currents": "pull result carrying",
+         "dojo_vp_gold": "entry summon", "dojo_vp_hit": "spell src ms"}
+# The bosses' entries: a line with one of them tells of him. No other mob stands here: the hits of the summons that only
+# his fight has tell of him by their spell (NO_PROOF in tests/test_judge_traces.py). The Air Currents' line is of
+# Altairus's pulls.
 ENTRIES = {"ertan": 43878, "altairus": 43873, "asaad": 43875}
 MET = {entry: boss for boss, entry in ENTRIES.items()}
 OWN_LINES = {"altairus": "dojo_vp_currents"}
@@ -664,6 +669,7 @@ class _Parsed:
     hits: list[dict] = field(default_factory=list)
     told: set[str] = field(default_factory=set)  # the bosses that any line tells of, torn or not
     dead: set[str] = field(default_factory=set)  # those whose death one tells of
+    torn: bool = False  # whether a line that may have told of one can't be read (gates.torn)
 
     @classmethod
     def of(cls, run: Run, label: str = "") -> "_Parsed":
@@ -681,6 +687,7 @@ class _Parsed:
         p.unended = g.unended(run.lines, ENCOUNTER_TAG, FIGHT_TAG)
         p.told = g.told(run.lines, "vp", MET, HIT_SPELLS, OWN_LINES)
         p.dead = g.dead(run.lines, "vp", ENTRIES, {"altairus": "currents"})
+        p.torn = g.torn(run.lines, "vp", BOSSES, LINES)
         return p
 
     def _rows(self, tag: str, schema: dict) -> list[dict]:
@@ -846,15 +853,17 @@ class _Parsed:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
         there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line. So it is
         beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
-        does: a run that fought him and never killed him has those."""
+        does, or can't be read: a run that fought him and never killed him has those."""
         mask = self._sound_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) if mask is None or mask >> i & 1 else f"{b}'s encounter lines are lost"
+        return {b: why.format(b) if mask is None or mask >> i & 1 else
+                g.TORN if self.torn else f"{b}'s encounter lines are lost"
                 for i, b in enumerate(BOSSES) if b not in self.done and (
-                    mask is None or mask >> i & 1 or b in self.dead or b in self.told and not self.pulled[b])}
+                    mask is None or mask >> i & 1 or self.torn or b in self.dead
+                    or b in self.told and not self.pulled[b])}
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""
