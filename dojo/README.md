@@ -1700,9 +1700,12 @@ them first); Throne of the Tides and the Temple of the Jade Serpent refuse the s
 refuses without its spell layer (`jade-serpent-spells.sql`, every `spell_dbc` row of it in the dojo world; its other
 DBC tables' positional rows are passed over) and when its creatures file holds other than the 10 Bottom volley triggers
 (npc 56542 on map 960) that Mari's stand counts on. Each dungeon's table also names the spells its judge or observer
-counts as hits (`Dungeon.hits`): one that those files, their `UPDATE`s applied, give no damage of its own refuses the
-run, since a bar that counts it would read no hits and pass, and so does a table that names none (`()` says that nothing
-is counted). It restores or
+counts as hits (`Dungeon.hits`): one that does no damage of its own in the dojo world refuses the run, since a bar that
+counts it would read no hits and pass, and so does a table that names none (`()` says that nothing is counted). It is
+read from those files, their `UPDATE`s applied, laid over the world's own `Spell.dbc` (`<assets>/dbc/`) as the core lays
+them: a column a row leaves out keeps the original's value. A `Spell.dbc` that is missing or not a whole 3.3.5a one
+refuses the run too, and so does a spell read from it that has a row of the core's own in the world's `spell_dbc`. The
+report's `hits` names the file each spell was read from. It restores or
 prepares the synthetic checkpoint
 (the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
 world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling

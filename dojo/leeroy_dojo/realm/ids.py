@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import struct
 from pathlib import Path
 
 from .gates import LoadIds
@@ -35,6 +36,11 @@ ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table
 DAMAGE_EFFECTS = frozenset((2, 9, 17, 31, 58, 62, 121))  # school, health leech, power burn, the four of weapons
 DAMAGE_AURAS = frozenset((3, 43, 53, 89, 162))  # periodic, on a proc, leech, periodic by percent, power burn
 SPELL_COLUMNS = {name.lower(): name for i in (1, 2, 3) for name in ("ID", f"Effect_{i}", f"EffectAura_{i}")}
+# The original game's Spell.dbc: a header, 234 fields of 4 bytes a spell, then the strings. The fields read here are its
+# SpellEntry's Id, Effect[3] and EffectApplyAuraName[3] (the core's DBCStructure.h).
+SPELL_DBC = "Spell.dbc"
+DBC_HEADER, DBC_FIELDS = struct.Struct("<4s4I"), 234
+DBC_COLUMNS = {f"Effect_{i}": 70 + i for i in (1, 2, 3)} | {f"EffectAura_{i}": 94 + i for i in (1, 2, 3)}
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -174,24 +180,59 @@ def _spell_updates(path: Path):
         yield int(m.group(2)), {column: _values(value)[0] for column, value in assigned}
 
 
+def _original_spells(path, spells) -> dict[int, dict[str, int]]:
+    """{spell: its effects and auras} in a Spell.dbc, for those of `spells` it holds."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as error:
+        raise SqlOutError(f"{SPELL_DBC}: cannot read it ({type(error).__name__})") from None
+    size, start = 4 * DBC_FIELDS, DBC_HEADER.size
+    magic, count, *shape, strings = DBC_HEADER.unpack_from(data) if len(data) >= start else (b"", 0, 0, 0, 0)
+    if magic != b"WDBC" or shape != [DBC_FIELDS, size] or len(data) != start + count * size + strings:
+        raise SqlOutError(f"{SPELL_DBC}: not a whole 3.3.5a {SPELL_DBC}")
+    out = {}
+    for at in range(start, start + count * size, size):
+        number, = struct.unpack_from("<I", data, at)
+        if number in spells:
+            out[number] = {c: struct.unpack_from("<I", data, at + 4 * n)[0] for c, n in DBC_COLUMNS.items()}
+    return out
+
+
 def _does_damage(row) -> bool:
     return any(row.get(f"Effect_{i}") in DAMAGE_EFFECTS
                or row.get(f"Effect_{i}") and row.get(f"EffectAura_{i}") in DAMAGE_AURAS for i in (1, 2, 3))
 
 
-def without_damage(paths, layers, spells) -> dict[int, str]:
-    """Of `spells`, those the files and then the spell layers, each with its UPDATEs, give no damage of their own, with
-    why. One that only triggers the spell that hurts is among them: nobody is ever hit by it."""
-    held = {}
-    for path, only in [(p, None) for p in paths] + [(p, {"spell_dbc"}) for p in layers]:
+def hit_spells(paths, layers, spells, original) -> tuple[dict[int, str], dict[int, str]]:
+    """The layer each of `spells` was read from, by its file's name, and why each that nobody can be hit by is so. The
+    files and then the spell layers, each with its UPDATEs, lie over the world's own Spell.dbc, `original`, as the core
+    lays them: a column a row leaves out, or sets to NULL, keeps the original's value. One that only triggers the spell
+    that hurts does no damage: nobody is ever hit by it."""
+    first = _original_spells(original, spells)
+    held, layer, why = dict(first), dict.fromkeys(first, SPELL_DBC), {}
+    for path, only in [(Path(p), None) for p in paths] + [(Path(p), {"spell_dbc"}) for p in layers]:
         for table, row in rows(path, only):
-            if table == "spell_dbc" and row.get("ID") in spells:
-                held[row["ID"]] = row
+            if table != "spell_dbc":
+                continue
+            if any(SPELL_COLUMNS.get(column.lower(), column) != column for column in row):
+                raise SqlOutError(f"{path.name}: a spell_dbc row names a column in another case")
+            if (spell := row.get("ID")) in spells:
+                held[spell] = first.get(spell, {}) | {c: v for c, v in row.items() if v is not None}
+                layer[spell] = path.name
         for spell, changed in _spell_updates(path):
-            if spell in held:
-                held[spell].update(changed)
-    return {s: "does no damage" if s in held else "is not in the dungeon's --sql-out files"
-            for s in sorted(spells) if s not in held or not _does_damage(held[s])}
+            if spell not in spells:
+                continue
+            if layer.get(spell, SPELL_DBC) == SPELL_DBC:
+                why[spell] = f"is updated in {path.name} without a row of its own"
+                continue
+            held[spell] |= {c: first.get(spell, {}).get(c) if v is None else v for c, v in changed.items()}
+            layer[spell] = path.name
+    for spell in sorted(set(spells) - set(why)):
+        if spell not in held:
+            why[spell] = f"is neither in its --sql-out files nor in {SPELL_DBC}"
+        elif not _does_damage(held[spell]):
+            why[spell] = f"does no damage ({layer[spell]})"
+    return layer, dict(sorted(why.items()))
 
 
 def _read(paths, tables=None, layers=()) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]:

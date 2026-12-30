@@ -102,8 +102,9 @@ class Dungeon:
     slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
     spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
     counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
-    hits: tuple | None = None  # each spell the judge or observer counts as a hit; one the files give no damage of its
-    #                            own is refused at prepare, and so is a table that names none: () where nothing counts
+    hits: tuple | None = None  # each spell the judge or observer counts as a hit; one that does no damage of its own
+    #                            in the dojo world is refused at prepare (hit_layers), and so is a table that names
+    #                            none: () where nothing counts
     trace: bool = False  # the R8 capture's: runs under the engine trace's overlay, which every gate refuses
     presence_gap_s: int = 0  # > 0: each boot's presence check reads the live realm twice, this many seconds apart
     names_ends: bool = False  # the judge also takes endings_of(), and names in a verdict how a stimulus ended
@@ -174,19 +175,31 @@ def content_refusal(layout, d):
 
 
 def hit_layers(layout, d) -> tuple[str | None, dict[str, str]]:
+    """Why a spell that the judge or observer counts as a hit can hit nobody in the dojo world, or None, and the file
+    each one's row was read from: a --sql-out file or spell layer of the dungeon, or the world's own Spell.dbc. The
+    core's own spell_dbc rows lie over that one and aren't read, so a spell with such a row is refused (SELECT only)."""
     if d.hits is None:
         return (f"the {d.label} stimuli's table names no hit spells: give Dungeon.hits each spell the judge or the "
                 "observer counts as a hit, or () where none does"), {}
+    if not d.hits:
+        return None, {}
     try:
-        harmless = ids.without_damage([sql_path(layout, slug) for slug in d.slugs],
-                                      [sql_path(layout, slug) for slug in d.spell_slugs], frozenset(d.hits))
+        layers, harmless = ids.hit_spells(
+            [sql_path(layout, slug) for slug in d.slugs], [sql_path(layout, slug) for slug in d.spell_slugs],
+            frozenset(d.hits), Path(layout.assets) / "dbc" / ids.SPELL_DBC)
     except ids.SqlOutError as error:
         return str(error), {}
     if harmless:
-        return (f"the {d.label} judge or observer counts hits of spells its files give no damage: "
+        return (f"the {d.label} judge or observer counts hits of spells that do no damage in the dojo world: "
                 + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
                 + "; count the spell that does the damage"), {}
-    return None, {}
+    original = sorted(spell for spell, layer in layers.items() if layer == ids.SPELL_DBC)
+    lacking = missing_rows(layout, {("spell_dbc", "ID"): frozenset(original)}) if original else {}
+    if own := len(original) - sum(lacking.values()):
+        return (f"the dojo world's spell_dbc holds {own} row{'s' * (own != 1)} for the {d.label} hit spells read from "
+                f"{ids.SPELL_DBC} ({', '.join(map(str, original))}), which none of its --sql-out files gives: that row "
+                "is what the world has"), {}
+    return None, {str(spell): layer for spell, layer in sorted(layers.items())}
 
 
 def deadline_s(d, name, arg):
