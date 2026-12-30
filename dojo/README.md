@@ -2053,7 +2053,8 @@ get the line too: a boss's `join` is his engage on the same clock, which the scr
 (Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
 
 Seven more lines say what Ozumat's fight did to the party, in a lost pull as in a won one, and one what is left of the
-hall before Ghur'sha. No judge reads them, and they have hooks of their own (`DojoTottWatch.cpp`). Each begins
+hall before Ghur'sha. No judge reads what they say, and they have hooks of their own (`DojoTottWatch.cpp`). But that one
+stands there tells that the run got to Ozumat, or to Ghur'sha, so no late bar leaves that run out. Each begins
 `instance= pull=`; `ms` is into the pull, which begins and ends with the reading, one a second, that finds it on or over.
 
 - `dojo_tott_hurt phase= player= from= spell= hits= damage= hit_max=`, as the pull ends: what one member took from one
