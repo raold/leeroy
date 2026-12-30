@@ -296,6 +296,9 @@ public:
     explicit Run(uint32_t instance) : instance(instance) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses and the instance's progress as the first player enters: the run's start, so a pull begun or the defense
+    // used before the first tick is this run's. The rest of the party entering changes nothing.
+    void Baseline(std::array<uint8_t, BossCount> const& states, uint32_t progress, uint64_t nowMs);
     // Each second: the bosses' encounter states and the sample. Each pull that ends gives its fight line, an Ozumat
     // pull then its Neptulon line, and its end line last. The bosses' events come first, then the sample is read: the
     // second of a boss's done is not one of its pull's samples, since his done can despawn what the pull is judged by.
@@ -389,12 +392,13 @@ private:
     };
     std::vector<std::string> CloseEnslaves(uint64_t nowMs);
     void EnslaveEnded(uint32_t ms, uint32_t updateMs);  // the longest keeps its update interval
+    void StartAt(uint32_t progress);                    // what is past already is not this run's
     void CountFree(Hold& hold) const;                   // lowers the hold's fewest free non-healers to what is seen
 
     uint32_t instance;
     bool closed = false;
     bool started = false;
-    std::optional<uint64_t> lastRead;  // the last sample's time
+    std::optional<uint64_t> lastRead;  // the last sample's time, the baseline's before the first
     std::optional<uint32_t> lastAlive;  // the members alive when last read
     BossWatch watch;
     Pulls pulls;

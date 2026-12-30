@@ -704,6 +704,9 @@ public:
     explicit Run(uint32_t instance) : instance(instance) { }
     uint32_t Instance() const { return instance; }
 
+    // The bosses as the first player enters: where the watch starts, so a pull begun before the first tick is this
+    // run's. The rest of the party entering changes nothing. Without one, the first tick is the start.
+    void Baseline(std::array<uint8_t, BossCount> const& states) { watch.Start(states); }
     // Each second: the bosses' encounter states, where Raz is, and whether dungeon-clear's leader is stalled with Raz
     // within 15 yd. Each pull that ends gives its fight line. Obsidius' first engage takes Raz's area and the wardens
     // dead so far; an engage starts that boss's pull counters afresh and a kill keeps them; Corla's end stops every
