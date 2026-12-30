@@ -216,6 +216,7 @@ void Run::Engage(Boss boss, uint64_t nowMs)
     pulls.Engage(boss, nowMs);
     open[Index(boss)] = true;
     counts[Index(boss)] = PullCounts{};
+    counts[Index(boss)].engaged = nowMs;
     if (boss == Boss::Ulthok)
         ulthokEngaged = true;
 }
@@ -255,7 +256,11 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
         std::optional<uint32_t> const alive = sample.alive ? sample.alive : lastAlive;
         PullResult const result = kill ? PullResult::Kill : left ? PullResult::Lost : !alive ? PullResult::Unknown
                                 : *alive == 0 ? PullResult::Wipe : PullResult::Reset;
-        lines.push_back(FormatEnd({ instance, line->pull, boss, result, line->ms, c.bossPct, alive }));
+        if (c.wiped && !kill)  // the encounter may stay on until the party, raised, has left
+            lines.push_back(FormatEnd({ instance, line->pull, boss, PullResult::Wipe,
+                                        left ? Since(c.engaged, c.wiped->ms) : line->ms, c.wiped->bossPct, 0u }));
+        else
+            lines.push_back(FormatEnd({ instance, line->pull, boss, result, line->ms, c.bossPct, alive }));
     }
     if (boss == Boss::Ghursha)
     {
@@ -435,8 +440,12 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     }
 
     for (std::size_t i = 0; i < BossCount; ++i)
+    {
         if (open[i] && sample.bossPct[i])
             counts[i].bossPct = sample.bossPct[i];
+        if (open[i] && sample.alive == 0u && !counts[i].wiped)
+            counts[i].wiped = PullCounts::Wipe{ nowMs, counts[i].bossPct };
+    }
     if (sample.alive)
         lastAlive = sample.alive;
 

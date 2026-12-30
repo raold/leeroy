@@ -1620,7 +1620,9 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   holds of `fighting` (before the boss did), `call_for_help`, `hit` (a member's damage started it) and `unknown`.
 - `dojo_brc_end`, a pull's last line: `result=kill|wipe|reset|lost|unknown` (`reset`: the boss left the fight with
   members alive; `lost`: the party left), the boss's last health in the fight, the members `alive`, and `raz`, his area
-  as the pull began.
+  as the pull began. Once a reading has found the whole party dead, the pull is a `wipe` with `alive=0` and the boss's
+  health at that reading, whoever stands up later; if the encounter stays on until the party has left, `ms` ends there
+  too. The Throne's and the Vortex Pinnacle's end lines do the same.
 - `dojo_brc_follow`, each second of the console's `dojo brcfollow start <x> <y> <z> <past x>`, Karsh's follower check:
   once the tank stands west of `past x`, one living damage dealer, a playerbot, is set down at the spot, once. Its
   clock starts when it stands there. `result` is `pass` within 10 yd of the tank past the landing, `teleported` after
