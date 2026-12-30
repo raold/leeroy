@@ -884,6 +884,27 @@ class NativeStimulusTest(unittest.TestCase):
                      "T::FormatFigmentsStim("):
             self.assertIn(word, text)
 
+    def test_s5_s_figments_belong_to_the_cast_that_made_them(self):
+        """#818 review I2: 117665 is channeled, so its aura goes up an update after its figments are made. Its cast's
+        start, heard with the living then, opens the wave; the aura only makes it a Bounds."""
+        hook, = re.findall(r"void OnSpellPrepare\(.*?\n    \}\n", self.native(), re.S)
+        flat = " ".join(hook.split())
+        self.assertIn("(info->Id != BubbleBurst && info->Id != BoundsOfReality) || !InTemple(caster)", flat)
+        self.assertIn("info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u", flat)
+        living, = re.findall(r"\nuint32 LivingPlayers\(Map\* map\)\n\{\n(.*?)\n\}\n", self.native(), re.S)
+        self.assertIn("if (p->IsAlive() && !p->IsGameMaster()) ++living;", " ".join(living.split()))
+        case = " ".join(self.method("Figments").split())
+        self.assertIn("if (e.spell != BoundsOfReality || e.unit != sha->GetGUID()) continue; "
+                      "if (e.seen == Seen::Prepare) figments.Cast(e.value); "
+                      "else if (e.seen == Seen::AuraApply) figments.Up();", case)
+        self.assertIn("if (figments.Count() && !firstBoundsMs) firstBoundsMs = elapsed; "
+                      "else if (figments.Count() > 1 && !secondBoundsMs)", case)
+        self.assertIn("partyLost = !player->IsAlive();", case)
+        self.assertIn("if ((!bot || !bot->IsAlive()) && party[i] != killedGuid) partyLost = true;", case)
+        self.assertLess(case.index("figments.Cast("), case.index("figments.Figment("))
+        self.assertIn("T::FormatFigmentsStim(figments.Living(), figments.Made(),", case)
+        self.assertNotIn("BoundsSeen(", case)
+
     def test_s5_s_party_gathers_in_his_room_before_the_pull(self):
         """A25: his door shuts at the pull, and a member outside drew him past his leash. The fixture goes in first,
         out of his aggro; the four are teleported to it; then he is pulled."""
