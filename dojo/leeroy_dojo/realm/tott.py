@@ -103,17 +103,18 @@ A bar on a fight or a door that a run may not reach reads the runs that reached 
 system) and C3 (those whose fourth sentry died). It needs REACHED_NEED of set A's ten, each of which has to meet the
 bar, and names the others for C2 and C3; with fewer it is no data. C1 reads every run: door 1's samples begin before the
 first boss. A run that got there without its reading is unread, never left out: one whose lines tell of that point or of
-anything behind it (COURSE, TOLD; tests/test_judge_traces.py holds every line), or whose count of a later boss cannot be
-read, although the reading says it never came so far, one closed before the corruptions' 120 s reading after door 4
-opened, or one whose mask names an Ozumat kill without his lines. A crashed run has no line at all and is unread. A run
-whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines, since every kill-pull
-reading is written with its kill line. An unread run makes the bar no data, never a pass. A known fail beats no data
-(PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an every-run bar, at any
-count of runs, or one part of a bar failing while another has no data, fails it; a median bar (G4-G6) cannot know that
-and stays no data. The APART fields and the Enslave lines are read on their own: one that cannot be read takes a pass
-away and hides no fail that other lines show, but a run's Enslaves are read only up to its first bad Enslave line. A
-run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line for each engage. Verdicts
-carry ids and counts only."""
+anything behind it (COURSE, TOLD, a mob's entry by MET, four sentries' deaths; tests/test_judge_traces.py holds every
+line), or whose count of a later boss cannot be read, although the reading says it never came so far, one closed before
+the corruptions' 120 s reading after door 4 opened, one whose mask names an Ozumat kill without his lines, or, for a bar
+over a boss's kills, one that tells of his death, or of him while no encounter line does. A crashed run has no line at
+all and is unread. A run whose lines a bar needs are unusable is unread the same way: G7 and G12 need the fight lines,
+since every kill-pull reading is written with its kill line. An unread run makes the bar no data, never a pass. A known
+fail beats no data (PM, 2026-12-21, #686 review r1): a count the unread runs could not rescue, a read run failing an
+every-run bar, at any count of runs, or one part of a bar failing while another has no data, fails it; a median bar
+(G4-G6) cannot know that and stays no data. The APART fields and the Enslave lines are read on their own: one that
+cannot be read takes a pass away and hides no fail that other lines show, but a run's Enslaves are read only up to its
+first bad Enslave line. A run's done_mask must name exactly the bosses with done lines, and Ozumat needs one fight line
+for each engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
@@ -195,6 +196,15 @@ TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .
         (r"tott_enslave|dojo_tott_enslave|tott_enslave_end|tott_agony_interrupted", "ghursha"),
         (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"),
         (r"dojo_tott_neptulon|dojo_tott_flat|tott_surge_renewed", "ozumat"))
+# The bosses' entries, and beside them the other mobs that prove a step: those that only one boss's fight has (Naz'jar's
+# two adds, Erunak, whom Ghur'sha holds, and Ozumat's adds), and the wing's sentries and corruptions behind Ulthok.
+ENTRIES = {"nazjar": 40586, "ulthok": 40765, "ghursha": 40788, "ozumat": 44566}
+MET = {entry: boss for boss, entry in ENTRIES.items()} | {
+    40633: "nazjar", 44404: "nazjar", 40825: "ghursha", 40925: "ulthok_summoned", 40923: "ulthok_summoned",
+    **dict.fromkeys((44658, 44715, 44648, 44752, 44841), "ozumat")}
+# The fourth sentry's death: the script counts deaths, one that came back dies again, and the observer writes each once.
+SENTRY_DIED = re.compile(r"tott_trash .*\bevent=died .*\bentry=40925(?!\d)")
+SENTRIES = 4
 ENSLAVE = {"player": "count", "hp": "rate"}
 PARTY_ENSLAVE = {"player": "count", "free_min": "count", "looks": "count", "on": "count", "of": "count"}
 ENSLAVE_WHY = ("half", "timer", "died", "left", "charm_gone", "ghursha_dead", "reset")  # EnslaveEnd, LeeroyTottPolicy.h
@@ -299,6 +309,8 @@ class _Parsed:
     mech: dict = field(default_factory=dict)
     enslaves: list[_Enslave] = field(default_factory=list)
     flats: list[dict] = field(default_factory=list)
+    told: set[str] = field(default_factory=set)  # the bosses and steps that a name or a mob's entry in any line proves
+    dead: set[str] = field(default_factory=set)  # the bosses whose death any line tells of
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
@@ -314,6 +326,8 @@ class _Parsed:
             except Malformed as e:
                 p.bad[kind] = str(e)
         p.unended = g.unended(run.lines, "tott_encounter", "dojo_tott_fight")
+        p.told = g.told(run.lines, "tott", MET)
+        p.dead = g.dead(run.lines, "tott", ENTRIES, {"ozumat": "neptulon"})
         if "mech" not in p.bad and "encounter" not in p.bad:
             mask = p.mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(p.done):
@@ -472,6 +486,22 @@ def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
     return [p for p in runs if boss in p.done]
 
 
+def _lost(p: _Parsed, boss: str) -> bool:
+    """Whether a boss without a done line has lost his lines: another one tells of his death, or anything tells of him
+    while no encounter line does. A run that fought him and never killed him has those, and is none of his kills."""
+    return boss not in p.done and (boss in p.dead or boss not in p.engaged | p.wiped and _fought(p, boss))
+
+
+def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
+    lost = [p for p in runs if _lost(p, boss)]
+    verdict, detail = g.every(_killed(runs, boss), ok, label, unread + len(lost))
+    return verdict, detail + _lost_note(lost, boss)
+
+
+def _lost_note(lost: list[_Parsed], boss: str) -> str:
+    return "".join(f"; run {p.number}: {boss}'s encounter lines are lost" for p in lost)
+
+
 def _reached(runs: list[_Parsed], *bosses: str):
     """Rule E's floor for the bars over every kill of these bosses."""
     kills = {b: len(_killed(runs, b)) for b in bosses}
@@ -554,24 +584,24 @@ def _mechanics(runs: list[_Parsed], unread: int):
 
     lo, hi = ERUNAK_RELEASE_PCT
     return [
-        g.every(_killed(runs, "nazjar"), lambda p: _m(p, "nazjar_shields") >= 2, "both shield phases in Naz'jar kills",
-                unread),
+        _every_kill(runs, "nazjar", lambda p: _m(p, "nazjar_shields") >= 2, "both shield phases in Naz'jar kills",
+                    unread),
         _begun(runs, "nazjar", "geyser_casts", lambda p: _m(p, "geyser_hits") == 0, "nobody hit by a Geyser eruption",
                unread),
         g.ratio(runs, did("nazjar", lambda p: _m(p, "shock_interrupts") >= 1), 8, "Shock Blast interrupted", unread),
         _begun(runs, "ulthok", "fissure_casts", lambda p: _m(p, "fissure_streak_s_max") < 3,
                "nobody in Dark Fissure 3 s in a row", unread),
-        g.every(_killed(runs, "ghursha"),
-                lambda p: lo <= _m(p, "erunak_release_pct") <= hi and _m(p, "erunak_friendly") == 1,
-                f"Erunak let go at {lo}-{hi}%, then friendly", unread),
+        _every_kill(runs, "ghursha",
+                    lambda p: lo <= _m(p, "erunak_release_pct") <= hi and _m(p, "erunak_friendly") == 1,
+                    f"Erunak let go at {lo}-{hi}%, then friendly", unread),
         _begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5, "Absorb Magic healed under 5%",
                unread),
         _enslaves_timed(runs, unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
-        g.every(_killed(runs, "ozumat"),
-                lambda p: _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3 and _m(p, "surge_all") == 1,
-                "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread),
+        _every_kill(runs, "ozumat",
+                    lambda p: _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3 and _m(p, "surge_all") == 1,
+                    "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread),
         _enslaves(runs, unread),
         _reached(runs, "nazjar", "ghursha", "ozumat"),
     ]
@@ -583,6 +613,7 @@ def _reach(runs: list[_Parsed], unread: int):
     kills = _killed(runs, "ozumat")
     if not kills:
         return [(None, "no Ozumat kill")]
+    lost = [p for p in runs if _lost(p, "ozumat")]
     read = [p for p in kills if _m(p, "p3_dealers") >= 1]
     blind = [p for p in kills if _m(p, "p3_dealers") == 0]
     misses = sum(1 for p in read if _m(p, "p3_dealers_hit") != _m(p, "p3_dealers") or _m(p, "p3_ms") > P3_LIMIT_MS)
@@ -593,15 +624,15 @@ def _reach(runs: list[_Parsed], unread: int):
         detail += f"; {len(blind)} with no dealer left, no reach reading ({slow} past {P3_LIMIT_MS // 1000} s)"
     if misses >= O2_AT:
         detail += f"; {misses} misses: O1 out, build O2"
-    return [(False if misses or slow else None if blind or unread else True, detail), _reached(runs, "ozumat")]
+    return [(False if misses or slow else None if blind or unread or lost else True,
+             detail + _lost_note(lost, "ozumat")), _reached(runs, "ozumat")]
 
 
 def _fought(p: _Parsed, boss: str) -> bool:
-    """Whether the run fought a boss: an encounter line, a fight or end line, torn or not, its mask or a count of his
+    """Whether the run fought a boss: any line that names him or a mob of his, torn or not, its mask or a count of his
     pulls says so."""
-    return (boss in p.engaged | p.wiped | set(p.done) or bool(_m(p, "done_mask") >> BOSSES.index(boss) & 1)
-            or any(_m(p, k) for k in COUNTED[boss])
-            or any(re.search(rf"dojo_tott_(?:fight|end) .*\bboss={boss}(?:\s|$)", x) for x in p.run.lines))
+    return (boss in p.engaged | p.wiped | p.told | set(p.done) or bool(_m(p, "done_mask") >> BOSSES.index(boss) & 1)
+            or any(_m(p, k) for k in COUNTED.get(boss, ())))
 
 
 def _past(p: _Parsed, key: str) -> str:
@@ -613,9 +644,11 @@ def _past(p: _Parsed, key: str) -> str:
             return f"a count of {step}'s cannot be read"
         if step not in BOSSES and _m(p, step):
             return f"its {step} reads {_m(p, step)}"
-        for line, proves in TOLD:
-            if proves == step and any(re.search(rf"(?:^|\s)(?:{line})(?:\s|$)", x) for x in p.run.lines):
-                return f"a line of its log proves {step}"
+        if step in p.told or any(proves == step and any(re.search(rf"(?:^|\s)(?:{line})(?:\s|$)", x)
+                                                        for x in p.run.lines) for line, proves in TOLD):
+            return f"a line of its log proves {step}"
+        if step == "sentry4_dead" and sum(1 for x in p.run.lines if SENTRY_DIED.search(x)) >= SENTRIES:
+            return f"{SENTRIES} sentries died"
     return ""
 
 
@@ -692,8 +725,8 @@ def _neptulon(runs: list[_Parsed], unread: int):
     him = 1 << BOSSES.index("ozumat")
 
     def lost(p):
-        """The mask names a kill without its lines, or there is none to tell."""
-        return "ozumat" not in p.done and p.mech.get("done_mask", him) & him
+        """The mask names a kill without its lines, or there is none to tell, or another line tells of him."""
+        return "ozumat" not in p.done and (p.mech.get("done_mask", him) & him or _lost(p, "ozumat"))
     unread += sum(1 for p in runs if lost(p))
     if not kills:
         return [(None, "no Ozumat kill")]

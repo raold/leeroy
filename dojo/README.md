@@ -1341,11 +1341,14 @@ decisions of that day, for every dungeon's judge. Rule E: a per-run bar on a fig
 runs that reached it, needs at least nine of set A's ten and is `no data` with fewer; a breach fails it at any count,
 and a run whose lines are lost is unread, never one that didn't get there. So is one whose record (here) or done mask
 (the other judges) can't be read to tell the two apart, and one that got past the fight by any trace of it: a later
-boss, an end line, a death, a count or a step of the event behind it. `tests/test_judge_traces.py` takes the names of
-the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing. Diagnostic
-lines are traces too, though no gate judges their numbers. A crashed run has no line at all (`runs.py`), so it leaves
-every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has nothing
-to read in that run, whatever it did after him. Rule D: G10 judges the members alive at every paid kill.
+boss, an end line, a death, a count or a step of the event behind it. A boss is told of by his name, or by his entry or
+that of a mob that only his fight has (each judge's `MET`), in any line and in whatever boss's pull, torn or not, while
+the entry can still be read. `tests/test_judge_traces.py` takes the names and the fields of the lines from the native
+sources and wants each one sorted, as such a trace or as one that tells nothing. Diagnostic lines are traces too, though
+no gate judges their numbers. A crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no
+data`. Where the mask says that a boss was never killed, a bar over his kills has nothing to read in that run, whatever
+it did after him, unless another line tells of his death, or of him while no encounter line does: then his lines are
+lost, and the run is unread. Rule D: G10 judges the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
@@ -1870,16 +1873,17 @@ every run: door 1's samples begin with the first invaders, before the first boss
 C3 read the runs that got there (rule E, see Blackrock Caverns' judge): a run that ended before the defense system was
 used or before the fourth sentry died is left out and named, at least nine of set A's ten have to be left, and one that
 tells of that point or of anything behind it (`COURSE` and `TOLD`: the event's progress and next steps, a sentry, a
-door, a later boss, his spells and his victims) did get there and is unread. A run closed before the corruptions' 120 s
-reading after door 4 opened got there without a reading and still makes C3 `no data`. C3 also takes S4's restart line,
-or its prep's when door 4 stayed shut. A failed prep ends its stimulus run with an error; its line fails C3 in the sets
-all the same, as any failing line of the build does (below, "The dungeon gates' sets"). G7's bars over every kill, G12
-and C4 need their kills in nine runs too, and C5 needs nine that engaged Ghur'sha. A run whose lines a bar needs are
-unusable is unread the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known fail
-beats `no data`: a count the unread runs could not rescue, a read run failing an every-run bar, or one part failing
-while another has no data fails the bar; the median bars (G4-G6) stay `no data`. In every dungeon's judge a pull whose
-end line is lost, or that was still open as the run closed, may hold one more wipe or kill of its boss than the lines
-tell. So G5 passes neither its deaths nor its wipes when such a run could still fail them, and names the count (`with a
+door, a later boss, his spells and his victims, a mob's entry, the deaths of four sentries) did get there and is unread.
+A run closed before the corruptions' 120 s reading after door 4 opened got there without a reading and still makes C3
+`no data`. C3 also takes S4's restart line, or its prep's when door 4 stayed shut. A failed prep ends its stimulus run
+with an error; its line fails C3 in the sets all the same, as any failing line of the build does (below, "The dungeon
+gates' sets"). G7's bars over every kill, G12 and C4 need their kills in nine runs too, and C5 needs nine that engaged
+Ghur'sha. A run whose lines a bar needs are unusable is unread the same way (G7 and G12 need the fight lines, which
+carry every kill-pull reading), and a known fail beats `no data`: a count the unread runs could not rescue, a read run
+failing an every-run bar, or one part failing while another has no data fails the bar; the median bars (G4-G6) stay `no
+data`. In every dungeon's judge a pull whose end line is lost, or that was still open as the run closed, may hold one
+more wipe or kill of its boss than the lines tell. So G5 passes neither its deaths nor its wipes when such a run could
+still fail them, and names the count (`with a
 pull whose end is lost`); what the lines do tell still fails it. The counts of casts, the members charmed as Ghur'sha
 ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and `paying_kills` are
 read on their own: one that cannot be read takes a pass away and hides no fail that other lines show, but a run's
@@ -2237,18 +2241,19 @@ suns and 6-10 the trial, and Lorewalker's bars are read per forced variant (R7):
 unread for them and named. A bar on a fight that a run may not reach reads the runs that got there (rule E, the owner's
 decision of 2026-12-24): G7's, C3's, C4's and C5's bars over every kill, G12, C1's three doors, C2, C6 and C8 each need
 nine of set A's ten and are `no data` with fewer; a breach fails them at any count, and a run whose lines are lost, or
-that got past the fight by any trace of it (a later boss, an end line, the courtyard's kills, an open door behind it),
-is unread, never one that didn't get there. Each upper bound reads a kill pull only at or above its floor (R8), and
-below it that run has no reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's `C1-S2` and
-`C1-S4`, and C2, C4 and C8 take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`' own verdicts.
-The Sha's kill pull needs as many of his script's `bounds_end` lines, by reason, as the mech line's counts, or that run
-has no G7 reading and is named with both counts. G10 reads each member's five-member share (`gained5`) in every clear,
-skipping a member dead at a paying kill; a run that is not a clear gives it no reading, and a variant with no judged
-member is `no data`, as is a clear with a member's line missing or a damaged `gained5`, unless a judged member fails.
-Times from an event to one that never came read long, to the run's close, beside a flag for the event (Liu's summon,
-the doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's reach, wading
-Corrupted Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the observer
-could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The judge
+that got past the fight by any trace of it (a later boss, an end line, a mob's entry, the courtyard's kills, an open
+door behind it), is unread, never one that didn't get there. Each upper bound reads a kill pull only at or above its
+floor (R8), and below it that run has no reading. G7 also needs S7, C1 is the AND of its set clauses and the stimuli's
+`C1-S2` and `C1-S4`, and C2, C4 and C8 take their stimulus clauses the same way; G8, G9 and G11 are `stimulus_gates`'
+own verdicts. The Sha's kill pull needs as many of his script's `bounds_end` lines, by reason, as the mech line's
+counts, or that run has no G7 reading and is named with both counts. G10 reads each member's five-member share
+(`gained5`) in every clear, skipping a member dead at a paying kill; a run that is not a clear gives it no reading, and
+a variant with no judged member is `no data`, as is a clear with a member's line missing or a damaged `gained5`, unless
+a judged member fails. Times from an event to one that never came read long, to the run's close, beside a flag for the
+event (Liu's summon, the doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's
+reach, wading Corrupted Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the
+observer could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The
+judge
 reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs
 every one of its kill fields. With the fight lines usable, a boss without its kill needs `na` in the others, and its
 last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable, so

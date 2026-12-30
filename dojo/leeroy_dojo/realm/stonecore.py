@@ -131,7 +131,16 @@ STEP = re.compile(r"[a-z0-9][a-z0-9_-]*")
 WELL_DAMAGE = 79249
 # G7's damage spells, Gravity Well's and Force Grip's damage (79358). A Seismic Shard's is 79021: its missile 79014 does
 # none (the gate audit's stonecore-1).
-HIT_SPELLS = frozenset((81828, 80800, 80807, 78807, 78903, 79021, WELL_DAMAGE, 79358))
+HIT_SPELLS = {81828: "corborus", 80800: "slabhide", 80807: "slabhide", 78807: "ozruk", 78903: "ozruk", 79021: "azil",
+              WELL_DAMAGE: "azil", 79358: "azil"}
+# The bosses' entries, and beside them the summons and stalkers that only one boss's fight has: a line with one of them
+# tells of him. The Devout Followers are not among them, for some fight before Azil's pull. Slabhide's walls have her
+# pull in their line.
+ENTRIES = {"corborus": 43438, "slabhide": 43214, "ozruk": 42188, "azil": 42333}
+MET = {entry: boss for boss, entry in ENTRIES.items()} | {
+    43917: "corborus", 43743: "corborus", 43159: "slabhide", 43242: "slabhide", 43357: "slabhide", 42189: "ozruk",
+    42355: "azil", 42499: "azil"}
+OWN_LINES = {"slabhide": r"dojo_sc_door .*\bpull=[1-9]\d*"}
 
 # The span's boundaries: sets.py pairs each span with its dc record by instance, which the judge never reads
 OPEN_TAG, OPEN = "dojo_sc_open", {"instance": "count"}
@@ -415,6 +424,8 @@ class _Parsed:
     mask_suspect: bool = False
     doors: dict[int, list[dict]] = field(default_factory=dict)  # each wall's door lines, in log order
     suspect: dict | None = None  # the mech line, set aside only for disagreeing with the event lines (_stricter)
+    told: set[str] = field(default_factory=set)  # the bosses that any line tells of, torn or not
+    dead: set[str] = field(default_factory=set)  # those whose death one tells of
 
     @classmethod
     def of(cls, run: Run, number: int = 0) -> "_Parsed":
@@ -431,6 +442,8 @@ class _Parsed:
             except Malformed as e:
                 p.bad[kind] = str(e)
         p.unended = g.unended(run.lines, ENCOUNTER_TAG, FIGHT_TAG)
+        p.told = g.told(run.lines, "sc", MET, HIT_SPELLS, OWN_LINES)
+        p.dead = g.dead(run.lines, "sc", ENTRIES)
         return p
 
     def _record(self):
@@ -648,14 +661,17 @@ class _Parsed:
 
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
-        there, his lines are lost (rule E). Without a readable mask that is every boss without a done line."""
+        there, his lines are lost (rule E). Without a readable mask that is every boss without a done line. So it is
+        beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
+        does: a run that fought him and never killed him has those."""
         mask = self._raw_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) for i, b in enumerate(BOSSES)
-                if b not in self.done and (mask is None or mask >> i & 1)}
+        return {b: why.format(b) if mask is None or mask >> i & 1 else f"{b}'s encounter lines are lost"
+                for i, b in enumerate(BOSSES) if b not in self.done and (
+                    mask is None or mask >> i & 1 or b in self.dead or b in self.told - self.engaged)}
 
     def clear_problem(self) -> str:
         return self.bad.get("record") or self.bad["mech"]
@@ -717,8 +733,14 @@ def _reached(runs: list[_Parsed], boss: str):
             f"{boss}'s kill in {kills}/{SET_84} of set A (needs {LATE_NEED})")
 
 
+def _lost(runs: list[_Parsed], boss: str) -> list:
+    """A part for each run whose lines of the boss are lost: unread for a bar over his kills."""
+    return [(None, f"run {p.number}: {p.lost_kills()[boss]}") for p in runs if boss in p.lost_kills()]
+
+
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int) -> list:
-    return [_reached(runs, boss), g.every(_killed(runs, boss), ok, label, unread)]
+    lost = _lost(runs, boss)
+    return [_reached(runs, boss), g.every(_killed(runs, boss), ok, label, unread + len(lost)), *lost]
 
 
 def _median(kills: list[int], key: str, window: tuple[int, int]):
@@ -876,11 +898,9 @@ def _intro_order(runs: list[_Parsed]) -> Gate:
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
     """C3 from the walls' door lines (PM, #733), never the mech fields, which are only their cross-check. A run whose
     mask names her kill without its lines, or that has neither, is unread."""
-    lost = [p for p in runs if "slabhide" in p.lost_kills()]
     return _every_kill(runs, "slabhide", lambda p: all(p.walls()),
                        f"both walls 204381 closed within {WALLS_CLOSED_MS // 1000} s of engage and open within "
-                       f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread) + len(lost)) + [
-        (None, f"run {p.number}: {p.lost_kills()['slabhide']}") for p in lost]
+                       f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread))
 
 
 def _followers(runs: list[_Parsed]) -> Gate:
@@ -908,10 +928,12 @@ def _summons(runs: list[_Parsed], unread: list[_Parsed]):
         def clear(p, key=f"summons_alive_5s_{boss}"):
             return _m(p, key) == 0
         got = [(p, _reading(p, lambda p: seen is None or _m(p, seen) >= 1, clear)) for p in _killed(runs, boss)]
-        blank = [p for p, ok in got if ok is None]
+        blank, lost = [p for p, ok in got if ok is None], _lost(runs, boss)
         parts.append(_reached(runs, boss))
         parts.append(g.every([p for p, ok in got if ok is not None], clear,
-                             f"none of {boss}'s summons alive 5 s after the done", len(unread) + len(blank)))
+                             f"none of {boss}'s summons alive 5 s after the done",
+                             len(unread) + len(blank) + len(lost)))
+        parts += lost
         parts += [(None, f"run {p.number}: {seen} 0 in {boss}'s kill pull") for p in blank]
     return parts
 
@@ -982,8 +1004,10 @@ def _evades(runs: list[_Parsed], unread: list[_Parsed]):
     """C9: azil_evades is the run's (the gate audit's stonecore-3: her pull has ended by the evade's hook), so an evade
     fails in a run that never killed her too; a clean run without her kill is left out like any other late bar's."""
     evaded = [p for p in runs if "azil" not in p.done and _m(p, "azil_evades") > 0]
-    return [_reached(runs, "azil"), g.every(_killed(runs, "azil") + evaded, lambda p: _m(p, "azil_evades") == 0,
-                                            "no Azil evade in every run that killed her or saw one", len(unread))]
+    lost = _lost(runs, "azil")
+    return [_reached(runs, "azil"), *lost,
+            g.every(_killed(runs, "azil") + evaded, lambda p: _m(p, "azil_evades") == 0,
+                    "no Azil evade in every run that killed her or saw one", len(unread) + len(lost))]
 
 
 def _phase_3(runs: list[_Parsed], unread: list[_Parsed]):

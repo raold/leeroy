@@ -26,6 +26,11 @@ COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
 RATE, IDS = re.compile(r"\d+(?:\.\d+)?"), re.compile(r"(?:\d+(?:,\d+)*)?")
 NUMBER = re.compile(r"\b\d+\b")
 WORLD_READY = re.compile(r"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
+# The fields of the dungeons' own lines that hold a creature's entry, and where it stands in them. Every other field
+# holds a name, a guid, a spell, a time or a count: tests/test_judge_traces.py has each one sorted.
+MOB_FIELDS = {**dict.fromkeys(("entry", "killer", "src"), r"^(\d+)"), "casters": r"(?:^|,)(\d+)",
+              "taken5": r"(?:^|,)(\d+)(?=/|$)", "trash": r"(?:^|,)(\d+)(?=:|$)", "zealots": r"(?:^|;)\d+/(\d+)(?=/|$)",
+              "m": r"(?:^|;)\d+/\w+(?:/[^/;]*){4}/[01]/(\d+)(?=;|$)"}  # dojo_brc_state's members, the mob each is on
 
 
 def map_line(map_id: int) -> re.Pattern:
@@ -296,6 +301,40 @@ def unended(lines, encounter: str, fight: str) -> set[str]:
             ends[boss, event] += 1
     seen = collections.Counter((boss, {"kill": "done"}.get(result, result)) for boss, result in told(fight, "result"))
     return lost | inside | {boss for boss, event in seen - ends}
+
+
+def told(lines, dungeon: str, met: dict[int, str], spells=None, own=None) -> set[str]:
+    """What a dungeon's own lines tell of, torn or not: a boss by his name, a boss or a step by the entry of a mob
+    (`met`), whoever's pull the line is of, by the spell of a hit (`spells`) or by a line of his alone (`own`). An entry
+    counts as long as it can still be read."""
+    tag, found = re.compile(rf"(?<![a-zA-Z0-9-]){dungeon}_\w+"), set()
+    own = {what: re.compile(rf"\b(?:{line})(?:\s|$)") for what, line in (own or {}).items()}
+    for line in lines:
+        if not (at := tag.search(line)):
+            continue
+        for key, value in FIELD.findall(line, at.end()):
+            if key == "boss":
+                found.add(value)
+            elif key in MOB_FIELDS:
+                found |= {met[int(n)] for n in re.findall(MOB_FIELDS[key], value) if int(n) in met}
+            elif key == "spell" and spells and at[0].endswith("_hit") and COUNT.fullmatch(value):
+                found |= {spells[int(value)]} if int(value) in spells else set()
+        found |= {what for what, line_of in own.items() if line_of.search(line)}
+    return found
+
+
+def dead(lines, dungeon: str, entries: dict[str, int], own=None) -> set[str]:
+    """The bosses whose death a dungeon's own lines tell of, torn or not: a pull's result (`own`: his lines that have
+    one and don't name him), his loot or credit, a mob of his back after it, or his body by its entry."""
+    found = set()
+    for boss, entry in entries.items():
+        line = re.compile(rf"(?<![a-zA-Z0-9-]){dungeon}_(?:\w+ .*\bboss={boss} .*\bresult=kill(?:\s|$)|"
+                          rf"(?:{(own or {}).get(boss, boss)}) .*\bresult=kill(?:\s|$)|"
+                          rf"(?:loot|back|credit_lost) .*\bboss={boss}(?:\s|$)|"
+                          rf"(?:gold|trash .*\bevent=died) .*\bentry={entry}(?!\d))")
+        if any(line.search(x) for x in lines):
+            found.add(boss)
+    return found
 
 
 def deaths(runs: list, bosses: tuple[str, ...]):
