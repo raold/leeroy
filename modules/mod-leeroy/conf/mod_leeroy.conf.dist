@@ -6,6 +6,9 @@
 # Leeroy.Bridge.Host, Leeroy.Bridge.Port and Leeroy.WaterElemental.Range need a worldserver restart;
 # every other key applies on `.reload config`, except turning Leeroy.PvpStanding.Enable on after a start
 # with it off, which needs a restart too.
+# A switch whose value is not a boolean (1/0, yes/no, on/off, true/false) is off, with one switch_invalid key= line (or
+# one of the switch's own) per config load. Five guards stay on instead, with an error that says what they protect:
+# Leeroy.Enable, KeepCast, CastGuard, QueueFence.Enable and ExcludeFromOllamaChat. 0 turns them off.
 
 # Master switch for the module (1 = on, 0 = off).
 Leeroy.Enable = 1

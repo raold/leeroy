@@ -46,6 +46,6 @@ SwitchValue ReadSwitch(std::optional<std::string_view> raw, bool def)
 
 bool GuardStaysOn(SwitchValue const& value)
 {
-    return value.on;
+    return value.on || value.invalid;
 }
 }

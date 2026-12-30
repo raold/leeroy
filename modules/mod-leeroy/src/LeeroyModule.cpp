@@ -2,16 +2,14 @@
 
 #include "LeeroyModule.h"
 #include "LeeroyBattleground.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyInstanceMapPolicy.h"
 #include "LeeroyPvpStandingPolicy.h"
 #include "LeeroyRealmCommands.h"
-#include "LeeroySwitch.h"
 
 #include "Config.h"
 #include "Log.h"
 
-#include <optional>
-#include <string_view>
 #include <utility>
 #include <algorithm>
 
@@ -25,15 +23,6 @@ uint32 ClampedOption(char const* key, uint32 fallback, uint32 low, uint32 high)
     uint32 const kept = std::clamp(value, low, high);
     LOG_ERROR("module.leeroy", "mod-leeroy: {} {} is out of range {}..{}, using {}", key, value, low, high, kept);
     return kept;
-}
-
-// A boolean switch: unset is `def`, and a value the core cannot read as a boolean is off, where GetOption<bool> would
-// take `def` for it. A config value never holds a line break, so one stands for an unset key.
-Leeroy::SwitchValue BoolSwitch(char const* key, bool def)
-{
-    static std::string const unset = "\n";
-    std::string const raw = sConfigMgr->GetOption<std::string>(key, unset, false);
-    return Leeroy::ReadSwitch(raw == unset ? std::nullopt : std::optional<std::string_view>(raw), def);
 }
 }
 
@@ -56,7 +45,7 @@ LeeroyModule::~LeeroyModule()
 void LeeroyModule::LoadConfig(bool /*reload*/)
 {
     LeeroyConfig cfg;
-    cfg.enable = sConfigMgr->GetOption<bool>("Leeroy.Enable", true);
+    cfg.enable = Leeroy::GuardOn("Leeroy.Enable", true, "the whole guild from playerbots' housekeeping");
     cfg.guildId = sConfigMgr->GetOption<uint32>("Leeroy.GuildId", 21);
     cfg.humanGuid = sConfigMgr->GetOption<uint32>("Leeroy.HumanGuid", 1);
     cfg.bridgeHost = sConfigMgr->GetOption<std::string>("Leeroy.Bridge.Host", "127.0.0.1");
@@ -69,40 +58,41 @@ void LeeroyModule::LoadConfig(bool /*reload*/)
     }
     cfg.bridgePort = static_cast<uint16>(port);
 
-    cfg.keepCast = sConfigMgr->GetOption<bool>("Leeroy.KeepCast", true);
-    cfg.bringCastOnline = sConfigMgr->GetOption<bool>("Leeroy.BringCastOnline", true);
-    cfg.excludeFromOllamaChat = sConfigMgr->GetOption<bool>("Leeroy.ExcludeFromOllamaChat", true);
-    cfg.bankRestockEnable = sConfigMgr->GetOption<bool>("Leeroy.Decisions.BankRestock.Enable", true);
-    cfg.bankMailEnable = sConfigMgr->GetOption<bool>("Leeroy.Decisions.BankMail.Enable", true);
-    cfg.realmEnable = sConfigMgr->GetOption<bool>("Leeroy.Realm.Enable", true);
-    cfg.dayPlans = sConfigMgr->GetOption<bool>("Leeroy.DayPlans.Enable", true);
-    cfg.lootReceipts = sConfigMgr->GetOption<bool>("Leeroy.LootReceipts.Enable", true);
-    cfg.worldEnable = sConfigMgr->GetOption<bool>("Leeroy.World.Enable", true);
-    cfg.playStyleEnable = sConfigMgr->GetOption<bool>("Leeroy.PlayStyle.Enable", true);
-    cfg.playStyleTable = sConfigMgr->GetOption<bool>("Leeroy.PlayStyle.Table", true);
-    cfg.raidLeadEnable = sConfigMgr->GetOption<bool>("Leeroy.RaidLead.Enable", true);
+    cfg.keepCast = Leeroy::GuardOn("Leeroy.KeepCast", true, "the members from playerbots' housekeeping");
+    cfg.bringCastOnline = Leeroy::FeatureOn("Leeroy.BringCastOnline", true);
+    cfg.excludeFromOllamaChat = Leeroy::GuardOn("Leeroy.ExcludeFromOllamaChat", true,
+        "the members from a second voice");
+    cfg.bankRestockEnable = Leeroy::FeatureOn("Leeroy.Decisions.BankRestock.Enable", true);
+    cfg.bankMailEnable = Leeroy::FeatureOn("Leeroy.Decisions.BankMail.Enable", true);
+    cfg.realmEnable = Leeroy::FeatureOn("Leeroy.Realm.Enable", true);
+    cfg.dayPlans = Leeroy::FeatureOn("Leeroy.DayPlans.Enable", true);
+    cfg.lootReceipts = Leeroy::FeatureOn("Leeroy.LootReceipts.Enable", true);
+    cfg.worldEnable = Leeroy::FeatureOn("Leeroy.World.Enable", true);
+    cfg.playStyleEnable = Leeroy::FeatureOn("Leeroy.PlayStyle.Enable", true);
+    cfg.playStyleTable = Leeroy::FeatureOn("Leeroy.PlayStyle.Table", true);
+    cfg.raidLeadEnable = Leeroy::FeatureOn("Leeroy.RaidLead.Enable", true);
     cfg.realmMaxActionsPerTick = std::clamp(sConfigMgr->GetOption<uint32>("Leeroy.Realm.MaxActionsPerTick", 5), 1u, 20u);
-    cfg.realmAnnounce = sConfigMgr->GetOption<bool>("Leeroy.Realm.Announce", true);
-    cfg.castGuard = sConfigMgr->GetOption<bool>("Leeroy.CastGuard", true);
-    cfg.queueFence = sConfigMgr->GetOption<bool>("Leeroy.QueueFence.Enable", true);
-    Leeroy::SwitchValue const arenaSignup = BoolSwitch("Leeroy.ArenaSignup.Enable", true);
+    cfg.realmAnnounce = Leeroy::FeatureOn("Leeroy.Realm.Announce", true);
+    cfg.castGuard = Leeroy::GuardOn("Leeroy.CastGuard", true, "the guild from losing members");
+    cfg.queueFence = Leeroy::GuardOn("Leeroy.QueueFence.Enable", true, "his group from random queues");
+    Leeroy::SwitchValue const arenaSignup = Leeroy::BoolSwitch("Leeroy.ArenaSignup.Enable", true);
     if (arenaSignup.invalid)
         LOG_WARN("module.leeroy", "arena_signup_invalid reason=switch_not_boolean");
     cfg.arenaSignup = arenaSignup.on;
-    cfg.castArenaTeamsLeave = sConfigMgr->GetOption<bool>("Leeroy.CastArenaTeams.Leave", true);
-    cfg.pvpStandingEnable = sConfigMgr->GetOption<bool>("Leeroy.PvpStanding.Enable", true);
+    cfg.castArenaTeamsLeave = Leeroy::FeatureOn("Leeroy.CastArenaTeams.Leave", true);
+    cfg.pvpStandingEnable = Leeroy::FeatureOn("Leeroy.PvpStanding.Enable", true);
     cfg.pvpStandingMinKills = ClampedOption("Leeroy.PvpStanding.MinKills", 15, 1, 1000);
     cfg.pvpStandingWindowDays = ClampedOption("Leeroy.PvpStanding.WindowDays", 7, 1, 60);
     cfg.pvpStandingResetHour = ClampedOption("Leeroy.PvpStanding.ResetHour", 6, 0, 23);
     cfg.pvpStandingBotHonorPercent = ClampedOption("Leeroy.PvpStanding.BotHonorPercent",
         Leeroy::PvpStanding::kDefaultBotHonorPercent, Leeroy::PvpStanding::kMinBotHonorPercent,
         Leeroy::PvpStanding::kMaxBotHonorPercent);
-    cfg.instanceMapEnable = sConfigMgr->GetOption<bool>("Leeroy.InstanceMap.Enable", true);
+    cfg.instanceMapEnable = Leeroy::FeatureOn("Leeroy.InstanceMap.Enable", true);
     cfg.instanceMapIntervalMs = Leeroy::InstanceMap::ClampIntervalMs(
         sConfigMgr->GetOption<uint32>("Leeroy.InstanceMap.IntervalMs", Leeroy::InstanceMap::kDefaultIntervalMs));
     // The battleground capture (LeeroyEvents.cpp): a value that is not a boolean is off, and an update period outside
     // its range sends no bg_update; each says so once per config load.
-    Leeroy::SwitchValue const battleground = BoolSwitch("Leeroy.Battleground.Enable", true);
+    Leeroy::SwitchValue const battleground = Leeroy::BoolSwitch("Leeroy.Battleground.Enable", true);
     if (battleground.invalid)
         LOG_WARN("module.leeroy", "battleground_invalid reason=switch_not_boolean");
     cfg.battlegroundEnable = battleground.on;
