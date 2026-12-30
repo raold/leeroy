@@ -164,21 +164,17 @@ bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
 // ...and S4's own subject (PM, 2026-12-30): once Beauty was seen in, from the first pull on, each of its endings writes
 // the failing line, a timeout, an abort and a fault of the setup too. Else C8's fail would read as no data.
 bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, std::string_view failure);
-// S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Obsidius' own fight and
-// his wardens apart: a warden's kill is no fight of his, since he is locked while one of them lives.
-inline std::vector<uint32_t> const ObsidiusOwn = { Brc::Id::Obsidius, Brc::Id::Shadow };
-inline std::vector<uint32_t> const ObsidiusWardens = { Brc::Id::Warden };
-// Beauty and her four puppies, all summoned by her.
+// S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Only the killer counts,
+// never who summoned it: Obsidius summons his shadows and Beauty her puppies, and nothing brings either to their
+// fights. A warden's kill is no fight of Obsidius' either, since he is locked while one of them lives.
 inline constexpr uint32_t BeautyEntry = 39700;
-inline std::vector<uint32_t> const BeautyOwn = { BeautyEntry, Brc::Id::PupLucky, Brc::Id::PupSpot,
-                                                 Brc::Id::PupBuster, Brc::Id::Runty };
 enum class DeathReads : uint8_t
 {
     Nothing,     // the stimulus's own fault: fixture_died, no line
-    Fought,      // Obsidius' fight began: engaged, and before the wipe, the wipe
-    Locked,      // a warden is back, and he can't be attacked: not engaged
-    Answered,    // a puppy fought him: that pull was answered
-    BeautyCame   // ...and she joined
+    Fought,      // Obsidius killed him: engaged, and before the wipe, the wipe
+    Locked,      // a warden is back, and Obsidius can't be attacked: not engaged
+    Answered,    // Lucky killed him: that pull was answered
+    BeautyCame   // she killed him, or is or was in: fixture_died beside the failing line
 };
 // `tested` as for FailureWritesLine, but S4's begins with the first pull itself: before it, a fight at the pull spot is
 // a spot badly chosen. `attackable` is Obsidius' reading at the death: while he can be attacked, a warden's kill tells

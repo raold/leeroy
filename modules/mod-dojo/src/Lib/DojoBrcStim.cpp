@@ -180,31 +180,32 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered)
 
 bool AttackableAtDeath(bool read, bool reading, bool now)
 {
-    return read ? reading : now;
+    return now && (!read || reading);
 }
 
-DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool /*beautyIn*/, Dungeon::FixtureDeath const& death)
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dungeon::FixtureDeath const& death)
 {
     switch (kind)
     {
         case Kind::Wipe:
         case Kind::Restart:
-            if (Dungeon::KilledBy(death, ObsidiusOwn))
+            if (death.by == Brc::Id::Obsidius)
                 return DeathReads::Fought;
-            return tested && !attackable && Dungeon::KilledBy(death, ObsidiusWardens) ? DeathReads::Locked
-                                                                                      : DeathReads::Nothing;
+            return tested && !attackable && death.by == Brc::Id::Warden ? DeathReads::Locked : DeathReads::Nothing;
         case Kind::Puppy:
-            if (!tested || !Dungeon::KilledBy(death, BeautyOwn))
+            if (!tested)
                 return DeathReads::Nothing;
-            return death.by == BeautyEntry ? DeathReads::BeautyCame : DeathReads::Answered;
+            if (beautyIn || death.by == BeautyEntry)
+                return DeathReads::BeautyCame;
+            return death.by == Brc::Id::PupLucky ? DeathReads::Answered : DeathReads::Nothing;
         default:
             return DeathReads::Nothing;
     }
 }
 
-bool EndingWritesLine(Kind kind, bool tested, bool /*beautyIn*/, std::string_view failure)
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, std::string_view failure)
 {
-    return FailureWritesLine(kind, tested, failure);
+    return (kind == Kind::Puppy && beautyIn) || FailureWritesLine(kind, tested, failure);
 }
 
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure)

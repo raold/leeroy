@@ -308,24 +308,31 @@ struct Trial
         return true;
     }
     void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; }
-    void Fail(std::string_view why) { failure = std::string(why); Phase("cleanup"); }
     void Note(std::string const& note) { notes.push_back(note); }
     void Line(std::string const& line)
     {
         lines.push_back(line);
         LOG_INFO("module.dojo", "{}", line);
     }
-    // A failure in a step that runs what the stimulus tests: with the failing line when that is what went wrong. A
-    // wipe's test begins once the first pull was wiped, the puppy's likewise (his first pull answered and wiped in one
-    // tick), a restart's as the fixture is back.
-    void FailTested(std::string_view why)
+    // Every ending but the reading itself. `tested`: a failure in a step that runs what the stimulus tests, with the
+    // failing line when that is what went wrong. A wipe's test begins once the first pull was wiped, the puppy's
+    // likewise (his first pull answered and wiped in one tick), a restart's as the fixture is back. Beauty in writes
+    // S4's line whatever ended it, so she is looked for first.
+    void Fail(std::string_view why, bool tested = false)
     {
+        LookForBeauty();
         bool const puppy = start.kind == S::Kind::Puppy;
         bool const restart = start.kind == S::Kind::Restart;
-        if (S::FailureWritesLine(start.kind, puppy ? watch.Pulls() > 0 : restart || wiped, why))
+        bool const begun = puppy ? watch.Pulls() > 0 : restart || wiped;
+        if (S::EndingWritesLine(start.kind, tested && begun, !watch.BeautyOut(), why))
             Line(puppy ? Dojo::Brc::FormatPuppyStim(watch.BeautyOut(), watch.Pulls())
                        : Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls));
-        Fail(why);
+        failure = std::string(why);
+        Phase("cleanup");
+    }
+    void FailTested(std::string_view why)
+    {
+        Fail(why, true);
     }
 
     std::string Start(std::string const& args)
@@ -551,13 +558,16 @@ struct Trial
         bool const puppy = start.kind == S::Kind::Puppy;
         bool const restart = start.kind == S::Kind::Restart;
         bool const tested = puppy ? pull > 0 : restart || wiped;
-        if (state == "staged")  // this round's reading is still to come
+        bool open = false;  // Obsidius, as he is now and as this round read him
+        if (puppy)
+            LookForBeauty();
+        else
         {
             Creature* obsidius = BossCreature(map, Boss::Obsidius);
-            attackable = !obsidius || (obsidius->IsAlive() && !obsidius->IsImmuneToPC());
+            bool const now = !obsidius || (obsidius->IsAlive() && !obsidius->IsImmuneToPC());
+            open = S::AttackableAtDeath(state != "staged", attackable, now);
         }
-        S::DeathReads const reads = S::ReadDeath(start.kind, tested, attackable, !watch.BeautyOut(), death);
-        switch (reads)
+        switch (S::ReadDeath(start.kind, tested, open, !watch.BeautyOut(), death))
         {
             case S::DeathReads::Nothing:
                 Fail(Dojo::Dungeon::FixtureDied(death));
@@ -572,9 +582,12 @@ struct Trial
                 Line(Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls));
                 Phase("cleanup");
                 break;
-            case S::DeathReads::Answered:
+            // By her own kill she was in, though she may have left since.
             case S::DeathReads::BeautyCame:
-                watch.SawBeauty(reads == S::DeathReads::BeautyCame || BeautyIn(map));
+                watch.SawBeauty(true);
+                Fail(Dojo::Dungeon::FixtureDied(death));
+                break;
+            case S::DeathReads::Answered:
                 watch.Pulled(true);
                 facts["pull" + std::to_string(watch.Pulls()) + "_answered"] = true;
                 Phase(watch.Pulls() == 1 ? "puppy_home" : "puppy_watch");
@@ -865,6 +878,17 @@ struct Trial
     {
         Creature* beauty = BossCreature(map, Boss::Beauty);
         return beauty && (beauty->IsInCombat() || Engaged(beauty, map, Boss::Beauty));
+    }
+
+    // From the first pull on, for as long as the fixture is in the stimulus's own instance.
+    void LookForBeauty()
+    {
+        Player* player = Human();
+        if (start.kind != S::Kind::Puppy || pull == 0 || !player || !player->IsInWorld())
+            return;
+        Map* map = player->GetMap();
+        if (map->GetId() == L::MapId && map->GetInstanceId() == instance)
+            watch.SawBeauty(BeautyIn(map));
     }
 
     void Spot(Player* player, Map* map)
