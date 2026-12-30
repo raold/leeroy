@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 13:14:53 -0500
+Date: Wed, 30 Dec 2026 14:52:04 -0500
 Subject: [PATCH] Ask for a room-aggro row with the map's difficulty
 
 A row of RoomAggroRegistry can now say on which difficulties it counts, in
@@ -22,13 +22,13 @@ difficulty of the map they ask about.
  .../DungeonClear/Util/DcPullPlanner.cpp       |   2 +-
  .../Dungeon/DungeonClear/Util/DcTargeting.cpp |  16 ++-
  .../Value/DungeonClearRoomTrashValue.cpp      |   4 +-
- t/TestBlackrockCavernsRoom.cpp                |  33 ++---
+ t/TestBlackrockCavernsRoom.cpp                |  39 ++---
  t/TestBlackrockSpireEvents.cpp                |   2 +-
  t/TestIcecrownRoom.cpp                        |   4 +-
  t/TestRoomAggro.cpp                           |  66 ++++-----
  t/TestRoomDifficulty.cpp                      | 134 ++++++++++++++++++
  t/TestUtgardePinnacle.cpp                     |   2 +-
- 17 files changed, 252 insertions(+), 86 deletions(-)
+ 17 files changed, 255 insertions(+), 89 deletions(-)
  create mode 100644 t/TestRoomDifficulty.cpp
 
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
@@ -79,7 +79,7 @@ index e270b637..871e66f9 100755
          if (!haveRoomAggroIndex || BossOrderKey(info) < roomAggroBossIndex)
          {
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
-index 4526b07a..8a99207a 100644
+index a95ddec3..ec1ef8c9 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
 @@ -25,7 +25,7 @@ namespace
@@ -126,7 +126,7 @@ index 4526b07a..8a99207a 100644
  }
  
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
-index 5444cfd5..d734c894 100644
+index 756e2218..6afbf2b2 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
 @@ -10,6 +10,8 @@
@@ -261,7 +261,7 @@ index 8cc7a648..bd1ea51c 100644
              if (Creature* const boss = DcTargeting::GetLiveBoss(bot, ctx, next->entry))
                  if (!boss->IsInCombat())
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
-index 5ed4413b..8f40adf8 100644
+index 74db28e9..5cec9f7c 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
 @@ -652,7 +652,8 @@ Unit* DcTargeting::FindEnRouteAggroPack(Player* bot, AiObjectContext* ctx,
@@ -320,7 +320,7 @@ index 5ed4413b..8f40adf8 100644
              {
                  order.offLevelLast = room->detourReachable;
                  order.bossSideLast = room->bossSideLastRadius;
-@@ -1611,7 +1613,7 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
+@@ -1616,7 +1618,7 @@ Unit* DcTargeting::NearestHostileNearPoint(Player* bot, AiObjectContext* ctx,
          // area trash — those belong to the dedicated boss/at-boss paths.
          if (IsDungeonBossEntry(ctx, u->GetEntry()) || IsBossSummon(u))
              continue;
@@ -352,7 +352,7 @@ index 2d55242e..d3148afb 100644
              ++exRoomPartner;
              continue;
 diff --git a/t/TestBlackrockCavernsRoom.cpp b/t/TestBlackrockCavernsRoom.cpp
-index b8120c26..b879462c 100644
+index 4640a774..9813e0ea 100644
 --- a/t/TestBlackrockCavernsRoom.cpp
 +++ b/t/TestBlackrockCavernsRoom.cpp
 @@ -20,12 +20,12 @@ namespace
@@ -406,7 +406,7 @@ index b8120c26..b879462c 100644
      ASSERT_NE(room, nullptr);
      EXPECT_FLOAT_EQ(room->pullOutRadius, 0.0f);
      EXPECT_FLOAT_EQ(room->skirtRadius, 0.0f);
-@@ -122,22 +122,22 @@ TEST(RoomAggroRegistryTest, CorlasRoomForcesNoDrag)
+@@ -122,14 +122,14 @@ TEST(RoomAggroRegistryTest, CorlasRoomForcesNoDrag)
  // Review M1: one that fights already, with a member or a pet, is a target wherever it stands.
  TEST(RoomAggroRegistryTest, AFightingZealotIsNotWaitedFor)
  {
@@ -423,6 +423,29 @@ index b8120c26..b879462c 100644
      ASSERT_NE(romogg, nullptr);
      EXPECT_FALSE(RoomAggroRegistry::WaitsForRing(*romogg, 5.0f, false));
  }
+@@ -138,7 +138,7 @@ TEST(RoomAggroRegistryTest, AFightingZealotIsNotWaitedFor)
+ // tank walked up to her with them alive.
+ TEST(RoomAggroRegistryTest, CorlaWaitsAsLongAsAnybodyOfHerRoomIsLeft)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     EXPECT_TRUE(RoomAggroRegistry::BossWaits(*room, false, 6));
+     EXPECT_TRUE(RoomAggroRegistry::BossWaits(*room, false, 1));
+@@ -147,19 +147,19 @@ TEST(RoomAggroRegistryTest, CorlaWaitsAsLongAsAnybodyOfHerRoomIsLeft)
+ // It ends: with the last of them dead or the room given up, which empties the list, and once she fights.
+ TEST(RoomAggroRegistryTest, CorlaDoesNotWaitForAnEmptyRoomNorOnceSheFights)
+ {
+-    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679);
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(645, 39679, DcDiffKey{});
+     ASSERT_NE(room, nullptr);
+     EXPECT_FALSE(RoomAggroRegistry::BossWaits(*room, false, 0));
+     EXPECT_FALSE(RoomAggroRegistry::BossWaits(*room, true, 6));
+-    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(645, 39665);
++    RoomAggroBoss const* romogg = RoomAggroRegistry::Find(645, 39665, DcDiffKey{});
+     ASSERT_NE(romogg, nullptr);
+     EXPECT_FALSE(RoomAggroRegistry::BossWaits(*romogg, false, 6));
+ }
  
  TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
  {
@@ -433,7 +456,7 @@ index b8120c26..b879462c 100644
      ASSERT_NE(romogg, nullptr);
      ASSERT_NE(mograine, nullptr);
      EXPECT_FLOAT_EQ(RoomAggroRegistry::ExclusionRadius(*romogg, HerSphere), 8.0f);
-@@ -152,12 +152,12 @@ TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
+@@ -174,12 +174,12 @@ TEST(RoomAggroRegistryTest, RoomsWithoutABoxOrARingStayAsTheyWere)
  
  TEST(RoomAggroRegistryTest, BlackrockCavernsFlagsOnlyRomoggAndCorla)
  {
@@ -451,7 +474,7 @@ index b8120c26..b879462c 100644
  }
  
  // The live side, word for word: what a pure test cannot see.
-@@ -197,7 +197,8 @@ TEST(CorlaRoomWiringTest, EveryScanLooksPastWhoIsWaitedFor)
+@@ -219,7 +219,8 @@ TEST(CorlaRoomWiringTest, EveryScanLooksPastWhoIsWaitedFor)
                                             "return u && IsRoomTrashToWaitFor(bot, ctx, u); }), kept.end());"));
      // The sweep along the route has no candidates of its own.
      EXPECT_TRUE(SourceText::Has(targeting, "if (IsRoomTrashToWaitFor(bot, ctx, u)) return true; "
@@ -460,7 +483,7 @@ index b8120c26..b879462c 100644
 +                                           "DcDifficulty::Of(bot->GetMap())) != nullptr;"));
  }
  
- TEST(CorlaRoomWiringTest, WhoIsTakenIsLetGoOnceItHasToWait)
+ // Every scan and the kept target ask the one function above, so she is left out there too, before her distance to
 diff --git a/t/TestBlackrockSpireEvents.cpp b/t/TestBlackrockSpireEvents.cpp
 index b9abe1e1..a28aa91d 100644
 --- a/t/TestBlackrockSpireEvents.cpp
