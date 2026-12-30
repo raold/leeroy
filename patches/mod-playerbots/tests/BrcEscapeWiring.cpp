@@ -921,14 +921,16 @@ int main()
     check(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
           "out of the world, teleporting, logging out or being removed: no search and no cut");
     // Patch 0111: Hand of Protection takes the root off, and the blow does nothing to who is under it: its heal goes
-    // on.
+    // on. It runs at its next decision all the same, so its way out is searched.
     HeldAura hand{ 2001 };
     AuraEffect shield{ 1, &hand };
     held.effects[SPELL_AURA_SCHOOL_IMMUNITY] = { &shield };
     skullcracker.left = 2000;
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
-    quick(paths == 8 && rootedAI.interrupts == 0 && held.cut.empty(),
-          "immune until the blow has landed: no search, and its cast is kept");
+    quick(paths == 16 && rootedAI.interrupts == 0 && held.cut.empty(),
+          "immune until the blow has landed: its way out is searched, and its cast is kept");
+    quick(BrcSkullcrackerEscape(&held, &romogg, to) == BrcRules::MovePlan::Go && same(to.x, 83.0f),
+          "so that it runs by a checked way, not by the old step-out");
     hand.duration = 2000;  // from here on it is over as the blow lands, so it must run
     rootListener.OnAuraRemove(&held, &chainsGone, AURA_REMOVE_BY_DEFAULT);
     check(rootedAI.interrupts == 1 && held.cut.empty() && paths == 16,
@@ -1484,6 +1486,31 @@ int main()
         ai.delay = 600;
         drop(edge);
         expect(ai.delay == 0, "its root drops 12.5 yd out: it decides at once");
+    }
+    {
+        // Patch 0111: immune until the blow has landed. Its way out is known for when it next decides, but nothing
+        // hurries it.
+        PlayerbotAI ai;
+        Player safe = Bot(instance, ai, 59, 105.0f);
+        HeldAura shieldAura{ 60000 };
+        AuraEffect shield{ 1, &shieldAura };
+        safe.effects[SPELL_AURA_SCHOOL_IMMUNITY] = { &shield };
+        auto const searched = [&]()
+        {
+            BrcRules::Escape found;
+            return BrcRules::Escapes().Known(safe.guid, him, BrcRules::Escapes().Current(him), found) && found.found;
+        };
+        Spell cast{ { 2061, false } };
+        newCast({ &safe });
+        safe.current[CURRENT_GENERIC_SPELL] = &cast;
+        ai.delay = 600;
+        drop(safe);
+        expect(searched(), "immune as its root drops: its way out is searched");
+        expect(ai.delay == 600 && ai.interrupts == 0 && safe.cut.empty(), "but it isn't woken, and its cast is kept");
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        expect(searched(), "immune and free as his cast starts: searched as well");
+        expect(ai.delay == 600 && ai.interrupts == 0 && safe.cut.empty(), "with its cast kept then, too");
     }
     {
         // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in

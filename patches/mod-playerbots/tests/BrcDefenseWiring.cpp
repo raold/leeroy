@@ -546,6 +546,7 @@ struct Player : Unit
         return it == effects.end() ? none : it->second;
     }
     bool HasAuraType(AuraType type) const { return !GetAuraEffectsByType(type).empty(); }
+    bool HasUnitState(uint32 state) const;
     uint32 GetPower(Powers /*type*/) const { return power; }
     float GetTotalAuraMultiplierByMiscMask(AuraType type, uint32 mask) const
     {
@@ -648,6 +649,11 @@ public:
     bool fails = false;
 };
 #define GET_PLAYERBOT_AI(object) ((object)->ai)
+enum UnitState : uint32
+{
+    UNIT_STATE_LOST_CONTROL = 1
+};
+bool Player::HasUnitState(uint32 state) const { return state == UNIT_STATE_LOST_CONTROL && ai && ai->lostControl; }
 
 class ServerFacade
 {
@@ -1106,6 +1112,15 @@ int main()
         fury.player.misfits.insert(871);
         check(tank.Turn(2000) && tank.Cast(PROTECTION, &fury.player),
               "one with no shield, or in another stance, gets Hand of Protection");
+    }
+    {
+        // The game lets a stunned mage use Ice Block; playerbots lets a stunned bot use nothing.
+        Actor mage(11, ROLE_DAMAGE, { ICE_BLOCK });
+        Actor tank(13, ROLE_TANK, { PROTECTION });
+        Begin({ &tank, &mage });
+        check(!tank.Turn(2000), "a mage with Ice Block ready needs nobody");
+        mage.ai.lostControl = true;
+        check(tank.Turn(2000) && tank.Cast(PROTECTION, &mage.player), "a stunned one gets Hand of Protection");
     }
     {
         Actor paladin(14, ROLE_DAMAGE, { DIVINE_SHIELD, DIVINE_PROTECTION });
