@@ -445,6 +445,12 @@ class RunTest(SessionTest):
         self.assertIn("R1: no data 2 times in a row", report["error"])
         self.assertEqual(self.limit(), "60")
 
+    def test_a_server_that_takes_no_plan_is_an_error_and_no_attempt(self):
+        with patch.object(self.realm, "start", return_value="No such dungeon"):
+            report = self.scenarios(only=("R1",))
+        self.assertIn("no plan started", report["error"])
+        self.assertEqual((self.cases(report), report["ok"], self.limit()), ([], False, "60"))
+
     def test_a_plan_without_a_run_is_no_data_too(self):
         self.realm.plays = {"launch": 1}
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "no data"), ("R1", "pass")])
@@ -607,7 +613,7 @@ class CrashTest(SessionTest):
                 return
             begun[:] = begun or [self.clock.now]
             if self.clock.now - begun[0] >= after:
-                [out] = (self.root / "data/runs").iterdir()
+                out = max((self.root / "data/runs").iterdir())  # this session's, by its time
                 (out / "guard-void.json").write_text(json.dumps(void) if text is None else text, encoding="utf-8")
                 begun[0] = None
         self.clock.on_sleep = poll
@@ -644,6 +650,12 @@ class CrashTest(SessionTest):
         self.owner = [None, lambda: setattr(self, "running", False)]
         self.assertEqual(self.cases(self.stops_for_a_person("after R1")), [("R1", "pass")])
 
+    def test_a_hold_of_a_plan_that_is_over_excuses_no_end_between_two_runs(self):
+        """A plan that never became a run leaves no record, and is over all the same."""
+        self.realm.plays, self.owner = {"launch": 1}, [None, lambda: setattr(self, "running", False)]
+        self.guard(after=0)
+        self.assertEqual(self.cases(self.stops_for_a_person("after R1")), [("R1", "no data")])
+
     def test_a_world_that_goes_down_before_a_plan(self):
         real = self.realm.start
 
@@ -653,7 +665,12 @@ class CrashTest(SessionTest):
                 raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
             return real(text)
         with patch.object(self.realm, "start", start):
-            self.assertEqual(self.cases(self.stops_for_a_person("at R2")), [("R1", "pass")])
+            self.assertEqual(self.cases(self.stops_for_a_person("at R2", "forcibly closed")), [("R1", "pass")])
+            self.source, self.running = dict(source="def"), False
+            self.guard(after=0, text="{")
+            report = self.scenarios(only=("R1",), go_on="read")
+        self.assertIn("guard-void.json", report.get("void_error", "none"))
+        self.assertEqual([end["when"] for end in self.state(report)["world_ended"]], ["at R1"])
 
     def test_a_world_that_goes_down_as_the_limit_is_read_back(self):
         def poll():
@@ -715,8 +732,19 @@ class CrashTest(SessionTest):
         with patch.object(sets.world, "start", side_effect=died):
             report = self.scenarios(only=("R1",))
         self.assertIn("exited with code 1", report["error"])
-        self.assertEqual([bool(end.get("reason")) for end in self.state(report)["world_ended"]], [True])
-        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
+        self.assertEqual([(end["when"], bool(end.get("reason"))) for end in self.state(report)["world_ended"]],
+                         [("while it started for R1", True)])
+        starts = [self.start, died]  # the scenarios' world, and the one after them
+        with patch.object(sets.world, "start", side_effect=lambda layout, log: self.next_start(starts, layout)):
+            report = self.scenarios(only=("R1",))
+        self.assertEqual((self.cases(report), [end["when"] for end in self.state(report)["world_ended"]]),
+                         ([("R1", "pass")], ["while it started for read-back"]))
+
+    def next_start(self, starts, layout):
+        now = starts.pop(0)
+        if isinstance(now, Exception):
+            raise now
+        now(layout)
 
     def test_the_guards_word_may_come_a_moment_later(self):
         self.realm.plays = {"R1": ["crash"]}
@@ -725,6 +753,16 @@ class CrashTest(SessionTest):
         self.assertEqual(self.cases(report), [("R1", "no data"), ("R1", "pass")])
         self.assertIn("the guard held it: wow", report["attempts"][0]["detail"])
         self.assertFalse(report["attempts"][0]["crashed"])
+
+    def test_the_guards_word_after_the_runner_stopped_asks_for_no_reason(self):
+        self.realm.plays = {"R1": ["crash"]}
+        out = Path(self.scenarios(only=("R1",))["out"])
+        (out / "guard-void.json").write_text(json.dumps(dict(format=1, unreadable=[], void=[dict(
+            hold=1, instance="x", reason="wow", at="now", tries=[
+                dict(plan="tp-1", set="R1", seed=1, state="launched")])])), encoding="utf-8")
+        report = self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(report), [("R1", "pass")])
+        self.assertIn("held by the guard (wow)", patrolrez_run.text(report))
 
     def test_a_guard_file_nobody_can_read_is_its_own_error(self):
         self.realm.plays = {"R1": ["crash"]}
@@ -912,6 +950,9 @@ class EarlierTest(SessionTest):
         self.on(judge="c")
         self.realm.plays = {"R1": ["setup"]}
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "no data"), ("R1", "pass")])
+        self.on(judge="d")
+        self.realm.plays = {"R1": ["setup", "setup"]}
+        self.assertIn("R1: no data 2 times in a row", self.scenarios(only=("R1",)).get("error", "no error"))
 
     def test_two_without_data_count_over_what_else_changed(self):
         self.on()

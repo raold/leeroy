@@ -382,8 +382,7 @@ def _read_back(layout, out: Path, state: dict, sessions, report: dict, log) -> s
     _, record, fault, _ = _run(layout, out, state, sessions, READ_BACK, lambda plan, run: "its record is enough", log)
     if not world.running(layout):
         sessions.gone("under {}")
-    if not fault:
-        report["read_back"] = ((record or {}).get("watchdog") or {}).get("pauseGraceS")
+    report["read_back"] = ((record or {}).get("watchdog") or {}).get("pauseGraceS")
     if report["read_back"] != JUDGED_S:
         report["error"] = (f"the world after the scenarios was not shown to give its runs {JUDGED_S} s of pause: "
                            + (fault or f"the record says {report['read_back']}")
