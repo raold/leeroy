@@ -1,6 +1,8 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyGroupRezPolicy.h"
 #include "TestHarness.h"
+#include <fstream>
+#include <iterator>
 #include <string>
 using namespace Leeroy::Guild;
 namespace
@@ -424,4 +426,71 @@ LEEROY_TEST(GroupRez_NoRezBeginsWhereAMovingNpcArrivesFirst)
     d = Decide(Bot(), false, {lane}, later, 0);
     CHECK(d.step == GroupRezStep::Cast);
     CHECK_EQ(d.caster, 7u);
+}
+
+// A straight line on a map with a mesh, not into water, between these heights.
+GroupRezWay Line(float from, float to, float floor, float end)
+{
+    GroupRezWay way;
+    way.straight = way.mesh = true;
+    way.from = from; way.to = to; way.floor = floor; way.end = end;
+    return way;
+}
+
+// 2026-12-31: members sank through gaps in Blackrock's floor (z 191), some of them down to the terrain under the dungeon
+// (z -489). One who dies down there must not draw the rezzer after them.
+LEEROY_TEST(GroupRez_NobodyIsSentDownThroughTheFloorToABody)
+{
+    CHECK(!GroupRezMayWalk(Line(191.4f, 164.4f, -489.1f, 164.4f)));  // the body lies under the floor
+    CHECK(!GroupRezMayWalk(Line(191.4f, 164.4f, -489.1f, 191.4f)));  // its own height counts, wherever the line ends
+    CHECK(!GroupRezMayWalk(Line(191.4f, 191.4f, -489.1f, -489.1f))); // it lies over the gap: the line ends on the terrain
+    CHECK(GroupRezMayWalk(Line(164.4f, 176.4f, -489.1f, 176.4f)));   // up from under the floor
+    CHECK(GroupRezMayWalk(Line(10.0f, 7.0f, -489.1f, 7.0f)));        // a step down
+    CHECK(!GroupRezMayWalk(Line(10.0f, 6.9f, -489.1f, 6.9f)));
+    GroupRezWay under = Line(191.4f, 164.4f, -489.1f, -489.1f), way = under;
+    CHECK(!GroupRezMayWalk(way));
+    way = under; way.mesh = false;     // no mesh there: the Lich King's platform, the Eye of Eternity
+    CHECK(GroupRezMayWalk(way));
+    way = under; way.water = true;     // swimming down to a body
+    CHECK(GroupRezMayWalk(way));
+    way = under; way.straight = false; // the mesh leads down there: a ramp
+    CHECK(GroupRezMayWalk(way));
+    way = {}; way.none = true;
+    CHECK(!GroupRezMayWalk(way));
+}
+
+// The deck of Orgrim's Hammer has no mesh, but the tiles under its course are there, and it slopes 4.5 yards over 68.
+LEEROY_TEST(GroupRez_ALowerBodyOnAFloorWithoutAMeshIsWalkedTo)
+{
+    CHECK(GroupRezMayWalk(Line(37.7f, 33.2f, 33.2f, 33.2f)));
+    CHECK(GroupRezMayWalk(Line(37.7f, 33.2f, 33.9f, 33.9f)));  // the ground is looked for from above the body
+    CHECK(GroupRezMayWalk(Line(20.0f, 13.0f, 10.0f, 10.0f)));  // a body that hangs a little over the deck
+    CHECK(!GroupRezMayWalk(Line(20.0f, 13.0f, 9.9f, 9.9f)));   // higher up than that, nothing says it has a floor
+}
+
+// Both ways a rezzer is sent, to the body and to a spot to cast from, ask it.
+LEEROY_TEST(GroupRez_BothWaysAskWhetherTheyMayBeWalked)
+{
+    std::ifstream in(LEEROY_SOURCE "/Guild/GroupRezJob.cpp");
+    std::string const text{std::istreambuf_iterator<char>(in), {}};
+    auto const part = [&](std::string const& from, std::string const& to)
+    {
+        auto const at = text.find(from);
+        CHECK(at != std::string::npos);
+        return at == std::string::npos ? std::string() : text.substr(at, text.find(to, at) - at);
+    };
+    CHECK(part("std::optional<HazardPoint> CastSpot(", "\n}").find("if (!MayWalk(caster, path, spot.x, spot.y, spot.z))") != std::string::npos);
+    CHECK(part("bool Approach(", "\n}").find("if (!MayWalk(caster, path, body->GetPositionX(), body->GetPositionY(), body->GetPositionZ()))\n"
+        "                return false;") != std::string::npos);
+    std::string const asks = part("bool MayWalk(", "\n}");
+    CHECK(asks.find("way.none = path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT);") != std::string::npos);
+    CHECK(asks.find("way.straight = path.GetPathType() & PATHFIND_NOT_USING_PATH;") != std::string::npos);
+    CHECK(asks.find("way.mesh = MeshTile::IsAt(caster->GetMap(), x, y, z);") != std::string::npos);
+    CHECK(asks.find("way.water = (liquid.Status & MAP_LIQUID_STATUS_IN_CONTACT)\n"
+        "        && (liquid.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN));") != std::string::npos);
+    CHECK(asks.find("way.from = caster->GetPositionZ();") != std::string::npos);
+    CHECK(asks.find("way.to = z;") != std::string::npos);
+    CHECK(asks.find("way.floor = caster->GetMapHeight(x, y, z);") != std::string::npos);
+    CHECK(asks.find("way.end = path.GetPath().empty() ? z : path.GetPath().back().z;") != std::string::npos);
+    CHECK(asks.find("return GroupRezMayWalk(way);") != std::string::npos);
 }

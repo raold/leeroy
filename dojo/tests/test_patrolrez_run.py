@@ -16,8 +16,9 @@ from unittest.mock import patch
 
 import test_falls
 import test_patrolrez as lines_of
-from leeroy_dojo.realm import brc_diag, brc_rounds, cli, falls, patrolrez_run, sets, stim
+from leeroy_dojo.realm import cli, falls, patrolrez_run, sets
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import note_text, running_worlds
 
 KEY, IN_ENV = "DungeonClear.TestRun.PauseGraceS", "AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S"
 HOUR = 3600000
@@ -287,7 +288,7 @@ class SessionTest(unittest.TestCase):
                 (sets.world, "_require_mysql", lambda _: None), (sets.world, "_ports_free", lambda _: None),
                 (sets.world, "link_exe_configs", lambda *_, **__: None), (sets.world, "worldserver_args", lambda _: ["x"]),
                 (sets.world.fggame, "watch", lambda *_: None), (sets.mysql, "spawn_detached", self.spawn),
-                (sets.mysql, "port_listening", lambda _: self.running), (sets.mysql, "pid_alive", lambda _: self.running),
+                (sets.mysql, "port_listening", lambda _: self.running), (sets.mysql, "pid_alive", lambda *_: self.running),
                 (sets.world, "stop", self.stop), (sets.world, "ra", self.ra),
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
                 (sets.basis, "read", lambda _: (self.source, {})), (sets.basis, "rows", lambda _: {}),
@@ -1005,20 +1006,18 @@ class LimitTest(SessionTest):
         self.assertEqual((report["not_run"], report["ok"]), ([], False))
 
     def test_a_world_that_runs_already_is_refused_with_what_it_was_given(self):
+        """Every start of the scenarios is a new one, so this is the only way to a world they didn't start. The other
+        runners' tests ask them the same."""
         self.running = True
-        (self.layout.run_dir / "worldserver.settings.json").write_text(json.dumps({KEY: 300}), encoding="utf-8")
-        stimuli = SimpleNamespace(trace=False, gates=(), core_pins=(), label="made-up")
-        for runner, call in (("the scenarios", self.scenarios), ("the sets", lambda: sets.run(self.layout, sets.BRC)),
-                             ("the diagnosis", lambda: brc_diag.run(self.layout, log=lambda _: None)),
-                             ("the rounds", lambda: brc_rounds.run(self.layout, plan="r5", log=lambda _: None)),
-                             ("the stimuli", lambda: stim.run(self.layout, stimuli))):
-            with self.subTest(runner), patch.object(stim, "leeroy_refusal", return_value=None):
-                refusal = "it started"
-                try:
-                    call()
-                except Exception as error:
-                    refusal = str(error)
-                self.assertRegex(refusal, rf"stopped dedicated dojo realm.*{re.escape(KEY)} = 300")
+        for said in running_worlds(self.layout):
+            for more in ({}, dict(go_on="read")):
+                with self.subTest(said, **more), self.assertRaisesRegex(sets.world.WorldError, said):
+                    self.scenarios(**more)
+        (self.layout.run_dir / "worldserver.pid").write_text("4242", encoding="ascii")
+        (self.layout.run_dir / sets.world.GIVEN).write_text(note_text(4242, **{KEY: 300}), encoding="utf-8")
+        with self.assertRaisesRegex(sets.world.WorldError, rf"stopped.*was started with {re.escape(KEY)} = 300 in its env"):
+            self.scenarios()  # one of a runner that was killed
+        self.assertEqual((self.realm.grace, [*(self.root / "data").glob("runs/*")]), ([], []))
 
 
 class CutOffTest(SessionTest):

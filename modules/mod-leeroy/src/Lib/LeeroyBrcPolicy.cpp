@@ -47,6 +47,14 @@ bool RazMayMove(std::uint32_t from, std::uint32_t to, bool bossDone)
     return bossDone && to == from + 1 && to <= 2;
 }
 
+Spot ChainLanding(Spot romogg, Point place, float floor)
+{
+    float const furthestOff = 3.0f;
+    if (std::abs(floor - romogg.z) > furthestOff)
+        return romogg;
+    return { place.x, place.y, floor };
+}
+
 std::optional<std::size_t> BeamTarget(Point source, Point zealot, std::vector<Point> const& players)
 {
     float const dx = zealot.x - source.x;

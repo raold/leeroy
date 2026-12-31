@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from leeroy_dojo.realm import brc, brc_stim, stim
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 from test_tott_stim import stage_world
 
 INSTANCE = 41
@@ -254,8 +255,9 @@ class RunTest(RunHarness):
 
     def test_refused_on_a_running_world_or_without_the_offline_build(self):
         self.running = True
-        with self.assertRaises(brc_stim.world.WorldError):
-            brc_stim.run(self.layout, log=lambda _: None)
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(brc_stim.world.WorldError, refusal):
+                brc_stim.run(self.layout, log=lambda _: None)
         self.running = False
         (Path(self.layout.roots["build"]) / "dojo-configure.json").write_text("{}", encoding="utf-8")
         with self.assertRaises(LayoutError):

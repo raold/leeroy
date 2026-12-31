@@ -11,7 +11,7 @@ from pathlib import Path
 from leeroy_dojo.realm import gates, tott
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_lines.jsonl"
-# Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
+# Counts that show a bar's own count could have counted (gate rule H).
 EXPOSURE = {"before_ulthok_samples": "count", "corruptions_before_max": "count", "stall_samples": "count"}
 TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FIGHT),
         "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", {**tott.MECH, **EXPOSURE}),
@@ -21,10 +21,7 @@ TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FI
         "end": ("dojo_tott_end", {"instance": "count", "pull": "count", "boss": "boss",
                                   "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count",
                                   "boss_pct": "rate|na", "alive": "count|na"}),
-        # A member without Tidal Surge at the last reading before Ozumat's blow. The judge does not read it yet.
-        "surge": ("dojo_tott_surge", {"pull": "count1", "lacking": "count1", "player": "count", "spirit": "flag",
-                                      "died_ms": "count|na", "raised_ms": "count|na", "renewed_ms": "count|na",
-                                      "blow_ms": "count|na"}),
+        "surge": (tott.SURGE_TAG, tott.SURGE),
         # A mob's fight with the party, for reading a short try: no judge reads it either.
         "trash": ("dojo_tott_trash", {"instance": "count", "event": ("join", "died", "left"), "entry": "count",
                                       "spawn": "count", "ms": "count"}),
