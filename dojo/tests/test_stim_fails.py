@@ -528,18 +528,19 @@ class StimFailsTest(Fixture):
                     short = self.put(10, "short", pulls={stimulus: lines[:i] + lines[i + 1:]})
                     boss = re.search(r"boss=(\w+)", line)
                     why = f"{boss[1]}'s pull has no end line" if boss else "its instance's log was not read"
-                    self.starts_nothing(rf"{short}.* {gate[stimulus]} \({stimulus}: {why}\); all stimuli run again "
-                                        "before the Test sets start$")
+                    self.starts_nothing(rf"{short} .* {gate[stimulus]} \(([^)]*; )?{stimulus}: {why}(; [^)]*)?\); all "
+                                        "stimuli run again before the Test sets start$")
                     self.put(11, "again")
                     self.assertTrue(self.run_sets()["ok"])
 
     def test_the_refusal_asks_what_the_judge_asks(self):
-        """By the same function, of every table: what it finds is refused with its very words, and read by the judge."""
+        """By the same function: what it finds is refused in its very words, and the judge reads the same."""
         said = "a word that only this test has"
         self.table = dataclasses.replace(self.table, judge=brc.judge, specs=sets.BRC.specs)
         self.put(10, "sound")
         with patch.object(gates, "_no_ends", return_value=[said]):
-            self.starts_nothing(rf"G8 \(wipe: {said}; restart-prep: {said}; restart: {said}\); ")
+            self.starts_nothing(rf"needs: G8 \(wipe: {said}; restart-prep: {said}; restart: {said}\), "
+                                rf"G9 \(quickkill: {said}\), C8 \(puppy: {said}\); all stimuli run again ")
         out = self.run_sets()["out"]
         with patch.object(gates, "_no_ends", return_value=[said]):
             verdict, detail = self.verdicts(self.rejudged(out))["G8"]
@@ -582,7 +583,7 @@ class StimFailsTest(Fixture):
                 self.table = dataclasses.replace(self.table, judge=brc.judge, specs=sets.BRC.specs)
                 self.live = [None, "owner online"]
                 if held:
-                    self.hold(1)
+                    self.hold("tp-1+")
                 report = self.run_sets()
                 self.assertEqual((len(self.state_of(report)["runs"]), len(self.state_of(report).get("voids", []))),
                                  (0, 1) if held else (1, 0))
@@ -594,7 +595,7 @@ class StimFailsTest(Fixture):
                 self.assertEqual(self.verdicts(self.rejudged(report["out"]))["G8"][0], "no data")
 
     def test_sets_that_began_no_run_wait_for_the_stimuli_and_are_judged_with_the_last_ones(self):
-        """A run that paused before its first boot, whose report an early judgment had kept."""
+        """A run that paused before its first boot, whatever stimuli it had then: only a judgment keeps their report."""
         for first in (None, "sound"):
             with self.subTest(first=first):
                 self.setUp()

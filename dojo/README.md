@@ -1781,23 +1781,24 @@ keeps it in the report's `instances` by the stimulus's token:
 - **`pulls`**: the instance's first line and the `dojo_<key>_end` line of each boss pull. Each table names the bosses
   that a stimulus pulls, those killed on the way too, and a boss twice where it pulls him twice. A gate judged from a
   stimulus passes only with an end line for each of them, whatever its `result`: a pull of under a second may end as
-  `lost`. Without one the observer missed a pull, and that gate has no data (PM, 2026-12-31). So has the gate of a
-  stimulus whose log can't be read (`unread` says why: no `Server.log`, no instance in the facts, one that two stimuli
-  of a boot name, or lines that are no whole span), one that pulls no boss included. It is never a fail or an error of
-  the run, it hides no fail, and it takes no other gate's reading away. The observers count a pull that began before
-  their first reading since #833 and #834, so an older build's stimuli have no data here, as has a report from before
-  this reading. The Stonecore's observer writes no such line, and its gates ask for none. Blackrock's wipe is asked for
-  only one end of its two. Its first pull can't be seen for sure: the fixture dies as soon as Obsidius has engaged, 11
-  to 39 ms in the six recorded runs, and the observer reads once a second. The end that has to be there is that of the
-  second pull, which is played out: Obsidius's last one there, with `result=lost`, which only the pull that the party
-  leaves in gets. The first pull's may be missing, unless the numbers of the pulls say that it was seen, and every end
-  line there has to be whole.
+  `lost`. Without one the observer missed a pull, and that gate has no data; before the build's sets have begun, none
+  of them starts ("The stimuli" of the sets; PM, 2026-12-31). So has the gate of a stimulus whose log can't be read
+  (`unread` says why: no `Server.log`, no instance in the facts, one that two stimuli of a boot name, or lines that are
+  no whole span), one that pulls no boss included. It is never a fail or an error of the run, it hides no fail, and it
+  takes no other gate's reading away. The observers count a pull that began before their first reading since #833 and
+  #834, so an older build's stimuli have no data here, as has a report from before this reading. The Stonecore's
+  observer writes no such line, and its gates ask for none. Blackrock's wipe is asked for only one end of its two. Its
+  first pull can't be seen for sure: the fixture dies as soon as Obsidius has engaged, 11 to 39 ms in the six recorded
+  runs, and the observer reads once a second. The end that has to be there is that of the second pull, which is played
+  out: Obsidius's last one there, with `result=lost`, which only the pull that the party leaves in gets. The first
+  pull's may be missing, unless the numbers of the pulls say that it was seen, and every end line there has to be whole.
 - **`shows`**: the whole lines that show a count above 0 (rule H): the mech line that closes the instance, Blackrock's
   Rom'ogg lines and the Jade Serpent's and the Stonecore's hit lines. When the sets are judged, they show that a counter
   counts, as a line of the sets would, but only from the stimulus run that the sets are judged with, on the very same
-  `source`, and never from a void stimulus. They are never read as a run, a kill or a clear. The report's `shown_by`
-  names the stimulus and the line. This is the one place where "never above 0 in this build" turns into a pass without
-  another run; a count that is 0 there too stays `no data`.
+  `source`, and never from a void stimulus. They are never read as a run, a kill or a clear. A line of the stimulus's
+  own or of its `pulls` shows one too, but only as a whole line: one glued to the line before it shows nothing. The
+  report's `shown_by` names the stimulus and the line. This is the one place where "never above 0 in this build" turns
+  into a pass without another run; a count that is 0 there too stays `no data`.
 
 A setup that could not measure its bar ends in a failure and no line, so the judge reads no data, never a fail or a
 pass: `DojoBrcStim`'s `PullFailure`, `ReturnFailure`, `HomeFailure`, `PuppyPullFailure` and `KillFailure` make those
@@ -3086,7 +3087,14 @@ included, and the runner holds the realm between runs:
     machine's guard takes it for the end of the run. If `progress.json` is there but can't be read, and no report tells
     more, nobody knows the run's build either, so it holds the sets of every build until a person clears the run. A run
     from before 2026-12-24 has none and holds nothing by that.
-  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it.
+  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it. But the sets
+    don't begin over a line that is missing from a stimulus's own instance, its first one or the end of a boss pull, if
+    a gate would pass with it (PM, 2026-12-31): the refusal names the stimulus, the gate and what is missing, and all
+    stimuli run again before the sets. So it is with a report from before those lines were read, and the refusal says
+    so. The judge's own reading decides (`gates.ended`). Once a run of the build's sets was launched, one that the guard
+    held too, nothing is refused for it, for no stimulus runs after that (gate rule F): a resume goes on, `--judge`
+    judges, and the gate has no data. Another folder's `--seeds` run doesn't count for that, since it releases nothing.
+    A gate without data for another reason, or a count that is 0 in the stimuli, holds nothing here.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A

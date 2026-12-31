@@ -1123,7 +1123,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
-    most = g.seen(a + b, stimuli, lambda line: _mech([line]), map(shows, named))
+    most = g.seen(a + b, stimuli, shows, named)
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),

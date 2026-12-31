@@ -428,7 +428,10 @@ def _c9_s9(stimuli: dict) -> Gate:
     rows, why = _stim(stimuli, "azil-evade")
     ok, detail = _each(rows, why, lambda r: r["fixture_alive"] == 1 and (r["evades"] or 0) >= 1,
                        "S9: an evade counted as the fixture leaves her fight alive")
-    return g.gate("C9-S9", [(ok or None, detail)])
+    parts = [(ok or None, detail)]
+    if not all(g.whole_line(line, STIM_TAG) for line in stimuli.get("azil-evade", []) if STIM_TAG in line):
+        parts.append((None, "a line of S9 is not whole"))
+    return g.gate("C9-S9", parts)
 
 
 def _c9_s8(stimuli: dict) -> Gate:
@@ -922,15 +925,14 @@ INSTANCE = g.Instance(tags=(OPEN_TAG, MECH_TAG), shows=shows)  # its observer wr
 
 def _seen(runs: list[_Parsed], stimuli: dict, named=()) -> dict[str, float]:
     """The most that this build's lines show of each count (gate rule H): a mech line's own, and 1 for a hit line of the
-    very spell or for S9's evade; and what each of `named` shows, lines of the stimuli's instances. The tank's own Sand
-    Blast or Ground Slam shows its non-tank count once a line of another role shows that roles are told apart."""
-    most = g.seen(runs, stimuli, lambda line: _mech([line]), map(shows, named))
+    very spell or for S9's evade; and what each of `named` shows, lines of the stimuli's instances. A stimulus's line
+    has to be whole. The tank's own Sand Blast or Ground Slam shows its non-tank count once a line of another role shows
+    that roles are told apart."""
+    most = g.seen(runs, stimuli, shows, named)
     hits = [h for p in runs if "hit" not in p.bad for h in p.hits]
-    for line in (x for lines in stimuli.values() for x in lines):
-        try:
+    for line in (x for lines in stimuli.values() for x in lines if g.whole_line(x, HIT_TAG)):
+        with contextlib.suppress(Malformed):
             hits += _rows([line], HIT_TAG, HIT)
-        except Malformed:
-            continue
     roles = any(h["role"] != "tank" for h in hits)
     for h in hits:
         if h["spell"] in HIT_COUNTS and (roles or h["spell"] not in NON_TANKS):

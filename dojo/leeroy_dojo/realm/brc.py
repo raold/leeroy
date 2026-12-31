@@ -82,14 +82,14 @@ beside them only the trash's flat amounts and deaths outside of any pull (gates.
 ten is read so, beside nine whose lines show Rom'ogg and the end of each of his pulls; else it is unread.
 
 The count behind a bar that wants a 0 has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail
-stays one. In the build, in any line of either set, of a stimulus or of a run that a person named (`named`: the control
-runs of brc_control.py, or the rounds), above 0 once: skull_hits, zealots_evolved and mind_controlled (G7),
-zealot_unbeamed_s_max (G7's zealots and C4's 15 s), stall_samples (C1). In the run itself, or it is unread for that
-part: RAZ_NEAR_S of raz_near_samples (C1), a return longer than 0 s beside a leave (C4), and no line that tells of a
-Skullcracker's hit beside skull_hits=0 (G7). Where dungeon-clear's own record says that a run ended in a stall, that run
-needs stall_samples above 0, or C1 has no data: the reading missed one. Lines that say the same have to agree, or G5 has
-no data (gates.ends): the wipe lines and the fight lines' wipes, the engages and the ends, the members missing at a kill
-and its deaths, and a pull in which the whole group died with an end of it.
+stays one. In the build, in any line of either set, or in any whole one of a stimulus or of a run that a person named
+(`named`: the control runs of brc_control.py, or the rounds), above 0 once: skull_hits, zealots_evolved and
+mind_controlled (G7), zealot_unbeamed_s_max (G7's zealots and C4's 15 s), stall_samples (C1). In the run itself, or it
+is unread for that part: RAZ_NEAR_S of raz_near_samples (C1), a return longer than 0 s beside a leave (C4), and no line
+that tells of a Skullcracker's hit beside skull_hits=0 (G7). Where dungeon-clear's own record says that a run ended in a
+stall, that run needs stall_samples above 0, or C1 has no data: the reading missed one. Lines that say the same have to
+agree, or G5 has no data (gates.ends): the wipe lines and the fight lines' wipes, the engages and the ends, the members
+missing at a kill and its deaths, and a pull in which the whole group died with an end of it.
 
 flicker_max_10s is the one named exception (PM, 2026-12-31): no setting makes a plan change between Go and Stuck. In its
 place C5 needs plans heard from both bosses in READ_82 runs, and one whole dojo_brc_romogg line of the build with run_bots
@@ -785,7 +785,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     a = [_Parsed.of(r) for r in set_82]
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
     b = [_Parsed.of(r) for r in set_80]
-    most = g.seen(a + b, stimuli, lambda line: _mech([line]), map(shows, named))
+    most = g.seen(a + b, stimuli, shows, named)
     told = told_apart(line for lines in (*(p.run.lines for p in a + b), *stimuli.values(), named) for line in lines)
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),

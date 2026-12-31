@@ -24,7 +24,7 @@ import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, ClassVar
 
 FIELD = re.compile(r"(\w+)=(\S*)")
 COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
@@ -83,6 +83,7 @@ class Gate:
     name: str
     verdict: str  # one of VERDICTS; partial: every gate of a --seeds run (sets.py), never judged
     detail: str
+    lacks: ClassVar[tuple[str, ...]] = ()  # what its stimuli's instances lack, where that took its pass away (ended)
 
 
 def raw(lines, tag: str) -> list[dict[str, str]]:
@@ -395,18 +396,13 @@ def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
 
 
-def seen(runs: list, stimuli: dict, read, named=()) -> dict[str, float]:
-    """The most that each count of the mech line read in this build: in the sets' runs, in any whole line of it that a
-    stimulus reported, and in `named`, the counts that each line of a stimulus's instance shows, or of a run that a
-    person named (`realm sets --shown-by`). `read(line)`: its counts, or Malformed."""
-    rows = [*(p.mech for p in runs if "mech" not in p.bad), *named]
-    for line in (x for lines in stimuli.values() for x in lines):
-        try:
-            rows.append(read(line))
-        except Malformed:
-            continue
+def seen(runs: list, stimuli: dict, shows, named=()) -> dict[str, float]:
+    """The most that each count of the mech line read in this build: in the sets' runs, and in what `shows` takes from
+    each whole line of the stimuli and of `named`, the lines of a stimulus's instance or of a run that a person named
+    (`realm sets --shown-by`)."""
     most: dict[str, float] = {}
-    for row in rows:
+    for row in (*(p.mech for p in runs if "mech" not in p.bad),
+                *(shows(line) for lines in (*stimuli.values(), named) for line in lines)):
         for name, value in row.items():
             most[name] = max(most.get(name, 0), value or 0)
     return most
@@ -776,13 +772,17 @@ def ended(bars: list[Gate], stimuli: dict, own: Instance) -> list[Gate]:
     with the first line of each instance of its stimuli, which says that the log was read, and an end line of each pull
     there, a boss killed on the way included. Without them the gate has no data. It never fails for it, and how a pull
     ended is not judged: one of under a second may end as lost (A31). Only where an earlier pull of the boss may go
-    unseen does an end have to say whose it is (_left)."""
+    unseen does an end have to say whose it is (_left). What took a pass away stands in the gate's `lacks` too: no set
+    starts over it (sets.py)."""
     out = []
     for bar in bars:
         lacks = [f"{name}: {why}" for name in own.reads.get(bar.name, ()) if bar.verdict == "pass"
                  for why in (*_no_ends(stimuli.get(name) or [], own, own.engaged[name]),
                              *_left(stimuli.get(name) or [], own, own.left.get(name)))]
-        out.append(Gate(bar.name, "no data", "; ".join([bar.detail, *lacks])) if lacks else bar)
+        if lacks:
+            bar = Gate(bar.name, "no data", "; ".join([bar.detail, *lacks]))
+            bar.lacks = tuple(lacks)
+        out.append(bar)
     return out
 
 
