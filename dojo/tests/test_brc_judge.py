@@ -746,6 +746,12 @@ class FloorsTest(unittest.TestCase):
                 runs = mixed({"extra": [line]}, 1)
                 runs[1:4] = [run(mech={"skull_hits": 1}) for _ in range(3)]
                 self.assertEqual(verdict("G7", set_82=runs), "fail")
+                # A run that isn't clean anyway stays so: the hit makes no unread run of it that could still pass.
+                for other in ({"mech": {"skull_casts": 0}}, {"skip": ("romogg",)}):
+                    runs = mixed({"extra": [line], **other}, 2)
+                    runs[2] = run(mech={"skull_hits": 1})
+                    got = gates(runs)["G7"]
+                    self.assertEqual(got.verdict, "fail", got.detail)
         for line in (landed.format(0, 0), dead.format("melee blow_dmg=818 overkill=73 taken5=39982/melee=6724"),
                      *round_zero_end(2, "kill", hits=0)[1:]):
             with self.subTest(line=line):
