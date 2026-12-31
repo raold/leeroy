@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import re
+import shutil
 import tempfile
 import time
 import unittest
@@ -58,7 +59,8 @@ class FakeRealm:
     """dungeon-clear and mod-dojo over RA. `plays[case]` says what each attempt at it does, "pass" once they run out:
     fail (a contact before the raise), setup (the case can't be set up), gaveup (the party wipes), gone (it leaves
     and dungeon-clear ends the run), unknown (an end nobody knows), crash (the world goes down under the run),
-    diestop (it goes down at the runner's stop), after (it goes down once the record is written), norecord, refused
+    diestop (it goes down at the runner's stop), after (it goes down once the record is written), norecord, nofail (a
+    fail without a record), noend (a fail whose plan never writes its END), refused
     (the command's answer), text (it answers something else) and launch (the plan ends without a run). A world's first
     plan is the read-back: `plays["read-back"]` says launch, norecord, after or diestop of it. `lost` start
     commands get no answer, although they are carried out; `deaf` ones, by their number, are not even that. A case
@@ -204,7 +206,7 @@ class FakeRealm:
             made, dc = lines_of.Case("H", dead=lines_of.SHAMAN), [lines_of.dc(1000, HELD)]
         else:
             made, dc = lines_of.Case(case), []
-        if play == "fail":
+        if play in ("fail", "nofail", "noend"):
             dc = [*dc, lines_of.contact(5000)]
         if ended:
             made, dc, once = lines_of.Case(case, up=None, seconds=90, end=("done", "party_gone"),
@@ -243,12 +245,12 @@ class FakeRealm:
 
     def end(self, plan, **fields):
         p = self.plans[plan]
-        p["over"] = p["ending"] = True
+        p["over"], p["ending"] = True, p["play"] != "noend"
         found = lines_of.record(planId=plan, runId=f"tr-{plan}", instanceId=p["instance"], compSeed=p["seed"], level=82,
                                 gearIlvl=245, gearQuality=4, regroups=p.get("regroups") or [],
                                 settings=dict(restManaPct=65, restHealthPct=0, smartRest=False),
                                 watchdog=dict(pauseGraceS=self.said or self.grace[-1]), **fields)
-        if p["play"] != "norecord":
+        if p["play"] not in ("norecord", "nofail"):
             with (self.test.runtime / "dc_testruns.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(found) + "\n")
 
@@ -997,6 +999,139 @@ class LimitTest(SessionTest):
                 self.assertRegex(refusal, rf"stopped dedicated dojo realm.*{re.escape(KEY)} = 300")
 
 
+class CutOffTest(SessionTest):
+    """#828's review, I-1: what an attempt's logs show broken counts, whatever ended the attempt."""
+
+    def tearDown(self):
+        self.clock.on_sleep = self.realm.tick
+
+    def once_he_was_met(self, then):
+        """Do `then` at the first poll after R1's lines are there."""
+        done = []
+
+        def poll():
+            self.realm.tick()
+            log = self.logs / "Server.log"
+            if not done and log.exists() and re.search(r"case=R1 .*state=done", log.read_text(encoding="utf-8")):
+                done.append(True)
+                then()
+        self.clock.on_sleep = poll
+
+    def raises(self, error):
+        def then():
+            raise error
+        return then
+
+    def cut_off(self, play, how):
+        """A session whose attempt at R1 ends without a result; its report, or None if its runner was killed."""
+        self.realm.plays, before = {"R1": [play]}, self.root / "before"
+        if how == "Ctrl+C":
+            self.once_he_was_met(self.raises(KeyboardInterrupt()))
+            with self.assertRaises(KeyboardInterrupt):
+                self.scenarios(only=("R1",))
+        elif how == "killed":  # the files as they stood then, with the runner's `finally` never run
+            self.once_he_was_met(lambda: [shutil.copytree(self.root / name, before / name) for name in (
+                "data", "logs", "runtime")])
+            self.scenarios(only=("R1",))
+            for name in ("data", "logs", "runtime"):
+                shutil.rmtree(self.root / name)
+                shutil.copytree(before / name, self.root / name)
+            return None
+        else:
+            self.once_he_was_met({"RA": self.raises(ConnectionResetError(10054, "forcibly closed")),
+                                  "a line": lambda: self.log("Server.log", "dojo_patrolrez_step instance=2 case=R1 unix"),
+                                  "no END": lambda: None}[how])
+            self.scenarios(only=("R1",))
+        [report] = (self.root / "data/runs").glob("*/patrolrez-report.json")
+        return json.loads(report.read_text(encoding="utf-8"))
+
+    def test_a_contact_in_its_logs_is_a_fail_for_good(self):
+        for how in ("Ctrl+C", "RA", "no END", "killed"):
+            with self.subTest(how):
+                self.setUp()
+                report = self.cut_off("noend" if how == "no END" else "fail", how)
+                if report is not None:
+                    self.assertEqual((self.cases(report), report["cases"].get("R1", {}).get("verdict"), report["ok"]),
+                                     ([("R1", "fail")], "fail", False))
+                    self.assertIn("contact with him after 5.0 s", report["attempts"][0]["detail"])
+                self.clock.on_sleep = self.realm.tick
+                again = self.scenarios(only=("R1", "R2"), go_on="its runner was killed" if report is None else None)
+                self.assertEqual((self.cases(again), again["cases"].get("R1", {}).get("verdict")), ([("R2", "pass")], "fail"))
+                self.assertIn("contact with him after 5.0 s", patrolrez_run.text(again))
+
+    def test_without_one_it_is_no_data_and_runs_again(self):
+        for how in ("Ctrl+C", "RA", "killed"):
+            with self.subTest(how):
+                self.setUp()
+                report = self.cut_off("pass", how)
+                if report is not None:
+                    self.assertEqual(self.cases(report), [("R1", "no data")])
+                self.clock.on_sleep = self.realm.tick
+                again = self.scenarios(only=("R1",), go_on="its runner was killed" if report is None else None)
+                self.assertEqual(self.cases(again), [("R1", "pass")])
+                self.assertIn("cut off before its result", patrolrez_run.text(again))
+
+    def test_a_line_the_hook_cannot_read_goes_to_a_person_and_hides_no_contact(self):
+        for play, verdict in (("fail", "fail"), ("pass", "no data")):
+            with self.subTest(play):
+                self.setUp()
+                report = self.cut_off(play, "a line")
+                self.assertEqual(self.cases(report), [("R1", verdict)])
+                self.clock.on_sleep = self.realm.tick
+                with self.assertRaisesRegex(LayoutError, "R1: a person looks at it first: .*--go-on"):
+                    self.scenarios(only=("R1",))
+
+    def test_a_run_without_a_record_is_read_from_its_logs(self):
+        self.realm.plays = {"R1": ["nofail"]}
+        report = self.scenarios(only=("R1", "R2"))
+        self.assertEqual(self.cases(report), [("R1", "fail")])
+        self.assertIn("R1: a person looks at it first", report.get("error", "no error"))
+        self.assertIn("contact with him after 5.0 s", report["attempts"][0]["detail"])
+
+    def test_logs_that_are_missing_go_to_a_person_who_is_told_which(self):
+        for name in ("Server.log", "DungeonClear.log"):
+            for how, spoil in (("gone", Path.unlink), ("empty", lambda path: path.write_text("", encoding="utf-8"))):
+                with self.subTest(name, how=how):
+                    self.setUp()
+                    report = self.cut_off("fail", "Ctrl+C")
+                    self.clock.on_sleep = self.realm.tick
+                    spoil(Path(report["out"]) / "s1" / name)
+                    refusal = "it started"
+                    try:
+                        self.scenarios(only=("R1",))
+                    except LayoutError as error:
+                        refusal = str(error)
+                    self.assertRegex(refusal, rf"{Path(report['out']).name}.*s1/{re.escape(name)}.*--go-on")
+                    self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="the disk was full")), [("R1", "pass")])
+
+    def test_a_session_that_kept_no_logs_says_so_itself(self):
+        def lost(*_):
+            raise OSError("the disk is full")
+        with patch.object(sets.offline, "retain_runtime_logs", side_effect=lost):
+            report = self.cut_off("fail", "RA")
+        self.assertRegex(report.get("error", "no error"), "s1/DungeonClear.log|s1/Server.log")
+        self.assertRegex(self.root and json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))[
+            "stopped"] or "nothing", "s1/")
+
+    def test_of_a_killed_runner_s_held_attempt_what_broke_before_the_hold_counts(self):
+        """The guard ends the runner before it shuts the world down."""
+        for held_s, verdict in ((6, "fail"), (4, "no data")):
+            with self.subTest(held_s):
+                self.setUp()
+                self.cut_off("fail", "killed")
+                self.clock.on_sleep = self.realm.tick
+                [out] = (self.root / "data/runs").iterdir()
+                at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((lines_of.DIED + 2 * HOUR) / 1000 + held_s))
+                (out / "guard-void.json").write_text(json.dumps(dict(format=1, unreadable=[], void=[dict(
+                    hold=1, instance="x", reason="wow", at=at, tries=[
+                        dict(plan="tp-2", set="R1", seed=1, state="launched")])])), encoding="utf-8")
+                report = self.scenarios(only=("R1",), go_on="the owner played")
+                [before] = [a for a in report["earlier"][0]["attempts"] if a["case"] == "R1"]
+                self.assertEqual((before["verdict"], before["held"]), (verdict, True), before)
+                self.assertIn("contact with him after 5.0 s", before["detail"])
+                self.assertEqual(self.cases(report), [] if verdict == "fail" else [("R1", "pass")])
+
+
 class EarlierTest(SessionTest):
     def test_what_is_settled_on_this_build_never_runs_again(self):
         self.realm.plays = {"R1": ["fail"]}
@@ -1090,6 +1225,89 @@ class EarlierTest(SessionTest):
         self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
         self.source = built("ghi")  # and once it is read, it is
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
+
+    def test_a_word_for_another_build_clears_no_stop_of_this_one(self):
+        """Review round 2, minor 3. Break M18: the next start knows of a stop."""
+        self.realm.plays = {"R1": ["setup", "setup"]}
+        self.scenarios(only=("R1",))
+        for go_on in (None, "another build's own reason"):
+            self.source = built("def" if go_on is None else "ghi")
+            self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on=go_on)), [("R1", "pass")])
+            self.source = built("abc")
+            with self.assertRaisesRegex(LayoutError, "R1: no data 2 times in a row.*--go-on"):
+                self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
+        self.assertEqual(self.cases(self.scenarios(only=("R2",))), [("R2", "pass")])
+
+    def test_nothing_else_changed_is_the_sets_own_word(self):
+        """Review round 2, minor 6: a source from before the judge had a commit of its own is the build's."""
+        self.on(judge="a" * 40)
+        self.scenarios(only=("R1",))
+        del self.source["judge"]
+        report = self.scenarios(only=("R1", "R2"))
+        self.assertEqual((self.cases(report), [folder["same"] for folder in report["earlier"]]), ([("R2", "pass")], [True]))
+        del self.source["rows_sha256"]  # nobody knows its rows
+        self.scenarios(only=("R3",))
+        self.assertEqual(self.cases(self.scenarios(only=("R3",))), [("R3", "pass")])
+
+    def test_a_state_that_does_not_say_what_it_must_stops_the_start(self):
+        """Review round 2, minor 2: it is neither another build's nor one in which nothing happened."""
+        self.realm.plays = {"R1": ["fail"]}
+        out = Path(self.scenarios(only=("control", "R1"))["out"])
+        good = json.loads((out / "state.json").read_text(encoding="utf-8"))
+
+        def change(state, path, value):
+            *way, last = path
+            for step in way:
+                state = state[step]
+            if value is KeyError:
+                del state[last]
+            else:
+                state[last] = value
+        # runs: the read-back, the control, R1
+        for field, path, values in (
+                ("kind", ("kind",), (None, "x", 3, KeyError)), ("source", ("source",), (None, "x", {}, KeyError)),
+                ("source", ("source", "revisions"), (None, {}, "x", KeyError)),
+                ("source", ("source", "revisions", "source"), (None, "", 3)),
+                ("stopped", ("stopped",), ("", 3, KeyError)), ("go_on", ("go_on",), ("", 3, KeyError)),
+                ("runs", ("runs",), (None, {}, KeyError)), ("sessions", ("sessions",), (None, "x", KeyError)),
+                ("inflight", ("inflight",), ("x", {}, KeyError)), ("runs", ("runs", 2), (None, "x", {})),
+                ("set", ("runs", 2, "set"), (None, "R9", ["R1"], KeyError)), ("plan", ("runs", 2, "plan"), (None, "", KeyError)),
+                ("session", ("runs", 2, "session"), (None, "s9", KeyError)), ("run", ("runs", 2, "run"), ("", 3, KeyError)),
+                ("result", ("runs", 2, "result"), (None, "fail", {})),
+                ("verdict", ("runs", 2, "result", "verdict"), (None, "failed", ["fail"], KeyError)),
+                ("broke", ("runs", 2, "result", "broke"), (None, [3], KeyError)),
+                ("ask", ("runs", 2, "result", "ask"), (None, KeyError)),
+                ("world_ended", ("world_ended",), (None, "x", [None], [{}], [dict(
+                    when="at R1", at="now", log="x", plan=None, session="s1", reason=None)]))):
+            for value in values:
+                with self.subTest(".".join(map(str, path)), value=value):
+                    state = json.loads(json.dumps(good))
+                    change(state, path, value)
+                    (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                    refusal = "it started"
+                    try:
+                        self.scenarios(only=("R1",), go_on="read")
+                    except LayoutError as error:
+                        refusal = str(error)
+                    self.assertRegex(refusal, rf"{out.name}.*\b{field}\b")
+                    for folder in (self.root / "data/runs").iterdir():
+                        if folder != out:
+                            shutil.rmtree(folder)
+
+    def test_a_folder_without_a_state_is_named_with_what_it_holds(self):
+        """Review round 2, minor 9: a runner that died before its first word."""
+        folder = self.root / "data/runs/20231114_120000-patrolrez-0badf00d"
+        for name in (None, "s1", "Server.log"):
+            with self.subTest(name):
+                folder.mkdir(exist_ok=True)
+                if name:
+                    (folder / name).mkdir()
+                with self.assertRaisesRegex(LayoutError, rf"{folder.name} has no state.json.*{name or 'nothing'}.*--go-on"):
+                    self.scenarios(only=("R1",))
+        self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="its runner was killed at once")), [("R1", "pass")])
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(self.cases(self.scenarios(only=("R2",))), [("R2", "pass")])
 
     def test_two_without_data_in_a_row_count_over_the_sessions(self):
         """Review I-9, back to the last --go-on."""
