@@ -1,7 +1,7 @@
 // Patch 0121: no move takes a bot down through the floor. MoveTo with its search and its door, Move, MoveAway, "flee",
-// the way to a place in the formation, Karathress' drop to the ground and the engine's DoNextAction come from the
-// applied module; the bot, the map with its holes, the core's path generator, the queue and the clock are game
-// boundaries.
+// the way to a place in the formation, Karathress' drop to the ground, the engine's DoNextAction and MeshTile::IsAt come
+// from the applied module; the bot, the map with its holes and its mesh, the core's path generator, the queue and the
+// clock are game boundaries.
 //
 // 2026-12-31, Rom'ogg, seed 37: a damage dealer stepped back from an enemy, 5yd, to a spot over a gap in the floor. The
 // core's collision check called it valid and gave it the height of the terrain 680yd below, so there was nothing left
@@ -18,6 +18,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "NoFloorMesh.h"
 
 using std::abs;
 using uint8 = std::uint8_t;
@@ -98,11 +100,10 @@ std::function<bool(float, float)> hole;      // no floor and no mesh
 std::function<bool(float, float)> platform;  // a floor without the mesh, at platformZ: a lift, a ship's deck
 float platformZ = 0.0f;
 bool inWater = false;  // the bottom of every hole
-bool mapHasMesh = true;
 int pathsBuilt = 0;
 
 struct Player;
-struct Map
+struct Map : MeshedMap
 {
     bool CheckCollisionAndGetValidCoords(Player const*, float, float, float, float& x, float& y, float& z,
                                          bool = true) const
@@ -112,10 +113,6 @@ struct Map
         return true;
     }
     bool IsInWater(uint32, float, float, float z, float) const { return inWater && z < FLOOR - 10.0f; }
-};
-struct DisableMgr
-{
-    static bool IsPathfindingEnabled(Map const*) { return mapHasMesh; }
 };
 
 struct Vehicle;
@@ -207,10 +204,10 @@ public:
     PathType GetPathType() const { return _type; }
 
 private:
-    // The core looks for the mesh up to 50yd above and below a point.
+    // The core looks for the mesh up to 50yd above and below a point, and for nothing where a tile is missing.
     static bool Meshed(float x, float y, float z)
     {
-        return !hole(x, y) && !platform(x, y) && std::fabs(z - FLOOR) <= 50.0f;
+        return HasTile(x, y) && !hole(x, y) && !platform(x, y) && std::fabs(z - FLOOR) <= 50.0f;
     }
     Player* _owner;
     PathType _type = PATHFIND_NOPATH;
@@ -219,7 +216,8 @@ private:
 
 struct LastMovement
 {
-    uint32 noFloorSaidMs = 0;
+    uint32 noFloorSpotSaidMs = 0;
+    uint32 noFloorDropSaidMs = 0;
     int set = 0;
     void Set(uint32, float, float, float, float, float, MovementPriority) { ++set; }
 };
@@ -331,7 +329,7 @@ protected:
 private:
     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
                                                   bool normal_only = false, float step = 8.0f);
-    void SayNoFloor(char const* door, float x, float y, float z, float ground);
+    void SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground);
     void UpdateMovementState() {}
     bool IsMovingAllowed() { return true; }
     bool IsDuplicateMove(float, float, float) { return false; }
@@ -375,6 +373,7 @@ public:
     bool Execute(Event event) override;
 };
 
+#include "NoFloorMeshTile.inc"
 #include "NoFloorDoorSearch.inc"
 #include "NoFloorDoorSay.inc"
 #include "NoFloorDoorThrough.inc"
@@ -488,7 +487,7 @@ struct Scene
         hole = [](float, float) { return false; };
         platform = [](float, float) { return false; };
         inWater = false;
-        mapHasMesh = true;
+        ResetMesh();
         pathsBuilt = 0;
         lastMovement = LastMovement();
         said.clear();
@@ -574,6 +573,7 @@ void OtherMovesAreNotAsked()
     // Under 45 degrees passes, and so does a drop of 3yd: a gap over a floor just below stays open.
     hole = [](float, float) { return true; };
     check(s.To(5.0f, 0.0f, FLOOR - 4.9f, true) && pathsBuilt == 0, "4.9yd down on a step of 5yd");
+    check(tilesAsked == 0, "and none of them asks for a tile");
 }
 
 void ASteepWayDownToAFloorWithTheMeshStaysOpen()
@@ -592,7 +592,13 @@ void MapsWithoutTheMeshAndWaterStayOpen()
     hole = [](float, float) { return true; };
     mapHasMesh = false;
     check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "a map without the mesh says nothing about a floor");
-    mapHasMesh = true;
+    ResetMesh();
+    // The Lich King's platform: pathfinding is on for the map, and the spot's tile isn't there.
+    int const row = TileOf(-1.0f);
+    tileLoaded = [=](int, int y) { return y != row; };
+    check(s.To(2.0f, -1.0f, FLOOR - 20.0f, true), "nor does a missing tile");
+    check(!s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "the tile beside it does");
+    ResetMesh();
     inWater = true;
     check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "down into the water");
     inWater = false;
@@ -606,6 +612,19 @@ void MapsWithoutTheMeshAndWaterStayOpen()
     Vehicle mount;
     s.bot.vehicle = &mount;
     check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "a vehicle finds its own way");
+}
+
+// The lines of one bot are counted by their door, so neither door holds back the other's.
+void EachDoorHasItsOwnClock()
+{
+    Scene s;
+    hole = [](float x, float) { return x > 4.0f; };
+    for (int again = 0; again < 2; ++again)
+    {
+        check(!s.To(5.0f, 0.0f, TERRAIN, true), "a move down through the floor");
+        check(!s.To(5.0f, 0.0f, FLOOR, false), "a move to a spot without a floor");
+    }
+    check(said == std::vector<std::string>{ "drop", "spot" }, "each door says its own line, once");
 }
 
 // Karathress' cyclone leaves a bot hanging in the air, and its strategy puts it down: straight, exact and on purpose.
@@ -682,17 +701,35 @@ void AFollowerGoesDownToALeaderOnTheTerrain()
 
 int main()
 {
-    AStepBackDoesNotGoThroughTheFloor();
-    AllAnglesRefusedCostNoTurn();
-    AnExactWaypointPassesTheSameDoor();
-    OtherMovesAreNotAsked();
-    ASteepWayDownToAFloorWithTheMeshStaysOpen();
-    MapsWithoutTheMeshAndWaterStayOpen();
-    ADropOnPurposeGoesOnWorking();
-    AFollowerGoesDownToItsLeader();
-    AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader();
-    AFollowerDoesNotGoAfterALeaderOverAHole();
-    AFollowerGoesDownToALeaderOnTheTerrain();
+    // Each test on its own, so that a run names everything that fails.
+    int failed = 0;
+    for (void (*test)() : {
+             &AStepBackDoesNotGoThroughTheFloor,
+             &AllAnglesRefusedCostNoTurn,
+             &AnExactWaypointPassesTheSameDoor,
+             &OtherMovesAreNotAsked,
+             &ASteepWayDownToAFloorWithTheMeshStaysOpen,
+             &MapsWithoutTheMeshAndWaterStayOpen,
+             &EachDoorHasItsOwnClock,
+             &ADropOnPurposeGoesOnWorking,
+             &AFollowerGoesDownToItsLeader,
+             &AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader,
+             &AFollowerDoesNotGoAfterALeaderOverAHole,
+             &AFollowerGoesDownToALeaderOnTheTerrain,
+         })
+    {
+        ResetMesh();
+        try
+        {
+            test();
+        }
+        catch (std::runtime_error const&)
+        {
+            ++failed;
+        }
+    }
+    if (failed)
+        return 1;
     std::cout << "no floor door tests passed\n";
     return 0;
 }
