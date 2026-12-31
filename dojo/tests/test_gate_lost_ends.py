@@ -4,8 +4,11 @@ never hides a known fail. Each judge's own test runs, with lines taken out. Wher
 (gates.ends, gate rule H), such a pull takes the pass away even if it could not decide the bar."""
 
 import dataclasses
+import itertools
+import re
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import test_brc_judge as brc
 import test_stonecore_judge as stonecore
@@ -139,6 +142,74 @@ class LostEndTest(unittest.TestCase):
         runs = set_a("brc", {}, 0)
         runs[0] = self.without(runs[0], "brc_encounter boss=karsh event=done")
         self.undecided("brc", judge("brc", runs), "run 1: karsh engaged 1 times and ended 0")
+
+
+class DamagedPairTest(unittest.TestCase):
+    """Codex on #857: a death line without its pull, beside another one whose fight line was lost, stopped the judge.
+    Whatever two lines of a run lack, its G5 has no data."""
+    READS = {"encounter": ("boss", "event", "alive", "deaths"), "fight": ("boss", "pull", "result"),
+             "death": ("boss", "pull", "alive")}  # what gates.ends reads of each
+
+    def spoilt(self, line):
+        """The line with one field that is read lost, emptied or an x, for each of them."""
+        for key in self.READS[line.split()[0].rsplit("_", 1)[1]]:
+            for value in ("", f" {key}=", f" {key}=x"):
+                yield re.sub(rf" {key}=\S*", value, line, count=1)
+
+    def log(self, key):
+        """A run's lines with a wipe on its last boss and the kill after it, and which of them name him."""
+        tag, _, last, _ = LINES[key]
+        lines = set_a(key, dict(wipes=(last,)), 1)[0].lines
+        if key == "brc":  # its observer alone says at a member's death how many are left
+            lines = [*(f"dojo_brc_death instance=7 pull={pull} boss={last} at_ms=9 player=1 role=d killer=39698 "
+                       f"blow=melee blow_dmg=9 overkill=1 taken5=none heal5=0 alive=0" for pull in (1, 2)), *lines]
+        kinds = (f"{tag}_encounter", f"dojo_{tag}_fight", f"dojo_{tag}_death")
+        return lines, [i for i, x in enumerate(lines) if x.split()[0] in kinds and f"boss={last}" in x.split()]
+
+    def agreed(self, key):
+        """gates.ends as the dungeon's judge calls it, for the lines of one run."""
+        with mock.patch.object(gates, "ends", wraps=gates.ends) as seen:
+            self.assertEqual(judge(key, set_a(key, {}, 0)).verdict, "pass")
+        bar, _, *rest = seen.call_args.args
+
+        def read(lines):
+            try:
+                return gates.ends(bar, [SimpleNamespace(run=gates.Run(record=None, lines=lines))], *rest).verdict
+            except Exception as e:  # noqa: BLE001 - it's what this looks for
+                return repr(e)
+        return read
+
+    def test_no_two_damaged_lines_stop_the_check_or_pass_it(self):
+        for key in sorted(AGREE):
+            lines, his = self.log(key)
+            read = self.agreed(key)
+            self.assertEqual(read(lines), "pass")
+            got = {}
+            for i, j in itertools.combinations_with_replacement(his, 2):
+                for one, two in itertools.product(self.spoilt(lines[i]), self.spoilt(lines[j]) if j != i else ("",)):
+                    log = [one if n == i else two if n == j else x for n, x in enumerate(lines)]
+                    got.setdefault(read(log), []).append((one, two))
+            with self.subTest(dungeon=key):
+                self.assertEqual({what: pairs[0] for what, pairs in got.items() if what != "no data"}, {})
+                self.assertGreater(len(got["no data"]), 1500)
+
+    def test_the_judge_goes_on_and_g5_has_no_data(self):
+        """The same pairs in one of set A's ten, for the fields that name a line's pull and boss."""
+        for key in sorted(AGREE):
+            lines, his = self.log(key)
+            for i, j in itertools.combinations(his, 2):
+                both = [re.sub(r" (?:boss|pull)=\S*", "", lines[n], count=1) for n in (i, j)]
+                last = [re.sub(r"^(.*) (?:boss|pull)=\S*", r"\1", lines[n]) for n in (i, j)]
+                for one, two in (both, last):
+                    with self.subTest(dungeon=key, lines=(one, two)):
+                        runs = set_a(key, {}, 0)
+                        log = [one if n == i else two if n == j else x for n, x in enumerate(lines)]
+                        runs[0] = dataclasses.replace(runs[0], lines=log)
+                        try:
+                            got = judge(key, runs)
+                        except Exception as e:  # noqa: BLE001 - it's what this looks for
+                            self.fail(f"the judge stopped: {e!r}")
+                        self.assertEqual(got.verdict, "no data", got.detail)
 
 
 class UnendedTest(unittest.TestCase):

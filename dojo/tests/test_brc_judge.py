@@ -62,7 +62,8 @@ def run(result="success", killed=5, duration=1800, deaths=0, level=82, record=Tr
         log=None, **log_kw):
     rec = record if record is not True else {
         "result": result, "bossesKilled": killed, "bossesTotal": 5, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "brc"}
+        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "brc",
+        "stallAtEnd": ""}
     return brc.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -794,6 +795,21 @@ class FloorsTest(unittest.TestCase):
                     self.assertEqual(got.verdict, want, got.detail)
                     if want == "no data":
                         self.assertIn("1 run ended in a stall that stall_samples lacks", got.detail)
+
+    def test_a_record_that_does_not_say_whether_its_run_ended_in_a_stall_is_no_quiet_one(self):
+        """Dungeon-clear always writes `stallAtEnd`, empty without a stall."""
+        for where in ("set_82", "set_80"):
+            for value in ("gone", None, 0):
+                with self.subTest(where=where, value=value):
+                    kw = {"set_82": [run() for _ in range(10)], "set_80": five()}
+                    self.assertEqual(verdict("C1", **kw), "pass")
+                    if value == "gone":
+                        del kw[where][0].record["stallAtEnd"]
+                    else:
+                        kw[where][0].record["stallAtEnd"] = value
+                    got = gates(**kw)["C1"]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn("1 run without word of whether it ended in a stall", got.detail)
 
     def test_a_leave_with_a_return_of_0_s_is_unread(self):
         """The return rounds up to a whole second."""

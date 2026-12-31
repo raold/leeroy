@@ -90,7 +90,8 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=()
 def run(killed=10, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
     rec = record if record is not True else {
         "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tott"}
+        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tott",
+        "stallAtEnd": ""}
     return tott.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -1122,9 +1123,14 @@ class FloorsTest(unittest.TestCase):
                         self.assertIn("1 run ended in a stall that stall_samples lacks", got.detail)
                         kw["set_82"][0] = run(mech={"stalls_before_ulthok": 1})
                         self.assertEqual(verdict("C2", **kw), "fail")
-        quiet = [run() for _ in range(10)]
-        quiet[0].record["stallAtEnd"] = ""
-        self.assertEqual(verdict("C2", set_82=quiet), "pass")
+        for value, want in (("", "pass"), (None, "no data"), ("gone", "no data")):
+            with self.subTest(value=value):
+                quiet = [run() for _ in range(10)]
+                quiet[0].record["stallAtEnd"] = value
+                if value == "gone":
+                    del quiet[0].record["stallAtEnd"]
+                got = gates(quiet)["C2"]
+                self.assertEqual(got.verdict, want, got.detail)
 
     def test_c3_needs_a_corruption_seen_before_door_4_opened(self):
         """Without one the readings after it could not have found any either."""

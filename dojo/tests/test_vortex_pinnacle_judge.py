@@ -660,7 +660,7 @@ def set_run(killed=3, duration=2400, deaths=0, level=84, record=True, manual=Fal
         "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
         "durationS": duration, "level": level,
         "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "vortex-pinnacle",
-        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
+        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc, bot_lines=bots)
 
