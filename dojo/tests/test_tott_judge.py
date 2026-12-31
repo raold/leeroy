@@ -4,6 +4,7 @@ C1, C3 and G9 as re-registered) over test runs. Fail closed: missing, empty or m
 import re
 import unittest
 
+import dc_way
 from leeroy_dojo.realm import gates as shared
 from leeroy_dojo.realm import tott
 
@@ -87,12 +88,10 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=()
     return out + list(flat) + list(extra)
 
 
-def run(killed=10, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
+def run(killed=None, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
-        "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "tott",
-        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": [], "stallAtEnd": ""}
+        **dc_way.ended("tott", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "tott"}
     return tott.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 

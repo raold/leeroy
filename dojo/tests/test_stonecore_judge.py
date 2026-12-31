@@ -7,6 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates, stonecore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -591,13 +592,11 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
 CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner has it (runs.py): no line at all
 
 
-def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
+def set_run(killed=None, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
     rec = record if record is not True else {
-        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
-        "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "stonecore",
-        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": []}
+        **dc_way.ended("stonecore", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "stonecore"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
 

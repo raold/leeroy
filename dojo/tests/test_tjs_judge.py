@@ -7,6 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates, tjs
 
 TJS_SOURCES = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
@@ -570,13 +571,11 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
     return out + list(extra)
 
 
-def set_run(variant="suns", killed=12, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
+def set_run(variant="suns", killed=None, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
             log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
-        "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "tjs",
-        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": []}
+        **dc_way.ended("tjs", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "tjs"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(variant, **log_kw), manual=manual,
                    crashed=crashed)
 

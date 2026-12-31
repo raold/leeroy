@@ -5,6 +5,7 @@ import json
 import re
 import unittest
 
+import dc_way
 from leeroy_dojo.realm import brc
 
 KILL_MS = {"romogg": 60000, "corla": 55000, "karsh": 70000, "beauty": 50000, "obsidius": 65000}
@@ -58,13 +59,11 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, pools=P
     return out + list(pools) + list(flat) + list(extra)
 
 
-def run(result=None, killed=5, duration=1800, deaths=0, level=82, record=True, manual=False, crashed=False,
+def run(result=None, killed=None, duration=1800, deaths=0, level=82, record=True, manual=False, crashed=False,
         log=None, **log_kw):
     rec = record if record is not True else {
-        "result": result or ("stalled_timeout" if log_kw.get("skip") else "success"), "bossesKilled": killed,
-        "bossesTotal": 5, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "brc",
-        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": [], "stallAtEnd": ""}
+        **dc_way.ended("brc", killed, deaths, log_kw.get("skip", ())), "bossesTotal": 5, "durationS": duration,
+        "level": level, "dungeon": "brc", **({"result": result} if result else {})}
     return brc.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -278,8 +277,27 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(verdict("C1"), "pass")
         self.assertEqual(verdict("C1", set_82=mixed({"mech": {"raz_area2": 0}}, 1)), "fail")
         self.assertEqual(verdict("C1", set_82=mixed({"mech": {"raz_stall_near": 1}}, 1)), "fail")
-        self.assertEqual(verdict("C1", set_82=mixed({"mech": {"raz_stall_near": 1}, "killed": 4}, 1)), "pass")
+        self.assertEqual(verdict("C1", set_82=mixed(ended("obsidius", raz_stall_near=1), 1)), "pass")
         self.assertEqual(verdict("C1", set_82=[run(killed=4) for _ in range(10)]), "no data")
+
+    def test_c1_leaves_a_run_out_only_if_its_lines_say_too_that_it_was_no_clear(self):
+        """PM, 2026-12-31 (review of #884, M4): a record without a clear beside lines with five kills, or the other way
+        round, is unread. A breach in it still counts, where the record says that it was a clear."""
+        cut = [x if "boss=karsh event=done" not in x else x[:-9] for x in lines()]
+        early = ended("obsidius")
+        for name, over in (("four kills", {"killed": 4}), ("over the limit", {"duration": brc.CLEAR_LIMIT_S + 1}),
+                           ("a person's", {"manual": True}), ("a clear", {**early, "killed": 5}),
+                           ("a damaged encounter line", {"log": cut}),
+                           ("a damaged encounter line, no clear", {"log": cut, "killed": 4})):
+            for mech in ({}, {"raz_area2": 0}):
+                with self.subTest(run=name, mech=mech):
+                    one = {**over, "mech": {**over.get("mech", {}), **mech}}
+                    if "log" in one:
+                        one["log"] = [mech_line(one["mech"]) if "_mech " in x else x for x in one["log"]]
+                    got = gates(set_82=mixed(one, 1))["C1"]
+                    clear = name in ("a clear", "a damaged encounter line")
+                    self.assertEqual(got.verdict, "fail" if mech and clear else "no data", got.detail)
+        self.assertEqual(verdict("C1", set_82=mixed(early, 1)), "pass")
 
     def test_c2_karsh_stacks(self):
         for stacks, count, want in ((4, 2, "pass"), (4, 3, "fail"), (6, 10, "pass"), (5, 10, "pass")):

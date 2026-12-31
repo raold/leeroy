@@ -7,6 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates
 from leeroy_dojo.realm import vortex_pinnacle as vp
 
@@ -654,13 +655,11 @@ def only_the_mask_names_ertan():
     return [line for line in log if "boss=ertan" not in line]
 
 
-def set_run(killed=3, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
+def set_run(killed=None, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=("[DC:Tank] queued",), bots=(), no_lines=None, **log_kw):
     rec = record if record is not True else {
-        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
-        "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "vortex-pinnacle",
-        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": []}
+        **dc_way.ended("vortex-pinnacle", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "vortex-pinnacle"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc, bot_lines=bots)
 
