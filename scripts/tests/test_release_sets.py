@@ -49,6 +49,10 @@ class ReportTest(JudgedCase):
         self.assertEqual(code, 1)
         self.assertRegex(said, "sha256")
 
+    def test_a_report_of_another_dungeon_in_this_one_s_folder_refuses(self):
+        self.report["kind"] = self.state["kind"] = "dojo-tott-sets"
+        self.refused("dungeon: brc was asked for")
+
     def test_another_dungeon_s_report_refuses(self):
         """A passed Throne would open Blackrock's release (C6)."""
         self.dungeon = "tott"
@@ -68,6 +72,15 @@ class ReportTest(JudgedCase):
                 self.setUp()
                 self.report[name] = value
                 self.refused(rf"\b{name}\b")
+
+    def test_a_field_that_neither_the_report_nor_its_state_has_refuses(self):
+        """Missing in one alone the two contradict each other already."""
+        for name in ("rows", "overlay", "mode"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.report[name] = ...
+                del self.state[name]
+                self.refused(f"{name}: missing or empty")
 
     def test_a_field_that_is_missing_refuses_as_one_that_is_wrong(self):
         """A report from before a field says nothing about it (four, 2026-12-30). `world_ended` is there only if one
@@ -124,6 +137,12 @@ class ReportTest(JudgedCase):
                 self.setUp()
                 self.report["gates"] = [dict(gates[0], verdict=verdict), *gates[1:]]
                 self.refused(f"gates: G1 {verdict}")
+
+    def test_a_bar_that_failed_refuses_though_the_judge_says_the_same_and_the_report_is_ok(self):
+        for run in self.state["runs"][:3]:
+            run["record"].update(completed=False, result="wiped", bossesKilled=4)
+        next(gate for gate in self.report["gates"] if gate["name"] == "G2")["verdict"] = "fail"
+        self.refused("(?m)gates: G2 fail$")
 
     def test_the_folder_is_judged_again_and_gives_the_same_verdicts(self):
         """One that was changed by hand has the hash that the PM read (I11)."""
@@ -524,6 +543,14 @@ class StimulusTest(JudgedCase):
             dict(run=OLDER, reason="the log's own count", by="PM")), encoding="utf-8")
         self.goes_on()
 
+    def test_a_clearing_nobody_can_read_refuses_beside_a_run_that_needs_none(self):
+        self.stim(OLDER)
+        self.goes_on()
+        for text in ("{", "[]", ""):
+            with self.subTest(text=text):
+                (self.runs / OLDER / "cleared.json").write_text(text, encoding="utf-8")
+                self.refused(f"{OLDER}: its cleared.json can't be read")
+
     def test_the_judge_s_own_code_is_asked_and_what_it_can_t_say_refuses(self):
         """Never this checkout's: a judge whose reader raises refuses here too. An error read as "no failing line"."""
         path = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
@@ -664,6 +691,26 @@ class WorldTest(JudgedCase):
         (self.runs / OLDER / "progress.json").write_text(json.dumps(dict(
             kind="dojo-brc-stim", source=other, rows={"creature": "1"}, stimuli=[])), encoding="utf-8")
         self.assertNotIn("crash", self.answer()[1])
+        del self.report["attempts"]  # the judge finds none of its there now
+        self.assertIn(f"{OLDER} is another build's, and its report.json can't be read", self.goes_on())
+
+    def test_an_output_whose_name_tells_no_time_refuses(self):
+        """Its world may be any run's, and it may have crashed."""
+        for name in ("worldserver-20261220_18.out", "worldserver-.out"):
+            with self.subTest(name=name):
+                self.setUp()
+                (self.realm.logs / name).write_text(CRASHED, encoding="utf-8")
+                self.refused(f"nobody knows when the world of {name} began")
+
+    def test_a_crash_after_the_stimuli_s_report_is_asked_too(self):
+        """Somebody started that world by hand, and it is none of the run's own."""
+        self.refused("crash: no signed line for worldserver-20261220_104500.out",
+                     change=lambda: self.realm.world("10:45", CRASHED))
+
+    def test_an_older_stimulus_run_without_its_list_goes_by_the_logs_it_kept(self):
+        self.stim(OLDER, native_logs={})
+        self.refused(f"{OLDER}: 1 outputs of its worlds for 2 sessions",
+                     change=(self.realm.logs / "worldserver-20261220_090100.out").unlink)
 
     def test_a_world_that_somebody_started_by_hand_in_the_run_s_time_counts_too(self):
         self.refused("crash: no signed line for worldserver-20261220_123000.out",
@@ -699,6 +746,20 @@ class WorldTest(JudgedCase):
         self.setUp()
         self.ends[SETS, 2] = CRASHED
         self.refused("crash: no signed line for worldserver-20261220_130100.out", change=between)
+
+    def test_the_world_of_a_resume_that_followed_soon_never_stands_for_the_session_before(self):
+        """Their number doesn't show it: somebody started another one by hand."""
+        self.play(SETS, None, self.state)
+        self.state["sessions"] = [
+            dict(name=f"s{n}", started_at=(began(SETS) + timedelta(minutes=5 * (n - 1), seconds=20)).timestamp(),
+                 booted=True, native_logs=self.log(self.runs / SETS / f"s{n}")) for n in (1, 2)]
+
+        def change():
+            for at in ("120100", "130100"):
+                (self.realm.logs / f"worldserver-20261220_{at}.out").unlink()
+            self.realm.world("12:06")
+            self.realm.world("12:30")
+        self.refused("s1: no output of its world", change=change)
 
     def test_somebody_s_own_world_never_stands_for_a_session_s(self):
         """The first output of the session's time was taken for its world, however late it began (M11)."""
@@ -894,6 +955,18 @@ class OtherRunTest(JudgedCase):
                 self.approvals = [self.line(EARLIER, "unread", digest)]
                 self.goes_on()
 
+    def test_another_build_s_run_with_a_record_nobody_can_read_is_named(self):
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        for name in ("report", "state"):
+            with self.subTest(name=name):
+                self.setUp()
+                run = self.other(report=dict(source=other), state=dict(source=other))
+                self.assertNotIn("can't be read", self.goes_on())
+                (run / f"{name}.json").write_text("{", encoding="utf-8")
+                self.assertIn(f"{EARLIER} is another build's, and its {name}.json can't be read", self.goes_on())
+                (run / f"{name}.json").unlink()
+                self.assertNotIn("can't be read", self.goes_on())  # it never wrote one
+
     def test_a_state_of_another_build_beside_this_one_s_report_is_unread(self):
         """Either of the two may be the wrong one."""
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
@@ -935,6 +1008,32 @@ class OtherRunTest(JudgedCase):
         self.other()
         self.refused(f"{EARLIER}: s1: no output of its world",
                      change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
+
+    def state_of(self, run, change):
+        """Its state.json with this change."""
+        state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+        change(state["sessions"])
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    def test_a_session_that_kept_no_log_goes_by_its_world_s_output(self):
+        """Its runner died before it kept one, and somebody resumed the run or left it without a report."""
+        for report, signed in ((None, []), (..., [self.line(EARLIER, "unread", "none")])):
+            with self.subTest(report=report):
+                self.setUp()
+                run = self.other(report=report)
+                self.state_of(run, lambda sessions: sessions[0].update(native_logs={}))
+                (run / "s1" / "Server.log").unlink()
+                self.approvals = signed
+                self.goes_on()
+                self.refused("crash: no signed line for worldserver-20261220_110100.out", change=lambda: (
+                    self.realm.logs / "worldserver-20261220_110100.out").write_text(CRASHED, encoding="utf-8"))
+
+    def test_the_log_of_a_session_that_the_state_does_not_know_needs_an_output_too(self):
+        run = self.other(LATER, sessions=2)
+        self.state_of(run, lambda sessions: sessions.pop())
+        self.assertNotIn("outputs of its worlds", self.refused(f"set_run: no signed line for {LATER}"))
+        self.refused(f"{LATER}: 1 outputs of its worlds for 2 sessions",
+                     change=(self.realm.logs / "worldserver-20261220_210100.out").unlink)
 
     def test_one_whose_state_says_something_else_needs_a_line(self):
         self.other(state=dict(partial={"A": 1}))

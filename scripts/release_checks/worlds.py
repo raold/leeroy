@@ -67,9 +67,11 @@ def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
     to the next run's folder. Sets that go on after a break run on beside later folders."""
     later = sorted(path.name[:15] for path in run.parent.iterdir() if path.name != run.name and FOLDER.match(path.name))
     spans = [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
+    outputs = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
+    if strange := [path.name for path, name in outputs.items() if name is None]:
+        raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")
     return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime, realm=folder.parent.name)
-            for path in sorted(folder.glob("worldserver-*.out")) if (name := OUTPUT.fullmatch(path.name))
-            and any(start <= name[1] < end for start, end in spans)]
+            for path, name in outputs.items() if any(start <= name[1] < end for start, end in spans)]
 
 
 def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[World], list[str]]:

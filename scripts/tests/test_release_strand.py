@@ -445,6 +445,10 @@ class CrashTest(StrandCase):
                 self.refused(f"20261220_000000.*{outputs} outputs of its worlds.*{cases} cases",
                              (flags, dict(more, worlds=[ENDED] * outputs)), *WHOLE, signed=[plumbing(0, note())])
 
+    def test_a_world_that_never_came_up_is_no_output_of_a_case(self):
+        self.refused("20261220_000000.*6 outputs of its worlds.*7 cases", (FULL, dict(worlds=[ENDED] * 6)), *WHOLE,
+                     change=lambda realm: realm.world("00:50", ENDED, up=False))
+
     def test_a_case_that_broke_off_without_an_output_of_its_own_is_said_to_the_signer(self):
         """That can be true, so it can be signed (T2)."""
         for worlds, said in ((2, True), (3, False)):
@@ -697,7 +701,9 @@ class SelfTest(StrandCase):
             with self.subTest(report=report, source=source):
                 reasons = self.strand(*WHOLE, FULL, change=records_of(report, source))
                 self.assertEqual(reasons == [], on, reasons)
-                if not on:
+                if on:
+                    self.assertEqual("and its report.json is unreadable" in self.rests, report == "{")
+                else:
                     self.assertRegex(" ".join(reasons), "strand: 20261220_040000-sota-0+4 can't be read")
 
 

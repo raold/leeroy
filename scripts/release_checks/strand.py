@@ -92,16 +92,16 @@ class Run(NamedTuple):
         return self.size == 15 and self.matches >= 3 and all(self.parts) and not self.probe
 
 
-def _built_from(files: Files, folder: Path) -> set:
-    """Every source commit that the run's report and its source.json name. That one is there from the run's start, so a
-    run that was killed has it."""
-    named = set()
+def _built_from(files: Files, folder: Path) -> tuple[set, list[str]]:
+    """Every source commit that the run's report and its source.json name, and which of the two can't be read. That one
+    is there from the run's start, so a run that was killed has it."""
+    named, unread = set(), []
     for name in ("report.json", "source.json"):
         try:
             named.add(files.json(folder / name)["source"]["revisions"]["source"])
         except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return named
+            unread += [name] * (folder / name).exists()
+    return named, unread
 
 
 def _clean(source: dict) -> None:
@@ -317,9 +317,10 @@ def check(files: Files, folders: list[Path], source: dict, realm: Path | None, f
         return Found([f"strand: nobody knows the judged build ({type(error).__name__}: {error})"], {}, [])
     (runs, bad), same, others, needs, after = _folders(folders), [], [], {}, {}
     for folder in sorted(runs, key=lambda run: not (run / "report.json").exists()):  # those with a report first
-        named = _built_from(files, folder)
+        named, unread = _built_from(files, folder)
         if named and judged[0] not in named and all(COMMIT.fullmatch(str(commit)) for commit in named):
-            others.append(f"{folder.name} is another build's, {', '.join(commit[:8] for commit in sorted(named))}")
+            others.append(f"{folder.name} is another build's, {', '.join(commit[:8] for commit in sorted(named))}"
+                          f"{''.join(f', and its {name} is unreadable' for name in unread)}")
             continue
         try:
             if (folder / "report.json").exists():
