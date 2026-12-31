@@ -473,6 +473,16 @@ class CutShortTest(unittest.TestCase):
                     glued = dc(62000, before) + contact(62000, "Priesta")[:kept]
                     self.asks("R1", Case(), [glued, contact(80000)], "dungeon-clear's log")
 
+    def test_the_end_of_another_line_behind_a_whole_one_goes_to_a_person(self):
+        """All of it but a last digit, which could be the whole one's own."""
+        lines = contact(80000), joined(80000, "Tanka"), JudgeTest.HELD, regrouped(39500)
+        whole = {line for line in lines if patrolrez._cut(line) is None}
+        self.assertEqual(whole, set(lines))
+        missed = [(first[20:45], other[at:]) for first in lines for other in lines for at in range(1, len(other) - 1)
+                  if patrolrez._cut(first + other[at:]) is None]
+        self.assertEqual(missed, [])
+        self.asks("R1", Case(), [contact(80000) + contact(62000, "Priesta")[45:]], "dungeon-clear's log")
+
     def test_a_whole_failing_line_beside_it_still_fails(self):
         got = judge("R1", Case().lines, [contact(62000, "Priesta"), contact(63000, "Magea")[:70]], record())
         self.assertEqual((got.verdict, got.ask), ("fail", True), got.detail)
