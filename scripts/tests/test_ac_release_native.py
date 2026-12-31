@@ -54,7 +54,7 @@ class CommandTest(JudgedCase):
         tests = ROOT / "scripts" / "tests"
         text = (tests / "ac-release.sh").read_text(encoding="utf-8")
         files = [tests / "test_ac_release.py", tests / "test_ac_release_native.py", *tests.glob("test_release_*.py")]
-        self.assertEqual(len(files), 4)
+        self.assertEqual(len(files), 5)
         for path in files:
             self.assertRegex(text, rf'(?m)^(?:exec )?"\$python" "\$scripts/tests/{path.name}"$')
 

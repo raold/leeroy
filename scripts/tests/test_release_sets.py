@@ -921,13 +921,14 @@ class WorldTest(JudgedCase):
 
     def test_one_that_a_run_was_begun_in_had_a_world(self):
         run = dict(set="A", seed=1, session="s3", plan="tp-99", record=None, manual=False, crashed=False)
-        for more in (dict(runs=[run]), dict(voids=[dict(run, void="game")]), dict(faults=[run]), dict(inflight=run)):
-            with self.subTest(more=[*more]):
+        for more, of in ((dict(runs=[run]), {}), (dict(voids=[dict(run, void="game")]), {}), (dict(faults=[run]), {}),
+                         (dict(inflight=run), {}), (dict(inflight=run), dict(booted=False))):  # whatever that says
+            with self.subTest(more=[*more], of=of):
                 self.setUp()
-                self.third()
+                self.third(**of)
                 self.state.update({name: self.state[name] + said if isinstance(said, list) else said
                                    for name, said in more.items()})
-                self.assertNotIn("nobody knows whether", self.refused(f"{SETS}: s3: no output of its world is there"))
+                self.refused(f"REFUSED: {SETS}: s3: no output of its world is there")  # and no line signs that
 
     def test_a_word_on_the_start_that_is_no_yes_or_no_refuses(self):
         self.third(booted="yes")
@@ -1178,6 +1179,8 @@ class OtherRunTest(JudgedCase):
         self.other()
         self.refused(f"crash: no signed line for {EARLIER}/s1 none .*{EARLIER}: s1: no output of its world",
                      change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
+        self.approvals = [f"crash {EARLIER}/s1 none somebody deleted the output"]
+        self.goes_on()  # its kept log asks for no second line
 
     def test_a_signed_world_hides_no_other_one_that_is_gone(self):
         """The first session's output is gone, and so is that of a session that the state doesn't know."""
