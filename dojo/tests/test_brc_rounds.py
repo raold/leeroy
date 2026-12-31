@@ -261,6 +261,55 @@ class GivenUpTest(unittest.TestCase):
         self.assertIsNone(brc_rounds._given_up(["2026-12-30 15:00:00 " + self.UP], "tr-tp-1"))
 
 
+class TornTest(unittest.TestCase):
+    """PM, 2026-12-30: a damaged line of his pull holds a try open. The readers skip one whose name they don't find, so it
+    looked as if it had never been written."""
+    WHY = "a line of its log can't be read"
+    FIRST = "dojo_brc_pool instance=77 pool=645001 spawned=1 limit=1 entries=39980"
+    LAST = "dojo_fell_watch instance=77 map=645 player=103 from_ms=1 to_ms=9 readings=9 gap_ms=1 blind_ms=1"
+    WAYS = (("its head glued to other text", lambda line: "0.0 yd" + line),
+            ("half its name", lambda line: line[len("dojo_br"):]),
+            ("its name and its instance gone", lambda line: line.split(" ", 2)[2]),
+            ("cut in the middle", lambda line: line[:len(line) // 2]),
+            ("cut before the last field that is read", lambda line: line[:line.rindex(" ", 0, line.rindex("="))]))
+
+    def lines(self, boss, result):
+        stage = [diag.made(diag.STAGE, **{"from": f"brc-{boss}"})] if boss != "romogg" else []
+        beam = [diag.made(diag.BEAM, instance=77)] if boss == "corla" else []
+        mob = diag.joined(boss, 1645012, 39982)
+        return [counting(line, 0) for line in (self.FIRST, *stage, mob, *diag.pull_lines(boss, 77, result), *beam,
+                                               diag.made(diag.MECH, instance=77), self.LAST)]
+
+    def read(self, boss, result, server):
+        kill = result == "kill"
+        rec = diag.record(bossesKilled=int(kill), result="success" if kill else "wipe",
+                          failReason="" if kill else "party wiped on him", extras=ALONE)
+        return brc_rounds.read_try(part(boss), diag.entry(boss, rec), server, [], [])
+
+    def test_a_damaged_line_holds_a_try_open_won_or_lost(self):
+        for boss in ("romogg", "corla", "beauty"):
+            for result, counted in (("kill", "kill"), ("wipe", "lost")):
+                whole = self.lines(boss, result)
+                self.assertEqual((self.read(boss, result, whole).counted, self.read(boss, result, whole).look), (counted, []))
+                kinds = {line.split()[0]: i for i, line in enumerate(whole) if line not in (self.FIRST, self.LAST)}
+                for (kind, at), (how, damage) in ((k, w) for k in kinds.items() for w in self.WAYS):
+                    with self.subTest(boss=boss, result=result, line=kind, how=how):
+                        t = self.read(boss, result, [*whole[:at], damage(whole[at]), *whole[at + 1:]])
+                        self.assertEqual((t.counted, t.open), (None, True))
+                        self.assertIn(self.WHY, t.look)
+
+    def test_another_run_s_damaged_line_is_not_his(self):
+        torn = "0.0 yd" + diag.END
+        for server in ([torn, *self.lines("romogg", "kill")], [*self.lines("romogg", "kill"), torn]):
+            self.assertEqual(self.read("romogg", "kill", server).counted, "kill")
+
+    def test_a_person_can_still_say_what_the_try_was(self):
+        for result, rulings in (("kill", ("kill", "lost", "disturbed", "none")), ("wipe", ("lost", "disturbed", "none"))):
+            whole = self.lines("romogg", result)
+            t = self.read("romogg", result, [*whole[:9], "0.0 yd" + whole[9], *whole[10:]])
+            self.assertEqual((t.look, brc_diag.rulable(t)), ([self.WHY], rulings))
+
+
 class Realm(diag.FakeRealm):
     """The diagnosis' realm on the new build: Beauty's record tells of her puppies (`rooms`, by seed), and seed 47 from
     the entrance plays to the end, five bosses dead or lost at `lost_at`."""
@@ -470,6 +519,37 @@ class SessionTest(Base):
                 for name in ("romogg-readings", "romogg"):  # he stopped, not one round of his
                     self.assertRegex(self.round(report, name)["stopped"] or "", why)
                 self.doCleanups()
+
+    def test_what_stops_rom_ogg_counts_in_the_order_his_tries_were_launched_in(self):
+        """PM, 2026-12-30: his fresh tries first and then his readings, seed 41 comes right before seed 1, and seed 5 is far
+        from seed 32."""
+        for play, seeds, ran, why in (("abort", (41, 1), (1,), r"two harness faults in a row \(seeds 41 and 1\)"),
+                                      ("abort", (5, 32), range(1, 6), None),
+                                      ("trash", (33, 41), (), r"two disturbed tries \(seeds 33, 41: "),
+                                      ("trash", (41, 2), (1, 2), r"two disturbed tries \(seeds 41, 2: ")):
+            with self.subTest(play=play, seeds=seeds):
+                self.setUp()
+                self.realm.plays.update({("brc", seed): play for seed in seeds})
+                fresh = self.play(only=("romogg",))
+                report = self.play(only=("romogg-readings",), resume=fresh["out"], reason="his readings are left")
+                self.assertEqual(self.seeds("brc"), [*TEN, *ran])
+                for name in ("romogg-readings", "romogg"):
+                    stopped = self.round(report, name)["stopped"]
+                    self.assertRegex(stopped or "", why) if why else self.assertIsNone(stopped)
+                self.assertEqual([row["seed"] for row in self.round(report, "romogg")["tries"]], [*TEN])
+                self.doCleanups()
+
+    def test_a_seed_that_the_guard_took_later_counts_where_it_was_played_again(self):
+        """Seed 1's first attempt is void, and it was played again after seed 3: its fault comes right after that one's,
+        not before seed 2's."""
+        for faults, why in (((1, 3), r"two harness faults in a row \(seeds 3 and 1\)"), ((1, 2), None)):
+            with self.subTest(faults=faults):
+                tries = {p.name: [] for p in brc_rounds.ROUNDS}
+                tries["corla"] = [Try(seed, shown=dict(launched=at), **(dict(harness=["x"]) if seed in faults else
+                                                                        dict(pull="kill")))
+                                  for seed, at in ((1, 4), (2, 2), (3, 3))]
+                over = brc_rounds._over(part("corla"), tries)
+                self.assertRegex(over or "", why) if why else self.assertIsNone(over)
 
     def test_a_win_with_a_living_puppy_is_shown_and_not_counted(self):
         self.realm.rooms[42] = ONE_LEFT
@@ -945,6 +1025,22 @@ class SessionTest(Base):
                 self.assertRegex(report["because"][0], r"^the full run has no usable result: its encounter lines can't be "
                                                        r"read \(brc_encounter: .*\), to the PM$")
                 self.doCleanups()
+
+    def test_a_full_run_with_a_torn_line_goes_to_the_pm_won_or_lost(self):
+        """PM, 2026-12-30: whatever its record counts. The readers skip a line whose name they don't find, so nothing said
+        that one was lost."""
+        for line in ("stuckbrc_encounter boss=karsh event=wipe ms=1000 alive=0 deaths=5",
+                     "0.0 yddojo_brc_end instance=1 pull=1 boss=karsh result=wipe ms=1000 boss_pct=1.00 alive=0 raz=1",
+                     "brc_encoun", "dojo_brc_end instance=1 pull=1 boss=karsh res"):
+            for lost_at in (None, "karsh"):
+                with self.subTest(line=line, lost_at=lost_at):
+                    self.setUp()
+                    self.realm.lost_at, self.realm.extra = lost_at, [line]
+                    report = self.play()
+                    self.assertEqual((report["may_start"], report["because"]),
+                                     ("no", ["the full run has no usable result: a line of its log can't be read, to the PM"]))
+                    self.assertIsNone(self.full(report)["lost"])
+                    self.doCleanups()
 
     def test_a_party_lost_on_its_way_to_karsh_goes_to_the_pm_too(self):
         self.realm.lost_at, self.realm.engaged = "karsh", False
