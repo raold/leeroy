@@ -143,6 +143,23 @@ class EditsTest(unittest.TestCase):
         self.assertIn("already back", self.run_it("back"))
         self.assertEqual(self.state(), before)
 
+    def test_the_copies_say_whether_they_came_home_whole(self):
+        """Whoever brings them home, and whatever another folder says."""
+        self.assertEqual(self.script.state(self.out), None)
+        self.edit()
+        self.run_it("aside")
+        self.assertEqual(self.script.state(self.out), "away")
+        self.put(self.root / "mind/other.py", b"not theirs\n")
+        self.refused("mind/other.py was edited since", "back")
+        self.assertEqual(self.script.state(self.out), "away")
+        (self.root / "mind/other.py").unlink()
+        self.run_it("back")
+        self.assertEqual(self.script.state(self.out), "home")
+        self.assertEqual(self.script.changed(self.root, self.out), [])
+        self.put(self.root / "mind/app.py", b"newer\n")
+        self.put(self.root / "mind/gone.py", b"there again\n")
+        self.assertEqual(self.script.changed(self.root, self.out), ["mind/app.py", "mind/gone.py"])
+
     def test_nothing_to_set_aside(self):
         before = self.state()
         self.assertIn("0 edited files", self.run_it("aside"))
