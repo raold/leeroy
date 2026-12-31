@@ -3,7 +3,11 @@ helps a bar and never counts as one of the needed ones, but a line that breaks a
 
 import unittest
 
-from leeroy_dojo.realm import brc
+import test_stonecore_judge
+import test_tjs_judge
+import test_tott_judge
+import test_vortex_pinnacle_judge
+from leeroy_dojo.realm import brc, stonecore, tjs, tott, vortex_pinnacle
 from leeroy_dojo.realm import gates as g
 from test_brc_judge import run
 
@@ -174,6 +178,83 @@ class AfterRegroupsTest(unittest.TestCase):
     def test_a_report_stays_a_report(self):
         got = g.after_regroups(lambda a: {"C6": g.Gate("C6", "report", f"{len(a)} runs")}, ([parsed((200,))],), ENTRIES)
         self.assertEqual(got["C6"].verdict, "report")
+
+
+# Each judge, a whole run of its dungeon as its own tests write one, and its question whether a boss lost his lines.
+JUDGES = (
+    (brc, run, lambda p, boss: p.lost(boss, boss in p.done)),
+    (tott, test_tott_judge.run, tott._lost),
+    (tjs, test_tjs_judge.set_run, tjs._lost),
+    (stonecore, test_stonecore_judge.set_run, lambda p, boss: boss in p.lost_kills()),
+    (vortex_pinnacle, test_vortex_pinnacle_judge.set_run, lambda p, boss: boss in p.lost_kills()),
+)
+
+
+class LeftOutKillsTest(unittest.TestCase):
+    """A kill that a bar doesn't count was seen: its lines are there, so it is no lost one."""
+
+    def each(self, regroups, without=()):
+        """Each judge's run with every boss killed, 100 s apart from 300 on, and its question; `without` lacks the
+        encounter lines of those bosses by their place."""
+        found = []
+        for judge, whole_run, lost in JUDGES:
+            r = whole_run()
+            kills = [{"t": 300 + 100 * i, "entry": judge.ENTRIES[b], "name": b, "via": "mask"}
+                     for i, b in enumerate(judge.BOSSES)]
+            r.record.update(schema=15, regroups=regroups, bossTimeline=kills)
+            gone = [judge.BOSSES[i] for i in without]
+            r.lines[:] = [x for x in r.lines if not ("_encounter " in x and any(f"boss={b} " in x for b in gone))]
+            found.append((judge, judge._Parsed.of(r), lost))
+        return found
+
+    def test_a_late_kill_is_not_read_as_one_whose_lines_are_lost(self):
+        for judge, p, lost in self.each([{"t": 350, "entry": 1}]):
+            with self.subTest(judge.__name__):
+                q, what = g._counted(p, judge.ENTRIES)
+                self.assertEqual(what, " ".join(judge.BOSSES[1:]))
+                self.assertEqual(list(q.done), [judge.BOSSES[0]])
+                self.assertEqual([b for b in judge.BOSSES if lost(q, b)], [])
+
+    def test_a_kill_whose_lines_are_really_lost_stays_unread_beside_a_late_one(self):
+        for judge, p, lost in self.each([{"t": 450, "entry": 1}], without=(1,)):
+            with self.subTest(judge.__name__):
+                self.assertTrue(lost(p, judge.BOSSES[1]))
+                self.assertTrue(lost(g._counted(p, judge.ENTRIES)[0], judge.BOSSES[1]))
+
+    def test_with_the_regroups_unknown_every_kill_stays_unread(self):
+        for judge, p, lost in self.each("x"):
+            with self.subTest(judge.__name__):
+                q, what = g._counted(p, judge.ENTRIES)
+                self.assertEqual((what, q.done), ("unknown", {}))
+                self.assertTrue(lost(q, judge.BOSSES[0]))
+
+    def test_a_late_kill_leaves_neptulons_bar_as_it_was_read(self):
+        """The Throne's bar on him asks for Ozumat's lines by itself."""
+        p = next(p for judge, p, _ in self.each([{"t": 350, "entry": 1}]) if judge is tott)
+        self.assertNotIn("unread", tott._neptulon([p] * 9 + [g._counted(p, tott.ENTRIES)[0]], 0)[0][1])
+
+
+class EndedBeforeABossTest(unittest.TestCase):
+    """Rule E leaves out a run that ended before a boss. A party that regrouped at him got to him."""
+
+    def record(self, regroups):
+        return {"schema": 15, "result": "wipe", "bossesKilled": 0, "durationS": 300, "deaths": [], "pulls": [],
+                "pullsElided": 0, "wipeOpponentEntry": 0, "bossTimeline": [], "regroups": regroups,
+                "statusTimeline": [{"t": 1, "state": "moving"}]}
+
+    def test_without_a_regroup_it_is_left_out_as_before(self):
+        g.met_no_boss(run(record=self.record([])), {39665}, 0)
+        g.got_no_further(run(record=self.record([])), {39665}, 0)
+
+    def test_a_regroup_at_any_disc_says_that_the_run_met_a_boss(self):
+        for entry in (39665, 1):
+            with self.subTest(entry), self.assertRaisesRegex(g.Malformed, "regrouped"):
+                g.met_no_boss(run(record=self.record([{"t": 200, "entry": entry}])), {39665}, 0)
+
+    def test_a_regroup_at_a_boss_behind_says_that_it_got_there(self):
+        g.got_no_further(run(record=self.record([{"t": 200, "entry": 1}])), {39665}, 0)
+        with self.assertRaisesRegex(g.Malformed, "regrouped"):
+            g.got_no_further(run(record=self.record([{"t": 200, "entry": 39665}])), {39665}, 0)
 
 
 class CleanClearTest(unittest.TestCase):
