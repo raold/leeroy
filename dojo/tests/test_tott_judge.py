@@ -304,7 +304,7 @@ class NoDataTest(unittest.TestCase):
             "tott_encounter boss=romogg event=done ms=1 alive=5 deaths=0":
                 ("tott_encounter: bad boss", {"G4", "G5", "G6", "G7", "G12", "C2", "C3", "C4", "C5", "C7"}),
             "dojo_tott_fight boss=ozumat pull=0 result=kill ms=1 tank_loss_pct_s=1":
-                ("dojo_tott_fight: bad pull", {"G6", "G7", "G12", "C4"}),
+                ("dojo_tott_fight: bad pull", {"G5", "G6", "G7", "G12", "C4"}),
             "tott_enslave_end player=x ms=1 hp=1.00 why=half": ("tott_enslave_end: bad player", {"G7"}),
         }
         for bad, (why, blank) in cases.items():

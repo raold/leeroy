@@ -673,12 +673,13 @@ class _Parsed:
     def follower_deaths(self) -> int:
         """The deaths at a Devout Follower in dungeon-clear's record, less the ones of Azil's pulls: her summons are
         Devout Followers too, and a death while nobody is on her is filed under one of them. A record without its list
-        of them is malformed."""
+        of them is malformed, and so is one with a death that doesn't say at whom."""
         deaths = self.run.record.get("deaths") if isinstance(self.run.record, dict) else []
-        if not isinstance(deaths, list):
+        if not isinstance(deaths, list) or \
+                not all(isinstance(d, dict) and g.whole(d.get("opponentEntry")) for d in deaths):
             raise Malformed("record: bad deaths")
-        return sum(1 for d in deaths if isinstance(d, dict) and d.get("opponentEntry") == DEVOUT_FOLLOWER
-                   and not d.get("onBoss")) - self.died["azil"]
+        return sum(1 for d in deaths if d["opponentEntry"] == DEVOUT_FOLLOWER and not d.get("onBoss")) - \
+            self.died["azil"]
 
     def _loot(self):
         for tag in (LOOT_TAG, GOLD_TAG):
@@ -1271,7 +1272,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
         "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
-                     "sc"),
+                     "sc", BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
         "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
                                             lambda read, unread: _mechanics(read, unread, most), True), a),

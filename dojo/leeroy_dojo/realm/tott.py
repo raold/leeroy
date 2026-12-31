@@ -108,11 +108,11 @@ is Neptulon's gossip).
     dojo_tott_stim name=elevator members=<count1> reached=<count> slowest_ms=<count>   S6
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a count); its
-`stallAtEnd` is dungeon-clear's stall reason as the run ended, empty or missing without one. A clear is
-the instance's own four boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts
-objectives (#682 review r1 I2). An "every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all
-ten runs, a run without the kill counting against it, as BRC's do. A bar that passes on zero hits or heals needs the
-cast to have begun: a clean kill with none begun is no success, and no miss either (PM, 2026-12-24, rule A).
+`stallAtEnd` is dungeon-clear's stall reason as the run ended, empty without one. A clear is the instance's own four
+boss states DONE (the mech line's done_mask), never dc's `bossesKilled`, which counts objectives (#682 review r1 I2). An
+"every kill" bar reads the runs that killed its boss; an "n of 10" bar counts all ten runs, a run without the kill
+counting against it, as BRC's do. A bar that passes on zero hits or heals needs the cast to have begun: a clean kill
+with none begun is no success, and no miss either (PM, 2026-12-24, rule A).
 
 And the count behind such a bar has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail stays
 one. In the build, in any line of either set or of a stimulus, above 0 once: geyser_hits, fissure_streak_s_max and
@@ -1037,7 +1037,8 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
         "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
         "G4": _set_gate("G4", a, ("encounter",),
                         lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott"),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott",
+                     BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
         "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
                         lambda rs, unread: _mechanics(rs, unread, most), True),

@@ -159,7 +159,7 @@ def without(lines, *tags):
 def record(plan="tp-1", instance=77, seed=1, **fields):
     return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, gearQuality=4,
                    compSeed=seed, bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
-                   failReason="party wiped on him",
+                   failReason="party wiped on him", stallAtEnd="",
                    statusTimeline=[dict(t=1, state="moving"), dict(t=9, state="resting", detail="Waiting.")]),
             **fields}
 

@@ -889,7 +889,7 @@ class _Parsed:
             named = g.named(record)
         except Malformed as why:
             return str(why)
-        if not isinstance(record.get("result"), str) or record["result"] == "success":
+        if not g.failed(record):
             return "its record is a success or has no result"
         kills = g.killed(record)
         return next((f"dungeon-clear's record names {b}" for b in BOSSES[BOSSES.index(boss):]
@@ -1422,7 +1422,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G1": g.load(boot, named, sizes, MAP, LABEL),
         "G2": _clears("G2", a, SET_84, CLEARS_84), "G3": _clears("G3", b, SET_82, CLEARS_82),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths), a, "vp"),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths), a, "vp", BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
         "G7": _mechanics(a),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],

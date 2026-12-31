@@ -587,7 +587,7 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             pull.format("trash", 900 + n, f"event=join entry={entry} spawn={5400200 + n} reason=hit"),
             pull.format("state", 1000 + n, f"at=trash trash={entry}:1 m=11/t/90.00/na/3.00/66.00/0/{entry} xy=none"),
             pull.format("death", 2000 + n,
-                        f"player=12 role=h killer={entry} taken5={entry}/melee=4100,other=0 heal5=0"))]
+                        f"player=12 role=h killer={entry} taken5={entry}/melee=4100,other=0 heal5=0 alive=4"))]
         for name in ("trash", "state", "death"):
             self.assertIn(f"dojo_brc_{name}", names("brc", brc))
         early = brc_runs.ended("beauty")
