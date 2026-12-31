@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import fields
 import hashlib
 import json
+import logging
+import time
 
 from leeroy_mind.protocol import BgEnd
 from .protocol import ArenaEnd, ChannelChat, DuelEnd, PvpKill, RealmAchievement, RealmDungeonKill, RealmKill, Wg
@@ -17,6 +19,11 @@ from .provenance import (audit_public_in_unit, public_fact_draft,
 from .records import FactRow, RealmObservation, Rejected
 from .rule_facts import rule_fact_in_unit
 from .source_store import claim_source_in_unit
+
+log = logging.getLogger(__name__)
+_timer = time.perf_counter
+# A guild's known facts are read on the event loop's thread; a read slower than this is logged.
+SLOW_KNOWN_S = 0.25
 
 _POLICIES = {
     BgEnd: ('bg_result_v1', 'bg_result', 'event'),
@@ -32,6 +39,17 @@ _POLICIES = {
 # Each native guild kill keeps its own row, by kill id, beside its fact: raids in realm_kill
 # (which announcements reference), 5-man kills in realm_dungeon_kill (never announced).
 _KILL_TABLES = {'verified_raid_kill_v1': 'realm_kill', 'verified_dungeon_kill_v1': 'realm_dungeon_kill'}
+
+# A guild's prompt facts: what the server was told, then the rest, each newest first along
+# realm_fact_public_ts (CROSS JOIN keeps realm_fact outside), so a pass reads no further than its
+# caller. One query sorted by both read the origin of every fact the guild knew before its first
+# row: 30 s on the event loop at 20,000 of them (2026-12-31).
+_KNOWN_PASSES = tuple(
+    'SELECT f.id,o.state AS event,r.state AS rule FROM realm_fact AS f '
+    'CROSS JOIN realm_knows AS k ON k.fact=f.id LEFT JOIN realm_fact_origin AS o ON o.fact=f.id '
+    'LEFT JOIN realm_rule_origin AS r ON r.fact=f.id '
+    f"WHERE k.guild=? AND k.how {match} 'server' AND f.public=1 AND (o.state='active' OR r.state='active') "
+    'ORDER BY f.ts DESC,f.id DESC' for match in ('IS', 'IS NOT'))
 
 
 def _reject(reason='proof_changed'):
@@ -228,27 +246,24 @@ class FactStore:
         self._guild(guild)
         if type(limit) is not int or not 1 <= limit <= 5:
             raise ValueError('invalid limit')
-        cursor = self.store.conn.execute('SELECT f.id,o.state AS event,r.state AS rule FROM realm_knows AS k '
-            'JOIN realm_fact AS f ON f.id=k.fact LEFT JOIN realm_fact_origin AS o ON o.fact=f.id '
-            'LEFT JOIN realm_rule_origin AS r ON r.fact=f.id '
-            "WHERE k.guild=? AND f.public=1 AND (o.state='active' OR r.state='active') "
-            "ORDER BY CASE k.how WHEN 'server' THEN 0 ELSE 1 END, f.ts DESC, f.id DESC", (guild,))
         result = []
-        try:
-            for row in cursor:
-                if row['event'] is not None and row['rule'] is not None:
-                    continue
-                if row['event'] is not None:
-                    current = public_fact_in_unit(self.store, row['id'], human=human)
-                    current = current if type(current) is Rejected else current[0]
-                else:
-                    current = rule_fact_in_unit(self.store, row['id'], human=human)
-                if type(current) is FactRow and current.public is True:
-                    result.append(current)
-                    if len(result) == limit:
-                        break
-        finally:
-            cursor.close()
+        for sql in _KNOWN_PASSES:
+            cursor = self.store.conn.execute(sql, (guild,))
+            try:
+                for row in cursor:
+                    if row['event'] is not None and row['rule'] is not None:
+                        continue
+                    if row['event'] is not None:
+                        current = public_fact_in_unit(self.store, row['id'], human=human)
+                        current = current if type(current) is Rejected else current[0]
+                    else:
+                        current = rule_fact_in_unit(self.store, row['id'], human=human)
+                    if type(current) is FactRow and current.public is True:
+                        result.append(current)
+                        if len(result) == limit:
+                            return tuple(result)
+            finally:
+                cursor.close()
         return tuple(result)
 
     def known_all_in_unit(self, guild):
@@ -259,8 +274,14 @@ class FactStore:
             'ORDER BY f.ts DESC,f.id DESC', (guild,)))
 
     def known(self, guild, *, human, limit=5):
-        with self.store.transaction():
-            return self.known_in_unit(guild, human=human, limit=limit)
+        started = _timer()
+        try:
+            with self.store.transaction():
+                return self.known_in_unit(guild, human=human, limit=limit)
+        finally:
+            elapsed = _timer() - started
+            if elapsed > SLOW_KNOWN_S:
+                log.warning('realm_known_slow guild=%d ms=%d', guild, round(elapsed * 1000))
 
     def known_all(self, guild):
         with self.store.transaction():
