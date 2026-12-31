@@ -107,7 +107,7 @@ class RunHarness(unittest.TestCase):
         self.leeroy.write_text("Leeroy.Enable = 0\nLeeroy.GuildId = 0\nLeeroy.HumanGuid = 0\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="brc-foundation", roots=dict(build=str(root / "build"),
                                       source=str(root / "source")), configs=root / "configs", data=root / "data",
-                                      logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
+                                      logs=root / "logs", run_dir=root / "run", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
         self.calls, self.world_rows = [], dict(creature="1")

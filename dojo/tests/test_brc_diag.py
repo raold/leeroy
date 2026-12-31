@@ -1865,6 +1865,7 @@ class SessionTest(unittest.TestCase):
             (root / "data/sql" / f"{slug}.sql").write_text(
                 "INSERT INTO `creature` (`guid`, `id1`) VALUES (1, 39665);\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
+                                      run_dir=root / "run",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")

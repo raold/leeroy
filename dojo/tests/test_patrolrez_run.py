@@ -1284,6 +1284,8 @@ class EarlierTest(SessionTest):
                 ("verdict", ("runs", 2, "result", "verdict"), (None, "failed", ["fail"], KeyError)),
                 ("broke", ("runs", 2, "result", "broke"), (None, [3], KeyError)),
                 ("ask", ("runs", 2, "result", "ask"), (None, KeyError)),
+                ("crashed", ("runs", 2, "result", "crashed"), (None, "no", KeyError)),
+                ("detail", ("runs", 2, "result", "detail"), (None, "", KeyError)),
                 ("world_ended", ("world_ended",), (None, "x", [None], [{}], [dict(
                     when="at R1", at="now", log="x", plan=None, session="s1", reason=None)]))):
             for value in values:

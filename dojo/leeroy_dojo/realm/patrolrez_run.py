@@ -197,7 +197,8 @@ def _state_of(folder: Path) -> dict:
             told(isinstance(result, dict) and result.get("verdict") in ("pass", "fail", "no data"),
                  f"{where}.result.verdict")
             told(text(result.get("detail")), f"{where}.result.detail")
-            told(all(type(result.get(field)) is bool for field in ("ask", "crashed")), f"{where}.result.ask")
+            for field in ("ask", "crashed"):
+                told(type(result.get(field)) is bool, f"{where}.result.{field}")
             told(isinstance(result.get("broke"), list) and all(
                 isinstance(b, list) and len(b) == 2 and type(b[0]) is int and text(b[1]) for b in result["broke"]),
                 f"{where}.result.broke")

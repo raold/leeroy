@@ -110,7 +110,8 @@ class WorldStartHoldTest(unittest.TestCase):
         (root / "configs/modules").mkdir(parents=True)
         (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
-        self.lay = SimpleNamespace(logs=root, runtime=root, ports={"ra": 1}, configs=root / "configs")
+        self.lay = SimpleNamespace(logs=root, runtime=root, run_dir=root / "run", ports={"ra": 1},
+                                   configs=root / "configs")
         self.order = []
         patches = [
             mock.patch.object(world, "preflight", side_effect=lambda _: self.order.append("preflight")),
