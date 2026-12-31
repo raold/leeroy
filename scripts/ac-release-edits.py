@@ -66,13 +66,43 @@ def changed(root: Path, out: Path) -> list[str]:
     return [row["path"] for row in _read(out)["files"] if _sha(root / row["path"]) != row["sha"]]
 
 
+def _linked(root: Path, file: Path) -> bool:
+    """Whether it is a link, or git looked through one to find it."""
+    parts = [file, *file.parents]
+    return any(part.is_symlink() or part.is_junction() for part in parts[:parts.index(root)])
+
+
+def _late(root: Path, out: Path, record: dict) -> list[str]:
+    """What the stash holds otherwise than the copies do: it was saved behind the last look at them. Git keeps a file's
+    bytes as they are or with plain line ends."""
+    def held(commit):
+        rows = _git(root, "ls-tree", "-r", "-z", commit).split("\0")
+        return {row.split("\t", 1)[1]: row.split()[2] for row in rows if row}
+
+    def ours(row):
+        data = (out / row["copy"]).read_bytes()
+        return [hashlib.sha1(b"blob %d\0" % len(form) + form).hexdigest()
+                for form in (data, data.replace(b"\r\n", b"\n"))]
+    head, stash = held(record["head"]), held(record["stash"])
+    new = held(f"{record['stash']}^3") if _git(root, "rev-parse", f"{record['stash']}^@").count("\n") > 2 else {}
+    files = {row["path"]: row for row in record["files"]}
+    bad = []
+    for path in sorted(files.keys() | new.keys() | {path for path in head.keys() | stash.keys()
+                                                    if head.get(path) != stash.get(path)}):
+        blob, row = new.get(path, stash.get(path)), files.get(path)
+        if (blob is not None) if not row or row["sha"] is None else blob not in ours(row):
+            bad.append(f"{path} was saved as git stash cleared the checkout: only stash {record['stash'][:9]} has it, "
+                       f"git show {record['stash'][:9]}{'^3' * (path in new)}:{path}")
+    return bad
+
+
 def _unfit(root: Path, status: dict[str, str]) -> list[str]:
     """Edits that couldn't be brought back as they are, and those where the release itself will write."""
     bad = []
     for path, state in status.items():
         file = root / path
         why = ("in a conflict" if state in CONFLICTS else "added to the index by name alone" if state == " A" else
-               "a link" if file.is_symlink() else "a repository of its own" if file.is_dir() else
+               "a link" if _linked(root, file) else "a repository of its own" if file.is_dir() else
                "in a folder that the release brings" if release._native(path) else None)
         bad += [f"{path}: {why}"] if why else []
     return bad
@@ -110,6 +140,9 @@ def aside(root: Path, out: Path) -> dict:
         if left := _status(root):
             back(root, out)
             raise Refused([f"git stash left {', '.join(sorted(left)[:5])}; everything is back"])
+        if late := _late(root, out, record):
+            back(root, out)
+            raise Refused([*late, "everything else is back, and there is what was there before it"])
     print(f"set aside: {len(status)} edited files, stash {(record['stash'] or 'none')[:9]}")
     return record
 

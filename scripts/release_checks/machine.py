@@ -22,12 +22,14 @@ PATCH = dict(name=str, file=str, sha256=str, command=str)
 CLIENT = ["S", "W", "Y"]  # the client's own patches that a dungeon of ours lies in
 REPO = "raold/leeroy"
 BINARIES = Path("build", "bin", "RelWithDebInfo")
+CONSOLE = "leeroy-console"  # the scheduled task that runs the guild console
 SOAP = Path(__file__).resolve().parents[1] / "ac-soap.py"
 # One "pid, name, path" line for each program, then "end", so that a list that was cut off never reads as a whole one.
 PROGRAMS = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
             "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.ExecutablePath)\" }; "
             "'end'")
-# Runs in the mind's own environment: argv is its code and its data. Whoever holds a lease holds the live model.
+# Runs in the mind's own environment: argv is its code and its data. Whoever holds a lease holds the live model. It goes
+# in by stdin, since a watchdog beside a judged set may read command lines.
 HOLDERS = """
 import json, sys
 from pathlib import Path
@@ -149,19 +151,41 @@ class Machine:
     def _env(self, **more) -> dict[str, str]:
         return dict(os.environ, AC_ROOT=self.root.as_posix(), LEEROY_MIND_DATA=self.data.as_posix(), **more)
 
+    def _mind(self, does: str) -> None:
+        done = self._run([str(self.root / "mind/.venv/Scripts/python.exe"), str(self.root / "scripts/ac-mind.py"),
+                          does, "--root", str(self.root), "--data-dir", str(self.data)], capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                         env=self._env(PYTHONPATH=str(self.root / "mind")))
+        if done.returncode:
+            raise Refused([f"the mind: {does} ended with {done.returncode}"])
+
+    def stop_mind(self) -> None:
+        self._mind("stop")
+
     def restart_mind(self) -> int:
         """The mind once more, on the code that lies there now. Its process id."""
         old = self.servers()["mind"]
-        for does in ("stop", "start"):
-            done = self._run([str(self.root / "mind/.venv/Scripts/python.exe"), str(self.root / "scripts/ac-mind.py"),
-                              does, "--root", str(self.root), "--data-dir", str(self.data)], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                             env=self._env(PYTHONPATH=str(self.root / "mind")))
-            if done.returncode:
-                raise Refused([f"the mind: {does} ended with {done.returncode}"])
+        self._mind("stop")
+        self._mind("start")
         if not (new := self.servers()["mind"]) or new == old:
             raise Refused(["the mind didn't start again"])
         return new
+
+    def restart_console(self) -> None:
+        """The guild console reads its page and its files once, at its start, and that was without the owner's edits. No
+        release ends for it, so what goes wrong here is only told."""
+        def task(does):
+            return self._run(["schtasks", does, "/TN", CONSOLE], capture_output=True, stdin=subprocess.DEVNULL,
+                             timeout=120).returncode == 0
+        try:
+            if not task("/Query"):
+                return print(f"  there is no task {CONSOLE}, so no guild console was started again")
+            task("/End")  # it fails if the console doesn't run
+            runs = task("/Run")
+        except (OSError, subprocess.SubprocessError):
+            runs = False
+        print("  the guild console runs again, on the files that lie there now" if runs else
+              f"  the guild console shows the files from before: start the task {CONSOLE} by hand")
 
     def green(self) -> list[str]:
         """The commits of main whose whole `ci` run ended well, the newest first."""
@@ -171,8 +195,8 @@ class Machine:
 
     def holders(self) -> list[str]:
         """Who holds a lease on the live model, by the running mind's own word."""
-        lines = self._ask("the mind", self.root / "mind" / ".venv" / "Scripts" / "python.exe", "-c", HOLDERS,
-                          self.root / "mind", self.data).splitlines()
+        lines = self._ask("the mind", self.root / "mind" / ".venv" / "Scripts" / "python.exe", "-",
+                          self.root / "mind", self.data, input=HOLDERS).splitlines()
         found = json.loads(lines[-1] if lines else "")
         if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
             raise ValueError("the mind names no holders")

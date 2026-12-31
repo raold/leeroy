@@ -44,13 +44,19 @@ def _world(machine) -> int | None:
         return None
 
 
-def up(machine, wait=time.sleep) -> int:
+def up(machine, wait=time.sleep, who: str = "the new server") -> int:
+    """Dead is only one that a clear look doesn't find."""
     end = machine.now() + UP_S
     while not (pid := _world(machine)):
         if machine.now() >= end:
-            raise Dead([f"the new server doesn't answer within {UP_S // 60} minutes"])
+            try:
+                gone = machine.servers()["world"] is None
+            except UNREADABLE:
+                gone = False
+            raise (Dead if gone else Refused)([f"{who} doesn't answer within {UP_S // 60} minutes"
+                                               + ("" if gone else ", and it runs or can't be seen")])
         wait(EACH_S)
-    print(f"  the new server answers (pid {pid})")
+    print(f"  {who} answers (pid {pid})")
     return pid
 
 

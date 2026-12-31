@@ -70,6 +70,9 @@ class Notes:
         said["kept"][name] = what
         self._write(said)
 
+    def holds(self, name: str) -> bool:
+        return name in self._read()["kept"]
+
     def kept(self, name: str):
         if name not in (kept := self._read()["kept"]):
             raise Refused([f"the notes hold no {name}"])
@@ -97,6 +100,15 @@ def state(steps: list[Step], notes: Notes) -> None:
     for step in steps:
         how = found.get(step.name, "not begun")
         print(f"  {step.name}: {how}{', so perhaps half done' * (how == 'begun')}")
+
+
+def in_place(steps: list[Step], notes: Notes) -> list[str]:
+    """What another run could take back. Nothing if the notes can't be read: it would refuse them."""
+    try:
+        found = _known(steps, notes)
+    except Refused:
+        return []
+    return [step.name for step in steps if step.undo and found.get(step.name) in ("begun", "done")]
 
 
 def back(steps: list[Step], notes: Notes) -> None:

@@ -4,7 +4,7 @@
 `check` does what changes nothing: it reads the report and the signed lines, rehearses, and looks at the gate. `go`
 does the whole release and takes itself back if a step fails before the new server runs, or if that server dies.
 `back` takes a release back from the notes in its folder, and `after` looks at the running server once more. Every
-end prints how each step stands.
+end prints how each step stands, and a bad one also what runs now and the whole command that takes the release back.
 
 It is started from a checkout of main, never from the live one, whose own scripts it uses. The client's patches are in
 place before it starts: it looks at them four times, copies none, and its way back leaves them."""
@@ -23,14 +23,15 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from release_checks import boot, gate, machine as machines, running  # noqa: E402
-from release_checks.approvals import Refused  # noqa: E402
+from release_checks.approvals import again, Refused  # noqa: E402
 from release_checks.rows import Rows  # noqa: E402
-from release_checks.steps import Dead, FAILURES, Notes, Step, back, go, state  # noqa: E402
+from release_checks.steps import Dead, FAILURES, Notes, Step, back, go, in_place, state  # noqa: E402
 
 
 def _part(name: str):
@@ -48,6 +49,9 @@ native, imported, edits, config = map(_part, ("ac-release-native", "ac-release-i
 DATABASES = ("acore_auth", "acore_characters", "acore_world", "acore_playerbots")
 FREE_GB = 10
 INSIDE_S = 900
+# The core's battlegrounds and arenas. `instance_template` lists them too, and bots always queue for one.
+FIELDS = frozenset((30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628))
+TRIES, APART_S = 3, 5  # a scanner or a crash reporter holds a server's file for a moment
 NOTHING = "none needed: it changes nothing"
 SQL = "modules/mod-leeroy/data/sql/"
 RECOVERY = re.compile(r"Plan: stop services; snapshot .*/(pre-release-\d{8}-\d{6}-\d+)\.db;")
@@ -57,6 +61,12 @@ def _line(*words) -> str:
     """A command as a person types it in Git Bash."""
     return shlex.join([word.as_posix() if isinstance(word, Path) else Path(word).as_posix() if word == sys.executable
                        else str(word) for word in words])
+
+
+def _reasons(error: BaseException) -> list[str]:
+    if isinstance(error, KeyboardInterrupt):
+        return ["broken off by hand, and nothing was taken back by itself"]
+    return getattr(error, "reasons", [f"{type(error).__name__}: {error}"])
 
 
 def _ended(code: int, said: str) -> str:
@@ -128,8 +138,9 @@ class Release:
                                    "--out", kept)])
 
     def command(self, name: str, out: Path) -> str:
+        """As it is typed, from whatever folder."""
         return _line(sys.executable, SCRIPTS / "ac-release-judged.py", name, *["--go"] * (name in ("go", "back")),
-                     "--settings", self.args.settings, "--out", out)
+                     "--settings", Path(self.args.settings).absolute(), "--out", Path(out).absolute())
 
     def rehearse(self) -> None:
         judged = self.notes.kept("judged")
@@ -199,7 +210,9 @@ class Release:
         bad = [name for name in DATABASES if not named or not self._whole(folder / f"{name}.sql")]
         if bad:
             raise Refused([f"{name}: its dump isn't whole" for name in bad])
-        self.notes.keep("dumps", str(folder))
+        kept = folder.with_name(f"{folder.name}-keep")
+        again(lambda: folder.rename(kept))  # that script deletes by the names that it gives, this release's own set too
+        self.notes.keep("dumps", str(folder := kept))
         print(f"  four whole dumps in {folder}")
 
     @staticmethod
@@ -218,9 +231,28 @@ class Release:
     def start_old(self) -> None:
         if not all(self.machine.servers().values()):
             self._script("ac-server.sh", "start")
-        running.up(self.machine, self.wait)
+        running.up(self.machine, self.wait, "the old server")
         if down := [name for name, pid in self.machine.servers().items() if not pid]:
             raise Refused([f"{', '.join(down)} didn't start"])
+        self.machine.restart_console()
+
+    def without_the_mind(self) -> None:
+        """A way back that stops at the import or at the owner's edits has brought back all that the old servers read,
+        so they needn't wait for the rest. The mind does: it would run without the edits."""
+        try:
+            there = {name for name, how in self.notes.steps().items() if how in ("begun", "done")}
+            if "stop" not in there or there & {"configs", "rows", "release"} or all(self.machine.servers().values()):
+                return
+            if "import" in there and (brings := self.notes.kept("sql")):
+                return print(f"the old servers stay down: the import is still in place and brings {', '.join(brings)}, "
+                             "which their updater would put into the world at the start")
+            self._script("ac-server.sh", "start")
+            self.machine.stop_mind()  # that script has no way to leave it out
+            running.up(self.machine, self.wait, "the old server")
+            print("the old servers run again, on everything that was theirs; the mind stays down until the owner's "
+                  "edits are home")
+        except FAILURES as error:
+            print(f"the old servers weren't started: {'; '.join(_reasons(error))}")
 
     def _edits(self) -> dict[Path, str | None]:
         """The folders that hold the owner's edits, one for each time they were set aside, and how each stands."""
@@ -262,7 +294,7 @@ class Release:
     def _inside(self) -> dict[int, int]:
         """How many characters stand in a dungeon or a raid, by map. Battlegrounds are no such map."""
         listed = self.machine.sql("WorldDatabaseInfo", "SELECT map FROM instance_template")
-        if not (maps := [str(int(map_id)) for map_id, in listed]):
+        if not (maps := [map_id for map_id, in listed if int(map_id) not in FIELDS]):
             raise ValueError("no dungeon is listed")
         return {int(map_id): int(count) for map_id, count in self.machine.sql(
             "CharacterDatabaseInfo", "SELECT map, COUNT(*) FROM characters WHERE online <> 0 AND map IN "
@@ -303,8 +335,13 @@ class Release:
     def rows_back(self) -> None:
         self._rows().take_out(self.machine.mysql_runs)
 
+    def _saved(self) -> list[str]:
+        """What ac-release.sh has saved of old servers, at this release and at earlier ones."""
+        return sorted(path.name for path in (self.machine.data / "snapshots").glob("pre-release-*"))
+
     def release(self) -> None:
-        self.notes.keep("since", self.machine.now())
+        self.notes.keep("saved before", self._saved())
+        self.notes.keep("since", self.machine.now())  # the last word before it starts
         code, said = self.machine.script("ac-release.sh", "--native", imported._rehearsed(self.out)["merge"],
                                          log=self.log)
         how = _ended(code, said)
@@ -315,14 +352,21 @@ class Release:
 
     def _databases(self) -> str:
         """What the way back does with the four game databases, before and after somebody has played."""
-        (account,), = self.machine.sql("CharacterDatabaseInfo",
-                                       f"SELECT account FROM characters WHERE guid = {self.machine.owner}")
-        (last,), = self.machine.sql("LoginDatabaseInfo",
-                                    f"SELECT UNIX_TIMESTAMP(last_login) FROM account WHERE id = {int(account)}")
-        played = last != "NULL" and float(last) >= self.notes.kept("since")
+        since = self.notes.kept("since")
+        try:
+            (account,), = self.machine.sql("CharacterDatabaseInfo",
+                                           f"SELECT account FROM characters WHERE guid = {self.machine.owner}")
+            (last,), = self.machine.sql("LoginDatabaseInfo",
+                                        f"SELECT UNIX_TIMESTAMP(last_login) FROM account WHERE id = {int(account)}")
+            played = last != "NULL" and float(last) >= since
+        except running.UNREADABLE as error:  # a server also dies because MySQL went away
+            played = error
         return ("the four game databases aren't restored. The dungeon's rows go out by their installer; those of the "
                 f"item files stay in acore_world, where nothing uses them. {self.notes.kept('dumps')} holds all four. "
-                + ("The owner HAS been in the game since the release began: restoring them would lose that, so it is "
+                + (f"Whether the owner has been in the game since the release began can't be read "
+                   f"({type(played).__name__}), so restoring them is the PM's decision alone"
+                   if isinstance(played, Exception) else
+                   "The owner HAS been in the game since the release began: restoring them would lose that, so it is "
                    "the PM's decision alone" if played else
                    "The owner hasn't been in the game since the release began"))
 
@@ -331,11 +375,17 @@ class Release:
         database stays: the release brings the mind nothing, and it has written since."""
         if held := [name for name in (".git/ac-release.lock", ".superpowers/live-build.lock")
                     if (self.root / name).exists()]:
-            raise Refused([f"{', '.join(held)}: ac-release.sh still runs, or was killed"])
-        print(f"  {self._databases()}")
+            raise Refused([f"{', '.join(held)}: ac-release.sh still runs, or was killed",
+                           "Git Bash shows whether it runs: ps -ef | grep -E 'ac-(release|build)' | grep -v judged",
+                           "if it doesn't, and no cl.exe does: "
+                           + _line("rmdir", *(self.root / name for name in held))])
+        if self.notes.holds("since"):
+            print(f"  {self._databases()}")
         self._stopped()
-        said = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
-        if not said.strip() or "as before" in (_ended(1, said), _ended(2, said)):
+        said = self.log.read_text(encoding="utf-8", errors="replace") if self.log.exists() else ""
+        # It names its folder before its first change, so without the name and a new folder nothing was changed.
+        if (not self.notes.holds("since") or "as before" in (_ended(1, said), _ended(2, said))
+                or not RECOVERY.search(said) and set(self._saved()) <= set(self.notes.kept("saved before"))):
             print("  the old modules and binaries are in place already")
             return
         if len(stamps := set(RECOVERY.findall(said))) != 1:
@@ -350,9 +400,15 @@ class Release:
             return
         for helper, *args in (("ac-release-patches.py", "rollback", recovery / "modules.json"),
                               ("ac-release-data.py", "restore-binaries", binaries, self.machine.binaries)):
-            if args[0] == "restore-binaries" and not binaries.exists():
-                continue  # it ended before anything was built
-            done = subprocess.run([sys.executable, "-B", str(recovery / helper), *map(str, args)], capture_output=True)
+            if args[0] == "restore-binaries" and not (binaries / "manifest.json").exists():  # the last that it saves
+                print("  the binaries weren't saved whole, so nothing was built")
+                continue
+            for left in reversed(range(TRIES)):
+                done = subprocess.run([sys.executable, "-B", str(recovery / helper), *map(str, args)],
+                                      capture_output=True)
+                if not done.returncode or not left:
+                    break
+                self.wait(APART_S)
             if done.returncode:
                 why = (done.stderr.decode("utf-8", "replace").strip().splitlines() or ["no word"])[-1]
                 raise Refused([f"{helper} {args[0]}: {why.removeprefix('FAIL: ')}"])
@@ -365,9 +421,10 @@ class Release:
         running.stays(self.machine, pid, self.machine.now(), self.wait)
 
     def edits_home(self) -> None:
-        """The owner's edits, and the mind on them."""
+        """The owner's edits, and the mind and the guild console on them."""
         self.edits_back()
         print(f"  the mind runs on the owner's edits (pid {self.machine.restart_mind()})")
+        self.machine.restart_console()
 
     def judged(self) -> running.Judged:
         kept, record = self.notes.kept("judged"), imported._rehearsed(self.out)
@@ -394,8 +451,8 @@ class Release:
                  NOTHING, self.rehearse),
             Step("gate", "look twice, five minutes apart: the owner is out of the game and the machine is free",
                  NOTHING, self.gate),
-            Step("dumps", "dump the four game databases; ac-backup.sh deletes all but its newest five sets",
-                 "none needed: the dumps stay", self.dump),
+            Step("dumps", "dump the four game databases; ac-backup.sh deletes all but its newest five sets, and this "
+                 "one gets a name that it leaves alone", "none needed: the dumps stay", self.dump),
             Step("old server", "note that live's servers and its mind run", "start them, if they are down",
                  self.running_now, self.start_old),
             Step("edits", "set the owner's edits aside", "write them back from the copies", self.aside,
@@ -414,9 +471,26 @@ class Release:
                  "stop, then the modules and the binaries from before", self.release, self.release_back,
                  new_server=True),
             Step("server", "watch the new server for 15 minutes", NOTHING, self.watch, new_server=True),
-            Step("edits home", "write the owner's edits back and restart the mind on them", "set them aside again",
+            Step("edits home", "write the owner's edits back, restart the mind and the guild console on them",
+                 "set them aside again",
                  self.edits_home, self.aside, new_server=True),
             Step("look", "compare the running server with the judged one", after, self.look, new_server=True)]
+
+    def end(self, bad: list[str]) -> None:
+        """What stands on the screen last. After a bad end somebody has to know what runs and how to get back."""
+        for reason in bad:
+            print(f"REFUSED: {reason}")
+        state(self.steps(), self.notes)
+        if not bad:
+            return
+        try:
+            now = self.machine.servers()
+            print("runs now: " + ", ".join(f"{name} (pid {pid})" if pid else f"{name} DOWN"
+                                           for name, pid in now.items()))
+        except FAILURES as error:
+            print(f"what runs now can't be read ({type(error).__name__})")
+        if in_place(self.steps(), self.notes):
+            print(f"To take it back: {self.command('back', self.out)}")
 
 
 class Lock:
@@ -441,10 +515,16 @@ def _run(command: str, release: Release) -> None:
     if command == "after":
         return release.look()
     if command == "back":
-        if any(release.machine.servers().values()) and (found := gate.look(release.machine)):
+        now = release.machine.servers()
+        if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
             raise Refused([f"gate: {why}" for why in found])
-        return back(steps, notes)
-    go(steps[:3] if command == "check" else steps, notes)
+    try:
+        if command == "back":
+            return back(steps, notes)
+        go(steps[:3] if command == "check" else steps, notes)
+    except Refused:
+        release.without_the_mind()
+        raise
     if command == "go":
         print("Done. Still to do by hand: the mind's own release")
 
@@ -466,8 +546,7 @@ def main(argv: list[str], wait=time.sleep) -> int:
                 command.add_argument(f"--{argument}", required=True, type=kind, help=what)
         if name in ("go", "back"):
             command.add_argument("--go", action="store_true", required=True, help="nothing starts without it")
-    args = parser.parse_args(argv)
-    release = None
+    args, bad = parser.parse_args(argv), []
     try:
         release = Release(machines.read(args.settings), args.out, args, wait)
         if not release.out.resolve().is_relative_to((release.machine.data / "snapshots").resolve()):
@@ -477,13 +556,15 @@ def main(argv: list[str], wait=time.sleep) -> int:
         with Lock(release.machine):
             try:
                 _run(args.command, release)
-            finally:
-                state(release.steps(), release.notes)
-    except FAILURES as error:
-        for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
-            print(f"REFUSED: {reason}")
-        return 1
-    return 0
+            except (Exception, KeyboardInterrupt) as error:
+                if not isinstance(error, (*FAILURES, KeyboardInterrupt)):
+                    traceback.print_exc()  # nobody expected it, but the way back has to stand there all the same
+                bad = _reasons(error)
+            release.end(bad)
+    except (*FAILURES, KeyboardInterrupt) as error:
+        bad = _reasons(error)
+        print("\n".join(f"REFUSED: {reason}" for reason in bad))
+    return int(bool(bad))
 
 
 if __name__ == "__main__":
