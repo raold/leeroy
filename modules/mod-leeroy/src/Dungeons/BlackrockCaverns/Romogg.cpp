@@ -21,6 +21,7 @@
 
 #include "Boss.h"
 #include "CreatureScript.h"
+#include "LeeroyBrcPolicy.h"
 #include "Map.h"
 #include "PassiveAI.h"
 #include "SpellInfo.h"
@@ -205,7 +206,8 @@ class spell_romogg_chains_of_woe_teleport : public SpellScript
     }
 };
 
-// 75464 Chains of Woe: the player lands three yards nearer to where they came from, on the floor.
+// 75464 Chains of Woe: the player lands three yards nearer to where they came from, on the floor Rom'ogg stands on
+// (ChainLanding). Their own height says nothing about it: they may have been under it.
 class spell_romogg_chains_of_woe_teleport_dest : public SpellScript
 {
     PrepareSpellScript(spell_romogg_chains_of_woe_teleport_dest);
@@ -215,15 +217,19 @@ class spell_romogg_chains_of_woe_teleport_dest : public SpellScript
         constexpr float Nearer = 3.0f;
 
         Unit* player = GetCaster();
+        Unit* romogg = GetExplTargetUnit();
+        if (!romogg)
+            return;
         Position pos = dest._position;
         float const angle = pos.GetAngle(player);
         pos.m_positionX += std::cos(angle) * Nearer;
         pos.m_positionY += std::sin(angle) * Nearer;
 
         float const floor = player->GetMap()->GetHeight(player->GetPhaseMask(), pos.m_positionX, pos.m_positionY,
-            player->GetPositionZ() + 5.0f);
-        if (floor > INVALID_HEIGHT)
-            pos.m_positionZ = floor;
+            romogg->GetPositionZ() + 5.0f);
+        Spot const landing = ChainLanding({ romogg->GetPositionX(), romogg->GetPositionY(), romogg->GetPositionZ() },
+            { pos.m_positionX, pos.m_positionY }, floor);
+        pos.Relocate(landing.x, landing.y, landing.z);
         dest.Relocate(pos);
     }
 

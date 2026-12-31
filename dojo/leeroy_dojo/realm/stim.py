@@ -551,7 +551,7 @@ def run(layout, d, log=print):
         if why := core_pin_refusal(layout.roots["core"], pin):
             raise LayoutError(why)
     if world.running(layout):
-        raise world.WorldError(f"the {d.label} stimuli require a stopped dedicated dojo realm")
+        raise world.WorldError(f"the {d.label} stimuli require a stopped dedicated dojo realm{world.given_text(layout)}")
     configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
     if not configured.get("offline_acceptance"):
         raise LayoutError(f"the {d.label} stimuli require the OfflineAcceptance build (its human fixture)")

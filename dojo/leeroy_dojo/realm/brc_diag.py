@@ -1296,6 +1296,7 @@ class Diagnosis:
     kind, label, noun, no_part = KIND, LABEL, "diagnosis", "the diagnosis holds no part"
     folder, file = "brc-diag", "diag-report"
     parts, one_world = PARTS, False  # whether a call starts one world at most
+    sessions = Sessions
 
     def begin(self, checked: sets.Checked) -> dict:
         """What a new run's state.json holds beside the session's own."""
@@ -1304,6 +1305,10 @@ class Diagnosis:
     def admit(self, layout, out: Path, state: dict, parts, reason: str | None, resumed: bool) -> None:
         """Refuse a call that must not run, before anything starts; `state` takes the reason."""
         sets._explain(out if resumed else None, state if resumed else {}, reason)
+
+    def world_lines(self, dc: list[str], since: str) -> list[str]:
+        """What of a session's DungeonClear.log its tries are read from: all of it, the worlds before its own too."""
+        return dc
 
     def read_try(self, part: Part, entry: dict, server, dc, errors) -> Try:
         return read_try(part, entry, server, dc, errors)
@@ -1353,7 +1358,7 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
         errors = folder / "Errors.log"
         since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(session["started_at"])))
         logs[session["name"]] = dict(server=sets._lines(folder / "Server.log"),
-                                     dc=sets._lines(folder / "DungeonClear.log"), since=since,
+                                     dc=game.world_lines(sets._lines(folder / "DungeonClear.log"), since), since=since,
                                      errors=sets._lines(errors) if errors.is_file() else None)
     found = Found({part.name: [] for part in game.parts if part is not FOLLOWER}, [], {}, None)
     try:
@@ -1619,13 +1624,18 @@ def _blank(state: dict, out: Path, game: Diagnosis) -> dict:
                 paused=None)
 
 
+def still_held(state: dict) -> bool:
+    """Whether a run's runner still holds it, or was killed: its last try or its last session's logs aren't kept."""
+    return (state["inflight"] is not None or any("pending" in entry for entry in state["runs"])
+            or any("native_logs" not in session for session in state["sessions"][-1:]))
+
+
 def reread(out, game: Diagnosis = DIAGNOSIS) -> dict:
     """The report again from the run's directory alone, with the rulings and the guard's notes as they are now. Nothing
     starts, no realm is asked, and state.json stays as it is."""
     out = Path(out)
     state = _state(out, game)
-    if (state["inflight"] is not None or any("pending" in entry for entry in state["runs"])
-            or any("native_logs" not in session for session in state["sessions"][-1:])):
+    if still_held(state):
         raise LayoutError(f"the {game.noun} is not settled: its runner still holds it, or was killed. Then `realm "
                           "world-stop` ends its world, and --resume goes on")
     report = dict(_blank(state, out, game), sessions=len(state["sessions"]), **state.get("ended", {}))
@@ -1667,7 +1677,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     out.mkdir(parents=True, exist_ok=bool(resume))
     sets._save(out, state)
     report = dict(_blank(state, out, game), preflight=checked.preflight)
-    sessions, begun = Sessions(layout, out, state, game.label, log), len(state["sessions"])
+    sessions, begun = game.sessions(layout, out, state, game.label, log), len(state["sessions"])
 
     def where(when: str) -> tuple[dict, bool]:
         """Where the run is, and whether its try is under way: its record ends it, as in the sets."""

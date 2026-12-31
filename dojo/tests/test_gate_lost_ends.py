@@ -26,7 +26,7 @@ LINES = {"brc": ("brc", "romogg", "obsidius", dict(skip=("obsidius",))),
          "tjs": ("tjs", "mari", "sha", dict(skip=("sha",), mech={"done_mask": 7})),
          "vp": ("vp", "ertan", "asaad", dict(skip=("asaad",)))}
 
-AGREE = {"brc", "tott", "sc", "vp"}  # the judges with gates.ends
+AGREE = {"brc", "tott", "sc", "tjs", "vp"}  # the judges with gates.ends
 
 
 def judge(key, runs):
@@ -191,6 +191,58 @@ class DamagedPairTest(unittest.TestCase):
             with self.subTest(dungeon=key):
                 self.assertEqual({what: pairs[0] for what, pairs in got.items() if what != "no data"}, {})
                 self.assertGreater(len(got["no data"]), 1500)
+
+    def test_an_event_of_the_script_s_own_is_no_end_and_an_unknown_one_is_damage(self):
+        """The Jade Serpent's script writes more than a pull's begin and end (PM, 2026-12-31): its judge names them, and
+        they count for nothing. In every other dungeon, and by any other name, such a line can't be read."""
+        for key in sorted(AGREE):
+            lines, his = self.log(key)
+            read = self.agreed(key)
+            at = next(i for i in his if " event=engage " in lines[i])
+            own = tjs.tjs.EVENTS[3:] if key == "tjs" else ()
+            for event in (*tjs.tjs.EVENTS[3:], "enraged"):
+                line = re.sub(r" alive=\d+", " alive=1", lines[at].replace("event=engage", f"event={event}"))
+                with self.subTest(dungeon=key, event=event):
+                    self.assertEqual(read([*lines[:at + 1], line, *lines[at + 1:]]),
+                                     "pass" if event in own else "no data")
+
+    def test_an_event_of_the_script_s_own_tells_of_no_more_deaths_than_its_pull_s_end(self):
+        """They only grow in a pull, so more of them at its middle than at its end can't both be true (PM, 2026-12-31).
+        Behind the end is no pull, as for the breath's retry."""
+        lines, his = self.log("tjs")
+        read = self.agreed("tjs")
+        engage, end = (max(i for i in his if f" event={event} " in lines[i]) for event in ("engage", "done"))
+        for event in tjs.tjs.OWN_EVENTS:
+            for told, at_end, inside, on in ((0, 0, True, True), (1, 1, True, True), (1, 0, True, False),
+                                             (3, 2, True, False), (1, 0, False, True)):
+                with self.subTest(event=event, told=told, at_end=at_end, inside=inside):
+                    own = re.sub(r" deaths=\d+", f" deaths={told}",
+                                 lines[engage].replace("event=engage", f"event={event}"))
+                    last = re.sub(r" deaths=\d+", f" deaths={at_end}", lines[end])
+                    at = engage + 1 if inside else end + 1
+                    log = [*lines[:end], last, *lines[end + 1:]]
+                    self.assertEqual(read([*log[:at], own, *log[at:]]), "pass" if on else "no data")
+
+    def test_nor_than_its_wipe_s_end(self):
+        lines, his = self.log("tjs")
+        engage, wipe = (next(i for i in his if f" event={event} " in lines[i]) for event in ("engage", "wipe"))
+        [at_end] = re.findall(r" deaths=(\d+)", lines[wipe])
+        for event in tjs.tjs.OWN_EVENTS:
+            for more, on in ((-1, True), (0, True), (1, False)):
+                with self.subTest(event=event, more=more):
+                    own = re.sub(r" deaths=\d+", f" deaths={int(at_end) + more}",
+                                 lines[engage].replace("event=engage", f"event={event}"))
+                    self.assertEqual(self.agreed("tjs")([*lines[:engage + 1], own, *lines[engage + 1:]]),
+                                     "pass" if on else "no data")
+
+    def test_an_event_between_two_pulls_tells_nothing_of_the_next(self):
+        lines, his = self.log("tjs")
+        first, second = (i for i in his if " event=engage " in lines[i])
+        self.assertTrue(first < next(i for i in his if " event=wipe " in lines[i]) < second)
+        for event in tjs.tjs.OWN_EVENTS:
+            own = re.sub(r" deaths=\d+", " deaths=5", lines[second].replace("event=engage", f"event={event}"))
+            with self.subTest(event=event):
+                self.assertEqual(self.agreed("tjs")([*lines[:second], own, *lines[second:]]), "pass")
 
     def test_the_judge_goes_on_and_g5_has_no_data(self):
         """The same pairs in one of set A's ten, for the fields that name a line's pull and boss."""

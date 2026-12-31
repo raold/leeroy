@@ -67,6 +67,7 @@ verdict. A run keeps the mode it began in; one that was not stopped reports the 
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
@@ -119,6 +120,8 @@ ALLIANCE = (1, 3, 4, 7, 11)  # playerbots' PrepareAddclassCache
 POOL_NEED = 2
 POOL_TRIES = 10  # a fresh realm's first boot may still be writing the pool: counted again POOL_RETRY_S apart
 POOL_RETRY_S = 30
+RUN_END = ("stopped", "preflight", "sessions")  # what a report says of a run's end that its state.json does not
+RUN_ERRORS = ("error", "shutdown_error", "settle_error")  # a run that has one is never ok
 PARTIAL = "partial run: no gate verdict"  # every gate of a --seeds run
 MODES = ("read", "proof")  # everything runs, or nothing once a set's clear bar is out of reach
 STOPPED = "stopped early"  # a gate over runs that proof kept from starting
@@ -170,6 +173,8 @@ class Sets:
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
     limit: str = ""  # what the sets say nothing about, as their ruling words it: every judgment's report states it
     rest: dict = field(default_factory=lambda: dict(rest.GATE), hash=False)  # the rest settings its runs must have had
+    shown_by: Callable | None = None  # (folders, source) -> (lines, what each folder shows): other runs of the build that
+    #                                   show a counter to its judge (gate rule H); None: its judge takes none
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -181,13 +186,18 @@ class Sets:
             raise ValueError(f"{self.key}: seeds {', '.join(map(str, twice))} named twice in one table")
 
 
+def _brc_shown(folders, source) -> tuple[list[str], list[dict]]:
+    from . import brc_control
+    return brc_control.shown_by(folders, source)
+
+
 # Round 3's parties (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from those deaths.
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
            specs=(SetSpec("A", 82, 245, 17, 10), SetSpec("B", 80, 232, 27, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
            stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared,
            stim_gates=brc.stimulus_gates,
-           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"))
+           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"), shown_by=_brc_shown)
 
 
 def _tott_judge(set_82, set_80, stimuli, boots, load_ids) -> list:
@@ -863,16 +873,22 @@ def _save(out: Path, state: dict) -> None:
 
 
 def _write_report(out: Path, report: dict) -> None:
-    """report.json; the one before it stays beside it as report.<its time>.json, which nothing reads as a report."""
-    path = out / "report.json"
-    if path.exists():
-        name, n = f"report.{datetime.fromtimestamp(path.stat().st_mtime):%Y%m%d_%H%M%S}", 1
-        kept = out / f"{name}.json"
-        while kept.exists():
-            n += 1
-            kept = out / f"{name}-{n}.json"
-        _patiently(lambda: os.rename(path, kept))
-    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    """report.json; the one before it stays beside it as report.<its time>.json, which nothing reads as a report. It
+    gets that name while it still has its own, and the new one, written beside it, takes its place in one step: a kill
+    at any step leaves a whole report.json. A run's first is written straight: it has none to lose, and no refusal
+    costs it."""
+    path, text = out / "report.json", json.dumps(report, indent=2)
+    if not path.exists():
+        path.write_text(text, encoding="utf-8")
+        return
+    name, n = f"report.{datetime.fromtimestamp(path.stat().st_mtime):%Y%m%d_%H%M%S}", 1
+    kept, temp = out / f"{name}.json", out / "report.json.tmp"
+    while kept.exists():
+        n += 1
+        kept = out / f"{name}-{n}.json"
+    temp.write_text(text, encoding="utf-8")
+    os.link(path, kept)
+    _patiently(lambda: os.replace(temp, path))
 
 
 def _no_stim(table: Sets) -> str:
@@ -1378,7 +1394,8 @@ def _with_failing(judged: list, failed: dict[str, dict[str, str]], used: str) ->
     return out + [fail(gate, by) for gate, by in failed.items() if gate not in named]
 
 
-def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
+def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict, named=()) -> dict:
+    """`named`: whole lines of other runs of this build, which show a counter to the judge (gate rule H)."""
     if table.limit:
         report["limit"] = table.limit
     report["attempts"] = attempts(layout, table, out, state["source"])
@@ -1411,7 +1428,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
             stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
     else:
         report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
-    judged = table.judge(a, b, stimuli, boots, load_ids)
+    judged = table.judge(a, b, stimuli, boots, load_ids, *([named] if named else []))
     if why := report.get("void_error"):  # any run may be void: neither a pass nor a loss
         judged = [gates.Gate(g.name, "no data", why) for g in judged]
     elif state.get("stopped_early"):
@@ -1567,16 +1584,60 @@ def _out_of_date(layout, table: Sets, out: Path) -> str:
     return f". The report.json on disk is out of date; {'; '.join(why)}" if why else ""
 
 
-def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
+def rejudge(layout, table: Sets, out: Path, log=print, shown_by=()) -> dict:
     """Judge a finished run again from its directory alone; the report is written beside it, and the one before it is
-    kept. A refusal leaves the old report as it was, and says so when it is out of date."""
+    kept. How the run ended and its errors come from that one, or the run is not ok (`taken_over`: _run_end). A refusal
+    leaves the old report as it was, and says so when it is out of date. `shown_by`: folders of other runs of its build
+    whose lines show a counter to the judge; the report says what each gave."""
+    out = Path(out).absolute()  # the report names its folder, also when it is judged as "."
     try:
-        return _rejudge(layout, table, Path(out))
+        return _rejudge(layout, table, out, shown_by)
     except LayoutError as error:
-        raise LayoutError(f"{error}{_out_of_date(layout, table, Path(out))}") from None
+        raise LayoutError(f"{error}{_out_of_date(layout, table, out)}") from None
 
 
-def _rejudge(layout, table: Sets, out: Path) -> dict:
+def shown_text(report: dict) -> list[str]:
+    """What the folders of --shown-by gave, and each run of theirs that gave nothing."""
+    out = []
+    for said in report.get("shown_by", []):
+        hashes = [f"{name} {(value or 'unknown')[:12]}" for name, value in
+                  (("worldserver", said["worldserver_sha256"]), *((f"{s}/Server.log", h) for s, h in said["logs"].items()))]
+        out.append(f"shown by {said['folder']} ({', '.join(hashes)}"
+                   + (f"; its own: {', '.join(said['differs'])}" if said["differs"] else "") + "): "
+                   + (", ".join(f"{name} {c['value']} ({c['by']})" for name, c in said["counters"].items())
+                      or "no counter above 0"))
+        out += [f"nothing from {said['folder']}, {why}" for why in said["nothing"]]
+    return out
+
+
+def _run_end(out: Path, state: dict) -> tuple[dict, dict]:
+    """What only the runner saw of a run, from the report before a judgment: how it ended (RUN_END) and its errors; and
+    the judgment's word on where they come from. Nothing, and why, without this run's own report of its last session: a
+    runner killed before it wrote one leaves an earlier session's. The judge's own error is only named, for this
+    judgment takes its place, and a resume could not clear it under the commit that repaired the judge."""
+    try:
+        text = (out / "report.json").read_bytes()
+        before = json.loads(text)
+        end = {key: before[key] for key in RUN_END}
+        own = (Path(before["out"]).name, before["source"]) == (out.name, state["source"])
+    except FileNotFoundError:
+        return {}, dict(unread="no report.json")
+    except KeyError as error:
+        return {}, dict(unread=f"report.json names no {error.args[0]}")
+    except (OSError, ValueError, TypeError):
+        return {}, dict(unread="report.json unreadable")
+    if not own:
+        return {}, dict(unread="report.json is another run's")
+    if end["sessions"] != len(state["sessions"]):
+        return {}, dict(unread="report.json is from before the run's last session")
+    taken = end | {key: before[key] for key in RUN_ERRORS if key in before}
+    said = dict(sha256=hashlib.sha256(text).hexdigest(), fields=[*taken])
+    return taken, said | {key: before[key] for key in ("judge_error",) if key in before}
+
+
+def _rejudge(layout, table: Sets, out: Path, shown_by=()) -> dict:
+    if shown_by and table.shown_by is None:
+        raise LayoutError(f"the {table.label} judge takes no --shown-by yet")
     kept = (out / "state.json").read_text(encoding="utf-8")
     state = json.loads(kept)
     if state.get("kind") != f"dojo-{table.key}-sets":
@@ -1608,7 +1669,13 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
     if "native_logs" not in state["sessions"][-1] or any("pending" in r for r in state["runs"]):
         raise LayoutError("the run's last session has not kept its logs, or a run's record is not read yet: its runner "
                           "still holds the run, or died; wait for it, or --resume it")
-    judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
+    named = ()
+    if shown_by:
+        named, report["shown_by"] = table.shown_by(shown_by, state["source"])
+    taken, report["taken_over"] = _run_end(out, state)
+    judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report, named)
+    report.update(taken)
+    report["ok"] = report["ok"] and report.get("stopped") is True and not any(key in report for key in RUN_ERRORS)
     if state != json.loads(kept):  # the guard takes every run of this start of the world with an open attempt
         _save(out, state)
     _write_report(out, report)
@@ -1631,7 +1698,7 @@ def check(layout, table: Sets) -> Checked:
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
-        raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm")
+        raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm{world.given_text(layout)}")
     paths, layers = _paths(layout, table)
     try:
         load_ids = ids.load_ids(paths, layers=layers)
@@ -1711,6 +1778,9 @@ class Sessions:
             _save(self.out, state)
         self.end(lambda: at)
 
+    def start(self) -> None:
+        world.start(self.layout, log=self.log)
+
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
         basis.hold(self.layout, self.state["rows"])
@@ -1722,7 +1792,7 @@ class Sessions:
         self.state["sessions"].append(session)
         _save(self.out, self.state)
         try:
-            world.start(self.layout, log=self.log)
+            self.start()
             self.up = True
         finally:  # a world that failed to start still leaves its boot log for G1, if it wrote one since it began
             _keep_boot(self.layout, self.out / session["name"], session)
@@ -1747,7 +1817,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     checked = check(layout, table)
     source, sql, cap = checked.source, checked.sql, checked.cap
     if resume:
-        out = Path(resume)
+        out = Path(resume).absolute()
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
         if state.get("kind") != f"dojo-{table.key}-sets" or not _same_build(state.get("source"), source):
             raise LayoutError(ANOTHER_RUN)
