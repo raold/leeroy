@@ -386,6 +386,7 @@ receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=soon; 
 receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=09:00:00 CODEX_THREAD=true; run "a resolved thread settles the later findings" 0 "codex: finished with findings on bbbbbbb, 0 of its 1 thread(s) open"
 receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old RECEIPT=$new RECEIPT_AT=09:00:00; run "nor does an earlier receipt for a later commit" 1 "Codex reports findings, and neither a thread of its own nor a clean receipt settles them on aaaaaaa" --codex-skip silent
 receipt_only; STATE=completed RECEIPT=$new RECEIPT_AT=09:00:00; run "nor does it stand in for unstated findings" 1 "without saying whether it has findings"
+receipt_only; STATE=completed RECEIPT=$new STATE2=completed STATE2_AT=10:30; run "only the state without a word needs the receipt" 0 "codex: finished on bbbbbbb with a clean receipt"
 receipt_only; TOP_MERGE=true STATE=completed STATE_FINDINGS=true STATE_SHA=$top CODEX_THREAD=true; run "a resolved thread under a merge of main counts" 0 "0 of its 1 thread(s) open"
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true FINDING=$new; run "a finding posted as a comment blocks" 1 "Codex posted a finding on bbbbbbb as a comment, with no clean receipt after it"
 receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$new RECEIPT=$new RECEIPT_AT=09:57:00; run "a receipt before the posted finding does not settle it" 1 "Codex posted a finding on bbbbbbb"
