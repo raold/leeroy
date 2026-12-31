@@ -1,0 +1,437 @@
+"""What `ac-release-native.py` refuses before a judged dungeon goes live: the judge's result (section 2 of the design,
+2026-12-30) and patch numbers below an installed one (section 4). Made-up reports, and a scratch repository whose judge is
+this checkout's own dojo/, since the script asks the judge's commit and never its own copy."""
+from __future__ import annotations
+
+import contextlib
+from datetime import datetime
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "ac-release-native.py"
+spec = importlib.util.spec_from_file_location("release_native", SCRIPT)
+assert spec and spec.loader
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
+OLDER = "20261220_090000-brc-stim-cccccccc"
+LINES = {"wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=1"],
+         "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"]}
+FAILS = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=0 forced=0"
+MERGE = dict(number=901, commit="d" * 40, title="Both sides", sides="both")
+
+
+def git(repo, *args):
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8")
+    if done.returncode:
+        raise AssertionError((args, done.stderr))
+    return done.stdout.strip()
+
+
+def date(path):
+    """A run's file as old as its folder's name says: the judge asks whether the last run by name was written last."""
+    at = datetime.strptime(path.parent.name[:15], "%Y%m%d_%H%M%S").timestamp()
+    os.utime(path, (at, at))
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class ReportCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-release-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.repo = repo = Path(temporary.name) / "repo"
+        shutil.copytree(ROOT / "dojo" / "leeroy_dojo", repo / "dojo" / "leeroy_dojo",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        git(repo.parent, "init", "-q", "-b", "main", str(repo))
+        for key, value in (("user.name", "Release test"), ("user.email", "release@example.invalid"),
+                           ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+            git(repo, "config", key, value)
+        cls.before, cls.build, cls.judge, cls.later = (cls.commit(name) for name in ("before", "build", "judge", "later"))
+        git(repo, "update-ref", "refs/remotes/origin/main", cls.judge)
+
+    @classmethod
+    def commit(cls, name):
+        (cls.repo / "note").write_text(name, encoding="utf-8")
+        git(cls.repo, "add", ".")
+        git(cls.repo, "commit", "-qm", name)
+        return git(cls.repo, "rev-parse", "HEAD")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-runs-")
+        self.addCleanup(temporary.cleanup)
+        self.data = Path(temporary.name)
+        self.runs = self.data / "runs"
+        self.source = dict(revisions=dict(source=self.build, core="1" * 40, playerbots="2" * 40, dungeonclear="3" * 40),
+                           worldserver_sha256="4" * 64, layout_sha256="5" * 64, configs={}, judge=self.judge,
+                           rows_sha256="6" * 64)
+        self.report = dict(kind="dojo-brc-sets", format=1, ok=True, source=self.source, sql={"a.sql": "7" * 64}, left={},
+                           paused=None, void_error=None, voids=[], judged_by=self.judge, merges=[],
+                           rows_unknown=[], rows={"creature": "1"}, stimuli_report=STIM,
+                           gates=[dict(name="G1", verdict="pass", detail="1 boots"), dict(name="G4", verdict="report", detail="")])
+        self.approvals = []
+        self.stim(STIM)
+
+    def stim(self, folder, lines=LINES, **more):
+        (self.runs / folder).mkdir(parents=True)
+        cases = [dict(name=name, observation=dict(lines=said)) for name, said in lines.items()]
+        (self.runs / folder / "report.json").write_text(json.dumps(
+            dict(dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, stimuli=cases), **more)), encoding="utf-8")
+        date(self.runs / folder / "report.json")
+
+    def hold(self, folder, *plans, text=None):
+        (self.runs / folder).mkdir(parents=True, exist_ok=True)
+        said = dict(rule="r", unreadable=[], void=[dict(hold=1.0, instance="x", reason="game", at="12:00:05", tries=[
+            dict(plan=plan, set="A", seed=17, state="open") for plan in plans])])
+        (self.runs / folder / "guard-void.json").write_text(text or json.dumps(said), encoding="utf-8")
+        date(self.runs / folder / "guard-void.json")
+
+    def check(self, digest=None, build=None):
+        """The approval lines that were used; Refused with every reason otherwise."""
+        (self.runs / SETS).mkdir(parents=True, exist_ok=True)
+        path = self.runs / SETS / "report.json"
+        path.write_text(json.dumps(self.report), encoding="utf-8")
+        signed = self.data / "approvals.txt"
+        signed.write_text("\n".join(self.approvals) + "\n", encoding="utf-8")
+        return release.check_report(self.repo, self.runs / SETS, digest or sha(path), signed, build or self.build)
+
+    def refused(self, words, **kw):
+        with self.assertRaises(release.Refused) as caught:
+            self.check(**kw)
+        self.assertRegex("\n".join(caught.exception.reasons), words)
+        return caught.exception.reasons
+
+
+class ReportTest(ReportCase):
+    def test_a_whole_set_report_of_the_build_goes_on(self):
+        self.assertEqual(self.check(), [])
+
+    def test_the_report_has_to_be_the_one_the_pm_read(self):
+        self.refused("sha256", digest="0" * 64)
+
+    def test_a_result_that_is_no_whole_pass_refuses(self):
+        for name, value in (("kind", "dojo-brc-stim"), ("kind", "dojo-tott-sets"), ("ok", False), ("ok", "true"),
+                            ("paused", "the owner is online"), ("void_error", "unreadable"), ("left", {"A": 1}),
+                            ("partial", {"A": 10}), ("gates", []), ("error", "x"), ("shutdown_error", "x"),
+                            ("gates", [dict(name="G2", verdict="fail", detail="")]),
+                            ("gates", [dict(name="G2", verdict="no data", detail="")])):
+            with self.subTest(name=name, value=value):
+                self.setUp()
+                self.report[name] = value
+                self.refused(rf"\b{name}\b")
+
+    def test_a_field_that_is_missing_refuses_as_one_that_is_wrong(self):
+        """A report from before a field says nothing about it (four, 2026-12-30). `world_ended` is there only if one did."""
+        for name in ("ok", "left", "paused", "void_error", "voids", "judged_by", "merges", "rows_unknown",
+                     "stimuli_report", "gates", "source"):
+            with self.subTest(name=name):
+                self.setUp()
+                del self.report[name]
+                self.refused(rf"\b{name}\b")
+
+    def test_every_reason_is_named_at_once(self):
+        self.report.update(ok=False, paused="x")
+        self.assertGreaterEqual(len(self.refused("ok")), 2)
+
+    # The build and the commit that judged it
+
+    def test_another_build_or_one_with_uncommitted_changes_refuses(self):
+        self.refused("build", build=self.before)
+        for name in self.source["revisions"]:
+            with self.subTest(name=name):
+                self.setUp()
+                self.source["revisions"][name] += "-dirty"
+                self.refused(name)
+
+    def test_the_judge_is_one_commit_of_main_at_or_after_the_build(self):
+        for judge, judged_by in ((self.judge, self.build), (self.later, self.later), (self.before, self.before),
+                                 (self.judge + "-dirty",) * 2, ("e" * 40,) * 2, (None, None)):
+            with self.subTest(judge=judge, judged_by=judged_by):
+                self.setUp()
+                self.source["judge"], self.report["judged_by"] = judge, judged_by
+                self.refused("judge")
+        self.setUp()
+        self.source["judge"] = self.report["judged_by"] = self.build  # the build judged itself
+        self.assertEqual(self.check(), [])
+
+    # What the machine's guard held, and worlds that ended
+
+    def test_a_hold_that_the_report_lists_goes_on_and_any_other_refuses(self):
+        self.hold(SETS, "tp-1")
+        self.refused("tp-1")
+        self.report["voids"] = [dict(plan="tp-1", set="A", seed=17, void="game")]
+        self.assertEqual(self.check(), [])
+
+    def test_a_guard_s_file_nobody_can_read_refuses(self):
+        for folder in (SETS, STIM):
+            with self.subTest(folder=folder):
+                self.setUp()
+                self.hold(folder, text="{")
+                self.refused("guard-void.json")
+
+    def test_the_stimulus_run_that_decided_may_hold_no_held_attempt_at_all(self):
+        self.hold(STIM, STIM)
+        self.report["voids"] = [dict(plan=STIM, set=None, seed=None, void="game")]
+        self.refused(STIM)
+
+    def test_every_end_of_a_world_needs_its_reason(self):
+        end = dict(session="s1", when="under A seed 17", log="x")
+        for more in ({}, dict(hung=True), dict(reason=""), dict(reason="  ")):
+            with self.subTest(more=more):
+                self.setUp()
+                self.report["world_ended"] = [dict(end, reason="read the dump"), dict(end, **more)]
+                self.refused("world_ended")
+        self.setUp()
+        self.report["world_ended"] = [dict(end, reason="read the dump", hung=True)]
+        self.assertEqual(self.check(), [])
+
+    # The stimuli
+
+    def test_the_report_s_stimuli_are_the_build_s_last_run(self):
+        self.stim(OLDER)
+        self.report["stimuli_report"] = OLDER
+        self.refused("stimuli_report")
+        self.setUp()
+        self.report["stimuli_report"] = "no dojo-brc-stim report of this build that did not abort"
+        self.refused("stimuli_report")
+
+    def test_the_last_stimulus_run_has_to_have_passed(self):
+        for more in (dict(ok=False), dict(error="the world did not come up")):
+            with self.subTest(**more):
+                self.setUp()
+                shutil.rmtree(self.runs / STIM)
+                self.stim(STIM, **more)
+                self.refused(STIM)
+
+    def test_a_failing_line_in_any_run_of_the_build_refuses(self):
+        self.stim(OLDER, dict(LINES, restart=[FAILS]))
+        self.assertRegex("\n".join(self.refused("G8")), OLDER)
+        self.setUp()
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        self.stim(OLDER, dict(LINES, restart=[FAILS]), source=other)
+        self.assertEqual(self.check(), [])  # another build's
+
+    def test_a_run_whose_lines_nobody_could_read_needs_a_person_s_clearing(self):
+        lost = [dict(name="wipe", void="its marks are missing", observation=dict(lines=LINES["wipe"]))]
+        self.stim(OLDER, stimuli=lost)
+        self.refused(OLDER)
+        (self.runs / OLDER / "cleared.json").write_text(json.dumps(
+            dict(run=OLDER, reason="the log's own count", by="PM")), encoding="utf-8")
+        self.assertEqual(self.check(), [])
+
+    def test_the_judge_s_own_code_is_asked_and_not_this_checkout_s(self):
+        """A judge whose reader refuses everything refuses here too."""
+        sets = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
+        kept = sets.read_text(encoding="utf-8")
+        try:
+            sets.write_text(kept + "\n\ndef voids(run_dir):\n    raise VoidsUnread('this judge reads nothing')\n",
+                            encoding="utf-8")
+            stricter = self.commit("stricter")
+            git(self.repo, "update-ref", "refs/remotes/origin/main", stricter)
+            self.source["judge"] = self.report["judged_by"] = stricter
+            shutil.rmtree(self.runs / STIM)
+            self.stim(STIM)
+            self.refused("this judge reads nothing")
+        finally:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", self.judge)
+            sets.write_text(kept, encoding="utf-8")
+
+
+class ApprovalTest(ReportCase):
+    """The PM's signed lines: one for each merge and each run on unknown rows, and none for anything else."""
+
+    def setUp(self):
+        super().setUp()
+        self.evidence = self.data / "checksum.txt"
+        self.evidence.write_text("the rows' checksum\n", encoding="utf-8")
+        self.merge = f"merges 901 {'d' * 40} it only adds a line nobody judges"
+        self.rows = f"rows_unknown {OLDER} {self.evidence} {sha(self.evidence)}"
+
+    def test_a_merge_needs_its_line_and_an_unknown_list_refuses(self):
+        self.report["merges"] = None
+        self.refused("merges")
+        self.report["merges"] = [MERGE]
+        self.refused("901")
+        self.approvals = [self.merge]
+        self.assertEqual(self.check(), [self.merge])
+
+    def test_a_merge_without_a_number_is_named_by_its_commit(self):
+        self.report["merges"] = [dict(MERGE, number=None)]
+        self.approvals = [self.merge]
+        self.refused("d" * 8)
+        self.approvals = [self.merge.replace(" 901 ", " none ")]
+        self.assertEqual(self.check(), self.approvals)
+
+    def test_a_run_on_unknown_rows_needs_its_line_and_its_evidence(self):
+        self.stim(OLDER)
+        self.report["rows_unknown"] = [OLDER]
+        self.refused(OLDER)
+        self.approvals = [self.rows]
+        self.assertEqual(self.check(), [self.rows])
+        self.evidence.write_text("something else\n", encoding="utf-8")
+        self.refused("checksum.txt")
+        self.evidence.unlink()
+        self.refused("checksum.txt")
+
+    def test_a_line_that_fits_nothing_in_the_report_refuses(self):
+        """So a file written for another report is caught."""
+        for line in (self.merge, self.rows, "approve everything in this report please", "finding x"):
+            with self.subTest(line=line):
+                self.approvals = [line]
+                self.refused("approvals")
+
+    def test_a_reason_has_at_least_four_words(self):
+        self.report["merges"] = [MERGE]
+        self.approvals = [f"merges 901 {'d' * 40} it is fine"]
+        self.refused("four words")
+
+    def test_the_same_line_twice_or_another_commit_under_the_number_refuses(self):
+        self.report["merges"] = [MERGE]
+        for lines in ([self.merge] * 2, [self.merge.replace("d" * 40, "c" * 40)]):
+            with self.subTest(lines=len(lines)):
+                self.approvals = lines
+                self.refused("approvals")
+
+    def test_empty_lines_and_comments_are_no_approvals(self):
+        self.approvals = ["", "# for the release of Blackrock"]
+        self.assertEqual(self.check(), [])
+
+    def test_a_finding_is_signed_by_its_id_and_shown(self):
+        """What no report holds: the PM's word on a finding of the readings or the restart test."""
+        self.approvals = ["finding clash-69-1 the healer walked back in time"]
+        self.assertEqual(self.check(), self.approvals)
+
+
+class StrandTest(unittest.TestCase):
+    """Strand of the Ancients goes live on its own registered test (sota-dojo-gate.md, D2): the probe, the 7v7 and the
+    last two full runs of one build, each passed."""
+    PROBE = dict(size=7, matches=0, negative=False, ab_baseline=False, probe=True, switch_off=False, led=False)
+    SMALL = dict(size=7, matches=1, negative=True, ab_baseline=False, probe=False, switch_off=True, led=True)
+    FULL = dict(SMALL, size=15, matches=3, ab_baseline=True)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-strand-")
+        self.addCleanup(temporary.cleanup)
+        self.runs = Path(temporary.name)
+
+    def strand(self, *reports):
+        for path in self.runs.iterdir():
+            shutil.rmtree(path)
+        for hour, report in enumerate(reports):
+            folder = self.runs / f"20261220_{hour:02d}0000-sota-{hour:08x}"
+            folder.mkdir()
+            (folder / "report.json").write_text(report if isinstance(report, str) else json.dumps(dict(dict(
+                kind="dojo-sota-acceptance", format=1, ok=True, stopped=True,
+                source=dict(revisions=dict(source="a" * 40), worldserver_sha256="b" * 64)), **report)), encoding="utf-8")
+        return release.check_strand(self.runs)
+
+    def test_the_four_registered_runs_of_one_build_go_on(self):
+        self.assertEqual(self.strand(self.PROBE, self.SMALL, self.FULL, self.FULL), [])
+
+    def test_each_of_them_is_needed(self):
+        self.assertTrue(self.strand())
+        whole = [self.PROBE, self.SMALL, self.FULL, self.FULL]
+        for left_out in range(4):
+            with self.subTest(left_out=left_out):
+                self.assertTrue(self.strand(*whole[:left_out], *whole[left_out + 1:]))
+        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, dict(self.FULL, matches=1)))
+
+    def test_a_failed_full_run_starts_the_pair_again(self):
+        lost = dict(self.FULL, ok=False)
+        for full, goes_on in (((self.FULL, lost), False), ((self.FULL, lost, self.FULL), False),
+                              ((self.FULL, self.FULL, lost), False), ((lost, self.FULL, self.FULL), True)):
+            with self.subTest(full=[run.get("ok", True) for run in full]):
+                self.assertEqual(self.strand(self.PROBE, self.SMALL, *full) == [], goes_on)
+
+    def test_a_run_that_broke_off_is_none(self):
+        """A setup or plumbing fault is not a run (the same plan)."""
+        broke = dict(self.FULL, ok=False, error="the world did not come up")
+        self.assertEqual(self.strand(self.PROBE, self.SMALL, self.FULL, broke, self.FULL), [])
+        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, broke))
+
+    def test_another_build_s_run_or_one_nobody_can_read_is_no_pass(self):
+        other = dict(self.FULL, source=dict(revisions=dict(source="c" * 40), worldserver_sha256="b" * 64))
+        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, other))
+        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, self.FULL, "{"))
+
+
+class NumberTest(unittest.TestCase):
+    """No patch goes in below one that is installed: the order of the series is the order the judged build had."""
+
+    def series(self, *numbers):
+        return [f"{n:04d}-A-patch.patch" for n in numbers]
+
+    def check(self, series, missing, live=None):
+        return release.check_numbers("mod-playerbots", self.series(*series), self.series(*missing),
+                                     self.series(*(live if live is not None else [n for n in series if n not in missing])))
+
+    def test_later_numbers_go_in_with_or_without_a_gap(self):
+        self.assertEqual(self.check((90, 91, 92, 94, 118), (92, 94, 118)), [])
+        self.assertEqual(self.check((1, 2, 3), (1, 2, 3)), [])  # nothing is installed
+        self.assertEqual(self.check((1, 2, 3), ()), [])
+
+    def test_a_late_lower_number_refuses_and_names_both_files(self):
+        [why] = self.check((90, 91, 92, 106, 118), (106,))
+        self.assertIn("0106-A-patch.patch", why)
+        self.assertIn("0118-A-patch.patch", why)
+        self.assertEqual(len(self.check((1, 2, 3), (1,))), 1)
+
+    def test_a_patch_that_live_has_and_the_build_lacks_refuses(self):
+        [why] = self.check((90, 92), (92,), live=(90, 91))
+        self.assertIn("0091-A-patch.patch", why)
+
+    def test_a_missing_patch_that_is_not_in_the_series_refuses(self):
+        self.assertTrue(self.check((90, 91), (95,), live=(90, 91)))
+
+
+class CommandTest(ReportCase):
+    def test_it_prints_each_reason_and_exits_1(self):
+        self.report["ok"] = False
+        with self.assertRaises(release.Refused):
+            self.check()
+        path = self.runs / SETS / "report.json"
+        argv = ["report", "--repo", str(self.repo), "--run", str(self.runs / SETS), "--sha", sha(path), "--build", self.build,
+                "--approvals", str(self.data / "approvals.txt")]
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(release.main(argv), 1)
+        self.assertRegex(out.getvalue() + err.getvalue(), r"REFUSED.*\bok\b")
+
+    def test_it_writes_nothing_into_the_run_s_folders(self):
+        def held():
+            return {path: (sha(path), path.stat().st_mtime_ns) for path in sorted(self.runs.rglob("*")) if path.is_file()}
+        self.check()
+        before = held()
+        argv = ["report", "--repo", str(self.repo), "--run", str(self.runs / SETS), "--sha", sha(self.runs / SETS / "report.json"),
+                "--build", self.build, "--approvals", str(self.data / "approvals.txt")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(release.main(argv), 0)
+        self.assertEqual(held(), before)
+
+    def test_it_prints_every_line_it_used_and_the_file_s_hash(self):
+        self.report["merges"] = [MERGE]
+        self.approvals = [f"merges 901 {'d' * 40} it only adds a line nobody judges"]
+        self.check()
+        signed = self.data / "approvals.txt"
+        argv = ["report", "--repo", str(self.repo), "--run", str(self.runs / SETS), "--sha", sha(self.runs / SETS / "report.json"),
+                "--build", self.build, "--approvals", str(signed)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(argv), 0)
+        self.assertIn(self.approvals[0], out.getvalue())
+        self.assertIn(sha(signed), out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
