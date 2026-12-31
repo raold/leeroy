@@ -205,7 +205,7 @@ std::string FormatEnslave(EnslaveLine const& line);
 // A member alive without Tidal Surge at the last reading before Ozumat's beaten blow: whom a kill's surge_all=0 stands
 // on. A death takes the surge off, and the script gives it back up to 500 ms after a raise. Every time is counted from
 // that reading: back to the member's last death in the pull and to the raise after it, on to the surge's return and to
-// the blow. None: not seen. The judge does not read it yet.
+// the blow. None: not seen. G7 tells by them a kill that missed the surge only as after a raise.
 struct SurgeLine
 {
     uint32_t pull = 0;

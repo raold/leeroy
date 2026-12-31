@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from leeroy_dojo.realm import brc, brc_stim, stim
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 from test_tott_stim import stage_world
 
 INSTANCE = 41
@@ -107,7 +108,7 @@ class RunHarness(unittest.TestCase):
         self.leeroy.write_text("Leeroy.Enable = 0\nLeeroy.GuildId = 0\nLeeroy.HumanGuid = 0\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="brc-foundation", roots=dict(build=str(root / "build"),
                                       source=str(root / "source")), configs=root / "configs", data=root / "data",
-                                      logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
+                                      logs=root / "logs", run_dir=root / "run", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
         self.calls, self.world_rows = [], dict(creature="1")
@@ -254,8 +255,9 @@ class RunTest(RunHarness):
 
     def test_refused_on_a_running_world_or_without_the_offline_build(self):
         self.running = True
-        with self.assertRaises(brc_stim.world.WorldError):
-            brc_stim.run(self.layout, log=lambda _: None)
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(brc_stim.world.WorldError, refusal):
+                brc_stim.run(self.layout, log=lambda _: None)
         self.running = False
         (Path(self.layout.roots["build"]) / "dojo-configure.json").write_text("{}", encoding="utf-8")
         with self.assertRaises(LayoutError):

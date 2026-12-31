@@ -13,9 +13,10 @@ from unittest.mock import patch
 
 import test_brc_diag as diag
 import test_brc_judge as judged
-from leeroy_dojo.realm import brc, brc_diag, brc_rounds, cli, gates, gear, rest, sets
+from leeroy_dojo.realm import brc, brc_diag, brc_live, brc_rounds, cli, gates, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 
 # The PM's table, word for word (2026-12-25 03:51).
 RULING = """| Rom'ogg, readings on the new build | 1 to 5 | after all five; no verdict |
@@ -23,9 +24,26 @@ RULING = """| Rom'ogg, readings on the new build | 1 to 5 | after all five; no v
 | Corla | 1 to 5 | three wins or three losses |
 | Beauty | 42 to 46 | three wins or three losses |
 | Full run from the entrance | 47 | after one; no verdict |"""
-ROUNDS = {part.name: part for part in brc_rounds.ROUNDS}
+# The PM's table for the build after it (2026-12-31 03:51; Beauty's round 04:14, Corla's 04:38).
+RULING_R5 = """| `romogg-again` | brc | 48 to 52 | all five | 4 or 5 wins: may start. 3: play the next round. 0 to 2: \
+stop, to the PM |
+| `romogg-more` | brc | 53 to 57 | all five, only if the first five are settled at exactly 3 wins | 8 or more of the \
+ten: may start. Else: to the PM |
+| `corla-again` | brc-corla | 77 to 81 | three wins or three losses | her rules unchanged |
+| `beauty-again` | brc-beauty | 72 to 76 | three wins or three losses | her rules unchanged |
+| `full-again` | brc | 58 | one run | no verdict, read as seed 47's is; one that doesn't clear goes to the PM |"""
+# The PM's for the same build on new rows (2026-12-31 07:31).
+RULING_ROWS = """| `obsidius-rows` | brc-obsidius | 82 to 86 | all five | 4 or 5 wins: go on. Anything else: to the PM |
+| `full-rows` | brc | 59 | one run | no verdict |"""
+ROUNDS = {part.name: part for plan in brc_rounds.PLANS.values() for part in plan}
 NAMES = ("romogg-readings", "romogg", "corla", "beauty", "full")
+NAMES_R5 = ("romogg-again", "romogg-more", "corla-again", "beauty-again", "full-again")
+NAMES_ROWS = ("obsidius-rows", "full-rows")
 TEN = tuple(range(32, 42))
+FIVE, MORE = tuple(range(48, 53)), tuple(range(53, 58))
+CORLAS, BEAUTYS = (77, 78, 79), (72, 73, 74)  # with three wins in a row
+THREES = (*CORLAS, *BEAUTYS)
+HIS = tuple(range(82, 87))  # Obsidius' on the new rows
 # What dungeon-clear 0039 leaves in a run's record, in its native tests' words: her three puppies one at a time, then she
 # alone; and she with a puppy that nobody had pulled before her.
 ALONE = dict(roomPulls=4, roomPull1="meant=40011 in=40011 boss=0 left=na", roomPull2="meant=40008 in=40008 boss=0 left=na",
@@ -51,6 +69,10 @@ def at_engage(extras):
     """How many puppies the run's record has alive as she came."""
     told = [re.search(r"boss=1 left=(\d+)", str(value)) for value in (extras or {}).values()]
     return next((int(found.group(1)) for found in told if found), 0)
+
+
+# Rom'ogg's own line of a full run, with bots told to run and bots told that they are stuck.
+TOLD = judged.ROMOGG.replace(" instance=1 ", " instance=? ")
 
 
 def counting(line, pups):
@@ -323,21 +345,23 @@ class TornTest(unittest.TestCase):
 
 
 class Realm(diag.FakeRealm):
-    """The diagnosis' realm on the new build: Beauty's record tells of her puppies (`rooms`, by seed), and seed 47 from
-    the entrance plays to the end, five bosses dead or lost at `lost_at`."""
+    """The diagnosis' realm on the new build: Beauty's record tells of her puppies (`rooms`, by seed), and FULL's seeds
+    from the entrance play to the end, five bosses dead or lost at `lost_at`."""
+    FULL = (47, 58, 59)
 
     def __init__(self, test):
         super().__init__(test)
         self.rooms, self.lost_at, self.extra, self.took = {}, None, [], 1800
         self.engaged, self.counted = True, None  # the boss he lost at was pulled; the record's own number of the dead
         self.said = {}  # by seed, what dungeon-clear's log holds of a run beside its frame
-        self.errors = []  # what Errors.log holds of seed 47
-        self.plays[("brc", 47)] = "hang"
+        self.errors = []  # what Errors.log holds of a full run
+        self.noted = set()  # the seeds with a line in Errors.log that a person has to read
+        self.plays.update({("brc", seed): "hang" for seed in self.FULL})
 
     def tick(self):
         super().tick()
         for plan, p in self.plans.items():
-            if p["seed"] != 47 or p["play"] != "hang" or p["over"] or p["polls"] == "played":
+            if p["seed"] not in self.FULL or p["play"] != "hang" or p["over"] or p["polls"] == "played":
                 continue
             p["waited"] = p.get("waited", 0) + 1
             if p["waited"] < 3:
@@ -361,6 +385,8 @@ class Realm(diag.FakeRealm):
             self.dc(line)
         if p["token"] == "brc-beauty":
             fields.setdefault("extras", self.rooms.get(p["seed"], ALONE))
+        if p["seed"] in self.noted:
+            self.test.log("Errors.log", "Something nobody has read")
         super().end(plan, **fields)
 
 
@@ -368,7 +394,9 @@ Base = type("Base", (unittest.TestCase,), {name: member for name, member in vars
                                            if not name.startswith(("test_", "__"))})
 
 
-class SessionTest(Base):
+class Played(Base):
+    plan = "r4"  # as a new start types it
+
     def setUp(self):
         super().setUp()
         self.realm = Realm(self)
@@ -380,8 +408,11 @@ class SessionTest(Base):
         seed = next((p["seed"] for p in reversed(self.realm.plans.values())), None)
         super().log(name, *(counting(line, at_engage(self.realm.rooms.get(seed))) for line in lines))
 
+    def typed(self, kw):
+        return kw if "resume" in kw or "plan" in kw else dict(kw, plan=self.plan)
+
     def play(self, **kw):
-        report = brc_rounds.run(self.layout, log=lambda _: None, **kw)
+        report = brc_rounds.run(self.layout, log=lambda _: None, **self.typed(kw))
         self.assertIn("out", report)
         return report
 
@@ -389,7 +420,7 @@ class SessionTest(Base):
         """No world starts and no plan either."""
         starts, sent = self.starts, len(self.realm.sent)
         with self.assertRaisesRegex(LayoutError, words):
-            brc_rounds.run(self.layout, log=lambda _: None, **kw)
+            brc_rounds.run(self.layout, log=lambda _: None, **self.typed(kw))
         self.assertEqual((self.starts, len(self.realm.sent)), (starts, sent))
 
     def round(self, report, name):
@@ -401,6 +432,29 @@ class SessionTest(Base):
 
     def lose(self, token, *seeds):
         self.realm.plays.update({(token, seed): "wipe" for seed in seeds})
+
+    def rules(self, report, name, seeds, ruling):
+        """A person's rulings on tries of a round; the report as it reads then."""
+        plans = {t["seed"]: t["plan"] for t in self.round(report, name)["tries"]}
+        self.write(report, "rulings.json", [dict(plan=plans[seed], seed=seed, ruling=ruling, reason="read", by="PM")
+                                            for seed in seeds])
+        return brc_rounds.reread(report["out"])
+
+
+class SessionTest(Played):
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        """Whatever plan is typed, and on a resume (PM, 2026-12-31)."""
+        out, self.source = {}, dict(revisions="a", configs={})
+        for plan in brc_rounds.PLANS:
+            self.rows = dict(self.rows, spell_custom_attr=plan)  # r5-rows wants others than r5's
+            out[plan] = self.play(plan=plan)["out"]
+        starts, sent, self.running = self.starts, len(self.realm.sent), True
+        for refusal in running_worlds(self.layout):
+            for plan, folder in out.items():
+                for kw in (dict(plan=plan), dict(resume=folder, reason="x")):
+                    with self.subTest(refusal, plan=plan, kw=[*kw]), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                        self.play(**kw)
+        self.assertEqual((self.starts, len(self.realm.sent)), (starts, sent))
 
     # The whole call
 
@@ -457,13 +511,6 @@ class SessionTest(Base):
         self.lose("brc", *range(1, 6))
         report = self.play()
         self.assertEqual((report["may_start"], self.round(report, "romogg-readings")["losses"]), ("yes", 5))
-
-    def rules(self, report, name, seeds, ruling):
-        """A person's rulings on tries of a round; the report as it reads then."""
-        plans = {t["seed"]: t["plan"] for t in self.round(report, name)["tries"]}
-        self.write(report, "rulings.json", [dict(plan=plans[seed], seed=seed, ruling=ruling, reason="read", by="PM")
-                                            for seed in seeds])
-        return brc_rounds.reread(report["out"])
 
     def test_no_sets_start_while_any_try_waits_for_a_person(self):
         """PM, 2026-12-30: the readings' too. The answer said yes before the rulings that took it back."""
@@ -983,6 +1030,7 @@ class SessionTest(Base):
         return report.get("full") or dict(bars={}, unreadable={}, problem=None, killed=None, seconds=None)
 
     def test_the_full_run_says_per_bar_whether_the_judge_could_read_it(self):
+        self.realm.extra = [TOLD]
         full = self.full(self.play(only=("full",)))
         self.assertEqual(tuple(full["bars"]), brc.ORDER)
         self.assertEqual({name for name, said in full["bars"].items() if said == "not from this run"},
@@ -1088,8 +1136,14 @@ class SessionTest(Base):
                          ["the full run has no usable result: the server went down, to the PM"])  # once
 
     def test_a_bar_that_the_judge_can_t_read_stands_in_the_first_line(self):
-        first = brc_rounds.text(self.play()).splitlines()[0]
-        self.assertIn("yes (the judge could not read G1 from the full run). ", first)
+        """C5 too, where no line of the run tells of a bot to run and a bot that is stuck (PM, 2026-12-31)."""
+        for extra, unread in (([TOLD], "G1"), ([], "G1, C5")):
+            with self.subTest(unread):
+                self.setUp()
+                self.realm.extra = extra
+                first = brc_rounds.text(self.play()).splitlines()[0]
+                self.assertIn(f"yes (the judge could not read {unread} from the full run). ", first)
+                self.doCleanups()
 
     def test_what_a_person_should_read_of_the_full_run_stands_in_the_first_line_and_holds_nothing(self):
         self.realm.errors = ["Something nobody has read"]
@@ -1190,6 +1244,609 @@ class SessionTest(Base):
                 take()
 
 
+class AgainRulesTest(unittest.TestCase):
+    """The second plan's table (PM, 2026-12-31 03:51)."""
+
+    def test_the_table_is_the_order_s(self):
+        self.assertEqual(tuple(brc_rounds.PLANS), ("r4", "r5", "r5-rows"))
+        self.assertEqual(tuple(p.name for p in brc_rounds.PLANS["r5"]), NAMES_R5)
+        self.assertEqual({part(name).ends for name in NAMES_R5 if name not in ("corla-again", "beauty-again")},
+                         {brc_rounds.ALL})
+        for name in ("corla", "beauty"):
+            self.assertEqual((part(f"{name}-again").ends, part(f"{name}-again").answers), (part(name).ends, ()))
+        for line, boss in zip(RULING_R5.splitlines(), ("romogg", "romogg", "corla", "beauty", "")):
+            name, start, seeds, *_ = (cell.strip(" `") for cell in line.strip("| ").split("|"))
+            with self.subTest(name=name):
+                first, last = (int(n) for n in (re.findall(r"\d+", seeds) * 2)[:2])
+                self.assertEqual((part(name).key, part(name).boss, part(name).seeds),
+                                 (start, boss, tuple(range(first, last + 1))))
+
+    def test_no_seed_of_it_is_used_by_anything_else(self):
+        seeds = [seed for p in brc_rounds.PLANS["r5"] for seed in p.seeds]
+        self.assertEqual(seeds, [*FIVE, *MORE, *range(77, 82), *range(72, 77), 58])
+        used = {seed for p in brc_rounds.PLANS["r4"] for seed in p.seeds}
+        used |= {seed for spec in sets.BRC.specs for seed in spec.seeds()} | set(range(1, brc_diag.LAST_SEED + 1))
+        used |= {seed for reading in brc_live.READINGS.values() for seed in reading.seeds} | {71}  # 71: tried beside them
+        self.assertFalse(used & set(seeds))
+
+    def test_a_round_s_name_belongs_to_one_plan(self):
+        """`--only` and a folder's tries go by it."""
+        names = [p.name for plan in brc_rounds.PLANS.values() for p in plan]
+        self.assertEqual((len(names), len(set(names))), (12, 12))
+        self.assertEqual(set(brc_rounds.NAMES), set(names))
+
+
+class RowsRulesTest(unittest.TestCase):
+    """The table for new rows on the same build (PM, 2026-12-31 07:31)."""
+
+    def test_the_table_is_the_order_s(self):
+        self.assertEqual(tuple(p.name for p in brc_rounds.PLANS.get("r5-rows", ())), NAMES_ROWS)
+        for line, boss in zip(RULING_ROWS.splitlines(), ("obsidius", "")):
+            name, start, seeds, *_ = (cell.strip(" `") for cell in line.strip("| ").split("|"))
+            with self.subTest(name=name):
+                first, last = (int(n) for n in (re.findall(r"\d+", seeds) * 2)[:2])
+                self.assertEqual((part(name).key, part(name).boss, part(name).seeds, part(name).ends),
+                                 (start, boss, tuple(range(first, last + 1)), brc_rounds.ALL))
+
+    def test_no_seed_of_it_is_used_by_anything_else(self):
+        seeds = [seed for p in brc_rounds.PLANS.get("r5-rows", ()) for seed in p.seeds]
+        self.assertEqual(seeds, [*HIS, 59])
+        used = {seed for plan in ("r4", "r5") for p in brc_rounds.PLANS[plan] for seed in p.seeds}
+        used |= {seed for spec in sets.BRC.specs for seed in spec.seeds()} | set(range(1, brc_diag.LAST_SEED + 1))
+        used |= {seed for reading in brc_live.READINGS.values() for seed in reading.seeds} | {71, *range(91, 100)}
+        self.assertFalse(used & set(seeds))  # 71: tried beside them; 91-99: the control runs'
+
+    def test_four_or_five_wins_go_on(self):
+        for text, said in (("wwwww", "go"), ("wwlww", "go"), ("wwwwo", "go"), ("wwwow", "go"), ("wwwoo", None),
+                           ("wwwlo", None), ("wwwll", "stop"), ("lloww", "stop"), ("lllll", "stop"), ("wwwld", None)):
+            with self.subTest(text):
+                found = brc_rounds.answer(part("obsidius-rows"), played(text, HIS))
+                self.assertEqual(found, dict(go=brc_rounds.PLAY_ON, stop=brc_rounds.STOP).get(said))
+
+
+class Lettered(Played):
+    """Rounds played by letters."""
+    plan = "r5"
+    LETTERS = dict(w="kill", n="kill", l="wipe", o="reset", d="trash")
+    NOT_DUE = "Rom'ogg, five more: played, and as the folder reads now it was not needed, to the PM"
+
+    def play(self, **kw):
+        try:
+            return super().play(**kw)
+        except LayoutError as error:
+            self.fail(str(error))
+
+    def again(self, first, second="wwwww", **kw):
+        """Both fives by letter: w a win, l a loss, o an open one that is no win, d the party dead on its way, n a win
+        that waits for a person."""
+        for seed, letter in zip((*FIVE, *MORE), first + second):
+            self.realm.plays["brc", seed] = self.LETTERS[letter]
+            self.realm.noted |= {seed} if letter == "n" else set()
+        return self.play(**kw)
+
+    def says(self, report, because, left=(), ran=None):
+        self.assertEqual((report["because"], report["may_start"], report["left"]),
+                         (because, "no" if because else "yes", list(left)))
+        if ran is not None:
+            self.assertEqual(self.ran(), [("brc-corla" if seed > 76 else "brc-beauty" if seed > 70 else "brc", seed)
+                                          for seed in ran])
+
+    @contextlib.contextmanager
+    def case(self, *case):
+        """A realm of its own for each case."""
+        with self.subTest(case=case):
+            self.setUp()
+            try:
+                yield
+            finally:
+                self.doCleanups()
+
+
+class AgainTest(Lettered):
+    """The second plan: five fresh tries at Rom'ogg, five more only after exactly three wins, Corla and Beauty once
+    more, one full run."""
+
+    # Every way the two fives can end
+
+    def test_the_first_five_decide_whether_the_second_runs(self):
+        for wins in range(6):
+            with self.case(wins):
+                report = self.again("w" * wins + "l" * (5 - wins))
+                stop = [f"Rom'ogg, again: {wins} wins, {5 - wins} losses, stop, to the PM"]
+                self.says(report, stop if wins < 3 else [], ran=[*FIVE, *(MORE if wins == 3 else ()), *THREES, 58])
+                self.assertEqual((self.starts, report["finished"]), (1, True))
+                said = brc_rounds.text(report)
+                self.assertNotIn("not played to the end", said)
+                waits = ("\nRom'ogg, five more (brc, seeds 53, 54, 55, 56, 57; ends after all its seeds): not needed\n"
+                         f"  it plays only where Rom'ogg, again is settled at exactly 3 wins, and that has {wins} "
+                         f"wins, {5 - wins} losses\n")
+                (self.assertNotIn if wins == 3 else self.assertIn)(waits, said)
+
+    def test_after_three_wins_all_five_more_have_to_be_won(self):
+        for wins in range(6):
+            with self.case(wins):
+                report = self.again("lwwlw", "l" * (5 - wins) + "w" * wins)
+                self.says(report, [f"Rom'ogg, five more: {3 + wins} wins, {7 - wins} losses of both fives, to the PM"]
+                          if wins < 5 else [], ran=[*FIVE, *MORE, *THREES, 58])
+                self.assertEqual(self.round(report, "romogg-more")["answer"],
+                                 "to the PM" if wins < 5 else "the sets may start")
+                self.assertIn(f"  with Rom'ogg, again: {3 + wins} wins, {7 - wins} losses of 10\n",
+                              brc_rounds.text(report))
+
+    def test_one_open_or_disturbed_try_of_the_first_five_keeps_the_second_from_running(self):
+        for letter, wins in [(letter, wins) for letter in "od" for wins in range(5)]:
+            with self.case(letter, wins):
+                seed = 48 + wins
+                report = self.again("w" * wins + letter + "l" * (4 - wins))
+                count = f"{wins} wins, {4 - wins} losses"
+                holds = (f"Rom'ogg, again: {count}, stop, to the PM" if wins < 2 else
+                         f"Rom'ogg, again is undecided: {count}" if wins < 4 else "Rom'ogg, again: the sets may start")
+                self.says(report, [f"{holds}, to rule on: seed {seed}"], ran=[*FIVE, *THREES, 58])
+                self.assertIn(f"and that has {count}, to rule on: seed {seed}\n", brc_rounds.text(report))
+                if letter == "d":
+                    ruled = self.rules(report, "romogg-again", (seed,), "disturbed")
+                    self.says(ruled, [holds] if wins < 4 else [])
+                    self.assertIn(f"and that has {count}, counted as neither: seed {seed}\n", brc_rounds.text(ruled))
+
+    def test_one_open_or_disturbed_try_of_the_second_five(self):
+        for letter, wins in [(letter, wins) for letter in "od" for wins in range(5)]:
+            with self.case(letter, wins):
+                seed = 53 + wins
+                report = self.again("wwwll", "w" * wins + letter + "l" * (4 - wins))
+                count = f"{3 + wins} wins, {6 - wins} losses of both fives"
+                holds = (f"Rom'ogg, five more: {count}, to the PM" if wins < 4 else
+                         f"Rom'ogg, five more is undecided: {count}")
+                self.says(report, [f"{holds}, to rule on: seed {seed}"], ran=[*FIVE, *MORE, *THREES, 58])
+                if letter == "d":
+                    self.says(self.rules(report, "romogg-more", (seed,), "disturbed"), [holds])
+
+    def test_two_disturbed_tries_stop_him(self):
+        for first, second in (("dd", ""), ("wdd", ""), ("dwwd", ""), ("wwwdd", ""), ("ldlld", ""),
+                              ("wwwll", "dd"), ("lwlww", "wdwd"), ("wwwll", "wwwdd")):
+            with self.case(first, second):
+                report = self.again(first.ljust(5, "w"), second.ljust(5, "w"))
+                tries = [*zip(FIVE, first), *zip(MORE, second)]
+                self.assertEqual(self.seeds("brc"), [*(seed for seed, _ in tries), 58])
+                self.assertEqual((report["may_start"], report["left"], len(report["because"])), ("no", [], 1))
+                spent = ", ".join(str(seed) for seed, letter in tries if letter == "d")
+                self.assertRegex(report["because"][0],
+                                 rf"^Rom'ogg stopped: two disturbed tries \(seeds {spent}: .*to the PM$")
+
+    # Due or not by the rulings as they are
+
+    def test_a_ruling_that_makes_it_three_wins_makes_the_second_five_due(self):
+        report = self.again("wwnll")
+        self.says(report, ["Rom'ogg, again is undecided: 2 wins, 2 losses, to rule on: seed 50"], ran=[*FIVE, *THREES, 58])
+        ruled = self.rules(report, "romogg-again", (50,), "kill")
+        self.says(ruled, ["Rom'ogg, five more: not played to the end"], left=["romogg-more"])
+        self.assertFalse(ruled["finished"])
+        self.says(self.play(resume=report["out"], reason="seed 50 was a kill"), [], ran=[*FIVE, *THREES, 58, *MORE])
+
+    def test_a_ruling_that_takes_the_fourth_win_back_makes_it_due_again(self):
+        report = self.again("wwnwl")
+        self.says(report, ["Rom'ogg, again is undecided: 3 wins, 1 losses, to rule on: seed 50"], ran=[*FIVE, *THREES, 58])
+        self.says(self.rules(report, "romogg-again", (50,), "kill"), [])
+        self.says(self.rules(report, "romogg-again", (50,), "lost"), ["Rom'ogg, five more: not played to the end"],
+                  left=["romogg-more"])
+        self.says(self.play(resume=report["out"], reason="seed 50 was lost"), [], ran=[*FIVE, *THREES, 58, *MORE])
+
+    def test_five_that_ran_and_are_not_due_any_more_go_to_the_pm(self):
+        """Else a changed ruling would turn a lost second five into a yes."""
+        for ruling, holds in (("kill", []),
+                              ("disturbed", ["Rom'ogg, again is undecided: 3 wins, 1 losses"])):
+            with self.case(ruling, holds):
+                report = self.again("wwnwl", "lllll")
+                self.assertEqual(self.seeds("brc"), [*FIVE, 58])
+                self.rules(report, "romogg-again", (50,), "lost")
+                report = self.play(resume=report["out"], reason="seed 50 was lost")
+                self.says(report, ["Rom'ogg, five more: 3 wins, 7 losses of both fives, to the PM"],
+                          ran=[*FIVE, *THREES, 58, *MORE])
+                ruled = self.rules(report, "romogg-again", (50,), ruling)
+                self.says(ruled, [*holds, self.NOT_DUE])
+                self.assertIsNone(self.round(ruled, "romogg-more")["answer"])
+                self.assertIn("\n  0 wins, 5 losses, 5 of 5 settled", brc_rounds.text(ruled))
+
+    def test_a_ruling_can_make_it_two_disturbed_tries_over_both_fives(self):
+        report = self.again("wwnwl", "dwwww")
+        self.rules(report, "romogg-again", (50,), "lost")
+        report = self.play(resume=report["out"], reason="seed 50 was lost")
+        self.says(report, ["Rom'ogg, five more is undecided: 7 wins, 2 losses of both fives, to rule on: seed 53"],
+                  ran=[*FIVE, *THREES, 58, *MORE])
+        ruled = self.rules(report, "romogg-again", (50,), "disturbed")
+        self.assertRegex("; ".join(ruled["because"]), r"^Rom'ogg stopped: two disturbed tries \(seeds 50, 53: .*to the PM$")
+
+    def test_a_first_try_that_the_guard_takes_back_runs_again_before_anything_else(self):
+        report = self.again("wwwll", "wwwww")
+        plan = next(t["plan"] for t in self.round(report, "romogg-again")["tries"] if t["seed"] == 49)
+        self.write(report, sets.VOID_FILE, dict(void=[dict(reason="game", tries=[
+            dict(plan=plan, set="romogg-again", seed=49, state="done")])]))
+        again = brc_rounds.reread(report["out"])
+        self.says(again, ["Rom'ogg, again: not played to the end", self.NOT_DUE], left=["romogg-again"])
+        self.assertIn("and that has 2 wins, 2 losses, not played: seed 49\n", brc_rounds.text(again))
+        self.assertEqual([v.get("read") for v in again["voids"]], ["kill"])
+        self.says(self.play(resume=report["out"], reason="the owner played"), [], ran=[*FIVE, *MORE, *THREES, 58, 49])
+
+    # Between the rounds
+
+    def test_a_pause_between_the_fives_changes_nothing(self):
+        for first, then in (("wwwll", (*MORE, 58)), ("wwwwl", (58,)), ("wwlll", (58,))):
+            with self.case(first, then):
+                self.owner = [None] * 5 + ["the owner is online"]
+                report = self.again(first)
+                self.assertEqual((report["paused"], self.seeds("brc")), ("the owner is online", [*FIVE]))
+                self.assertEqual(report["left"], [*(["romogg-more"] if first == "wwwll" else []), "corla-again",
+                                                  "beauty-again", "full-again"])
+                again = self.play(resume=report["out"], reason="the owner has left")
+                self.assertEqual((self.seeds("brc"), again["left"]), ([*FIVE, *then], []))
+
+    def test_a_runner_killed_between_the_fives_can_go_on(self):
+        self.owner = [None] * 5 + ["the owner is online"]
+        out = Path(self.again("wwwll")["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([run["seed"] for run in state["runs"]], [*FIVE])
+        state["inflight"] = dict(state["runs"][-1], set="romogg-more", seed=53, plan="tp-77", run=None)
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.says(self.play(resume=out, reason="its runner was killed"), [], ran=[*FIVE, *MORE, *THREES, 58])
+
+    def test_only_the_full_run(self):
+        report = self.play(only=("full-again",))
+        self.says(report, [f"{who}, again: not played to the end" for who in ("Rom'ogg", "Corla", "Beauty")],
+                  left=["romogg-again", "corla-again", "beauty-again"], ran=[58])
+        self.assertIn("and that has 0 wins, 0 losses, not played: seeds 48, 49, 50, 51, 52\n", brc_rounds.text(report))
+        self.says(self.again("wwwll", resume=report["out"], reason="the rest"), [], ran=[58, *FIVE, *MORE, *THREES])
+
+    def test_the_second_five_alone_play_nothing_before_the_first(self):
+        report = self.play(only=("romogg-more",))
+        self.says(report, [*(f"{who}, again: not played to the end" for who in ("Rom'ogg", "Corla", "Beauty")),
+                           "the full run: not played"], left=["romogg-again", *NAMES_R5[2:]], ran=[])
+        self.assertEqual(self.starts, 0)
+
+    def test_one_full_run_that_does_not_clear_goes_to_the_pm(self):
+        for lost_at, extra, because in (
+                ("karsh", [], "the full run was lost at Karsh, to the PM before the first judged run"),
+                (None, ["brc_encoun"],
+                 "the full run has no usable result: a line of its log can't be read, to the PM")):
+            with self.case(lost_at, extra, because):
+                self.realm.lost_at, self.realm.extra = lost_at, extra
+                report = self.again("wwwww")
+                self.says(report, [because], ran=[*FIVE, *THREES, 58])
+                self.assertEqual((report["full"] or {}).get("seed"), 58)
+
+    def test_corla_s_round_has_all_her_rules(self):
+        """Her room has a steep way down as well (PM, 2026-12-31)."""
+        for plays, ran, because in (
+                ({}, CORLAS, []),
+                ({77: "wipe", 79: "wipe"}, range(77, 82), []),
+                ({77: "wipe", 78: "wipe", 79: "wipe"}, CORLAS, ["Corla, again: 0 wins, 3 losses, three losses"]),
+                ({78: "reset"}, (77, 78, 79, 80), ["Corla, again: three wins, to rule on: seed 78"]),
+                ({78: "trash", 79: "trash"}, CORLAS, ["Corla stopped: two disturbed tries"])):
+            with self.case(plays, ran, because):
+                self.realm.plays.update({("brc-corla", seed): play for seed, play in plays.items()})
+                report = self.again("wwwww")
+                self.assertEqual([why[:len(told)] for why, told in zip(report["because"], because)], because)
+                self.says(report, report["because"][:len(because)], ran=[*FIVE, *ran, *BEAUTYS, 58])
+                self.assertIn("beams", self.round(report, "corla-again"))
+
+    def test_beauty_s_round_has_all_her_rules(self):
+        """Her result on r4 doesn't carry over: two members sank through the floor there (PM, 2026-12-31)."""
+        left = "1 of her puppies was alive as she was engaged"
+        for lost, rooms, ran, because in (
+                ((), {}, BEAUTYS, []),
+                ((72, 74), {}, (72, 73, 74, 75, 76), []),
+                ((72, 73, 74), {}, BEAUTYS, ["Beauty, again: 0 wins, 3 losses, three losses"]),
+                ((), {73: ONE_LEFT}, (72, 73, 74, 75), []),  # that win says nothing
+                ((73,), {72: ONE_LEFT, 73: ONE_LEFT}, (72, 73),
+                 [f"Beauty stopped: two disturbed tries (seeds 72, 73: {'; '.join([left] * 2)}), to the PM"]),
+                ((74,), {75: {}}, (72, 73, 74, 75, 76), ["Beauty, again: three wins, to rule on: seed 75"])):
+            with self.case(lost, rooms, ran, because):
+                self.lose("brc-beauty", *lost)
+                self.realm.rooms.update(rooms)
+                self.says(self.again("wwwww"), because, ran=[*FIVE, *CORLAS, *ran, 58])
+
+    def test_a_held_full_run_is_listed_with_what_it_read(self):
+        self.realm.lost_at = "karsh"
+        report = self.play(only=("full-again",))
+        self.write(report, sets.VOID_FILE, dict(void=[dict(reason="game", tries=[
+            dict(plan="tp-1", set="full-again", seed=58, state="done")])]))
+        self.assertEqual([(v["set"], v.get("read")) for v in brc_rounds.reread(report["out"])["voids"]],
+                         [("full-again", "lost at Karsh")])
+
+    def test_a_crash_and_the_other_faults_are_named_as_before(self):
+        self.realm.plays["brc", 50] = "stall"
+        self.realm.plays["brc", 49] = "crash"
+        self.realm.said = {51: (GivenUpTest.UP, GivenUpTest.kept(9), GivenUpTest.he())}
+        report = self.play(resume=self.play()["out"], reason="a loose cable")
+        self.says(report, ["Rom'ogg, again is undecided: 3 wins, 0 losses, to rule on: seeds 49, 50",
+                           "Rom'ogg, again seed 49: the server went down, to the PM"], ran=[*FIVE, *THREES, 58])
+        first = brc_rounds.text(report).splitlines()[0]
+        self.assertIn("fault 1: Rom'ogg, again, seed 50", first)
+        self.assertIn("Rom'ogg was named after a given-up pull in seed 51, for the PM", first)
+
+    # The plan
+
+    def test_the_first_line_says_the_same_for_both_plans(self):
+        """No answer of r5 comes from r4 (PM, 2026-12-31 04:38)."""
+        for plan in ("r4", "r5"):
+            with self.case(plan):
+                first = brc_rounds.text(self.play(plan=plan)).splitlines()[0]
+                self.assertRegex(first, r"^May the sets start\? yes\b.*\. This covers the rounds only: Karsh and Obsidius "
+                                        r"have none of their own in this plan\.$")
+
+    def test_a_new_start_needs_its_plan(self):
+        for plan in (None, "r6"):
+            with self.subTest(plan=plan):
+                self.refused(r"--plan r4 \(romogg-readings, romogg, corla, beauty, full\) or --plan r5 \(romogg-again, "
+                             r"romogg-more, corla-again, beauty-again, full-again\)", plan=plan)
+        self.assertEqual(list((self.root / "data/runs").iterdir()), [])
+
+    def test_only_picks_inside_the_plan(self):
+        self.refused("plan r5 has no round corla, full", only=("corla", "romogg-again", "full"))
+        self.refused("plan r4 has no round romogg-again", plan="r4", only=("romogg-again",))
+
+    def test_the_state_and_the_report_name_the_plan_and_a_resume_takes_it_from_there(self):
+        for plan, other, only, rest in (("r5", "r4", "full-again", "romogg-again"), ("r4", "r5", "full", "corla")):
+            with self.case(plan, other, only, rest):
+                out = Path(self.play(plan=plan, only=(only,))["out"])
+                state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state.get("plan"), plan)
+                self.refused(f"{out.name} plays plan {plan}, not {other}", resume=out, reason="x", plan=other)
+                for typed in ({}, dict(plan=plan)):
+                    report = self.play(resume=out, reason="the rest", only=(rest,), **typed)
+                    self.assertEqual((report.get("plan"), len(self.round(report, rest)["tries"])),
+                                     (plan, 3 if plan == "r4" else 5))
+                self.assertIn(f"\nBRC rounds, plan {plan}: not finished (", brc_rounds.text(report))
+                self.assertEqual(json.loads((out / "rounds-report.json").read_text(encoding="utf-8")).get("plan"), plan)
+
+    def test_a_folder_without_a_plan_is_the_first_one_s(self):
+        """Tonight's, begun before there was a second."""
+        report = self.play(plan="r4")
+        out = Path(report["out"])
+        before = (out / "rounds-report.txt").read_text(encoding="utf-8")
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.pop("plan", None), "r4")
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        again = brc_rounds.reread(out)
+        self.assertEqual((again.get("plan"), again["may_start"]), ("r4", "yes"))
+        self.assertEqual(before, (out / "rounds-report.txt").read_text(encoding="utf-8"))
+        self.refused("plays plan r4, not r5", resume=out, reason="x", plan="r5")
+
+    def test_a_plan_nobody_knows_stops_every_reader(self):
+        out = Path(self.play(only=("full-again",))["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        for plan in ("r6", None, ["r5"], ""):
+            with self.subTest(plan=plan):
+                (out / "state.json").write_text(json.dumps(dict(state, plan=plan)), encoding="utf-8")
+                self.refused(f"{out.name}.*state.json names no plan", resume=out, reason="x")
+                with self.assertRaisesRegex(LayoutError, "state.json names no plan"):
+                    brc_rounds.reread(out)
+                self.refused(f"{out.name} can't be read", only=("romogg-again",))  # which seeds has it played?
+
+    # A seed is played once on a build, whatever the plan
+
+    def test_seeds_another_folder_of_the_build_has_played_do_not_run_again(self):
+        self.play(plan="r4", only=("romogg-readings", "full"))  # none of its seeds is one of this plan's
+        name = Path(self.again("wwwll", only=("romogg-again", "romogg-more"))["out"]).name
+        self.refused(f"Rom'ogg, again, seeds 48, 49, 50, 51, 52 in {name}; Rom'ogg, five more, seeds 53, 54, 55, 56, "
+                     f"57 in {name}")
+        self.says(self.play(only=NAMES_R5[2:]), ["Rom'ogg, again: not played to the end"], left=["romogg-again"])
+
+    def test_the_seeds_of_a_folder_from_before_there_were_two_plans_are_known(self):
+        """It names no plan, and its seeds are the first one's; of one with a plan nobody knows nothing is known."""
+        out = Path(self.play(plan="r4", only=("full",))["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state.pop("plan"), "r4")
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.refused(f"The full run, seed 47 in {out.name}", plan="r4", only=("full",))
+        self.assertEqual(self.round(self.play(only=("corla-again",)), "corla-again")["wins"], 3)
+        (out / "state.json").write_text(json.dumps(dict(state, plan="r6")), encoding="utf-8")
+        self.refused(f"{out.name} can't be read", only=("beauty-again",))
+
+    def test_the_older_tries_of_this_plan_are_kept_with_their_results(self):
+        self.source = dict(revisions="a", configs={"a.conf": "old"})
+        self.realm.lost_at = "beauty"
+        self.again("wwlll", only=("romogg-again", "full-again"))
+        self.source, self.realm.lost_at = dict(revisions="a", configs={"a.conf": "new"}), None
+        report = self.again("wwwww", reason="the mana value in a.conf was wrong")
+        self.assertEqual([[t["verdict"] for t in before["tries"]] for before in report["played_before"]],
+                         [["kill", "kill", *["lost pull"] * 3], ["lost at Beauty"]])
+        self.assertEqual(report["may_start"], "to the PM")
+
+
+class RowsTest(Lettered):
+    """The third plan, for new rows on r5's build: Obsidius alone, then one full run, once everything due in r5 is over."""
+    plan = "r5-rows"
+
+    def setUp(self):
+        super().setUp()
+        self.source = dict(revisions="a", configs={})
+        self.before = 0  # how many runs there were
+
+    def new_rows(self):
+        self.rows, self.before = dict(self.rows, spell_custom_attr="3"), len(self.ran())
+
+    def r5(self, *letters, **kw):
+        """Plan r5 as a whole, or as the arguments say, and then other rows in the world."""
+        report = self.again(*letters or ("wwwww",), plan="r5", **kw)
+        self.new_rows()
+        return report
+
+    def rows_plan(self, letters="wwwww", **kw):
+        for seed, letter in zip(HIS, letters):
+            self.realm.plays["brc-obsidius", seed] = self.LETTERS[letter]
+            self.realm.noted |= {seed} if letter == "n" else set()
+        return self.play(**kw)
+
+    def has(self, report, because, ran, left=()):
+        """The new plan's runs since the rows changed, and its answer."""
+        self.assertEqual((report["because"], report["may_start"], report["left"]),
+                         (because, "no" if because else "yes", list(left)))
+        self.assertEqual(self.ran()[self.before:], [("brc" if seed == 59 else "brc-obsidius", seed) for seed in ran])
+
+    def waits(self, words, **kw):
+        """The new plan is refused, no world starts, and it leaves no folder."""
+        folders = sorted((self.root / "data/runs").iterdir())
+        self.refused(rf"plan r5-rows starts only once plan r5 is over on this build.*{words}", **kw)
+        self.assertEqual(sorted((self.root / "data/runs").iterdir()), folders)
+
+    # The five and the full run
+
+    def test_four_or_five_wins_go_on_to_the_full_run_and_anything_else_stops(self):
+        for wins in range(6):
+            with self.case(wins):
+                self.r5()
+                report = self.rows_plan("w" * wins + "l" * (5 - wins))
+                count = f"{wins} wins, {5 - wins} losses"
+                stop = [f"Obsidius, new rows: {count}, stop, to the PM",
+                        "the full run: not played, since it plays only where Obsidius, new rows is settled at exactly 4 or "
+                        f"5 wins, and that has {count}"]
+                self.has(report, *(([], (*HIS, 59)) if wins > 3 else (stop, HIS)))
+                self.assertEqual((self.starts, report["finished"]), (2, True))  # r5's world and this one
+
+    def test_the_report_says_what_this_plan_covers(self):
+        self.r5()
+        said = brc_rounds.text(self.rows_plan())
+        self.assertRegex(said.splitlines()[0], r"^May the sets start\? yes\b.*\. This covers Obsidius and one full run on "
+                         r"new rows: Rom'ogg, Corla and Beauty had their rounds in plan r5, and Karsh has none\.$")
+        self.assertIn("\nObsidius, new rows (brc-obsidius, seeds 82, 83, 84, 85, 86; ends after all its seeds): play the "
+                      "next round\n", said)
+        self.assertIn("\nThe full run (seed 59, ", said)
+
+    def test_four_wins_and_an_open_try_go_on_and_still_wait_for_the_ruling(self):
+        self.r5()
+        report = self.rows_plan("wwoww")
+        self.has(report, ["Obsidius, new rows: play the next round, to rule on: seed 84"], (*HIS, 59))
+        self.assertEqual(self.rules(report, "obsidius-rows", (84,), "lost")["because"], [])
+
+    def test_an_open_try_that_could_be_the_fourth_win_keeps_the_full_run_waiting(self):
+        self.r5()
+        report = self.rows_plan("wwnwl")
+        self.has(report, ["Obsidius, new rows is undecided: 3 wins, 1 losses, to rule on: seed 84",
+                          "the full run: not played, since it plays only where Obsidius, new rows is settled at exactly 4 or "
+                          "5 wins, and that has 3 wins, 1 losses, to rule on: seed 84"], HIS)
+        ruled = self.rules(report, "obsidius-rows", (84,), "kill")
+        self.assertEqual((ruled["because"], ruled["left"]), (["the full run: not played"], ["full-rows"]))
+        self.has(self.play(resume=report["out"], reason="seed 84 is ruled a win"), [], (*HIS, 59))
+
+    def test_two_disturbed_tries_stop_him_and_the_full_run_is_not_spent(self):
+        self.r5()
+        report = self.rows_plan("wdwdw")
+        self.assertRegex(report["because"][0], r"^Obsidius stopped: two disturbed tries \(seeds 83, 85: .*, to the PM$")
+        self.assertRegex(report["because"][1], "^the full run: not played, since ")
+        self.assertEqual((self.ran()[self.before:], report["may_start"], report["left"]),
+                         ([("brc-obsidius", seed) for seed in HIS[:4]], "no", []))
+
+    def test_a_try_without_raz_waits_for_a_person(self):
+        self.r5()
+        self.realm.plays["brc-obsidius", 83] = "noraz"
+        report = self.play()
+        self.assertIn("without Raz", str(self.round(report, "obsidius-rows")["tries"][1]["harness"]))
+        self.assertEqual((report["may_start"], report["because"]),
+                         ("no", ["Obsidius, new rows: play the next round, to rule on: seed 83"]))
+
+    def test_a_cut_line_of_his_counts_leaves_the_try_open(self):
+        whole = diag.pull_lines("obsidius", 7, "kill")
+        his = next(i for i, line in enumerate(whole) if "dojo_brc_obsidius " in line)
+        cut = [*whole[:his], whole[his].split(" veil_max_d=")[0], *whole[his + 1:]]
+        for lines, torn in ((whole, []), (cut, [gates.TORN])):
+            with self.subTest(torn=torn):
+                entry = dict(plan="tp-7", run="tr-tp-7", set="obsidius-rows", seed=82, session="s1", manual=False,
+                             gear=dict(average=238.0, lowest=236.0),
+                             record=diag.record("tp-7", instance=7, seed=82, bossesKilled=1, result="success"))
+                dc = ["TESTRUN tr-tp-7 running: instance 7 with 1 bosses/objectives"]
+                stage = diag.made(diag.STAGE, instance=7, **{"from": "brc-obsidius"})
+                found = brc_rounds.read_try(part("obsidius-rows"), entry, [stage, *lines], dc, [])
+                self.assertEqual([why for why in found.look if why == gates.TORN], torn)
+
+    # Once everything due in r5 is over, on other rows
+
+    def test_without_r5_on_this_build_it_does_not_start(self):
+        self.new_rows()
+        self.waits("no folder of that plan is there")
+        self.source = dict(revisions="b", configs={})
+        self.r5()
+        self.source = dict(revisions="a", configs={})
+        self.waits("no folder of that plan is there")
+
+    def test_a_round_of_r5_that_is_left_keeps_it_from_starting(self):
+        out = Path(self.r5("wwwww", only=("romogg-again", "corla-again", "full-again"))["out"])
+        self.waits(f"{out.name} isn't finished: Beauty, again: not played to the end")
+
+    def test_five_more_at_rom_ogg_that_are_due_keep_it_from_starting(self):
+        out = Path(self.r5("wwwll", only=("romogg-again", *NAMES_R5[2:]))["out"])
+        self.waits(f"{out.name} isn't finished: Rom'ogg, five more: not played to the end")
+
+    def test_a_ruling_that_could_make_them_due_has_to_come_first(self):
+        report = self.r5("wwnll")
+        name = Path(report["out"]).name
+        self.waits(f"in {name} a ruling on Rom'ogg, again, seed 50 decides whether Rom'ogg, five more is due")
+        self.rules(report, "romogg-again", (50,), "kill")
+        self.waits(f"{name} isn't finished: Rom'ogg, five more: not played to the end")
+        self.rules(report, "romogg-again", (50,), "lost")
+        self.has(self.rows_plan(), [], (*HIS, 59))
+
+    def test_an_open_try_that_can_t_make_them_due_does_not_hold_it(self):
+        self.r5("wwnww")
+        self.has(self.rows_plan(), [], (*HIS, 59))
+
+    def test_r5_is_over_whatever_it_said(self):
+        """What its answer means is the PM's, and the order to change the rows as well."""
+        self.assertEqual(self.r5("lllll")["may_start"], "no")
+        self.has(self.rows_plan(), [], (*HIS, 59))
+
+    def test_an_end_of_r5_s_world_that_nobody_has_explained_keeps_it_from_starting(self):
+        self.realm.plays["brc-beauty", 74] = "fall"
+        report = self.r5("wwwww", only=("romogg-again", "corla-again", "beauty-again"))
+        self.waits(f"{Path(report['out']).name} isn't finished: .*the world ended by itself")
+
+    def test_a_folder_whose_runner_was_killed_keeps_it_from_starting(self):
+        out = Path(self.r5()["out"])
+        whole = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        last = whole["runs"][-1]
+        killed = (dict(runs=whole["runs"][:-1], inflight=last), dict(runs=[*whole["runs"][:-1], dict(last, pending=True)]),
+                  dict(sessions=[{k: v for k, v in s.items() if k != "native_logs"} for s in whole["sessions"]]))
+        for changed in killed:
+            with self.subTest([*changed]):
+                (out / "state.json").write_text(json.dumps(whole | changed), encoding="utf-8")
+                self.waits(f"{out.name} is not settled")
+
+    def test_the_same_rows_are_refused(self):
+        old = dict(self.rows)
+        out = Path(self.r5()["out"])
+        self.rows = old
+        self.waits(f"the world's rows are still those of {out.name}")
+
+    def test_the_newest_folder_of_r5_decides(self):
+        self.r5()
+        self.source = dict(self.source, configs={"a.conf": "new"})
+        newest = Path(self.again("wwwww", plan="r5", only=("full-again",), reason="a.conf was wrong")["out"])
+        self.new_rows()
+        self.waits(f"{newest.name} isn't finished")
+
+    def test_it_writes_nothing_into_r5_s_folder(self):
+        out = Path(self.r5()["out"])
+        before = {path: path.read_bytes() for path in out.rglob("*") if path.is_file()}
+        self.rows_plan()
+        self.assertEqual({path: path.read_bytes() for path in out.rglob("*") if path.is_file()}, before)
+
+    def test_a_resume_does_not_ask_for_r5_again(self):
+        r5 = Path(self.r5()["out"])
+        out = self.rows_plan(only=("obsidius-rows",))["out"]
+        shutil.rmtree(r5)
+        self.waits("no folder of that plan is there")
+        self.has(self.play(resume=out, reason="the full run is left"), [], (*HIS, 59))
+
+    def test_the_other_plans_ask_for_nothing_before_them(self):
+        for plan in ("r4", "r5"):
+            with self.case(plan):
+                self.assertEqual(self.play(plan=plan)["may_start"], "yes")
+
+    def test_a_folder_of_it_is_another_plan_s_and_its_seeds_are_known(self):
+        self.r5()
+        out = Path(self.rows_plan()["out"])
+        self.refused("plays plan r5-rows, not r5", resume=out, reason="x", plan="r5")
+        self.refused(f"Obsidius, new rows, seeds 82, 83, 84, 85, 86 in {out.name}; The full run, seed 59 in {out.name}")
+
+
 class CliTest(unittest.TestCase):
     def call(self, *argv, **report):
         parser = argparse.ArgumentParser()
@@ -1204,7 +1861,7 @@ class CliTest(unittest.TestCase):
 
     def test_it_plays_and_reads_again(self):
         run, reread, code, printed = self.call("--only", "corla", "--resume", "D", "--reason", "why")
-        run.assert_called_once_with("layout", only=("corla",), resume=Path("D"), reason="why")
+        run.assert_called_once_with("layout", plan=None, only=("corla",), resume=Path("D"), reason="why")
         self.assertEqual((reread.called, code, printed), (False, 0, "told\n"))
         run, reread, _, _ = self.call("--report", "D")
         reread.assert_called_once_with(Path("D"))
@@ -1215,15 +1872,21 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.call("--only", "corla", left=["full"])[2], 0)
         self.assertEqual(self.call(error="x")[2], 1)
 
-    def test_a_report_takes_neither_rounds_nor_a_reason(self):
-        for extra in (("--only", "corla"), ("--reason", "x")):
+    def test_the_plan_is_typed_and_a_round_of_it_that_is_left_is_exit_code_1(self):
+        run, _, code, _ = self.call("--plan", "r5", "--only", "full-again", left=["romogg-again"])
+        run.assert_called_once_with("layout", plan="r5", only=("full-again",), resume=None, reason=None)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.call("--plan", "r5", left=["romogg-more"])[2], 1)
+
+    def test_a_report_takes_neither_rounds_nor_a_reason_nor_a_plan(self):
+        for extra in (("--only", "corla"), ("--reason", "x"), ("--plan", "r4")):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()) as told:
                 _, reread, code, _ = self.call("--report", "D", *extra)
                 self.assertEqual((reread.called, code), (False, 1))
                 self.assertIn("--report reads the whole folder again", told.getvalue())
 
     def test_no_seed_and_no_end_can_be_typed(self):
-        for extra in (("--seeds", "32=1"), ("--at-once", "2"), ("--only", "karsh")):
+        for extra in (("--seeds", "32=1"), ("--at-once", "2"), ("--only", "karsh"), ("--plan", "r6")):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.call(*extra)
 
