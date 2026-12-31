@@ -990,9 +990,11 @@ class LinesThatAgreeTest(unittest.TestCase):
         holds.lines = [boss(200000, PRIEST, case="R4") if line == boss(200000, case="R4") else line
                        for line in holds.lines]
         self.fails(self.r4(holds, regrouped(39500), waits), "point 6: not the tank's own pull", ask=True)
-        dies = case(lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 97 else {}, pull=999, seconds=410)
+        def dies(pull):
+            return case(lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 97 else {}, pull=pull, seconds=410)
         piece = dc(95000, "[DC:Tanka] waiting"), contact(105000)[24:]  # the pull it may hide comes after the wait
-        self.fails(self.r4(dies, regrouped(39500), *piece, contact(110000)), "point 6: 1 dead", ask=True)
+        self.fails(self.r4(dies(999), regrouped(39500), *piece, contact(110000)), "point 6: 1 dead", ask=True)
+        self.fails(self.r4(dies(110), regrouped(39500), *piece), "point 6: 1 dead", ask=True)
 
     def test_whom_he_held_behind_a_reading_of_his_that_is_not_there(self):
         """He held the tank after 80 s; dungeon-clear's log has no contact at all."""
