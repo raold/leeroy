@@ -3317,8 +3317,10 @@ that wants one says something (rule H). It starts one world with two settings of
   off: `beam_plans` and `karsh_plans` read 0 in that line, that world's `DungeonClear.log` holds the run from its start
   to its end, and neither log has a word of the steep pass, opened or refused. Rom'ogg's try ends before a beam could be
   planned, so there his own line has to read 0 for `chain_bots`, `run_bots` and `stuck_bots` too. What is missing, cut,
-  doubled or unknown shows nothing, and so do a harness fault, a run without dungeon-clear's record and a world that went
-  down.
+  doubled or unknown shows nothing, also beside a whole line, for a line that nobody can read may say what that one
+  doesn't: any that the judge calls torn (`gates.torn`), a mech or Rom'ogg line, dungeon-clear's three of the run (its
+  launch, its instance, its `END`), a line of that log without its time, any piece of the steep pass, and a record that
+  the judge couldn't read. So do a harness fault, a run without dungeon-clear's record and a world that went down.
 - **A try that shows nothing** is followed by the next seed, three at most; then the report says "to the PM". One that the
   machine's guard held runs again with its own seed.
 - `--only`, `--resume <dir> --reason "..."` and `--report <dir>` work as for the rounds. One call starts one world. A
@@ -3328,8 +3330,8 @@ that wants one says something (rule H). It starts one world with two settings of
 `realm sets --dungeon brc --judge <run> --shown-by <dir>` hands the judge the lines of such a folder, or of one of the
 rounds; the option can be repeated. It can only turn "never above 0 in this build" into shown: no line of a named run
 makes a bar fail or counts for anything else. The folder has to be of the run's own commits, worldserver and world's
-rows. A run that the guard held, one without a result of its own, one whose mech line can't be read, a control run
-without the proof above, and a log that isn't the one its runner kept give nothing. The report (`shown_by`) and the
+rows. A run that the guard held, one without a result of its own, one with a line or a record that can't be read, a
+control run without the proof above, and a log that isn't the one its runner kept give nothing. The report (`shown_by`) and the
 printed lines name each folder with its worldserver's and its logs' hashes, each counter with its value and the run it is
 from, and everything that gave nothing, with the reason. A folder that can't be read, that isn't settled or that is of
 another kind is refused, and the old report stays. Other dungeons' judges take the option once their own change adds it

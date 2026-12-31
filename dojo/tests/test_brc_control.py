@@ -263,7 +263,7 @@ class SessionTest(Played):
         self.assertEqual(self.shown(self.play()), dict.fromkeys(TOKENS))
 
     def test_a_dungeon_clear_log_that_does_not_hold_the_whole_run_shows_nothing(self):
-        for gone in ("TESTRUN tr-tp-1 running", "TESTRUN END tr-tp-1 "):
+        for gone in ("TESTPLAN tp-1 launched", "TESTRUN tr-tp-1 running", "TESTRUN END tr-tp-1 "):
             with self.case(gone):
                 self.nothing("zealots", 91, lambda line: [] if gone in line else [line],
                              "DungeonClear.log doesn't hold it from its start to its end")
@@ -321,12 +321,12 @@ class SessionTest(Played):
 
     def test_a_damaged_line_of_dungeon_clear_s_beside_a_whole_one_shows_nothing(self):
         dc = "a line of its world's DungeonClear.log can't be read"
-        for tag in ("TESTRUN tr-tp-1 running", "TESTRUN END tr-tp-1"):
+        for tag in ("TESTPLAN tp-1 launched", "TESTRUN tr-tp-1 running", "TESTRUN END tr-tp-1"):
             self.beside(tag, "zealots", 91, lambda line: line[:line.index(tag) + len(tag)], lambda line: line[:line.index(tag) + 9],
                         lambda line: line[:line.index(tag) + len(tag) - 2], lambda line: line[:20], lambda line: line[20:],
                         lambda line: line + line, lambda line: line, why=dc)
         self.beside("TESTRUN tr-tp-1 running", "zealots", 91, lambda line: line.replace("instance 1", "instance 9"),
-                    lambda line: line[:line.index(" with")], why=dc)
+                    lambda line: line[:line.index(" with")], why=f"{dc}|name two instances")
 
     def test_a_damaged_word_of_the_steep_pass_in_that_world_shows_nothing(self):
         for file, stamp in (("DungeonClear.log", "2099-01-01 00:00:00 "), ("Server.log", "")):
@@ -667,7 +667,7 @@ class ShownByTest(Played):
             with self.case(name):
                 out = Path(self.play()["out"])
                 with (out / "s1" / name).open("a", encoding="utf-8") as f:
-                    f.write("x\n")
+                    f.write("2099-01-01 00:00:00 x\n")
                 lines, [said] = self.read(out)
                 self.assertEqual((lines, said["counters"], len(said["nothing"])), ([], {}, 3))
                 self.assertRegex(said["nothing"][0], "^zealots seed 91: its logs aren't the ones that its runner kept$")

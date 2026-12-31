@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import brc, brc_diag, brc_rounds, gates, raids, sets, world
+from . import brc, brc_diag, brc_rounds, gates, raids, runs, sets, world
 from .brc_diag import Part, Try
 from .layout import LayoutError
 
@@ -35,7 +35,12 @@ NOTICE = ("Control runs: two settings were off on purpose. No win, no loss, no s
 SETTINGS = {"Playerbots.ApplyInstanceStrategies": 0, "DungeonClear.SteepPass": 0}
 PLANS = ("beam_plans", "karsh_plans")  # what the mech line counts of the strategies that the first one takes away
 BOTS = ("chain_bots", "run_bots", "stuck_bots")  # and his own line, of the plans at Rom'ogg
-STEEP = re.compile(r"\bsteep\b")  # any word of the landing, cut short or not: with the setting off there is none
+HIS = re.compile(r"brc_romogg|_bots=")  # what no other line of Blackrock's holds, glued to other text or not
+# Any piece of the landing's line, cut short or not: with the setting off there is none. No other line that dungeon-clear
+# writes begins with `[DC] s`, and one that ends in its `[DC] ` may have been this one.
+STEEP = re.compile(r"steep|\[DC\] ?s|\[(?:DC?\]?)? ?$")
+# What stands around a run's lines: another run's, the world's start or its end.
+AROUND = re.compile(rf"\binstance=\d|{gates.WORLD_READY.pattern}|{brc_diag.SHUTDOWN.pattern}")
 COUNTERS = ("skull_hits", "zealots_evolved", "zealot_unbeamed_s_max", "mind_controlled", "stall_samples",
             "flicker_max_10s")  # behind the bars that want a 0 or little, as `shown_by` prints them
 
@@ -64,23 +69,73 @@ def _mech(mine) -> tuple[str, dict]:
     return line, counts
 
 
+def _record(entry: dict) -> str | None:
+    """Why a run's record can't be read, as the judge reads one, or that it is another run's."""
+    record = entry["record"]
+    try:
+        gates.read_record(gates.Run(record=record, lines=[]))
+    except gates.Malformed as error:
+        return str(error)
+    return ("record: no instance" if runs._instance(record) is None else
+            "record: another run's" if record.get("runId") != entry["run"] else None)
+
+
 def _no_result(t: Try, entry: dict) -> list[str]:
     """Why no line of a run is taken, whatever it holds."""
-    down = brc_diag.down(entry)
-    return [*t.harness, *filter(None, [t.unproven, down])] or [
-        "dungeon-clear kept no record of it"] * (entry["record"] is None)
+    if entry["record"] is None:
+        return [*t.harness, *filter(None, [t.unproven, brc_diag.down(entry)])] or ["dungeon-clear kept no record of it"]
+    return [*t.harness, *filter(None, [t.unproven, brc_diag.down(entry), _record(entry)])]
 
 
-def _not_off(part: Control, entry: dict, counts: dict, mine, server, dc) -> list[str]:
+def _stretch(server, mine) -> list[str]:
+    """All that may be a run's: what stands between its first line and its last, and around that up to another run's line,
+    the world's start or its end. A line that was cut may name no instance."""
+    if not mine:
+        return []
+    begin = server.index(mine[0])
+    end = begin + len(brc_diag.span(server, mine))
+    while begin and not AROUND.search(server[begin - 1]):
+        begin -= 1
+    while end < len(server) and not AROUND.search(server[end]):
+        end += 1
+    return server[begin:end]
+
+
+def _damaged(stretch, mine) -> list[str]:
+    """What nobody can read in a run's stretch of Server.log. Beside a whole line too, for it may say what that one
+    doesn't: a line that the judge calls torn, with the fields that the rounds ask of each kind, or one of Rom'ogg's that
+    isn't whole or names another instance."""
+    why, mine = [gates.TORN] * gates.torn(stretch, "brc", brc.BOSSES, brc_rounds.LINES), set(mine)
+    if any(HIS.search(line) and (line not in mine or not brc.romogg_lines([line])) for line in stretch):
+        why.append("a dojo_brc_romogg line can't be read")
+    return why
+
+
+def _not_held(dc, plan: str, run: str) -> list[str]:
+    """What keeps a world's DungeonClear.log from holding a run from its start to its end: its launch, the line that names
+    its instance and its END stand there once, whole. The judge reads nothing of this log. A line that lost its beginning
+    or its end has no time in front or a second one behind it, or is no more than the beginning of one of these three."""
+    asked = {f"TESTPLAN {plan} launched": rf" {re.escape(run)} \S+ \(\d+/\d+\)",
+             f"TESTRUN {run} running": r": instance \d+ with \d+ bosses/objectives", f"TESTRUN END {run}": r" result=\S+.*"}
+    about = {begin: [line for line in dc if re.search(rf"{re.escape(begin)}(?![\w-])", line)] for begin in asked}
+    why = ["its world's DungeonClear.log doesn't hold it from its start to its end"] * (not all(about.values()))
+    stamp = brc_diag.STAMP.pattern
+    if (any(len(lines) > 1 or lines and not re.fullmatch(f"{stamp} {re.escape(begin)}{asked[begin]}", lines[0])
+            for begin, lines in about.items())
+            or any(not brc_diag.STAMP.match(line) or len(brc_diag.STAMP.findall(line)) > 1
+                   or any(begin.startswith(line[20:]) for begin in asked) for line in dc)):
+        why.append("a line of its world's DungeonClear.log can't be read")
+    return why
+
+
+def _not_off(part: Control, entry: dict, counts: dict, stretch, server, dc) -> list[str]:
     """What keeps the logs from proving that this try ran with the settings off."""
     why = [f"{name} reads {'na' if counts[name] is None else counts[name]}" for name in PLANS if counts[name] != 0]
-    if (brc_diag.running_instance(dc, entry["run"]) is None
-            or not any(re.search(rf"TESTRUN END {re.escape(entry['run'])}(?!\S)", line) for line in dc)):
-        why.append("its world's DungeonClear.log doesn't hold it from its start to its end")
+    why += _not_held(dc, entry["plan"], entry["run"])
     if any(STEEP.search(line) for lines in (dc, server) for line in lines):
         why.append("its world's logs tell of the steep pass")
     if part.boss == "romogg":
-        told = brc.romogg_lines(mine)
+        told = brc.romogg_lines(stretch)
         if not told:
             why.append("no whole dojo_brc_romogg line")
         why += dict.fromkeys(f"{name} reads {'na' if row[name] is None else row[name]}"
@@ -92,15 +147,16 @@ def read_try(part: Control, entry: dict, server, dc, errors) -> Try:
     """One try. `shown["control"]`: its counter, the value, and why it shows nothing whatever the value is."""
     t, _, mine = brc_diag._open_run(part, entry, server, dc)
     brc_diag._errors(t, errors)
-    value, why = None, _no_result(t, entry)
+    stretch = _stretch(server, mine)
+    value, why = None, [*_no_result(t, entry), *_damaged(stretch, mine)]
     try:
-        _, counts = _mech(mine)
+        _, counts = _mech(stretch)
     except gates.Malformed as error:  # its message names fields alone
         why.append(str(error))
     else:
         if (value := counts.get(part.counter)) is None:
             why.append(f"its mech line has no {part.counter}")
-        why += _not_off(part, entry, counts, mine, server, dc)
+        why += _not_off(part, entry, counts, stretch, server, dc)
     t.shown["control"] = dict(counter=part.counter, value=value, why=list(dict.fromkeys(why)))
     return t
 
@@ -226,8 +282,9 @@ class Controls(brc_diag.Diagnosis):
 
     def world_lines(self, dc: list[str], since: str) -> list[str]:
         """From the world's first line on, so that a word of the steep pass in another world of the same log says
-        nothing here. A line without a time belongs to the one after it as well as to the one before."""
-        first = next((i for i, line in enumerate(dc) if (m := brc_diag.STAMP.match(line)) and m.group() >= since), len(dc))
+        nothing here. A line without a time belongs to the one after it as well as to the one before, and one with two
+        times to both."""
+        first = next((i for i, line in enumerate(dc) if any(at >= since for at in brc_diag.STAMP.findall(line))), len(dc))
         while 0 < first < len(dc) and not brc_diag.STAMP.match(dc[first - 1]):
             first -= 1
         return dc[first:]
@@ -318,12 +375,14 @@ def _given(folder: Path, state: dict, game: brc_diag.Diagnosis, said: dict) -> l
         if t is None:
             said["nothing"].append(f"{who}: held by the machine's guard")
             continue
-        mine = brc_diag.own_lines(sets._lines(folder / entry["session"] / "Server.log"), t.shown["instance"])
-        why = _why_not(t) if game is GAME else _no_result(t, entry)
+        server = sets._lines(folder / entry["session"] / "Server.log")
+        mine = brc_diag.own_lines(server, t.shown["instance"])
+        stretch = _stretch(server, mine)
+        why = _why_not(t) if game is GAME else [*_no_result(t, entry), *_damaged(stretch, mine)]
         if not kept[entry["session"]]:
             why = [*why, "its logs aren't the ones that its runner kept"]
         try:
-            line, counts = _mech(mine)
+            line, counts = _mech(stretch)
         except gates.Malformed as error:
             why = [*why, str(error)]
         if why:
