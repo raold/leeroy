@@ -6,9 +6,11 @@ from datetime import timedelta
 import json
 import shutil
 import unittest
+from unittest import mock
 
 import release_records as records
-from release_records import CRASHED, ENDED, HALTED, JudgedCase, LINES, OLDER, SETS, STIM, began, git, sha
+from release_records import (CLOSED, CRASHED, ENDED, HALTED, HALTING, JudgedCase, LINES, OLDER, SETS, STIM, began, git,
+                             sha)
 
 FAILS = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=0 forced=0"
 EARLIER, LATER = "20261220_110000-brc-sets-dddddddd", "20261220_200000-brc-sets-eeeeeeee"
@@ -51,6 +53,14 @@ class ReportTest(JudgedCase):
             with self.subTest(name=name):
                 self.setUp()
                 self.report[name] = ...
+                self.refused(rf"\b{name}\b")
+
+    def test_a_number_is_no_yes_or_no(self):
+        """1 and true are equal to Python; the runner writes true and false."""
+        for name, value in (("ok", 1), ("ok", 1.0), ("stopped", 1), ("format", True), ("format", 1.0)):
+            with self.subTest(name=name, value=value):
+                self.setUp()
+                self.report[name] = value
                 self.refused(rf"\b{name}\b")
 
     def test_a_damaged_report_refuses_and_stops_nothing(self):
@@ -107,7 +117,9 @@ class ReportTest(JudgedCase):
         self.setUp()
         self.refused("state.json", change=(self.runs / SETS / "state.json").unlink)
 
-    # The build and the commit that judged it
+
+class CommitTest(JudgedCase):
+    """The build and the commit that judged it."""
 
     def test_another_build_or_one_with_uncommitted_changes_refuses(self):
         for name in self.source["revisions"]:
@@ -152,13 +164,9 @@ class ReportTest(JudgedCase):
         self.judged_by(self.build)
         self.goes_on()
 
-    def judged_by(self, commit):
-        """These sets and their stimuli, judged by another commit."""
-        self.source["judge"] = self.report["judged_by"] = commit
-        shutil.rmtree(self.runs / STIM)
-        self.stim(STIM)
 
-    # What only a person can decide
+class SignedTest(JudgedCase):
+    """What only a person can decide."""
 
     def test_a_native_merge_between_the_build_and_its_judge_needs_its_line(self):
         """Worked out again in the repository: `merges: []` was believed (S10)."""
@@ -207,7 +215,9 @@ class ReportTest(JudgedCase):
         self.approvals = [f"merges 901 {self.merged} it only adds a line"]
         self.refused("approvals: a line lacks anything here that it fits")
 
-    # What the machine's guard held, and worlds that ended
+
+class HeldTest(JudgedCase):
+    """What the machine's guard held, and worlds that ended."""
 
     def test_a_hold_that_the_report_lists_goes_on_and_any_other_refuses(self):
         self.hold(SETS, "tp-1")
@@ -246,7 +256,9 @@ class ReportTest(JudgedCase):
         self.report["world_ended"] = [dict(end, reason="read the dump", hung=True)]
         self.goes_on()
 
-    # The stimuli
+
+class StimulusTest(JudgedCase):
+    """The runs whose lines G8 and G9 rest on, and the judge's own code, which reads them."""
 
     def test_the_report_s_stimuli_are_the_build_s_last_run(self):
         self.stim(OLDER)
@@ -263,6 +275,15 @@ class ReportTest(JudgedCase):
                 shutil.rmtree(self.runs / STIM)
                 self.stim(STIM, **more)
                 self.refused(STIM)
+
+    def test_merges_that_nobody_can_tell_are_not_none(self):
+        """The judge's own code says so where git can't answer, and the report then lists none."""
+        checks = records.part("sets")
+
+        def ask(*args, asked=checks.ask):
+            return dict(asked(*args), merges={"said": None})
+        with mock.patch.object(checks, "ask", ask):
+            self.refused("merges: nobody can tell")
 
     def test_a_failing_line_in_any_run_of_the_build_refuses(self):
         self.stim(OLDER, dict(LINES, restart=[FAILS]))
@@ -309,7 +330,7 @@ class WorldTest(JudgedCase):
     def test_a_world_of_the_sets_that_did_not_end_in_order_needs_its_line(self):
         """The report says nothing of a crash at its shutdown (I7)."""
         for n, out in ((1, "worldserver-20261220_120100.out"), (2, "worldserver-20261220_130100.out")):
-            for end in (HALTED, CRASHED):
+            for end in (HALTED, CRASHED, f"{CLOSED}\n{HALTING}"):  # the last has both lines, in the other order
                 with self.subTest(n=n, end=end[-20:]):
                     self.setUp()
                     self.ends[SETS, n] = end
@@ -335,6 +356,30 @@ class WorldTest(JudgedCase):
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
         self.stim(OLDER, ends=(CRASHED, ENDED), source=other)
         self.goes_on()  # another build's
+
+    def test_the_deciding_stimulus_run_has_an_output_for_each_of_its_worlds(self):
+        """The logs that it kept say how they ended too, but a world that isn't there may have ended in any way."""
+        first, second = (self.realm.logs / f"worldserver-20261220_10{minute}100.out" for minute in ("0", "1"))
+        for gone in ((first,), (second,), (first, second)):
+            with self.subTest(gone=len(gone), first=gone[0].name):
+                self.setUp()
+                self.refused(rf"{STIM}: {2 - len(gone)} outputs of its worlds for 2 sessions",
+                             change=lambda: [(self.realm.logs / path.name).unlink() for path in gone])
+        self.setUp()
+        shutil.rmtree(self.runs / STIM)
+        self.stim(STIM, native_logs={})
+        self.refused(rf"{STIM}: 2 outputs of its worlds for 0 sessions")
+
+    def test_a_stimulus_run_nobody_can_read_hides_no_crash(self):
+        """Unless its folder says that it was another build's."""
+        self.stim(OLDER, ends=(CRASHED, ENDED))
+        report = self.runs / OLDER / "report.json"
+        report.write_text("{", encoding="utf-8")
+        self.refused(f"crash: no signed line for .*{OLDER}")
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        (self.runs / OLDER / "progress.json").write_text(json.dumps(dict(
+            kind="dojo-brc-stim", source=other, rows={"creature": "1"}, stimuli=[])), encoding="utf-8")
+        self.assertNotIn("crash", self.answer()[1])
 
     def test_a_world_that_somebody_started_by_hand_in_the_run_s_time_counts_too(self):
         self.refused("crash: no signed line for worldserver-20261220_123000.out",
@@ -484,6 +529,17 @@ class OtherRunTest(JudgedCase):
                     change(run)
                 self.refused(rf"set_run: no signed line for {EARLIER} {digest or '[0-9a-f]{64}'} unread \(")
                 self.approvals = [self.line(EARLIER, "unread", digest)]
+                self.goes_on()
+
+    def test_a_state_of_another_build_beside_this_one_s_report_is_unread(self):
+        """Either of the two may be the wrong one."""
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        for more in (dict(state=dict(source=other)), dict(report=dict(source=other))):
+            with self.subTest(other=list(more)):
+                self.setUp()
+                self.other(**more)
+                self.refused(rf"set_run: no signed line for {EARLIER} \w{{64}} unread \(.*state of one build")
+                self.approvals = [self.line(EARLIER, "unread")]
                 self.goes_on()
 
     def test_a_crash_in_one_needs_its_own_line(self):

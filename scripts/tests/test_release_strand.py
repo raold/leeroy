@@ -125,8 +125,10 @@ class PassTest(StrandCase):
         for left_out in range(4):
             with self.subTest(left_out=left_out):
                 self.assertTrue(self.strand(*WHOLE[:left_out], *WHOLE[left_out + 1:]))
-        self.assertTrue(self.strand(PROBE, SMALL, FULL, dict(FULL, matches=1)))
-        self.assertTrue(self.strand(PROBE, dict(SMALL, led=False), FULL, FULL))
+        for less in (dict(matches=1), *({part: False} for part in ("negative", "switch_off", "led", "ab_baseline"))):
+            with self.subTest(less=less):
+                self.refused("1 full run", PROBE, SMALL, FULL, dict(FULL, **less))
+        self.refused("0 7v7", PROBE, dict(SMALL, led=False), FULL, FULL)
 
     def test_a_lost_full_run_starts_the_pair_again(self):
         gone = lost(FULL)
@@ -163,9 +165,10 @@ class PassTest(StrandCase):
         """The same source commit, core and worldserver."""
         core = dict(SOURCE, revisions=dict(SOURCE["revisions"], core="9" * 40))
         for source in (OTHER, AGAIN, core, dict(SOURCE, worldserver_sha256="b" * 64)):
-            for n, run in enumerate(WHOLE):
+            for n, words in enumerate(("0 probe", "0 7v7", "1 full run", "1 full run")):
                 with self.subTest(n=n, source=source):
-                    self.assertTrue(self.strand(*WHOLE[:n], (run, dict(source=source)), *WHOLE[n + 1:]))
+                    self.refused(words, *WHOLE[:n], (WHOLE[n], dict(source=source)), *WHOLE[n + 1:])
+            self.refused("0 full run", *((run, dict(source=source)) for run in WHOLE))  # all of them on that one
 
     def test_a_failure_counts_on_the_same_source_commit_whatever_was_built_from_it(self):
         """Or building again would wipe it out."""
@@ -281,6 +284,11 @@ class PlumbingTest(StrandCase):
                 self.assertEqual(self.strand(*WHOLE, run, signed=[plumbing(4, note())]) == [], on)
         for text in ("", " \n\n"):
             self.refused("approvals", *WHOLE, (FULL, dict(before, error=OFFLINE)), signed=[plumbing(4, note(text))])
+
+    def test_where_the_realm_has_no_logs_nobody_knows_that_no_world_ran(self):
+        run = (FULL, dict(played=0, worlds=[], ok=False, error=OFFLINE,
+                          preflight=dict(ok=True, layout=str(records.ROOT / "gone" / "layout.json"))))
+        self.refused("20261220_040000.*no logs folder", *WHOLE, run, signed=[plumbing(4, note())])
 
     def test_a_refused_boot_after_a_world_of_the_run_takes_no_other_evidence(self):
         """The runner asks before every case, and before the first one it has made the fixture's checkpoint (C4)."""
@@ -442,11 +450,29 @@ class SelfTest(StrandCase):
             with self.subTest(text=text[:200]):
                 self.refused("strand: 20261220_040000-sota-0+4 can't be read", *WHOLE, (text, {}), signed=[plumbing(4)])
 
+    def test_a_run_whose_build_is_not_wholly_known_refuses(self):
+        """Its report agrees with its cases and its source.json, and they name the judged source and core."""
+        revisions = SOURCE["revisions"]
+        for name, source in dict(
+                dirty=dict(SOURCE, revisions=dict(revisions, dungeonclear="3" * 40 + "-dirty")),
+                without=dict(SOURCE, revisions={k: v for k, v in revisions.items() if k != "dungeonclear"}),
+                more=dict(SOURCE, revisions=dict(revisions, x="3" * 40)),
+                binary=dict(SOURCE, worldserver_sha256="4" * 63)).items():
+            with self.subTest(name=name):
+                self.refused("strand: 20261220_040000-sota-0+4 can't be read.*no clean commits", *WHOLE,
+                             (FULL, dict(source=source)))
+
     def test_a_key_that_is_there_twice_refuses(self):
         def twice(realm):
             path = folder(realm, 3) / "report.json"
             path.write_text(path.read_text(encoding="utf-8").replace("{", '{"ok": false, ', 1), encoding="utf-8")
         self.refused("20261220_030000.*can't be read", *WHOLE, change=twice)
+
+    def test_a_report_of_another_build_than_its_run_began_with_refuses(self):
+        def change(realm):
+            (folder(realm, 3) / "source.json").write_text(
+                json.dumps(dict(kind="dojo-sota-source", source=AGAIN)), encoding="utf-8")
+        self.refused("20261220_030000.*source.json names another build", *WHOLE, change=change)
 
     def test_a_run_nobody_can_read_is_another_build_s_only_by_a_record_in_its_folder(self):
         """`source.json` is there from the start, so a killed run has it (#889)."""

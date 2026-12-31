@@ -3,6 +3,7 @@ one."""
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import release_records as records
 from release_records import FULL, JudgedCase, PROBE, ROOT, SETS, SMALL, STIM, sha
@@ -109,22 +110,24 @@ class CommandTest(JudgedCase):
         self.assertEqual(held(), before)
 
     def test_a_report_that_changes_while_it_is_read_refuses(self):
-        """What was hashed is what decided (S12): here the judge is asked, and then the file is another one."""
-        self.answer()
-        sets, report = records.part("sets"), self.runs / SETS / "report.json"
-        asked = sets.ask
+        """What was hashed is what decided (S12): here the judge is asked, and then the file is another one. The last
+        look at every file comes after the last one was read."""
+        for part, name, file in (("sets", "ask", self.runs / SETS / "report.json"),
+                                 ("approvals", "signed", self.runs / SETS / "state.json"),
+                                 ("approvals", "signed", next(self.realm.logs.glob("*.out")))):
+            with self.subTest(after=name, file=file.name):
+                self.answer()
+                before = file.read_bytes()
 
-        def ask(*args):
-            said = asked(*args)
-            report.write_text(report.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-            return said
-        sets.ask = ask
-        try:
-            code, said = self.command(self.argv)
-        finally:
-            sets.ask = asked
-        self.assertEqual(code, 1)
-        self.assertRegex(said, "report.json changed")
+                def then(*args, asked=getattr(records.part(part), name), file=file):
+                    said = asked(*args)
+                    file.write_bytes(file.read_bytes() + b"\n")
+                    return said
+                with mock.patch.object(records.part(part), name, then):
+                    code, said = self.command(self.argv)
+                file.write_bytes(before)
+                self.assertEqual(code, 1, said)
+                self.assertRegex(said, rf"{file.name} changed")
 
 
 if __name__ == "__main__":

@@ -255,6 +255,12 @@ class JudgedCase(unittest.TestCase):
         (run / "report.json").write_text(json.dumps(dict(said, **more)), encoding="utf-8")
         return dated(run / "report.json", at + timedelta(minutes=30))
 
+    def judged_by(self, commit):
+        """These sets and their stimuli, judged by another commit."""
+        self.source["judge"] = self.report["judged_by"] = commit
+        shutil.rmtree(self.runs / STIM)
+        self.stim(STIM)
+
     def hold(self, folder, *plans, text=None):
         """What the machine's guard held in a run's folder."""
         (self.runs / folder).mkdir(exist_ok=True)
