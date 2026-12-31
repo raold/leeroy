@@ -1163,7 +1163,8 @@ class MechanicsTest(GateCase):
 
     def test_a_hit_without_a_finished_breath_is_no_proof(self):
         """The two are counted by two hooks: a line where none finished contradicts its mech line."""
-        self.check("no data", 10, mech={"alt_breath_done": 0})
+        runs = every_index(dict(mech={"alt_breath_done": 0}), range(10)) | every_index(dict(breaths=()), (0, 1))
+        self.assertEqual(verdict_of("G7", a=set_a(runs)), "no data")
 
     def test_only_a_hit_inside_the_kill_s_own_pull_counts(self):
         earlier = dict(wipes=("altairus",), breaths=("wipe",))

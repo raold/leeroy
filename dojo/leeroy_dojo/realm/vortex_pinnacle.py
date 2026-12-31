@@ -50,7 +50,9 @@ timed-out step leaves its stimulus's gates no data unless another part of them f
 finished always writes its line, na for what never happened, and that na fails. A pull without its end line is unknown,
 and leaves the gates no data as a timed-out step does: in a stimulus's lines each engage is paired with the next
 dojo_vp_end of its boss, before he is pulled again. An end line that says unknown, one without a pull before it, or no
-pull at all does the same. Four stimuli need words:
+pull at all does the same, and so does one whose own number is neither 1, a new instance's first, nor one more than its
+boss's last: a pull was lost whole. A field that is printed and never judged (STIM_APART) is read on its own: one that
+can't be read takes a pass away, and hides nothing that its line fails. Four stimuli need words:
 wipe        by: who killed the fixture, the stimulus's own blow or a boss who was quicker; na when he left before
             anybody died. It is printed and never judged
 restart     relocated_dist is the farthest a misplaced member stood from the relocation's arrival, 5 s after the entry;
@@ -205,7 +207,9 @@ FLOORS = {"ertan": {"ert_visuals": 1, "ert_auras": 1, "ert_checks": 1, "ert_edge
                        "summoned_altairus": 1},
           "asaad": {"asa_fields": 1, "asa_supremacies": 1, "summoned_asaad": 1}}
 SET_FLOORS = {"altairus": ("alt_breath_done",)}  # met once over the set: a kill's only breath may be cut short
-BREATH = 88308  # a finished one hits its target, so it shows that the hit hook writes at all
+# The hit of a finished one shows that the hit hook writes at all: owed by every kill with one, and by the set once. An
+# immune target or a miss leaves a sound kill without it, and unread.
+BREATH = 88308
 SUMMON_FLOORS = {"ertan": {"summoned_ertan": 8}, "altairus": {"summoned_altairus": 1},
                  "asaad": {"summoned_asaad": 1, "asa_stars": 1}}
 CLAUSES = {"ertan": ("ert_edge_avoidable", "ert_vortex_hits"), "altairus": ("alt_blast_hits", "alt_breath_others"),
@@ -232,6 +236,7 @@ STIM = {
             "live": "flag", "in_call": "flag|na", "caught_ms": "count|na", "void_ms": "count",
             "island": ISLANDS + ("na",), "dist": "rate|na"},
 }
+STIM_APART = {"wipe": ("by", "forced"), "quickkill": ("forced",), "gale": ("phase",)}  # printed, never judged
 
 
 def _slips(lines) -> list[dict]:
@@ -275,13 +280,24 @@ def _steps(lines, name: str) -> list[tuple[str, str]]:
 
 
 def _stim(stimuli: dict, name: str) -> tuple[list[dict] | None, str]:
-    """Every line given for one stimulus, typed; a line the contract refuses makes the whole stimulus no data."""
+    """Every line given for one stimulus, typed; a line the contract refuses makes the whole stimulus no data, but for
+    its printed fields: one that can't be read is None, and _printed's to tell."""
+    def typed(fields):
+        row = {}
+        for k, kind in STIM[name].items():
+            try:
+                row |= g.typed(fields, {k: kind}, f"stimulus {name}", BOSSES)
+            except Malformed:
+                if k not in STIM_APART.get(name, ()):
+                    raise
+                row[k] = None
+        return row
     try:
         out = []
         for fields in g.raw(stimuli.get(name, []), STIM_TAG):
             if fields.get("name") != name:
                 raise Malformed(f"stimulus {name}: a line of another stimulus")
-            row = g.typed(fields, STIM[name], f"stimulus {name}", BOSSES)
+            row = typed(fields)
             if name == "wipe" and any((row[k] is None) != (row["boss"] != "asaad")
                                       for k in ("in_supremacy", "supremacy_hits")):
                 raise Malformed("stimulus wipe: the Supremacy is read at Asaad's wipe only")
@@ -325,7 +341,7 @@ def _forced(rows: list[dict] | None) -> str:
 
 def _wiped_by(rows: list[dict] | None) -> str:
     """Printed, never judged: whose blow each wipe was."""
-    return "; wiped by: " + ", ".join(f"{r['boss']} {r['by']}" for r in rows) if rows else ""
+    return "; wiped by: " + ", ".join(f"{r['boss']} {r['by'] or 'unread'}" for r in rows) if rows else ""
 
 
 def _blocked(lines) -> set[int]:
@@ -338,6 +354,13 @@ def _noted(gate: Gate, notes: list[str]) -> Gate:
     if not notes:
         return gate
     return Gate(gate.name, "fail" if gate.verdict == "fail" else "no data", f"{gate.detail}; " + "; ".join(notes))
+
+
+def _printed(gate: Gate, stimuli: dict, name: str) -> Gate:
+    """The printed fields that can't be read."""
+    rows = _stim(stimuli, name)[0] or ()
+    return _noted(gate, [f"{name}: {k} can't be read" for k in STIM_APART.get(name, ())
+                         if any(r[k] is None for r in rows)])
 
 
 def _stepped(gate: Gate, stimuli: dict, name: str) -> Gate:
@@ -353,7 +376,7 @@ def _pulls(lines) -> tuple[int, list[str]]:
     """How many pulls a stimulus's lines show, and which of them no end line tells of. Paired in their order, never
     counted: a pull's end line is the next of its boss, before he is pulled again. A boss's pulls are numbered over all
     the lines, which may be several spans'."""
-    number, inside, notes = Counter(), set(), []
+    number, last, inside, notes = Counter(), Counter(), set(), []
 
     def open_end(boss):
         notes.append(f"{boss}'s pull {number[boss]} has no end line")
@@ -369,6 +392,10 @@ def _pulls(lines) -> tuple[int, list[str]]:
                 notes.append(f"an end line of {r['boss']}'s without a pull")
             elif r["result"] == "unknown":
                 notes.append(f"the end line of {r['boss']}'s pull {number[r['boss']]} says unknown")
+            if r["pull"] not in (1, last[r["boss"]] + 1):
+                before = f"pull {last[r['boss']]}" if last[r["boss"]] else "none"
+                notes.append(f"{r['boss']}'s pull {r['pull']} comes after {before}")
+            last[r["boss"]] = r["pull"]
             inside.discard(r["boss"])
     for boss in BOSSES:
         if boss in inside:
@@ -584,7 +611,7 @@ def _c9(stimuli: dict) -> Gate:
 def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
     """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone; C2 and C3 are their S10 and
     S8 halves."""
-    gates = [(_stepped(judged(stimuli), stimuli, name), name) for judged, name in (
+    gates = [(_stepped(_printed(judged(stimuli), stimuli, name), stimuli, name), name) for judged, name in (
         (_g8, "wipe"), (_g9, "quickkill"), (_g11, "restart"), (_s10, "box"), (_s8, "gale"), (_c4, "reentry"),
         (_c9, "followers"))]
     # S5's bosses are pulled in its prep, before the worldserver restarts
@@ -1036,7 +1063,8 @@ def _unread_kill(p: _Parsed, boss: str) -> str:
 def _row(runs: list[_Parsed], unread: int, boss: str):
     """G7 for one boss, one count over its clauses (P3): a run fails without the kill or with any clause broken, passes
     with every clause clean and its kill read (_unread_kill), and is otherwise unread and named. A set floor met in no
-    kill leaves the row no data."""
+    kill leaves the row no data, and so does a set without one finished breath's hit: where nearly every breath was
+    kicked, a dead hook would leave only the kills unread that the row can spare."""
     good, blank, notes = 0, 0, []
     for p in runs:
         if boss not in p.done or any(p.mech[c] for c in CLAUSES[boss]):
@@ -1047,14 +1075,17 @@ def _row(runs: list[_Parsed], unread: int, boss: str):
             notes.append(f"; run {p.label}: {why}")
         else:
             good += 1
-    kills = sum(1 for p in runs if boss in p.done)
+    killed = [p for p in runs if boss in p.done]
     total, unread = len(runs) + unread, unread + blank
-    broken = " ".join(f"{c} {sum(1 for p in runs if boss in p.done and p.mech[c])}" for c in CLAUSES[boss])
-    detail = (f"{ROW_LABEL[boss]} {good}/{total} (needs {ROW_NEED}) [runs with {broken}], {kills - blank} of {kills} "
-              "kills read"
-              + (f", {unread} unread" if unread else "") + "".join(notes))
-    never = [name for name in SET_FLOORS.get(boss, ()) if not any(p.mech[name] for p in runs if boss in p.done)]
-    return _floored((_counted(good, unread, ROW_NEED), detail), not never, f"{', '.join(never)} in no kill of the set")
+    broken = " ".join(f"{c} {sum(1 for p in killed if p.mech[c])}" for c in CLAUSES[boss])
+    detail = (f"{ROW_LABEL[boss]} {good}/{total} (needs {ROW_NEED}) [runs with {broken}], {len(killed) - blank} of "
+              f"{len(killed)} kills read" + (f", {unread} unread" if unread else "") + "".join(notes))
+    never = [name for name in SET_FLOORS.get(boss, ()) if not any(p.mech[name] for p in killed)]
+    part = _floored((_counted(good, unread, ROW_NEED), detail), not never, f"{', '.join(never)} in no kill of the set")
+    if boss != "altairus" or never:
+        return part
+    return _floored(part, any(p.mech["alt_breath_done"] and _breathed(p.run.lines) for p in killed),
+                    f"no finished breath's {BREATH} hit in any kill of the set")
 
 
 def _mechanics(runs: list[_Parsed]) -> Gate:
