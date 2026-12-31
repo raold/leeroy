@@ -168,6 +168,9 @@ class SetsRunnerTest(unittest.TestCase):
             plans = [f"TESTPLAN {line}" for r in [*runs, *voids] if r["session"] == name
                      for line in (f"{r['plan']} launched tr-{r['seed']} x (1/1)", f"END {r['plan']} result=ok")]
             (self.out / name / "DungeonClear.log").write_text("\n".join(plans) + "\n", encoding="utf-8")
+            (self.out / name / "Playerbots.log").write_text("bot line\n", encoding="utf-8", newline="\n")
+        for r in [*runs, *voids]:
+            r["bots"] = [0, 9]
         return dict(sessions=[dict(name=name) for name in sessions], runs=list(runs), voids=list(voids), **more)
 
     def paired(self, table, *args, **kw):
@@ -176,7 +179,7 @@ class SetsRunnerTest(unittest.TestCase):
     def struck(self, run, table, where):
         self.assertEqual((run.record, run.lines, run.no_lines, run.manual, run.crashed),
                          (None, [], where + KILLED, False, False))
-        self.assertEqual((run.dc_lines, run.no_dc_lines), (None, where + KILLED))
+        self.assertEqual((run.dc_lines, run.no_dc_lines, run.bot_lines), (None, where + KILLED, None))
         self.assertIsNone(table.cleared(run))
 
     def test_a_struck_run_reaches_no_judge(self):
@@ -184,7 +187,8 @@ class SetsRunnerTest(unittest.TestCase):
             with self.subTest(name):
                 struck, other = self.paired(table, [attempt(7), attempt(8)], [("s1", 7)])
                 self.struck(struck, table, "instance 7: ")
-                self.assertEqual((other.record["compSeed"], len(other.lines), len(other.dc_lines)), (8, 2, 2))
+                self.assertEqual((other.record["compSeed"], len(other.lines), len(other.dc_lines), other.bot_lines),
+                                 (8, 2, 2, ("bot line",)))
 
     def test_a_struck_run_that_ran_out_of_time_is_no_lost_run(self):
         """Codex on #808: a run past the hard cap is manual, and every judge calls that a run that did not clear."""

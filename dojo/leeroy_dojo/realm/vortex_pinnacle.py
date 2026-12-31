@@ -123,6 +123,11 @@ BOX_CATCH_MS = 5000  # C2's S10
 GALE_CATCH_MS, GALE_SPOTS = 10000, 5  # C3's S8 (P4)
 FOLLOW_MEMBERS, FOLLOW_MS, FOLLOW_TRIGGER = 4, 30000, 30004  # C9 (S7)
 
+# G1's counts and the sha256 of each --sql-out file they come from: empty until the rows are staged (slot g), and until
+# then the sets refuse to start.
+LOAD_COUNTS: dict[str, int] = {}
+LOAD_FILES: dict[str, str] = {}
+
 # The legs: the boss whose death opens each island and each slipstream, each slipstream's island, and each island's spot
 OPENED_BY = {"a": None, "b": "ertan", "c": "altairus"}
 SLIPSTREAMS = {30004: ("ertan", "b"), 30007: ("ertan", "b"), 30005: ("altairus", "c"), 30008: ("altairus", "c"),
@@ -149,6 +154,7 @@ PLAYER_AURAS = {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)), "a
 # The spells dojo_vp_hit writes, by the id that deals the damage: Storm's Edge (86299, which G7 counts, is the member's
 # own cast before it), the Cyclone Shield, Lightning Blast, Chilling Breath, the Supremacy
 HIT_SPELLS = {86309: "ertan", 86292: "ertan", 88357: "altairus", 88308: "altairus", 87553: "asaad"}
+COUNTED_HITS = tuple(sorted(HIT_SPELLS))
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"vp_encounter": "boss event ms", "dojo_vp_fight": "boss pull result ms", "dojo_vp_end": "boss pull result ms",
          "dojo_vp_loot": "boss credit", "dojo_vp_back": "boss guid", "dojo_vp_currents": "pull result carrying",
