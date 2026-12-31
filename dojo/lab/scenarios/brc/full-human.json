@@ -1,0 +1,32 @@
+{
+  "about": "Blackrock Caverns from the entrance to Obsidius with four bots and one character without a bot's AI (seeds 69 and 70, PM 2026-12-30), for whether mod-leeroy's rules for the owner's group and the dungeon's own get in each other's way: `realm brc-live` puts the bots into the synthetic guild and makes the character mod-leeroy's owner once the party stands. The character follows the tank and does nothing else. Read for clashes alone. The lab hides what joins a map after its staging and isn't listed, and what stands within 41 yards of the region's centre. So the centre is an empty corner, the listed spawns bring in every grid that the party walks through before the staging, and 0 stands for what a script summons, which has no spawn id (the lab waits 12 s for a spawn 0 before it starts). A summon also goes at the staging unless its summoner is listed: hence the bosses, and the two flame callers with the fire cyclones, which are the danger zones of this reading. Its line `staged ... 0 hidden` shows that nobody is missing.",
+  "schema": 1,
+  "geometry": {
+    "map": 645,
+    "dungeon": "brc",
+    "heroic": false,
+    "region": { "center": [450.0, 1150.0, 200.0], "radius": 1.0 },
+    "hide": "region",
+    "objective": 0
+  },
+  "actors": {
+    "native": {
+      "packs": {
+        "obsidius": [5400012],
+        "bosses": [5400008, 5400009, 5400010, 5400011],
+        "callers": [5400013, 5400016],
+        "south": [5400162],
+        "summoned": [0]
+      }
+    }
+  },
+  "party": {
+    "level": 82,
+    "ilvl": 245,
+    "start": [209.9, 1133.02, 205.57, 4.677],
+    "react": "fast",
+    "seedTarget": false,
+    "human": { "slot": 2, "script": "humans/follows-the-tank" }
+  },
+  "goal": { "kill": "pack:obsidius", "timeoutS": 2700 }
+}
