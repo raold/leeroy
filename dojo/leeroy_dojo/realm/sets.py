@@ -1616,7 +1616,7 @@ class Checked:
 
 def _refuse_other_limit(layout) -> None:
     """The patrol scenarios write a longer pause limit into the realm's file and put it back; one that died may not
-    have, and provision takes the file as it stands."""
+    have. Every provision writes 60 again, but none has to come between."""
     path = layout.configs / DC_CONF
     value = read_conf(path).get(PAUSE_KEY) if path.is_file() else None
     named = re.findall(rf"(?m)^\s*{re.escape(PAUSE_KEY)}\s*=",
