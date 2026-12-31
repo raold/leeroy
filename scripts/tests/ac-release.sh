@@ -8,4 +8,5 @@ export AC_RELEASE_TEST_BASH
 python="${AC_RELEASE_TEST_PYTHON:-python3}"
 "$python" "$scripts/tests/test_ac_release.py"
 "$python" "$scripts/tests/test_ac_release_native.py"
-exec "$python" "$scripts/tests/test_ac_release_import.py"
+"$python" "$scripts/tests/test_ac_release_import.py"
+exec "$python" "$scripts/tests/test_ac_release_edits.py"
