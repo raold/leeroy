@@ -1,6 +1,6 @@
-From f2edf29a15eb322137713cc536085719868f89bf Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 19:52:15 -0500
+Date: Thu, 31 Dec 2026 09:00:00 -0500
 Subject: [PATCH] Keep away from a boss on a path, and regroup instead of the
  last resort
 
@@ -55,7 +55,7 @@ boss on a path had a disc where he stood, never where he was going.
  .../Dungeon/DungeonClear/Util/DcPartyState.h  |   4 +
  .../DungeonClear/Util/DcRegroupRoute.h        |  75 ++
  .../Dungeon/DungeonClear/Util/DcRezDecision.h | 118 ++-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 284 ++++-
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 283 ++++-
  .../DungeonClear/Util/DcRezRecovery.cpp       | 220 +++-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |  23 +-
  .../DungeonClear/Util/DcStatusPublisher.cpp   |   5 +
@@ -70,15 +70,15 @@ boss on a path had a disc where he stood, never where he was going.
  t/TestPostCombatRez.cpp                       | 321 ++++++
  t/TestRezPlan.cpp                             | 996 ++++++++++++++++++
  t/TestTestRunRecord.cpp                       |  39 +-
- 31 files changed, 3000 insertions(+), 102 deletions(-)
+ 31 files changed, 2999 insertions(+), 102 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Data/DcRegroupMaps.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRegroupRoute.h
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
-index 775cccc..2d7ab09 100644
+index 8344baa5..4979f466 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
-@@ -2791,9 +2791,18 @@ bool DungeonClearDisableOnDeathAction::Execute(Event /*event*/)
+@@ -2794,9 +2794,18 @@ bool DungeonClearDisableOnDeathAction::Execute(Event /*event*/)
      // RAID WIPE -> entrance regroup, not a disable: revive the raid at the
      // instance entrance and keep the run going. Falls through to the classic
      // disable only when no entrance is known for the map.
@@ -101,10 +101,10 @@ index 775cccc..2d7ab09 100644
      std::string reason;
      switch (plan.verdict.reason)
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
-index ae198cf..4997629 100644
+index 7fc18449..6a2cceaf 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
-@@ -2295,6 +2295,15 @@ namespace
+@@ -2303,6 +2303,15 @@ namespace
          float const range = info ? info->GetMaxRange(/*positive*/ true) : 0.0f;
          return range > 0.0f ? range : DC_REZ_SPELL_RANGE_FALLBACK;
      }
@@ -120,7 +120,7 @@ index ae198cf..4997629 100644
  }
  
  bool DungeonClearRezPartyAction::Execute(Event /*event*/)
-@@ -2412,12 +2421,17 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+@@ -2420,12 +2429,17 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
      // M-r3-1). With no disc in the way the walk below is unchanged. The cast
      // itself is CastSpell by name, below, never the stock action the class-rez veto
      // zeroes, so a fallback cast from inside a disc still goes out.
@@ -139,7 +139,7 @@ index ae198cf..4997629 100644
          if (approach.fellBackNow)
              LOG_INFO("playerbots.dungeonclear", "[DC:{}] rez party: no cast, fell back after {}s ({}, discs={})",
                       bot->GetName(), approach.heldMs / 1000,
-@@ -2453,6 +2467,31 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
+@@ -2461,6 +2475,31 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
                  // that target and plans afresh. Blocked (rooted, paused): yield.
                  return v == DcRezPlan::MoveVerdict::Walking || v == DcRezPlan::MoveVerdict::Arrived;
              }
@@ -172,7 +172,7 @@ index ae198cf..4997629 100644
              case DcRezPlan::Approach::Searching:
                  DC_PULL_TRACE("[DC:{}] rez party: no safe cast spot for {} yet (discs={})", bot->GetName(),
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
-index 04d8403..79ceff3 100644
+index 04d84035..79ceff30 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 @@ -259,6 +259,7 @@ bool DungeonClearReachRezAction::Execute(Event event)
@@ -185,7 +185,7 @@ index 04d8403..79ceff3 100644
              // while the bot moves. Another action's walk is left alone (Codex P2 on #746 r2), and a Searching that only
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcRegroupMaps.h b/src/Ai/Dungeon/DungeonClear/Data/DcRegroupMaps.h
 new file mode 100644
-index 0000000..4e533c5
+index 00000000..4e533c59
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DcRegroupMaps.h
 @@ -0,0 +1,46 @@
@@ -236,7 +236,7 @@ index 0000000..4e533c5
 +
 +#endif  // _PLAYERBOT_DCREGROUPMAPS_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
-index 4f8f143..01dc09c 100644
+index 4f8f1433..01dc09c2 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
 @@ -52,6 +52,12 @@ EventBuilder& EventBuilder::Repeatable()
@@ -253,7 +253,7 @@ index 4f8f143..01dc09c 100644
  {
      _ev.persistent = true;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
-index 2d43f76..2719064 100644
+index 2d43f761..2719064c 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
 @@ -570,6 +570,10 @@ struct DungeonEvent
@@ -294,7 +294,7 @@ index 2d43f76..2719064 100644
  {
  public:
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
-index 8902df1..cb39d97 100644
+index 8902df13..cb39d974 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/Events/ThroneOfTheTidesEvents.cpp
 @@ -105,6 +105,7 @@ void RegisterThroneOfTheTidesEvents(std::vector<DungeonEvent>& out)
@@ -306,10 +306,10 @@ index 8902df1..cb39d97 100644
                                       ELEVATOR_BOTTOM_X, ELEVATOR_BOTTOM_Y, ELEVATOR_BOTTOM_Z)
                        .Build());
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index f3625d3..09f34db 100644
+index c9ee6e97..8e5eb4d1 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-@@ -679,6 +679,7 @@ struct DcRunState
+@@ -714,6 +714,7 @@ struct DcRunState
      {
          eventProgressSeq = 0;
          testExtras.clear();
@@ -317,11 +317,11 @@ index f3625d3..09f34db 100644
      }
  
      // --- the RUN WING (Explicit-select split maps: Blackrock Spire) ----------
-@@ -719,6 +720,26 @@ struct DcRunState
+@@ -754,6 +755,26 @@ struct DcRunState
      DcRezPlan::ScanStamp rezScan;
      std::vector<DcAggroDisc::Disc> rezScanDiscs;
  
-+    // --- dc 0028: the regroup in place of a walk into a boss's disc (Util/DcRezDecision.h) ---
++    // --- dc 0048: the regroup in place of a walk into a boss's disc (Util/DcRezDecision.h) ---
 +    // The run owner's: a rezzer's last ask and the boss it named, the bosses that had their one regroup this run, and
 +    // the wait after the last one.
 +    uint32 regroupAskedMs = 0;
@@ -344,7 +344,7 @@ index f3625d3..09f34db 100644
      // --- per-bot throttles (see Util/DcThrottle.h) --------------------------
  
      DcThrottleSlot throttles[kDcThrottleCount]{};
-@@ -948,11 +969,13 @@ struct DcRunState
+@@ -983,11 +1004,13 @@ struct DcRunState
      {
          uint32 const seq = eventProgressSeq;
          std::vector<DcTestExtra> extras = std::move(testExtras);
@@ -359,10 +359,10 @@ index f3625d3..09f34db 100644
          selfResLatch = selfRes;
      }
 diff --git a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-index e27ed74..6965492 100755
+index 5d521a0b..8e091194 100755
 --- a/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Trigger/DungeonClearTriggers.cpp
-@@ -499,6 +499,8 @@ bool DungeonClearAtObjectiveTrigger::IsActive()
+@@ -500,6 +500,8 @@ bool DungeonClearAtObjectiveTrigger::IsActive()
      std::optional<DungeonBossInfo> next = AI_VALUE(std::optional<DungeonBossInfo>, DcKey::NextDungeonBoss);
      if (!next.has_value() || next->kind != DungeonAnchorKind::Objective)
          return false;
@@ -371,7 +371,7 @@ index e27ed74..6965492 100755
  
      // Completion latches the objective, after which `next` becomes the boss and
      // this returns false at the kind check above.
-@@ -556,6 +558,8 @@ bool DungeonClearEventDueTrigger::IsActive()
+@@ -557,6 +559,8 @@ bool DungeonClearEventDueTrigger::IsActive()
          DungeonEventExecutor::FindDueConditionalEvent(bot, context, map->GetId());
      if (!ev)
          return false;
@@ -381,7 +381,7 @@ index e27ed74..6965492 100755
      // THE GATE LAST, and not at all for a drivesInCombat event — resolving the
      // event first is what makes that distinction available here. Standing this
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
-index 7affbbe..d8f53ab 100644
+index 7affbbe2..d8f53ab6 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 @@ -49,6 +49,10 @@ namespace DcAggroDisc
@@ -555,11 +555,11 @@ index 7affbbe..d8f53ab 100644
      // DC_AGGRO_DISC_EVADER_EXTRA_YD beyond it. In a dungeon the core does not leash (CanCreatureAttack), so a chase can
      // drag a boss far from the corpse it will walk home past; its disc is centred where it will idle, not where it
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-index f67d15f..921e4f9 100644
+index 46a60e99..9565087f 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -24,10 +24,14 @@
- #include "Playerbots.h"
+@@ -26,11 +26,15 @@
+ #include "Position.h"
  #include "Timer.h"
  #include "Value.h"
 +#include "WaypointMgr.h"
@@ -568,12 +568,13 @@ index f67d15f..921e4f9 100644
 +#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
  #include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcFloorLive.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
  #include "Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h"
-@@ -67,6 +71,18 @@ namespace DcAggroDiscs
+@@ -70,6 +74,18 @@ namespace DcAggroDiscs
              return c->GetCombatManager().IsInEvadeMode();
          }
  
@@ -592,7 +593,7 @@ index f67d15f..921e4f9 100644
          // One scheduled spawn read from its CreatureData and templates (DcAggroDisc::Spawn). The aggro range is the
          // widest its templates can give for `measure`: every entry the spawn may roll (id, id2, id3) and each one's
          // difficulty entries, a boss standing CONFIG_WORLD_BOSS_LEVEL_DIFF above `measure`
-@@ -122,6 +138,7 @@ namespace DcAggroDiscs
+@@ -125,6 +141,7 @@ namespace DcAggroDiscs
              s.aggroRange = DcAggroDisc::TemplateAggroRange(detection, level, botLevel, rate);
              s.combatDistance = DcAggroDisc::MapCombatDistance(map->GetId());
              s.neverPulls = !pulls;
@@ -600,7 +601,7 @@ index f67d15f..921e4f9 100644
              return true;
          }
  
-@@ -139,23 +156,11 @@ namespace DcAggroDiscs
+@@ -142,23 +159,11 @@ namespace DcAggroDiscs
          return {o->GetPositionX(), o->GetPositionY(), o->GetPositionZ()};
      }
  
@@ -627,7 +628,7 @@ index f67d15f..921e4f9 100644
              DcAggroDisc::Hostile h;
              h.at = PointOf(c);
              Position const& home = c->GetHomePosition();
-@@ -169,14 +174,163 @@ namespace DcAggroDiscs
+@@ -172,14 +177,163 @@ namespace DcAggroDiscs
              h.aggroRange = c->GetAggroRange(by);
              h.combatDistance = c->m_CombatDistance;
              h.inCombat = c->IsInCombat();
@@ -794,7 +795,7 @@ index f67d15f..921e4f9 100644
                  scan.discs.push_back(d);
              }
          });
-@@ -189,6 +343,12 @@ namespace DcAggroDiscs
+@@ -192,6 +346,12 @@ namespace DcAggroDiscs
                  reach, DC_AGGRO_DISC_MARGIN_YD,
                  [&](ObjectGuid::LowType spawnId, DcAggroDisc::Spawn& s) { return ReadSpawn(bot, by, map, spawnId, s); },
                  scan.discs);
@@ -807,7 +808,7 @@ index f67d15f..921e4f9 100644
          return scan;
      }
  
-@@ -210,6 +370,24 @@ namespace DcAggroDiscs
+@@ -213,6 +373,24 @@ namespace DcAggroDiscs
          return false;
      }
  
@@ -832,7 +833,7 @@ index f67d15f..921e4f9 100644
      // A paused run counts as active: a pause stops the clear, not the danger round a corpse (#743 r1, M-4).
      bool InActiveRun(Player* bot)
      {
-@@ -252,6 +430,14 @@ namespace DcAggroDiscs
+@@ -255,6 +433,14 @@ namespace DcAggroDiscs
              DcRun::Of(ai).selfResLatch = DcAggroDisc::SelfResLatch{};
      }
  
@@ -847,7 +848,7 @@ index f67d15f..921e4f9 100644
      bool SelfResHeld(Player* member)
      {
          if (!member || !member->isDead() || !member->GetUInt32Value(PLAYER_SELF_RES_SPELL))
-@@ -328,7 +514,7 @@ namespace DcAggroDiscs
+@@ -333,7 +519,7 @@ namespace DcAggroDiscs
                                                VMAP::ModelIgnoreFlags::Nothing);
      }
  
@@ -856,7 +857,7 @@ index f67d15f..921e4f9 100644
      {
          RezApproach result;
          PlayerbotAI* ai = rezzer ? GET_PLAYERBOT_AI(rezzer) : nullptr;
-@@ -356,6 +542,13 @@ namespace DcAggroDiscs
+@@ -361,6 +547,13 @@ namespace DcAggroDiscs
              in.mayFallBack = true;
              in.episodeKey = clock.announceMs;
              in.recoveryHalfway = DcRezPlan::RecoveryHalfway(clock.pendingSinceMs, clock.timeoutMs, now);
@@ -870,7 +871,7 @@ index f67d15f..921e4f9 100644
          }
  
          DcRezPlan::World world;
-@@ -372,6 +565,7 @@ namespace DcAggroDiscs
+@@ -378,6 +571,7 @@ namespace DcAggroDiscs
          result.halfway = plan.halfway;
          result.heldMs = plan.heldMs;
          result.checking = plan.checking;
@@ -878,7 +879,7 @@ index f67d15f..921e4f9 100644
          return result;
      }
  
-@@ -416,6 +610,9 @@ namespace DcAggroDiscs
+@@ -422,6 +616,9 @@ namespace DcAggroDiscs
              return;
          DcRezPlan::NoteCastHere(&DcRun::Of(ai).rungEpisode, DcRezRecovery::ReadClock(rezzer).announceMs,
                                  body->GetGUID().GetRawValue(), PointOf(rezzer), result, getMSTime());
@@ -889,7 +890,7 @@ index f67d15f..921e4f9 100644
  
      bool CasterInDisc(Player* bot)
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
-index 41a4e47..26590d3 100644
+index 41a4e479..26590d38 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 @@ -41,6 +41,16 @@ namespace DcAggroDiscs
@@ -938,7 +939,7 @@ index 41a4e47..26590d3 100644
      // The mover has no way to `to`: never choose it again for this body in this role.
      void RefusedWalk(Player* rezzer, DcAggroDisc::Point to, RezRole role);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.cpp
-index ffe96da..0c6db23 100644
+index ffe96da9..0c6db238 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.cpp
 @@ -61,6 +61,7 @@
@@ -993,7 +994,7 @@ index ffe96da..0c6db23 100644
      SpreadGate const gate = GetSpreadGate(bot, context);
      RestGate const rest = GetRestGate(bot, context);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.h b/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.h
-index 19ab168..8ecaa38 100644
+index 19ab1689..8ecaa380 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcPartyState.h
 @@ -80,6 +80,10 @@ public:
@@ -1009,7 +1010,7 @@ index 19ab168..8ecaa38 100644
      //
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRegroupRoute.h b/src/Ai/Dungeon/DungeonClear/Util/DcRegroupRoute.h
 new file mode 100644
-index 0000000..6f94bd2
+index 00000000..6f94bd25
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRegroupRoute.h
 @@ -0,0 +1,75 @@
@@ -1089,7 +1090,7 @@ index 0000000..6f94bd2
 +
 +#endif  // _PLAYERBOT_DCREGROUPROUTE_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
-index 9541251..51c1942 100644
+index 95412510..51c1942f 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezDecision.h
 @@ -6,10 +6,13 @@
@@ -1288,18 +1289,10 @@ index 9541251..51c1942 100644
              r.outcome = Outcome::Disable;
              r.reason = Reason::TimedOut;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-index d520672..cbac134 100644
+index 56bf4ce4..8976baf7 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -11,6 +11,7 @@
- #include <cstddef>
- #include <cstdint>
- #include <functional>
-+#include <optional>
- #include <string_view>
- #include <vector>
- 
-@@ -159,21 +160,46 @@ namespace DcRezPlan
+@@ -160,21 +160,46 @@ namespace DcRezPlan
          return Dist({a.x + abx * t, a.y + aby * t, a.z + abz * t}, c);
      }
  
@@ -1355,7 +1348,7 @@ index d520672..cbac134 100644
      }
  
      // A step-out walk from `start` (#736 r3, M-r3-3): it crosses no disc the start lies outside, and it never comes
-@@ -257,7 +283,8 @@ namespace DcRezPlan
+@@ -258,7 +283,8 @@ namespace DcRezPlan
          WalkToSpot,  // walk to a cast spot outside every disc, on a walk that crosses none
          StepOut,     // standing in a disc: leave it first
          Hold,        // no safe spot yet: wait
@@ -1365,7 +1358,7 @@ index d520672..cbac134 100644
      };
  
      struct ApproachInputs
-@@ -341,30 +368,42 @@ namespace DcRezPlan
+@@ -343,30 +369,42 @@ namespace DcRezPlan
          bool respawn = false;
          Point at;
          float r = 0.0f;
@@ -1412,7 +1405,7 @@ index d520672..cbac134 100644
              auto const k = std::find_if(keys.begin(), keys.end(), [&](DiscKey const& x) { return SameHostile(d, x); });
              if (k == keys.end() || std::fabs(k->at.x - d.at.x) > DC_REZ_PLAN_MOVED_YD ||
                  std::fabs(k->at.y - d.at.y) > DC_REZ_PLAN_MOVED_YD || std::fabs(k->at.z - d.at.z) > DC_REZ_PLAN_MOVED_YD ||
-@@ -377,11 +416,15 @@ namespace DcRezPlan
+@@ -379,11 +417,15 @@ namespace DcRezPlan
      // The same hostiles, wherever they stand: a disc neither came nor went.
      inline bool SameHostiles(std::vector<Disc> const& discs, std::vector<DiscKey> const& keys)
      {
@@ -1429,7 +1422,7 @@ index d520672..cbac134 100644
          return true;
      }
  
-@@ -484,6 +527,11 @@ namespace DcRezPlan
+@@ -486,6 +528,11 @@ namespace DcRezPlan
          Point castRefusedAt;
          std::uint64_t castRefusedBody = 0;
          std::uint32_t castWaits = 0;  // ... and the waits in a row there since the last refusal (#746 r3, M-r3-1)
@@ -1441,7 +1434,7 @@ index d520672..cbac134 100644
      };
  
      // How the rung's cast from where it stands went (#746 r2, M-r2-1).
-@@ -545,6 +593,17 @@ namespace DcRezPlan
+@@ -547,6 +594,17 @@ namespace DcRezPlan
          }
      }
  
@@ -1459,7 +1452,7 @@ index d520672..cbac134 100644
      // Guard (b) (#736 r3, route 3): the run's own recovery clock has run half its scaled timeout. It reads the
      // owner's clock, so every rezzer of the episode crosses it at once.
      inline bool RecoveryHalfway(std::uint32_t pendingSinceMs, std::uint32_t timeoutMs, std::uint32_t nowMs)
-@@ -552,6 +611,47 @@ namespace DcRezPlan
+@@ -554,6 +612,47 @@ namespace DcRezPlan
          return pendingSinceMs != 0 && timeoutMs != 0 && nowMs - pendingSinceMs >= timeoutMs / 2;
      }
  
@@ -1507,7 +1500,7 @@ index d520672..cbac134 100644
      struct PlanInputs
      {
          Point rezzer;
-@@ -568,6 +668,13 @@ namespace DcRezPlan
+@@ -570,6 +669,13 @@ namespace DcRezPlan
          bool mayFallBack = false;
          std::uint32_t episodeKey = 0;
          bool recoveryHalfway = false;  // RecoveryHalfway on the run owner's clock
@@ -1521,7 +1514,7 @@ index d520672..cbac134 100644
      };
  
      struct Plan
-@@ -579,6 +686,7 @@ namespace DcRezPlan
+@@ -581,6 +687,7 @@ namespace DcRezPlan
          bool halfway = false;      // ... by guard (b), the run's recovery clock half gone
          std::uint32_t heldMs = 0;  // how long guard (a)'s window had run when it fell back
          bool checking = false;     // Searching only for the route budget, its kept way unchecked: keep walking (M-r2-5)
@@ -1529,7 +1522,7 @@ index d520672..cbac134 100644
      };
  
      inline bool NearAny(Point p, std::vector<Point> const& points)
-@@ -613,6 +721,12 @@ namespace DcRezPlan
+@@ -615,6 +722,12 @@ namespace DcRezPlan
      // search (at most DC_REZ_REPLAN_MS) settles. Under (b) the latch holds for the episode. A latched Straight holds
      // even for a rezzer standing in a disc: the rung walks and casts. Cost: TakeRoute's budget bounds every search,
      // shared by every role of the bot.
@@ -1542,7 +1535,7 @@ index d520672..cbac134 100644
      inline Plan PlanApproach(PlanInputs const& in, std::vector<Disc> const& discs, World const& world, Budget& budget,
                               BodyPlan& bp, Episode* ep)
      {
-@@ -639,14 +753,75 @@ namespace DcRezPlan
+@@ -641,14 +754,75 @@ namespace DcRezPlan
              p.to = to;
              return p;
          };
@@ -1588,7 +1581,7 @@ index d520672..cbac134 100644
 +            if (!TakeRoute(budget, in.nowMs))
 +                return false;
 +            std::vector<Point> route;
-+            Point landed;
++            std::optional<Point> landed;
 +            if (!world.route(in.body, route, landed))
 +                route = {in.rezzer, in.body};
 +            else if (Dist(route.back(), in.body) > 1.0f)
@@ -1625,7 +1618,7 @@ index d520672..cbac134 100644
              Plan p = made(Approach::Straight, in.body);
              p.fellBack = true;
              p.fellBackNow = !ep->fellBackLogged;
-@@ -655,6 +830,16 @@ namespace DcRezPlan
+@@ -657,6 +831,16 @@ namespace DcRezPlan
              ep->fellBackLogged = true;
              return p;
          };
@@ -1642,7 +1635,7 @@ index d520672..cbac134 100644
  
          if (discs.empty())
              return made(Approach::Straight, in.body);
-@@ -668,28 +853,54 @@ namespace DcRezPlan
+@@ -670,28 +854,54 @@ namespace DcRezPlan
          bool const castRefusedHere = episodic && ep->castRefusals >= DC_REZ_CAST_REFUSALS &&
                                       ep->castRefusedBody == in.bodyId &&
                                       Dist2D(in.rezzer, ep->castRefusedAt) < DC_REZ_ARRIVE_YD;
@@ -1708,7 +1701,7 @@ index d520672..cbac134 100644
                  }
                  ep->fellBack = false;
                  ep->replanning = true;
-@@ -697,11 +908,9 @@ namespace DcRezPlan
+@@ -699,11 +909,9 @@ namespace DcRezPlan
                  bp.cached = false;
                  bp.searching = false;
              }
@@ -1722,7 +1715,7 @@ index d520672..cbac134 100644
                  return fallBack(false);
          }
  
-@@ -978,6 +1187,7 @@ namespace DcRezPlan
+@@ -988,6 +1196,7 @@ namespace DcRezPlan
              case Approach::CastHere:
              case Approach::Hold:
              case Approach::Searching:
@@ -1731,7 +1724,7 @@ index d520672..cbac134 100644
          }
          return false;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
-index a50c1ae..c5654d4 100644
+index a50c1ae3..c5654d4a 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.cpp
 @@ -6,13 +6,18 @@
@@ -2128,7 +2121,7 @@ index a50c1ae..c5654d4 100644
      }
  }
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
-index 5708788..621405b 100644
+index 5708788b..621405b1 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h
 @@ -49,6 +49,10 @@ namespace DcRezRecovery
@@ -2178,7 +2171,7 @@ index 5708788..621405b 100644
      // "Neko is coming to resurrect Bib." / "Waiting for you to resurrect
      // Bib." — one status-panel sentence for the current recovery, empty when
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.cpp
-index 77e0540..667b96a 100644
+index 77e05400..667b96ac 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.cpp
 @@ -322,6 +322,11 @@ std::string DcStatusPublisher::BuildStatusPayload(PlayerbotAI* botAI)
@@ -2194,7 +2187,7 @@ index 77e0540..667b96a 100644
                   DcPartyState::IsAnyPartyMemberLooting(bot))
          {
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
-index 4a7527d..c7af5fb 100644
+index 4a7527d6..c7af5fb9 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
 @@ -70,6 +70,7 @@ enum class DcThrottle : uint8
@@ -2206,7 +2199,7 @@ index 4a7527d..c7af5fb 100644
      UpHarpoonMissingLog, // "in the pocket, and launcher 192175 is not there"
      PosGauntletLog,      // the Pit of Saron gauntlet driver's per-tick line
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-index 8792f7e..fdaa85a 100644
+index 8792f7ec..fdaa85a3 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 @@ -352,6 +352,22 @@ constexpr uint32 DC_REZ_VETO_KEEP_MS = 100;
@@ -2233,7 +2226,7 @@ index 8792f7e..fdaa85a 100644
  // beyond the first (capped at twice the configured budget in the glue). Even
  // with parallel rezzers, a 15-corpse pile is raised in waves — each wave's
 diff --git a/src/DungeonClearModule.cpp b/src/DungeonClearModule.cpp
-index 6d13a1c..839c604 100644
+index 6d13a1cc..839c604a 100644
 --- a/src/DungeonClearModule.cpp
 +++ b/src/DungeonClearModule.cpp
 @@ -98,6 +98,7 @@
@@ -2264,10 +2257,10 @@ index 6d13a1c..839c604 100644
  };
  
 diff --git a/src/TestRun/DcTestRunJob.cpp b/src/TestRun/DcTestRunJob.cpp
-index acdcb4e..a011d06 100644
+index df89ab79..ec271678 100644
 --- a/src/TestRun/DcTestRunJob.cpp
 +++ b/src/TestRun/DcTestRunJob.cpp
-@@ -1679,6 +1679,14 @@ void DcTestRunJob::CaptureExtras(Player* tank)
+@@ -1686,6 +1686,14 @@ void DcTestRunJob::CaptureExtras(Player* tank)
      _record.extras.reserve(live.size());
      for (DcTestExtra const& e : live)
          _record.extras.push_back({e.key, e.value, e.numeric});
@@ -2283,7 +2276,7 @@ index acdcb4e..a011d06 100644
  
  // File a death for every member who went from standing to a corpse since the
 diff --git a/src/TestRun/DcTestRunRecord.cpp b/src/TestRun/DcTestRunRecord.cpp
-index f937076..f58a9aa 100644
+index c3fa22e5..5a5fed29 100644
 --- a/src/TestRun/DcTestRunRecord.cpp
 +++ b/src/TestRun/DcTestRunRecord.cpp
 @@ -257,6 +257,15 @@ namespace DcTestRunRecord
@@ -2303,10 +2296,10 @@ index f937076..f58a9aa 100644
            << ",\"x\":" << rec.finalX << ",\"y\":" << rec.finalY << ",\"z\":" << rec.finalZ
            << "},\"watchdog\":{\"pauseGraceS\":" << rec.pauseGraceS
 diff --git a/src/TestRun/DcTestRunRecord.h b/src/TestRun/DcTestRunRecord.h
-index 971e98f..1010ebb 100644
+index 7c97dafc..b8ce5d9e 100644
 --- a/src/TestRun/DcTestRunRecord.h
 +++ b/src/TestRun/DcTestRunRecord.h
-@@ -129,6 +129,15 @@ namespace DcTestRunRecord
+@@ -141,6 +141,15 @@ namespace DcTestRunRecord
          bool wipedHere = false;           // the run ended while this pull was open
      };
  
@@ -2322,7 +2315,7 @@ index 971e98f..1010ebb 100644
      struct Record
      {
          // 3: added diag (full failure snapshot) + stallAtEnd/phaseAtEnd
-@@ -165,7 +174,10 @@ namespace DcTestRunRecord
+@@ -177,7 +186,10 @@ namespace DcTestRunRecord
          //     compare them with a full-dungeon run of the same map.
          // 14: added loot (rare-or-better items received, and how: need/greed
          //     roll or a direct pickup).
@@ -2334,7 +2327,7 @@ index 971e98f..1010ebb 100644
          std::string runId;
          std::string planId;       // owning `.dc test plan`, "" for ad-hoc runs
          std::string dungeon;      // registry token
-@@ -215,6 +227,7 @@ namespace DcTestRunRecord
+@@ -227,6 +239,7 @@ namespace DcTestRunRecord
          std::uint32_t pullsElided = 0;
          std::vector<StatusEntry> statusTimeline;
          std::vector<PauseEntry> pauses;
@@ -2343,7 +2336,7 @@ index 971e98f..1010ebb 100644
          float finalX = 0.f, finalY = 0.f, finalZ = 0.f;
          std::uint32_t pauseGraceS = 0, stallGraceS = 0, noProgressS = 0, overallS = 0;
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
-index df22681..0affa1a 100644
+index 7de84521..28904b24 100644
 --- a/t/TestAggroDisc.cpp
 +++ b/t/TestAggroDisc.cpp
 @@ -9,6 +9,7 @@
@@ -2693,7 +2686,7 @@ index df22681..0affa1a 100644
 +    EXPECT_EQ(out[0].bossEntry, 39665u);
 +}
 diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
-index 0a5b717..bdcc5fc 100644
+index 0a5b7171..bdcc5fcb 100644
 --- a/t/TestEventRegistry.cpp
 +++ b/t/TestEventRegistry.cpp
 @@ -11,11 +11,13 @@
@@ -2779,7 +2772,7 @@ index 0a5b717..bdcc5fc 100644
 +    }
 +}
 diff --git a/t/TestPostCombatRez.cpp b/t/TestPostCombatRez.cpp
-index b3107d0..7074f7b 100644
+index b3107d08..7074f7b6 100644
 --- a/t/TestPostCombatRez.cpp
 +++ b/t/TestPostCombatRez.cpp
 @@ -7,6 +7,9 @@
@@ -3115,10 +3108,10 @@ index b3107d0..7074f7b 100644
 +    EXPECT_EQ(wipe.reason, Reason::Wipe);
 +}
 diff --git a/t/TestRezPlan.cpp b/t/TestRezPlan.cpp
-index e1a6011..f0aa261 100644
+index d81552ed..9045ebae 100644
 --- a/t/TestRezPlan.cpp
 +++ b/t/TestRezPlan.cpp
-@@ -2230,3 +2230,999 @@ TEST(DcRezPlanTest, APlanIsTheTicksForEveryCallInTheTick)
+@@ -2295,3 +2295,999 @@ TEST(DcRezPlanTest, APlanIsTheTicksForEveryCallInTheTick)
      EXPECT_TRUE(Near(q.to, p.to));
      EXPECT_EQ(fw.routes, spent);
  }
@@ -3817,7 +3810,7 @@ index e1a6011..f0aa261 100644
 +    EXPECT_TRUE(r.Rung(in, discs, w.Make()).fellBack);
 +}
 +
-+// ---- the engine side of the regroup (dc 0028) ---------------------------------------------------
++// ---- the engine side of the regroup (dc 0048) ---------------------------------------------------
 +// It needs a live map, so what is pinned here is who calls what, and in which order.
 +
 +namespace
@@ -4119,10 +4112,10 @@ index e1a6011..f0aa261 100644
 +    EXPECT_NE(capture.find("_record.regroups.push_back("), std::string::npos);
 +}
 diff --git a/t/TestTestRunRecord.cpp b/t/TestTestRunRecord.cpp
-index f6da713..639e6d0 100644
+index d8b378da..bb117752 100644
 --- a/t/TestTestRunRecord.cpp
 +++ b/t/TestTestRunRecord.cpp
-@@ -199,14 +199,29 @@ TEST(DcTestRunRecordTest, BossRosterSerializesInProgressionOrder)
+@@ -281,14 +281,29 @@ TEST(DcTestRunRecordTest, BossRosterSerializesInProgressionOrder)
                std::string::npos);
  }
  
@@ -4154,7 +4147,7 @@ index f6da713..639e6d0 100644
      EXPECT_NE(ToJsonl(SampleRecord()).find("\"size\":"), std::string::npos);
  }
  
-@@ -444,3 +459,23 @@ TEST(DcRunStateTelemetryTest, TelemetrySurvivesResetUntilExplicitlyCleared)
+@@ -550,3 +565,23 @@ TEST(DcRunStateTelemetryTest, TelemetrySurvivesResetUntilExplicitlyCleared)
      EXPECT_EQ(rs.eventProgressSeq, 0u);
      EXPECT_TRUE(rs.testExtras.empty());
  }
@@ -4178,3 +4171,6 @@ index f6da713..639e6d0 100644
 +    rs.ClearTestTelemetry();
 +    EXPECT_TRUE(rs.regroupNotes.empty());
 +}
+-- 
+2.56.0.windows.2
+
