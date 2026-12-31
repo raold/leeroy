@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:53:52 -0500
+Subject: [PATCH] Say it when a switch's heroic or raid line can't be read
+
+"DungeonClear.HazardVacate.Heroic = ture" switched the bots' way out of
+the fire off in heroics, and nothing said so: the line was read with
+GetOption<bool>(full, false, false), which takes any value it can't read
+for off and doesn't log it. The same went for ".Raid".
+
+Such a line now follows the rule of the plain one. For the switches our
+patches added it counts as off. For upstream's it doesn't count: the row's
+own heroic or raid default decides, else the next line down, since off is
+the dangerous side for most of them. Either way the log says so once per
+line, at start and at each reload.
+---
+ .../Dungeon/DungeonClear/Settings/DcSwitch.h  | 13 +++
+ t/TestSettingsRegistry.cpp                    | 93 +++++++++++++++++--
+ 2 files changed, 99 insertions(+), 7 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
+index ac4422b0..58964238 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
+@@ -32,4 +32,17 @@ inline DcSwitchRead DcReadSwitch(DcSettingDef const& d, std::optional<std::strin
+     return { def && !d.unreadableIsOff, true };
+ }
+ 
++struct DcSwitchLayerRead
++{
++    std::optional<bool> on;  // nullopt: the line doesn't count, the next layer down decides
++    bool unreadable;
++};
++
++inline DcSwitchLayerRead DcReadSwitchLayer(DcSettingDef const& /*d*/, std::optional<std::string_view> raw)
++{
++    if (std::optional<bool> const value = raw ? Acore::StringTo<bool>(*raw) : std::nullopt)
++        return { !*value, true };
++    return { true, !raw };
++}
++
+ #endif
+diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
+index 0f6aed70..9be4846a 100644
+--- a/t/TestSettingsRegistry.cpp
++++ b/t/TestSettingsRegistry.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -290,6 +291,57 @@ TEST(DcSwitchTest, AReadableLineAndAMissingOneAreAsBefore)
+     EXPECT_FALSE(DcReadSwitch(on, std::nullopt).unreadable);
+ }
+ 
++// The same for a switch's ".Heroic" and ".Raid" line. One that couldn't be read was off without a word in the log, for
++// upstream's switches too: "DungeonClear.HazardVacate.Heroic = ture" left the bots in the fire on heroic.
++TEST(DcSwitchTest, AnUnreadableLayerLineTurnsOurSwitchOff)
++{
++    for (double const def : { 0.0, 1.0 })
++    {
++        DcSettingDef const ours{"X", DcType::Bool, def, 0, 1, true, kDcNoHeroic, kDcNoRaid, true};
++        for (char const* raw : { "ture", "2", "", "1 1", "-1" })
++        {
++            DcSwitchLayerRead const read = DcReadSwitchLayer(ours, raw);
++            EXPECT_EQ(read.on, std::optional<bool>(false)) << raw;
++            EXPECT_TRUE(read.unreadable) << raw;
++        }
++    }
++}
++
++TEST(DcSwitchTest, AnUnreadableLayerLineOfUpstreamsDoesntCountButIsReported)
++{
++    for (double const def : { 0.0, 1.0 })
++    {
++        DcSettingDef const upstreams{"X", DcType::Bool, def, 0, 1, true};
++        for (char const* raw : { "ture", "2", "", "1 1", "-1" })
++        {
++            DcSwitchLayerRead const read = DcReadSwitchLayer(upstreams, raw);
++            EXPECT_FALSE(read.on.has_value()) << raw;
++            EXPECT_TRUE(read.unreadable) << raw;
++        }
++    }
++}
++
++TEST(DcSwitchTest, AReadableLayerLineAndAMissingOneAreAsBefore)
++{
++    DcSettingDef const ours{"X", DcType::Bool, 1, 0, 1, true, kDcNoHeroic, kDcNoRaid, true};
++    DcSettingDef const upstreams{"Y", DcType::Bool, 0, 0, 1, true, 1};
++    for (DcSettingDef const& d : { ours, upstreams })
++    {
++        for (char const* raw : { "1", "y", "YES", "On", "true" })
++        {
++            EXPECT_EQ(DcReadSwitchLayer(d, raw).on, std::optional<bool>(true)) << raw;
++            EXPECT_FALSE(DcReadSwitchLayer(d, raw).unreadable) << raw;
++        }
++        for (char const* raw : { "0", "n", "NO", "Off", "false" })
++        {
++            EXPECT_EQ(DcReadSwitchLayer(d, raw).on, std::optional<bool>(false)) << raw;
++            EXPECT_FALSE(DcReadSwitchLayer(d, raw).unreadable) << raw;
++        }
++        EXPECT_FALSE(DcReadSwitchLayer(d, std::nullopt).on.has_value()) << d.key;
++        EXPECT_FALSE(DcReadSwitchLayer(d, std::nullopt).unreadable) << d.key;
++    }
++}
++
+ // A new switch that is on by default has to say which side a typo falls on. Upstream's are listed here; one that isn't
+ // is ours and needs unreadableIsOff. After a base move: add upstream's new ones, unless off can do no harm.
+ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
+@@ -320,22 +372,49 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
+     }
+ }
+ 
+-// The live side, word for word: the raw text is read, the rule above decides, and the log says so once a load. The
+-// heroic and raid lines have no default to fall back to; one that can't be read was off already.
++// The live side, word for word: the raw text is read, the rule above decides, and the log says so once a load.
+ TEST(DcSwitchWiringTest, TheConfIsReadThroughTheRule)
+ {
+     std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
+     EXPECT_TRUE(SourceText::Has(settings, "case DcType::Bool: return SwitchValueUncached(d, full);"));
+     EXPECT_TRUE(SourceText::Has(settings,
+                                 "static std::string const unset = \"\\n\"; "
+-                                "std::string const raw = sConfigMgr->GetOption<std::string>(full, unset, false); "
+-                                "DcSwitchRead const read = DcReadSwitch( d, raw == unset ? std::nullopt : "
+-                                "std::optional<std::string_view>(raw)); if (read.unreadable) "
++                                "std::string raw = sConfigMgr->GetOption<std::string>(full, unset, false); "
++                                "return raw == unset ? std::nullopt : std::optional<std::string>(std::move(raw));"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "DcSwitchRead const read = DcReadSwitch(d, SwitchLine(full)); if (read.unreadable) "
+                                 "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
+                                 "it {}. Use 1 or 0.\", full, "
+                                 "d.unreadableIsOff ? \"counts as off\" : \"keeps its default\");"));
+     EXPECT_TRUE(SourceText::Has(settings, "return read.on ? 1.0 : 0.0;"));
+-    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full, d.defVal"), 0);
+-    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full, false, false) ? 1.0 : 0.0;"), 2);
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full"), 0);
+     EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(FullKey(key), false)"), 2);
+ }
++
++// A heroic or raid line that doesn't count leaves it to the row's own default there, then to the plain line.
++TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
++{
++    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "DcSwitchLayerRead const read = DcReadSwitchLayer(d, SwitchLine(full)); "
++                                "if (read.unreadable) "
++                                "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
++                                "{}. Use 1 or 0.\", full, "
++                                "d.unreadableIsOff ? \"it counts as off\" : \"the line is ignored\"); "
++                                "return read.on;"));
++    std::string const heroic = SourceText::Between(settings, "bool ResolveHeroic(", "bool ResolveRaid(");
++    std::string const raid = SourceText::Between(settings, "bool ResolveRaid(", "void PopulateConfCache(");
++    EXPECT_TRUE(SourceText::Has(heroic,
++                                "out = normalValue; std::string const full = FullKeyHeroic(d.key); "
++                                "if (d.type == DcType::Bool) { "
++                                "if (std::optional<bool> const on = SwitchLayerUncached(d, full)) { "
++                                "out = *on ? 1.0 : 0.0; return true; } } else if ("));
++    EXPECT_TRUE(SourceText::Has(raid,
++                                "out = normalValue; std::string const full = FullKeyRaid(d.key); "
++                                "if (d.type == DcType::Bool) { "
++                                "if (std::optional<bool> const on = SwitchLayerUncached(d, full)) { "
++                                "out = *on ? 1.0 : 0.0; return true; } } else if ("));
++    EXPECT_TRUE(SourceText::Has(heroic,
++                                "if (DcHasHeroicDefault(d)) { out = d.heroicVal; return true; } return false;"));
++    EXPECT_TRUE(SourceText::Has(raid, "if (DcHasRaidDefault(d)) { out = d.raidVal; return true; } return false;"));
++}
