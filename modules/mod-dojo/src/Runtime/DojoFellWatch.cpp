@@ -5,7 +5,8 @@
 // The world side of Lib/DojoFell.h, which says what a fall is.
 //   Falls    once a second every member in a five-man dungeon is read, and a dojo_fell or dojo_under line written for
 //            each fall. Whoever left its instance gets a dojo_fell_watch line at the next reading: how well it was
-//            watched. It only reads: no member is moved, raised, stopped or told anything.
+//            watched. A member on a floor below its leader gets a dojo_lower line when the navmesh knows no whole way
+//            up. It only reads: no member is moved, raised, stopped or told anything.
 //   killat   puts one named bot down at a spot and, once it stands there, kills it without an attacker. It works only
 //            on a playerbot nobody plays, of the party in the five-man instance the command names, once per command,
 //            and leaves the self-res and the gear it has.
@@ -24,6 +25,7 @@
 #include "MapDefines.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -50,6 +52,12 @@ uint64 UnixMs()
 {
     using namespace std::chrono;
     return static_cast<uint64>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+}
+
+bool Carried(Player const* player)
+{
+    return player->IsFlying() || player->IsInWater() || player->GetTransport() || player->GetVehicle() ||
+           player->IsBeingTeleported();
 }
 
 // The height of the ground the map data shows about a player, looked for from a yard over it; none when it shows none.
@@ -79,9 +87,33 @@ std::optional<Spot> Nearest(Map* map, Player const* player)
     return FromDetour(found);
 }
 
+// Where a member's leader is; none for the leader itself, and none for one above who stands on no floor.
+std::optional<Spot> LeaderOf(Map* map, Player const* player)
+{
+    Group const* group = player->GetGroup();
+    Player const* leader = group ? ObjectAccessor::FindPlayer(group->GetLeaderGUID()) : nullptr;
+    if (!leader || leader == player || leader->FindMap() != map || !leader->IsAlive() || Carried(leader))
+        return std::nullopt;
+    Spot const at = SpotOf(leader);
+    if (at.z - player->GetPositionZ() > LowerYd && !OnFloor(at, Nearest(map, leader)))
+        return std::nullopt;
+    return at;
+}
+
+// The type of the path from a member to its leader when the navmesh knows no whole way, else 0. Far from the mesh at
+// either end, the path says nothing about the way.
+uint32 NoWayUp(Player const* player, Spot const& leader)
+{
+    PathGenerator way(player);
+    way.CalculatePath(leader.x, leader.y, leader.z, false);
+    uint32 const type = way.GetPathType();
+    return (type & PATHFIND_INCOMPLETE) && !(type & PATHFIND_FARFROMPOLY) ? type : 0;
+}
+
 struct Member
 {
     Watch watch;
+    LowerWatch lower;
     uint32 map = 0;
     uint64 player = 0;
 };
@@ -111,22 +143,26 @@ struct Falls
                 sample.unixMs = unixNow;
                 sample.at = SpotOf(player);
                 sample.alive = player->IsAlive();
-                sample.carried = player->IsFlying() || player->IsInWater() || player->GetTransport() ||
-                                 player->GetVehicle() || player->IsBeingTeleported();
+                sample.carried = Carried(player);
                 sample.onFloor = !sample.carried && OnFloor(sample.at, Nearest(map, player));
                 if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player))
                     if (ai->GetCurrentEngine())
                         sample.move = Dojo::Stonecore::LastExecuted(ai->GetCurrentEngine()->GetLastAction());
+                sample.leader = LeaderOf(map, player);
                 std::pair<uint32, uint64> const key{ map->GetInstanceId(), player->GetGUID().GetRawValue() };
                 auto const old = watches.find(key);
                 uint64 const guid = player->GetGUID().GetCounter();
-                Member& member = seen[key] = old != watches.end() ? old->second : Member{ {}, map->GetId(), guid };
+                Member& member = seen[key] = old != watches.end() ? old->second : Member{ {}, {}, map->GetId(), guid };
                 Found const found = member.watch.See(sample);
                 if (found.under)
                     LOG_INFO("module.dojo", "{}",
                              FormatUnder(map->GetInstanceId(), map->GetId(), guid, *found.under, Ground(map, player)));
                 if (found.fell)
                     LOG_INFO("module.dojo", "{}", Format(map->GetInstanceId(), map->GetId(), guid, *found.fell));
+                if (std::optional<Lower> const low = member.lower.See(sample))
+                    if (uint32 const path = NoWayUp(player, low->leader))
+                        LOG_INFO("module.dojo", "{}",
+                                 FormatLower(map->GetInstanceId(), map->GetId(), guid, *low, path));
             });
         });
         for (auto const& [key, old] : watches)

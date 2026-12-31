@@ -1924,11 +1924,12 @@ What the stimuli build on:
 ### A fall through the floor, and a death at a chosen spot
 
 Every five-man run is watched for members that fall through the floor (`src/Runtime/DojoFellWatch.cpp`;
-`src/Lib/DojoFell.h` says what counts as a fall). A member is read once a second, and three lines come of it:
+`src/Lib/DojoFell.h` says what counts as a fall). A member is read once a second, and four lines come of it:
 
 ```text
 dojo_fell       instance= map= player=<guid> x= y= z= from_x= from_y= from_z= off_ms= dead=0|1 move= move_off=
 dojo_under      the same fields, then ground_z=<height>|na
+dojo_lower      the same fields, then leader_x= leader_y= leader_z= path=<type>
 dojo_fell_watch instance= map= player= from_ms= to_ms= readings= gap_ms= blind_ms=
 ```
 
@@ -1937,6 +1938,12 @@ dojo_fell_watch instance= map= player= from_ms= to_ms= readings= gap_ms= blind_m
 - **`dojo_under`:** the same at 8 yd, since a member that walks back up, or is brought back, often never gets to 30.
   `ground_z` is the ground the map data shows about the spot: a ledge without a navmesh is no fall.
 - Both need two readings in a row, or one of a dead member, and come once until the member stands on a floor again.
+- **`dojo_lower`:** alive on a floor more than 3 yd below the party's leader, who stands on a floor within 40 yd sideways,
+  in two readings in a row, and the navmesh knows no whole way up. `from_*` is where it stood before it came down, `move`
+  its last action there and `move_off` the first one after it. A `from_z` no higher than `z` means that the leader went
+  up. `path` is the core's path type: 4 ends short of the leader. The path is asked for once per stay below the leader.
+  A stay ends when the member is level with the leader again, and one that steps more than 3 yd down from the highest
+  place of its stay starts a new one. The falls bar doesn't read this line.
 - **`dojo_fell_watch`:** one per member and stay, at the reading after it left the instance: from when to when (unix ms) it
   was read, how often, the longest time between two readings, and the longest time without one that could tell (no floor
   known yet, or carried). Without this line nobody watched, and no `dojo_fell` line means nothing.
@@ -1956,8 +1963,11 @@ no data. A ledge is judged from one moment, so a person reads every ledge the ba
   floor) gets no line;
 - a member that lands on a lower floor stands on it. The ground under Blackrock Caverns has a navmesh in 8 of its map's
   9 tiles, all but the one of Rom'ogg's room, and so has the ground under the Throne of the Tides and the Temple of the
-  Jade Serpent. A member put down there at once, instead of sinking past the marks, gets no line. Use the bar in another
-  room or dungeon only with that in mind;
+  Jade Serpent. A member put down there at once, instead of sinking past the marks, gets a `dojo_lower` line at most.
+  Use the bar in another room or dungeon only with that in mind;
+- `dojo_lower` misses a leader that comes down itself, a member that dies within the first two readings, and one whose
+  leader walks on to a place without a way after the question was asked. A way of more polygons than the core looks at
+  (148 with playerbots) counts as none;
 - ground, steep ground and water count as a floor, slime and magma don't. A sheet of slime lies 25 yd under Rom'ogg's
   room and hid falls over it for 6 to 8 s; at the Throne's entrance the navmesh has nothing but water;
 - water excuses nobody: the core knows of swimming only from a client's movement, and a bot has none. A bot that dives
@@ -3096,15 +3106,25 @@ included, and the runner holds the realm between runs:
     machine's guard takes it for the end of the run. If `progress.json` is there but can't be read, and no report tells
     more, nobody knows the run's build either, so it holds the sets of every build until a person clears the run. A run
     from before 2026-12-24 has none and holds nothing by that.
-  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it. But the sets
-    don't begin over a line that is missing from a stimulus's own instance, its first one or the end of a boss pull, if
-    a gate would pass with it (PM, 2026-12-31): the refusal names the stimulus, the gate and what is missing, and all
-    stimuli run again before the sets. So it is with a report from before those lines were read, and the refusal says
-    so. The judge's own reading decides (`gates.ended`). Once a run of the build's sets was launched, one that the guard
-    held too, nothing is refused for it, for no stimulus runs after that (gate rule F): a resume goes on, `--judge`
-    judges, and the gate has no data. Another folder's `--seeds` run doesn't count for that, since it releases nothing,
-    and neither do sets on another `source`, which have stimuli of their own. A gate without data for another reason, or
-    a count that is 0 in the stimuli, holds nothing here.
+  - **A finished run that only lacks something** (`no data`) is read as it is, and a later sound one clears it. But no
+    sets begin on it (PM, 2026-12-31), since the release check wouldn't take them. Before its first run a set run asks
+    its last stimulus run for two things, and all stimuli run again if it lacks one:
+    - No line may be missing from a stimulus's own instance, its first one or the end of a boss pull, if a gate would
+      pass with it. The refusal names the stimulus, the gate and what is missing, and it says so if the report is from
+      before those lines were read. The judge's own reading decides (`gates.ended`). A count that is 0 in the stimuli
+      holds nothing here.
+    - Its report has to say `ok: true`. If it doesn't, the refusal says why: the gates without a pass, the stimuli that
+      failed, were void or weren't cleaned up, or a world that was not seen down.
+
+    Once a run of these sets was launched, one that the guard held too, neither is asked again, for no stimulus runs
+    after that (gate rule F): a resume goes on, `--judge` judges, and the gate has no data. Other sets of the build lift
+    nothing, however far they are.
+  - **A refusal that asks for the stimuli again says what that costs.** The release check goes by the folders' times and
+    takes no sets that a stimulus run of their source commit came after (gate rule F). So the refusal lists the other
+    sets with a counted run that would be lost, those on another configuration, binary or judge too. It leaves out
+    `--seeds` runs, which release nothing, and sets that a stimulus run came after already. A set run that has its
+    folder already is told that new sets have to be started after the stimuli: it can go on then, but it can't be
+    released.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A
