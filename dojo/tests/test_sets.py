@@ -6154,6 +6154,15 @@ class SetsTest(unittest.TestCase):
         parts = self.bot_parts(self.judged[-1])
         self.assertEqual((parts[1], parts[None], parts[3]), (("one",), (), ("three",)))
 
+    def test_a_run_whose_runner_was_cut_off_under_it_has_none(self):
+        """Where its part began was known to that runner alone."""
+        self.stonecore()
+        self.dc.bots, self.dc.fall = {1: ["one"], 2: ["two"], 3: ["three"]}, {"tp-2"}
+        out, _ = self.cut_off(2, recorded=True)
+        self.run_sets(resume=out, reason="read its log")
+        parts = self.bot_parts(self.judged[-1])
+        self.assertEqual((parts[1], parts[2], parts[3]), (("one",), None, ("three",)))
+
     # The loot's items
 
     def test_the_items_are_asked_for_once_before_the_first_boot_and_kept(self):
