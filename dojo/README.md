@@ -3106,15 +3106,25 @@ included, and the runner holds the realm between runs:
     machine's guard takes it for the end of the run. If `progress.json` is there but can't be read, and no report tells
     more, nobody knows the run's build either, so it holds the sets of every build until a person clears the run. A run
     from before 2026-12-24 has none and holds nothing by that.
-  - A finished run that only lacks something (`no data`) is read as it is, and a later sound one clears it. But the sets
-    don't begin over a line that is missing from a stimulus's own instance, its first one or the end of a boss pull, if
-    a gate would pass with it (PM, 2026-12-31): the refusal names the stimulus, the gate and what is missing, and all
-    stimuli run again before the sets. So it is with a report from before those lines were read, and the refusal says
-    so. The judge's own reading decides (`gates.ended`). Once a run of the build's sets was launched, one that the guard
-    held too, nothing is refused for it, for no stimulus runs after that (gate rule F): a resume goes on, `--judge`
-    judges, and the gate has no data. Another folder's `--seeds` run doesn't count for that, since it releases nothing,
-    and neither do sets on another `source`, which have stimuli of their own. A gate without data for another reason, or
-    a count that is 0 in the stimuli, holds nothing here.
+  - **A finished run that only lacks something** (`no data`) is read as it is, and a later sound one clears it. But no
+    sets begin on it (PM, 2026-12-31), since the release check wouldn't take them. Before its first run a set run asks
+    its last stimulus run for two things, and all stimuli run again if it lacks one:
+    - No line may be missing from a stimulus's own instance, its first one or the end of a boss pull, if a gate would
+      pass with it. The refusal names the stimulus, the gate and what is missing, and it says so if the report is from
+      before those lines were read. The judge's own reading decides (`gates.ended`). A count that is 0 in the stimuli
+      holds nothing here.
+    - Its report has to say `ok: true`. If it doesn't, the refusal says why: the gates without a pass, the stimuli that
+      failed, were void or weren't cleaned up, or a world that was not seen down.
+
+    Once a run of these sets was launched, one that the guard held too, neither is asked again, for no stimulus runs
+    after that (gate rule F): a resume goes on, `--judge` judges, and the gate has no data. Other sets of the build lift
+    nothing, however far they are.
+  - **A refusal that asks for the stimuli again says what that costs.** The release check goes by the folders' times and
+    takes no sets that a stimulus run of their source commit came after (gate rule F). So the refusal lists the other
+    sets with a counted run that would be lost, those on another configuration, binary or judge too. It leaves out
+    `--seeds` runs, which release nothing, and sets that a stimulus run came after already. A set run that has its
+    folder already is told that new sets have to be started after the stimuli: it can go on then, but it can't be
+    released.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A

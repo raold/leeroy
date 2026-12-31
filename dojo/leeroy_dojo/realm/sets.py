@@ -1118,8 +1118,7 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             unread_lines = ["its progress.json can't be read, so nobody knows its build or what its stimuli reported"]
         its = report.get("source")
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
-                          instances="instances" in report,
-                          known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
+                          report=report, known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
                           judge=its.get("judge") or its["revisions"].get("source") if isinstance(its, dict) else None,
                           failing=failed_there | _failing_gates(table, report.get("stimuli")),
                           unread_lines=unread_lines, guarded_lines=guarded_lines,
@@ -1276,9 +1275,10 @@ def _stimuli(layout, table: Sets, state: dict) -> dict | None:
     return stim_report(layout, table, state["source"], state.get("rows"))
 
 
-def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
+def _wait_for_stimuli(layout, table: Sets, state: dict, out: Path | None = None) -> str | None:
     """Why no set may start, asked before every boot: a stimulus of this build failed, nobody has cleared one that could
-    not be judged, or the stimuli give no passes here or would leave a gate without data (_no_stimuli)."""
+    not be judged, or the stimuli give no passes here, or no sets that could be released (_no_stimuli). `out` is the
+    run's folder, once it has one."""
     why = []
     if failed := failing(layout, table, state["source"]):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
@@ -1288,16 +1288,21 @@ def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
         said = "; ".join(f"{folder} ({run['why']}): {'; '.join(run['lines'])}" for folder, run in held.items())
         why.append(f"stimuli of this build that nobody could judge: {said}; no {table.label} set starts until a person "
                    f"has read them and cleared each run by its name, in its {CLEARED_FILE}")
-    if not failed and (none := _no_stimuli(layout, table, state)):
+    if not failed and (none := _no_stimuli(layout, table, state, out)):
         why.append(none)
     return "; ".join(why) or None
 
 
-def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
+def _no_stimuli(layout, table: Sets, state: dict, out: Path | None) -> str | None:
     """Why the run's stimuli give it no passes: they are not sound, or not the last ones on these rows and from this
     Python; one that has its report keeps it over a later run that is only unsound. A later commit's Python (basis.py)
     also needs a stimulus run of its own, and the rows that every one of the build had: only the Python may have
-    changed. Until the sets of the build have begun, the stimuli's own instances have to be there whole too (_lacks)."""
+    changed. Until these sets have begun, the stimuli's own instances have to be there whole too (_lacks), and their
+    report has to say `ok`, as the release check asks (_not_ok). One that asks for the stimuli again says what that
+    costs (_their_cost)."""
+    def cost():
+        return _their_cost(layout, table, state, out)
+
     source, rows = state["source"], state.get("rows")
     later = source["judge"] != source["revisions"]["source"]
     for run in reversed(_stim_runs(layout, table, source)) if later else ():
@@ -1314,15 +1319,23 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
     except StimAhead as error:
         return f"{error}: check the clock; no {table.label} set starts before that"
     except (StimHeld, VoidsUnread) as error:
-        return f"{error}; the {table.label} sets start once the stimuli have run again"
+        return f"{error}; the {table.label} sets start once the stimuli have run again{cost()}"
     if later and found is None:
-        return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
-    if found and (lacks := _lacks(table, found)) and not _begun(layout, table, state):
-        old = "" if last[0]["instances"] else (" is from before the runner read what the stimuli's own instances wrote "
-                                               "(its report has no `instances`), so it")
-        return (f"the last stimulus run {found['stimuli_report']}{old} lacks lines that the judge needs: {lacks}; all "
-                f"stimuli run again before the {table.label} sets start")
-    return None
+        return (f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
+                f"{cost()}")
+    if not found or state.get("runs") or state.get("voids"):  # none, or these sets have begun (gate rule F)
+        return None
+    report, why = last[0]["report"], []
+    if lacks := _lacks(table, found):
+        old = "" if "instances" in report else (" is from before the runner read what the stimuli's own instances wrote "
+                                                "(its report has no `instances`), so it")
+        why.append(f"{old} lacks lines that the judge needs: {lacks}")
+    if not_ok := _not_ok(report):
+        why.append(f" did not pass: {not_ok}")
+    if not why:
+        return None
+    return (f"the last stimulus run {found['stimuli_report']}{' and'.join(why)}; all stimuli run again before the "
+            f"{table.label} sets start{cost()}")
 
 
 def _lacks(table: Sets, found: dict) -> str:
@@ -1335,21 +1348,50 @@ def _lacks(table: Sets, found: dict) -> str:
     return ", ".join(f"{name} ({'; '.join(lacks)})" for name, lacks in said.items() if lacks)
 
 
-def _ran(state: dict) -> bool:
-    """Whether a run of these sets was launched, one that the guard held included."""
-    return bool(state.get("runs") or state.get("voids"))
+def _not_ok(report: dict) -> str:
+    """Why a finished stimulus report does not say `ok` (stim.passed), or an empty text."""
+    def reasons():
+        for gate in report["gates"]:
+            if gate["verdict"] != "pass":
+                yield f"{gate['name']} {gate['verdict']} ({gate.get('detail') or 'no detail'})"
+        for case in report["stimuli"]:
+            seen = case.get("observation") or {}
+            why = [f"void, {case['void']}"] if case.get("void") else [
+                *filter(None, [seen.get("failure")]), *["its cleanup did not pass"] * (seen.get("cleanup") is not True)]
+            if why:
+                yield f"{label_of(case)}: {', '.join(why)}"
+        if report.get("stopped") is False:
+            yield "its world was not seen down"
+
+    if report.get("ok") is True:
+        return ""
+    try:
+        return "; ".join(reasons()) or f"its report says ok: {report.get('ok')}"
+    except (KeyError, TypeError, AttributeError) as error:
+        return f"its report can't be read ({type(error).__name__})"
 
 
-def _begun(layout, table: Sets, state: dict) -> bool:
-    """Whether the sets of this build are under way, these or those of another folder: gate rule F lets no stimulus run
-    after that, so a refusal would leave them no way out (PM, 2026-12-31). Another folder's --seeds run is none, since
-    it releases nothing, nor is one on another `source`, which has stimuli of its own, or one that can't be read."""
-    def other(its):
-        return dict(ran=its["kind"] == f"dojo-{table.key}-sets" and its["source"] == state["source"]
-                    and its.get("partial") is None and _ran(its))
+def _their_cost(layout, table: Sets, state: dict, out: Path | None) -> str:
+    """What running the stimuli again costs, for a refusal that asks for it: the release check goes by the folders'
+    times and takes no sets that a stimulus run of their source commit came after (gate rule F). So this names the other
+    sets with a counted run, but no --seeds run, which releases nothing, and none that a stimulus run came after
+    already. A run that has its own folder (`out`) is told that it can't be released after them either."""
+    def counted(its):
+        return dict(its=its["source"]["revisions"]["source"] == state["source"]["revisions"]["source"]
+                    and its.get("partial") is None and bool(its["runs"]))
 
-    return _ran(state) or any(_said(folder, "state.json", other).get("ran")
-                              for folder in (Path(layout.data) / "runs").glob(f"*-{table.key}-sets-*"))
+    last = max((run["folder"][:15] for run in _stim_runs(layout, table, state["source"])), default="")
+    names = [folder.name for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-sets-*"))
+             if (out is None or folder.name != out.name) and folder.name[:15] >= last
+             and _said(folder, "state.json", counted).get("its")]
+    said = ""
+    if names:
+        said = ("; a stimulus run takes counted sets of the same commit their ground, and the release check refuses "
+                f"them then: {', '.join(names)} (gate rule F)")
+    if out and state.get("partial") is None:
+        said += ("; the release check takes no sets that were started before their stimuli, so new sets have to be "
+                 "started after them (gate rule F)")
+    return said
 
 
 def _said(folder: Path, file: str, take, encoding="utf-8") -> dict | None:
@@ -2189,7 +2231,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 break
             (spec, seed), plan, attempt = at, None, True
             # A resume has kept the last session's logs by now, before the new stimulus run overwrites them.
-            if sessions.live is None and (stopped := _wait_for_stimuli(layout, table, state) or sessions.boot()):
+            if sessions.live is None and (stopped := _wait_for_stimuli(layout, table, state, out)
+                                           or sessions.boot()):
                 report["paused"] = stopped
                 break
             entry: dict = {}
