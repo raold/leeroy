@@ -274,6 +274,14 @@ class EveryJudgeTest(unittest.TestCase):
                 self.assertEqual((good["G2"].verdict, got["G2"].verdict), ("pass", "fail"))
                 self.assertIn(f"not counted, after a regroup: A1 ({' '.join(judge.BOSSES)}), A2 (", got["G2"].detail)
 
+    def test_one_run_whose_kills_are_all_late_moves_no_verdict(self):
+        """Nine others are enough for every bar, so none may read the tenth's kills as pulls that never ended."""
+        for judge, got, good in self.sets([{"t": 200, "entry": 1}], 1):
+            with self.subTest(judge.__name__):
+                self.assertEqual({n: gate.verdict for n, gate in got.items()},
+                                 {n: gate.verdict for n, gate in good.items()})
+                self.assertEqual([n for n, gate in got.items() if "no reading" in gate.detail], [])
+
     def test_a_record_that_does_not_say_leaves_the_clears_open(self):
         for judge, got, _ in self.sets(None, 2):
             with self.subTest(judge.__name__):
