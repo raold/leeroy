@@ -576,7 +576,7 @@ def set_run(variant="suns", killed=12, duration=2400, deaths=0, level=86, record
         "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
         "durationS": duration, "level": level,
         "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "tjs",
-        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
+        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(variant, **log_kw), manual=manual,
                    crashed=crashed)
 

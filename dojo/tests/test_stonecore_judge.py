@@ -597,7 +597,7 @@ def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=Fal
         "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
         "durationS": duration, "level": level,
         "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "stonecore",
-        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
+        "wipeOpponentEntry": 0, "pulls": [], "pullsElided": 0, "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
 
@@ -1558,6 +1558,17 @@ class FloorsTest(unittest.TestCase):
                     self.assertIn("run 3: fol_deaths lacks deaths at the followers", gate.detail)
                 runs[:2] = [set_run(mech={"fol_wipe": 1, "fol_deaths": 5}) for _ in range(2)]
                 self.assertEqual(verdict_of("C4", a=runs), "fail")
+
+    def test_a_death_in_the_record_that_does_not_say_at_whom_is_unread(self):
+        for row in ({}, {"opponentEntry": None, "onBoss": False}, {"opponentEntry": "42428", "onBoss": False}, "x"):
+            with self.subTest(row=row):
+                runs = set_a()
+                runs[2] = self.died(1, entry=42696)
+                self.assertEqual(judged(a=runs)["C4"].verdict, "pass")
+                runs[2].record["deaths"].append(row)
+                gate = judged(a=runs)["C4"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("run 3: record: bad deaths", gate.detail)
 
     def test_a_run_in_which_slabhide_s_intro_never_moved_has_no_order_to_read(self):
         """The PM's ruling of 2026-12-25. All ten like that passed C2."""

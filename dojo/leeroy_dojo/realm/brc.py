@@ -53,11 +53,11 @@ registered 2026-12-24 before theirs); C4 prints the late returns of the last. No
 they were written tells how far a run got (rule E, below).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
-integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended. The mobs that it names (gates.met) are read
-as a trace of how far the run got. A crashed run without a record is evidence of a failed run, not missing data, but it
-has no line either: every gate that reads lines counts it as unread. A run the runner could not assemble
-(`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason, while its
-record still counts.
+integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended, empty without one. The mobs that it names
+(gates.met) are read as a trace of how far the run got. A crashed run without a record is evidence of a failed run, not
+missing data, but it has no line either: every gate that reads lines counts it as unread. A run the runner could not
+assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason,
+while its record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
 G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
@@ -716,7 +716,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
              "G4": _set_gate("G4", a, ("encounter",), _fight_length),
-             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc"),
+             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc", BOSSES),
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}

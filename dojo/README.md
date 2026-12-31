@@ -1356,7 +1356,8 @@ of him or of one behind him, and names none of them whose pull no line shows. El
 ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
 out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the whole run (G5, and
 the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
-PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, and the log
+PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, it holds
+every pull and a timeline whose each row has a state that dungeon-clear writes (`gates.STATES`), and the log
 has its opening lines and a whole mech line, with no count and no line of a fight. The trash's flat amounts and deaths
 before him don't count as such. Every line of it can be read in full, and it still counts as a non-clear in G2. At most
 one of set A's ten is read so, and only if the lines of the other nine show the first boss and the end of each of his
@@ -1382,7 +1383,7 @@ alive at every paid kill.
   stimuli's. A cleared run needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave at 70
   stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
   Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
-  `stall_samples` has to have one too, or C1 has no data.
+  `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that field.
 - G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
   boss, the engages with the ends, the members missing at a kill with its deaths, and a pull in which the whole group
   died (`dojo_brc_death`'s `alive=0`) with a fight line of that pull.
@@ -1978,7 +1979,8 @@ registered 2026-12-24), or its pass is `no data`; a fail stays one. `geyser_hits
 mech line among the stimuli's. A run needs two seconds of `before_ulthok_samples` (C2) and a corruption seen before door
 4 opened (C3), or it is unread there; so is a phase 3 of 0 ms with dealers in it (G12) and a longest Enslave of 0 ms
 beside any Enslave line (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
-`stall_samples` has to have one too, or C2 has no data. G5 passes only if each run's lines agree (`gates.ends`): the
+`stall_samples` has to have one too, or C2 has no data, as it has none beside a record without that field.
+G5 passes only if each run's lines agree (`gates.ends`): the
 script's wipe lines with the observer's fight lines per boss, the engages with the ends, and the members missing at a
 kill with its deaths. So in the four judges that have this check a pull without its end takes G5's pass even where it
 could not decide the bar; the Jade Serpent's doesn't have it yet.

@@ -5,6 +5,7 @@ both sources say so (PM, 2026-12-25) and every line of it can be read (PM, 2026-
 
 import re
 import unittest
+from pathlib import Path
 
 import test_brc_judge as brc_runs
 import test_judge_traces as traces
@@ -15,12 +16,15 @@ import test_vortex_pinnacle_judge as vp_runs
 from leeroy_dojo.realm import brc, stonecore, tjs, tott, vortex_pinnacle
 
 OBJECTIVE = {"entry": 0, "name": "objective", "via": "anchor"}
+# What dungeon-clear says that a run does (DcStatusPublisher::BuildStatusPayload), but for a boss's fight.
+STATES = ("off", "paused", "pulling", "fighting_trash", "door_blocked", "resting", "looting", "stalled",
+          "clearing_room", "event", "recovering", "pursuing", "pathing", "moving", "idle")
 
 
 def record(dungeon, killed, **over):
     """The fields the judges read of a dc_testruns.jsonl record, as dungeon-clear writes them (schema 14)."""
     return {"dungeon": dungeon, "result": "stalled_timeout", "bossesKilled": killed, "durationS": 1100, "level": 82,
-            "stallAtEnd": "", "wipeOnBoss": False, "wipeOpponentEntry": 0, "deaths": [], "pulls": [],
+            "stallAtEnd": "", "wipeOnBoss": False, "wipeOpponentEntry": 0, "deaths": [], "pulls": [], "pullsElided": 0,
             "bossTimeline": [{"t": 60 * i, **OBJECTIVE} for i in range(1, 4)][:killed],
             "statusTimeline": [{"t": 3, "state": "pathing", "detail": "Plotting a route."}]} | over
 
@@ -221,7 +225,7 @@ class VortexPinnacleTraceTest(unittest.TestCase):
         rec = record("vortex-pinnacle", 1)
         for over in ({"deaths": 1}, {"deaths": ["x"]}, {"pulls": None}, {"pulls": [{"t": 1}]}, {"bossTimeline": 3},
                      {"wipeOpponentEntry": "0"}, {"bossesKilled": None}, {"durationS": None}, {"result": None},
-                     {"result": "success"}):
+                     {"result": "success"}, {"result": ""}, {"pullsElided": 3}, {"pullsElided": None}):
             with self.subTest(over=over):
                 self.check("no data", self.judged("altairus", rec | over))
 
@@ -306,6 +310,16 @@ class EveryBossTest(unittest.TestCase):
                         # Obsidius's wardens are counted at his engage, and these fixtures have no count there.
                         self.check("pass", judged(boss, record=rec, wipes=(boss,)),
                                    [b for b in bars if (dungeon, b) != ("brc", "C3")])
+
+
+class StateWordsTest(unittest.TestCase):
+    def test_no_patch_of_ours_gives_dungeon_clear_another_state(self):
+        """The words are those of its source at the pin; a patch that adds one has to add it to gates.STATES."""
+        series = sorted((Path(__file__).resolve().parents[2] / "patches" / "mod-dungeon-clear").glob("*.patch"))
+        self.assertGreater(len(series), 20)
+        added = {word for q in series for word in
+                 re.findall(r'(?m)^\+.*\bstateStr = "(\w+)"', q.read_text(encoding="utf-8", errors="replace"))}
+        self.assertLessEqual(added, {*STATES, "fighting_boss"})
 
 
 class DeathsTest(unittest.TestCase):
@@ -578,17 +592,20 @@ class EarlyCase:
     def test_the_record_has_to_be_there_whole_and_to_name_no_boss(self):
         early = self.clean()[0]
         rec = early["record"]
-        for field in ("result", "bossesKilled", "durationS", "wipeOpponentEntry", "deaths", "pulls", "bossTimeline",
-                      "statusTimeline"):
+        for field in ("result", "bossesKilled", "durationS", "wipeOpponentEntry", "deaths", "pulls", "pullsElided",
+                      "bossTimeline", "statusTimeline"):
             with self.subTest(without=field):
                 self.unread({**early, "record": {k: v for k, v in rec.items() if k != field}})
+                self.unread({**early, "record": rec | {field: None}})
         for over in ({"result": "success"}, {"result": None}, {"bossesKilled": self.STEPS + 1}, {"deaths": 1},
                      {"wipeOpponentEntry": None}, {"wipeOpponentEntry": "0"}, {"pulls": ["x"]}, {"pulls": [{"t": 1}]},
                      {"deaths": [{"opponentEntry": "0"}]}, {"bossTimeline": [{"t": 1, "name": "objective"}]},
                      {"bossTimeline": [{"t": 1, "entry": 0, "name": "encounter #0", "via": "mask"}]},
                      {"bossTimeline": [{"t": 1, "entry": 39978, "name": "x", "via": "anchor"}]},
                      {"statusTimeline": [{"t": 1, "state": "fighting_boss", "detail": "Engaging x."}]},
-                     {"statusTimeline": ["x"]}):
+                     {"statusTimeline": ["x"]}, {"result": ""}, {"pullsElided": 3}, {"statusTimeline": []},
+                     *({"bossTimeline": [{"t": 1, **OBJECTIVE, field: None}]} for field in ("entry", "via")),
+                     {"bossTimeline": [{"t": 1, "entry": 0, "name": "objective"}]}, {"deaths": [{}]}, {"pulls": [{}]}):
             with self.subTest(over=over):
                 self.unread({**early, "record": rec | over})
         for entry in self.BOSSES:
@@ -604,6 +621,20 @@ class EarlyCase:
         for line in (f"dojo_{self.PREFIX}_ instance=7", f"x hp=9dojo_{self.PREFIX}_ instance=7"):
             with self.subTest(line=line):
                 self.unread({**early, "log": [*early["log"], line]})
+
+    def test_every_state_of_its_timeline_has_to_be_a_word_that_dungeon_clear_writes(self):
+        """Codex on #857: a row without one said nothing of a fight, and the run was left out. "..." stands for the
+        states that dungeon-clear leaves out of a long timeline."""
+        early = self.clean()[0]
+        good = early["record"]["statusTimeline"]
+        for row in ({}, *({"t": 9, "state": state} for state in (None, "", "x", "fighting", "...", 3, ["moving"], {}))):
+            for rows in ([row], [*good, row], [row, *good]):
+                with self.subTest(rows=rows):
+                    self.unread({**early, "record": early["record"] | {"statusTimeline": rows}})
+        for state in STATES:
+            with self.subTest(state=state):
+                got = self.judged({**early, "record": early["record"] | {"statusTimeline": [{"t": 9, "state": state}]}})
+                self.assertEqual({name: got[name].verdict for name in self.good()}, self.good())
 
     def test_the_log_has_to_be_there_whole_and_to_tell_of_nothing_more(self):
         early = self.clean()[0]
