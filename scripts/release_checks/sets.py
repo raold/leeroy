@@ -459,7 +459,7 @@ def _other_runs(files: Files, run: Path, kept: dict[str, Kept], key: str, build:
         digest = "none" if report is None else files.sha(folder / "report.json")
         why, bars = ["it can't be read: no report and state of one build"], ["unread"]
         try:
-            sessions = _sessions(state) if _commit_of(state) == build else []
+            sessions = _sessions(state) if state else []
             if {_commit_of(report), _commit_of(state)} == {build}:
                 why, bars = _plain(report, folder) + _unlike(report, state), [
                     gate["name"] for gate in report.get("gates") or []

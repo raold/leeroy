@@ -1195,12 +1195,17 @@ class OtherRunTest(JudgedCase):
         self.assertNotIn("outputs of its worlds", self.answer(change=gone(20))[1])
         self.refused(f"{LATER}: 1 outputs of its worlds for 2 sessions", change=gone(20, 22))
 
-    def test_a_run_without_a_report_is_asked_for_its_sessions_worlds_too(self):
-        self.other(report=...)
-        self.approvals = [self.line(EARLIER, "unread", "none")]
-        self.goes_on()
-        self.refused(f"crash: no signed line for {EARLIER}/s1 none",
-                     change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
+    def test_a_run_that_can_t_be_read_is_asked_for_its_sessions_worlds_too(self):
+        """It has no report, or its state names another build."""
+        other = dict(self.source, revisions=dict(self.source["revisions"], source="b" * 40))
+        for more in (dict(report=...), dict(state=dict(source=other))):
+            with self.subTest(more=[*more]):
+                self.setUp()
+                self.other(**more)
+                self.approvals = [self.line(EARLIER, "unread", *["none"] * ("report" in more))]
+                self.goes_on()
+                self.refused(f"crash: no signed line for {EARLIER}/s1 none",
+                             change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
 
     def test_the_next_session_s_world_is_none_of_a_session_without_a_run(self):
         """That one kept no log either, so nothing else would say that its output is gone."""
