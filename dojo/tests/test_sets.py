@@ -4,6 +4,7 @@ is the registered plan's run s), which lets the runner check the owner, the hard
 
 import argparse
 import dataclasses
+import hashlib
 import io
 import itertools
 import json
@@ -2669,6 +2670,100 @@ class SetsTest(unittest.TestCase):
         self.assertTrue(self.run_sets(resume=out)["ok"])
         self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
         self.assertEqual(len(self.starts()), 7)
+
+    # PM, 2026-12-31: what only the runner saw of a run's end was lost when `--judge` wrote the next report
+
+    RUNNERS = ("stopped", "preflight", "sessions", "error", "shutdown_error", "settle_error", "judge_error")
+
+    def taken_over(self, judged):
+        """The runner's own fields in a judgment's report, and what the report says of where they come from."""
+        return {key: judged[key] for key in self.RUNNERS if key in judged}, judged.get("taken_over")
+
+    @staticmethod
+    def sha256(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    @staticmethod
+    def rewrite_report(out, drop=(), **fields):
+        path = out / "report.json"
+        report = dict(json.loads(path.read_text(encoding="utf-8")), **fields)
+        path.write_text(json.dumps({k: v for k, v in report.items() if k not in drop}), encoding="utf-8")
+
+    def test_a_run_judged_again_keeps_what_only_its_runner_saw(self):
+        out = Path(self.run_sets()["out"])
+        kept = dict(stopped=True, preflight={"ok": True}, sessions=1)
+        for judgment in ("first", "second"):  # which takes it from the first one's report
+            with self.subTest(judgment):
+                before = self.sha256(out / "report.json")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual(self.taken_over(again), (kept, dict(sha256=before, fields=[*kept])))
+                self.assertTrue(again["ok"])
+                on_disk = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual(self.taken_over(on_disk), self.taken_over(again))
+                self.assertIn(before, [self.sha256(path) for path in out.glob("report.*.json")])
+
+    def test_an_error_of_the_run_stays_until_a_resume_when_it_is_judged_again(self):
+        for key in ("error", "shutdown_error", "settle_error"):
+            with self.subTest(key=key):
+                self.setUp()
+                out = Path(self.run_sets()["out"])
+                self.rewrite_report(out, **{key: "OSError: disk gone"})
+                for _ in range(2):
+                    again = sets.rejudge(self.layout, self.table, out)
+                    self.assertEqual((again.get(key), again["ok"]), ("OSError: disk gone", False))
+                    self.assertIn(key, (again.get("taken_over") or {}).get("fields", []))
+                    self.assertEqual([gate["verdict"] for gate in again["gates"]], ["pass"])
+                again = self.run_sets(resume=out)
+                self.assertEqual((again.get(key), again["ok"]), (None, True))
+                self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
+    def test_a_run_whose_attempts_could_not_be_settled_is_no_pass_when_it_is_judged_again(self):
+        with patch.object(sets, "_settle", side_effect=OSError("disk gone")):
+            out = Path(self.run_sets()["out"])
+        again = sets.rejudge(self.layout, self.table, out)
+        self.assertIn("disk gone", again.get("settle_error", ""))
+        self.assertFalse(again["ok"])
+
+    def test_a_run_whose_world_was_not_seen_down_is_no_pass_when_it_is_judged_again(self):
+        out = Path(self.run_sets()["out"])
+        self.rewrite_report(out, stopped=False)
+        again = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((again.get("stopped"), again["ok"]), (False, False))
+
+    def test_a_judgment_that_finds_no_word_of_the_run_s_end_is_never_ok(self):
+        """Nor does the report of an earlier session speak for a runner that was killed before it wrote its own."""
+        missing = "report.json names no "
+        for why, spoil in (("no report.json", lambda path: path.unlink()),
+                           ("report.json unreadable", lambda path: path.write_text("{", encoding="utf-8")),
+                           ("report.json unreadable", lambda path: path.write_text("[]", encoding="utf-8")),
+                           (missing + "stopped", lambda path: self.rewrite_report(path.parent, drop=self.RUNNERS)),
+                           (missing + "preflight", lambda path: self.rewrite_report(path.parent, drop=("preflight",))),
+                           (missing + "sessions", lambda path: self.rewrite_report(path.parent, drop=("sessions",))),
+                           ("report.json is from before the run's last session",
+                            lambda path: self.rewrite_report(path.parent, sessions=0, error="OSError: x"))):
+            with self.subTest(why=why):
+                self.setUp()
+                out = Path(self.run_sets()["out"])
+                spoil(out / "report.json")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual((self.taken_over(again), again["ok"]), (({}, dict(unread=why)), False))
+                self.assertEqual([gate["verdict"] for gate in again["gates"]], ["pass"])
+                self.assertTrue(self.run_sets(resume=out)["ok"])
+                self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
+    def test_a_judge_that_raised_is_named_by_the_judgment_that_takes_its_place(self):
+        """No error of the run: a resume under the judge that repairs it is refused, so only --judge could clear it."""
+        def judge(*args):
+            raise ValueError("a malformed observation")
+        working = self.table
+        self.table = dataclasses.replace(working, judge=judge)
+        report = self.run_sets()
+        self.table, out = working, Path(report["out"])
+        before = self.sha256(out / "report.json")
+        again = sets.rejudge(self.layout, self.table, out)
+        kept, said = self.taken_over(again)
+        self.assertEqual((again["ok"], [*kept]), (True, ["stopped", "preflight", "sessions"]))
+        self.assertEqual(said, dict(sha256=before, fields=[*kept], judge_error="ValueError: a malformed observation"))
 
     def test_judging_a_run_never_settled_is_refused(self):
         """M1's other half: the logs are kept and the last run's record is not read yet, for the runner died there or
@@ -5542,7 +5637,7 @@ class SetsTest(unittest.TestCase):
             (folder / "guard-notes.json").write_text(notes, encoding="utf-8")
             self.note(folder)
         again = sets.rejudge(self.layout, self.table, out)
-        self.assertEqual({k: v for k, v in again.items() if k != "left"},
+        self.assertEqual({k: v for k, v in again.items() if k not in ("left", "taken_over")},
                          {k: v for k, v in json.loads(json.dumps(report)).items() if k in again and k != "left"})
         self.assertEqual((again["ok"], again["left"], self.void_fields(again)), (True, {}, ([], None)))
         self.assertNotIn("void", again)
@@ -5972,6 +6067,22 @@ class CliTest(unittest.TestCase):
                                         reason=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+
+    def test_sets_prints_the_run_s_errors_and_a_run_s_end_that_nobody_knows(self):
+        done = dict(ok=False, out="o", gates=[], left={}, paused=None)
+        said = {f"     {key}: OSError: disk gone": {key: "OSError: disk gone"}
+                for key in ("error", "shutdown_error", "settle_error", "judge_error")}
+        said["     its world was not seen down"] = dict(stopped=False)
+        said["     how the run ended is not known (no report.json); only --resume can say it"] = dict(
+            taken_over=dict(unread="no report.json"))
+        for line, fields in said.items():
+            for how in ("--judge", "--resume"):
+                with self.subTest(line=line, how=how), patch.object(cli, "load", return_value="layout"), \
+                        patch.object(sets, "rejudge", return_value=dict(done, **fields)), \
+                        patch.object(sets, "run", return_value=dict(done, **fields)), \
+                        patch("builtins.print") as printed:
+                    self.assertEqual(cli.run(self.parse("--dungeon", "brc", how, "D")), 1)
+                    self.assertEqual([call.args[0] for call in printed.call_args_list][1:], [line])
 
     def test_sets_takes_each_set_s_seed_count(self):
         partial = dict(ok=False, out="o", gates=[dict(name="G1", verdict="partial", detail="d")], left={},
