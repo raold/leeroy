@@ -423,10 +423,10 @@ def stalls(part, most: dict[str, float], runs: list):
     return shown(part, most, "stall_samples")
 
 
-def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[str]:
+def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...], others: tuple[str, ...] = ()) -> list[str]:
     """What the run's lines don't agree on. Each field that is counted here is read first: Malformed without one."""
-    script = rows(lines, f"{prefix}_encounter", {"boss": "boss", "event": ("engage", "wipe", "done"), "alive": "count",
-                                                 "deaths": "count"}, bosses)
+    script = rows(lines, f"{prefix}_encounter", {"boss": "boss", "event": ("engage", "wipe", "done", *others),
+                                                 "alive": "count", "deaths": "count"}, bosses)
     fights = rows(lines, f"dojo_{prefix}_fight", {"boss": "boss", "pull": "count1", "result": ("kill", "wipe")}, bosses)
     # Blackrock's observer alone says at a member's death at whom it was and how many are left.
     deaths = rows(lines, "dojo_brc_death", {"boss": (*bosses, "none"), "pull": "count", "alive": "count"}) \
@@ -439,7 +439,7 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[
         if event == "engage":
             engaged[boss] += 1
             alive[boss] = r["alive"]
-        else:
+        elif event not in others:
             ended[boss] += 1
             wiped[boss] += event == "wipe"
             there = alive.pop(boss, PARTY)
@@ -458,16 +458,17 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[
     return out
 
 
-def ends(bar: Gate, runs: list, prefix: str, bosses: tuple[str, ...]) -> Gate:
+def ends(bar: Gate, runs: list, prefix: str, bosses: tuple[str, ...], others: tuple[str, ...] = ()) -> Gate:
     """The bar on wipes and deaths (G5) passes on lines that nobody wrote, so its pass needs each run's lines to agree
     (gate rule H), per boss: the script's wipe lines with the observer's fight lines, the engages with the ends, the
-    members missing at a kill with its deaths, and a group that died to the last member with an end of that pull."""
+    members missing at a kill with its deaths, and a group that died to the last member with an end of that pull.
+    `others`: the events of the script's own beside engage, wipe and done, which count for nothing here."""
     if bar.verdict != "pass":
         return bar
     loose = []
     for number, p in enumerate(runs, 1):
         try:
-            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix, bosses)]
+            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix, bosses, others)]
         except Malformed as e:
             loose.append(f"run {number}: {e}")
     return Gate(bar.name, "no data", "; ".join([bar.detail, *loose])) if loose else bar

@@ -480,7 +480,8 @@ LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7"), BOSSES), "G12": ("lorewalker
           "C5": ("mari", "liu"), "C6": ("mari",), "C8": ("sha",)}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
 
-EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")
+OWN_EVENTS = ("beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")  # no pull begins or ends with them
+EVENTS = ("engage", "wipe", "done", *OWN_EVENTS)
 REASONS = {"bounds_end": ("figments", "expiry"), "breath_retry": ("no_kill", "no_breath", "no_killer")}
 ENCOUNTER = {"boss": "boss", "event": EVENTS, "ms": "count", "alive": "count", "deaths": "count"}
 VARIANTS = ("none", "suns", "trial")
@@ -1457,7 +1458,8 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs", BOSSES),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs", BOSSES,
+                     OWN_EVENTS),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
         "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim, hits), True),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],

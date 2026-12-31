@@ -11,7 +11,7 @@ from pathlib import Path
 from leeroy_dojo.realm import gates, tott
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_lines.jsonl"
-# Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
+# Counts that show a bar's own count could have counted (gate rule H).
 EXPOSURE = {"before_ulthok_samples": "count", "corruptions_before_max": "count", "stall_samples": "count"}
 TAGS = {"open": (tott.OPEN_TAG, tott.OPEN), "fight": ("dojo_tott_fight", tott.FIGHT),
         "neptulon": ("dojo_tott_neptulon", tott.NEPTULON), "mech": ("dojo_tott_mech", {**tott.MECH, **EXPOSURE}),
