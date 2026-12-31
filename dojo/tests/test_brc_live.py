@@ -293,16 +293,22 @@ class ManaTest(unittest.TestCase):
 class ManaAnswerTest(unittest.TestCase):
     """PM, 2026-12-30: one such pull is enough, and one that nobody can read is named and counts neither way."""
 
-    def answer(self, *shorts, left=(), why=None):
+    def answer(self, *shorts, left=(), why=None, proven=True):
         pulls = [dict(boss="corla", pull=n, short=short) for n, short in enumerate(shorts, 1)]
-        return brc_live._answer(brc_live.READINGS["like-live"], [dict(seed=66, why=why, pulls=pulls)], list(left))
+        return brc_live._answer(brc_live.READINGS["like-live"], [dict(seed=66, why=why, proven=proven, pulls=pulls)],
+                                list(left))
 
     def test_one_pull_is_enough_and_gives_live_the_judged_rest_settings(self):
-        for left, why in (((), None), ((67, 68), None), ((), "cut off")):
+        for left, why in (((), None), ((67, 68), None), ((), "stopped at the runner's own limit")):
             said = self.answer(False, True, None, left=left, why=why)
             self.assertIn(brc_live.SHORT_OF_MANA, said)
             self.assertIn("seed 66 corla pull 2", said)
             self.assertIn("live gets the judged rest settings", said)
+
+    def test_a_run_without_a_record_that_proves_its_settings_gives_no_answer(self):
+        """Codex on #881 and the PM's ruling, 2026-12-31: a group that rested otherwise says nothing of live."""
+        for left in ((), (67, 68)):
+            self.assertIsNone(self.answer(False, True, left=left, why="cut off", proven=False))
 
     def test_a_pull_nobody_can_read_is_named_and_counts_neither_way(self):
         self.assertEqual(self.answer(False, False), brc_live.MANA_HELD + " at Corla")
@@ -327,8 +333,10 @@ class CoverageTest(unittest.TestCase):
     def test_the_bosses_are_sorted_by_what_the_runs_read_of_them(self):
         pulls = [dict(boss="romogg", pull=1, short=False), dict(boss="corla", pull=1, short=None)]
         more = [dict(boss="romogg", pull=1, short=None), dict(boss="karsh", pull=1, short=True)]
-        self.assertEqual(brc_live.bosses(brc_live.READINGS["like-live"], [dict(pulls=pulls), dict(pulls=more)]),
-                         dict(read=["romogg", "karsh"], unread=["corla"], never=["beauty", "obsidius"]))
+        runs = [dict(proven=True, pulls=pulls), dict(proven=True, pulls=more),
+                dict(proven=False, pulls=[dict(boss="beauty", pull=1, short=False)])]
+        self.assertEqual(brc_live.bosses(brc_live.READINGS["like-live"], runs),
+                         dict(read=["romogg", "karsh"], unread=["corla", "beauty"], never=["obsidius"]))
 
     def test_a_clash_pull_counts_where_the_rules_of_all_four_bots_were_on(self):
         reading, on = brc_live.READINGS["clash"], dict(boss="romogg", pull=1, off=[], cut=None)
@@ -636,6 +644,7 @@ class Lab:
             self.party["over"] = 6
 
 
+PREFLIGHT = sets.world.preflight  # the real one: the fake realm stubs it, and here its script alone is stubbed
 Base = type("Base", (unittest.TestCase,), {name: member for name, member in vars(diag.SessionTest).items()
                                            if not name.startswith(("test_", "__"))})
 
@@ -657,6 +666,8 @@ class SessionTest(Base):
         patch.object(brc_live.provision, "fixture_identity",
                      side_effect=lambda _: {"fixture-owner": "5000", "fixture-guild": "7"}).start()
         self.sets_ran()
+        patch.object(sets.world, "preflight", PREFLIGHT).start()
+        patch.object(sets.world, "preflight_report", return_value=(0, {"ok": True})).start()
         for target, name, stub in ((brc_live, "time", self.clock), (brc_live, "guids", lambda layout, names: {
                 name: guid for name, guid in {**BOTS, "Cc": 1003}.items() if name in names})):
             patch.object(target, name, stub).start()
@@ -1020,6 +1031,20 @@ class SessionTest(Base):
         self.assertRegex(report["tries"][0]["why"], "cut off.*rest")
         self.refused(Path(report["out"]).name, "like-live")
 
+    def test_a_loss_of_mana_in_a_run_that_rested_otherwise_than_live_is_named_and_is_no_answer(self):
+        """Codex on #881 and the PM's ruling, 2026-12-31."""
+        self.realm.plays[("brc", 66)] = "wipe"
+        name = "modules/playerbots.conf"
+        low = {name: LIKE_LIVE[name].replace("LowMana = 15", "LowMana = 90")}
+        with patch.object(self.realm, "tick", self.wiping), patch.dict(LIKE_LIVE, low):
+            report = self.play("like-live")
+        self.assertEqual([p["short"] for p in report["tries"][0]["pulls"]], [True])
+        self.assertIsNone(report["answer"])
+        text = brc_live.text(report)
+        self.assertIn(f". No answer yet; also 1 {brc_live.SHORT_OF_MANA} in runs without proof, for the PM. Read at no "
+                      "boss; met but not readable: Rom'ogg;", text.splitlines()[0])
+        self.assertIn("no record proves its gear and its rest settings", text)
+
     def test_a_group_in_the_dungeon_has_spent_its_seed_also_where_the_database_didn_t_answer(self):
         with patch.object(brc_live, "guids", side_effect=mysql.MysqlError("no answer")):
             report = self.play()
@@ -1225,6 +1250,29 @@ class SessionTest(Base):
         self.assertEqual([t["proven"] for t in report["tries"]], [False, False])
         self.assertEqual(report["answer"], brc_live.EMPTY)
 
+    def test_a_place_in_a_run_without_proof_is_named_beside_the_answer_and_is_none(self):
+        """Codex on #881 and the PM's ruling, 2026-12-31: mod-leeroy's rules may never have been on in it."""
+        place, clash = "hazard_exit_yield guid=1001 zones=2", f"1 {brc_live.CLASH}"
+        beside = f"; also 1 {brc_live.CLASH} in runs without proof, for the PM."
+        for proof, places, paused, answer, words in (
+                ((69, 70), (69,), False, clash, f"{clash}. Read"),
+                ((69,), (69, 70), False, clash, clash + beside),
+                ((70,), (69, 70), False, clash, clash + beside),
+                ((69,), (70,), False, brc_live.EMPTY, brc_live.EMPTY + beside),
+                ((), (70,), False, brc_live.EMPTY, brc_live.EMPTY + beside),
+                ((), (69,), True, None, "No answer yet" + beside),
+                ((69,), (69,), True, clash, f"{clash}. Read")):
+            with self.subTest(proof=proof, places=places, paused=paused):
+                for old in self.mine():
+                    shutil.rmtree(old)
+                self.lab.proof, self.lab.logs = proof, {seed: [place] for seed in places}
+                self.owner = [None, "the owner is online"] if paused else []
+                report = self.play("clash")
+                self.assertEqual((report["answer"], report["left"]), (answer, [70] if paused else []))
+                self.assertEqual([len(t["found"]) for t in report["tries"]],
+                                 [int(seed in places) for seed in ((69,) if paused else (69, 70))])
+                self.assertIn(f". {words}", brc_live.text(report).splitlines()[0])
+
     def test_one_run_s_proof_is_none_for_the_next_with_the_same_characters(self):
         self.lab.proof = (69,)
         report = self.play("clash")
@@ -1242,6 +1290,218 @@ class SessionTest(Base):
         report = self.play("clash", resume=first["out"], reason="read the dump")
         self.assertEqual([t.split()[1:3] for t in self.lab.sent[:4]], [["uninvite", name] for name in BOTS])
         self.assertNotIn("still in the guild", brc_live.text(report))
+
+    # The dojo's own config while the lab's character is mod-leeroy's owner (Codex on #881; the PM's ruling, 2026-12-31)
+
+    ORIGINAL = LIKE_LIVE["modules/mod_leeroy.conf"].replace("\n", "\r\n").encode() + b"# SENTINEL of the dojo's\r\n"
+    LENT = ORIGINAL.replace(b"HumanGuid = 5000", b"HumanGuid = 1003")
+
+    @property
+    def conf(self):
+        return self.root / "configs/modules/mod_leeroy.conf"
+
+    def clash(self, name="clash", **kw):
+        """A call on the config as it lies there. `self.said` is what it logs."""
+        self.said = getattr(self, "said", [])
+        return brc_live.run(self.layout, name, log=self.said.append, **kw)
+
+    def state(self, out):
+        return json.loads((out / "state.json").read_text(encoding="utf-8"))
+
+    def tree(self):
+        return {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+
+    def back_to(self, tree):
+        """All files as they were as somebody killed the runner, and the world stopped by hand since."""
+        for path in [path for path in self.root.rglob("*") if path.is_file() and path not in tree]:
+            path.unlink()
+        for path, data in tree.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.running, self.lab.party, self.lab.leaving = False, None, None
+
+    def watched(self, look):
+        """A whole clash reading, with a look before and after each file that is put in place, each command to the lab
+        and each poll."""
+        self.like("like-live")
+        self.conf.write_bytes(self.ORIGINAL)
+        replace, command, sleep = os.replace, self.lab.command, self.clock.on_sleep
+
+        def looking(act):
+            def acted(*args):
+                look()
+                done = act(*args)
+                look()
+                return done
+            return acted
+        self.lab.command, self.clock.on_sleep = looking(command), looking(sleep)
+        try:
+            with patch.object(os, "replace", looking(replace)):
+                return self.clash()
+        finally:
+            self.lab.command, self.clock.on_sleep = command, sleep
+
+    def killed(self):
+        """The folder of a reading whose runner was killed in the middle of its first run."""
+        kept = []
+
+        def look():
+            if not kept and self.conf.read_bytes() == self.LENT and self.lab.party["polls"] == 3:
+                kept.append(self.tree())
+        self.watched(look)
+        self.back_to(kept[0])
+        [out] = self.mine()
+        return out
+
+    def goes_on(self, out):
+        try:
+            return self.clash(resume=out, reason="the runner was killed")
+        except LayoutError as error:
+            self.fail(f"refused: {error}")
+
+    def held_up(self, out, *words, name="clash", **kw):
+        """The call is refused, and neither the config nor the state nor a world has moved."""
+        before, starts = (self.conf.read_bytes(), (out / "state.json").read_bytes()), self.starts
+        with self.assertRaises((LayoutError, sets.world.WorldError)) as caught:
+            self.clash(name, **kw)
+        for word in words:
+            self.assertIn(word, str(caught.exception))
+        self.assertEqual((self.conf.read_bytes(), (out / "state.json").read_bytes()), before)
+        self.assertEqual(self.starts, starts)
+
+    def test_a_runner_killed_at_any_step_of_it_goes_on_with_the_config_as_it_was(self):
+        """The copy written, the state naming it, the config changed, the realm told, the config back, the state
+        clear."""
+        steps = {}
+
+        def look():
+            for out in self.mine():
+                state = self.state(out) if (out / "state.json").is_file() else {}
+                kept = tuple(sorted((path.name, path.read_bytes()) for path in out.iterdir() if path.is_file()
+                                    and not path.name.startswith(("state.json", "live-report"))))
+                at = (self.conf.read_bytes(), kept, bool(state.get("lent")), bool(state.get("guests")),
+                      bool((state.get("inflight") or {}).get("record")))
+                if at not in steps:
+                    steps[at] = self.tree()
+        self.watched(look)
+        self.assertEqual({conf for conf, *_ in steps}, {self.ORIGINAL, self.LENT})
+        seen = {(conf, name, over) for conf, _, name, _, over in steps}
+        for step in ((self.ORIGINAL, False, False), (self.ORIGINAL, True, False), (self.LENT, True, False),
+                                 (self.LENT, True, True), (self.ORIGINAL, True, True), (self.ORIGINAL, False, True)):
+            with self.subTest(step=step):
+                self.assertIn(step, seen)
+        for n, tree in enumerate(steps.values()):
+            with self.subTest(step=n):
+                self.back_to(tree)
+                if not self.mine() or not (self.mine()[0] / "state.json").is_file():
+                    continue
+                [out] = self.mine()
+                guests = self.state(out)["guests"]
+                self.lab.sent.clear()
+                report = self.goes_on(out)
+                self.assertEqual([t["seed"] for t in report["tries"]], [69, 70])
+                self.assertEqual(self.conf.read_bytes(), self.ORIGINAL)
+                self.assertIsNone(self.state(out).get("lent", "not in the state"))
+                self.assertEqual([t.split()[2] for t in self.lab.sent[:len(guests)]], guests)
+
+    def test_the_original_is_on_the_disk_and_named_before_the_config_changes(self):
+        synced, fsync = [], os.fsync
+        found = []
+
+        def look():
+            if not found and self.conf.read_bytes() == self.LENT:
+                [out] = self.mine()
+                lent = self.state(out).get("lent") or {}
+                found.append((lent.get("copy") and (out / lent["copy"]).read_bytes(), len(synced) > 0))
+        with patch.object(os, "fsync", side_effect=lambda fd: (synced.append(fd), fsync(fd))):
+            self.watched(look)
+        self.assertEqual(found, [(self.ORIGINAL, True)])
+
+    def test_the_config_comes_back_before_the_checks_and_with_no_world_running_alone(self):
+        out = self.killed()
+        self.running = True
+        self.held_up(out, "stopped", resume=out, reason="x")
+        self.assertEqual(self.conf.read_bytes(), self.LENT)
+        self.running = False
+        with patch.object(brc_live, "check", side_effect=LayoutError("the checks")), self.assertRaises(LayoutError):
+            self.clash(resume=out, reason="x")
+        self.assertEqual(self.conf.read_bytes(), self.ORIGINAL)
+
+    def test_a_config_that_somebody_changed_since_is_left_alone(self):
+        out = self.killed()
+        for now in (self.LENT + b"Leeroy.More = 1\r\n", self.ORIGINAL + b"Leeroy.More = 1\r\n",
+                    self.LENT.replace(b"\r\n", b"\n"), b""):
+            with self.subTest(now=now):
+                self.conf.write_bytes(now)
+                self.held_up(out, str(self.conf), str(out / "mod_leeroy.conf.original"), resume=out, reason="x")
+
+    def test_a_config_provisioned_anew_to_what_it_was_lets_the_reading_go_on(self):
+        out = self.killed()
+        self.conf.write_bytes(self.ORIGINAL)
+        self.assertEqual([t["seed"] for t in self.goes_on(out)["tries"]], [69, 70])
+
+    def test_a_copy_that_is_missing_or_not_whole_is_never_put_in_place(self):
+        out = self.killed()
+        copy = out / "mod_leeroy.conf.original"
+        for left in (None, b"", self.ORIGINAL[:-9]):
+            with self.subTest(left=left):
+                copy.unlink(missing_ok=True)
+                if left is not None:
+                    copy.write_bytes(left)
+                self.held_up(out, str(self.conf), str(copy), "provision", resume=out, reason="x")
+        self.conf.write_bytes(self.ORIGINAL)
+        self.goes_on(out)
+
+    def test_every_other_runner_names_the_folder_that_holds_the_original(self):
+        out = self.killed()
+        for name in ("clash", "like-live"):
+            self.held_up(out, out.name, "brc-live clash --resume", name=name)
+        with self.assertRaises(sets.world.WorldError) as caught:
+            sets.world.preflight(self.layout)
+        self.assertIn(out.name, str(caught.exception))
+        self.conf.write_bytes(self.ORIGINAL + b"Leeroy.More = 1\r\n")  # provisioned since: nothing to say
+        self.assertEqual(sets.world.preflight(self.layout), {"ok": True})
+        (out / "state.json").write_text("{", encoding="utf-8")
+        self.assertEqual(sets.world.preflight(self.layout), {"ok": True})
+
+    def test_a_config_that_can_not_be_put_back_is_named_in_the_report_and_comes_back_later(self):
+        replace = os.replace
+
+        def held(source, target):
+            if Path(target) == self.conf and self.conf.read_bytes() == self.LENT:
+                raise PermissionError(13, "another program has it")
+            return replace(source, target)
+        self.like("like-live")
+        self.conf.write_bytes(self.ORIGINAL)
+        write = Path.write_bytes
+        with patch.object(os, "replace", held), patch.object(Path, "write_bytes", lambda path, data: held(
+                path, path) if path == self.conf else write(path, data)):
+            report = self.clash()
+        self.assertIn("another program has it", report["error"])
+        self.assertEqual((len(report["tries"]), self.conf.read_bytes()), (1, self.LENT))
+        self.assertIn("modules/mod_leeroy.conf was not put back: it may still name the lab's character as mod-leeroy's "
+                      "owner, and --resume puts the original back", brc_live.text(report))
+        [out] = self.mine()
+        report = self.goes_on(out)
+        self.assertEqual(([t["seed"] for t in report["tries"]], self.conf.read_bytes()), ([69, 70], self.ORIGINAL))
+        self.assertNotIn("not put back", brc_live.text(report))
+
+    def test_a_config_changed_while_a_run_plays_is_left_alone_too(self):
+        def look():
+            if self.conf.read_bytes() == self.LENT and self.lab.party["polls"] == 3:
+                self.conf.write_bytes(self.LENT + b"Leeroy.More = 1\r\n")
+        report = self.watched(look)
+        self.assertEqual(self.conf.read_bytes(), self.LENT + b"Leeroy.More = 1\r\n")
+        self.assertIn(str(self.conf), report["error"])
+        self.assertFalse(self.running)
+
+    def test_the_copy_stays_in_its_folder_and_in_no_log_and_no_report(self):
+        out = self.killed()
+        self.goes_on(out)
+        holding = [path.relative_to(self.root).as_posix() for path, data in self.tree().items() if b"SENTINEL" in data]
+        self.assertEqual(sorted(holding), ["configs/modules/mod_leeroy.conf",
+                                           f"data/runs/{out.name}/mod_leeroy.conf.original"])
+        self.assertNotIn("SENTINEL", "\n".join(self.said))
 
     # Whose folder it is
 
