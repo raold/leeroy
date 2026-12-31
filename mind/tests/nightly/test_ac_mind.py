@@ -294,22 +294,38 @@ def test_models_says_so_when_ollama_does_not_answer(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="ac-mind.py controls the mind on Windows only")
-@pytest.mark.parametrize("broken", [None, "control", "mindlink"])
-def test_main_stop_uses_the_clean_stop_and_forces_when_it_will_not_load(rig, monkeypatch, capsys, broken):
-    root, data, python, *_ = rig
-    (python.parent.parent / "pyvenv.cfg").parent.mkdir(parents=True, exist_ok=True)
-    (python.parent.parent / "pyvenv.cfg").write_text(f"home = {rig[3].parent}\n", encoding="utf-8")
+@pytest.mark.parametrize("fails, code, stops", [
+    (None, 0, ["clean"]),
+    ("leeroy_mind.console.control", 0, ["force"]),
+    ("leeroy_mind.console.mindlink", 0, ["force"]),
+    (RuntimeError("private"), 0, ["clean", "force"]),
+    (control.OwnershipError("unidentified"), 1, ["clean"])])  # a refusal is never forced
+def test_main_stop_forces_when_the_clean_way_fails_and_not_when_it_refuses(
+        rig, monkeypatch, capsys, fails, code, stops):
+    root, data, python, base, *_ = rig
+    venv = python.parent.parent
+    venv.mkdir(parents=True, exist_ok=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {base.parent}\n", encoding="utf-8")
     seen = []
+
+    def clean(*a, link, **kw):
+        assert link.path == data / "control.json"
+        seen.append("clean")
+        if isinstance(fails, Exception):
+            raise fails
+        return 0
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(sys, "executable", str(python))
     monkeypatch.setattr(control, "WindowsProcesses", lambda: None)
-    monkeypatch.setattr(control, "stop_mind", lambda *a, **kw: seen.append(("clean", kw["link"].path)) or 0)
-    monkeypatch.setattr(control, "run_action", lambda action, *a, **kw: seen.append((action,)) or 0)
-    if broken:  # the owner edits these files in place: a broken one must not keep the mind up
-        monkeypatch.setitem(sys.modules, f"leeroy_mind.console.{broken}", None)
-    assert control.main(["stop", "--root", str(root), "--data-dir", str(data)]) == 0
-    assert seen == ([("stop",)] if broken else [("clean", data / "control.json")])
-    assert ("no clean stop" in capsys.readouterr().err) is bool(broken)
+    monkeypatch.setattr(control, "run_action", lambda action, *a, **kw: seen.append(
+        "force" if action == "stop" else action) or 0)
+    if isinstance(fails, str):  # the owner edits these files in place: a broken one must not keep the mind up
+        monkeypatch.setitem(sys.modules, fails, None)
+    if fails != "leeroy_mind.console.control":  # there the real stop_mind fails at its import
+        monkeypatch.setattr(control, "stop_mind", clean)
+    assert control.main(["stop", "--root", str(root), "--data-dir", str(data)]) == code
+    err = capsys.readouterr().err
+    assert seen == stops and ("no clean stop" in err) is ("force" in stops) and "private" not in err
 
 
 def test_a_checkout_whose_lifecycle_will_not_load_fails_in_one_line(tmp_path):

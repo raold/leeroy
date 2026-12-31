@@ -86,13 +86,13 @@ def main(argv=None):
         from leeroy_mind.app import instance_lock_held
         if args.action == "stop":
             try:
-                import leeroy_mind.console.control  # noqa: F401 - stop_mind's
                 from leeroy_mind.console.mindlink import MindLink
-            except Exception as exc:  # these files are edited in place: the stop must work without them
-                print(f"mind: {type(exc).__name__}; no clean stop, forcing it", file=sys.stderr)
-            else:
                 return stop_mind(root, data, python, mind_base_python(root), link=MindLink(data),
                                  processes=WindowsProcesses(), locked=instance_lock_held)
+            except OwnershipError:
+                raise  # a refusal: force would refuse it too
+            except Exception as exc:  # the console's files are edited in place: a stop must work without them
+                print(f"mind: {type(exc).__name__}; no clean stop, forcing it", file=sys.stderr)
         return run_action(args.action, root, data, python, mind_base_python(root),
                           processes=WindowsProcesses(), locked=instance_lock_held)
     except OwnershipError as exc:
