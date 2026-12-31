@@ -189,6 +189,9 @@ REGEN_READ_MS = 3000  # past the two seconds between two heals of a creature out
 NEPTULON_FLOOR_PCT = 30
 P3_LIMIT_MS = 90000
 O2_AT = 3
+# The bars that leave a run out of a boss's fight, and whose (g.both_say): door 4 opens between the last two.
+LEAVES = {**dict.fromkeys(("G4", "G5", "G7"), BOSSES), "G6": TOUGH, "G12": ("ozumat",), "C2": ("ulthok",),
+          "C3": ("ghursha", "ozumat"), "C4": ("ozumat",), "C5": ("ghursha",)}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 8))
 
 ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
@@ -567,6 +570,13 @@ def _lost(p: _Parsed, boss: str) -> bool:
     return boss not in p.done and (
         p.torn or boss in p.dead or any(MET.get(entry) == boss for entry in g.killed(p.run.record))
         or boss not in p.engaged | p.wiped and _fought(p, boss))
+
+
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    if "mech" not in p.bad and _lost(p, boss):
+        return g.TORN if p.torn else f"{boss}'s encounter lines are lost"
+    return g.unsaid(p, boss, BOSSES[BOSSES.index(boss) + 1:], MET, p.engaged | p.wiped)
 
 
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
@@ -1050,4 +1060,4 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
         "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
         "C6": _flat(a), "C7": _reach_seen(a),
     }
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

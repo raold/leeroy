@@ -194,6 +194,43 @@ def named(record) -> frozenset[int]:
     return frozenset(_mobs(record, True))
 
 
+def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -> str | None:
+    """Why a run without the boss's kill isn't said to have ended before it by its lines and by dungeon-clear's record,
+    or None (PM, 2026-12-30). A line tells of a boss behind him, or the record can't be read or is a success, names his
+    kill or that of one behind him, or names one of them while no line shows a pull of his (`pulled`). Its bossesKilled
+    isn't read here, for it may count objectives."""
+    if on := next((b for b in behind if b in p.done or b in pulled or b in p.told), None):
+        return f"{boss} has no kill, but the run got to {on}"
+    record = p.run.record
+    if "record" in p.bad or not isinstance(record, dict):
+        return p.bad.get("record", "record: missing")
+    try:
+        names = named(record)
+    except Malformed as why:
+        return str(why)
+    if not isinstance(record.get("result"), str) or record["result"] == "success":
+        return "its record is a success or has no result"
+    kills = killed(record)
+    for one in (boss, *behind):
+        mobs = {entry for entry, name in met.items() if name == one}
+        if mobs & kills or mobs & names and one not in pulled:
+            return f"dungeon-clear's record names {one}"
+    return None
+
+
+def both_say(bars: list[Gate], runs: list, leaves: dict[str, tuple[str, ...]], why) -> list[Gate]:
+    """Set A's bars, each pass of one on a boss's fight taken back that leaves a run out which its lines and
+    dungeon-clear's record don't both show to have ended before his kill (rule E; PM, 2026-12-30, for every boss).
+    `leaves` has the bosses of each such bar, and why(p, boss) what is missing in a run without his kill, or None."""
+    out = []
+    for bar in bars:
+        gone = [(i, next(filter(None, (why(p, b) for b in leaves.get(bar.name, ()) if b not in p.done)), None))
+                for i, p in enumerate(runs, 1)] if bar.verdict == "pass" else []
+        lost = [f"run {i} may not be left out: {reason}" for i, reason in gone if reason]
+        out.append(Gate(bar.name, "no data", "; ".join([bar.detail, *lost])) if lost else bar)
+    return out
+
+
 def got_no_further(run: Run, mobs, most: int) -> None:
     """Rule E, for a run that its lines say ended before a boss (PM, 2026-12-25): dungeon-clear's own record has to say
     so too, or this is malformed. The record is whole and no success, counts at most the `most` kills and objectives
@@ -229,7 +266,7 @@ def no_more(p, dungeon: str, early: re.Pattern, mobs) -> None:
     names one of `mobs`, or if one of them can't be read (PM, 2026-12-30)."""
     if p.torn:
         raise Malformed(TORN)
-    tag = re.compile(rf"(?:dojo_|(?<![a-zA-Z])){dungeon}_\w|{_start(dungeon)}\w")
+    tag = re.compile(rf"(?:dojo_|(?<![a-zA-Z])){dungeon}_|{_start(dungeon)}\w")
     for line in p.run.lines:
         if tag.search(line):
             own = early.search(line)
@@ -243,7 +280,6 @@ def leave_out_early(runs: list, first: str, early, parse) -> list:
     the same conditions (PM, 2026-12-25). Those over the whole run read it as it is, and in G2 it is a non-clear.
     early(p) raises Malformed for a run that doesn't prove it. At most one is read so, for nine of the ten have to have
     reached him, as their lines show with the end of each pull: else each stays unread for want of one."""
-    shows = lambda p: first in p.engaged | p.wiped | set(p.done) and first not in p.unended  # noqa: E731
     alone = []
     for i, p in enumerate(runs):
         if not p.no_encounter:
@@ -255,15 +291,21 @@ def leave_out_early(runs: list, first: str, early, parse) -> list:
             alone.append(i)
         except Malformed as e:
             p.bad["encounter"] += f" ({e})"
-    if len(alone) > 1:
-        why = f"{len(alone)} runs ended before the first boss, at most 1 is left out"
-    elif blank := [i for i, p in enumerate(runs, 1) if i - 1 not in alone and not shows(p)]:
-        why = f"the lines of run {blank[0]} don't show {first} and the end of each pull"
-    else:
+    why = too_few(runs, first, alone, lambda p: first in p.engaged | p.wiped | set(p.done))
+    if not why:
         return [parse(p, True) if i in alone else p for i, p in enumerate(runs)]
     for i in alone:
         runs[i].bad["encounter"] += f" ({why})"
     return runs
+
+
+def too_few(runs: list, first: str, alone: list[int], shows) -> str:
+    """Why the runs `alone`, which ended before the first boss, may not be left out: at most one is, and each of the
+    others' lines have to show him (`shows`) and the end of each pull. "" if nothing is missing."""
+    if len(alone) > 1:
+        return f"{len(alone)} runs ended before the first boss, at most 1 is left out"
+    blank = [i for i, p in enumerate(runs) if i not in alone and not (shows(p) and first not in p.unended)]
+    return f"the lines of run {blank[0] + 1} don't show {first} and the end of each pull" if alone and blank else ""
 
 
 def problem(runs: list, size: int, kinds: tuple[str, ...]) -> str | None:

@@ -74,11 +74,13 @@ class ThroneTraceTest(unittest.TestCase):
                 if want == "no data":
                     self.assertIn(f"though dungeon-clear's record counts {killed} kills and objectives", got.detail)
 
-    def test_a_record_that_cannot_be_read_names_nobody_and_harms_no_other_reading(self):
+    def test_a_record_that_cannot_be_read_names_nobody_and_leaves_nobody_out(self):
         for over in ({"pulls": None}, {"pulls": ["x", {"entry": "40765"}]},
                      {"bossTimeline": {"entry": 1}}, {"wipeOpponentEntry": "40765"}):
             with self.subTest(over=over):
-                self.assertEqual(self.got("C2", record("tott", 4, **over)).verdict, "pass")
+                got = self.got("C2", record("tott", 4, **over))
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertIn("run 1 may not be left out: its record's", got.detail)
 
     def test_a_kill_that_only_the_record_names_is_a_lost_one(self):
         """Review of #857, M2, as in Blackrock Caverns: the bars over his kills have no data then."""
@@ -90,8 +92,9 @@ class ThroneTraceTest(unittest.TestCase):
                     got = tott_runs.gates(tott_runs.mixed({**lost, "record": rec}, 1))
                     for bar in bars:
                         with self.subTest(boss=boss, bar=bar, field=field, wipes=wipes):
-                            self.assertEqual(got[bar].verdict, "no data" if field == "bossTimeline" else "pass",
-                                             got[bar].detail)
+                            # Named without a pull in the lines, he is no wipe that both tell of.
+                            left_out = field is None or field != "bossTimeline" and wipes
+                            self.assertEqual(got[bar].verdict, "pass" if left_out else "no data", got[bar].detail)
                             if field == "bossTimeline":
                                 why = "1 unread" if bar == "C4" else f"run 1: {boss}'s encounter lines are lost"
                                 self.assertIn(why, got[bar].detail)
@@ -517,11 +520,11 @@ class EarlyCase:
 
     def test_it_needs_nine_others_whose_lines_show_the_first_boss(self):
         """The owner's condition for the first boss: nine of the ten reached him. A run that lost his lines doesn't
-        show it, and G4 and G6 read kills alone, which would then be eight."""
+        show it, and G4 and G6 read kills alone, which would then be eight. Alone it has no data either."""
         first = self.judge.BOSSES[0]
         for gone in (f"boss={first}", f"{self.PREFIX}_encounter boss={first}", f"boss={first} event=done"):
             lost = {"log": [x for x in self.runs.run().lines if gone not in x]}
-            self.assertEqual(self.judged(lost)["G4"].verdict, "pass")
+            self.assertIn("run 1 may not be left out", self.judged(lost)["G4"].detail)
             got = self.judged(self.clean()[0], lost)
             for name in ("G4", "G6"):
                 with self.subTest(gate=name, gone=gone):

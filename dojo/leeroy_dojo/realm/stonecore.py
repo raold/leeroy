@@ -74,6 +74,9 @@ LABEL = "the Stonecore"
 BOSSES = ("corborus", "slabhide", "ozruk", "azil")  # the instance's encounter numbers 0-3 (Stonecore.h, DATA_*)
 ENCOUNTER_TAG = "sc_encounter"  # mod-leeroy's line (LeeroyStonecorePolicy.cpp EncounterLine, #713; PM, #733)
 
+# The bars that leave a run out of a boss's fight, and whose (g.both_say). C2 has a proof of its own.
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7", "C8"), BOSSES), "C3": ("slabhide",),
+          "C5": ("corborus", "slabhide", "azil"), "C9": ("azil",), "C10": ("azil",)}
 ORDER = tuple(f"G{i}" for i in range(1, 12)) + ("C1", "C2", "C2b", "C3", "C4", "C5", "C5b", "C6", "C7", "C8", "C9",
                                                 "C10", "W")
 STIM_GATES = ("G8", "G9", "G11", "C2b", "C5b", "C7")
@@ -173,6 +176,7 @@ EARLY_LINES = re.compile(
     r"out_ms=\d+ move=\w+|"
     r"dojo_sc_intro intro=corborus step=\w+ ms=\d+ progress=\d+|"
     rf"dojo_sc_hit spell=81828 victim=\d+ role=(?:{'|'.join(ROLES)}) src=\d+ ms=\d+ pct=[\d.]+ dist=[\d.]+|"
+    r"dojo_sc_xp member=\d+ level=\d+ gained=\d+ gained5=\d+ dead_kills=\d+ paying_kills=\d+|"
     r"dojo_sc_door entry=\d+ guid=\d+ pull=0 state=open ms=na|dojo_sc_(?:gone|gold|m1) entry=(\d+) "
     r"(?:guid=\d+ ms=-?\d+|summon=[01] copper=\d+ items=[\d,]*|ms=\d+))\s*$")
 EARLY_COUNTS = ("done_mask", "millhouse_gone_10s", "last_group_party_kills")
@@ -863,6 +867,11 @@ def _lost(runs: list[_Parsed], boss: str) -> list:
     return [(None, f"run {p.number}: {p.lost_kills()[boss]}") for p in runs if boss in p.lost_kills()]
 
 
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    return p.lost_kills().get(boss) or g.unsaid(p, boss, BOSSES[BOSSES.index(boss) + 1:], MET, p.engaged | p.wiped)
+
+
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int) -> list:
     lost = _lost(runs, boss)
     return [_reached(runs, boss), g.every(_killed(runs, boss), ok, label, unread + len(lost)), *lost]
@@ -1285,4 +1294,4 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
         "W": _watch(a, stimuli),
     }
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

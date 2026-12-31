@@ -594,8 +594,10 @@ CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner
 def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "stonecore"}
+        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
+        "durationS": duration, "level": level,
+        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "stonecore",
+        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
 
@@ -1566,8 +1568,12 @@ class FloorsTest(unittest.TestCase):
                     self.assertIn(f"5: no done mask tells whether {boss} was killed", gate.detail)
                     broken = dict(loot={"corborus": ""}) if name == "C8" else LateFightFloorTest.NO_WALLS
                     self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, mech), 9: broken})), "fail")
-            whole = {"done_mask": denies, **none}
-            self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, whole)})), "pass")
+            # A whole mask that denies him is believed, but not against the lines of a boss behind him.
+            whole = {**lost(boss, {"done_mask": denies, **none}), "record": set_run(skip=(boss,)).record}
+            gate = judged(a=set_a(replace={4: whole}))[name]
+            self.assertEqual(gate.verdict, "pass" if boss == "azil" else "no data", gate.detail)
+            if boss == "slabhide":
+                self.assertIn("run 5 may not be left out: slabhide has no kill, but the run got to ozruk", gate.detail)
 
     def test_a_wipe_line_and_the_fight_line_s_wipe_have_to_agree(self):
         """Her wipe is the run's last pull, so no later engage stands inside an open one."""

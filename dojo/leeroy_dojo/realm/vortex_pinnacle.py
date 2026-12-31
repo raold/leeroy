@@ -81,6 +81,8 @@ LABEL = "the Vortex Pinnacle"
 BOSSES = ("ertan", "altairus", "asaad")  # the instance's encounter numbers 0-2 (VortexPinnacle.h, DATA_*)
 ISLANDS = ("a", "b", "c")
 
+# The bars that leave a run out of a boss's fight, and whose (g.both_say).
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7", "C5", "C6", "C7"), BOSSES), "C8": ("altairus",)}
 ORDER = tuple(f"G{i}" for i in range(1, 12)) + tuple(f"C{i}" for i in range(1, 11)) + ("W",)
 STIM_GATES = ("G8", "G9", "G11", "C2", "C3", "C4", "C9")
 
@@ -874,26 +876,9 @@ class _Parsed:
                 lost[b] = f"{b}'s encounter lines are lost"
             elif behind:
                 lost[b] = f"{b} has no kill, but the run got to {behind}"
-            elif reason := self._recorded(b):
+            elif reason := g.unsaid(self, b, BOSSES[i + 1:], MET, +self.pulled):
                 lost[b] = reason
         return lost
-
-    def _recorded(self, boss: str) -> str | None:
-        """What keeps dungeon-clear's record from saying too that the run never killed the boss (PM, 2026-12-30): it
-        can't be read or is a success, it names his kill, or it names him or one behind him and no line shows a pull.
-        Its bossesKilled isn't read, for it may count objectives."""
-        record = self.run.record
-        if "record" in self.bad or not isinstance(record, dict):
-            return self.bad.get("record", "record: missing")
-        try:
-            named = g.named(record)
-        except Malformed as why:
-            return str(why)
-        if not isinstance(record.get("result"), str) or record["result"] == "success":
-            return "its record is a success or has no result"
-        kills = g.killed(record)
-        return next((f"dungeon-clear's record names {b}" for b in BOSSES[BOSSES.index(boss):]
-                     if ENTRIES[b] in kills or ENTRIES[b] in named and not self.pulled[b]), None)
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""
@@ -1433,4 +1418,8 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),
         "C9": stim["C9"], "C10": _crossings(a, b, stimuli), "W": _watch(a + b),
     }
-    return [gates[n] for n in ORDER]
+    first = BOSSES[0]
+    alone = [i for i, p in enumerate(a) if "encounter" not in p.bad and first not in p.done and not p.pulled[first]]
+    few = g.too_few(a, first, alone, lambda p: first in p.done or p.pulled[first] > 0)
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES,
+                      lambda p, b: b == first and few or p.lost_kills().get(b))

@@ -58,11 +58,13 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, pools=P
     return out + list(pools) + list(flat) + list(extra)
 
 
-def run(result="success", killed=5, duration=1800, deaths=0, level=82, record=True, manual=False, crashed=False,
+def run(result=None, killed=5, duration=1800, deaths=0, level=82, record=True, manual=False, crashed=False,
         log=None, **log_kw):
     rec = record if record is not True else {
-        "result": result, "bossesKilled": killed, "bossesTotal": 5, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "brc"}
+        "result": result or ("stalled_timeout" if log_kw.get("skip") else "success"), "bossesKilled": killed,
+        "bossesTotal": 5, "durationS": duration, "level": level,
+        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "brc",
+        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
     return brc.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -348,7 +350,8 @@ class ChecklistTest(unittest.TestCase):
         for slow, idle_unbeamed, want in ((1, 4, "pass"), (2, 4, "no data"), (1, 16, "pass"), (2, 16, "fail"),
                                           (3, 4, "fail")):
             runs = mixed({"mech": {"zealot_unbeamed_s_max": 16}}, slow)
-            runs[-1] = run(skip=("corla",), killed=4, mech={**idle, "zealot_unbeamed_s_max": idle_unbeamed})
+            at_corla = ended("corla", **idle, zealot_unbeamed_s_max=idle_unbeamed)
+            runs[-1] = run(**{**at_corla, "wipes": ("corla",)})
             self.assertEqual(verdict("C4", set_82=runs), want, (slow, idle_unbeamed))
 
     def test_c4_prints_the_post_turns(self):
@@ -399,8 +402,7 @@ class ChecklistTest(unittest.TestCase):
 
     def test_c5_needs_both_fights_with_plans_heard_in_nine_runs(self):
         """brc-4: without a plan heard nothing could have flickered, so the zero says nothing."""
-        for bad in ({"mech": {"beam_plans": 0}}, {"mech": {"karsh_plans": 0}}, {"skip": ("corla",)},
-                    {"skip": ("karsh",)}):
+        for bad in ({"mech": {"beam_plans": 0}}, {"mech": {"karsh_plans": 0}}, ended("corla"), ended("karsh")):
             with self.subTest(bad=bad):
                 got = gates(set_82=mixed(bad, 1))["C5"]
                 self.assertEqual(got.verdict, "pass")

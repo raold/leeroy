@@ -161,6 +161,9 @@ MET = {entry: boss for boss, entry in ENTRIES.items()} | {
     50284: "corla", 50417: "karsh"}
 # What a run that ended before Rom'ogg never met: those, and the mobs behind him that prove no boss.
 BEHIND_ROMOGG = frozenset({*MET, 39987, 40008, 40011, 40013, 40015, 40817})
+# The bars that leave a run out of a boss's fight, and whose (g.both_say).
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7"), BOSSES), "C3": ("obsidius",), "C4": ("corla",),
+          "C5": ("corla", "karsh"), "C9": ("corla",)}
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
 
@@ -364,6 +367,13 @@ _problem, _every, _gate = g.problem, g.every, g.gate
 
 def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, fail_first: bool = False) -> Gate:
     return g.set_gate(name, runs, SET_82, kinds, parts_of, fail_first)
+
+
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    if p.lost(boss, False):
+        return g.TORN if p.torn else f"{boss}'s lines may be lost"
+    return g.unsaid(p, boss, BOSSES[BOSSES.index(boss) + 1:], MET, p.engaged | p.wiped)
 
 
 def _late_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of) -> Gate:
@@ -709,7 +719,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
     gates.update(_checklist(a, most, a + b))
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)
 
 
 summary = g.summary

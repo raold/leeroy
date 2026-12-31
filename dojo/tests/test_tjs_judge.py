@@ -573,8 +573,10 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
 def set_run(variant="suns", killed=12, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
             log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tjs"}
+        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
+        "durationS": duration, "level": level,
+        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "tjs",
+        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(variant, **log_kw), manual=manual,
                    crashed=crashed)
 
@@ -1442,9 +1444,11 @@ class StuckGuardTest(unittest.TestCase):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"mech": over}})), want, over)
 
     def stuck_mari(self, **mech):
-        """A run whose last Mari pull never reached DONE, the other three bosses done."""
-        fields = {"done_mask": 14, "waters": 4} | na_of("mari", fought=True) | mech
-        return judged(a=set_a({3: {"log": unkilled(run_lines("suns", mech=fields), "mari")}}))["C5"]
+        """A run whose last Mari pull never reached DONE, Lorewalker done, and so no courtyard."""
+        shut = {k: v for k, v in AT_COURTYARD["mech"].items() if k not in AT_MARI["mech"] or not k.startswith("door_")}
+        fields = shut | {"done_mask": 2, "waters": 4} | na_of("mari", fought=True) | mech
+        lines = unkilled(run_lines("suns", skip=("liu", "sha"), mech=fields), "mari")
+        return judged(a=set_a({3: {"log": lines, "record": set_run(skip=("mari",)).record}}))["C5"]
 
     def test_mari_stuck_without_her_bubble_burst_fails(self):
         """A12 (review C1): the last Mari pull saw the fourth water die and no Bubble Burst; past 7 s, read long to

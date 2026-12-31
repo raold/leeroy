@@ -89,8 +89,10 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=()
 
 def run(killed=10, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tott"}
+        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
+        "durationS": duration, "level": level,
+        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "tott",
+        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
     return tott.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -745,15 +747,18 @@ class MechanicsTest(unittest.TestCase):
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 1}}
         g = gates(mixed(lost, 10))["C5"]
         self.assertEqual((g.verdict, g.detail), ("no data", "no run reached Ghur'sha"))
+        for missing in (9, 2, 1):  # a count of his says that his lines are lost
+            self.assertEqual(verdict("C5", set_82=mixed(lost, missing)), "no data", missing)
+        early = {"flat": (), **never("ghursha", "ozumat")}
         for missing, want in ((9, "no data"), (2, "no data"), (1, "pass")):  # rule E: nine of the ten
-            self.assertEqual(verdict("C5", set_82=mixed(lost, missing)), want, missing)
+            self.assertEqual(verdict("C5", set_82=mixed(early, missing)), want, missing)
         late = {**lost, "mech": {**lost["mech"], "charm_after_ms_max": 2001}}  # only a fight of his writes that
         self.assertEqual(verdict("C5", set_82=mixed(late, 1, **lost)), "fail")
 
     def test_c5_needs_a_member_charmed_as_ghursha_ended(self):
         """#686 review r1 (d) and the PM's rule A, 2026-12-24: with nobody charmed at any of his ends, nobody could
         have stayed charmed after."""
-        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 0}}
+        lost = {"flat": (), **never("ghursha", "ozumat")}
         self.assertEqual(verdict("C5", set_82=mixed(lost, 10)), "no data")
         self.assertEqual(verdict("C5", set_82=mixed(lost, 1)), "pass")
         g = gates(mixed({"mech": {"charmed_at_end": 0}}, 10))["C5"]
