@@ -326,6 +326,135 @@ LEEROY_TEST(TottPolicy_OzumatCannotDieBeforeDone)
     CHECK(OzumatBeaten(1, 1));
 }
 
+namespace
+{
+// A Blight of Ozumat that a member stands in from one moment to another; its pulses come `phase` ms after the full and
+// the half second.
+struct Blight
+{
+    std::uint32_t phase = 0;
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+};
+
+// What a member takes in these Blights, one point a stack and tick, with the marks as our core keeps them: another
+// Blight's mark replaces the one that is there, it ticks first after a second, and it stays six seconds past its last
+// pulse. `late` is by how much each second pulse comes late, as a busy world's do.
+std::vector<unsigned> TicksIn(std::vector<Blight> const& blights, std::uint32_t untilMs, std::uint32_t late = 0)
+{
+    std::vector<unsigned> ticks;
+    std::size_t whose = blights.size();
+    unsigned stacks = 0;
+    std::uint32_t fedAt = 0;
+    std::uint32_t tickAt = 0;
+    for (std::uint32_t now = 0; now < untilMs; now += 10)
+    {
+        if (stacks && now - fedAt >= 6000)
+            stacks = 0;
+
+        if (stacks && now == tickAt)
+        {
+            ticks.push_back(stacks);
+            tickAt += 1000;
+        }
+
+        for (std::size_t i = 0; i < blights.size(); ++i)
+        {
+            auto const& [phase, from, to] = blights[i];
+            std::uint32_t const into = (now + 1000 - phase) % 1000;
+            if (now < std::max(from, phase) || now >= to || (into != 0 && into != BlightPulseMs + late))
+                continue;
+
+            bool const own = stacks && whose == i;
+            BlightPulse const pulse = BlightPulseOn(stacks != 0, own, now - fedAt);
+            if (pulse == BlightPulse::LeavesOut)
+                continue;
+
+            if (!own && (!stacks || pulse == BlightPulse::Marks))
+            {
+                stacks = 0;
+                tickAt = now + 1000;
+            }
+
+            ++stacks;
+            whose = i;
+            fedAt = now;
+        }
+    }
+    return ticks;
+}
+
+unsigned Sum(std::vector<unsigned> const& ticks)
+{
+    unsigned sum = 0;
+    for (unsigned const tick : ticks)
+        sum += tick;
+    return sum;
+}
+}
+
+// One Blight: a tick a second, with two stacks more each.
+LEEROY_TEST(TottPolicy_OneBlightHurtsMoreEachSecond)
+{
+    CHECK((TicksIn({ { 0, 0, 5000 } }, 5000) == std::vector<unsigned>{ 2, 4, 6, 8 }));
+    CHECK(TicksIn({}, 5000).empty());
+}
+
+// Two or three Blights under one member hurt as one of them does, never less, wherever their pulses fall.
+LEEROY_TEST(TottPolicy_BlightsThatOverlapHurtAsOneDoes)
+{
+    for (std::uint32_t phase = 0; phase < 500; phase += 50)
+        for (std::uint32_t late : { 0u, 100u, 200u })
+        {
+            Blight const first{ 0, 0, 20000 }, second{ phase, 0, 20000 }, third{ 250, 0, 20000 };
+            unsigned const one = Sum(TicksIn({ first }, 20000, late));
+            CHECK(one > 0);
+            CHECK_EQ(Sum(TicksIn({ first, second }, 20000, late)), one);
+            CHECK_EQ(Sum(TicksIn({ first, second, third }, 20000, late)), one);
+        }
+}
+
+// Ozumat puts the next Blight under a member who still stands in the last one.
+LEEROY_TEST(TottPolicy_ASecondBlightDoesNotStopTheFirst)
+{
+    unsigned const one = Sum(TicksIn({ { 0, 0, 20000 } }, 20000));
+    for (std::uint32_t phase = 0; phase < 500; phase += 50)
+        CHECK_EQ(Sum(TicksIn({ { 0, 0, 20000 }, { phase, 7300, 20000 } }, 20000)), one);
+}
+
+// Out of one Blight into another: the mark goes on, and its ticks stay a second apart. Without that the second Blight
+// would begin again at one stack, which hurts less than standing in none.
+LEEROY_TEST(TottPolicy_ABlightTakesOverWhenTheFirstIsLeft)
+{
+    unsigned const left = Sum(TicksIn({ { 0, 0, 10000 } }, 14000));
+    for (std::uint32_t phase = 0; phase < 500; phase += 50)
+    {
+        std::vector<unsigned> const ticks = TicksIn({ { 0, 0, 10000 }, { phase, 8000, 20000 } }, 14000);
+        CHECK_EQ(ticks.size(), std::size_t(13));
+        CHECK(std::is_sorted(ticks.begin(), ticks.end()));
+        CHECK(Sum(ticks) > left);
+        CHECK(Sum(ticks) <= Sum(TicksIn({ { 0, 0, 20000 } }, 14000)));
+    }
+}
+
+// Out of all of them the mark runs out after six seconds, and the next Blight begins anew.
+LEEROY_TEST(TottPolicy_ABlightLongLeftIsForgotten)
+{
+    std::vector<unsigned> const ticks = TicksIn({ { 0, 0, 1000 }, { 0, 10000, 12000 } }, 13000);
+    CHECK((ticks == std::vector<unsigned>{ 2, 2, 2, 2, 2, 2, 2, 4 }));
+}
+
+// Who marks: the first Blight, then its own pulses however close they come, and no other while they come.
+LEEROY_TEST(TottPolicy_OneBlightMarksAMember)
+{
+    CHECK(BlightPulseOn(false, false, 0) == BlightPulse::Marks);
+    CHECK(BlightPulseOn(true, true, 0) == BlightPulse::Marks);
+    CHECK(BlightPulseOn(true, true, 5999) == BlightPulse::Marks);
+    CHECK(BlightPulseOn(true, false, 0) == BlightPulse::LeavesOut);
+    CHECK(BlightPulseOn(true, false, 750) == BlightPulse::LeavesOut);
+    CHECK(BlightPulseOn(true, false, 751) == BlightPulse::TakesOver);
+}
+
 // O1: Ozumat where CPP's vehicle held him, 74 yards from Neptulon's floor and 43 up. Only the reach we give him makes
 // him a melee target from the floor; his own would not.
 LEEROY_TEST(TottPolicy_OzumatSitsWithinReachOfTheFloor)

@@ -166,6 +166,22 @@ bool OzumatBeaten(std::uint32_t health, std::uint32_t damage);
 // The encounter fails once Neptulon is dead or no player is alive.
 bool OzumatFails(bool neptulonAlive, unsigned livingPlayers);
 
+// How often a Blight of Ozumat in phase 2 marks whoever stands in it.
+inline constexpr std::uint32_t BlightPulseMs = 500;
+
+// What a Blight's pulse does to a member in it.
+enum class BlightPulse
+{
+    Marks,     // the first mark, or one more on this Blight's own
+    LeavesOut, // another Blight marks this member: nothing
+    TakesOver  // the mark goes on as this Blight's
+};
+
+// The core lets no two Blights' marks stand on one member: a new one throws the other off before its first tick, so two
+// Blights together would hurt nobody. The Blight whose mark a member has goes on alone; another takes over once a pulse
+// of that one is missing. Whether two of Blizzard's hurt twice isn't known; here they hurt as one.
+BlightPulse BlightPulseOn(bool marked, bool own, std::uint32_t sinceMs);
+
 struct Point
 {
     float x = 0.0f;

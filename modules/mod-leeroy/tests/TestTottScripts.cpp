@@ -73,8 +73,9 @@ LEEROY_TEST(TottScripts_RegisterEveryNameTheRowsUse)
         "npc_nazjar_nazjar_honor_guard", "npc_nazjar_nazjar_tempest_witch", "npc_ozumat_neptulon",
         "npc_ozumat_unyielding_behemoth", "npc_ozumat_vicious_mindlasher", "npc_tott_erunak_stonespeaker",
         "npc_tott_lady_nazjar",
-        "spell_ozumat_blight_of_ozumat", "spell_ozumat_charge_to_window", "spell_ozumat_jump_to_ground",
-        "spell_ozumat_purify", "spell_ozumat_shadow_blast", "spell_ozumat_shadow_blast_missile",
+        "spell_ozumat_blight_of_ozumat", "spell_ozumat_blight_puddle", "spell_ozumat_charge_to_window",
+        "spell_ozumat_jump_to_ground", "spell_ozumat_purify", "spell_ozumat_shadow_blast",
+        "spell_ozumat_shadow_blast_missile",
         "spell_tott_shock_defense", "spell_tott_shock_defense_script", "spell_tott_trigger_murloc",
         "spell_tott_ulthok_intro_visual_impact", "spell_ulthok_dark_fissure",
     };
@@ -204,6 +205,33 @@ LEEROY_TEST(TottScripts_TidalSurgeReachesWhoeverLacksIt)
     CHECK(Case(Block(neptulon, "void DoAction(int32 action) override"), "ACTION_COMPLETE_ENCOUNTER")
         .find("_events.Reset();") != std::string::npos);
     CHECK(Block(neptulon, "void Fail()").find("_events.Reset();") != std::string::npos);
+}
+
+// Each pulse of a phase 2 Blight asks the rule about every member it reaches, by the mark they have and how long ago it
+// was last fed. A mark that is taken over keeps its stacks and its next tick.
+LEEROY_TEST(TottScripts_BlightsShareOneMark)
+{
+    std::string const spell = Block(ReadTott("Ozumat.cpp"), "class spell_ozumat_blight_puddle : public SpellScript");
+    std::string const ask = Block(spell, "BlightPulse PulseOn(Unit* target) const");
+    CHECK(ask.find("target->GetAura(SPELL_BLIGHT_PUDDLE_1)") != std::string::npos);
+    CHECK(ask.find("mark->GetCasterGUID() == GetCaster()->GetGUID()") != std::string::npos);
+    CHECK(ask.find("mark->GetMaxDuration() - mark->GetDuration()") != std::string::npos);
+    CHECK(Block(spell, "void FilterTargets(std::list<WorldObject*>& targets)").find("BlightPulse::LeavesOut")
+        != std::string::npos);
+
+    std::string const before = Block(spell, "void Remember(SpellMissInfo /*missInfo*/)");
+    CHECK(Before(before, "_stacks = 0;", "BlightPulse::TakesOver"));
+    CHECK(Before(before, "BlightPulse::TakesOver", "_stacks = mark->GetStackAmount();"));
+    CHECK(before.find("_timer = mark->GetEffect(EFFECT_0)->GetPeriodicTimer();") != std::string::npos);
+
+    std::string const after = Block(spell, "void Carry()");
+    CHECK(Before(after, "mark->ModStackAmount(_stacks);", "mark->GetEffect(EFFECT_0)->SetPeriodicTimer(_timer);"));
+
+    std::string const hooks = Block(spell, "void Register() override");
+    for (char const* hook : { "OnObjectAreaTargetSelect += ", "EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);",
+        "BeforeHit += BeforeSpellHitFn(spell_ozumat_blight_puddle::Remember);",
+        "AfterHit += SpellHitFn(spell_ozumat_blight_puddle::Carry);" })
+        CHECK(hooks.find(hook) != std::string::npos);
 }
 
 // A renewal that gives it to somebody says so: with the whole party in the log half a second after Neptulon's cast,

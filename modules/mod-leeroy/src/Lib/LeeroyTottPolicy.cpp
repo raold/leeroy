@@ -207,6 +207,11 @@ bool OzumatFails(bool neptulonAlive, unsigned livingPlayers)
     return !neptulonAlive || livingPlayers == 0;
 }
 
+BlightPulse BlightPulseOn(bool /*marked*/, bool /*own*/, std::uint32_t /*sinceMs*/)
+{
+    return BlightPulse::Marks;
+}
+
 float Distance(Point a, Point b)
 {
     return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
