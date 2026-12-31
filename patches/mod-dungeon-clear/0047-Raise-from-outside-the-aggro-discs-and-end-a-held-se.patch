@@ -72,6 +72,7 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
   raise that ends it (0046's SelfResHold is folded into it). Outside an
   active dc run every rez action is stock.
 ---
+ README.md                                     |    2 +-
  conf/mod_dungeon_clear.conf.dist              |   49 +-
  mod-dungeon-clear.cmake                       |    1 +
  .../DungeonClear/Action/DcFollowerActions.cpp |  121 +-
@@ -85,10 +86,10 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  .../DungeonClear/Settings/DcSettings.h        |   10 +
  .../Settings/DcSettingsRegistry.h             |   15 +-
  .../Dungeon/DungeonClear/Util/DcAggroDisc.h   |  150 +-
- .../DungeonClear/Util/DcAggroDiscs.cpp        |  315 ++-
+ .../DungeonClear/Util/DcAggroDiscs.cpp        |  319 ++-
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  123 +-
  .../Dungeon/DungeonClear/Util/DcRezDecision.h |    7 +-
- src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1060 ++++++++
+ src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h  | 1064 ++++++++
  .../DungeonClear/Util/DcRezRecovery.cpp       |   69 +-
  .../Dungeon/DungeonClear/Util/DcRezRecovery.h |   12 +
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |    2 +
@@ -98,11 +99,24 @@ home; in seed 8 it stood 0.9yd from a body 19.7yd from his spawn.
  t/TestFloor.cpp                               |    8 +-
  t/TestPostCombatRez.cpp                       |   29 +
  t/TestRezPlan.cpp                             | 2297 +++++++++++++++++
- t/TestSettingsRegistry.cpp                    |    3 +-
- 27 files changed, 4989 insertions(+), 91 deletions(-)
+ t/TestSettingsRegistry.cpp                    |    2 +-
+ 28 files changed, 4997 insertions(+), 92 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
  create mode 100644 t/TestRezPlan.cpp
 
+diff --git a/README.md b/README.md
+index 10f2d9d6..35c69f4f 100644
+--- a/README.md
++++ b/README.md
+@@ -189,7 +189,7 @@ drink thresholds automatically, so no playerbots config change is required.
+ 
+ A switch whose line is neither on nor off is reported in the server log, at start
+ and at each `.reload config`. `OfflineValithria`, `SteepPass`,
+-`RoomClearHoldRoundCamp`, `RoomClearWaitForRound` and `SelfResHold` count as
++`RoomClearHoldRoundCamp`, `RoomClearWaitForRound` and `RezAvoidAggro` count as
+ off then; every other switch keeps its default. The same goes for a switch's
+ `.Heroic` and `.Raid` lines, except that such a line of any other switch is
+ ignored, as if it weren't there. `Enable` and `SteepPass` are read only once per
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
 index 138ea870..f101a9f6 100644
 --- a/conf/mod_dungeon_clear.conf.dist
@@ -905,7 +919,7 @@ index 7d7b6ee6..690cd0a0 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-index 043aeea6..5389889d 100644
+index ce38f340..67a87a71 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 @@ -180,11 +180,16 @@ inline constexpr DcSettingDef kDcSettings[] =
@@ -916,7 +930,7 @@ index 043aeea6..5389889d 100644
 -    // disc of a hostile not in the fight, even while the party still fights; once
 -    // no living member has fought for 2 seconds, also while a hostile near the
 -    // corpse is still in combat or resetting.
--    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false },
+-    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false, kDcNoHeroic, kDcNoRaid, true },
 +    // A party rez raises the member at the caster's feet, so in an active dc run
 +    // the rezzers raise from outside the aggro discs: the rung walks to a cast
 +    // spot or steps out first, the stock walk does the same for the other
@@ -926,7 +940,7 @@ index 043aeea6..5389889d 100644
 +    // has fought for 2 seconds, also while a hostile near the corpse is still in
 +    // combat or resetting. One switch, so a held body is always one the rung
 +    // may raise (#743 r2, B-2).
-+    { "RezAvoidAggro",            DcType::Bool,   1,  0,   1,  false },
++    { "RezAvoidAggro",            DcType::Bool,   1,  0,   1,  false, kDcNoHeroic, kDcNoRaid, true },
  
      // Stranded-member recovery failsafe. The dominant way a run stalls now is a
      // party member falling THROUGH the world geometry (or wedging where the
@@ -1142,10 +1156,10 @@ index 34bf2601..7affbbe2 100644
          Activity around;
          bool engaged = false;
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-index 7fdd644f..1c75b547 100644
+index 7fdd644f..46a60e99 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
-@@ -6,22 +6,33 @@
+@@ -6,22 +6,35 @@
  #include "DcAggroDiscs.h"
  
  #include <list>
@@ -1166,11 +1180,13 @@ index 7fdd644f..1c75b547 100644
 +#include "PathGenerator.h"
  #include "Player.h"
  #include "Playerbots.h"
++#include "Position.h"
 +#include "Timer.h"
 +#include "Value.h"
  #include "World.h"
 +#include "Ai/Dungeon/DungeonClear/DcValueKeys.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcFloorLive.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
 +#include "Ai/Dungeon/DungeonClear/Util/DcRezRecovery.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
@@ -1179,7 +1195,7 @@ index 7fdd644f..1c75b547 100644
  
  namespace DcAggroDiscs
  {
-@@ -57,6 +68,64 @@ namespace DcAggroDiscs
+@@ -57,6 +70,64 @@ namespace DcAggroDiscs
              return c->GetCombatManager().IsInEvadeMode();
          }
  
@@ -1244,7 +1260,7 @@ index 7fdd644f..1c75b547 100644
          // The core's refusals, from the creature's side, of an attack on sight (DcAggroDisc.h).
          bool NeverPulls(Creature const* c)
          {
-@@ -71,11 +140,12 @@ namespace DcAggroDiscs
+@@ -71,11 +142,12 @@ namespace DcAggroDiscs
          return {o->GetPositionX(), o->GetPositionY(), o->GetPositionZ()};
      }
  
@@ -1258,7 +1274,7 @@ index 7fdd644f..1c75b547 100644
          float const reach = DcAggroDisc::ScanRadius(
              at->GetMapId(), DcAggroDisc::BaseScan(DC_AGGRO_DISC_SCAN_YD, sWorld->getRate(RATE_CREATURE_AGGRO)));
          ForHostiles(bot, at, DcAggroDisc::VisitRadius(reach, nearYd), [&](Creature* c)
-@@ -97,7 +167,7 @@ namespace DcAggroDiscs
+@@ -97,7 +169,7 @@ namespace DcAggroDiscs
              h.hasReset = !c->GetMotionMaster()->empty() && idle && idle->GetResetPosition(rx, ry, rz);
              if (h.hasReset)
                  h.reset = {rx, ry, rz};
@@ -1267,7 +1283,7 @@ index 7fdd644f..1c75b547 100644
              h.combatDistance = c->m_CombatDistance;
              h.inCombat = c->IsInCombat();
              h.evading = evading;
-@@ -106,17 +176,23 @@ namespace DcAggroDiscs
+@@ -106,17 +178,23 @@ namespace DcAggroDiscs
              h.cannotPull = c->HasReactState(REACT_PASSIVE) || c->IsImmuneToPC();
              DcAggroDisc::Disc d;
              if (DcAggroDisc::DiscOf(h, DC_AGGRO_DISC_MARGIN_YD, d))
@@ -1297,7 +1313,7 @@ index 7fdd644f..1c75b547 100644
      bool AnyMemberEngaged(Player* bot)
      {
          if (!bot)
-@@ -142,4 +218,227 @@ namespace DcAggroDiscs
+@@ -142,4 +220,229 @@ namespace DcAggroDiscs
          PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
          return ownerAI && DcRun::Of(ownerAI).enabled;
      }
@@ -1348,7 +1364,8 @@ index 7fdd644f..1c75b547 100644
 +    namespace
 +    {
 +        // The navmesh walk from `from` to `to` as the move would take it, from where `from` stands. False when the
-+        // navmesh has no path, or only a shortcut through geometry. `landed` is where the path really ends.
++        // navmesh has no path, or only a shortcut through geometry. `landed` is where the path really ends, if a member
++        // may be sent there: a straight line over a hole in the floor counts as a path as well.
 +        bool RouteTo(Player* from, DcAggroDisc::Point to, std::vector<DcAggroDisc::Point>& route,
 +                     std::optional<DcAggroDisc::Point>& landed)
 +        {
@@ -1360,8 +1377,9 @@ index 7fdd644f..1c75b547 100644
 +            route.reserve(path.GetPath().size());
 +            for (G3D::Vector3 const& v : path.GetPath())
 +                route.push_back({v.x, v.y, v.z});
-+            G3D::Vector3 const& end = path.GetActualEndPosition();
-+            landed = DcAggroDisc::Point{end.x, end.y, end.z};
++            landed.reset();
++            if (std::optional<Position> const end = DcFloorLive::EndOf(from, path, 0.0f))
++                landed = DcAggroDisc::Point{end->GetPositionX(), end->GetPositionY(), end->GetPositionZ()};
 +            return !route.empty();
 +        }
 +
@@ -1713,10 +1731,10 @@ index e6c481f8..95412510 100644
      inline bool LeaderCorpse(std::vector<Member> const& members)
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
 new file mode 100644
-index 00000000..25fba5d7
+index 00000000..56bf4ce4
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcRezPlan.h
-@@ -0,0 +1,1060 @@
+@@ -0,0 +1,1064 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -2521,7 +2539,9 @@ index 00000000..25fba5d7
 +                    Walk const w = walk(target, route, end);
 +                    if (w != Walk::Found)
 +                        return w;
-+                    landed = end.value_or(target);
++                    if (!end)
++                        return Walk::NoPath;
++                    landed = *end;
 +                    return !Inside(landed, discs) && StepOutRouteOk(route, in.rezzer, discs) &&
 +                                   !NearAny(landed, bp.refused)
 +                               ? Walk::Found
@@ -2576,7 +2596,9 @@ index 00000000..25fba5d7
 +                Walk const w = walk(spot, route, end);
 +                if (w != Walk::Found)
 +                    return w;
-+                landed = end.value_or(spot);
++                if (!end)
++                    return Walk::NoPath;
++                landed = *end;
 +                return SpotUsable(landed, in.body, in.gate, route, discs) && world.sight(landed) &&
 +                               !NearAny(landed, bp.refused)
 +                           ? Walk::Found
@@ -5903,15 +5925,14 @@ index 00000000..d81552ed
 +    EXPECT_EQ(fw.routes, spent);
 +}
 diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
-index f9fe1ec3..bc6f8c70 100644
+index c7a53017..bc6f8c70 100644
 --- a/t/TestSettingsRegistry.cpp
 +++ b/t/TestSettingsRegistry.cpp
-@@ -408,7 +408,8 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
-             EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
+@@ -409,7 +409,7 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
          }
      }
--    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound" })
-+    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound",
+     for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound",
+-                             "SelfResHold" })
 +                             "RezAvoidAggro" })
      {
          DcSettingDef const* d = FindDcSetting(key);

@@ -36,6 +36,7 @@ after the wipe, and pulled him alone.
 
 The rez rung and every stock class rez are unchanged.
 ---
+ README.md                                     |  11 +-
  conf/mod_dungeon_clear.conf.dist              |  20 +
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcRezGuardActions.cpp | 117 ++++
@@ -48,7 +49,8 @@ The rez rung and every stock class rez are unchanged.
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  47 ++
  .../DungeonClear/Util/DungeonClearTuning.h    |  18 +
  t/TestAggroDisc.cpp                           | 506 ++++++++++++++++++
- 12 files changed, 1234 insertions(+)
+ t/TestSettingsRegistry.cpp                    |   3 +-
+ 14 files changed, 1242 insertions(+), 6 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -56,6 +58,28 @@ The rez rung and every stock class rez are unchanged.
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
  create mode 100644 t/TestAggroDisc.cpp
 
+diff --git a/README.md b/README.md
+index ab92b3bc..10f2d9d6 100644
+--- a/README.md
++++ b/README.md
+@@ -189,11 +189,12 @@ drink thresholds automatically, so no playerbots config change is required.
+ 
+ A switch whose line is neither on nor off is reported in the server log, at start
+ and at each `.reload config`. `OfflineValithria`, `SteepPass`,
+-`RoomClearHoldRoundCamp` and `RoomClearWaitForRound` count as off then; every
+-other switch keeps its default. The same goes for a switch's `.Heroic` and `.Raid`
+-lines, except that such a line of any other switch is ignored, as if it weren't
+-there. `Enable` and `SteepPass` are read only once per server run: what a
+-`.reload config` reports about these two holds only after a restart.
++`RoomClearHoldRoundCamp`, `RoomClearWaitForRound` and `SelfResHold` count as
++off then; every other switch keeps its default. The same goes for a switch's
++`.Heroic` and `.Raid` lines, except that such a line of any other switch is
++ignored, as if it weren't there. `Enable` and `SteepPass` are read only once per
++server run: what a `.reload config` reports about these two holds only after a
++restart.
+ 
+ A number that can't be read (`35yd`) is reported, too. The plain line then keeps
+ its default, a `.Heroic` or `.Raid` line is ignored. A number outside the
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
 index 1e8dac06..138ea870 100644
 --- a/conf/mod_dungeon_clear.conf.dist
@@ -328,7 +352,7 @@ index f275a516..e02fb77c 100755
  
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-index 334a97e0..043aeea6 100644
+index 334a97e0..ce38f340 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 @@ -180,6 +180,12 @@ inline constexpr DcSettingDef kDcSettings[] =
@@ -339,7 +363,7 @@ index 334a97e0..043aeea6 100644
 +    // disc of a hostile not in the fight, even while the party still fights; once
 +    // no living member has fought for 2 seconds, also while a hostile near the
 +    // corpse is still in combat or resetting.
-+    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false },
++    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false, kDcNoHeroic, kDcNoRaid, true },
 +
      // Stranded-member recovery failsafe. The dominant way a run stalls now is a
      // party member falling THROUGH the world geometry (or wedging where the
@@ -1413,6 +1437,20 @@ index 00000000..33726f0c
 +    EXPECT_NE(code.find("a();"), std::string::npos);
 +    EXPECT_NE(code.find("b(\"//kept\");"), std::string::npos);
 +}
+diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
+index f9fe1ec3..c7a53017 100644
+--- a/t/TestSettingsRegistry.cpp
++++ b/t/TestSettingsRegistry.cpp
+@@ -408,7 +408,8 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
+             EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
+         }
+     }
+-    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound" })
++    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound",
++                             "SelfResHold" })
+     {
+         DcSettingDef const* d = FindDcSetting(key);
+         ASSERT_NE(d, nullptr) << key;
 -- 
 2.56.0.windows.2
 
