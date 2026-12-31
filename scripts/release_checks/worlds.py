@@ -5,7 +5,8 @@ crashed after that line (2026-12-24); its last word is the close of its auth dat
 in the logs folder of the realm that the run's own report names, and the log that the run kept of each."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 import re
 from typing import NamedTuple
@@ -20,6 +21,8 @@ OUTPUT = re.compile(r"worldserver-(\d{8}_\d{6})\.out")
 FOLDER = re.compile(r"\d{8}_\d{6}")
 TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
 WATCHED = re.compile(rf"watched from ({TIME}) to ({TIME}): (.+)")
+SOON = timedelta(minutes=10)  # a session's own world begins by then; in the real runs it was 2 to 135 seconds
+CAUSE = "signed only with a cause that was found and that lies outside the code that goes live"
 
 
 class World(NamedTuple):
@@ -29,6 +32,14 @@ class World(NamedTuple):
     ended: bool  # in order
     began: str = ""  # as the output's name says it
     last: float = 0.0  # when its output was last written
+    realm: str = ""  # whose
+
+    @property
+    def span(self) -> tuple[datetime, datetime]:
+        return datetime.strptime(self.began, STAMP), datetime.fromtimestamp(int(self.last))
+
+    def __str__(self) -> str:
+        return f"{self.realm}'s {self.file}, {self.span[0]} to {self.span[1]}"
 
 
 def _read(files: Files, path: Path, name: str, **more) -> World:
@@ -51,7 +62,7 @@ def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
     to the next run's folder. Sets that go on after a break run on beside later folders."""
     later = sorted(path.name[:15] for path in run.parent.iterdir() if path.name != run.name and FOLDER.match(path.name))
     spans = [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
-    return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime)
+    return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime, realm=folder.parent.name)
             for path in sorted(folder.glob("worldserver-*.out")) if (name := OUTPUT.fullmatch(path.name))
             and any(start <= name[1] < end for start, end in spans)]
 
@@ -70,26 +81,39 @@ def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[Wo
     return found, bad
 
 
+def first(found: list[World], start: datetime, until: str) -> World | None:
+    """The world that a session started itself: the first one after it, and soon. A later one is somebody's own."""
+    begins, latest = start.strftime(STAMP), (start + SOON).strftime(STAMP)
+    return next((world for world in found if begins <= world.began < until and world.began <= latest), None)
+
+
 def ended(found: list[World], run: Path) -> tuple[list[str], Needs]:
-    """What stands against these worlds of a run: one that ended while it started, in order or not, which nobody can
-    sign, and what each crash needs, its cause signed by the PM."""
-    return ([f"{run.name}: {world.file} ended while it started, and nobody can sign that" for world in found
-             if not world.up],
-            {("crash", world.file, world.sha): Need(f"a world of {run.name} that did not end in order")
-             for world in found if world.up and not world.ended})
+    """What stands against these worlds of a run: an output that can't be its world's, and what each one that crashed
+    or never came up needs, in order or not. That one played nothing, so it hides no result."""
+    return ([f"{run.name}: {world.file} was last written before it began" for world in found
+             if world.began and world.span[1] < world.span[0]],
+            {("crash", world.file, world.sha): Need(
+                f"a world of {run.name} that {'did not end in order' if world.up else 'never came up'}; {CAUSE}",
+                reason="the cause") for world in found if not (world.up and world.ended)})
 
 
-def unwatched(spans: list[World], instance: str, _path: Path, data: bytes) -> str | None:
-    """What this output of the guard's `covered` lacks to show that it watched each of these worlds from its start to
-    its end."""
+def watch(found: list[World]) -> Need:
+    """The guard's word that it watched each of these worlds, which every release needs. Without one, its file is asked
+    for all the same: then something else stands against the release."""
+    spans = "; ".join(map(str, found)) or "every world of the sets and of their stimuli"
+    return Need(f"the guard's `covered`, from its start to its end, for {spans}", proves=partial(_unwatched, found))
+
+
+def _unwatched(found: list[World], _path: Path, data: bytes) -> str | None:
+    """What this output of the guard's `covered` lacks to show that."""
     lines = [line for line in data.decode("utf-8", "replace").split("\n") if line.strip()]
     said = [WATCHED.fullmatch(line.strip()) for line in lines]
     if not all(said):
         return "the word of the guard's `covered` alone, that it watched"
-    times = [(datetime.fromisoformat(one[1]), datetime.fromisoformat(one[2])) for one in said
-             if instance in one[3].split(", ")]
-    for world in spans:
-        first, last = datetime.strptime(world.began, STAMP), datetime.fromtimestamp(int(world.last))
-        if not any(start <= first and last <= end for start, end in times):
-            return f"the guard's watch over {instance}'s {world.file}, {first} to {last}"
-    return None
+    try:
+        times = [(datetime.fromisoformat(one[1]), datetime.fromisoformat(one[2]), one[3].split(", ")) for one in said]
+    except ValueError as error:
+        return f"a date that can be in the guard's `covered` ({error})"
+    alone = [str(world) for world in found if not any(
+        start <= world.span[0] and world.span[1] <= end and world.realm in names for start, end, names in times)]
+    return f"the guard's watch over {'; '.join(alone)}" if alone else None

@@ -2,9 +2,9 @@
 probe, the last 7v7 and the last two full runs each passed, and so did every run since the first of those two.
 
 A pass counts only on the judged build's source commit, core and worldserver, a loss on the same source commit whatever
-was built from it, or building again would wipe it out. A run that broke off without a loss is none once a person signs
-that it was plumbing, and a crash is no plumbing. Runs of other source commits are named and decide nothing (PM,
-2026-12-31)."""
+was built from it, or building again would wipe it out. A run that broke off without a loss, or whose runner was killed,
+is none once a person signs why. A crash is no plumbing: it has a line of its own, and all four runs that decide began
+after it. Runs of other source commits are named and decide nothing (PM, 2026-12-31)."""
 from __future__ import annotations
 
 from functools import partial
@@ -13,10 +13,9 @@ import re
 from typing import NamedTuple
 
 from . import worlds
-from .approvals import Files, Found, Need, Needs
+from .approvals import Files, Found, Need, Needs, Refused, Twice
+from .judge import COMMIT, HASH
 
-COMMIT = re.compile(r"[0-9a-f]{40}")
-HASH = re.compile(r"[0-9a-f]{64}")
 REVISIONS = {"source", "core", "playerbots", "dungeonclear"}
 # The parts of a run beside its matches, in the runner's order, by the flag that asks for each.
 PARTS = dict(negative="sa-negative", switch_off="sa-off", led="sa-led", ab_baseline="ab-normal")
@@ -24,6 +23,43 @@ PARTS = dict(negative="sa-negative", switch_off="sa-off", led="sa-led", ab_basel
 NO_BOOT = ("the live realm stops SotA acceptance before a boot: ", "fg_game: ", "preflight did not pass: ")
 NO_START = "worldserver exited during start"
 NO_TOTALS = "pmon totals missing"  # the cost that nobody can judge; any other problem with it is a loss
+AFTER = "all four runs that decide have to begin after it"
+UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
+# Runs in the judge's own code: argv is its dojo/ and the folder of a run whose runner was killed. The last word of a
+# case's trace is all that was seen of it.
+FINISHED = r'''
+import json
+from pathlib import Path
+from leeroy_dojo.realm import sota
+folder = Path(sys.argv[2])
+def finished():
+    said, matches = dict(finished=[], begun=[], unread=[], unjudged=[], lost=[], series=None, matches=0), []
+    specs = {spec["name"]: spec for spec in sota.plan(size=15, matches=10, negative=True, ab_baseline=True, probe=True)}
+    traces = {path.stem: path for path in sorted(folder.glob("*.jsonl"))}
+    said["unread"] += [name for name in traces if name not in specs]
+    for name in (name for name in specs if name in traces):
+        try:
+            seen = json.loads(traces[name].read_text(encoding="utf-8").splitlines()[-1])
+            state = seen["state"]
+        except (OSError, ValueError, LookupError, TypeError):
+            said["unread"].append(name)
+            continue
+        if state not in ("done", "cleanup_failed"):
+            said["begun"].append(name)
+            continue
+        spec = specs[name]
+        verdict = sota.verdict(seen, token=seen.get("token"), mode=spec["mode"], size=seen.get("size"), bg=spec["bg"],
+                               control=bool(spec.get("control")))
+        said["finished"].append(name)
+        said["lost"] += [f"{name}: {problem}" for problem in verdict["behavior_problems"]]
+        said["unjudged"] += [name] * bool(verdict["plumbing_problems"])
+        if name.startswith("sa-normal-") and seen.get("size") == 15:
+            matches.append(dict(observation=seen))
+    if matches:
+        said.update(series=sota.series_verdict(matches), matches=len(matches))
+    return said
+print(json.dumps(ask(finished)))
+'''
 
 
 class Run(NamedTuple):
@@ -41,6 +77,10 @@ class Run(NamedTuple):
     cases: int
     ends: list[worlds.World]  # how its worlds ended
     logs: Path
+
+    @property
+    def killed(self) -> bool:
+        return self.report == "none"
 
     @property
     def plays(self) -> bool:
@@ -64,6 +104,13 @@ def _built_from(files: Files, folder: Path) -> set:
     return named
 
 
+def _clean(source: dict) -> None:
+    """Raises unless this names a whole build."""
+    if set(source["revisions"]) != REVISIONS or not HASH.fullmatch(source["worldserver_sha256"]) or not all(
+            COMMIT.fullmatch(commit) for commit in source["revisions"].values()):
+        raise ValueError("no clean commits")
+
+
 def _whole(report: dict, folder: Path) -> None:
     """Raises unless this is a report of the test that agrees with itself."""
     source, cases = report["source"], report["cases"]
@@ -74,9 +121,7 @@ def _whole(report: dict, folder: Path) -> None:
         raise ValueError("a field of another type")
     if (report["kind"], report["format"]) != ("dojo-sota-acceptance", 1):
         raise ValueError("no report of Strand's test")
-    if set(source["revisions"]) != REVISIONS or not HASH.fullmatch(source["worldserver_sha256"]) or not all(
-            COMMIT.fullmatch(commit) for commit in source["revisions"].values()):
-        raise ValueError("no clean commits")
+    _clean(source)
     if re.split(r"[\\/]", report["out"])[-1] != folder.name:
         raise ValueError(f"it was written for {report['out']}")
     if report["planned"] != planned or [case["name"] for case in cases] != planned[:len(cases)]:
@@ -88,9 +133,22 @@ def _whole(report: dict, folder: Path) -> None:
         raise ValueError("a case without its verdict")
 
 
+def _series(series: dict, matches: int, whole: bool) -> tuple[list[str], list[str]]:
+    """What the series lost, and what a person has to know of one that isn't whole. That one is lost once the rounds
+    still to play can't bring a gate's falls to half of them all."""
+    if series["ok"]:
+        return [], []
+    problems = [f"series: {problem}" for problem in series["problems"]]
+    if whole:
+        return problems, []
+    planned, played = 2 * matches, series["rounds"]
+    return [f"series: the {gate} fell in {fell} of {played} rounds, and those left can't make it half of {planned}"
+            for gate, fell in (("yellow gate", series["yellow"]), ("chamber", series["chamber"]))
+            if 2 * (fell + planned - played) < planned], problems
+
+
 def _losses(report: dict) -> tuple[list[str], list[str]]:
-    """What the bots lost in it, and what nobody can judge: a match, or the cost. The series is judged once every match
-    of it is."""
+    """What the bots lost in it, and what nobody can judge: a match, the cost, or a series that isn't whole."""
     cases = report["cases"]
     lost = [f"{case['name']}: {problem}" for case in cases for problem in case["behavior_problems"]]
     lost += [f"{case['name']}: it failed without saying why" for case in cases
@@ -99,8 +157,9 @@ def _losses(report: dict) -> tuple[list[str], list[str]]:
     if report["size"] == 15 and report["matches"] >= 3 and report["ab_baseline"]:  # as the runner enforces both
         series, cost = report["series"], report["pmon"]
         judged = {case["name"] for case in cases if not case["plumbing_problems"]}
-        if not series["ok"] and judged.issuperset(f"sa-normal-{k}" for k in range(1, report["matches"] + 1)):
-            lost += [f"series: {problem}" for problem in series["problems"]]
+        short, said = _series(series, report["matches"], judged.issuperset(
+            f"sa-normal-{k}" for k in range(1, report["matches"] + 1)))
+        lost, unjudged = lost + short, unjudged + said
         if not cost["ok"]:
             lost += [f"cost: {problem}" for problem in cost["problems"] if not problem.startswith(NO_TOTALS)]
             if any(problem.startswith(NO_TOTALS) for problem in cost["problems"]):
@@ -128,30 +187,78 @@ def _run(files: Files, folder: Path) -> Run:
                broke, str(report.get("error", "")), played, worlds.of(files, folder, logs), logs)
 
 
+def _killed(files: Files, folder: Path, logs: Path, finished) -> Run:
+    """A run without a report: what it was built from, and what it had finished."""
+    source = files.json(folder / "source.json")["source"]
+    _clean(source)
+    traces = [files.sha(path) for path in sorted(folder.glob("*.jsonl"))]
+    try:
+        said = finished(folder).get("said")
+    except Refused:
+        said = None
+    ends, lost, broke = worlds.of(files, folder, logs), [], ["its runner was killed"]
+    if not ends:
+        broke.append("no world of it left an output")
+    if said is None:
+        broke.append("what it finished can't be read")
+    else:
+        lost = said["lost"]
+        if said["series"]:
+            matches = max(3, said["matches"])
+            short, more = _series(said["series"], matches, said["matches"] == matches)
+            lost, broke = lost + short, broke + more
+        broke += [f"finished {', '.join(said['finished']) or 'no case'}"]
+        broke += [f"nobody can judge {name}" for name in said["unjudged"]]
+        broke += [f"{name} had begun" for name in said["begun"]] + [f"{name} can't be read" for name in said["unread"]]
+    return Run(folder, "none", source, 0, 0, False, (False,) * len(PARTS), False, lost, broke, "", len(traces), ends,
+               logs)
+
+
+def _before_any_world(files: Files, folder: Path, logs: Path) -> bool:
+    """Whether the runner ended before it had written `source.json`, which it does before its first world."""
+    try:
+        files.json(folder / "source.json")
+        return False
+    except Twice:
+        return False
+    except (FileNotFoundError, ValueError):
+        return {path.name for path in folder.iterdir()} <= {"source.json", "source.json.tmp"} and not worlds.of(
+            files, folder, logs)
+
+
 def _plumbing(run: Run, proof: Path, _data: bytes) -> str | None:
     """What this evidence lacks to call the end of the run plumbing: it is the output of one of its worlds. A boot that
     was refused had none, unless one of the run's was there before it."""
     if run.ends:
         fits = proof.resolve().parent == run.logs.resolve() and proof.name in {world.file for world in run.ends}
         return None if fits else f"the output of one of its worlds in {run.logs}"
-    return None if run.error.startswith(NO_BOOT) else "any world, though no boot of it was refused"
+    return None if run.killed or run.error.startswith(NO_BOOT) else "any world, though no boot of it was refused"
 
 
 def _worlds(files: Files, run: Run) -> tuple[list[str], Needs]:
-    """What stands against the run's worlds. A crash under a run that broke off can't be signed, and one at the end of a
-    whole run can, with its cause."""
-    name, report = run.folder.name, files.json(run.folder / "report.json")
-    bad, needs = worlds.ended(run.ends, run.folder)
-    if run.error.startswith(NO_START):
-        bad.append(f"{name}: a world ended while it started, and nobody can sign that")
-    if run.broke:
-        return bad + [f"{name}: a crash is no plumbing, and {file} did not end in order" for _, file, _ in needs], {}
-    if len(run.ends) < run.cases:
-        bad.append(f"{name}: {len(run.ends)} outputs of its worlds in {run.logs}, fewer than its {run.cases} cases")
-    logs, gone = worlds.kept(files, run.folder, {
-        f"{case['name']}-Server.log": case["logs"].get("Server.log") for case in report["cases"]})
-    more, crashed = worlds.ended(logs, run.folder)
-    return bad + gone + more, needs | crashed
+    """What stands against the run's worlds, and what each one that crashed or never came up needs."""
+    name, bad, named = run.folder.name, [], {}
+    if not run.killed:
+        named = {f"{case['name']}-Server.log": case["logs"].get("Server.log")
+                 for case in files.json(run.folder / "report.json")["cases"]}
+    if run.error.startswith(NO_START) and all(world.up for world in run.ends):
+        bad.append(f"{name}: the output of its world that never came up isn't there")
+    if (up := sum(world.up for world in run.ends)) < run.cases:
+        bad.append(f"{name}: {up} outputs of its worlds in {run.logs}, fewer than its {run.cases} cases")
+    there = {path.name: files.sha(path) for path in sorted(run.folder.glob("*-Server.log")) if path.name not in named}
+    logs, gone = worlds.kept(files, run.folder, named | there)
+    against, needs = worlds.ended(run.ends + logs, run.folder)
+    return bad + gone + against, {key: need._replace(why=f"{need.why}; {AFTER}") for key, need in needs.items()}
+
+
+def _sign(run: Run) -> tuple[tuple[str, ...], Need]:
+    """The line that says why a run that broke off is none."""
+    why = "; ".join(run.broke)
+    if run.killed:
+        return ("strand", run.folder.name, "none"), Need(why, proves=partial(_plumbing, run), reasoned=True)
+    if run.ends and len(run.ends) <= run.cases and not run.error.startswith(NO_BOOT):
+        why += "; the case that it broke off in left no output of a world"
+    return ("strand", run.folder.name, run.report), Need(why, proves=partial(_plumbing, run))
 
 
 def _decide(same: list[Run], judged: tuple[str, str, str]) -> tuple[list[str], dict[str, str]]:
@@ -180,34 +287,70 @@ def _build(source: dict) -> tuple[str, str, str]:
     return source["revisions"]["source"], source["revisions"]["core"], source["worldserver_sha256"]
 
 
-def check(files: Files, runs: Path, source: dict) -> Found:
+def _said(run: Run, decides: dict[str, str]) -> str:
+    """What a yes says of the run."""
+    if what := decides.get(run.folder.name):
+        return f"{what} of the judged build"
+    if run.lost:
+        return f"lost: {'; '.join(run.lost)}"
+    return f"broke off: {'; '.join(run.broke)}" if run.broke else "passed, and decides nothing"
+
+
+def _folders(folders: list[Path]) -> tuple[list[Path], list[str]]:
+    """Every run in these folders in its order, and those that are in two of them, or one would count twice."""
+    found, bad = {}, []
+    for parent in dict.fromkeys(folder.resolve() for folder in folders):
+        for run in sorted(parent.glob("*-sota-*")):
+            if found.setdefault(run.name, run) != run:
+                bad.append(f"{run.name} is in two folders, {found[run.name].parent} and {parent}")
+    return [found[name] for name in sorted(found)], bad
+
+
+def check(files: Files, folders: list[Path], source: dict, realm: Path | None, finished) -> Found:
     """Whether Strand's test passed on the judged build, whose `source` is the one that its sets' report names. A run
-    whose report can't be read is this build's, unless the records in its folder name another source commit."""
+    whose report can't be read is this build's, unless the records in its folder name another source commit. One without
+    a report was in the realm of the build's others beside it, or else in the sets', whose logs are in `realm`, and
+    `finished` asks the judge's own code what it had finished."""
     try:
         judged = _build(source)
     except (KeyError, TypeError) as error:
         return Found([f"strand: nobody knows the judged build ({type(error).__name__}: {error})"], {}, [])
-    same, others, bad, needs = [], [], [], {}
-    for folder in sorted(runs.glob("*-sota-*")):
+    (runs, bad), same, others, needs, after = _folders(folders), [], [], {}, {}
+    for folder in sorted(runs, key=lambda run: not (run / "report.json").exists()):  # those with a report first
         named = _built_from(files, folder)
         if named and judged[0] not in named and all(COMMIT.fullmatch(str(commit)) for commit in named):
             others.append(f"{folder.name} is another build's, {', '.join(commit[:8] for commit in sorted(named))}")
             continue
         try:
-            run = _run(files, folder)
+            if (folder / "report.json").exists():
+                run = _run(files, folder)
+            else:
+                homes = {run.logs for run in same if run.folder.parent == folder.parent} or {realm}
+                if len(homes) != 1 or None in homes:
+                    raise ValueError("no report, and nobody knows its realm")
+                [logs] = homes
+                if _before_any_world(files, folder, logs):
+                    others.append(f"{folder.name} ended before its first world")
+                    continue
+                run = _killed(files, folder, logs, finished)
             against, wants = _worlds(files, run)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except UNREAD as error:
             bad.append(f"{folder.name} can't be read: {type(error).__name__}: {error}")
             continue
         same.append(run)
         bad += against
         needs |= wants
-        if run.broke and not run.lost:
-            needs["strand", folder.name, run.report] = Need("; ".join(run.broke), proves=partial(_plumbing, run))
+        if wants:
+            after[folder.name] = "a world of it crashed or never came up"
+        if run.lost and run.killed:
+            after[folder.name] = f"its runner was killed, and it had lost: {'; '.join(run.lost)}"
+        elif run.broke and not run.lost:
+            key, need = _sign(run)
+            needs[key] = need
+    same.sort(key=lambda run: run.folder.name)
     wrong, decides = _decide(same, judged)
-    rests = [f"strand {run.folder.name} {run.report} " + (
-        f"{decides[run.folder.name]} of the judged build" if run.folder.name in decides else
-        f"lost: {'; '.join(run.lost)}" if run.lost else "broke off" if run.broke else "passed, and decides nothing")
-        for run in same]
+    bad += [f"{name}: {why}; {AFTER}" for name, why in sorted(after.items())
+            if any(run[:15] <= name[:15] for run in decides)]
+    rests = [f"strand {run.folder.name} {run.report} {_said(run, decides)}" for run in same]
     reasons = wrong + bad + others * bool(wrong)
     return Found([f"strand: {why}" for why in reasons], needs, rests + [f"strand {other}" for other in others])

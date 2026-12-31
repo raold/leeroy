@@ -33,13 +33,26 @@ class Told(NamedTuple):
 
 class Need(NamedTuple):
     """What an approval line may sign. `why`: what it is; `required`: refused without one; `proves`: the line names an
-    evidence file instead of a reason, and this says what the file and its content lack; `tells`: the same for a file
-    whose own words count, the one of that name (`file`) in the folder that the line names."""
+    evidence file, and this says what the file and its content lack; `tells`: the same for a file whose own words count,
+    the one of that name (`file`) in the folder that the line names; `reasoned`: with a reason behind it, as every line
+    without evidence has one; `reason`: what that has to say."""
     why: str
     required: bool = True
     proves: Callable[[Path, bytes], str | None] | None = None
     tells: Callable[[bytes], Told] | None = None
     file: str = ""
+    reasoned: bool = False
+    reason: str = "the reason"
+
+    @property
+    def rest(self) -> str:
+        """What stands behind the names of its line, in words."""
+        evidence, reason = "<evidence file> <its sha256>", f"<{self.reason}, at least {WORDS} words>"
+        if self.file:
+            evidence = f"<its run folder> <sha256 of its {self.file}>"
+        if self.proves is None and self.tells is None:
+            return reason
+        return f"{evidence} {reason}" if self.reasoned else evidence
 
 
 Needs = dict[tuple[str, ...], Need]
@@ -51,21 +64,31 @@ class Found(NamedTuple):
     rests: list[str]  # the runs that were looked at, for a yes to name
 
 
+class Twice(ValueError):
+    pass
+
+
 def _once(pairs: list[tuple[str, object]]) -> dict:
     found = dict(pairs)
     if len(found) < len(pairs):
-        raise ValueError("a key is there twice")
+        raise Twice("a key is there twice")
     return found
 
 
 class Files:
-    """Each file is hashed from what was read of it, and is still the same at the end."""
+    """Each file is hashed from what was read of it, and is still the same at the end. One that wasn't there still
+    isn't."""
 
     def __init__(self):
         self.shas: dict[Path, str] = {}
+        self.absent: set[Path] = set()
 
     def read(self, path: Path) -> bytes:
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            self.absent.add(path)
+            raise
         digest = hashlib.sha256(data).hexdigest()
         if self.shas.setdefault(path, digest) != digest:
             raise Refused([f"{path} changed after it was read"])
@@ -85,6 +108,8 @@ class Files:
                 self.read(path)
             except OSError as error:
                 raise Refused([f"{path} changed after it was read ({type(error).__name__})"]) from error
+        if new := [path for path in sorted(self.absent) if path.exists()]:
+            raise Refused([f"{path} is there now, and it wasn't when it was looked for" for path in new])
 
 
 def findings() -> Needs:
@@ -110,17 +135,21 @@ def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tupl
     if (need := needs.get(key)) is None:
         return key, "anything here that it fits", ""
     said = rest[names:]
-    if need.proves is None and need.tells is None:
-        return key, None if _reasoned(said) else f"a reason of at least {WORDS} words", ""
-    if len(said) < 2 or len(said) > 2 and need.tells is None:
+    evidenced = need.proves is not None or need.tells is not None
+    evidence, reason = (said[:2], said[2:]) if evidenced else ([], said)
+    if (not evidenced or need.reasoned) and not _reasoned(reason):
+        return key, f"a reason of at least {WORDS} words", ""
+    if not evidenced:
+        return key, None, ""
+    if len(evidence) != 2 or reason and not need.reasoned and need.tells is None:
         return key, f"one {'folder' if need.file else 'evidence file'} and its sha256 behind the name", ""
-    proof = Path(said[0]) / need.file
-    if not proof.is_file() or not (data := files.read(proof)).strip() or files.sha(proof) != said[1]:
+    proof = Path(evidence[0]) / need.file
+    if not proof.is_file() or not (data := files.read(proof)).strip() or files.sha(proof) != evidence[1]:
         return key, f"its evidence {proof.name} with that hash and something in it", ""
     if need.tells is None:
         return key, need.proves(proof, data), ""
     told = need.tells(data)
-    if told.lacks is None and told.asks and not _reasoned(said[2:]):
+    if told.lacks is None and told.asks and not _reasoned(reason):
         return key, f"a reason of at least {WORDS} words behind the hash, since {told.asks}", ""
     return key, told.lacks, told.says
 
@@ -128,7 +157,10 @@ def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tupl
 def signed(files: Files, needs: Needs, path: Path, build: str, report: str) -> tuple[dict[str, str], list[str]]:
     """The lines of the approvals file that fit, each with what it allows, and every reason against the file: what is
     missing in it, fits nothing or was written for another report than this one of this build."""
-    lines, bad = _lines(files.read(path))
+    try:
+        lines, bad = _lines(files.read(path))
+    except OSError as error:
+        lines, bad = [""], [f"approvals: {path.name} can't be read ({type(error).__name__})"]
     if lines[0] != f"release {build} {report}":
         bad.append(f"approvals: its first line is not: release {build} {report}")
     used, met = {}, set()
@@ -142,6 +174,6 @@ def signed(files: Files, needs: Needs, path: Path, build: str, report: str) -> t
         else:
             met.add(key)
             used[line] = f"{needs[key].why}: {says}" if says else needs[key].why
-    bad += [f"{key[0]}: no signed line{' for ' * (len(key) > 1)}{' '.join(key[1:])} ({need.why})"
-            for key, need in needs.items() if need.required and key not in met]
+    bad += [f"{key[0]}: no signed line{' for ' * (len(key) > 1)}{' '.join(key[1:])} ({need.why}); write: "
+            f"{' '.join(key)} {need.rest}" for key, need in needs.items() if need.required and key not in met]
     return used, bad

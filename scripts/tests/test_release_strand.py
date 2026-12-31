@@ -34,6 +34,19 @@ def broke(run=FULL, **more):
     return run, dict(dict(error=ERROR, played=2, ok=False), **more)
 
 
+def gates(yellow, chamber=6):
+    """What makes the first matches of a full run lose these gates in so many of their rounds, two a match."""
+    def change(match):
+        def of(seen):
+            for n, played in enumerate(seen["rounds"], 2 * match - 2):
+                fell = played["gate_destroyed_ms"]
+                played["gate_destroyed_ms"] = [*(-1 if gate == "yellow" and n >= yellow or
+                                                 gate == "chamber" and n >= chamber else max(ms, 200000)
+                                                 for gate, ms in zip(records.sota.GATES, fell))]
+        return of
+    return {f"sa-normal-{match}": change(match) for match in (1, 2, 3)}
+
+
 class StrandCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="leeroy-strand-")
@@ -55,13 +68,16 @@ class StrandCase(unittest.TestCase):
         change(realm)
         path, files = self.root / "approvals.txt", approvals.Files()
         try:
-            found = checks.check(files, realm.runs, SOURCE)
+            found = checks.check(files, [realm.runs], SOURCE, realm.logs, self.finished)
         except Exception as error:  # noqa: BLE001 - a report that stops the check has no reason for the reader
             self.fail(f"the check stopped: {error!r}")
         path.write_text("\n".join([f"release {BUILD} {REPORT}", *(line(realm) for line in signed)]), encoding="utf-8")
         self.used, bad = approvals.signed(files, found.needs, path, BUILD, REPORT)
-        self.rests = "\n".join(found.rests)
+        self.rests, self.needs = "\n".join(found.rests), found.needs
         return found.bad + bad
+
+    def finished(self, folder):
+        return records.part("judge").run(records.ROOT / "dojo", records.part("strand").FINISHED, folder)
 
     def goes_on(self, *runs, **kw):
         self.assertEqual(self.strand(*runs, **kw), [])
@@ -223,7 +239,33 @@ class LossTest(StrandCase):
         """Two matches can't have six rounds."""
         self.goes_on(PROBE, SMALL, broke(), FULL, FULL, signed=[plumbing(2)])
         self.goes_on(PROBE, SMALL, (FULL, dict(spoil={"sa-normal-3": "plumbing"}, ok=False, series=dict(
-            ok=False, problems=["4 rounds in the series, fewer than 6"]))), FULL, FULL, signed=[plumbing(2)])
+            ok=False, problems=["4 rounds in the series, fewer than 6"], rounds=4, yellow=2, chamber=2))), FULL, FULL,
+            signed=[plumbing(2)])
+
+    def test_a_series_that_nothing_could_win_any_more_is_lost(self):
+        """Half of the six rounds: after four without the yellow gate two are the most that is left (T1)."""
+        for fell, on in (((0, 6), False), ((1, 6), True), ((6, 0), False), ((6, 1), True)):
+            with self.subTest(yellow=fell[0], chamber=fell[1]):
+                run = broke(seen=gates(*fell))
+                runs = (PROBE, SMALL, FULL, run, FULL)
+                reasons = "\n".join(self.strand(*runs, signed=[plumbing(3)]))
+                self.assertEqual(reasons == "", on, reasons)
+                if on:
+                    [need] = [need for key, need in self.needs.items() if key[0] == "strand"]
+                    self.assertRegex(need.why, "series: the (yellow gate|chamber) fell in 1 of 4 rounds")
+                else:
+                    self.assertRegex(reasons, "20261220_030000-sota-0+3 did not pass: series: the .* fell in 0 of 4")
+                    self.goes_on(PROBE, SMALL, run, FULL, FULL)
+
+    def test_a_case_with_a_problem_of_the_plumbing_and_a_loss_is_lost(self):
+        """The probe's verdict can write both (T4)."""
+        def both(realm):
+            path = folder(realm, 4) / "report.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report["cases"][0].update(ok=False, plumbing_problems=["x"], behavior_problems=["no way up"])
+            path.write_text(json.dumps(dict(report, ok=False)), encoding="utf-8")
+        self.refused("20261220_040000-sota-0+4 did not pass: probe: no way up", *WHOLE, PROBE, change=both,
+                     signed=[plumbing(4)])
 
     def test_a_report_that_failed_without_saying_why_is_lost(self):
         self.refused("did not pass", *WHOLE, (SMALL, dict(ok=False)))
@@ -246,7 +288,7 @@ class PlumbingTest(StrandCase):
                             ("its world did not stop", dict(stopped=False, ok=False)),
                             ("ended after 2 of 7 cases without a word", dict(played=2)),  # Ctrl+C
                             ("nobody can judge sa-normal-2", dict(spoil={"sa-normal-2": "plumbing"}, series=dict(
-                                ok=False, problems=["2 of 4 rounds"]))),
+                                ok=False, problems=["2 of 4 rounds"], rounds=4, yellow=2, chamber=2))),
                             ("nobody can judge its cost", dict(pmon=cost, ok=False))):
             with self.subTest(words=words):
                 run = (FULL, more)
@@ -309,21 +351,40 @@ class PlumbingTest(StrandCase):
 class CrashTest(StrandCase):
     """No report says that a world crashed. Its output does: the core's last word is the close of its auth database."""
 
-    def test_a_crash_under_a_run_that_broke_off_is_no_plumbing(self):
+    def test_a_crash_under_a_run_that_broke_off_needs_its_own_line_beside_the_plumbing_s(self):
         for ends in ([ENDED, ENDED, CRASHED], [ENDED, ENDED, HALTED], [CRASHED, ENDED, ENDED], [ENDED, CRASHED, ENDED],
-                     [ENDED, ENDED, "said: " + ENDED.replace("\n", " ")]):
+                     [ENDED, ENDED, "said: " + ENDED.replace("\n", " ")],
+                     [ENDED, ENDED, f"{records.CLOSED}\n{records.HALTING}\nand no more"]):
             with self.subTest(ends=ends):
                 run = broke(worlds=ends)
                 n = next(n for n, end in enumerate(ends) if end != ENDED)
-                for line in (plumbing(3), plumbing(3, lambda realm, hour, n=n: world(realm, hour, n))):
-                    self.refused(r"20261220_030000\S+: a crash is no plumbing.*worldserver-20261220_03", PROBE, SMALL,
-                                 FULL, run, FULL, FULL, signed=[line, crash(lambda realm, n=n: world(realm, 3, n))])
+                cause = crash(lambda realm, n=n: world(realm, 0, n))
+                for line in (plumbing(0), plumbing(0, lambda realm, hour, n=n: world(realm, hour, n))):
+                    self.refused(r"crash: no signed line for worldserver-20261220_00\S+ \w{64} \(.*20261220_000000-sota"
+                                 ".*outside the code that goes live.*all four", run, *WHOLE, signed=[line])
+                    self.refused("strand: no signed line for 20261220_000000", run, *WHOLE, signed=[cause])
+                    self.goes_on(run, *WHOLE, signed=[line, cause])
+
+    def test_all_four_runs_that_decide_began_after_a_crash(self):
+        """Stricter than after plumbing, whatever the run was and however it ended (PM, 2026-12-31)."""
+        crashed = dict(broke()[1], worlds=[CRASHED, ENDED, ENDED])
+        for run, of in (((FULL, crashed), True), (lost(FULL, worlds=[CRASHED] + [ENDED] * 7), False),
+                        ((FULL, dict(crashed, spoil={"sa-normal-1": "behavior"})), False),
+                        ((PROBE, dict(worlds=[CRASHED, ENDED])), False)):
+            for at in range(5):
+                with self.subTest(at=at, run=run):
+                    signed = [crash(lambda realm, at=at: world(realm, at, 0)), *[plumbing(at)] * of]
+                    runs = [*WHOLE[:at], run, *WHOLE[at:]]
+                    if at == 0:
+                        self.goes_on(*runs, signed=signed)
+                    else:
+                        self.refused(rf"20261220_0{at}0000-sota-\w+: .*all four", *runs, signed=signed)
 
     def test_a_world_that_somebody_started_later_covers_no_crash(self):
         """By hand after the run, or days after the last one (S2, T11, T12)."""
         run = broke(worlds=[ENDED, ENDED, CRASHED])
         for at in ("04:45", "23:30"):
-            self.refused("a crash is no plumbing", *WHOLE, run, signed=[plumbing(4)],
+            self.refused("crash: no signed line for worldserver-20261220_041100", *WHOLE, run, signed=[plumbing(4)],
                          change=lambda realm, at=at: realm.world(at))
 
     def test_the_logs_are_the_realm_s_own_and_not_those_beside_the_evidence(self):
@@ -341,7 +402,7 @@ class CrashTest(StrandCase):
         for ends in ([ENDED] * 2 + [HALTED], [CRASHED, ENDED, ENDED]):
             with self.subTest(ends=ends):
                 n = next(n for n, end in enumerate(ends) if end != ENDED)
-                runs = ((PROBE, dict(worlds=ends)), *WHOLE[1:])
+                runs = ((PROBE, dict(worlds=ends)), *WHOLE)
                 self.refused(r"crash: no signed line for worldserver-20261220_00\S+ \w{64} \(.*20261220_000000-sota",
                              *runs)
                 self.goes_on(*runs, signed=[crash(lambda realm, n=n: world(realm, 0, n))])
@@ -353,8 +414,10 @@ class CrashTest(StrandCase):
             with self.subTest(n=n):
                 runs = [(run, dict(kept=HALTED)) if i == n else run for i, run in enumerate(WHOLE)]
                 self.refused(rf"crash: no signed line for 20261220_0{n}0000\S+/\S+-Server.log", *runs)
-        self.goes_on((PROBE, dict(kept=HALTED)), *WHOLE[1:], signed=[
+        self.goes_on((PROBE, dict(kept=HALTED)), *WHOLE, signed=[
             crash(lambda realm: folder(realm, 0) / "probe-Server.log")])
+        self.refused("crash: no signed line for 20261220_000000\\S+/sa-normal-1-Server.log", broke(kept=HALTED), *WHOLE,
+                     signed=[plumbing(0)])
 
     def test_a_kept_log_that_is_missing_or_another_one_refuses(self):
         def gone(realm):
@@ -373,18 +436,43 @@ class CrashTest(StrandCase):
                 self.refused(f"20261220_020000.*{name}-Server.log", *WHOLE, change=change)
 
     def test_a_run_with_fewer_outputs_than_cases_refuses(self):
-        """Somebody cleared the logs, and a crash with them."""
-        self.refused("20261220_020000.*2 outputs of its worlds.*7 cases", PROBE, SMALL,
-                     (FULL, dict(worlds=[ENDED] * 2)), FULL)
+        """Somebody cleared the logs, and a crash with them. Also under a run that broke off, whose missing one would
+        show it (T2)."""
+        for run, cases, outputs in ((FULL, 7, 2), (FULL, 7, 6), (broke(), 2, 1), (broke(played=5), 5, 1),
+                                    (broke(error=OFFLINE), 2, 0), (lost(FULL), 7, 6)):
+            with self.subTest(run=run, outputs=outputs):
+                flags, more = run if isinstance(run, tuple) else (run, {})
+                self.refused(f"20261220_000000.*{outputs} outputs of its worlds.*{cases} cases",
+                             (flags, dict(more, worlds=[ENDED] * outputs)), *WHOLE, signed=[plumbing(0, note())])
 
-    def test_a_world_that_ended_while_it_started_can_t_be_signed(self):
-        """Neither by the runner's words nor without them, and in order or not (C3, T16, T17)."""
-        started = broke(error="worldserver exited during start; see x and y")
-        self.refused("ended while it started", *WHOLE, started, signed=[plumbing(4)])
+    def test_a_case_that_broke_off_without_an_output_of_its_own_is_said_to_the_signer(self):
+        """That can be true, so it can be signed (T2)."""
+        for worlds, said in ((2, True), (3, False)):
+            with self.subTest(worlds=worlds):
+                self.goes_on(broke(worlds=[ENDED] * worlds), *WHOLE, signed=[plumbing(0)])
+                [need] = self.needs.values()
+                self.assertEqual("left no output" in need.why, said, need.why)
+        self.goes_on(broke(error=OFFLINE, worlds=[ENDED] * 2), *WHOLE, signed=[plumbing(0)])
+        self.assertNotIn("left no output", str(self.needs))
+
+    def test_a_world_that_never_came_up_is_signed_like_a_crash(self):
+        """In order or not (PM, 2026-12-31)."""
         for end in (ENDED, CRASHED):
             with self.subTest(end=end[-20:]):
-                self.refused(r"worldserver-20261220_043000.out ended while it started", *WHOLE, broke(),
-                             signed=[plumbing(4)], change=lambda realm, end=end: realm.world("04:30", end, up=False))
+                def change(realm, end=end):
+                    realm.world("00:30", end, up=False)
+                cause = crash(lambda realm: world(realm, 0))
+                self.refused(r"crash: no signed line for worldserver-20261220_003000.out .*never came up", broke(),
+                             *WHOLE, signed=[plumbing(0)], change=change)
+                self.goes_on(broke(), *WHOLE, signed=[plumbing(0), cause], change=change)
+        started = broke(error="worldserver exited during start; see x and y")
+        self.refused("20261220_000000.*the output of its world that never came up isn't there", started, *WHOLE,
+                     signed=[plumbing(0)])
+
+    def test_a_world_in_the_second_of_the_next_run_s_folder_is_that_one_s(self):
+        """T4."""
+        self.refused(r"crash: no signed line for worldserver-20261220_010000.out \w{64} \(a world of 20261220_010000",
+                     broke(), *WHOLE, signed=[plumbing(0)], change=lambda realm: realm.world("01:00", CRASHED))
 
     def test_a_later_run_s_worlds_are_none_of_this_one_s(self):
         """Of any kind: the next folder ends a run's window."""
@@ -393,6 +481,118 @@ class CrashTest(StrandCase):
             realm.world("04:31", CRASHED)
         self.goes_on(*WHOLE, PROBE, change=later)
         self.refused("crash", *WHOLE, PROBE, change=lambda realm: realm.world("04:31", CRASHED))
+
+
+class KilledTest(StrandCase):
+    """A power cut or a restart of the PC leaves no report, and `source.json` from before the first world (PM,
+    2026-12-31)."""
+
+    def killed(self, run=FULL, played=2, **more):
+        return run, dict(killed=True, played=played, **more)
+
+    def line(self, hour, reason="the power went out", proof=lambda realm, hour: world(realm, hour)):
+        def text(realm):
+            path = proof(realm, hour)
+            return f"strand {folder(realm, hour).name} none {path} {sha(path)} {reason}"
+        return text
+
+    def test_it_needs_its_line_with_an_output_and_a_reason(self):
+        for at in range(5):
+            with self.subTest(at=at):
+                runs = (*WHOLE[:at], self.killed(), *WHOLE[at:])
+                self.refused(rf"strand: no signed line for 20261220_0{at}0000-sota-\w+ none \(.*finished sa-normal-1, "
+                             r"sa-normal-2\).*write: strand \S+ none <evidence file> <its sha256> <the reason", *runs)
+                self.goes_on(*runs, signed=[self.line(at)])
+        for reason in ("", "power", ". . . ."):
+            self.refused("a line lacks a reason", *WHOLE, self.killed(), signed=[self.line(4, reason)])
+        self.refused("a line lacks the output of one of its worlds", *WHOLE, self.killed(),
+                     signed=[self.line(4, proof=note())])
+
+    def test_a_case_that_it_had_finished_and_lost_can_t_be_signed(self):
+        """By the judge's own verdict on the last word of its trace."""
+        def quiet(seen):
+            for played in seen["rounds"]:
+                played["first_outer_damage_ms"] = -1
+        run = self.killed(seen={"sa-normal-2": quiet})
+        self.refused("20261220_040000-sota-0+4.* lost: sa-normal-2: ", *WHOLE, run, signed=[self.line(4)])
+        self.refused("20261220_030000-sota-0+3.* lost: sa-normal-2: .*all four", *WHOLE[:3], run, FULL, FULL)
+        self.goes_on(run, *WHOLE)
+        self.refused("20261220_040000-sota-0+4.* lost: series: the yellow gate fell in 0 of 4", *WHOLE,
+                     self.killed(seen=gates(0)), signed=[self.line(4)])
+
+    def test_what_can_t_be_read_of_it_is_said(self):
+        def cut(realm):
+            (folder(realm, 4) / "sa-normal-2.jsonl").write_text('{"state": "do', encoding="utf-8")
+        self.refused("no signed line for 20261220_040000.*finished sa-normal-1; sa-normal-2 can't be read", *WHOLE,
+                     self.killed(), change=cut)
+        self.goes_on(*WHOLE, self.killed(), change=cut, signed=[self.line(4)])
+
+        def running(realm):
+            path = folder(realm, 4) / "sa-normal-2.jsonl"
+            path.write_text(path.read_text(encoding="utf-8").split("\n")[0] + "\n", encoding="utf-8")
+        self.refused("no signed line for 20261220_040000.*finished sa-normal-1; sa-normal-2 had begun", *WHOLE,
+                     self.killed(), change=running)
+        self.finished = lambda folder: dict(error="this judge can't")
+        self.refused("no signed line for 20261220_040000.*what it finished can't be read", *WHOLE, self.killed())
+
+    def test_a_crash_in_it_needs_its_line_too_and_all_four_after_it(self):
+        """A power cut ends a world without its last words."""
+        run = self.killed(worlds=[ENDED, ENDED, CRASHED])
+        for signed in ([self.line(0)], [crash(lambda realm: world(realm, 0))]):
+            self.refused("no signed line for", run, *WHOLE, signed=signed)
+        self.goes_on(run, *WHOLE, signed=[self.line(0), crash(lambda realm: world(realm, 0))])
+        self.refused("20261220_040000-sota-0+4: .*all four", *WHOLE, run,
+                     signed=[self.line(4), crash(lambda realm: world(realm, 4))])
+        self.refused("crash: no signed line for 20261220_000000\\S+/sa-normal-1-Server.log",
+                     self.killed(kept=HALTED), *WHOLE, signed=[self.line(0)])
+
+    def test_fewer_outputs_than_cases_that_it_finished_refuse(self):
+        self.refused("20261220_040000.*1 outputs of its worlds.*2 cases", *WHOLE, self.killed(worlds=[ENDED]),
+                     signed=[self.line(4)])
+
+    def test_one_that_was_killed_before_its_first_world_takes_another_evidence(self):
+        run = self.killed(played=0, worlds=[])
+        self.refused("no signed line for 20261220_040000.*no world of it left an output", *WHOLE, run)
+        self.goes_on(*WHOLE, run, signed=[self.line(4, proof=note())])
+
+    def test_without_its_source_there_was_no_world_and_it_is_only_named(self):
+        """The runner writes it before anything else. A folder that holds more, or whose time holds a world, had one."""
+        def source(text):
+            def change(realm):
+                path = folder(realm, 4) / "source.json"
+                path.unlink()
+                if text is not None:
+                    path.write_text(text, encoding="utf-8")
+            return change
+        for text in (None, "", "{", '{"kind": "dojo-sota-sou'):
+            with self.subTest(text=text):
+                self.goes_on(*WHOLE, self.killed(played=0, worlds=[]), change=source(text))
+                self.assertRegex(self.rests, "20261220_040000-sota-0+4.*before its first world")
+                for run in (self.killed(played=1, worlds=[]), self.killed(played=0, worlds=[ENDED])):
+                    self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, run, change=source(text),
+                                 signed=[self.line(4, proof=note())])
+        self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, self.killed(played=0, worlds=[]),
+                     change=source('{"source": 1, "source": 2}'))
+
+    def test_its_worlds_are_looked_for_where_the_build_s_other_runs_beside_it_were(self):
+        """Without a report it names no realm. With none beside it, that is the sets' own."""
+        self.strand(*WHOLE)
+        checks, approvals = records.part("strand"), records.part("approvals")
+
+        def reasons(realm, home):
+            files = approvals.Files()
+            found = checks.check(files, [self.realm.runs, realm.runs], SOURCE, home, self.finished)
+            return "\n".join(found.bad), found.needs
+        there = records.Realm(self.root / "there")
+        there.strand(5, PROBE)
+        run = there.strand(6, FULL, killed=True, played=2, worlds=[ENDED, ENDED, CRASHED])
+        bad, needs = reasons(there, self.realm.logs)
+        self.assertRegex(bad, f"{run.name}: .*all four")
+        self.assertIn("crash", {key[0] for key in needs})
+        for home, words in ((self.realm.logs, "0 outputs of its worlds"), (None, "nobody knows its realm")):
+            alone = records.Realm(self.root / f"alone-{home is None}")
+            run = alone.strand(6, FULL, killed=True, played=2)
+            self.assertRegex(reasons(alone, home)[0], f"{run.name}.*{words}")
 
 
 class SelfTest(StrandCase):
@@ -488,7 +688,7 @@ class SelfTest(StrandCase):
         def record(source):
             return json.dumps(dict(kind="dojo-sota-source", source=source))
         for report, source, on in ((None, record(OTHER), True), ("{", record(OTHER), True), (record(OTHER), None, True),
-                                   (None, record(SOURCE), False), (None, record(AGAIN), False), (None, None, False),
+                                   ("{", record(SOURCE), False), ("{", record(AGAIN), False), (None, None, False),
                                    ("{", "{", False), (record(OTHER), record(SOURCE), False),
                                    (record(SOURCE), record(OTHER), False),
                                    (None, record(dict(revisions=dict(source="c" * 40 + "-dirty"))), False),

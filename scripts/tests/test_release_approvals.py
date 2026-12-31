@@ -107,6 +107,16 @@ class EvidenceTest(ApprovalCase):
         self.wanted = "a word on the rows"
         self.refused("approvals: a line lacks a word on the rows", [FIRST, self.line()])
 
+    def test_evidence_with_a_reason_behind_it(self):
+        """A run whose runner was killed needs both."""
+        self.needs = {("strand", "x", "none"): self.approvals.Need("it", proves=lambda path, data: self.wanted,
+                                                                   reasoned=True)}
+        line = f"strand x none {self.evidence} {sha(self.evidence)}"
+        self.goes_on([FIRST, f"{line} the power went out"], (f"{line} the power went out", "it"))
+        for more in ("", " power", " . . . ."):
+            self.refused("a line lacks a reason of at least 3 words", [FIRST, line + more])
+        self.refused("write: strand x none <evidence file> <its sha256> <the reason, at least 3 words>", [FIRST])
+
     def test_empty_evidence_refuses(self):
         for text in ("", " \n\r\n\t"):
             self.evidence.write_text(text, encoding="utf-8")
@@ -131,6 +141,27 @@ class FindingTest(ApprovalCase):
 
 
 class FileTest(ApprovalCase):
+    def test_without_the_file_every_line_is_missing(self):
+        """And said to be, instead of a word on the file alone (M8)."""
+        try:
+            used, bad = self.approvals.signed(self.approvals.Files(), self.needs, self.root / "none.txt", BUILD, REPORT)
+        except OSError as error:
+            self.fail(f"the check stopped: {error!r}")
+        self.assertEqual(used, {})
+        self.assertRegex("\n".join(bad), "approvals: none.txt can't be read")
+        self.assertRegex("\n".join(bad), f"merges: no signed line for 901 {MERGED}")
+
+    def test_a_file_that_was_not_there_and_is_later_refuses(self):
+        """The guard may note a hold in the meantime (M12)."""
+        files, path = self.approvals.Files(), self.root / "guard-void.json"
+        with self.assertRaises(FileNotFoundError):
+            files.json(path)
+        files.unchanged()
+        path.write_text("{}", encoding="utf-8")
+        with self.assertRaises(self.approvals.Refused) as caught:
+            files.unchanged()
+        self.assertRegex(caught.exception.reasons[0], "guard-void.json is there now")
+
     def test_a_file_that_changes_after_it_was_read_refuses(self):
         """What was hashed is what decided (M1)."""
         files = self.approvals.Files()
@@ -158,7 +189,7 @@ class FileTest(ApprovalCase):
                 if on:
                     self.assertIs(files.json(path)["ok"], True)
                 else:
-                    with self.assertRaisesRegex(ValueError, "twice"):
+                    with self.assertRaisesRegex(self.approvals.Twice, "twice"):
                         files.json(path)
 
 

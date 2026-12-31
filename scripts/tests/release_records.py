@@ -22,8 +22,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "dojo"), str(ROOT / "dojo" / "tests")]
-import test_sota as match  # noqa: E402 - the dojo's own made-up matches
-from leeroy_dojo.realm import brc, sets, sota  # noqa: E402
+import test_brc_judge as good  # noqa: E402 - the dojo's own whole runs of Blackrock
+import test_sota as match  # noqa: E402 - and its made-up matches
+from leeroy_dojo.realm import basis, brc, ids, sets, sota  # noqa: E402
 
 DAY = datetime(2026, 12, 20)
 STAMP = "%Y%m%d_%H%M%S"
@@ -130,9 +131,11 @@ class Realm:
         path.write_text("\n".join([*[UP] * up, "a line of the world's own", end, ""]), encoding="utf-8")
         return dated(path, at + timedelta(minutes=minutes))
 
-    def strand(self, hour, run, *, source=None, spoil=None, played=None, worlds=None, kept=None, **more):
+    def strand(self, hour, run, *, source=None, spoil=None, played=None, worlds=None, kept=None, seen=None,
+               killed=False, **more):
         """A run of Strand's test that began at this hour. `spoil`: what a case failed on, by its name, "behavior" or
-        "plumbing"; `played`: how many cases were, if not all; `worlds`: each one's end; `more` goes over the report
+        "plumbing"; `played`: how many cases were, if not all; `worlds`: each one's end; `seen` changes a case's
+        observation before it is judged, by its name; a `killed` runner left no report; `more` goes over the report
         after its judgment."""
         at = DAY + timedelta(hours=hour)
         folder = self.runs / f"{at:{STAMP}}-sota-{hour:08x}"
@@ -143,8 +146,15 @@ class Realm:
         specs = sota.plan(**run)
         cases = []
         for spec in specs[:played]:
-            case = copy.deepcopy(_case(spec["name"], 15 if spec["bg"] == "ab" else run["size"], spec["bg"],
-                                       spec["mode"], spec.get("control")))
+            size = 15 if spec["bg"] == "ab" else run["size"]
+            case = copy.deepcopy(_case(spec["name"], size, spec["bg"], spec["mode"], spec.get("control")))
+            if change := (seen or {}).get(spec["name"]):
+                change(case["observation"])
+                case.update(sota.verdict(case["observation"], token=match.TOKEN, mode=spec["mode"], size=size,
+                                         bg=spec["bg"], control=bool(spec.get("control"))))
+            (folder / f"{spec['name']}.jsonl").write_text("".join(json.dumps(dict(
+                case["observation"], state=state, observed_at=1.0)) + "\n" for state in ("running", "done")),
+                encoding="utf-8")
             if what := (spoil or {}).get(spec["name"]):
                 case.update(ok=False, problems=[f"a {what} problem"], **{f"{what}_problems": [f"a {what} problem"]})
             log = folder / f"{spec['name']}-Server.log"
@@ -157,16 +167,17 @@ class Realm:
                       planned=[spec["name"] for spec in specs], cases=cases, stopped=True, out=str(folder))
         sota.judge(report)
         report.update(more)
-        (folder / "report.json").write_text(json.dumps({k: v for k, v in report.items() if v is not ...}),
-                                            encoding="utf-8")
+        if not killed:
+            (folder / "report.json").write_text(json.dumps({k: v for k, v in report.items() if v is not ...}),
+                                                encoding="utf-8")
         return folder
 
 
 SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
 OLDER = "20261220_090000-brc-stim-cccccccc"
-LINES = {"wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=1"],
-         "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"]}
-WATCHED = "watched from 2026-12-20 12:00:00 to 2026-12-20 14:00:00: claude-brc\n"
+LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"}  # those come from S5
+WATCHED = "watched from 2026-12-20 10:00:00 to 2026-12-20 14:00:00: claude-brc\n"
+ROWS = {"creature": "1", "spell_dbc": "2"}
 # What was played beside the sets, each by its approval line: the folder, the report's file and what it says of itself.
 BESIDE = {
     "rounds": ("20261220_080000-brc-rounds-dddddddd", "rounds-report.json",
@@ -188,6 +199,34 @@ R4 passed: stopped without the rows, started with them
 
 def began(folder):
     return datetime.strptime(folder[:15], STAMP)
+
+
+def _inserts(table, column, numbers):
+    return "".join(f"INSERT INTO `{table}` (`{column}`) VALUES ({n});\n" for n in sorted(numbers))
+
+
+# The rows' files as the installer writes them, with the ids that Blackrock's first gate counts.
+SQL = {"blackrock-caverns.sql": _inserts("spell_dbc", "ID", good.IDS.spells)
+       + "INSERT INTO `instance_template` (`map`, `script`) VALUES (645, 'instance_made_up');\n",
+       "blackrock-caverns-creatures.sql": _inserts("creature_template", "entry", good.IDS.entries)
+       + _inserts("creature", "guid", good.IDS.guids)}
+
+
+@functools.cache
+def _whole():
+    """Whole sets that Blackrock's own judge passes: the state's runs, and each session's lines."""
+    ran, lines = [], dict(s1=[], s2=[])
+    for spec, played in zip(sets.BRC.specs, ([good.run() for _ in range(10)], good.five(),
+                                             [good.run(level=81, extra=good.STIMULI["xp"])])):
+        session = "s1" if spec.name == "A" else "s2"
+        for seed, run in zip(spec.seeds(), played):
+            number = len(ran) + 1
+            of = [f"{line} instance={number}" if line.startswith("dojo_") else line for line in run.lines]
+            order = dict(dojo_brc_pool=0, dojo_brc_mech=2)  # an instance's span is from its pools to its mech line
+            lines[session] += sorted(of, key=lambda line: order.get(line.split()[0], 1))
+            ran.append(dict(set=spec.name, seed=seed, session=session, plan=f"tp-{spec.name}-{seed}",
+                            record=dict(run.record, instanceId=number), manual=False, crashed=False))
+    return ran, lines
 
 
 class JudgedCase(unittest.TestCase):
@@ -226,7 +265,11 @@ class JudgedCase(unittest.TestCase):
         self.realm = Realm(self.data)
         self.runs = self.realm.runs
         built = dict(SOURCE, revisions=dict(SOURCE["revisions"], source=self.build))
-        self.source = dict(built, judge=self.judge, rows_sha256="6" * 64)
+        self.source = dict(built, judge=self.judge, rows_sha256=basis.digest(ROWS))
+        self.sql = self.data / "data" / "sql"
+        self.sql.mkdir()
+        for name, text in SQL.items():
+            (self.sql / name).write_text(text, encoding="utf-8")
         self.preflight = dict(ok=True, layout=str(self.realm.layout), failed=0, checks=[])
         self.report, self.state = self.passed(self.source)
         self.ends, self.approvals, self.guard, self.dungeon = {}, [], WATCHED, "brc"
@@ -251,24 +294,23 @@ class JudgedCase(unittest.TestCase):
 
     def passed(self, source):
         """What the runner and the judge write of whole sets that passed."""
-        both = dict(kind="dojo-brc-sets", format=1, source=source, sql={"a.sql": "7" * 64}, overlay="dungeon-gate",
-                    mode="read", rows={"creature": "1"})
+        both = dict(kind="dojo-brc-sets", format=1, source=source, overlay="dungeon-gate", mode="read", rows=ROWS,
+                    sql=ids.fingerprints(self.sql / name for name in SQL))
         state = dict(both, cap=85, set_seeds={spec.name: list(spec.seeds()) for spec in sets.BRC.specs}, quality="epic",
                      settings={}, sessions=[], faults=[], inflight=None,
-                     runs=[dict(set=spec.name, seed=seed, session="s1", plan=f"tp-{spec.name}-{seed}",
-                                record={}, manual=False, crashed=False)
-                           for spec in sets.BRC.specs for seed in spec.seeds()])
+                     runs=copy.deepcopy(_whole()[0]))
         report = dict(both, ok=True, preflight=self.preflight, paused=None, void_error=None, judged_by=source["judge"],
-                      merges=[], left={}, stopped=True, sessions=2, faults=0, voids=[], not_booted=0, rows_unknown=[],
+                      merges=[], left={}, stopped=True, faults=0, voids=[], not_booted=0, rows_unknown=[],
                       stimuli_report=STIM, crashed=0, manual=0, boots=2,
-                      gates=[dict(name=name, verdict="report" if name == "G10" else "pass", detail="")
+                      gates=[dict(name=name, verdict="report" if name == "C6" else "pass", detail="")
                              for name in brc.ORDER])
         return report, state
 
-    def log(self, folder, end=None):
+    def log(self, folder, end=None, up=True):
         """The Server.log that a run kept of a session, and its hash as the runner writes it down."""
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "Server.log").write_text(f"{UP}\n{end or ENDED}\n", encoding="utf-8")
+        played = _whole()[1].get(folder.name, []) if "-sets-" in folder.parent.name else []
+        (folder / "Server.log").write_text("\n".join([*[UP] * up, *played, end or ENDED, ""]), encoding="utf-8")
         return {"Server.log": sha(folder / "Server.log")}
 
     def stim(self, folder, lines=None, ends=(ENDED, ENDED), kept=None, **more):
@@ -280,7 +322,7 @@ class JudgedCase(unittest.TestCase):
             self.realm.world(at + timedelta(minutes=10 * n + 1), end)
             session = ("before-restart", "after-restart")[n]
             logs[session] = self.log(run / session, kept)
-        said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows={"creature": "1"},
+        said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows=ROWS,
                     preflight=self.preflight, out=str(run), stopped=True, native_logs=logs,
                     gates=[dict(name="G8", verdict="pass", detail="")],
                     stimuli=[dict(name=name, observation=dict(lines=of)) for name, of in (lines or LINES).items()])
@@ -312,11 +354,15 @@ class JudgedCase(unittest.TestCase):
             self.realm.world(start + timedelta(seconds=40), self.ends.get((folder, n), ENDED), minutes=minutes)
             ran.append(dict(name=f"s{n}", started_at=start.timestamp(), booted=True, closed=True,
                             native_logs=self.log(run / f"s{n}", self.ends.get((folder, f"s{n}")))))
+            for name, lines in (("Server", good.BOOT.lines), ("Errors", ())):
+                (run / f"s{n}" / f"boot-{name}.log").write_text("".join(f"{line}\n" for line in lines),
+                                                                encoding="utf-8")
         if state is not None:
             (run / "state.json").write_text(json.dumps(dict(state, sessions=state["sessions"] or ran)),
                                             encoding="utf-8")
         if report is not None:
-            (run / "report.json").write_text(json.dumps({k: v for k, v in dict(dict(out=str(run)), **report).items()
+            given = dict(out=str(run), sessions=len((state or {}).get("sessions") or ran))
+            (run / "report.json").write_text(json.dumps({k: v for k, v in dict(given, **report).items()
                                                          if v is not ...}), encoding="utf-8")
         return run
 

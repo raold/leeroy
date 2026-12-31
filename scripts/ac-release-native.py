@@ -11,8 +11,9 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
+sys.dont_write_bytecode = True  # it is started in the live checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_checks import approvals, beside, numbers, sets, strand  # noqa: E402
+from release_checks import approvals, beside, judge, numbers, sets, strand, worlds  # noqa: E402
 from release_checks.approvals import Refused  # noqa: E402
 
 
@@ -20,6 +21,18 @@ class Yes(NamedTuple):
     used: dict[str, str]  # the approval lines, each with what it allows
     rests: list[str]
     judged_rest: bool  # whether live gets the judged rest settings, by the reading of a full run's mana
+
+
+def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, build: str) -> approvals.Found:
+    """Strand's own test, in the folder that was named and in the sets' own."""
+    commit = realm = None
+    try:
+        commit, _ = sets.commits(repo, report, build)
+        realm = worlds.logs(report)
+    except sets.UNREAD:
+        pass  # the sets' own check says so
+    return strand.check(files, runs, report.get("source"), realm, lambda folder: judge.ask(
+        repo, commit, strand.FINISHED, folder) if commit else dict(error="nobody knows the judge"))
 
 
 def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:
@@ -32,7 +45,7 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
     if not isinstance(report, dict):
         raise Refused(["report.json holds no report"])
     mine = sets.check(files, Path(repo), run, report, build, dungeon)
-    test = strand.check(files, Path(runs).resolve(), report.get("source"))
+    test = _strand(files, Path(repo), [run.parent, Path(runs)], report, build)
     more = beside.needs(report["source"] if isinstance(report.get("source"), dict) else {})
     used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs | more, signed, build, digest)
     if bad := mine.bad + test.bad + wrong:
