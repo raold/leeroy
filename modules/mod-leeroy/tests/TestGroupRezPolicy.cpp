@@ -643,7 +643,9 @@ LEEROY_TEST(GroupRezBeside_TheJobReadsAndRaisesAsTheRuleSays)
         return at == std::string::npos ? std::string() : text.substr(at, text.find("\n}", at) - at);
     };
     CHECK(has(body("void ReloadGroupRez("), "besideOwner = FeatureOn(\"Leeroy.GroupRez.RaiseBesideOwner\", true);"));
-    CHECK(has(body("void TickGroupRez("), "RaiseBeside(owner, members, now);"));
+    // The pass's last call: one raised outside is in no world until it arrives, and the loops before read the members.
+    std::string const tick = body("void TickGroupRez("), last = "RaiseBeside(owner, members, now);";
+    CHECK(tick.size() > last.size() && tick.compare(tick.size() - last.size(), last.size(), last) == 0);
 
     std::string const his = body("GroupRezBeside HisCopy(");
     CHECK(has(his, "his.here = owner->IsAlive() && owner->GetMap()->IsNonRaidDungeon();"));
@@ -655,10 +657,13 @@ LEEROY_TEST(GroupRezBeside_TheJobReadsAndRaisesAsTheRuleSays)
         CHECK(has(his, what));
     // A rezzer raised a second ago may be between two maps: FindOnline does not know it then, so no member says so.
     CHECK(has(his, "his.rezzer = besideRezzerAt && now - *besideRezzerAt < kGroupRezArriveMs;"));
+    CHECK(has(his, "KnownRez(member) != 0 && !Fenced(")); // a fenced one casts no rez, so nobody waits for it
 
     std::string const fallen = body("std::vector<GroupRezFallen> FallenIn(");
     CHECK(has(fallen, "map->GetCorpseByPlayer(bot->GetGUID())")); // released: its body in this very copy
     CHECK(has(fallen, "bot->GetMap() == map"));
+    // One that could not be raised is passed over, not left out: with nobody else dead that would restart the clock.
+    CHECK(has(fallen, "f.fenced = Fenced(guid) || besideRefused.contains(guid);"));
 
     std::string const spot = body("std::optional<HazardPoint> SpotBeside(");
     CHECK(has(spot, "GroupRezOnFloor("));
@@ -666,6 +671,8 @@ LEEROY_TEST(GroupRezBeside_TheJobReadsAndRaisesAsTheRuleSays)
     CHECK(has(body("bool Grounded("), "GroupRezOnFloor(")); // one kind of floor, not two
 
     std::string const raise = body("void RaiseBeside(");
+    auto const off = raise.find("if (!besideOwner)");
+    CHECK(off != std::string::npos && raise.find("besideSince.reset();", off) < raise.find("return;", off));
     auto const enter = raise.find("GuildAddMayEnter(bot, owner)");
     auto const up = raise.find("bot->ResurrectPlayer(kGroupRezBesidePart, false);");
     auto const go = raise.find("bot->TeleportTo(");

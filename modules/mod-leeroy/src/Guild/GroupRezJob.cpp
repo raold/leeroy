@@ -393,14 +393,14 @@ GroupRezBeside HisCopy(Player* owner, std::vector<Player*> const& members, std::
     {
         if (member == owner || !member->IsAlive() || member->GetMap() != owner->GetMap())
             continue;
-        his.rezzer = his.rezzer || KnownRez(member) != 0;
+        his.rezzer = his.rezzer || (KnownRez(member) != 0 && !Fenced(member->GetGUID().GetCounter()));
         his.fight = his.fight || AnyEngaged(member, [](Unit*) { return true; });
     }
     return his;
 }
 
 // His group's dead bots whose body lies in his copy; a released one is elsewhere itself, its corpse is not.
-std::vector<GroupRezFallen> FallenIn(Map* map, std::vector<Player*> const& members, std::uint64_t now)
+std::vector<GroupRezFallen> FallenIn(Map* map, std::vector<Player*> const& members)
 {
     std::vector<GroupRezFallen> fallen;
     for (Player* bot : members)
@@ -414,13 +414,10 @@ std::vector<GroupRezFallen> FallenIn(Map* map, std::vector<Player*> const& membe
         bool const here = f.ghost ? map->GetCorpseByPlayer(bot->GetGUID()) != nullptr : bot->GetMap() == map;
         if (!here)
             continue;
-        if (auto const refused = besideRefused.find(guid);
-            refused != besideRefused.end() && now - refused->second < kGroupRezRefusedMs)
-            continue;
         f.rezzer = KnownRez(bot) != 0;
         f.selfRes = !f.ghost && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL) != 0;
         f.waiting = !f.ghost && (bot->isResurrectRequested() || BeingRezzed(bot, members));
-        f.fenced = Fenced(guid);
+        f.fenced = Fenced(guid) || besideRefused.contains(guid); // passed over, while the clock runs on
         fallen.push_back(f);
     }
     return fallen;
@@ -449,11 +446,14 @@ std::optional<HazardPoint> SpotBeside(Player* owner)
 // Raises the one the policy names beside him, as playerbots' `summon` does, at half health and mana.
 void RaiseBeside(Player* owner, std::vector<Player*> const& members, std::uint64_t now)
 {
+    if (!besideOwner)
+    {
+        besideSince.reset();
+        return;
+    }
     std::erase_if(besideRefused, [&](auto const& item) { return now - item.second >= kGroupRezRefusedMs; });
-    std::uint32_t const guid = besideOwner
-        ? DecideGroupRezBeside(HisCopy(owner, members, now), FallenIn(owner->GetMap(), members, now), besideSince, now,
-            releaseMs)
-        : 0;
+    std::uint32_t const guid = DecideGroupRezBeside(HisCopy(owner, members, now), FallenIn(owner->GetMap(), members),
+        besideSince, now, releaseMs);
     Player* bot = guid ? FindOnline(guid) : nullptr;
     if (!bot)
         return;
@@ -552,7 +552,6 @@ void TickGroupRez(std::uint32_t diffMs)
             claimed.emplace(*memory.approachCaster, body);
 
     auto const now = NowMs();
-    RaiseBeside(owner, members, now);
     // One scan a rezzer a pass, at the moment of asking (HazardBlastersNear): what may come for it where it stands.
     std::map<std::uint32_t, std::vector<HazardBlaster>> scans;
     auto const scanOf = [&](Player* rezzer) -> std::vector<HazardBlaster> const&
@@ -749,5 +748,7 @@ void TickGroupRez(std::uint32_t diffMs)
     std::erase_if(refusalsLogged, [&](auto const& item) { return now - item.second >= kGroupRezBlockLogMs; });
     std::erase_if(combatClearsLogged, [&](auto const& item) { return now - item.second >= kGroupRezBlockLogMs; });
     PruneGroupRezCasters(casters, now);
+    // Last: one raised outside is in no world until it has arrived, and nothing above may meet it like that.
+    RaiseBeside(owner, members, now);
 }
 }

@@ -155,7 +155,7 @@ struct GroupRezFallen
     bool rezzer = false;  // knows a rez spell
     bool selfRes = false; // soulstone or reincarnation ready
     bool waiting = false; // a rez is being cast on it, or landed and waits for an answer
-    bool fenced = false;  // a Realm lease or training owns it
+    bool fenced = false;  // left alone: a Realm lease or training owns it, or it could not be raised a moment ago
 };
 
 // He and his copy of the instance.
@@ -164,7 +164,7 @@ struct GroupRezBeside
     bool here = false;    // he stands alive in a five-man dungeon
     bool fight = false;   // he is in combat, a living member there is engaged, or a boss encounter is in progress
     bool busy = false;    // he casts, is on a lift, a vehicle or a taxi, is being teleported, or has no floor under him
-    bool rezzer = false;  // a living member who knows a rez is there, or on its way there
+    bool rezzer = false;  // a living member who knows a rez and is not fenced is there, or on its way there
 };
 
 // Which of them stands up beside him now; 0 for nobody. One at a time, so never two in one tick.
