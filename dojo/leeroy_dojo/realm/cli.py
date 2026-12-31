@@ -98,6 +98,7 @@ def add_parser(sub) -> None:
                              "sets: which seeds, and when each ends, is one table in the code",
                              epilog="One call starts one world. Whatever took it down, going on needs --resume and "
                              "--reason. Ctrl+C stops the world and writes the report.")
+    rounds.add_argument("--plan")
     rounds.add_argument("--only", action="append", choices=ROUNDS, help="play only these rounds now")
     folder = rounds.add_mutually_exclusive_group()
     folder.add_argument("--resume", type=Path, help="go on with the rounds in this directory; needs --reason")

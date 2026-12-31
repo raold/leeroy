@@ -86,6 +86,7 @@ ROUNDS = (Round("romogg-readings", "brc", "romogg", "Rom'ogg", "Rom'ogg, reading
           Round("corla", "brc-corla", "corla", "Corla", "Corla", tuple(range(1, 6)), THREE),
           Round("beauty", "brc-beauty", "beauty", "Beauty", "Beauty", tuple(range(42, 47)), THREE),
           Round("full", "brc", "", "The full run", "The full run", (47,), ALL))
+PLANS = dict(r4=ROUNDS, r5=())
 NAMES = tuple(part.name for part in ROUNDS)
 
 
@@ -601,7 +602,7 @@ class Rounds(brc_diag.Diagnosis):
 GAME = Rounds()
 
 
-def run(layout, only=None, resume=None, reason=None, log=print) -> dict:
+def run(layout, plan=None, only=None, resume=None, reason=None, log=print) -> dict:
     return brc_diag.run(layout, only=only, resume=resume, reason=reason, log=log, game=GAME)
 
 
