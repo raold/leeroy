@@ -75,7 +75,7 @@ class Kept(NamedTuple):
 class Session(NamedTuple):
     name: str
     start: datetime
-    booted: bool
+    booted: bool | None  # None if nobody knows it
     logs: dict[str, str]  # what it kept of its world, each with its hash
     played: datetime | None  # when the first of its runs began that left a record
     runs: int
@@ -127,6 +127,24 @@ def _also_read(files: Files, data: Path, opened: list[str]) -> list[str]:
             continue
         if path.suffix == ".json":
             bad.append(f"judge: its own code also read {path.parent.name}/{path.name}, and nothing here looked at it")
+    return bad
+
+
+def _boot_logs(files: Files, run: Path, state: dict, sessions: list[Session]) -> list[str]:
+    """What stands against the boot logs that G1 reads: the state counted the lines of each, and the judge's own code
+    takes one that is gone for a boot without an error (PM, 2026-12-31)."""
+    bad = []
+    for name, kept in ((of.name, kept) for of, kept in zip(sessions, state["sessions"]) if of.booted):
+        for log, lines in (("Server", kept.get("boot_server_lines")), ("Errors", kept.get("boot_errors_lines"))):
+            path = run / name / f"boot-{log}.log"
+            try:
+                data = files.read(path)
+            except OSError as error:
+                bad.append(f"{run.name}: its {name}/{path.name} can't be read ({type(error).__name__})")
+                continue
+            if (there := len(data.decode("utf-8", "replace").splitlines())) != lines or data[-1:] not in (b"", b"\n"):
+                bad.append(f"{run.name}: its {name}/{path.name} isn't as it was kept: {there} lines, and the state "
+                           f"counted {lines}")
     return bad
 
 
@@ -281,10 +299,18 @@ def _signable(report: dict, said: dict) -> Found:
 
 
 def _sessions(state: dict) -> list[Session]:
+    """The run's sessions. One whose runner was stopped before it wrote down that its world came up had one if a run
+    was begun in it, and else nobody knows (PM, 2026-12-31)."""
+    begun = {entry.get("session") for entry in [*state["runs"], *state.get("voids", []), *state.get("faults", []),
+                                                state.get("inflight") or {}]}
+    booted = {session["name"]: session.get("booted") for session in state["sessions"]}
+    if any(said not in (True, False, None) for said in booted.values()):
+        raise ValueError("booted is no yes or no")
+    booted |= dict.fromkeys(begun & booted.keys(), True)
     runs = {session["name"]: [played["record"] for played in state["runs"] if played["session"] == session["name"]]
             for session in state["sessions"]}
     return [Session(str(session["name"]), datetime.fromtimestamp(int(session["started_at"])),
-                    session.get("booted") is not False, dict(session.get("native_logs") or {}),
+                    booted[session["name"]], dict(session.get("native_logs") or {}),
                     min((datetime.fromtimestamp(record["startedAtMs"] / 1000) for record in runs[session["name"]]
                          if record), default=None), len(runs[session["name"]]))
             for session in state["sessions"]]
@@ -315,16 +341,23 @@ def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session],
     """The worlds that these sets were played in, what stands against all the worlds of their time, and what those
     need."""
     starts = [f"{session.start:{worlds.STAMP}}" for session in sessions]
-    found, own, bad = worlds.of(files, run, realm, starts), [], []
+    found, own, bad, unseen = worlds.of(files, run, realm, starts), [], [], {}
     for session, until in zip(sessions, [*starts[1:], "9"]):
         own += (mine := _own(session, found, until))
-        if not mine and session.booted:
-            bad.append(f"{run.name}: {session.name}: no output of its world is there")
+        name, why = f"{run.name}/{session.name}", f"{run.name}: {session.name}: no output of its world is there"
+        if session.booted is None:
+            unseen[name] = Need(f"nobody knows whether {session.name} of {run.name} had a world, since its runner was "
+                                "stopped before it wrote that down", reason="what became of it")
+        elif session.booted and not mine and decides:
+            bad.append(why)
+        elif session.booted and not mine:  # nothing rests on that run, and nobody can bring the output back
+            unseen[name] = Need(f"{why}; {worlds.CAUSE}", reason="the cause")
     logs, gone = _logs(files, run, {session.name: session.logs for session in sessions if session.booted}, decides)
-    if not bad and len(found) < len(logs):
-        bad.append(f"{run.name}: {len(found)} outputs of its worlds for {len(logs)} sessions")
+    count = sum(log.file.rpartition("/")[0] not in unseen for log in logs)
+    if not bad and len(found) < count:
+        bad.append(f"{run.name}: {len(found)} outputs of its worlds for {count} sessions")
     against, needs = worlds.ended(found + logs, run)
-    return own, bad + gone + against, needs
+    return own, bad + gone + against, needs | {("crash", name, "none"): need for name, need in unseen.items()}
 
 
 def _realm(report: dict | None, realm: Path) -> Path:
@@ -358,13 +391,16 @@ def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str
                              "(gate rule F)")
         if decides:
             found.bad.extend(f"{used}: {why}" for why in _deciding(report, folder, key, said))
+        which = "" if decides else "older, "
+        if said["voids"][folder.name].get("said"):
+            which += "held by the guard, "
         if report is not None:
             path = folder / "report.json"
             passed = "passed" if report.get("ok") is True else "did not pass"
-            found.rests.append(f"stimuli {folder.name} {files.sha(path)} {'' if decides else 'older, '}{passed}")
+            found.rests.append(f"stimuli {folder.name} {files.sha(path)} {which}{passed}")
             written = f"{datetime.fromtimestamp(path.stat().st_mtime):{worlds.STAMP}}"
         else:
-            found.rests.append(f"stimuli {folder.name} none older, without a report")
+            found.rests.append(f"stimuli {folder.name} none {which}without a report")
             written = "9"
         if (cleared := records.get("cleared.json")) is not None:
             found.rests.append(f"cleared {folder.name}: {_text(cleared.get('reason'))} ({_text(cleared.get('by'))})")
@@ -412,18 +448,17 @@ def _other_runs(files: Files, run: Path, kept: dict[str, Kept], key: str, build:
         if its.another or folder.name == run.name or f"-{key}-sets-" not in folder.name:
             continue
         digest = "none" if report is None else files.sha(folder / "report.json")
-        if {commit_of(report), commit_of(state)} != {build}:
-            why, bars, sessions = ["it can't be read: no report and state of one build"], ["unread"], []
-        else:
-            try:
+        why, bars = ["it can't be read: no report and state of one build"], ["unread"]
+        try:
+            sessions = _sessions(state) if state else []
+            if {commit_of(report), commit_of(state)} == {build}:
                 why, bars = _plain(report, folder) + _unlike(report, state), [
                     gate["name"] for gate in report.get("gates") or []
                     if gate["verdict"] not in (*GOOD_GATES, "partial")]
-                sessions = _sessions(state)
-            except UNREAD as error:
-                found.bad.append(f"{folder.name}: an entry of its report.json or its state.json can't be read "
-                                 f"({type(error).__name__}: {error})")
-                continue
+        except UNREAD as error:
+            found.bad.append(f"{folder.name}: an entry of its report.json or its state.json can't be read "
+                             f"({type(error).__name__}: {error})")
+            continue
         if why:
             found.needs["set_run", folder.name, digest, ",".join(bars) or "none"] = Need(
                 f"{'; '.join(why)}; signed only if it was no measurement")
@@ -475,6 +510,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, kept: dict[str, Kep
     said = ask(repo, judge, run, dungeon)
     found.bad.extend(_also_read(files, run.parent.parent, said.pop("opened")))
     found.bad.extend(_said(report, run, said, kept))
+    found.bad.extend(_boot_logs(files, run, kept[run.name].records["state.json"], sessions))
     used, realm = report["stimuli_report"], worlds.logs(report)
     own, bad, needs = _sets_worlds(files, run, realm, sessions, decides=True)
     if not own:
