@@ -111,7 +111,7 @@ HANDOFFS = (("zealot_unbeamed_s_max", 15, "a zealot unbeamed for {} s"), ("zealo
 LATE_STACKS, LONG_FIGHT_MS = 70, 80000
 OWN_LINES = dict(  # of his pulls, without his name
     romogg=("dojo_brc_romogg", "dojo_brc_chain", r"dojo_brc_skull\w*"), corla=("dojo_brc_beam",),
-    karsh=("dojo_brc_karsh",), beauty=("dojo_brc_beauty",), obsidius=("dojo_brc_obsidius",))
+    karsh=("dojo_brc_karsh",), beauty=("dojo_brc_beauty", "dojo_brc_roar"), obsidius=("dojo_brc_obsidius",))
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
