@@ -207,6 +207,12 @@ class PassTest(StrandCase):
                 self.assertRegex(self.rests, "20261220_040000-sota-00000004.*another build.*cccccccc")
         self.assertTrue(self.strand(PROBE, SMALL, FULL, (FULL, dict(source=OTHER))))
 
+    def test_one_record_of_another_build_isn_t_enough_beside_one_that_names_none(self):
+        def nameless(realm):
+            said = dict(kind="dojo-sota-source", source={})
+            (folder(realm, 4) / "source.json").write_text(json.dumps(said), encoding="utf-8")
+        self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, (FULL, dict(source=OTHER)), change=nameless)
+
     def test_a_pass_under_other_settings_is_none_of_the_build_s(self):
         for n, run in enumerate(WHOLE):
             with self.subTest(n=n):
@@ -358,9 +364,10 @@ class PlumbingTest(StrandCase):
                       "the first line; and\n  a second: 50 %s {} \u00fc"):
             with self.subTest(error=error[:40]):
                 run, name = (FULL, dict(played=0, worlds=[], ok=False, error=error)), "20261220_040000-sota-00000004"
-                [reason] = self.strand(*WHOLE, run)
-                self.assertTrue(reason.startswith(f"strand: no signed line for {name} "), reason[:200])
-                self.assertIn(f"(error: {error}; ", reason)
+                reasons = self.strand(*WHOLE, run)
+                self.assertEqual(len(reasons), 1, reasons)
+                self.assertTrue(reasons[0].startswith(f"strand: no signed line for {name} "), reasons[0][:200])
+                self.assertIn(f"(error: {error}; ", reasons[0])
                 self.goes_on(*WHOLE, run, signed=[plumbing(4, note())])
                 [(line, why)] = self.used.items()
                 self.assertIn(name, line)
@@ -641,12 +648,14 @@ class KilledTest(StrandCase):
             files = approvals.Files()
             found = checks.check(files, [self.realm.runs, realm.runs], SOURCE, home, self.finished)
             return "\n".join(found.bad), found.needs
-        there = records.Realm(self.root / "there")
-        there.strand(5, PROBE)
-        run = there.strand(6, FULL, killed=True, played=2, worlds=[ENDED, ENDED, CRASHED])
-        bad, needs = reasons(there, self.realm.logs)
-        self.assertRegex(bad, f"{run.name}: .*all four")
-        self.assertIn("crash", {key[0] for key in needs})
+        for hour in (6, 4):  # after the one with a report, and before it
+            there = records.Realm(self.root / f"there-{hour}")
+            there.strand(5, PROBE)
+            run = there.strand(hour, FULL, killed=True, played=2, worlds=[ENDED, ENDED, CRASHED])
+            with self.subTest(hour=hour):
+                bad, needs = reasons(there, self.realm.logs)
+                self.assertRegex(bad, f"{run.name}: .*all four")
+                self.assertIn("crash", {key[0] for key in needs})
         for home, words in ((self.realm.logs, "0 outputs of its worlds"), (None, "nobody knows its realm")):
             alone = records.Realm(self.root / f"alone-{home is None}")
             run = alone.strand(6, FULL, killed=True, played=2)

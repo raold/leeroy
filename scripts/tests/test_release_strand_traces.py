@@ -244,6 +244,14 @@ class TraceTest(T.StrandCase):
                               seen={f"sa-normal-{n}": no_relic for n in (1, 2, 3)})
         self.goes_on(*T.WHOLE, small, signed=[killed.line(4)])  # it asks none of 7v7 either
 
+    def test_a_loss_that_the_report_and_the_traces_show_is_said_once(self):
+        def no_relic(now):
+            for played in now["rounds"]:
+                played["relic_proof"].update(message=False, criterion=False)
+        said = self.refused("did not pass: series: no relic capture", *T.WHOLE, (FULL, dict(
+            played=4, ok=False, error=HANG, seen={f"sa-normal-{n}": no_relic for n in (1, 2, 3)})))
+        self.assertEqual(said.count("no relic capture"), 1, said)
+
     def test_a_whole_line_that_can_t_be_read_refuses_wherever_it_stands(self):
         """A killed runner leaves the last one cut, and nothing else."""
         good = json.dumps(dict(records._case("sa-normal-3", 15, "sa", "normal", None)["observation"]))
