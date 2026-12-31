@@ -100,6 +100,7 @@ XP_LEVEL = 83
 XP_NEEDED = 1738600  # level 83's XP
 XP_RANGE = (521580, 625896)  # 30-36% of it
 XP_MEMBERS = frozenset(range(1, 6))
+LEVEL_A = 84  # set A's level, on every XP line of its runs
 
 QUICK_KILL_MS = 5000  # G9
 BACK_MS = 40000  # G8 S1/S2 and C5b: summoned again, or back, within 40 s
@@ -612,10 +613,32 @@ class _Parsed:
             raise Malformed("no done mask to believe")
         if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
-        xp = _rows(self.run.lines, XP_TAG, XP)  # one for each member, with the run's count of paid kills
+        self.paid()
+        g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
+
+    def paid(self) -> int:
+        """How many kills paid XP in this run of set A, by the lines that the observer writes at the end of every run:
+        one for each member, at the set's level, all with the same count. Else Malformed."""
+        xp = _rows(self.run.lines or (), XP_TAG, XP)
         if sorted(r["member"] for r in xp) != sorted(XP_MEMBERS) or len({r["paying_kills"] for r in xp}) != 1:
             raise Malformed("not one XP line for each of the five, with the same paying kills in all")
-        g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
+        if any(r["level"] != LEVEL_A for r in xp):
+            raise Malformed(f"an XP line at another level than {LEVEL_A}")
+        return xp[0]["paying_kills"]
+
+    def fewer_paid(self, clears: list) -> None:
+        """Malformed, with the reason, unless fewer kills paid in this run than in every clear of the set (PM,
+        2026-12-31): one that ended before Slabhide left most of them alive."""
+        if not clears:
+            raise Malformed("no clear in the set to compare its paying kills with")
+        mine = self.paid()
+        for p in clears:
+            try:
+                theirs = p.paid()
+            except Malformed as e:
+                raise Malformed(f"run {p.number}'s XP lines can't be compared: {e}") from None
+            if mine >= theirs:
+                raise Malformed(f"{mine} paying kills, run {p.number} has {theirs}")
 
     def _mech(self):
         mech = _mech(self.run.lines)
@@ -1036,14 +1059,15 @@ def _millhouse(runs: list[_Parsed]) -> Gate:
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
     """C2. Slabhide is the second boss, so rule E leaves out a run that ended before her intro (PM, 2026-12-25), at most
-    one of set A's ten: both its log and dungeon-clear's record have to say so (before_slabhide). Any other run without
-    that intro is unread."""
+    one of set A's ten: both its log and dungeon-clear's record have to say so (before_slabhide), and fewer kills paid
+    in it than in every clear of the set (fewer_paid). Any other run without that intro is unread."""
     why, early = {}, []
     for p in runs:
         if "intro" in p.bad or p.order_ok() is not None:
             continue
         try:
             p.before_slabhide()
+            p.fewer_paid([other for other in runs if other.cleared()])
             early.append(p)
         except Malformed as e:
             why[id(p)] = str(e)

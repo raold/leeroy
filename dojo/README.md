@@ -1354,8 +1354,8 @@ run out of a boss's bars needs both to say that the run ended before his kill (P
 judge's `LEAVES`): no line tells of a boss behind him, and the record can be read in full, is no success, names no kill
 of him or of one behind him, and names none of them whose pull no line shows. Else the run is unread there. So it is
 without a whole mech line, with a pull of his whose end no encounter line tells, for that run ended on him, or beside a
-record that tells of a kill without an entry, of a wipe or a death on a boss without his, or of more kills than it lists
-(PM, 2026-12-31). A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
+record that tells of a kill without an entry, of a wipe or a death on a boss without his, of more kills than it lists,
+or that lists more kills than the lines show (PM, 2026-12-31). A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
 out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the whole run (G5, and
 the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
 PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, it holds
@@ -1365,7 +1365,8 @@ before him don't count as such. Every line of it can be read in full, and it sti
 one of set A's ten is read so, and only if the lines of the other nine show the first boss and the end of each of his
 pulls; else such a run is unread. The Stonecore's C2 (one intro before the other) leaves out one run that ended before
 Slabhide's, the second boss's, on the same two proofs (`stonecore.py`, `before_slabhide`), and with one whole XP line
-for each of the five, all with the same `paying_kills`. `tests/test_dc_record.py`
+for each of the five, at set A's level and all with the same `paying_kills`: fewer than in every clear of the set
+(`fewer_paid`; PM, 2026-12-31). `tests/test_dc_record.py`
 has all these cases. A crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no data`.
 Where the mask says that a boss was never killed, a bar over his kills has nothing to read in that run, unless another
 line tells of his death, of a boss behind him, or of him while no encounter line does: then his lines are lost, and the

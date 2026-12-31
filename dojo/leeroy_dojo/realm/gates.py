@@ -226,8 +226,8 @@ def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -
     """Why a run without the boss's kill isn't said to have ended before it by its lines and by dungeon-clear's record,
     or None (PM, 2026-12-30). Its mech line, which says whom it killed, can't be read, a pull of his has no end in its
     lines, or one tells of a boss behind him; or the record can't be read or is no failure, names his kill or that of
-    one behind him, or names one of them while no line shows a pull of his (`pulled`). Its bossesKilled says nothing of
-    him, for it may count objectives."""
+    one behind him, names one of them while no line shows a pull of his (`pulled`), or lists more kills than the lines
+    show, whoever they were. Its bossesKilled says nothing of him, for it may count objectives."""
     if "mech" in p.bad:
         return p.bad["mech"]
     if boss in p.unended:
@@ -248,6 +248,8 @@ def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -
         mobs = {entry for entry, name in met.items() if name == one}
         if mobs & kills or mobs & names and one not in pulled:
             return f"dungeon-clear's record names {one}"
+    if (listed := sum(1 for row in record["bossTimeline"] if row["entry"])) > len(p.done):
+        return f"dungeon-clear's record lists {listed} kills, the lines show {len(p.done)}"
     return None
 
 

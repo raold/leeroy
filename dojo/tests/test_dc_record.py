@@ -526,8 +526,9 @@ class StonecoreIntroTest(unittest.TestCase):
         for count in (2, 3, 10):
             got = self.judged(*[self.early()] * count)
             self.assertEqual(got.verdict, "no data", got.detail)
-            self.assertIn(f"run 1: Slabhide's intro never moved ({count} runs ended before it, at most 1 is left out)",
-                          got.detail)
+            why = (f"{count} runs ended before it, at most 1 is left out" if count < 10 else
+                   "no clear in the set to compare its paying kills with")
+            self.assertIn(f"run 1: Slabhide's intro never moved ({why})", got.detail)
 
     def test_one_beside_an_unread_run_leaves_too_few(self):
         self.assertEqual(self.judged(self.early(), {"dc": (), "intros": sc_runs.INTROS[:3],
