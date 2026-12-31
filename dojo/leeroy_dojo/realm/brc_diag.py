@@ -616,7 +616,7 @@ def _fights(lines) -> list[dict]:
         if "dojo_brc_end" in line:
             lost |= pull is None
             try:
-                [end] = _ends([line], "corla")
+                [end] = _ends([line], "corla") or [None]  # none where its name is glued to other text
             except gates.Malformed:
                 end = None
             ends[pull] = None if pull in ends else end
