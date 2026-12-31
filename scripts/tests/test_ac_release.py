@@ -58,6 +58,8 @@ fi
 printf 'build jobs=%s\\n' "$AC_JOBS" >> "$AC_ROOT/actions.log"
 if [[ -n ${BUILD_OOM:-} && $AC_JOBS -gt 4 ]]; then
     printf 'cl : error C3859: Failed to create virtual memory for PCH\\n' > "$AC_ROOT/build/build-oom.log"
+    # Set, not waited for: Linux can give the release's marker and this log the same time, and such a log counts as old.
+    touch -d '1 hour' "$AC_ROOT/build/build-oom.log"
     exit 1
 fi
 printf 'new binary' > "$AC_ROOT/build/bin/RelWithDebInfo/worldserver.exe"
