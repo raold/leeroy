@@ -625,7 +625,7 @@ class _Parsed:
     def before_slabhide(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
         Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that agrees with the other lines
-        and has every later count at 0 or na, and no line but those of the way to her."""
+        and has every later count at 0 or na, the five members' XP lines, and no line but those of the way to her."""
         if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
             raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
         g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
@@ -639,6 +639,9 @@ class _Parsed:
             raise Malformed("no done mask to believe")
         if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        xp = _rows(self.run.lines, XP_TAG, XP)  # one for each member, with the run's count of paid kills
+        if sorted(r["member"] for r in xp) != sorted(XP_MEMBERS) or len({r["paying_kills"] for r in xp}) != 1:
+            raise Malformed("not one XP line for each of the five, with the same paying kills in all")
         g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
 
     def _mech(self):
@@ -704,12 +707,13 @@ class _Parsed:
     def follower_deaths(self) -> int:
         """The deaths at a Devout Follower in dungeon-clear's record, less the ones of Azil's pulls: her summons are
         Devout Followers too, and a death while nobody is on her is filed under one of them. A record without its list
-        of them is malformed."""
+        of them is malformed, and so is one with a death that doesn't say at whom."""
         deaths = self.run.record.get("deaths") if isinstance(self.run.record, dict) else []
-        if not isinstance(deaths, list):
+        if not isinstance(deaths, list) or \
+                not all(isinstance(d, dict) and g.whole(d.get("opponentEntry")) for d in deaths):
             raise Malformed("record: bad deaths")
-        return sum(1 for d in deaths if isinstance(d, dict) and d.get("opponentEntry") == DEVOUT_FOLLOWER
-                   and not d.get("onBoss")) - self.died["azil"]
+        return sum(1 for d in deaths if d["opponentEntry"] == DEVOUT_FOLLOWER and not d.get("onBoss")) - \
+            self.died["azil"]
 
     def _loot(self):
         for tag in (LOOT_TAG, GOLD_TAG):
@@ -1316,7 +1320,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
         "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
-                     "sc"),
+                     "sc", BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
         "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
                                             lambda read, unread: _mechanics(read, unread, most), True), a),

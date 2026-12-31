@@ -7,6 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates, stonecore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -655,13 +656,11 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
 CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner has it (runs.py): no line at all
 
 
-def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
+def set_run(killed=None, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
     rec = record if record is not True else {
-        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
-        "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "stonecore",
-        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
+        **dc_way.ended("stonecore", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "stonecore"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
 
@@ -1645,6 +1644,17 @@ class FloorsTest(unittest.TestCase):
                 runs[:2] = [set_run(mech={"fol_wipe": 1, "fol_deaths": 5}) for _ in range(2)]
                 self.assertEqual(verdict_of("C4", a=runs), "fail")
 
+    def test_a_death_in_the_record_that_does_not_say_at_whom_is_unread(self):
+        for row in ({}, {"opponentEntry": None, "onBoss": False}, {"opponentEntry": "42428", "onBoss": False}, "x"):
+            with self.subTest(row=row):
+                runs = set_a()
+                runs[2] = self.died(1, entry=42696)
+                self.assertEqual(judged(a=runs)["C4"].verdict, "pass")
+                runs[2].record["deaths"].append(row)
+                gate = judged(a=runs)["C4"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("run 3: record: bad deaths", gate.detail)
+
     def test_a_run_in_which_slabhide_s_intro_never_moved_has_no_order_to_read(self):
         """The PM's ruling of 2026-12-25. All ten like that passed C2."""
         quiet = dict(intros=INTROS[:3], mech={"intro_order_ok": "na"})
@@ -1677,7 +1687,10 @@ class FloorsTest(unittest.TestCase):
                     broken = dict(loot={"corborus": ""}) if name == "C8" else LateFightFloorTest.NO_WALLS
                     self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, mech), 9: broken})), "fail")
             # A whole mask that denies him is believed, but not against the lines of a boss behind him.
-            whole = {**lost(boss, {"done_mask": denies, **none}), "record": set_run(skip=(boss,)).record}
+            doors = () if boss == "slabhide" else None  # the walls are hers
+            log = [x for x in run_lines(mech={"done_mask": denies, **none}, doors=doors, hits=())
+                   if f"boss={boss}" not in x]
+            whole = {"log": log, "record": set_run(skip=(boss,)).record}
             gate = judged(a=set_a(replace={4: whole}))[name]
             self.assertEqual(gate.verdict, "pass" if boss == "azil" else "no data", gate.detail)
             if boss == "slabhide":

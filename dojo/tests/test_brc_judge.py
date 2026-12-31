@@ -5,6 +5,7 @@ import json
 import re
 import unittest
 
+import dc_way
 from leeroy_dojo.realm import brc
 
 KILL_MS = {"romogg": 60000, "corla": 55000, "karsh": 70000, "beauty": 50000, "obsidius": 65000}
@@ -58,13 +59,11 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, pools=P
     return out + list(pools) + list(flat) + list(extra)
 
 
-def run(result=None, killed=5, duration=1800, deaths=0, level=82, record=True, manual=False, crashed=False,
+def run(result=None, killed=None, duration=1800, deaths=0, level=82, record=True, manual=False, crashed=False,
         log=None, **log_kw):
     rec = record if record is not True else {
-        "result": result or ("stalled_timeout" if log_kw.get("skip") else "success"), "bossesKilled": killed,
-        "bossesTotal": 5, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "brc",
-        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
+        **dc_way.ended("brc", killed, deaths, log_kw.get("skip", ())), "bossesTotal": 5, "durationS": duration,
+        "level": level, "dungeon": "brc", **({"result": result} if result else {})}
     return brc.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -133,8 +132,8 @@ class ClearsTest(unittest.TestCase):
 
     def test_a_crashed_run_without_a_record_is_evidence_not_missing_data(self):
         g = gates([run() for _ in range(9)] + [run(crashed=True, record=None)])
-        for name in ("G2", "G5", "C1"):
-            self.assertEqual(g[name].verdict, "pass", name)
+        for name, want in (("G2", "pass"), ("G5", "pass"), ("C1", "no data")):  # its lines here show five kills
+            self.assertEqual(g[name].verdict, want, name)
 
     def test_a_clear_is_five_kills_in_time_whatever_the_verdict_token(self):
         self.assertEqual(verdict("G2", set_82=[run(result="wipe", killed=5) for _ in range(10)]), "pass")
@@ -278,8 +277,27 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(verdict("C1"), "pass")
         self.assertEqual(verdict("C1", set_82=mixed({"mech": {"raz_area2": 0}}, 1)), "fail")
         self.assertEqual(verdict("C1", set_82=mixed({"mech": {"raz_stall_near": 1}}, 1)), "fail")
-        self.assertEqual(verdict("C1", set_82=mixed({"mech": {"raz_stall_near": 1}, "killed": 4}, 1)), "pass")
+        self.assertEqual(verdict("C1", set_82=mixed(ended("obsidius", raz_stall_near=1), 1)), "pass")
         self.assertEqual(verdict("C1", set_82=[run(killed=4) for _ in range(10)]), "no data")
+
+    def test_c1_leaves_a_run_out_only_if_its_lines_say_too_that_it_was_no_clear(self):
+        """PM, 2026-12-31 (review of #884, M4): a record without a clear beside lines with five kills, or the other way
+        round, is unread. A breach in it still counts, where the record says that it was a clear."""
+        cut = [x if "boss=karsh event=done" not in x else x[:-9] for x in lines()]
+        early = ended("obsidius", raz_area2=1)
+        for name, over in (("four kills", {"killed": 4}), ("over the limit", {"duration": brc.CLEAR_LIMIT_S + 1}),
+                           ("a person's", {"manual": True}), ("a clear", {**early, "killed": 5}),
+                           ("a damaged encounter line", {"log": cut}),
+                           ("a damaged encounter line, no clear", {"log": cut, "killed": 4})):
+            for mech in ({}, {"raz_area2": 0}):
+                with self.subTest(run=name, mech=mech):
+                    one = {**over, "mech": {**over.get("mech", {}), **mech}}
+                    if "log" in one:
+                        one["log"] = [mech_line(one["mech"]) if "_mech " in x else x for x in one["log"]]
+                    got = gates(set_82=mixed(one, 1))["C1"]
+                    clear = name in ("a clear", "a damaged encounter line")
+                    self.assertEqual(got.verdict, "fail" if mech and clear else "no data", got.detail)
+        self.assertEqual(verdict("C1", set_82=mixed(early, 1)), "pass")
 
     def test_c2_karsh_stacks(self):
         for stacks, count, want in ((4, 2, "pass"), (4, 3, "fail"), (6, 10, "pass"), (5, 10, "pass")):
@@ -442,7 +460,7 @@ class LateFightTest(unittest.TestCase):
 
     def missed(self, boss):
         """A run that ended before the boss, or for C1 one that is no clear."""
-        return ended(boss) if boss else {"killed": 4}
+        return ended(boss or "obsidius")
 
     def test_nine_clean_runs_and_one_that_never_got_there_pass_and_eight_are_no_data(self):
         for name, boss, _ in self.BARS:
@@ -555,8 +573,8 @@ class LateFightTest(unittest.TestCase):
 
     def test_a_plan_counter_that_reads_na_never_says_how_far_a_run_got(self):
         """PM, 2026-12-25: na is a count that could not be read, since a second instance was open. The run is unread in
-        every bar that would leave it out as one that never got there. C1 leaves out a run that the record says did not
-        clear, which no plan counter could tell."""
+        every bar that would leave it out as one that never got there. C1 leaves out a run that was no clear, which no
+        plan counter could tell."""
         never = [(name, boss, self.missed(boss), bad) for name, boss, bad in self.BARS if boss]
         never += [(name, "none", {"mech": {"beam_left": 0, "beam_return_s_max": 0}}, {"beam_return_s_max": 21})
                   for name in ("C4",)]
@@ -571,7 +589,7 @@ class LateFightTest(unittest.TestCase):
                         self.assertIn("run 1: a second instance was open, so its plan counters cannot tell", got.detail)
                     self.assertEqual(verdict(name, set_82=mixed(shared, 1)[:9] + [run(mech=bad)]), "fail")
             with self.subTest(count=count, name="C1"):
-                self.assertEqual(verdict("C1", set_82=mixed({"killed": 4, "mech": {count: "na"}}, 1)), "pass")
+                self.assertEqual(verdict("C1", set_82=mixed(ended("obsidius", **{count: "na"}), 1)), "pass")
             with self.subTest(count=count, name="good runs"):  # it takes nothing from a run that got there
                 got = gates(set_82=mixed({"mech": {count: "na"}}, 10))
                 self.assertEqual({got[name].verdict for name in ("G7", "C1", "C2", "C3", "C4", "C9")}, {"pass"})
@@ -605,15 +623,15 @@ class LateFightTest(unittest.TestCase):
                 self.assertEqual(verdict("C4", set_82=late), "fail")
 
     def test_an_end_line_alone_names_a_kill_but_not_a_lost_pull_s(self):
-        """A run that ended at the boss has no kill to read, and its encounter lines tell of the pull. One whose end
-        line says kill, or whose encounter lines know nothing of the pull that ended, lost lines."""
+        """A run whose end line says kill, or whose encounter lines know nothing of the pull that ended or don't end it
+        themselves (review of #884, I1), lost lines."""
         end = "dojo_brc_end instance=7 pull=1 boss={} result={} ms=21500 boss_pct=0.00 alive=5 raz=1"
         engage = "brc_encounter boss={} event=engage ms=0 alive=5 deaths=0"
         for name, boss, _ in self.BARS:
             if boss and name != "C3":
                 for result, first, want in (("kill", (), "no data"), ("kill", (engage,), "no data"),
-                                            ("reset", (), "no data"), ("reset", (engage,), "pass")):
-                    if boss == "romogg" and result == "reset":
+                                            ("reset", (), "no data"), ("reset", (engage,), "no data")):
+                    if boss == "romogg" and (result, first) == ("reset", ()):
                         want = "pass"  # his encounter lines tell of a wipe
                     with self.subTest(name=name, boss=boss, result=result, engaged=bool(first)):
                         over = ended(boss) | {"extra": [x.format(boss, result) for x in (*first, end)]}
@@ -796,6 +814,21 @@ class FloorsTest(unittest.TestCase):
                     self.assertEqual(got.verdict, want, got.detail)
                     if want == "no data":
                         self.assertIn("1 run ended in a stall that stall_samples lacks", got.detail)
+
+    def test_a_record_that_does_not_say_whether_its_run_ended_in_a_stall_is_no_quiet_one(self):
+        """Dungeon-clear always writes `stallAtEnd`, empty without a stall."""
+        for where in ("set_82", "set_80"):
+            for value in ("gone", None, 0):
+                with self.subTest(where=where, value=value):
+                    kw = {"set_82": [run() for _ in range(10)], "set_80": five()}
+                    self.assertEqual(verdict("C1", **kw), "pass")
+                    if value == "gone":
+                        del kw[where][0].record["stallAtEnd"]
+                    else:
+                        kw[where][0].record["stallAtEnd"] = value
+                    got = gates(**kw)["C1"]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn("1 run without word of whether it ended in a stall", got.detail)
 
     def test_a_leave_with_a_return_of_0_s_is_unread(self):
         """The return rounds up to a whole second."""

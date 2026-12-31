@@ -164,9 +164,23 @@ def read_record(run: Run) -> tuple[int, int, int] | None:
     return killed, duration, died
 
 
+# The words for what a run does in dungeon-clear's statusTimeline: every `stateStr` of BuildStatusPayload in its
+# src/Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.cpp, at the pin 92b250f; no patch of our series adds one. Of a long
+# timeline it keeps the first 50 rows and the last 150, with a row "..." between them: a fight there isn't seen.
+STATES = ("off", "paused", "pulling", "fighting_boss", "fighting_trash", "door_blocked", "resting", "looting",
+          "stalled", "clearing_room", "event", "recovering", "pursuing", "pathing", "moving", "idle")
+
+
+def failed(record: dict) -> bool:
+    """Whether the record says that its run ended without success: an empty or missing result says nothing."""
+    result = record.get("result")
+    return isinstance(result, str) and result not in ("", "success")
+
+
 def _mobs(record, strict: bool = False) -> list:
     """The entries that dungeon-clear's record names: the wipe's opponent, each death's, each pull's and each kill's.
-    One that cannot be read is left out, or with `strict` it is malformed."""
+    One that cannot be read is left out, or with `strict` it is malformed, and so is a record that doesn't hold every
+    pull: dungeon-clear keeps the first 500 and counts the others in `pullsElided`."""
     record = record if isinstance(record, dict) else {}
     found = [record.get("wipeOpponentEntry")]
     for name, key in (("deaths", "opponentEntry"), ("pulls", "entry"), ("bossTimeline", "entry")):
@@ -176,6 +190,8 @@ def _mobs(record, strict: bool = False) -> list:
         found += [row.get(key) if isinstance(row, dict) else None for row in (rows if isinstance(rows, list) else ())]
     if strict and not all(whole(entry) for entry in found):
         raise Malformed("its record's mobs cannot be read")
+    if strict and record.get("pullsElided") != 0:
+        raise Malformed("its record doesn't hold every pull")
     return [entry for entry in found if whole(entry) and entry]
 
 
@@ -190,15 +206,32 @@ def killed(record) -> frozenset[int]:
 
 
 def named(record) -> frozenset[int]:
-    """The mobs that the record names, or Malformed if one of its lists can't be read."""
-    return frozenset(_mobs(record, True))
+    """The mobs that the record names, or Malformed if one of its lists can't be read or if it tells of somebody without
+    saying whom (review of #884, I3): a kill without an entry that is no objective's, a wipe or a death on a boss
+    without his, or more kills and objectives than it lists. dungeon-clear counts no more than its rows, and says of
+    every wipe and death whether it was on a boss."""
+    names = frozenset(_mobs(record, True))
+    ends = [(record["wipeOpponentEntry"], record.get("wipeOnBoss")),
+            *((row["opponentEntry"], row.get("onBoss")) for row in record["deaths"])]
+    if any(not entry and on_boss is not False for entry, on_boss in ends):
+        raise Malformed("its record tells of a wipe or a death on a boss, and not on whom")
+    if any(not row["entry"] and row.get("via") != "anchor" for row in record["bossTimeline"]):
+        raise Malformed("its record tells of a kill, and not whose")
+    if not whole(count := record.get("bossesKilled")) or count > len(record["bossTimeline"]):
+        raise Malformed("its record counts more kills than it lists")
+    return names
 
 
 def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -> str | None:
     """Why a run without the boss's kill isn't said to have ended before it by its lines and by dungeon-clear's record,
-    or None (PM, 2026-12-30). A line tells of a boss behind him, or the record can't be read or is a success, names his
-    kill or that of one behind him, or names one of them while no line shows a pull of his (`pulled`). Its bossesKilled
-    isn't read here, for it may count objectives."""
+    or None (PM, 2026-12-30). Its mech line, which says whom it killed, can't be read, a pull of his has no end in its
+    lines, or one tells of a boss behind him; or the record can't be read or is no failure, names his kill or that of
+    one behind him, or names one of them while no line shows a pull of his (`pulled`). Its bossesKilled says nothing of
+    him, for it may count objectives."""
+    if "mech" in p.bad:
+        return p.bad["mech"]
+    if boss in p.unended:
+        return f"no line tells the end of {boss}'s pull"
     if on := next((b for b in behind if b in p.done or b in pulled or b in p.told), None):
         return f"{boss} has no kill, but the run got to {on}"
     record = p.run.record
@@ -208,7 +241,7 @@ def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -
         names = named(record)
     except Malformed as why:
         return str(why)
-    if not isinstance(record.get("result"), str) or record["result"] == "success":
+    if not failed(record):
         return "its record is a success or has no result"
     kills = killed(record)
     for one in (boss, *behind):
@@ -238,7 +271,7 @@ def got_no_further(run: Run, mobs, most: int) -> None:
     record = run.record
     if run.manual or run.crashed or not isinstance(record, dict):
         raise Malformed("no sound record")
-    if not isinstance(record.get("result"), str) or record["result"] == "success":
+    if not failed(record):
         raise Malformed("its record is a success or has no result")
     read_record(run)
     if record["bossesKilled"] > most:
@@ -249,14 +282,15 @@ def got_no_further(run: Run, mobs, most: int) -> None:
 
 def met_no_boss(run: Run, mobs, most: int) -> None:
     """The same for a run without an encounter line, which ended before the first boss: its record tells of no kill of a
-    boss either, and of no second of a fight with one."""
+    boss either, and of no second of a fight with one, in a timeline whose every row says what the run did."""
     got_no_further(run, mobs, most)
     record = run.record
     status = record.get("statusTimeline")
-    if not isinstance(status, list) or not all(isinstance(row, dict) for row in status):
+    if not isinstance(status, list) or not status or \
+            not all(isinstance(row, dict) and row.get("state") in STATES for row in status):
         raise Malformed("its record's statusTimeline cannot be read")
     if any(row["entry"] or row.get("via") != "anchor" for row in record["bossTimeline"]) or \
-            any(row.get("state") == "fighting_boss" for row in status):
+            any(row["state"] == "fighting_boss" for row in status):
         raise Malformed("its record tells of a boss")
 
 
@@ -375,8 +409,13 @@ def shown(part, most: dict[str, float], *counts: str):
 
 def stalls(part, most: dict[str, float], runs: list):
     """Gate rule H for "dungeon-clear never stalled at this place": stall_samples shows that the reading finds a stall
-    anywhere, and has to hold every stall in which dungeon-clear's own record says that a run ended."""
+    anywhere, and has to hold every stall in which dungeon-clear's own record says that a run ended. Each record has to
+    say whether it did: `stallAtEnd` is empty without one, never missing."""
     ok, detail = part
+    records = [p.run.record for p in runs if isinstance(p.run.record, dict)]
+    mute = sum(1 for record in records if not isinstance(record.get("stallAtEnd"), str))
+    if ok is True and mute:
+        return None, f"{detail}; {mute} run{'s' * (mute > 1)} without word of whether it ended in a stall"
     lacks = sum(1 for p in runs if isinstance(p.run.record, dict) and p.run.record.get("stallAtEnd")
                 and "mech" not in p.bad and not p.mech.get("stall_samples"))
     if ok is True and lacks:
@@ -384,39 +423,42 @@ def stalls(part, most: dict[str, float], runs: list):
     return shown(part, most, "stall_samples")
 
 
-def _loose_ends(lines: list[str], prefix: str) -> list[str]:
+def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[str]:
+    """What the run's lines don't agree on. Each field that is counted here is read first: Malformed without one."""
+    script = rows(lines, f"{prefix}_encounter", {"boss": "boss", "event": ("engage", "wipe", "done"), "alive": "count",
+                                                 "deaths": "count"}, bosses)
+    fights = rows(lines, f"dojo_{prefix}_fight", {"boss": "boss", "pull": "count1", "result": ("kill", "wipe")}, bosses)
+    # Blackrock's observer alone says at a member's death at whom it was and how many are left.
+    deaths = rows(lines, "dojo_brc_death", {"boss": (*bosses, "none"), "pull": "count", "alive": "count"}) \
+        if prefix == "brc" else []
     alive: dict[str, int] = {}
     engaged, ended, wiped, lost = Counter(), Counter(), Counter(), Counter()
     out = []
-    for r in raw(lines, f"{prefix}_encounter"):
+    for r in script:
         boss, event = r["boss"], r["event"]
         if event == "engage":
             engaged[boss] += 1
-            alive[boss] = int(r["alive"])
-        elif event in ("wipe", "done"):
+            alive[boss] = r["alive"]
+        else:
             ended[boss] += 1
             wiped[boss] += event == "wipe"
             there = alive.pop(boss, PARTY)
-            if event == "done" and int(r["alive"]) + int(r["deaths"]) < there:
+            if event == "done" and r["alive"] + r["deaths"] < there:
                 out.append(f"{boss} killed with {r['alive']} of {there} alive and {r['deaths']} deaths")
-    fights = raw(lines, f"dojo_{prefix}_fight")
     for r in fights:
-        if r.get("result") not in ("kill", "wipe"):
-            out.append("a fight line without its result")
-        lost[r.get("boss")] += r.get("result") == "wipe"
-    pulls = {(r.get("boss"), r.get("pull")) for r in fights}
-    for boss in sorted({*engaged, *ended, *filter(None, lost)}):
+        lost[r["boss"]] += r["result"] == "wipe"
+    pulls = {(r["boss"], r["pull"]) for r in fights}
+    for boss in sorted({*engaged, *ended, *lost}):
         if wiped[boss] != lost[boss]:
             out.append(f"{boss} wiped {wiped[boss]} times, {lost[boss]} by the fight lines")
         if engaged[boss] != ended[boss]:
             out.append(f"{boss} engaged {engaged[boss]} times and ended {ended[boss]}")
-    dead = {(r.get("boss"), r.get("pull")) for r in raw(lines, f"dojo_{prefix}_death")
-            if r.get("alive") == "0" and r.get("boss") not in (None, "none")}
+    dead = {(r["boss"], r["pull"]) for r in deaths if r["alive"] == 0 and r["boss"] != "none"}
     out += [f"the whole group died at {boss} in pull {pull}, which has no end" for boss, pull in sorted(dead - pulls)]
     return out
 
 
-def ends(bar: Gate, runs: list, prefix: str) -> Gate:
+def ends(bar: Gate, runs: list, prefix: str, bosses: tuple[str, ...]) -> Gate:
     """The bar on wipes and deaths (G5) passes on lines that nobody wrote, so its pass needs each run's lines to agree
     (gate rule H), per boss: the script's wipe lines with the observer's fight lines, the engages with the ends, the
     members missing at a kill with its deaths, and a group that died to the last member with an end of that pull."""
@@ -425,7 +467,7 @@ def ends(bar: Gate, runs: list, prefix: str) -> Gate:
     loose = []
     for number, p in enumerate(runs, 1):
         try:
-            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix)]
+            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix, bosses)]
         except Malformed as e:
             loose.append(f"run {number}: {e}")
     return Gate(bar.name, "no data", "; ".join([bar.detail, *loose])) if loose else bar
@@ -603,13 +645,13 @@ TORN = "a line of its log can't be read"
 def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) -> bool:
     """Whether a run has a line that may have told how far it got and can't be read. `holds` has the names of the lines
     that tell so, each with the fields that say it and the one right behind them, without which the line was cut there.
-    Such a line has other text glued to its front, inside its name or right behind it, lacks its head or one of these
-    fields, or has something in one that never stands there, as a boss that the dungeon doesn't know. A boss whose name
-    no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run out (PM,
-    2026-12-30)."""
+    Such a line has other text glued to its front, inside its name or right behind it, lacks its head, its name behind
+    it or one of these fields, or has something in one that never stands there, as a boss that the dungeon doesn't know.
+    A boss whose name no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run
+    out (PM, 2026-12-30)."""
     can = {**CAN_HOLD, "boss": "|".join((*bosses, "none")), "from": rf"\d+|{dungeon}-(?:{'|'.join(bosses)})"}
     own = re.compile(rf"(?:dojo_)?(?:{'|'.join({name.removeprefix('dojo_') for name in holds})})(?!\w)")
-    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|"  # inside its name, where no field stands yet
+    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|{_start(dungeon)}\s|"  # inside its name, or without it
                      rf"{_start(dungeon)}[a-z0-9_]*[^a-z0-9_\s]")  # or where other text follows
     him = re.compile(rf"\bboss=(?:{'|'.join(bosses)})\b")
     ours = re.compile(rf"{_start(dungeon)}\w+ .*\bboss=")

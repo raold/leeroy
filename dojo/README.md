@@ -1352,16 +1352,20 @@ Diagnostic lines are traces too, though no gate judges their numbers. dungeon-cl
 mobs that it names as the opponent of a wipe or a death, as a pull or as a kill. In every dungeon a pass that leaves a
 run out of a boss's bars needs both to say that the run ended before his kill (PM, 2026-12-30; `gates.both_say`, each
 judge's `LEAVES`): no line tells of a boss behind him, and the record can be read in full, is no success, names no kill
-of him or of one behind him, and names none of them whose pull no line shows. Else the run is unread there. A run that
-ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
+of him or of one behind him, and names none of them whose pull no line shows. Else the run is unread there. So it is
+without a whole mech line, with a pull of his whose end no encounter line tells, for that run ended on him, or beside a
+record that tells of a kill without an entry, of a wipe or a death on a boss without his, or of more kills than it lists
+(PM, 2026-12-31). A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
 out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the whole run (G5, and
 the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
-PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, and the log
+PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, it holds
+every pull and a timeline whose each row has a state that dungeon-clear writes (`gates.STATES`), and the log
 has its opening lines and a whole mech line, with no count and no line of a fight. The trash's flat amounts and deaths
 before him don't count as such. Every line of it can be read in full, and it still counts as a non-clear in G2. At most
 one of set A's ten is read so, and only if the lines of the other nine show the first boss and the end of each of his
 pulls; else such a run is unread. The Stonecore's C2 (one intro before the other) leaves out one run that ended before
-Slabhide's, the second boss's, on the same two proofs (`stonecore.py`, `before_slabhide`). `tests/test_dc_record.py`
+Slabhide's, the second boss's, on the same two proofs (`stonecore.py`, `before_slabhide`), and with one whole XP line
+for each of the five, all with the same `paying_kills`. `tests/test_dc_record.py`
 has all these cases. A crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no data`.
 Where the mask says that a boss was never killed, a bar over his kills has nothing to read in that run, unless another
 line tells of his death, of a boss behind him, or of him while no encounter line does: then his lines are lost, and the
@@ -1369,7 +1373,8 @@ run is unread. In the Vortex Pinnacle, as in Blackrock Caverns and the Throne, a
 is left out only beside nine others that show him and the end of each of his pulls. Rule D: G10 judges the members
 alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
-  and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
+  and C9 read theirs. C1 leaves a run out as no clear only if its record and its lines agree on that: one without a
+  clear beside lines with five kills, or the other way round, leaves C1 `no data` (PM, 2026-12-31). C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
 - C4 needs a member who held a post to have left a beam at 70 stacks in nine of set A's ten runs, and only such members
   are on the 20 s clock (`beam_left`, `beam_return_s_max`); the others are printed beside them (`beam_left_other`,
@@ -1382,7 +1387,7 @@ alive at every paid kill.
   stimuli's. A cleared run needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave at 70
   stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
   Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
-  `stall_samples` has to have one too, or C1 has no data.
+  `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that field.
 - G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
   boss, the engages with the ends, the members missing at a kill with its deaths, and a pull in which the whole group
   died (`dojo_brc_death`'s `alive=0`) with a fight line of that pull.
@@ -1821,8 +1826,11 @@ What the stimuli build on:
   Once he was read with `attackable` false after the wipe or the restart, G8 has failed, and every later ending writes
   the failing line (both 0) beside its failure, a timeout, an abort and a stranger's kill too. Wardens who are back
   after the restart can leave no staging spot at all: `no_stage_spot` then writes that line too if one of them lives
-  (`wardens_alive`) or he is dead. Whether he is immune isn't asked there, since the fixture still stands at the
-  entrance and he frees himself only a second after his grid is active. With no warden left it is the setup's fault.
+  (`wardens_alive`) or he is dead. Whether he is immune isn't asked there, since the same tick loads him and reads him,
+  and he frees himself only a second after he appears. With no warden left it is the setup's fault.
+  From the staging spot he is read once the fixture has stood there for 3 s, in the third world tick from then on. His
+  second runs only in his map's full passes, every third world tick, so time alone could read him still locked after a
+  stall, and G8 would fail for that.
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
@@ -1978,10 +1986,11 @@ registered 2026-12-24), or its pass is `no data`; a fail stays one. `geyser_hits
 mech line among the stimuli's. A run needs two seconds of `before_ulthok_samples` (C2) and a corruption seen before door
 4 opened (C3), or it is unread there; so is a phase 3 of 0 ms with dealers in it (G12) and a longest Enslave of 0 ms
 beside any Enslave line (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
-`stall_samples` has to have one too, or C2 has no data. G5 passes only if each run's lines agree (`gates.ends`): the
+`stall_samples` has to have one too, or C2 has no data, as it has none beside a record without that field.
+G5 passes only if each run's lines agree (`gates.ends`): the
 script's wipe lines with the observer's fight lines per boss, the engages with the ends, and the members missing at a
 kill with its deaths. So in every dungeon's judge a pull without its end takes G5's pass even where it could not decide
-the bar.
+the bar, and a run that ended on a boss isn't left out of his bars.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the

@@ -53,11 +53,11 @@ registered 2026-12-24 before theirs); C4 prints the late returns of the last. No
 they were written tells how far a run got (rule E, below).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
-integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended. The mobs that it names (gates.met) are read
-as a trace of how far the run got. A crashed run without a record is evidence of a failed run, not missing data, but it
-has no line either: every gate that reads lines counts it as unread. A run the runner could not assemble
-(`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason, while its
-record still counts.
+integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended, empty without one. The mobs that it names
+(gates.met) are read as a trace of how far the run got. A crashed run without a record is evidence of a failed run, not
+missing data, but it has no line either: every gate that reads lines counts it as unread. A run the runner could not
+assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that reads lines is no data with that reason,
+while its record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
 G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
@@ -68,9 +68,10 @@ than they tell or names his, one that fought a boss behind him by its lines or i
 count tells of a boss, by his name or a mob's entry, though his encounter lines are lost, or the record names Obsidius,
 one with a beam line of a post holder's leave at 70 stacks that its count lacks, one whose plan counters read na
 (tests/test_judge_traces.py holds what tells of a boss), and one with any of these lines glued to other text or
-damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30). C1 leaves a run out by its record alone. An "n
-of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and counts for something only
-when READ_82 of them fought both Corla and Karsh with plans heard from both.
+damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30). C1 leaves a run out as no clear only if its
+record and its lines agree on that (PM, 2026-12-31). An "n of 10" bar is no data only if the unread runs could decide
+it. C5's bar reads every run, and counts for something only when READ_82 of them fought both Corla and Karsh with plans
+heard from both.
 
 A run that ended before Rom'ogg has no encounter line. Every bar on a fight leaves it out, Rom'ogg's own too (the
 owner's decision of 2026-12-30), and G5 reads it as a run that fought nobody, if both sources say so and every line of
@@ -164,8 +165,8 @@ MET = {entry: boss for boss, entry in ENTRIES.items()} | {
 # What a run that ended before Rom'ogg never met: those, and the mobs behind him that prove no boss.
 BEHIND_ROMOGG = frozenset({*MET, 39987, 40008, 40011, 40013, 40015, 40817})
 # The bars that leave a run out of a boss's fight, and whose (g.both_say).
-LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7"), BOSSES), "C3": ("obsidius",), "C4": ("corla",),
-          "C5": ("corla", "karsh"), "C9": ("corla",)}
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6"), BOSSES), "G7": ("romogg", "corla", "karsh", "obsidius"),
+          "C3": ("obsidius",), "C4": ("corla",), "C5": ("corla", "karsh"), "C9": ("corla",)}
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
 
@@ -590,7 +591,11 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str
         ok, detail = _every(near, lambda p: m(p, "raz_stall_near") == 0, "no stall beside Raz", unread + away)
         if away:
             detail += f", {away} under {RAZ_NEAR_S} s beside him"
+        # A run is no clear only if its lines and its record agree on that (PM, 2026-12-31).
+        odd = [f"run {number[id(p)]}" for p in rs
+               if "encounter" in p.bad or p.cleared() != (len(p.done) == len(BOSSES))]
         return [_reached(len(clears), "cleared in {}"),
+                *([(None, f"the lines and the record of {', '.join(odd)} don't agree on a clear")] if odd else []),
                 _every(clears, lambda p: m(p, "raz_area2") == 1, "Raz in area 2 before Obsidius", unread),
                 g.stalls((ok, detail), most, both)]
     gates["C1"] = _late_gate("C1", runs, ("record", "mech"), raz)
@@ -716,7 +721,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
              "G4": _set_gate("G4", a, ("encounter",), _fight_length),
-             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc"),
+             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc", BOSSES),
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}

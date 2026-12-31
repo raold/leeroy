@@ -1457,7 +1457,7 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs"),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs", BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
         "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim, hits), True),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],

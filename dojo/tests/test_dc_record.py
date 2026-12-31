@@ -5,7 +5,9 @@ both sources say so (PM, 2026-12-25) and every line of it can be read (PM, 2026-
 
 import re
 import unittest
+from pathlib import Path
 
+import dc_way
 import test_brc_judge as brc_runs
 import test_judge_traces as traces
 import test_stonecore_judge as sc_runs
@@ -14,25 +16,32 @@ import test_tott_judge as tott_runs
 import test_vortex_pinnacle_judge as vp_runs
 from leeroy_dojo.realm import brc, stonecore, tjs, tott, vortex_pinnacle
 
-OBJECTIVE = {"entry": 0, "name": "objective", "via": "anchor"}
+OBJECTIVE = dc_way.OBJECTIVE
+# What dungeon-clear says that a run does (DcStatusPublisher::BuildStatusPayload), but for a boss's fight.
+STATES = ("off", "paused", "pulling", "fighting_trash", "door_blocked", "resting", "looting", "stalled",
+          "clearing_room", "event", "recovering", "pursuing", "pathing", "moving", "idle")
 
 
-def record(dungeon, killed, **over):
-    """The fields the judges read of a dc_testruns.jsonl record, as dungeon-clear writes them (schema 14)."""
+def record(dungeon, killed, alive=(), **over):
+    """The fields the judges read of a dc_testruns.jsonl record, as dungeon-clear writes them (schema 14): of a run that
+    ended after this many of its steps, with these bosses left alive on the way."""
     return {"dungeon": dungeon, "result": "stalled_timeout", "bossesKilled": killed, "durationS": 1100, "level": 82,
-            "stallAtEnd": "", "wipeOnBoss": False, "wipeOpponentEntry": 0, "deaths": [], "pulls": [],
-            "bossTimeline": [{"t": 60 * i, **OBJECTIVE} for i in range(1, 4)][:killed],
+            "stallAtEnd": "", "wipeOnBoss": False, "wipeOpponentEntry": 0, "deaths": [], "pulls": [], "pullsElided": 0,
+            "bossTimeline": dc_way.kills(dungeon, alive, killed),
             "statusTimeline": [{"t": 3, "state": "pathing", "detail": "Plotting a route."}]} | over
 
 
-def naming(entry, killed, dungeon):
-    """A record that names this mob, in each of the four places."""
-    death = {"t": 900, "name": "b", "opponent": "x", "opponentEntry": entry, "onBoss": False}
-    return (("wipeOpponentEntry", record(dungeon, killed, wipeOpponentEntry=entry)),
-            ("deaths", record(dungeon, killed, deaths=[{**death, "opponentEntry": 0}, death])),
-            ("pulls", record(dungeon, killed, pulls=[{"t": 9, "entry": 1}, {"t": 800, "entry": entry}])),
-            ("bossTimeline", record(dungeon, killed, bossTimeline=[
-                {"t": 60, **OBJECTIVE}, {"t": 900, "entry": entry, "name": "x", "via": "mask"}])))
+def naming(entry, killed, dungeon, alive=()):
+    """A record that names this mob, in each of the four places: as its last kill, too. The entry 0 is nobody's, so
+    that kill is an objective."""
+    boss = entry in dc_way.ENTRIES.values()
+    death = {"t": 900, "name": "b", "opponent": "x", "opponentEntry": entry, "onBoss": boss}
+    last = {"t": 900, **({"entry": entry, "name": "x", "via": "mask"} if entry else OBJECTIVE)}
+    return tuple((field, record(dungeon, killed, alive, **over)) for field, over in (
+        ("wipeOpponentEntry", {"wipeOpponentEntry": entry, "wipeOnBoss": boss}),
+        ("deaths", {"deaths": [dc_way.DEATH, death if entry else dc_way.DEATH]}),
+        ("pulls", {"pulls": [{"t": 9, "entry": 1}, {"t": 800, "entry": entry}]}),
+        ("bossTimeline", {"bossTimeline": [*dc_way.kills(dungeon, alive, max(killed - 1, 0)), last]})))
 
 
 def death(pull=0, boss="none", killer=39978, alive=4):
@@ -65,11 +74,13 @@ class ThroneTraceTest(unittest.TestCase):
                             self.assertIn(f"though dungeon-clear's record names {entry}", got.detail)
 
     def test_its_count_of_kills_and_objectives_says_so_too(self):
-        """Three objectives and Naz'jar stand before the defense system, four more steps before the sentries' end."""
+        """Three objectives and Naz'jar stand before the defense system, four more steps before the sentries' end.
+        These records count, and name nobody."""
         for name, killed, want in (("C2", 4, "pass"), ("C2", 5, "no data"), ("C2", 10, "no data"), ("C3", 5, "pass"),
                                    ("C3", 8, "pass"), ("C3", 9, "no data")):
             with self.subTest(gate=name, killed=killed):
-                got = self.got(name, record("tott", killed))
+                rec = record("tott", killed, bossTimeline=[{"t": 60 * i, **OBJECTIVE} for i in range(killed)])
+                got = self.got(name, rec)
                 self.assertEqual(got.verdict, want, got.detail)
                 if want == "no data":
                     self.assertIn(f"though dungeon-clear's record counts {killed} kills and objectives", got.detail)
@@ -84,11 +95,11 @@ class ThroneTraceTest(unittest.TestCase):
 
     def test_a_kill_that_only_the_record_names_is_a_lost_one(self):
         """Review of #857, M2, as in Blackrock Caverns: the bars over his kills have no data then."""
-        for boss, lacks, bars in (("ghursha", ("ghursha", "ozumat"), ("G7",)),
-                                  ("ozumat", ("ozumat",), ("G7", "G12", "C4"))):
+        for boss, lacks, killed, bars in (("ghursha", ("ghursha", "ozumat"), 7, ("G7",)),
+                                          ("ozumat", ("ozumat",), 9, ("G7", "G12", "C4"))):
             for wipes in ((), (boss,)):
                 lost = {**tott_runs.never(*lacks), "flat": (), "wipes": wipes}
-                for field, rec in ((None, record("tott", 8)), *naming(tott.ENTRIES[boss], 8, "tott")):
+                for field, rec in ((None, record("tott", killed)), *naming(tott.ENTRIES[boss], killed, "tott")):
                     got = tott_runs.gates(tott_runs.mixed({**lost, "record": rec}, 1))
                     for bar in bars:
                         with self.subTest(boss=boss, bar=bar, field=field, wipes=wipes):
@@ -221,7 +232,7 @@ class VortexPinnacleTraceTest(unittest.TestCase):
         rec = record("vortex-pinnacle", 1)
         for over in ({"deaths": 1}, {"deaths": ["x"]}, {"pulls": None}, {"pulls": [{"t": 1}]}, {"bossTimeline": 3},
                      {"wipeOpponentEntry": "0"}, {"bossesKilled": None}, {"durationS": None}, {"result": None},
-                     {"result": "success"}):
+                     {"result": "success"}, {"result": ""}, {"pullsElided": 3}, {"pullsElided": None}):
             with self.subTest(over=over):
                 self.check("no data", self.judged("altairus", rec | over))
 
@@ -236,76 +247,158 @@ class EveryBossTest(unittest.TestCase):
     """PM, 2026-12-30 (second review of #857, N3): in every dungeon a run is left out of a boss's bars only if its lines
     and dungeon-clear's record both say that it ended before his kill. A record that names his, or one behind him, that
     names him without a pull in the lines, that is a success, or that is missing or can't be read makes it unread."""
-    # The judge, the kills and objectives before each boss, set A with one such run, and the bars that leave it out.
-    # The first boss has a rule of his own (EarlyCase), but where his bars leave a run out by the done mask.
+    # The judge, its lines' tag, a run and set A with their verdicts; then for each boss what a run finishes before him,
+    # the arguments of one that ended there, and the bars that leave it out. The first boss has a rule of his own
+    # (EarlyCase), but where his bars leave a run out by the done mask.
+    BOTH = ("G4", "G5", "G6", "G7")
     DUNGEONS = {
-        "tott": (tott, {"ulthok": 5, "ghursha": 7, "ozumat": 9}, lambda boss, **over: tott_runs.gates(tott_runs.mixed(
-            {"flat": (), **tott_runs.never(*tott.BOSSES[tott.BOSSES.index(boss):]), **over}, 1)),
-                 {"ulthok": ("G4", "G5", "G6", "G7", "C2"), "ghursha": ("G4", "G5", "G6", "G7", "C3", "C5"),
-                  "ozumat": ("G4", "G5", "G7", "G12", "C3", "C4")}),
-        "brc": (brc, {"corla": 1, "karsh": 2, "beauty": 3, "obsidius": 4}, lambda boss, **over: brc_runs.gates(
-            brc_runs.mixed({**brc_runs.ended(boss), **over}, 1)),
-                {"corla": ("G4", "G5", "G6", "G7", "C4", "C5", "C9"), "karsh": ("G4", "G5", "G6", "G7", "C5"),
-                 "beauty": ("G4", "G5", "G6"), "obsidius": ("G4", "G5", "G6", "G7", "C3")}),
-        "stonecore": (stonecore, {"slabhide": 5, "ozruk": 6, "azil": 7}, lambda boss, **over: sc_runs.judged(
-            a=sc_runs.set_a(replace={4: {"skip": stonecore.BOSSES[stonecore.BOSSES.index(boss):], **over}})),
-                      {"slabhide": ("G4", "G5", "G6", "G7", "C3", "C5", "C8"), "ozruk": ("G4", "G5", "G6", "G7", "C8"),
-                       "azil": ("G4", "G5", "G6", "G7", "C5", "C8", "C9", "C10")}),
-        "vortex-pinnacle": (vortex_pinnacle, {"ertan": 0, "altairus": 1, "asaad": 2},
-                            lambda boss, **over: vp_runs.judged(a=vp_runs.set_a({4: {
-                                "skip": vortex_pinnacle.BOSSES[vortex_pinnacle.BOSSES.index(boss):], **over}})),
-                            {"ertan": ("G4", "G5", "G6", "G7", "C5", "C6", "C7"),
-                             "altairus": ("G4", "G5", "G6", "G7", "C5", "C6", "C7", "C8"),
-                             "asaad": ("G4", "G5", "G6", "G7", "C5", "C6", "C7")}),
-        "tjs": (tjs, {"mari": 3, "lorewalker": 3, "liu": 6, "sha": 9}, lambda boss, **over: tjs_runs.judged(
-            a=tjs_runs.set_a({3: {**{"mari": tjs_runs.AT_MARI, "lorewalker": tjs_runs.AT_LOREWALKER,
-                                     "liu": tjs_runs.AT_COURTYARD, "sha": tjs_runs.AT_SHA}[boss], **over}})),
-                {"mari": ("G4", "G5", "G6", "G7", "C1", "C3", "C5", "C6"),
-                 "lorewalker": ("G4", "G5", "G6", "G7", "G12", "C1", "C3"),
-                 "liu": ("G4", "G5", "G6", "G7", "C2", "C3", "C5"), "sha": ("G4", "G5", "G6", "G7", "C1", "C4", "C8")})}
+        "tott": (tott, "tott", tott_runs.run, lambda: tott_runs.mixed({}, 0), tott_runs.gates, {
+            "ulthok": (5, {"flat": (), **tott_runs.never(*tott.BOSSES[1:])}, (*BOTH, "C2")),
+            "ghursha": (7, {"flat": (), **tott_runs.never(*tott.BOSSES[2:])}, (*BOTH, "C3", "C5")),
+            "ozumat": (9, {"flat": (), **tott_runs.never("ozumat")}, ("G4", "G5", "G7", "G12", "C3", "C4"))}),
+        "brc": (brc, "brc", brc_runs.run, lambda: brc_runs.mixed({}, 0), brc_runs.gates, {
+            "corla": (1, brc_runs.ended("corla"), (*BOTH, "C4", "C5", "C9")),
+            "karsh": (2, brc_runs.ended("karsh"), (*BOTH, "C5")),
+            "beauty": (3, brc_runs.ended("beauty"), ("G4", "G5", "G6")),
+            "obsidius": (4, brc_runs.ended("obsidius"), (*BOTH, "C3"))}),
+        "stonecore": (stonecore, "sc", sc_runs.set_run, sc_runs.set_a, lambda a: sc_runs.judged(a=a), {
+            "slabhide": (6, {"skip": stonecore.BOSSES[1:]}, (*BOTH, "C3", "C5", "C8")),
+            "ozruk": (7, {"skip": stonecore.BOSSES[2:]}, (*BOTH, "C8")),
+            "azil": (9, {"skip": ("azil",)}, (*BOTH, "C5", "C8", "C9", "C10"))}),
+        "vortex-pinnacle": (vortex_pinnacle, "vp", vp_runs.set_run, vp_runs.set_a, lambda a: vp_runs.judged(a=a), {
+            "ertan": (0, {"skip": vortex_pinnacle.BOSSES}, (*BOTH, "C5", "C6", "C7")),
+            "altairus": (1, {"skip": vortex_pinnacle.BOSSES[1:]}, (*BOTH, "C5", "C6", "C7", "C8")),
+            "asaad": (2, {"skip": ("asaad",)}, (*BOTH, "C5", "C6", "C7"))}),
+        "tjs": (tjs, "tjs", tjs_runs.set_run, tjs_runs.set_a, lambda a: tjs_runs.judged(a=a), {
+            "mari": (3, tjs_runs.AT_MARI, (*BOTH, "C1", "C3", "C5", "C6")),
+            "lorewalker": (3, tjs_runs.AT_LOREWALKER, (*BOTH, "G12", "C1", "C3")),
+            "liu": (5, tjs_runs.AT_COURTYARD, (*BOTH, "C2", "C3", "C5")),
+            "sha": (7, tjs_runs.AT_SHA, (*BOTH, "C1", "C4", "C8"))})}
 
     def cases(self):
-        for dungeon, (judge, before, judged, bars) in self.DUNGEONS.items():
-            for boss, killed in before.items():
-                yield dungeon, judge, boss, killed, judged, bars[boss]
+        """Each with a function for set A's verdicts with one run that ended before him in it, spoilt as asked for, and
+        its record: with whom it leaves alive, for Mari not the Lorewalker."""
+        for dungeon, (judge, _, run, set_a, gates, bosses) in self.DUNGEONS.items():
+            for boss, (killed, early, bars) in bosses.items():
+                alive = tuple(b for b in judge.BOSSES[judge.BOSSES.index(boss):]
+                              if (boss, b) != ("mari", "lorewalker"))
+
+                def judged(boss, spoil=None, early=early, run=run, set_a=set_a, gates=gates, **over):
+                    runs = set_a()
+                    if spoil:
+                        over["log"] = spoil(list(run(**early).lines))
+                    runs[3] = run(**early | over)
+                    return gates(runs)
+                yield dungeon, judge, boss, (dungeon, killed, alive), judged, bars
 
     def check(self, want, got, bars):
         self.assertEqual({bar: got[bar].verdict for bar in bars}, dict.fromkeys(bars, want))
 
+    def test_the_table_has_every_bar_that_leaves_a_run_out(self):
+        """Review of #884, M3: G7 of Blackrock reads nothing of Beauty's."""
+        for dungeon, (judge, *_, bosses) in self.DUNGEONS.items():
+            for boss in judge.BOSSES if len(bosses) == len(judge.BOSSES) else judge.BOSSES[1:]:
+                with self.subTest(dungeon=dungeon, boss=boss):
+                    self.assertEqual(sorted(bosses[boss][2]),
+                                     sorted(bar for bar, bosses_ in judge.LEAVES.items() if boss in bosses_))
+
     def test_a_run_that_both_say_ended_before_him_is_left_out(self):
-        for dungeon, _, boss, killed, judged, bars in self.cases():
+        for dungeon, _, boss, way, judged, bars in self.cases():
             with self.subTest(dungeon=dungeon, boss=boss):
-                self.check("pass", judged(boss, record=record(dungeon, killed)), bars)
+                self.check("pass", judged(boss, record=record(*way)), bars)
 
     def test_a_record_that_names_him_or_one_behind_him_makes_it_unread(self):
-        for dungeon, judge, boss, killed, judged, bars in self.cases():
-            behind = judge.BOSSES[judge.BOSSES.index(boss):]
-            for other in behind if (dungeon, boss) != ("tjs", "mari") else ("mari", "liu", "sha"):  # Lorewalker is dead
-                for field, rec in naming(judge.ENTRIES[other], killed, dungeon):
+        for dungeon, judge, boss, way, judged, bars in self.cases():
+            for other in way[2]:
+                for field, rec in naming(judge.ENTRIES[other], way[1], dungeon, way[2]):
                     with self.subTest(dungeon=dungeon, boss=boss, named=other, field=field):
                         self.check("no data", judged(boss, record=rec), bars)
 
     def test_so_does_one_that_is_a_success_or_missing_or_cannot_be_read(self):
-        for dungeon, _, boss, killed, judged, bars in self.cases():
-            rec = record(dungeon, killed)
+        for dungeon, _, boss, way, judged, bars in self.cases():
+            rec = record(*way)
             for name, bad in (("none", None), ("success", rec | {"result": "success"}),
                               ("pulls", rec | {"pulls": None}), ("result", rec | {"result": None}),
                               ("deaths", rec | {"deaths": ["x"]}),
                               ("timeline", rec | {"bossTimeline": [{"t": 1}]}),
-                              ("opponent", rec | {"wipeOpponentEntry": "0"})):
+                              ("opponent", rec | {"wipeOpponentEntry": "0"}), ("no result", rec | {"result": ""}),
+                              ("pulls left out", rec | {"pullsElided": 3}), ("elided", rec | {"pullsElided": None})):
                 with self.subTest(dungeon=dungeon, boss=boss, record=name):
                     self.check("no data", judged(boss, record=bad), bars)
 
+    def test_so_does_one_whose_kills_name_nobody(self):
+        """Review of #884, I3: a kill without an entry read as if nobody had been killed. dungeon-clear writes one with
+        0 itself, as "encounter #N", when its roster has no row for the encounter's bit."""
+        for dungeon, _, boss, way, judged, bars in self.cases():
+            rec = record(*way)
+            rows, death = rec["bossTimeline"], {**dc_way.DEATH, "opponent": boss}
+            kill = {"t": 900, "entry": 0, "name": "encounter #3", "via": "mask"}
+            for name, over in (
+                    ("no entry", {"bossTimeline": [*rows, kill], "bossesKilled": way[1] + 1}),
+                    ("his name alone", {"bossTimeline": [*rows, {**kill, "name": boss}], "bossesKilled": way[1] + 1}),
+                    *((f"via {via!r}", {"bossTimeline": [*rows, {**kill, "via": via}], "bossesKilled": way[1] + 1})
+                      for via in (None, "", "x")),
+                    ("no via", {"bossTimeline": [*rows, {"t": 900, "entry": 0}], "bossesKilled": way[1] + 1}),
+                    ("a count above the rows", {"bossesKilled": way[1] + 1}),
+                    ("a count without rows", {"bossTimeline": [], "bossesKilled": max(way[1], 1)}),
+                    ("a wipe on a boss", {"result": "wipe", "wipeOnBoss": True, "wipeOpponent": boss}),
+                    ("a wipe on nobody knows whom", {"wipeOnBoss": None}),
+                    ("a death at a boss", {"deaths": [{**death, "onBoss": True}]}),
+                    ("a death at nobody knows whom", {"deaths": [{**death, "onBoss": None}]})):
+                with self.subTest(dungeon=dungeon, boss=boss, record=name):
+                    self.check("no data", judged(boss, record=rec | over), bars)
+
+    def test_a_run_without_a_whole_mech_line_is_not_left_out(self):
+        """Review of #884, I1: the lines say nothing of his kill then, and the record alone is no proof."""
+        for dungeon, _, boss, way, judged, bars in self.cases():
+            for name, spoil in (("missing", lambda x: []), ("cut", lambda x: [x[:len(x) // 2]])):
+                with self.subTest(dungeon=dungeon, boss=boss, mech=name):
+                    got = judged(boss, record=record(*way), spoil=lambda log, spoil=spoil: [
+                        y for x in log for y in (spoil(x) if "_mech " in x else [x])])
+                    # The Vortex Pinnacle's G7 wants eight clean ones of ten; one without an encounter line is none.
+                    self.check("no data", got, [b for b in bars if (boss, b) != ("ertan", "G7")])
+
+    def test_nor_is_one_that_ended_on_him(self):
+        """Review of #884, I1: no line tells the end of his pull."""
+        for dungeon, _, boss, way, judged, bars in self.cases():
+            tag = self.DUNGEONS[dungeon][1]
+            with self.subTest(dungeon=dungeon, boss=boss):
+                got = judged(boss, record=record(*way), spoil=lambda log: [
+                    *log[:-1], f"{tag}_encounter boss={boss} event=engage ms=0 alive=5 deaths=0", log[-1]])
+                # Obsidius's wardens are counted at his engage, so these fixtures' 0 is a breach.
+                self.assertEqual(got["C3"].verdict, "fail") if boss == "obsidius" else None
+                self.check("no data", got, [b for b in bars if (boss, b) != ("obsidius", "C3")])
+
+    def test_a_line_that_lost_its_name_behind_its_head_makes_it_unread(self):
+        """Review of #884, I2: it did so for the first boss alone."""
+        for dungeon, _, boss, way, judged, bars in self.cases():
+            tag = self.DUNGEONS[dungeon][1]
+            for line in (f"dojo_{tag}_ instance=7 ms=900000", f"{tag}_ ms=900000 alive=5 deaths=0",
+                         f"x hp=9 dojo_{tag}_ instance=7"):
+                with self.subTest(dungeon=dungeon, boss=boss, line=line):
+                    got = judged(boss, record=record(*way), spoil=lambda log, line=line: [*log[:-1], line, log[-1]])
+                    self.check("no data", got, bars)
+
     def test_a_wipe_that_both_tell_of_is_no_lost_kill(self):
-        for dungeon, judge, boss, killed, judged, bars in self.cases():
+        for dungeon, judge, boss, way, judged, bars in self.cases():
             if dungeon == "tjs":  # its fixtures of a run that ended there have no wipe
                 continue
-            for field, rec in naming(judge.ENTRIES[boss], killed, dungeon):
+            for field, rec in naming(judge.ENTRIES[boss], way[1], dungeon, way[2]):
                 if field != "bossTimeline":
                     with self.subTest(dungeon=dungeon, boss=boss, field=field):
                         # Obsidius's wardens are counted at his engage, and these fixtures have no count there.
                         self.check("pass", judged(boss, record=rec, wipes=(boss,)),
                                    [b for b in bars if (dungeon, b) != ("brc", "C3")])
+
+
+class StateWordsTest(unittest.TestCase):
+    def test_no_patch_of_ours_gives_dungeon_clear_another_state(self):
+        """The words are those of its source at the pin; a patch that adds one has to add it to gates.STATES."""
+        series = sorted((Path(__file__).resolve().parents[2] / "patches" / "mod-dungeon-clear").glob("*.patch"))
+        self.assertGreater(len(series), 20)
+        added = {word for q in series for word in
+                 re.findall(r'(?m)^\+.*\bstateStr = "(\w+)"', q.read_text(encoding="utf-8", errors="replace"))}
+        self.assertLessEqual(added, {*STATES, "fighting_boss"})
 
 
 class DeathsTest(unittest.TestCase):
@@ -357,7 +450,7 @@ class StonecoreIntroTest(unittest.TestCase):
         walls = [sc_runs.door(w, "open", "na", pull=0) for w in sc_runs.WALLS]
         log[-1:-1] = [f"dojo_sc_xp member={m} level=84 gained=0 gained5=0 dead_kills=0 paying_kills=31"
                       for m in range(1, 6)]  # as at the end of every run, whatever its level
-        return {"record": record("stonecore", 4 + killed, bossTimeline=[], wipeOpponentEntry=43438), "dc": (),
+        return {"record": record("stonecore", 4 + killed, wipeOpponentEntry=43438, wipeOnBoss=True), "dc": (),
                 "log": [*log[:1], *walls, *log[1:], *more], **over}
 
     def judged(self, *early):
@@ -477,12 +570,31 @@ class StonecoreIntroTest(unittest.TestCase):
             self.assertEqual(self.judged({**early, "record": rec}).verdict, "pass", field)
         self.unread({**early, "record": record("stonecore", 6)}, "its record counts 6 kills and objectives")
         for over in ({"result": "success"}, {"result": None}, {"deaths": 1}, {"pulls": None}, {"bossTimeline": 3},
-                     {"wipeOpponentEntry": "0"}, {"bossesKilled": None}):
+                     {"wipeOpponentEntry": "0"}, {"bossesKilled": None}, {"result": ""}, {"pullsElided": 3},
+                     {"wipeOpponentEntry": 0, "wipeOnBoss": True}, {"deaths": [{**dc_way.DEATH, "onBoss": True}]},
+                     {"bossTimeline": early["record"]["bossTimeline"][1:]},
+                     {"bossTimeline": [*early["record"]["bossTimeline"][1:], {**OBJECTIVE, "t": 1, "via": "mask"}]}):
             with self.subTest(over=over):
                 self.unread({**early, "record": early["record"] | over})
         for over in ({"record": None}, {"crashed": True}, {"manual": True}, sc_runs.CRASHED):
             with self.subTest(over=over):
                 self.unread({**early, **over})
+
+    def test_its_xp_lines_are_whole_as_a_set_too(self):
+        """Review of #884, M1: the observer writes one for each of the five at the end of every run, all with the same
+        count of paid kills."""
+        early = self.early()
+        self.assertEqual(self.judged(early).verdict, "pass")
+        xp = [x for x in early["log"] if "_xp " in x]
+        other = xp[2].replace("paying_kills=31", "paying_kills=32")
+        for name, lines in (("none", []), ("four", xp[1:]), ("one twice", [xp[0], *xp[:4]]), ("six", [*xp, xp[0]]),
+                            ("a sixth member", [*xp, xp[0].replace("member=1", "member=6")]),
+                            ("another", [*xp[1:], xp[0].replace("member=1", "member=6")]),
+                            ("not the same kills", [*xp[:2], other, *xp[3:]])):
+            with self.subTest(lines=name):
+                self.assertNotEqual(lines, xp)
+                rest = [x for x in early["log"] if x not in xp]
+                self.unread({**early, "log": [*rest[:-1], *lines, rest[-1]]})
 
     def test_dungeon_clear_s_own_hook_says_so_too(self):
         for line in sc_runs.DC_LINES[2:]:
@@ -578,17 +690,23 @@ class EarlyCase:
     def test_the_record_has_to_be_there_whole_and_to_name_no_boss(self):
         early = self.clean()[0]
         rec = early["record"]
-        for field in ("result", "bossesKilled", "durationS", "wipeOpponentEntry", "deaths", "pulls", "bossTimeline",
-                      "statusTimeline"):
+        for field in ("result", "bossesKilled", "durationS", "wipeOpponentEntry", "deaths", "pulls", "pullsElided",
+                      "bossTimeline", "statusTimeline"):
             with self.subTest(without=field):
                 self.unread({**early, "record": {k: v for k, v in rec.items() if k != field}})
+                self.unread({**early, "record": rec | {field: None}})
         for over in ({"result": "success"}, {"result": None}, {"bossesKilled": self.STEPS + 1}, {"deaths": 1},
                      {"wipeOpponentEntry": None}, {"wipeOpponentEntry": "0"}, {"pulls": ["x"]}, {"pulls": [{"t": 1}]},
                      {"deaths": [{"opponentEntry": "0"}]}, {"bossTimeline": [{"t": 1, "name": "objective"}]},
                      {"bossTimeline": [{"t": 1, "entry": 0, "name": "encounter #0", "via": "mask"}]},
                      {"bossTimeline": [{"t": 1, "entry": 39978, "name": "x", "via": "anchor"}]},
                      {"statusTimeline": [{"t": 1, "state": "fighting_boss", "detail": "Engaging x."}]},
-                     {"statusTimeline": ["x"]}):
+                     {"statusTimeline": ["x"]}, {"result": ""}, {"pullsElided": 3}, {"statusTimeline": []},
+                     *({"bossTimeline": [{"t": 1, **OBJECTIVE, field: None}]} for field in ("entry", "via")),
+                     {"bossTimeline": [{"t": 1, "entry": 0, "name": "objective"}]}, {"deaths": [{}]}, {"pulls": [{}]},
+                     *({"wipeOpponentEntry": 0, "wipeOnBoss": on} for on in (True, None)),
+                     *({"deaths": [{**dc_way.DEATH, "onBoss": on}]} for on in (True, None)),
+                     {"bossTimeline": rec["bossTimeline"][1:], "bossesKilled": max(rec["bossesKilled"], 1)}):
             with self.subTest(over=over):
                 self.unread({**early, "record": rec | over})
         for entry in self.BOSSES:
@@ -604,6 +722,20 @@ class EarlyCase:
         for line in (f"dojo_{self.PREFIX}_ instance=7", f"x hp=9dojo_{self.PREFIX}_ instance=7"):
             with self.subTest(line=line):
                 self.unread({**early, "log": [*early["log"], line]})
+
+    def test_every_state_of_its_timeline_has_to_be_a_word_that_dungeon_clear_writes(self):
+        """Codex on #857: a row without one said nothing of a fight, and the run was left out. "..." stands for the
+        states that dungeon-clear leaves out of a long timeline."""
+        early = self.clean()[0]
+        good = early["record"]["statusTimeline"]
+        for row in ({}, *({"t": 9, "state": state} for state in (None, "", "x", "fighting", "...", 3, ["moving"], {}))):
+            for rows in ([row], [*good, row], [row, *good]):
+                with self.subTest(rows=rows):
+                    self.unread({**early, "record": early["record"] | {"statusTimeline": rows}})
+        for state in STATES:
+            with self.subTest(state=state):
+                got = self.judged({**early, "record": early["record"] | {"statusTimeline": [{"t": 9, "state": state}]}})
+                self.assertEqual({name: got[name].verdict for name in self.good()}, self.good())
 
     def test_the_log_has_to_be_there_whole_and_to_tell_of_nothing_more(self):
         early = self.clean()[0]
@@ -754,7 +886,7 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
         early = self.clean()[0]
         for name, before in (("C3", "obsidius"), ("C9", "corla"), ("G7", "obsidius")):
             lost = brc_runs.ended(before)
-            yield name, early, {**lost, "record": record("brc", lost["killed"], bossTimeline=[])}
+            yield name, early, {**lost, "record": record("brc", lost["killed"])}
 
     def test_a_plan_counter_that_reads_na_is_never_left_out(self):
         """PM, 2026-12-25: a second instance was open."""

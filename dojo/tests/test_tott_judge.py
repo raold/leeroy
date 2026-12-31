@@ -4,6 +4,7 @@ C1, C3 and G9 as re-registered) over test runs. Fail closed: missing, empty or m
 import re
 import unittest
 
+import dc_way
 from leeroy_dojo.realm import gates as shared
 from leeroy_dojo.realm import tott
 
@@ -87,12 +88,10 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=()
     return out + list(flat) + list(extra)
 
 
-def run(killed=10, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
+def run(killed=None, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "stalled_timeout" if log_kw.get("skip") else "success", "bossesKilled": killed,
-        "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "tott",
-        "wipeOpponentEntry": 0, "pulls": [], "bossTimeline": []}
+        **dc_way.ended("tott", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "tott"}
     return tott.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -305,7 +304,7 @@ class NoDataTest(unittest.TestCase):
             "tott_encounter boss=romogg event=done ms=1 alive=5 deaths=0":
                 ("tott_encounter: bad boss", {"G4", "G5", "G6", "G7", "G12", "C2", "C3", "C4", "C5", "C7"}),
             "dojo_tott_fight boss=ozumat pull=0 result=kill ms=1 tank_loss_pct_s=1":
-                ("dojo_tott_fight: bad pull", {"G6", "G7", "G12", "C4"}),
+                ("dojo_tott_fight: bad pull", {"G5", "G6", "G7", "G12", "C4"}),
             "tott_enslave_end player=x ms=1 hp=1.00 why=half": ("tott_enslave_end: bad player", {"G7"}),
         }
         for bad, (why, blank) in cases.items():
@@ -1027,15 +1026,17 @@ class EnslaveTest(unittest.TestCase):
                 self.assertEqual(self.judged(good, window(ms=9000, hp=hp, why=why, seen=False)).verdict, "pass")
 
     def test_an_enslave_open_as_the_run_closed_is_listed_and_not_counted(self):
-        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave."""
+        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave. Such a
+        run ended on him, so it isn't left out of his bars either (PM, 2026-12-31)."""
         engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
         for seen in (True, False):
             with self.subTest(seen=seen):
                 closed = {**never("ghursha", "ozumat", enslave_ms_max=19000),
                           "extra": [engage, *window(), *window(end=False, seen=seen)]}
                 g = gates(mixed(closed, 1))["G7"]
-                self.assertEqual(g.verdict, "pass", g.detail)
+                self.assertEqual(g.verdict, "no data", g.detail)
                 self.assertIn("not counted: run 1 run closed", g.detail)
+                self.assertIn("run 1 may not be left out: no line tells the end of ghursha's pull", g.detail)
 
     def test_an_enslave_open_at_ghursha_s_end_lost_a_line_and_is_no_data(self):
         """Review of #774, I2: the script lets go of a member before it writes Ghur'sha's wipe or done line, so an
@@ -1235,9 +1236,14 @@ class FloorsTest(unittest.TestCase):
                         self.assertIn("1 run ended in a stall that stall_samples lacks", got.detail)
                         kw["set_82"][0] = run(mech={"stalls_before_ulthok": 1})
                         self.assertEqual(verdict("C2", **kw), "fail")
-        quiet = [run() for _ in range(10)]
-        quiet[0].record["stallAtEnd"] = ""
-        self.assertEqual(verdict("C2", set_82=quiet), "pass")
+        for value, want in (("", "pass"), (None, "no data"), ("gone", "no data")):
+            with self.subTest(value=value):
+                quiet = [run() for _ in range(10)]
+                quiet[0].record["stallAtEnd"] = value
+                if value == "gone":
+                    del quiet[0].record["stallAtEnd"]
+                got = gates(quiet)["C2"]
+                self.assertEqual(got.verdict, want, got.detail)
 
     def test_c3_needs_a_corruption_seen_before_door_4_opened(self):
         """Without one the readings after it could not have found any either."""
