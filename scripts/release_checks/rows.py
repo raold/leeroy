@@ -55,11 +55,16 @@ class Rows:
     def _left(self, slug: str) -> int:
         """How many statements the installer would run, by its dry run."""
         said = self._ask(slug, *(["--revise"] if slug == self.map else []))
-        run = re.search(r"(?m)^dry run: .*\brun (\d+) statements\b", said)
-        if not run or not re.search(r"(?m)^CONFLICT 0$", said) or not re.search(r"(?m)^problems: none$", said):
-            raise Refused([f"{slug}: {' '.join(re.findall(r'(?m)^(?:CONFLICT|problems).*$', said)) or 'no dry run'}"])
+        *before, last = re.findall(r"(?m)^(?:CONFLICT|problems|dry run).*$", said) or [""]
+        run = re.search(r"^dry run: .*\brun (\d+) statements\b", last)
+        if not run or before != ["CONFLICT 0", "problems: none"]:
+            raise Refused([f"{slug}: {' '.join([*before, last]).strip() or 'no dry run'}"])
         print(f"{slug}: {run[0].removeprefix('dry run: ').rstrip(':')}")
         return int(run[1])
+
+    def left(self) -> int:
+        """How many statements the installer would still run for both."""
+        return self._left(self.map) + self._left(self.creatures)
 
     def check(self) -> None:
         """The judged package, not in yet, with nothing in its way."""

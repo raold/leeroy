@@ -149,7 +149,7 @@ def plan(root: Path, out: Path, settings: Path, rest: bool) -> None:
         raise Refused([f"{out / PLAN} is there already: another plan needs another folder"])
     wanted, free = _wanted(root, out, rest)
     tools = json.loads(settings.read_text(encoding="utf-8"))["open"]
-    copies, files = out / "config", []
+    copies, files, keys = out / "config", [], set()
     shutil.rmtree(copies, ignore_errors=True)  # of a plan that was refused
     copies.mkdir(parents=True)
     for number, name in enumerate(sorted({key.file for key in wanted} | {tool["file"] for tool in tools})):
@@ -167,10 +167,11 @@ def plan(root: Path, out: Path, settings: Path, rest: bool) -> None:
         for key in after:
             if before.get(key) != after[key]:
                 print(f"{name}: {key}: {_shown(key, before.get(key, [None])[0])} -> {_shown(key, after[key][0])}")
+                keys.add(key)
         files.append(dict(name=name, copies=[old.name, new.name],
                           shas=[_sha(path.read_bytes()) for path in (old, new)]))
     pending = out / f"{PLAN}.tmp"
-    pending.write_text(json.dumps(dict(version=1, files=files), indent=1) + "\n", encoding="utf-8")
+    pending.write_text(json.dumps(dict(version=1, files=files, keys=sorted(keys)), indent=1) + "\n", encoding="utf-8")
     os.replace(pending, out / PLAN)
 
 

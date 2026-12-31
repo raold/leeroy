@@ -6,14 +6,14 @@ import json
 from pathlib import Path
 
 from release_checks.approvals import Refused
-from release_checks.sets import _git
+from release_checks.judge import git
 
 IMPORTED = ("mod-playerbots", "mod-dungeon-clear", "mod-individual-progression")  # the series that the release brings
 
 
 def _series(repo: Path, commit: str, module: str) -> dict[str, str]:
     """The module's patches in this commit in their order: each one's content, as git names it, and its file."""
-    said = _git(repo, "ls-tree", f"{commit}:patches/{module}").stdout.decode("utf-8", "replace")
+    said = git(repo, "ls-tree", f"{commit}:patches/{module}").stdout.decode("utf-8", "replace")
     rows = [line.split("\t", 1) for line in said.splitlines()]
     return {what.split()[2]: name for what, name in sorted(rows, key=lambda row: row[1]) if name.endswith(".patch")}
 

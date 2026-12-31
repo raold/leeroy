@@ -1,5 +1,5 @@
 """What was played beside the sets, each with a line of the PM's: the rounds, without whose yes no set should have
-started, and after the sets the three readings and the restart test (PM, 2026-12-31).
+started, and after the sets the three readings (PM, 2026-12-31). The restart test is in restart.py.
 
 A line names a folder and the hash of the report in it, and the report's own fields are asked, never its prose. What
 its runner leaves to the PM needs a reason behind the hash."""
@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from functools import partial
 import json
-import re
 from typing import Callable
 
 from .approvals import Need, Needs, Told, _once
@@ -23,7 +22,6 @@ GOOD = dict(corla=(GOES_ON,), rest=(MANA_HELD, SHORT_OF_MANA), clash=(NO_CLASH,)
 FOR_PM = "for the PM"  # what the runner writes behind an answer that doesn't hold for everything
 BUILT = ("revisions", "worldserver_sha256", "rows_sha256")  # what makes two runs one build's, on the same rows
 STOPPED = ("error", "paused", "shutdown_error")
-CASES = ("R1", "R2", "R3", "R4")
 JUDGED_REST, LIVE_REST = "rest settings: the judged ones", "rest settings: live's own"
 
 
@@ -67,23 +65,9 @@ def _reading(what: str, report: dict) -> Told:
     return Told(says, None, "; ".join(asks) or None)
 
 
-def _restart(source: dict, data: bytes) -> Told:
-    text = data.decode("utf-8", "replace")
-    named = set(re.findall(r"\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b", text))
-    revisions = source.get("revisions") or {}
-    if source.get("worldserver_sha256") not in named and not (revisions and set(revisions.values()) <= named):
-        return Told("", "the build it ran on: its worldserver's sha256, or each of its commits")
-    cases = [[line for line in text.splitlines() if re.search(rf"\b{case}\b", line)] for case in CASES]
-    if bad := [case for case, lines in zip(CASES, cases) if not any(re.match(rf"{case} passed\b", x) for x in lines)
-               or any(re.search(r"\bfailed\b", x) for x in lines)]:
-        return Told("", f"a line that begins with \"{bad[0]} passed\", and none that says it failed")
-    return Told("R1 to R4 passed")
-
-
 def needs(source: dict) -> Needs:
     """The lines that a release of the build with this `source` needs beside its sets."""
     found = {("rounds",): Need("the rounds before the sets", tells=partial(_report, ROUNDS, source, _rounds),
-                               file="rounds-report.json"),
-             ("restart",): Need("the restart test with bots inside", tells=partial(_restart, source))}
+                               file="rounds-report.json")}
     return found | {("reading", what): Need(f"the reading {name}", file="live-report.json", tells=partial(
         _report, LIVE, source, partial(_reading, what))) for what, name in READINGS.items()}

@@ -14,7 +14,8 @@ WORDS = 3  # with a letter in them, of a reason, at least
 # like an approval (PM, 2026-12-30).
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
 # How many words of a line name its thing, behind the first.
-NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, rows_unknown=1, merges=2, strand=2, crash=2, set_run=3)
+NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, restart_run=1, rows_unknown=1, merges=2, strand=2,
+             crash=2, set_run=3)
 
 
 class Refused(RuntimeError):

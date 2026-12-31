@@ -1,0 +1,84 @@
+"""The restart test with bots inside: its run folder, what its evidence says, and how its worlds ended.
+
+It kills a world on purpose, and a world belongs to the last run's folder before it. So the test has a folder of its own
+kind, made before its first world starts, or that world would be one of the sets' or of Strand's (PM, 2026-12-31)."""
+from __future__ import annotations
+
+from functools import partial
+from pathlib import Path
+import re
+
+from . import worlds
+from .approvals import Files, Found, Need
+
+CASES = ("R1", "R2", "R3", "R4")
+KILLED = "R3"  # the case whose world is killed
+FILE = "restart.txt"
+WHY = "the restart test with bots inside"
+UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
+def _build(source: dict, text: str) -> str | None:
+    """What the evidence lacks to name the judged build: its binary, or every commit of it."""
+    named = set(re.findall(r"\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b", text))
+    revisions = source.get("revisions") or {}
+    if source.get("worldserver_sha256") in named or revisions and set(revisions.values()) <= named:
+        return None
+    return "the build it ran on: its worldserver's sha256, or each of its commits"
+
+
+def _cases(text: str) -> str | None:
+    """A second line of a case may say something else than the first, also one that is cut off."""
+    for case in CASES:
+        lines = [line for line in text.splitlines() if re.search(rf"\b{case}\b", line)]
+        if len(lines) != 1 or not re.match(rf"{case} passed\b", lines[0]) or re.search(r"\bfailed\b", text):
+            return f"one line that names {case}, which begins with \"{case} passed\", and none that says it failed"
+    return None
+
+
+def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
+    """What stands against its worlds: only the one that was killed didn't end in order, and one came up after it."""
+    its = worlds.of(files, folder, realm)
+    said = {name[0] for line in text.splitlines() if line.startswith(f"{KILLED} ")
+            for name in worlds.OUTPUT.finditer(line)}
+    killed = [world for world in its if world.file in said]
+    if len(said) != 1 or len(killed) != 1 or not killed[0].up or killed[0].ended:
+        return (f"in its {KILLED} line the output of the one world that it killed, worldserver-<date>_<time>.out, one "
+                f"that began in the time of {folder.name}")
+    if bad := [world.file for world in its if world is not killed[0] and not (world.up and world.ended)]:
+        return f"worlds that came up and ended in order, but for the killed one: {', '.join(bad)}"
+    if not any(world.began > killed[0].began for world in its):
+        return f"a world that came up after the killed one, {killed[0].file}"
+    return None
+
+
+def _lacks(files: Files, source: dict, realm: Path, newest: Path, path: Path, data: bytes) -> str | None:
+    if path.parent.resolve() != newest.resolve():
+        return f"the newest restart test since the sets, {newest.name}"
+    text = data.decode("utf-8", "replace")
+    return _build(source, text) or _cases(text) or _worlds(files, newest, realm, text)
+
+
+def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
+    """The line of the newest restart test since the last session of the sets in `run`, and one for each before it: one
+    failure stops the release, so another try stands beside it for the PM to read. One between the stimuli and the end
+    of the sets changed the characters that they played on."""
+    kind = f"<date>_<time>-{dungeon}-restart"
+    none = f"a folder {kind} beside the sets', made after them and before its first world started"
+    found = Found([], {("restart",): Need(WHY, file=FILE, proves=lambda path, data: none)}, [])
+    try:
+        there = sorted(path for path in run.parent.iterdir()
+                       if re.fullmatch(rf"\d{{8}}_\d{{6}}-{re.escape(dungeon)}-restart", path.name))
+        last = max(worlds.stamp(session["started_at"]) for session in files.json(run / "state.json")["sessions"])
+        since, realm = [path for path in there if path.name[:15] > last], worlds.logs(report)
+        found.bad.extend(f"{path.name}: a restart test between the stimuli and the end of the sets" for path in there
+                         if report["stimuli_report"][:15] < path.name[:15] <= last)
+    except UNREAD:
+        return found  # the sets' own check says so
+    if since:
+        *before, newest = since
+        found.needs["restart",] = Need(WHY, file=FILE, proves=partial(
+            _lacks, files, report["source"], realm, newest))
+        found.needs.update({("restart_run", path.name): Need("another restart test since the sets",
+                                                              reason="what became of it") for path in before})
+    return found

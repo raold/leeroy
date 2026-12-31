@@ -49,6 +49,11 @@ def _read(files: Files, path: Path, name: str, **more) -> World:
                  bool(halting and CLOSED.search(data, halting.end())), **more)
 
 
+def stamp(started_at: float) -> str:
+    """When a session started, as the folders and the outputs are named."""
+    return datetime.fromtimestamp(int(started_at)).strftime(STAMP)
+
+
 def logs(report: dict) -> Path:
     """The realm's own, beside the layout that the run's preflight names."""
     folder = Path(report["preflight"]["layout"]).parent / "logs"

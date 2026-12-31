@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""The native release of a judged dungeon, from the sets' report to the running server.
+
+`check` does what changes nothing: it reads the report and the signed lines, rehearses, and looks at the gate. `go`
+does the whole release and takes itself back if a step fails before the new server runs, or if that server dies.
+`back` takes a release back from the notes in its folder, and `after` looks at the running server once more. Every
+end prints how each step stands.
+
+It is started from a checkout of main, never from the live one, whose own scripts it uses. The client's patches are in
+place before it starts: it looks at them three times, copies none, and its way back leaves them."""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+from release_checks import boot, gate, machine as machines, running  # noqa: E402
+from release_checks.approvals import Refused  # noqa: E402
+from release_checks.rows import Rows  # noqa: E402
+from release_checks.steps import Dead, FAILURES, Notes, Step, back, go, state  # noqa: E402
+
+
+def _part(name: str):
+    """A script beside this one, as a module."""
+    if (known := name.replace("-", "_")) in sys.modules:
+        return sys.modules[known]
+    spec = importlib.util.spec_from_file_location(known, SCRIPTS / f"{name}.py")
+    module = sys.modules[known] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+native, imported, edits, config = map(_part, ("ac-release-native", "ac-release-import", "ac-release-edits",
+                                              "ac-release-config"))
+DATABASES = ("acore_auth", "acore_characters", "acore_world", "acore_playerbots")
+FREE_GB = 10
+INSIDE_S = 900
+NOTHING = "none needed: it changes nothing"
+SQL = "modules/mod-leeroy/data/sql/"
+RECOVERY = re.compile(r"Plan: stop services; snapshot .*/(pre-release-\d{8}-\d{6}-\d+)\.db;")
+
+
+def _ended(code: int, said: str) -> str:
+    """How ac-release.sh ended, by its own words: `runs`, the new server was started; `as before`, it changed nothing or
+    took itself back; `unclear`, anything else."""
+    def line(words):
+        return re.search(rf"(?m)^{re.escape(words)}", said) is not None
+    if "attempting rollback" in said:
+        return "as before" if code == 2 and line("ok: checkout and database rolled back; old services restarted") \
+            else "unclear"
+    if code == 0 and line("ok: release complete") or code == 2 and line("FAIL: post-release health"):
+        return "runs"
+    return "as before" if code == 1 and line("  no release changes; no rollback required") else "unclear"
+
+
+class Release:
+    """The steps of one release. `machine` is this one, `out` the folder for everything that it notes and keeps."""
+    def __init__(self, machine, out: Path, args: argparse.Namespace, wait=time.sleep):
+        self.machine, self.out, self.args, self.wait = machine, Path(out), args, wait
+        self.root, self.notes, self.log = machine.root, Notes(self.out / "phases.json"), self.out / "release.log"
+        self.map_id = machine.rows["map_id"]
+
+    # what every step may need
+
+    def _script(self, name: str, *args, log: Path | None = None) -> str:
+        code, said = self.machine.script(name, *args, log=log)
+        if code:
+            raise Refused([f"{name} {' '.join(map(str, args))} ended with {code}"])
+        return said
+
+    def _rows(self) -> Rows:
+        named = self.machine.rows
+        return Rows(Path(named["installer"]), named["map"], named["creatures"], self.notes.kept("judged")["sql"],
+                    self.out / "rows")
+
+    def _stopped(self) -> None:
+        """Live's two servers and its mind are down."""
+        self._script("ac-server.sh", "stop")
+        if up := [name for name, pid in self.machine.servers().items() if pid]:
+            raise Refused([f"{', '.join(up)} still runs after the stop"])
+
+    # before anything changes
+
+    def judge(self) -> None:
+        args = self.args
+        self.client_fits()
+        yes = native.check_report(self.root, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
+        print("\n".join([*yes.rests, *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
+        report = json.loads((Path(args.run) / "report.json").read_text(encoding="utf-8"))
+        self.notes.keep("judged", dict(
+            build=args.build, core=report["source"]["revisions"]["core"], judge=report["source"]["judge"],
+            sql=report["sql"], data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
+            dungeon=args.dungeon, bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used)))
+
+    def rehearse(self) -> None:
+        judged = self.notes.kept("judged")
+        self._tested(judged["build"])
+        if (free := shutil.disk_usage(self.root).free / 2 ** 30) < FREE_GB:
+            raise Refused([f"{free:.0f} GB are free, not {FREE_GB}"])
+        record = imported.rehearse(self.root, self.out, judged["build"], judged["core"])
+        self.notes.keep("sql", self._new_sql(record))
+        config.plan(self.root, self.out, self.args.settings, judged["rest"])
+        self._rows().check()
+
+    def _tested(self, build: str) -> None:
+        for commit in self.machine.green():
+            if native.sets.git(self.root, "merge-base", "--is-ancestor", build, commit).returncode == 0:
+                print(f"tested: the whole ci run of {commit[:9]} on main, which holds the build, ended well")
+                return
+        raise Refused(["no finished green ci run on main at or after the build"])
+
+    def client(self) -> list[str]:
+        """What stands against the client's own patches. The rows' installer compares S with the rows at every `--go`, so
+        an old one would stop the release in its middle."""
+        bad = []
+        for name, file, sha, command in (map(patch.get, machines.PATCH) for patch in self.machine.patches):
+            found = hashlib.sha256(Path(file).read_bytes()).hexdigest() if Path(file).is_file() else "not there"
+            if found != sha:
+                bad.append(f"patch {name}: {file} is {found}, not {sha}; with the game closed: {command}")
+        print(f"  the client's patches: {f'{len(bad)} not as noted' if bad else 'all three are the noted ones'}")
+        return bad
+
+    def client_fits(self) -> None:
+        if bad := self.client():
+            raise Refused(bad)
+
+    def _new_sql(self, record: dict) -> dict[str, str]:
+        """The item files that the build brings, each with its hash as the server's updater notes it. A module's patch
+        that brings SQL would be applied without anybody looking at it afterwards."""
+        for module in json.loads((self.out / imported.JOURNAL).read_text(encoding="utf-8"))["modules"]:
+            for patch in module["patches"]:
+                if re.search(rb"(?m)^\+\+\+ b/\S+\.sql\s*$", base64.b64decode(patch["data"])):
+                    raise Refused([f"{module['name']}: {patch.get('name', 'a patch')} brings SQL, and no check of this "
+                                   "release looks at it"])
+
+        def files(commit):
+            rows = imported._git(self.root, "ls-tree", "-r", "-z", commit, "--", SQL).split("\0")
+            return {row.split("\t", 1)[1]: row.split()[2] for row in rows if row.endswith(".sql")}
+        old, new = files(record["live"]), files(record["build"])
+        if gone := [name for name in old if name not in new]:
+            raise Refused([f"the build has no {name}, which live has" for name in gone])
+        found = {}
+        for name, blob in new.items():
+            if old.get(name) != blob:
+                data = native.sets.git(self.root, "cat-file", "blob", blob).stdout.replace(b"\r\n", b"\n")
+                found[Path(name).name] = hashlib.sha1(data).hexdigest().upper()
+        print(f"new SQL of mod-leeroy: {', '.join(sorted(found)) or 'none'}")
+        return found
+
+    def gate(self) -> None:
+        gate.twice(self.machine, self.wait)
+        self.client_fits()
+
+    # the release
+
+    def dump(self) -> None:
+        said = self._script("ac-backup.sh", f"pre-{self.args.dungeon}")
+        named = re.findall(r"done: .*/([^/\s]+)\s*$", said)
+        folder = self.root / "db_backup" / (named[-1] if named else "")
+        bad = [name for name in DATABASES if not named or not self._whole(folder / f"{name}.sql")]
+        if bad:
+            raise Refused([f"{name}: its dump isn't whole" for name in bad])
+        self.notes.keep("dumps", str(folder))
+        print(f"  four whole dumps in {folder}")
+
+    @staticmethod
+    def _whole(path: Path) -> bool:
+        """mysqldump writes its last line only when it has written everything."""
+        if not path.is_file():
+            return False
+        with path.open("rb") as file:
+            file.seek(max(0, path.stat().st_size - 200))
+            return re.search(rb"-- Dump completed[^\n]*\s*$", file.read()) is not None
+
+    def running_now(self) -> None:
+        if down := [name for name, pid in self.machine.servers().items() if not pid]:
+            raise Refused([f"{', '.join(down)} is down already, so nobody could say that it ran before"])
+
+    def start_old(self) -> None:
+        if not all(self.machine.servers().values()):
+            self._script("ac-server.sh", "start")
+        running.up(self.machine, self.wait)
+        if down := [name for name, pid in self.machine.servers().items() if not pid]:
+            raise Refused([f"{', '.join(down)} didn't start"])
+
+    def _edits(self) -> list[Path]:
+        """The folders that hold the owner's edits, one for each time they were set aside."""
+        return sorted(self.out.glob("edits-*"))
+
+    def aside(self) -> None:
+        edits.aside(self.root, self.out / f"edits-{len(self._edits()) + 1}")
+
+    def edits_back(self) -> None:
+        if folders := [folder for folder in self._edits() if (folder / edits.RECORD).exists()]:
+            edits.back(self.root, folders[-1])
+
+    def bring(self) -> None:
+        imported.bring(self.root, self.out)
+
+    def take_back(self) -> None:
+        imported.take_back(self.root, self.out)
+
+    def dry_run(self) -> None:
+        record = imported._rehearsed(self.out)
+        said = self._script("ac-release.sh", "--native", "--dry-run", record["merge"])
+        planned = sum(map(len, record["patches"].values()))
+        if not re.search(r"(?m)^ok: dry-run complete", said) or f"apply {planned} missing module patch(es)" not in said:
+            raise Refused([f"its dry run doesn't name the {planned} patches of the rehearsal"])
+
+    def _inside(self) -> dict[int, int]:
+        """How many characters stand in a dungeon or a raid, by map. Battlegrounds are no such map."""
+        listed = self.machine.sql("WorldDatabaseInfo", "SELECT map FROM instance_template")
+        if not (maps := [str(int(map_id)) for map_id, in listed]):
+            raise ValueError("no dungeon is listed")
+        return {int(map_id): int(count) for map_id, count in self.machine.sql(
+            "CharacterDatabaseInfo", "SELECT map, COUNT(*) FROM characters WHERE online <> 0 AND map IN "
+                                     f"({', '.join(maps)}) GROUP BY map")}
+
+    def stop(self) -> None:
+        end = self.machine.now() + INSIDE_S
+        while inside := self._inside():
+            said = ", ".join(f"{count} on map {map_id}" for map_id, count in sorted(inside.items()))
+            if self.map_id not in inside and self.notes.kept("judged")["bots_inside"]:
+                print(f"  inside: {said}; signed as bots-inside")
+                break
+            if self.machine.now() >= end:
+                raise Refused([f"inside after {INSIDE_S // 60} minutes: {said}"])
+            self.wait(30)
+        print("The gate, right before the stop:")
+        if found := gate.look(self.machine):
+            raise Refused([f"gate: {why}" for why in found])
+        shutil.copyfile(self.machine.binaries / "Errors.log", self.out / "errors-before.log")
+        self._stopped()
+
+    def configs(self) -> None:
+        config.write(self.root, self.out)
+
+    def configs_back(self) -> None:
+        config.undo(self.root, self.out)
+
+    def rows(self) -> None:
+        self._rows().put()
+
+    def rows_back(self) -> None:
+        self._rows().take_out()
+
+    def release(self) -> None:
+        self.notes.keep("since", self.machine.now())
+        code, said = self.machine.script("ac-release.sh", "--native", imported._rehearsed(self.out)["merge"],
+                                         log=self.log)
+        how = _ended(code, said)
+        if how == "as before":
+            raise Dead([f"ac-release.sh ended with {code} and left the old server's files as they were"])
+        if how == "unclear":
+            raise Refused([f"ac-release.sh ended with {code}, and its words don't say what is in place: {self.log}"])
+
+    def _databases(self) -> str:
+        """What the way back does with the four game databases, before and after somebody has played."""
+        (account,), = self.machine.sql("CharacterDatabaseInfo",
+                                       f"SELECT account FROM characters WHERE guid = {self.machine.owner}")
+        (last,), = self.machine.sql("LoginDatabaseInfo",
+                                    f"SELECT UNIX_TIMESTAMP(last_login) FROM account WHERE id = {int(account)}")
+        played = last != "NULL" and float(last) >= self.notes.kept("since")
+        return ("the four game databases aren't restored. The dungeon's rows go out by their installer; those of the "
+                f"item files stay in acore_world, where nothing uses them. {self.notes.kept('dumps')} holds all four. "
+                + ("The owner HAS been in the game since the release began: restoring them would lose that, so it is "
+                   "the PM's decision alone" if played else
+                   "The owner hasn't been in the game since the release began"))
+
+    def release_back(self) -> None:
+        """What ac-release.sh's own way back does, but with the saved binaries in place of a second build. The mind's
+        database stays: the release brings the mind nothing, and it has written since."""
+        if held := [name for name in (".git/ac-release.lock", ".superpowers/live-build.lock")
+                    if (self.root / name).exists()]:
+            raise Refused([f"{', '.join(held)}: ac-release.sh still runs, or was killed"])
+        print(f"  {self._databases()}")
+        self._stopped()
+        said = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+        if not said.strip() or "as before" in (_ended(1, said), _ended(2, said)):
+            print("  the old modules and binaries are in place already")
+            return
+        if len(stamps := set(RECOVERY.findall(said))) != 1:
+            raise Refused([f"{self.log} doesn't name the one folder that ac-release.sh saved the old server in, so "
+                           "nobody knows what is in place"])
+        [stamp], kept = stamps, self.machine.data / "snapshots"
+        recovery, binaries = (kept / f"{stamp}-{name}" for name in ("recovery", "binaries"))
+        if not (recovery / "modules.json").is_file():
+            if binaries.exists():
+                raise Refused([f"{recovery} has no journal of the modules, and {binaries.name} is there"])
+            print("  the old modules and binaries are in place already: it ended before it had saved them")
+            return
+        for helper, *args in (("ac-release-patches.py", "rollback", recovery / "modules.json"),
+                              ("ac-release-data.py", "restore-binaries", binaries, self.machine.binaries)):
+            if args[0] == "restore-binaries" and not binaries.exists():
+                continue  # it ended before anything was built
+            done = subprocess.run([sys.executable, "-B", str(recovery / helper), *map(str, args)], capture_output=True)
+            if done.returncode:
+                why = (done.stderr.decode("utf-8", "replace").strip().splitlines() or ["no word"])[-1]
+                raise Refused([f"{helper} {args[0]}: {why.removeprefix('FAIL: ')}"])
+            print(f"  {helper} {args[0]}: done")
+
+    # on the new server
+
+    def watch(self) -> None:
+        pid = running.up(self.machine, self.wait)
+        running.stays(self.machine, pid, self.machine.now(), self.wait)
+
+    def edits_home(self) -> None:
+        """The owner's edits, and the mind on them."""
+        self.edits_back()
+        print(f"  the mind runs on the owner's edits (pid {self.machine.restart_mind()})")
+
+    def judged(self) -> running.Judged:
+        kept, record = self.notes.kept("judged"), imported._rehearsed(self.out)
+        modules, logs = self.root / "azerothcore-wotlk/modules", self.machine.binaries
+        return running.Judged(
+            since=self.notes.kept("since"), trees=record["modules"],
+            tree_of=lambda name: imported._tree(modules / name, "HEAD"),
+            keys=json.loads((self.out / config.PLAN).read_text(encoding="utf-8"))["keys"], sql=self.notes.kept("sql"),
+            rows_left=self._rows().left, key=kept["dungeon"], map_id=self.map_id,
+            boot=lambda: boot.against(self.root, kept["judge"], Path(kept["data"]), kept["dungeon"], self.map_id,
+                                      logs / "Server.log", logs / "Errors.log", self.out / "errors-before.log"),
+            health=lambda: self.machine.script("ac-health.sh"))
+
+    def look(self) -> None:
+        if found := running.look(self.machine, self.judged()) + [f"client: {why}" for why in self.client()]:
+            raise Refused(found)
+
+    def steps(self) -> list[Step]:
+        after = "nothing by itself: the PM says what follows, and `back` takes the release back"
+        return [
+            Step("report", "look at the client's patches, read the sets' report, Strand's runs and the signed lines",
+                 NOTHING, self.judge),
+            Step("rehearsal", "rehearse the import in a clone, plan the configs on copies, ask for the rows' dry runs",
+                 NOTHING, self.rehearse),
+            Step("gate", "look twice, five minutes apart: the owner is out of the game and the machine is free",
+                 NOTHING, self.gate),
+            Step("dumps", "dump the four game databases; ac-backup.sh deletes all but its newest five sets",
+                 "none needed: the dumps stay", self.dump),
+            Step("old server", "note that live's servers and its mind run", "start them, if they are down",
+                 self.running_now, self.start_old),
+            Step("edits", "set the owner's edits aside", "write them back from the copies", self.aside,
+                 self.edits_back),
+            Step("import", "put the build's native folders onto the release branch", "git revert", self.bring,
+                 self.take_back),
+            Step("dry run", "ac-release.sh --native --dry-run", NOTHING, self.dry_run),
+            Step("stop", "wait until nobody stands in a dungeon, look at the gate, stop the servers and the mind",
+                 "they start last, on everything that was there before", self.stop),
+            Step("configs", "write the planned configs", "the files from before", self.configs, self.configs_back),
+            Step("rows", "put the dungeon's rows in", 
+                 "the installer's own way back for the creatures; the client's patches stay as they are", self.rows,
+                 self.rows_back),
+            Step("release", "ac-release.sh --native: patch, build, start",
+                 "stop, then the modules and the binaries from before", self.release, self.release_back,
+                 new_server=True),
+            Step("server", "watch the new server for 15 minutes", NOTHING, self.watch, new_server=True),
+            Step("edits home", "write the owner's edits back and restart the mind on them", "set them aside again",
+                 self.edits_home, self.aside, new_server=True),
+            Step("look", "compare the running server with the judged one", after, self.look, new_server=True)]
+
+
+class Lock:
+    """One run at a time. The database's own lock ends with the process, however that ends."""
+    def __init__(self, machine):
+        self.path = machine.data / "ac-release-judged.lock"
+
+    def __enter__(self):
+        self.db = sqlite3.connect(self.path, timeout=0, isolation_level=None)
+        try:
+            self.db.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            self.db.close()
+            raise Refused(["another run of this script holds the release"]) from error
+
+    def __exit__(self, *_):
+        self.db.close()
+
+
+def _run(command: str, release: Release) -> None:
+    steps, notes = release.steps(), release.notes
+    if command == "after":
+        return release.look()
+    if command == "back":
+        if any(release.machine.servers().values()) and (found := gate.look(release.machine)):
+            raise Refused([f"gate: {why}" for why in found])
+        return back(steps, notes)
+    go(steps[:3] if command == "check" else steps, notes)
+    if command == "go":
+        print("Done. Still to do by hand: the mind's own release")
+
+
+def main(argv: list[str], wait=time.sleep) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, about in (("check", "read, rehearse, look at the gate; changes nothing on live"), ("go", "the release"),
+                        ("back", "take a release back"), ("after", "look at the running server once more")):
+        command = commands.add_parser(name, help=about)
+        for argument, kind, what in (("settings", Path, "this machine's settings file"),
+                                     ("out", Path, "the release's own folder below the mind's snapshots")):
+            command.add_argument(f"--{argument}", required=True, type=kind, help=what)
+        if name in ("check", "go"):
+            for argument, kind, what in (
+                    ("run", Path, "the sets' folder"), ("sha", str, "its report's sha256"),
+                    ("strand", Path, "the folder of Strand's runs"), ("approvals", Path, "the PM's signed lines"),
+                    ("build", str, "the judged build's commit"), ("dungeon", str, "its key, brc for Blackrock")):
+                command.add_argument(f"--{argument}", required=True, type=kind, help=what)
+        if name in ("go", "back"):
+            command.add_argument("--go", action="store_true", required=True, help="nothing starts without it")
+    args = parser.parse_args(argv)
+    release = None
+    try:
+        release = Release(machines.read(args.settings), args.out, args, wait)
+        if not release.out.resolve().is_relative_to((release.machine.data / "snapshots").resolve()):
+            raise Refused([f"{release.out} isn't below the mind's snapshots, and it holds copies of configs"])
+        if SCRIPTS.is_relative_to(release.root.resolve() / "scripts"):
+            raise Refused(["it was started in the live checkout, which changes under it"])
+        with Lock(release.machine):
+            try:
+                _run(args.command, release)
+            finally:
+                state(release.steps(), release.notes)
+    except FAILURES as error:
+        for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
+            print(f"REFUSED: {reason}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # a script's odd character must not end a release
+    raise SystemExit(main(sys.argv[1:]))

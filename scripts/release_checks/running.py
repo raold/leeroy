@@ -18,6 +18,7 @@ UP_S, EACH_S = 600, 10
 STAYS_S, LOOK_S, MORE_S = 900, 30, 300
 READY = re.compile(r"WORLD: World Initialized In \d+ Minutes")
 FALLS_BACK = re.compile(r"> Config: (?:Missing property (\S+) in config file|Bad value defined for name '([^']+)')")
+HEALTH = re.compile(r"(?:ok  |FAIL|note) \S")  # how each line of the health check begins
 UNREADABLE = (OSError, ValueError, LookupError, TypeError, sqlite3.Error, subprocess.SubprocessError)
 
 
@@ -90,7 +91,10 @@ def _config(machine, judged: Judged) -> list[str]:
     if not READY.search(log := _log(machine)):
         return ["Server.log has no \"World Initialized\", so it can't show a key that fell back"]
     fell = {name for both in FALLS_BACK.findall(log) for name in both if name}
-    return [f"{key} fell back to its default" for key in judged.keys if key in fell]
+    cut = [line for line in log.splitlines()
+           if "> Config:" in line and not FALLS_BACK.search(line) and "Found config value" not in line]
+    return [f"{key} fell back to its default" for key in judged.keys if key in fell] + [
+        f"what it says of a key can't be read: {line}" for line in cut]
 
 
 def _sql(machine, judged: Judged) -> list[str]:
@@ -116,8 +120,9 @@ def _listed(machine, judged: Judged) -> list[str]:
 
 def _health(machine, judged: Judged) -> list[str]:
     ended, said = judged.health()
-    fails = [line for line in said.splitlines() if line.startswith("FAIL")]
-    if not re.search(r"(?m)^ok\b", said) or ended != bool(fails):
+    lines = [line for line in said.splitlines() if line.strip()]
+    fails = [line for line in lines if line.startswith("FAIL")]
+    if not all(map(HEALTH.match, lines)) or not re.search(r"(?m)^ok\b", said) or ended != bool(fails):
         return [f"ac-health.sh ended with {ended} and is no whole look"]
     return [line for line in fails if not any(re.search(known, line) for known in machine.health)]
 

@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True  # it is started in the live checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_checks import approvals, beside, judge, numbers, sets, strand, worlds  # noqa: E402
+from release_checks import approvals, beside, judge, numbers, restart, sets, strand, worlds  # noqa: E402
 from release_checks.approvals import Refused  # noqa: E402
 
 
@@ -46,9 +46,10 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
         raise Refused(["report.json holds no report"])
     mine = sets.check(files, Path(repo), run, report, build, dungeon)
     test = _strand(files, Path(repo), [run.parent, Path(runs)], report, build)
-    more = beside.needs(report["source"] if isinstance(report.get("source"), dict) else {})
+    after = restart.check(files, run, report, dungeon)
+    more = after.needs | beside.needs(report["source"] if isinstance(report.get("source"), dict) else {})
     used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs | more, signed, build, digest)
-    if bad := mine.bad + test.bad + wrong:
+    if bad := mine.bad + test.bad + after.bad + wrong:
         raise Refused(bad)
     files.unchanged()
     return Yes(used, [*mine.rests, *test.rests, f"approvals {files.sha(signed)}"],

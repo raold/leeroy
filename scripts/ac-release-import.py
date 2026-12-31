@@ -99,8 +99,8 @@ def _bases(root: Path, build: str, core: str) -> list[str]:
     pins = _git(root, "show", f"{build}:{VERIFY}")
     for module in numbers.IMPORTED:
         name = PIN.format(module.removeprefix("mod-").replace("-", "_").upper())
-        found = set(re.findall(rf"^\s*{name}: ([0-9a-f]{{40}})\s*$", pins, re.M))
-        if len(found) != 1:
+        found = set(re.findall(rf"^[ \t]*{name}:[ \t]*(.*?)[ \t\r]*$", pins, re.M))
+        if len(found) != 1 or not all(map(COMMIT.fullmatch, found)):
             bad.append(f"the build names no base for {module} in {VERIFY}")
             continue
         repo = checkout / "modules" / module

@@ -50,8 +50,14 @@ def again():
     paths, layers = sets._paths(layout, table)
     if ids.fingerprints(paths + layers) != state["sql"]:
         raise ValueError("the rows' files are not those that the sets were played on")
+    named = []
+    if shown := report.get("shown_by"):  # the runs that showed the judge that a counter counts
+        lines, now = table.shown_by([run.parent / of["folder"] for of in shown], source)
+        if json.loads(json.dumps(now)) != shown:
+            raise ValueError("the runs in shown_by don't show what the report says")
+        named = [lines]
     said = sets.judge(layout, table, run, copy.deepcopy(state), ids.load_ids(paths, layers=layers),
-                      dict(void_error=None))
+                      dict(void_error=None), *named)
     return [[gate["name"], gate["verdict"]] for gate in said["gates"]]
 def rows(folder):
     of = read(folder)
@@ -59,6 +65,7 @@ def rows(folder):
 folders = [run, *sorted(run.parent.glob(f"*-{key}-stim-*"))]
 print(json.dumps(dict(voids={folder.name: ask(sets.voids, folder) for folder in folders}, last=ask(last),
                       unplayed=ask(unplayed), again=ask(again), rows=ask(rows, run),
+                      shown=ask(lambda: sets.shown_text(report) if report.get("shown_by") else []),
                       stimuli_rows=ask(rows, run.parent / str(report["stimuli_report"])),
                       merges=ask(basis.merges, source["revisions"]["source"], source["judge"]),
                       attempts=ask(sets.attempts, layout, table, run, source),
@@ -434,6 +441,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, sessions: list[Sess
     named = Found(bad, needs | {("guard",): worlds.watch([*watched, *own])}, [
         f"{dungeon}: build {build}, judged by {judge}, overlay {report['overlay']}, mode {report['mode']}",
         f"sets {run.name} {files.sha(run / 'report.json')} passed",
+        *map(_text, said["shown"].get("said") or []),
         *(f"world ended {_text(end['when'])} at {end['at']}: {_text(end['reason'])}"
           for end in report.get("world_ended", [])),
         *(f"held {void.get('set')} {void.get('seed')} {void['plan']}: {_text(void.get('void'))}"
