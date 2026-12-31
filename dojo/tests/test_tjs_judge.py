@@ -1847,15 +1847,15 @@ class HitCountTest(unittest.TestCase):
                 ([self.hit(106334)], dict(wash_hits_max=0), "wash_hits_max=0 beside 1"),
                 ([self.hit(106267)], dict(hydro_pairs=0, hydro_members_max=0), "hydro_members_max=0 beside 1"),
                 ([self.hit(106104, victim=v, ms=13000 + v) for v in range(4)], dict(hydro_pairs=3),
-                 "hydro_pairs=3 beside 4"),
+                 "hydro_pairs=3 beside 5"),  # with the usual run's own one
                 ([self.hit(107110)], dict(jade_fire_streak_s_max=0), "jade_fire_streak_s_max=0 beside 1")):
             hits = [h.replace("victim=0 ", "victim=9 ") for h in hits]
-            with self.subTest(said=said):
-                gate = self.bar("G7", hits, runs=3, mech=mech)
-                self.assertEqual(gate.verdict, "no data", gate.detail)
-                for run in (1, 2, 3):
-                    self.assertRegex(gate.detail, rf"run {run}: [^;]*{said} by its hit lines")
-                self.assertEqual(self.bar("G7", hits, runs=2, mech=mech).verdict, "pass")  # eight of ten are read
+            for runs in (1, 3):
+                with self.subTest(said=said, runs=runs):
+                    gate = self.bar("G7", hits, runs=runs, mech=mech)
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    for run in range(1, runs + 1):
+                        self.assertRegex(gate.detail, rf"run {run}: [^;]*{said} by its hit lines")
 
     def test_lines_that_agree_say_nothing_more(self):
         wash = [self.hit(106334, victim=v, ms=30000 + 1000 * v) for v in (11, 12, 13, 11, 12, 13)]

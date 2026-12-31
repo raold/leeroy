@@ -956,7 +956,8 @@ class SurgeTest(unittest.TestCase):
 
     def test_only_g7_reads_it(self):
         for mech in ({}, {"surge_all": 0}):
-            with_it, without = (gates(mixed({"mech": mech, "extra": extra}, 1)) for extra in ((surge(),), ()))
+            with_it, without = (gates(mixed({"mech": mech, "extra": extra, "boss_deaths": {"ozumat": 1}}, 1))
+                                for extra in ((surge(),), ()))
             with self.subTest(mech=mech):
                 self.assertEqual({k for k in with_it if with_it[k] != without[k]}, {"G7"})
 
