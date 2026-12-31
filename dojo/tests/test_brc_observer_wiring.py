@@ -545,7 +545,28 @@ class BrcObserverWiringTest(unittest.TestCase):
                       "locked = S::NoSpotReadsLocked(start.kind, wardens, obsidius->IsAlive()); "
                       'Fail("no_stage_spot"); return; }', stage)
         self.assertLess(stage.index("LoadWardens(map);"), stage.index("LivingWardens("))
-        self.assertNotIn("IsImmuneToPC", stage)  # from the entrance he always reads as immune
+        self.assertNotIn("IsImmuneToPC", stage)  # in the tick that loads him he always reads as immune
+
+    def test_obsidius_is_read_only_once_his_own_second_is_over(self):
+        """Time alone let a stalled world read him before he had freed himself, which fails G8 for the build."""
+        staged = words(method_body(STIMULUS, "Staged"))
+        self.assertIn("if (FixtureLost(player, map)) return; if (!stagedWait.Over(phaseMs)) return; ", staged)
+        self.assertLess(staged.index("stagedWait.Over("), staged.index("BossCreature("))
+        self.assertIn("void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; "
+                      "stagedWait = {}; }", words(STIMULUS))  # S1 stands there twice
+        self.assertEqual(STIMULUS.count("stagedWait"), 3)
+        # the numbers the native tests pin, and no second set of them here
+        self.assertNotRegex(STIMULUS, r"constexpr uint32 (SettleMs|AppearMs)\b")
+        self.assertIn("bool const settled = back && alive && phaseMs >= backMs + S::AppearMs;",
+                      words(method_body(STIMULUS, "Return")))
+        self.assertIn("phaseMs < S::AppearMs", method_body(STIMULUS, "PuppyHome"))
+
+    def test_the_wait_s_second_is_the_one_obsidius_takes(self):
+        script = (REPO / "modules/mod-leeroy/src/Dungeons/BlackrockCaverns/Obsidius.cpp").read_text(encoding="utf-8")
+        appear = script[script.index("void OnAppear() override"):script.index("void FreeIfUnlocked()")]
+        self.assertRegex(appear, r"ai->FreeIfUnlocked\(\);\s+\}, 1s\);")
+        self.assertIn("inline constexpr uint32_t ObsidiusFreesMs = 1000;",
+                      (LIB / "DojoBrcStim.h").read_text(encoding="utf-8"))
 
     def test_a_dead_fixture_is_read_by_its_killer_before_the_boss_is_asked(self):
         """A dead fixture gets no answer from a boss or a puppy, which wrote a failing line for a fault of the setup."""
