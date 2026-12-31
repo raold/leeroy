@@ -168,7 +168,7 @@ FROM_SLABHIDE = frozenset((43214, 43159, 43242, 43357, 42188, 42189, 42333, 4235
 BEFORE_SLABHIDE = 5
 # What a run that ended before her intro may have written.
 EARLY_LINES = re.compile(
-    r"(?:^|\s)(?:dojo_sc_open instance=\d+|dojo_sc_mech instance=\d+ .*|"
+    r"(?:^|\s)(?:dojo_sc_open instance=\d+|dojo_sc_mech instance=\d+ .*\bazil_followers_max=na(?: .*)?|"
     r"sc_encounter boss=corborus event=\w+ ms=\d+ alive=\d+ deaths=\d+|"
     r"dojo_sc_fight boss=corborus pull=\d+ result=\w+ ms=\d+ tank_loss_pct_s=[\d.]+|"
     r"dojo_sc_loot boss=corborus items=[\d,]* credit=\d+|"

@@ -27,10 +27,8 @@ LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 def strings(source, first):
     """A native source's strings, and in place of the first part of the names that its Start("tag" writes the names."""
     tags = re.findall(r'\bStart\("(\w+)"', source)
-    out = []
-    for text in LITERAL.findall(source):
-        out += [first + tag for tag in tags] if text == first and tags else [text]
-    return out
+    own = re.sub(rf'(\bStart\([^)]*\)\s*{{[^}}]*)"{first}"', r"\1", source) if tags else source
+    return LITERAL.findall(own) + [first + tag for tag in tags if own != source]
 
 
 def names(prefix, judge):
