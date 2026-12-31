@@ -1826,8 +1826,11 @@ What the stimuli build on:
   Once he was read with `attackable` false after the wipe or the restart, G8 has failed, and every later ending writes
   the failing line (both 0) beside its failure, a timeout, an abort and a stranger's kill too. Wardens who are back
   after the restart can leave no staging spot at all: `no_stage_spot` then writes that line too if one of them lives
-  (`wardens_alive`) or he is dead. Whether he is immune isn't asked there, since the fixture still stands at the
-  entrance and he frees himself only a second after his grid is active. With no warden left it is the setup's fault.
+  (`wardens_alive`) or he is dead. Whether he is immune isn't asked there, since the same tick loads him and reads him,
+  and he frees himself only a second after he appears. With no warden left it is the setup's fault.
+  From the staging spot he is read once the fixture has stood there for 3 s, in the third world tick from then on. His
+  second runs only in his map's full passes, every third world tick, so time alone could read him still locked after a
+  stall, and G8 would fail for that.
 - **S3 quick kill.** Beside the boss, pulled by walking up or, after 3 s, by the boss's own `AttackStart`
   (`forced_pull`). The fixture kills the boss 2 s into the pull (refused past 5 s, `quick_kill_late`), in a tick that
   first puts each of the boss's `PlayerAuras` (mod-leeroy's list) on him, cast by the boss, so none can break, run out
