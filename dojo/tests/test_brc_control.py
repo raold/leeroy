@@ -284,6 +284,84 @@ class SessionTest(Played):
             with self.case(why):
                 self.nothing("skull", 97, of(change), why)
 
+    # A damaged line beside a whole one (Codex on #897): it may say what the whole one doesn't
+
+    def beside(self, tag, name, seed, *damages, why="can't be read"):
+        """Each damage in a line of its own, before and after the whole one that has `tag` in it."""
+        for n, damage in enumerate(damages):
+            for before in (True, False):
+                with self.case(tag, name, n, before):
+                    self.nothing(name, seed, lambda line: [line] if tag not in line else
+                                 [damage(line), line] if before else [line, damage(line)], why)
+
+    def test_a_damaged_line_of_rom_ogg_s_beside_a_whole_one_shows_nothing(self):
+        def bots(line):
+            return made(line, run_bots=3)
+        self.beside("dojo_brc_romogg", "skull", 97, lambda line: bots(line)[:bots(line).index(" stuck_bots")],
+                    lambda line: made(line, run_bots="3x"), lambda line: bots(line) + " run_bots=3",
+                    lambda line: line[:len("dojo_brc_rom")], lambda line: "hp=9 " + bots(line), lambda line: "x" + bots(line),
+                    lambda line: bots(line) + " and more", lambda line: re.sub(r" instance=\d+", "", bots(line)),
+                    lambda line: "dojo_brc_romogg instance=", lambda line: bots(line)[line.index("un_bots"):],
+                    lambda line: made(bots(line), instance=999))
+
+    def test_a_damaged_mech_line_beside_a_whole_one_shows_nothing(self):
+        for name, seed in (("zealots", 91), ("stall", 94), ("skull", 97)):
+            self.beside("dojo_brc_mech", name, seed, lambda line: made(line, beam_plans=3)[:line.index(" karsh_plans")],
+                        lambda line: re.sub(r" instance=\d+", "", made(line, beam_plans=3)), lambda line: "x" + line,
+                        lambda line: "dojo_brc_me", lambda line: "dojo_brc_mech instance=", why="can't be read|dojo_brc_mech: ")
+
+    def test_a_damaged_line_of_a_start_a_fight_or_its_end_shows_nothing(self):
+        """The judge's own look at a log (gates.torn), with the fields that the rounds ask of each line."""
+        self.beside("dojo_brc_stage", "zealots", 91, lambda line: line[:line.index(" from")])
+        self.beside("dojo_brc_end", "zealots", 91, lambda line: line[:line.index(" result")])
+        for line in ("brc_encounter instance=1 boss=cor", "brc_encounter instance=1 boss=corla event=eng", "dojo_brc_",
+                     "dojo_brc_end instance=1 pull=1 boss=corla", "dojo_brc_fight instance=1 boss=corla pull=1 result=wi",
+                     "0.0dojo_brc_beam instance=1 pull=1 member=2 post=1 stacks=3 left_ms=1 back_ms=2 ended=back died=0 feared=0"):
+            self.beside("dojo_brc_stage", "zealots", 91, lambda _, line=line: line)
+
+    def test_a_damaged_line_of_dungeon_clear_s_beside_a_whole_one_shows_nothing(self):
+        dc = "a line of its world's DungeonClear.log can't be read"
+        for tag in ("TESTRUN tr-tp-1 running", "TESTRUN END tr-tp-1"):
+            self.beside(tag, "zealots", 91, lambda line: line[:line.index(tag) + len(tag)], lambda line: line[:line.index(tag) + 9],
+                        lambda line: line[:line.index(tag) + len(tag) - 2], lambda line: line[:20], lambda line: line[20:],
+                        lambda line: line + line, lambda line: line, why=dc)
+        self.beside("TESTRUN tr-tp-1 running", "zealots", 91, lambda line: line.replace("instance 1", "instance 9"),
+                    lambda line: line[:line.index(" with")], why=dc)
+
+    def test_a_damaged_word_of_the_steep_pass_in_that_world_shows_nothing(self):
+        for file, stamp in (("DungeonClear.log", "2099-01-01 00:00:00 "), ("Server.log", "")):
+            for line in ("[", "[DC", "[DC]", "[DC] ", "[DC] s", "[DC] stee", "[DC] steeppass", "0.0[DC] steep pass", "[DC] st0.0"):
+                with self.case(file, line):
+                    self.realm.says[91] = lambda said: [said, stamp + line] if "TESTRUN tr-tp-1 running" in said else [said]
+                    if file == "Server.log":
+                        self.realm.says[91] = lambda said: [stamp + line, said] if "dojo_brc_stage" in said else [said]
+                    report = self.play()
+                    self.assertEqual((self.shown(report), len(self.ran())), (dict.fromkeys(TOKENS), 9))
+                    self.assertRegex(self.why(report, "stall", 94), "its world's logs tell of the steep pass")
+
+    def test_a_steep_pass_glued_to_an_older_world_s_last_line_is_this_world_s(self):
+        """A world that was killed as it wrote leaves a line without its end."""
+        early = self.clock.strftime("%Y-%m-%d %H:%M:%S", self.clock.localtime(self.clock.now - 60))
+        now = self.clock.strftime("%Y-%m-%d %H:%M:%S", self.clock.localtime(self.clock.now + 60))
+        (self.logs / "DungeonClear.log").write_text(f"{early} [DC:Ku{now} {diag.OPENED}\n", encoding="utf-8")
+        report = self.play()
+        self.assertEqual(self.shown(report), dict.fromkeys(TOKENS))
+        self.assertRegex(self.why(report, "stall", 94), "its world's logs tell of the steep pass")
+
+    def test_a_record_that_the_judge_could_not_read_or_that_is_another_run_s_shows_nothing(self):
+        report = self.play()
+        state = self.state_of(report)
+        for changed, why in ((dict(bossesKilled=None), "record: bad bossesKilled"), (dict(deaths="x"), "record: bad deaths"),
+                             (dict(instanceId=None), "record: no instance"), (dict(instanceId="1"), "record: no instance|two inst"),
+                             (dict(runId="tr-tp-9"), "record: another run's"), (dict(runId=None), "record: another run's")):
+            with self.subTest(changed):
+                first = state["runs"][0]
+                self.write(report, "state.json", state | dict(runs=[
+                    first | dict(record=first["record"] | changed), *state["runs"][1:]]))
+                again = brc_control.reread(report["out"])
+                self.assertEqual(self.shown(again), ALL_SHOWN | {"zealots": None})
+                self.assertRegex(self.why(again, "zealots", 91), why)
+
     def test_a_run_with_a_harness_fault_shows_nothing(self):
         with self.case("no record"):
             self.realm.plays["brc-corla", 91] = "norecord"
@@ -500,6 +578,29 @@ class ShownByTest(Played):
         _, [said] = self.read(self.play()["out"])
         self.assertEqual(said["nothing"], ["zealots seed 91: beam_plans reads 3", "stall seed 94: dojo_brc_mech: missing"])
         self.assertEqual(self.counters(said), dict(skull_hits=4))
+
+    def test_a_damaged_line_beside_a_whole_one_gives_nothing_either_later_or_from_a_round(self):
+        def cut(tag):
+            return lambda line: [line, line[:-9]] if line.startswith(tag) else [line]
+        with self.case("control"):
+            self.realm.says[97] = cut("dojo_brc_romogg")
+            _, [said] = self.read(self.play()["out"])
+            self.assertEqual(self.counters(said), {k: v for k, v in self.THREE.items() if k != "skull_hits"})
+            self.assertRegex("; ".join(said["nothing"]), "^skull seed 97: .*a dojo_brc_romogg line can't be read")
+        for tag in ("dojo_brc_romogg", "dojo_brc_mech", "dojo_brc_end"):
+            with self.case("rounds", tag):
+                self.realm.says[1] = cut(tag)
+                _, [said] = self.read(self.rounds(only="romogg-readings", skull_hits=9)["out"])
+                self.assertEqual([x for x in said["nothing"] if "can't be read" in x or "dojo_brc_mech: " in x], said["nothing"])
+                self.assertEqual(([x[:14] for x in said["nothing"]], said["counters"].get("skull_hits")),
+                                 (["romogg-reading"], None))
+        with self.case("a round's record"):
+            out = Path(self.rounds(skull_hits=9)["out"])
+            state = self.state_of(dict(out=out))
+            state["runs"][0]["record"]["deaths"] = None
+            self.write(dict(out=out), "state.json", state)
+            _, [said] = self.read(out)
+            self.assertEqual((said["nothing"], said["counters"].get("skull_hits")), (["corla seed 1: record: bad deaths"], None))
 
     def test_a_try_whose_own_counter_stayed_at_0_still_gives_the_others(self):
         self.realm.counts[91] = dict(zealot_unbeamed_s_max=29)
