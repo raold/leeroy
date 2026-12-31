@@ -56,18 +56,19 @@ CONTACT = re.compile(rf"\[DC:(\w+)\] (?:first contact: .*\(entry {ROMOGG}\) at "
 REGROUP = re.compile(r"\] regroup: the way to .*\(entry (\d+)\) -> the party starts again")
 SELF_RES = re.compile(r"\[DC:(\w+)\] self_res: (?:(used) |held reason=(\w+) )")
 # Those lines from their first word to their last (DcFirstContact.cpp, DcRezGuardActions.cpp, DcRezRecovery.cpp). Every
-# one of the 53,000 in the logs of Blackrock's runs up to 2026-12-31 is whole by this.
+# one of the 1.8 million in the finished runs' logs up to 2026-12-31 is whole by this; none of them is a regroup yet.
 _N = r"-?\d+(?:\.\d+)?"
 _AT = rf"\({_N},{_N},{_N}\)"
+_WHOM = r"(?:(?!\(entry )[^|])+ \(entry \d+\)"  # a name and its number, once: a whole line may stand before another's end
 WHOLE = {kind: re.compile(re.escape(kind) + rest) for kind, rest in {
-    "first contact: ": rf".+ \(entry \d+\) at {_N}yd, (?:{_N}yd|n/a) from its spawn, refs=\d+ \| party already fighting: "
+    "first contact: ": rf"{_WHOM} at {_N}yd, (?:{_N}yd|n/a) from its spawn, refs=\d+ \| party already fighting: "
                        rf"\d+ \| pull phase \d+ camp (?:set|none) stage {_N}",
-    "late joiner: ": rf".+ \(entry \d+\) engaged .+ at {_N}yd \(LOS [yn]\) \| mob {_AT} {_N}yd from spawn {_AT} \| "
+    "late joiner: ": rf"{_WHOM} engaged [^|]+ at {_N}yd \(LOS [yn]\) \| mob {_AT} {_N}yd from spawn {_AT} \| "
                      rf"nearest member \S+ {_N}yd \| tank \S+ {_AT} \| camp (?:none|{_AT} {_N}yd off) \| party "
                      r"fighting: \d+",
     "self_res: ": rf"(?:used|held reason=\w+) discs=\d+ respawn=\d+ margin=(?:{_N}|none) evading=\d+ inCombat=\d+ "
                   r"engaged=[01] latched=[01]",
-    "regroup: the way to ": r".+ \(entry \d+\) -> the party starts again at the .+ entrance, the dead at \d+% health "
+    "regroup: the way to ": rf"{_WHOM} -> the party starts again at the [^%]+ entrance, the dead at \d+% health "
                             r"and mana, wait \d+s"}.items()}
 STAMP = "%Y-%m-%d %H:%M:%S"
 TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d "
