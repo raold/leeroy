@@ -302,6 +302,7 @@ class SessionTest(Played):
                     lambda line: line[:len("dojo_brc_rom")], lambda line: "hp=9 " + bots(line), lambda line: "x" + bots(line),
                     lambda line: bots(line) + " and more", lambda line: re.sub(r" instance=\d+", "", bots(line)),
                     lambda line: "dojo_brc_romogg instance=", lambda line: bots(line)[line.index("un_bots"):],
+                    lambda line: bots(line)[line.index(" stuck_bots") - 1:],
                     lambda line: made(bots(line), instance=999))
 
     def test_a_damaged_mech_line_beside_a_whole_one_shows_nothing(self):
@@ -330,7 +331,8 @@ class SessionTest(Played):
 
     def test_a_damaged_word_of_the_steep_pass_in_that_world_shows_nothing(self):
         for file, stamp in (("DungeonClear.log", "2099-01-01 00:00:00 "), ("Server.log", "")):
-            for line in ("[", "[DC", "[DC]", "[DC] ", "[DC] s", "[DC] stee", "[DC] steeppass", "0.0[DC] steep pass", "[DC] st0.0"):
+            for line in ("[", "[DC", "[DC]", "[DC] ", "[DC] s", "[DC] stee", "[DC] steeppass", "0.0[DC] steep pass", "[DC] st0.0",
+                         "C] steeppass"):
                 with self.case(file, line):
                     self.realm.says[91] = lambda said: [said, stamp + line] if "TESTRUN tr-tp-1 running" in said else [said]
                     if file == "Server.log":
@@ -347,6 +349,18 @@ class SessionTest(Played):
         report = self.play()
         self.assertEqual(self.shown(report), dict.fromkeys(TOKENS))
         self.assertRegex(self.why(report, "stall", 94), "its world's logs tell of the steep pass")
+
+    def test_what_a_world_writes_as_it_starts_and_ends_is_no_run_s(self):
+        """Verbatim: the databases' names end like a line of ours whose name has other text behind it."""
+        pool = "DatabasePool 'dojobrc_world' opened successfully. 2 total connections running."
+        self.realm.says = {None: lambda line: [pool, line] if line.startswith("WORLD: ") else [line], 97: lambda line: [line, *(
+            "Server shutdown in 1 second(s).", "Halting process...",
+            "Closing down DatabasePool 'dojobrc_world'. Waiting for 0 queries to finish...")
+        ] if line.startswith("dojo_brc_mech") else [line]}
+        report = self.play()
+        self.assertEqual(self.shown(report), ALL_SHOWN)
+        log = (Path(report["out"]) / "s1/Server.log").read_text(encoding="utf-8")
+        self.assertEqual(log.count("dojobrc_world"), 2)
 
     def test_a_record_that_the_judge_could_not_read_or_that_is_another_run_s_shows_nothing(self):
         report = self.play()

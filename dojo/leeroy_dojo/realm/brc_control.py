@@ -128,14 +128,14 @@ def _not_held(dc, plan: str, run: str) -> list[str]:
     return why
 
 
-def _not_off(part: Control, entry: dict, counts: dict, stretch, server, dc) -> list[str]:
+def _not_off(part: Control, entry: dict, counts: dict, mine, server, dc) -> list[str]:
     """What keeps the logs from proving that this try ran with the settings off."""
     why = [f"{name} reads {'na' if counts[name] is None else counts[name]}" for name in PLANS if counts[name] != 0]
     why += _not_held(dc, entry["plan"], entry["run"])
     if any(STEEP.search(line) for lines in (dc, server) for line in lines):
         why.append("its world's logs tell of the steep pass")
     if part.boss == "romogg":
-        told = brc.romogg_lines(stretch)
+        told = brc.romogg_lines(mine)
         if not told:
             why.append("no whole dojo_brc_romogg line")
         why += dict.fromkeys(f"{name} reads {'na' if row[name] is None else row[name]}"
@@ -156,7 +156,7 @@ def read_try(part: Control, entry: dict, server, dc, errors) -> Try:
     else:
         if (value := counts.get(part.counter)) is None:
             why.append(f"its mech line has no {part.counter}")
-        why += _not_off(part, entry, counts, stretch, server, dc)
+        why += _not_off(part, entry, counts, mine, server, dc)
     t.shown["control"] = dict(counter=part.counter, value=value, why=list(dict.fromkeys(why)))
     return t
 
