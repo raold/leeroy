@@ -29,6 +29,7 @@ class Need(NamedTuple):
     why: str
     required: bool = True
     proves: Callable[[Path, bytes], str | None] | None = None
+    reasoned: bool = False
 
 
 Needs = dict[tuple[str, ...], Need]
@@ -40,10 +41,14 @@ class Found(NamedTuple):
     rests: list[str]  # the runs that were looked at, for a yes to name
 
 
+class Twice(ValueError):
+    pass
+
+
 def _once(pairs: list[tuple[str, object]]) -> dict:
     found = dict(pairs)
     if len(found) < len(pairs):
-        raise ValueError("a key is there twice")
+        raise Twice("a key is there twice")
     return found
 
 

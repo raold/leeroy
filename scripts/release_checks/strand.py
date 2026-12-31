@@ -180,7 +180,7 @@ def _build(source: dict) -> tuple[str, str, str]:
     return source["revisions"]["source"], source["revisions"]["core"], source["worldserver_sha256"]
 
 
-def check(files: Files, runs: Path, source: dict) -> Found:
+def check(files: Files, folders: list[Path], source: dict, realm: Path | None, finished) -> Found:
     """Whether Strand's test passed on the judged build, whose `source` is the one that its sets' report names. A run
     whose report can't be read is this build's, unless the records in its folder name another source commit."""
     try:
@@ -188,7 +188,7 @@ def check(files: Files, runs: Path, source: dict) -> Found:
     except (KeyError, TypeError) as error:
         return Found([f"strand: nobody knows the judged build ({type(error).__name__}: {error})"], {}, [])
     same, others, bad, needs = [], [], [], {}
-    for folder in sorted(runs.glob("*-sota-*")):
+    for folder in sorted(folders[0].glob("*-sota-*")):
         named = _built_from(files, folder)
         if named and judged[0] not in named and all(COMMIT.fullmatch(str(commit)) for commit in named):
             others.append(f"{folder.name} is another build's, {', '.join(commit[:8] for commit in sorted(named))}")

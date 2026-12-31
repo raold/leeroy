@@ -9,11 +9,12 @@ import unittest
 from unittest import mock
 
 import release_records as records
-from release_records import (CLOSED, CRASHED, ENDED, HALTED, HALTING, JudgedCase, LINES, OLDER, SETS, STIM, began, git,
-                             sha)
+from release_records import (CLOSED, CRASHED, ENDED, HALTED, HALTING, JudgedCase, LINES, OLDER, SETS, STIM, WATCHED,
+                             began, git, sha)
 
 FAILS = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=0 forced=0"
 EARLIER, LATER = "20261220_110000-brc-sets-dddddddd", "20261220_200000-brc-sets-eeeeeeee"
+AFTER = "20261220_210000-brc-stim-99999999"
 
 
 class ReportTest(JudgedCase):
@@ -39,6 +40,8 @@ class ReportTest(JudgedCase):
                             ("shutdown_error", "x"), ("settle_error", "x"), ("judge_error", "x"), ("error", None),
                             ("stopped_early", {"A": {"clears": 1}}), ("void_cap", "set A seed 17: 3 void attempts"),
                             ("rows", {}), ("rows", None), ("world_ended", None), ("attempts", None), ("overlay", None),
+                            ("logs_error", "x"), ("some_error", None), ("preflight", dict(ok=False, layout="x")),
+                            ("sessions", 3), ("sessions", True),
                             ("out", "F:\\runs\\20261220_130000-brc-sets-aaaaaaaa")):
             with self.subTest(name=name, value=value):
                 self.setUp()
@@ -49,7 +52,8 @@ class ReportTest(JudgedCase):
         """A report from before a field says nothing about it (four, 2026-12-30). `world_ended` is there only if one
         did."""
         for name in ("ok", "left", "paused", "void_error", "voids", "judged_by", "merges", "rows_unknown", "attempts",
-                     "stimuli_report", "gates", "source", "stopped", "rows", "format", "overlay", "out", "preflight"):
+                     "stimuli_report", "gates", "source", "stopped", "rows", "format", "overlay", "out", "preflight",
+                     "mode", "sessions"):
             with self.subTest(name=name):
                 self.setUp()
                 self.report[name] = ...
@@ -100,6 +104,35 @@ class ReportTest(JudgedCase):
                 self.report["gates"] = [dict(gates[0], verdict=verdict), *gates[1:]]
                 self.refused(f"gates: G1 {verdict}")
 
+    def test_the_folder_is_judged_again_and_gives_the_same_verdicts(self):
+        """One that was changed by hand has the hash that the PM read (I11)."""
+        gates = self.report["gates"]
+        for changed, words in (([dict(gate, verdict="report") for gate in gates], "gates: G1 report, .*again.* pass"),
+                               ([dict(gate, verdict="pass") for gate in gates], "gates: C6 pass, .*again.* report")):
+            with self.subTest(words=words):
+                self.setUp()
+                self.report["gates"] = changed
+                self.refused(words)
+        self.setUp()
+        runs = self.state["runs"]  # three of set A's ten without a clear, and the report says that G2 passed
+        for run in runs[:3]:
+            run["record"].update(completed=False, result="wiped", bossesKilled=4)
+        self.refused("gates: G2 pass, .*again.* fail")
+
+    def test_a_judge_that_can_t_judge_the_folder_again_refuses(self):
+        for change, words in ((lambda: (self.sql / "blackrock-caverns.sql").unlink(), "judge, again: "),
+                              (lambda: (self.sql / "blackrock-caverns.sql").write_text(
+                                  records.SQL["blackrock-caverns.sql"] + "-- another", encoding="utf-8"),
+                               "judge, again: .*rows' files"),
+                              (lambda: (self.runs / SETS / "s1" / "boot-Server.log").unlink(), "G1 pass, .*again")):
+            with self.subTest(words=words):
+                self.setUp()
+                self.refused(words, change=change)
+
+    def test_the_rows_are_those_that_the_source_was_hashed_from(self):
+        self.report["rows"] = self.state["rows"] = dict(records.ROWS, creature="2")
+        self.refused("rows: .*hash")
+
     def test_every_seed_of_every_set_was_played(self):
         """`ok` and `left` alone say so in the report (I3)."""
         runs = self.state["runs"]
@@ -115,7 +148,78 @@ class ReportTest(JudgedCase):
         self.state["source"] = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
         self.refused("state.json")
         self.setUp()
+        self.answer()
         self.refused("state.json", change=(self.runs / SETS / "state.json").unlink)
+
+    def test_the_state_says_what_the_report_says(self):
+        """A yes though it held a part of the sets, an end without a reason or a run nobody settled (I10)."""
+        runs = self.state["runs"]
+        for name, more in (("kind", dict(kind="dojo-tott-sets")), ("format", dict(format=9)), ("sql", dict(sql={})),
+                           ("overlay", dict(overlay="none")), ("mode", dict(mode="proof")),
+                           ("rows", dict(rows={"creature": "2"})), ("partial", dict(partial={"A": 1})),
+                           ("stopped_early", dict(stopped_early={"A": dict(clears=1, runs=9, needed=8)})),
+                           ("world_ended", dict(world_ended=[dict(session="s1", when="under A seed 17", at="x")])),
+                           ("settled", dict(inflight=dict(set="A", seed=17))),
+                           ("settled", dict(runs=[dict(runs[0], pending=True), *runs[1:]]))):
+            with self.subTest(name=name, more=list(more)):
+                self.setUp()
+                self.state.update(more)
+                self.refused(rf"state.json: .*\b{name}\b")
+
+    def test_a_damaged_state_is_called_by_its_name_and_the_guard_s_line_still_fits(self):
+        for text in ("{", "[]", '{"sessions": 1, "sessions": 2}', None):
+            with self.subTest(text=text):
+                self.setUp()
+                self.answer()
+                path = self.runs / SETS / "state.json"
+                state = json.loads(path.read_text(encoding="utf-8"))
+                state["sessions"][0]["started_at"] = None
+                said = self.refused("state.json: ", change=lambda: path.write_text(
+                    text or json.dumps(state), encoding="utf-8"))
+                self.assertNotRegex(said, "guard|report.json")
+
+    def test_only_this_dungeon_s_sets_folder_will_do(self):
+        """Its name says when the sets began, which other runs came before them and whose worlds are theirs."""
+        self.answer()
+        for name in ("brc-sets-aaaaaaaa", "20261220_120000-brc-stim-aaaaaaaa", "20261220_120000-tott-sets-aaaaaaaa",
+                     "20261220_120000-brc-sets-aaaaaaaa-kept"):
+            with self.subTest(name=name):
+                self.report["out"] = name
+                self.play(SETS, self.report, self.state)
+                (self.runs / SETS).rename(self.runs / name)
+                self.argv[self.argv.index("--run") + 1] = str(self.runs / name)
+                self.argv[self.argv.index("--sha") + 1] = sha(self.runs / name / "report.json")
+                code, said = self.command(self.argv)
+                (self.runs / name).rename(self.runs / SETS)
+                self.assertEqual(code, 1)
+                self.assertRegex(said, f"dungeon: brc was asked for, and {name} ")
+
+    def test_sets_that_were_judged_again_are_told_the_way_out(self):
+        """`--judge` leaves these three out, and nothing but `--resume` writes them again (I13)."""
+        self.report.update(stopped=..., preflight=..., sessions=...)
+        self.refused("--judge.*--resume")
+
+    def test_a_key_that_is_there_twice_refuses_in_every_file_that_the_judge_reads(self):
+        """Its own code takes the last of the two (C7)."""
+        def twice(path, first):
+            path.write_text(path.read_text(encoding="utf-8").replace("{", "{" + first, 1), encoding="utf-8")
+        for folder, name, first in ((STIM, "report.json", '"ok": false, '), (OLDER, "report.json", '"ok": false, '),
+                                    (OLDER, "report.json", '"gates": [{"name": "G8", "verdict": "fail"}], '),
+                                    (SETS, "guard-void.json", '"void": [{"tries": [{"plan": "tp-1"}]}], '),
+                                    (OLDER, "cleared.json", '"by": "x", '), (STIM, "progress.json", '"ok": false, '),
+                                    (EARLIER, "guard-void.json", '"void": [], ')):
+            with self.subTest(folder=folder, name=name):
+                self.setUp()
+                self.stim(OLDER)
+                (self.runs / EARLIER).mkdir()
+                path = self.runs / folder / name
+                if name != "report.json":
+                    text = dict({"guard-void.json": dict(rule="r", unreadable=[], void=[])}.get(name, {}), by="PM")
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(json.dumps(text), encoding="utf-8")
+                twice(path, first)
+                records.dated(path, began(folder))
+                self.refused(f"{folder}/{name}: .*twice")
 
 
 class CommitTest(JudgedCase):
@@ -130,6 +234,15 @@ class CommitTest(JudgedCase):
                     if wrong is ...:
                         del self.source["revisions"][name]
                     self.refused(name)
+
+    def test_a_build_without_the_hash_of_its_worldserver_refuses(self):
+        for wrong in (None, "4" * 63, ...):
+            with self.subTest(wrong=wrong):
+                self.setUp()
+                self.source["worldserver_sha256"] = wrong
+                if wrong is ...:
+                    del self.source["worldserver_sha256"]
+                self.refused("source: no hash of its worldserver")
 
     def test_the_build_is_the_one_that_was_asked_for(self):
         self.goes_on()
@@ -245,6 +358,43 @@ class HeldTest(JudgedCase):
         self.report["attempts"] = []
         self.refused(f"attempts: .*{OLDER}")
 
+    def test_held_attempts_in_the_report_need_the_guard_s_file(self):
+        self.report["voids"] = [dict(plan="tp-1", set="A", seed=17, void="game")]
+        self.refused("voids: .*guard-void.json")
+
+    def test_a_hold_that_is_noted_while_the_judge_is_asked_refuses(self):
+        """A new file as well as another one (M12)."""
+        checks = records.part("sets")
+        for before in ((), ("tp-1",)):
+            with self.subTest(before=before):
+                self.setUp()
+                if before:
+                    self.hold(SETS, *before)
+                    self.report["voids"] = [dict(plan="tp-1", set="A", seed=17, void="game")]
+
+                def ask(*args, asked=checks.ask):
+                    said = asked(*args)
+                    self.hold(SETS, "tp-1", "tp-2")
+                    return said
+                with mock.patch.object(checks, "ask", ask):
+                    self.refused("guard-void.json (changed|is there now)")
+
+    def test_a_run_that_the_report_lists_has_to_be_there(self):
+        """Lost sets, deleted or renamed, or a stimulus run with a failing line, asked for nothing (C8)."""
+        for folder in (EARLIER, OLDER):
+            for gone in (shutil.rmtree, lambda path: path.rename(path.with_name(f"aside-{path.name[-8:]}")),
+                         lambda path: path.rename(path.with_name(path.name + ".old"))):
+                with self.subTest(folder=folder):
+                    self.setUp()
+                    if folder == OLDER:
+                        self.stim(OLDER, dict(LINES, restart=[FAILS]))
+                    else:
+                        report, state = self.passed(self.source)
+                        self.play(EARLIER, dict(report, ok=False, attempts=[]), state, sessions=1, minutes=10)
+                    self.answer()
+                    self.refused(f"attempts: the report lists {folder}, and it isn't there",
+                                 change=lambda: gone(self.runs / folder))
+
     def test_every_end_of_a_world_needs_its_reason(self):
         end = dict(session="s1", when="under A seed 17", at="2026-12-20 12:30:00", log="x")
         for more in ({}, dict(hung=True), dict(reason=""), dict(reason="  ")):
@@ -268,13 +418,36 @@ class StimulusTest(JudgedCase):
         self.report["stimuli_report"] = "no dojo-brc-stim report of this build that did not abort"
         self.refused("stimuli_report")
 
-    def test_the_last_stimulus_run_has_to_have_passed(self):
-        for more in (dict(ok=False), dict(error="the world did not come up")):
-            with self.subTest(**more):
+    def test_no_stimulus_run_may_follow_the_sets(self):
+        """The build's last one decides, so a later one takes the sets their ground (gate rule F). Held or not."""
+        for held in (False, True):
+            with self.subTest(held=held):
+                self.setUp()
+                self.stim(AFTER)
+                if held:
+                    self.hold(AFTER, AFTER)
+                self.refused(f"{AFTER}: a stimulus run after the sets had begun")
+
+    def test_the_last_stimulus_run_has_to_have_passed_by_everything_that_its_report_says(self):
+        gate = dict(name="G8", verdict="no data", detail="")
+        for name, more in (("ok", dict(ok=False)), ("error", dict(error="the world did not come up")),
+                           ("logs_error", dict(logs_error="x")), ("stopped", dict(stopped=False)),
+                           ("stopped", dict(stopped=1)), ("gates", dict(gates=[])),
+                           ("gates: G8 no data", dict(gates=[gate])),
+                           ("gates: G8 report", dict(gates=[dict(gate, verdict="report")])), ("format", dict(format=9)),
+                           ("kind", dict(kind="dojo-tott-stim")), ("out", dict(out="F:/x/another")),
+                           ("rows: .*hash", dict(rows={"creature": "9"})),
+                           ("preflight", dict(preflight=dict(self.preflight, ok=False)))):
+            with self.subTest(name=name, more=str(more)):
                 self.setUp()
                 shutil.rmtree(self.runs / STIM)
                 self.stim(STIM, **more)
-                self.refused(STIM)
+                self.refused(rf"{STIM}: {name}")
+
+    def test_the_last_stimulus_run_can_be_read(self):
+        self.answer()
+        self.refused(f"{STIM}: its report can't be read",
+                     change=lambda: (self.runs / STIM / "report.json").write_text("{", encoding="utf-8"))
 
     def test_merges_that_nobody_can_tell_are_not_none(self):
         """The judge's own code says so where git can't answer, and the report then lists none."""
@@ -306,7 +479,7 @@ class StimulusTest(JudgedCase):
         path = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
         kept = path.read_text(encoding="utf-8")
         try:
-            for name in ("voids", "failing", "uncleared", "rows_unknown", "stim_report", "attempts"):
+            for name in ("voids", "failing", "uncleared", "rows_unknown", "stim_report", "attempts", "judge"):
                 with self.subTest(name=name):
                     self.setUp()
                     raises = f"\n\ndef {name}(*args, **kw):\n    raise VoidsUnread('this judge reads nothing')\n"
@@ -320,6 +493,29 @@ class StimulusTest(JudgedCase):
             git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
             path.write_text(kept, encoding="utf-8")
 
+    def test_a_judge_that_would_write_into_the_folder_refuses(self):
+        """Its judgment may keep something in the folder that this command doesn't know of."""
+        path = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
+        kept = path.read_text(encoding="utf-8")
+        try:
+            for writes in ("(out / 'x.json').write_text('x')", "os.replace(out / 'state.json', out / 'x.json')",
+                           "(out / 'x').mkdir()", "os.remove(out / 'report.json')"):
+                with self.subTest(writes=writes):
+                    self.setUp()
+                    more = f"\n\nof = judge\n\n\ndef judge(layout, table, out, *rest):\n    {writes}\n" \
+                           "    return of(layout, table, out, *rest)\n"
+                    other = self.commit(kept + more, "dojo/leeroy_dojo/realm/sets.py", title=writes)
+                    git(self.repo, "update-ref", "refs/remotes/origin/main", other)
+                    self.judged_by(other)
+                    self.approvals = [f"merges 901 {self.merged} it only adds a line"]
+                    self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
+                    self.refused("judge, again: .*may not write")
+                    self.assertEqual({p.name for p in (self.runs / SETS).iterdir()},
+                                     {"report.json", "state.json", "s1", "s2"})
+        finally:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
+            path.write_text(kept, encoding="utf-8")
+
 
 class WorldTest(JudgedCase):
     """Every world of the sets and of the build's stimuli ended in order, or the PM signs the crash with its cause."""
@@ -329,12 +525,14 @@ class WorldTest(JudgedCase):
 
     def test_a_world_of_the_sets_that_did_not_end_in_order_needs_its_line(self):
         """The report says nothing of a crash at its shutdown (I7)."""
+        no_auth = ENDED.rsplit("Closing down DatabasePool 'dojobrc_auth'", 1)[0].strip()
         for n, out in ((1, "worldserver-20261220_120100.out"), (2, "worldserver-20261220_130100.out")):
-            for end in (HALTED, CRASHED, f"{CLOSED}\n{HALTING}"):  # the last has both lines, in the other order
+            for end in (HALTED, CRASHED, f"{CLOSED}\n{HALTING}",  # both lines, in the other order
+                        no_auth, f"one said: {HALTING}\n{CLOSED}", f"{HALTING}\none said: {CLOSED}"):
                 with self.subTest(n=n, end=end[-20:]):
                     self.setUp()
                     self.ends[SETS, n] = end
-                    self.refused(rf"crash: no signed line for {out} \w{{64}} \(.*{SETS}")
+                    self.refused(rf"crash: no signed line for {out} \w{{64}} \(.*{SETS}.*outside the code that")
                     self.approvals = [self.crash(out, self.realm.logs / out)]
                     self.assertIn(out, self.goes_on())
 
@@ -370,6 +568,42 @@ class WorldTest(JudgedCase):
         self.stim(STIM, native_logs={})
         self.refused(rf"{STIM}: 2 outputs of its worlds for 0 sessions")
 
+    def test_an_older_stimulus_run_s_worlds_are_all_asked_too(self):
+        """Its kept log shows a crash though the output is gone or whole (C9)."""
+        outs = [self.realm.logs / f"worldserver-20261220_09{minute}100.out" for minute in ("0", "1")]
+        for gone in ((), outs[:1], outs):
+            with self.subTest(gone=len(gone)):
+                self.setUp()
+                self.stim(OLDER, kept=HALTED)
+                said = self.refused(rf"crash: no signed line for {OLDER}/before-restart/Server.log", change=lambda: [
+                    (self.realm.logs / path.name).unlink() for path in gone])
+                self.assertEqual(f"{OLDER}: {2 - len(gone)} outputs of its worlds for 2 sessions" in said, bool(gone))
+        self.setUp()
+        self.stim(OLDER, native_logs={})  # killed before it wrote down which logs it had kept
+        self.goes_on()
+        self.log(self.runs / OLDER / "after-restart", HALTED)
+        self.refused(rf"crash: no signed line for {OLDER}/after-restart/Server.log")
+        self.setUp()
+        self.stim(OLDER)
+        self.refused(f"{OLDER}: its before-restart/Server.log is missing",
+                     change=(self.runs / OLDER / "before-restart" / "Server.log").unlink)
+
+    def test_a_run_in_another_realm_is_looked_for_there(self):
+        """Its own report names it (C9)."""
+        there = records.Realm(self.data / "elsewhere", "claude-brc-2")
+        there.world("09:01", CRASHED)
+        there.world("09:11")
+        preflight = dict(self.preflight, layout=str(there.layout))
+        self.stim(OLDER, ends=(), preflight=preflight)
+        self.refused(rf"crash: no signed line for worldserver-20261220_090100.out \w{{64}} \(.*{OLDER}")
+
+    def test_a_run_without_a_build_in_one_of_its_records_may_be_this_one_s(self):
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        self.stim(OLDER, ends=(CRASHED, ENDED), source=other)
+        self.goes_on()
+        (self.runs / OLDER / "progress.json").write_text(json.dumps(dict(kind="dojo-brc-stim")), encoding="utf-8")
+        self.refused(f"crash: no signed line for .*{OLDER}")
+
     def test_a_stimulus_run_nobody_can_read_hides_no_crash(self):
         """Unless its folder says that it was another build's."""
         self.stim(OLDER, ends=(CRASHED, ENDED))
@@ -385,12 +619,27 @@ class WorldTest(JudgedCase):
         self.refused("crash: no signed line for worldserver-20261220_123000.out",
                      change=lambda: self.realm.world("12:30", CRASHED))
 
-    def test_a_world_that_ended_while_it_started_can_t_be_signed(self):
-        for end in (ENDED, CRASHED):
-            with self.subTest(end=end[-20:]):
-                self.setUp()
-                self.refused("worldserver-20261220_123000.out ended while it started",
-                             change=lambda end=end: self.realm.world("12:30", end, up=False))
+    def test_a_world_that_never_came_up_is_signed_like_a_crash(self):
+        """In any run of the build, in order or not: it played nothing, so it hides no result (PM, 2026-12-31)."""
+        def world(at, end):
+            return lambda: self.realm.world(at, end, up=False)
+        for at, folder in (("12:30", SETS), ("10:30", STIM), ("09:30", OLDER), ("11:30", EARLIER)):
+            for end in (ENDED, CRASHED):
+                with self.subTest(folder=folder, end=end[-20:]):
+                    self.setUp()
+                    self.stim(OLDER)
+                    self.play(EARLIER, dict(self.passed(self.source)[0], attempts=[]), self.passed(self.source)[1],
+                              sessions=1, minutes=10)
+                    out = f"worldserver-20261220_{at.replace(':', '')}00.out"
+                    self.refused(rf"crash: no signed line for {out} \w{{64}} \(.*{folder} that never came up",
+                                 change=world(at, end))
+                    self.approvals = [self.crash(out, self.realm.logs / out)]
+                    self.goes_on(change=world(at, end))
+
+    def test_an_output_that_is_older_than_its_own_start_refuses(self):
+        out = self.realm.logs / "worldserver-20261220_120100.out"
+        self.refused(f"{out.name} was last written before it began",
+                     change=lambda: records.dated(out, began(SETS)))
 
     def test_worlds_after_the_next_run_s_folder_are_none_of_this_one_s_but_for_its_own_sessions(self):
         """Sets that go on after a break run on beside later folders."""
@@ -400,6 +649,17 @@ class WorldTest(JudgedCase):
         self.setUp()
         self.ends[SETS, 2] = CRASHED
         self.refused("crash: no signed line for worldserver-20261220_130100.out", change=between)
+
+    def test_somebody_s_own_world_never_stands_for_a_session_s(self):
+        """The first output of the session's time was taken for its world, however late it began (M11)."""
+        def change():
+            (self.realm.logs / "worldserver-20261220_120100.out").unlink()
+            self.realm.world("12:30")
+        self.refused("s1: no output of its world", change=change)
+
+    def test_sets_without_any_world_refuse(self):
+        self.state["sessions"] = [dict(name="s1", started_at=began(SETS).timestamp(), booted=False, native_logs={})]
+        self.refused("sessions: none had a world")
 
     def test_logs_that_are_gone_refuse(self):
         for change, words in ((lambda: shutil.rmtree(self.realm.logs), "logs"),
@@ -440,16 +700,15 @@ class WorldTest(JudgedCase):
 
 class GuardTest(JudgedCase):
     """No file of the guard says that it held nothing or that it wasn't there. So its own `covered` has to say that it
-    watched, for each of the sets' worlds from its start to its end."""
+    watched, for each world of the sets and of their stimuli from its start to its end."""
 
     def test_its_word_is_needed(self):
         self.guard = None
         self.refused("guard: no signed line")
 
     def test_it_watched_each_world_from_its_start_to_its_end(self):
-        """They ran from 12:01 to 12:51 and from 13:01 to 13:51."""
-        def watched(start, end, names="claude-brc"):
-            return f"watched from 2026-12-20 {start} to 2026-12-20 {end}: {names}\n"
+        """The sets' ran from 12:01 to 12:51 and from 13:01 to 13:51."""
+        watched = self.watched
         for said, on in ((watched("12:01:00", "13:51:00"), True), (watched("12:01:01", "13:51:00"), False),
                          (watched("12:01:00", "13:50:59"), False),
                          (watched("12:00:00", "12:51:00") + watched("13:01:00", "14:00:00"), True),
@@ -462,24 +721,75 @@ class GuardTest(JudgedCase):
                          ("not " + watched("12:00:00", "14:00:00"), False)):
             with self.subTest(said=said):
                 self.setUp()
-                self.guard = said
+                self.guard = said and said + watched("10:00:00", "11:00:00")
                 self.assertEqual(self.answer()[0], 0 if on else 1)
                 if not on:
                     self.refused("approvals: a line lacks .*guard|approvals: a line lacks its evidence")
 
+    def watched(self, start, end, names="claude-brc"):
+        return f"watched from 2026-12-20 {start} to 2026-12-20 {end}: {names}\n"
+
+    def test_it_watched_the_stimuli_s_worlds_too(self):
+        """From 10:01 to 10:06 and from 10:11 to 10:16. Some of their bars measure time (PM, 2026-12-31)."""
+        for start, end, on in (("10:01:00", "10:16:00", True), ("10:01:01", "10:16:00", False),
+                               ("10:01:00", "10:15:59", False), ("10:11:00", "10:16:00", False)):
+            with self.subTest(start=start, end=end):
+                self.setUp()
+                self.guard = self.watched("12:00:00", "14:00:00") + self.watched(start, end)
+                self.assertEqual(self.answer()[0], 0 if on else 1)
+                if not on:
+                    self.refused("approvals: a line lacks .*claude-brc's worldserver-20261220_10")
+
+    def test_a_stimulus_run_in_another_realm_was_watched_there(self):
+        there = records.Realm(self.data / "elsewhere", "claude-brc-2")
+        there.world("10:01")
+        there.world("10:11")
+        shutil.rmtree(self.runs / STIM)
+        self.stim(STIM, ends=(), preflight=dict(self.preflight, layout=str(there.layout)))
+        report = self.runs / STIM / "report.json"
+        text = json.loads(report.read_text(encoding="utf-8"))
+        text["native_logs"] = {name: self.log(self.runs / STIM / name) for name in ("before-restart", "after-restart")}
+        report.write_text(json.dumps(text), encoding="utf-8")
+        records.dated(report, began(STIM) + timedelta(minutes=30))
+        self.refused("approvals: a line lacks .*claude-brc-2's worldserver-20261220_100100")
+        self.guard = WATCHED + self.watched("10:00:00", "11:00:00", "claude-brc-2")
+        self.goes_on()
+
+    def test_the_line_that_is_missing_names_every_world_with_its_start_and_end(self):
+        """A wrong file was told about one of them a try (M7)."""
+        spans = ("worldserver-20261220_100100.out, 2026-12-20 10:01:00 to 2026-12-20 10:06:00",
+                 "worldserver-20261220_120100.out, 2026-12-20 12:01:00 to 2026-12-20 12:51:00",
+                 "worldserver-20261220_130100.out, 2026-12-20 13:01:00 to 2026-12-20 13:51:00")
+        for guard in (None, self.watched("08:00:00", "09:00:00")):
+            with self.subTest(guard=guard):
+                self.setUp()
+                self.guard = guard
+                said = self.refused("guard")
+                for span in spans:
+                    self.assertIn(span, said)
+
+    def test_a_date_that_can_t_be_is_a_reason_beside_the_others(self):
+        self.guard = "watched from 2026-13-45 12:00:00 to 2026-12-20 14:00:00: claude-brc\n"
+        self.report["paused"] = "x"
+        self.assertRegex(self.refused("approvals: a line lacks .*date"), "paused")
+
     def test_a_world_that_is_none_of_the_sets_needs_no_watch(self):
-        """Somebody's own, hours later."""
-        self.goes_on(change=lambda: self.realm.world("20:00"))
+        """Somebody's own, hours later or after the stimuli's report was written."""
+        self.guard = self.watched("10:00:00", "10:20:00") + self.watched("12:00:00", "14:00:00")
+        self.goes_on(change=lambda: (self.realm.world("20:00"), self.realm.world("10:40")))
 
 
 class OtherRunTest(JudgedCase):
     """Sets that were lost and played again until they passed (R1, I1): every other run of the build that didn't pass
     needs its line, one before the named run and one after it."""
 
-    def other(self, folder=EARLIER, report=None, state=None, **kw):
+    def other(self, folder=EARLIER, report=None, state=None, sessions=1, **kw):
         whole, kept = self.passed(self.source)
+        said = report if isinstance(report, dict) else {}
+        both = {name: said[name] for name in ("partial", "world_ended") if name in said}
         return self.play(folder, {**whole, "attempts": [], **(report or {})} if report is not ... else None,
-                         {**kept, **(state or {})} if state is not ... else None, sessions=1, minutes=10, **kw)
+                         {**kept, **both, **(state or {})} if state is not ... else None, sessions=sessions,
+                         minutes=10, **kw)
 
     def lost(self, *names):
         return dict(ok=False, gates=[dict(g, verdict="fail" if g["name"] in names else g["verdict"])
@@ -554,6 +864,29 @@ class OtherRunTest(JudgedCase):
                 self.approvals.append(lambda out=out: f"crash {out.name} {sha(out)} the maps were unloaded twice")
                 self.goes_on()
 
+    def test_its_kept_logs_and_the_worlds_of_all_its_sessions_are_asked(self):
+        """The crash is in the kept log alone, or in a session after a later folder; or its output is gone (C9)."""
+        for passed in (True, False):
+            with self.subTest(passed=passed):
+                self.setUp()
+                self.ends[EARLIER, "s1"] = CRASHED
+                self.other(report={} if passed else self.lost("G2"))
+                self.approvals = [] if passed else [self.line(EARLIER, "G2")]
+                self.refused(rf"crash: no signed line for {EARLIER}/s1/Server.log")
+        self.setUp()
+        self.ends[LATER, 2] = CRASHED
+        self.other(LATER, sessions=2)
+        (self.runs / "20261220_203000-brc-rounds-ffffffff").mkdir()
+        self.refused(r"crash: no signed line for worldserver-20261220_210100.out")
+        self.setUp()
+        self.other()
+        self.refused(f"{EARLIER}: s1: no output of its world",
+                     change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
+
+    def test_one_whose_state_says_something_else_needs_a_line(self):
+        self.other(state=dict(partial={"A": 1}))
+        self.refused(rf"set_run: no signed line for {EARLIER} \w{{64}} none \(.*partial")
+
     def test_another_run_that_passed_needs_none_and_is_named(self):
         self.other()
         self.assertRegex(self.goes_on(), f"{EARLIER} {sha(self.runs / EARLIER / 'report.json')}")
@@ -571,6 +904,50 @@ class OtherRunTest(JudgedCase):
     def test_another_dungeon_s_sets_are_not_asked(self):
         self.other("20261220_110000-tott-sets-dddddddd", self.lost("G2"))
         self.goes_on()
+
+
+class WordsTest(JudgedCase):
+    """What the PM reads, before a signature and after it."""
+
+    def test_a_missing_line_is_written_out_with_its_last_part_in_words(self):
+        """M7."""
+        self.guard, self.ends[SETS, 1] = None, HALTED
+        self.judged_by(self.merged)
+        self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
+        self.stim(OLDER, source={k: v for k, v in self.source.items() if k not in ("judge", "rows_sha256")}, rows=None)
+        whole, state = self.passed(self.source)
+        self.play(EARLIER, dict(whole, ok=False, attempts=[]), state, sessions=1, minutes=10)
+        said = self.refused("REFUSED")
+        out, words = "worldserver-20261220_120100.out", "at least 3 words>"
+        for line in ("guard <evidence file> <its sha256>",
+                     f"crash {out} {sha(self.realm.logs / out)} <the cause, {words}",
+                     f"merges 901 {self.merged} <the reason, {words}",
+                     f"rows_unknown {OLDER} <evidence file> <its sha256>",
+                     f"set_run {EARLIER} {sha(self.runs / EARLIER / 'report.json')} none <the reason, {words}"):
+            self.assertIn(f"write: {line}", said)
+
+    def test_a_yes_names_what_a_person_decided_and_what_is_odd(self):
+        """M9."""
+        self.stim(OLDER, stimuli=[dict(name="wipe", void="its marks are missing",
+                                       observation=dict(lines=LINES["wipe"]))])
+        (self.runs / OLDER / "cleared.json").write_text(json.dumps(
+            dict(run=OLDER, reason="the log's own count", by="PM")), encoding="utf-8")
+        self.hold(SETS, "tp-1")
+        self.report["voids"] = [dict(plan="tp-1", set="A", seed=17, void="game")]
+        self.report["world_ended"] = self.state["world_ended"] = [
+            dict(session="s1", when="under A seed 17", at="2026-12-20 12:30:00", log="x", reason="read the dump")]
+
+        def earlier():
+            for name, text in (("report.20261220_140000.json", json.dumps(dict(ok=False, gates=[
+                    dict(name="G2", verdict="fail"), dict(name="G3", verdict="pass")]))),
+                               ("report.20261220_141500.json", "{")):
+                (self.runs / SETS / name).write_text(text, encoding="utf-8")
+        said = self.goes_on(change=earlier)
+        for words in (rf"stimuli {OLDER} {sha(self.runs / OLDER / 'report.json')} older",
+                      f"cleared {OLDER}: the log's own count", "world ended under A seed 17.*: read the dump",
+                      "held A 17 tp-1: game", rf"earlier report {SETS}/report.20261220_140000.json \w{{64}} .*G2 fail",
+                      rf"earlier report {SETS}/report.20261220_141500.json \w{{64}} .*can't be read"):
+            self.assertRegex(said, words)
 
 
 if __name__ == "__main__":

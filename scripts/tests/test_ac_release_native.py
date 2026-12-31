@@ -2,6 +2,9 @@
 one."""
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -87,8 +90,72 @@ class CommandTest(JudgedCase):
             self.realm.strand(hour, run, source=other)
         self.assertRegex(self.refused("strand: 0 full run"), f"another build.*{self.before[:8]}")
 
-    def test_without_the_approvals_file_it_refuses(self):
-        self.refused("approvals.txt", change=lambda: (self.data / "approvals.txt").unlink())
+    def built(self):
+        return dict(records.SOURCE, revisions=dict(records.SOURCE["revisions"], source=self.build))
+
+    def test_what_strand_s_test_needs_signed_is_asked_for(self):
+        """All of its own tests ask `strand.check`; nothing noticed when the command dropped its needs (I15)."""
+        run = self.realm.strand(4, FULL, source=self.built(), error="RA closed the connection", played=2, ok=False)
+        self.refused(f"strand: no signed line for {run.name}")
+        out = sorted(self.realm.logs.glob("worldserver-20261220_04*.out"))[-1]
+        self.approvals = [f"strand {run.name} {sha(run / 'report.json')} {out} {sha(out)}"]
+        self.assertIn(f"used: {self.approvals[0]}", self.goes_on())
+
+    def test_a_killed_runner_of_strand_s_test_is_judged_by_the_judge_s_own_code(self):
+        def quiet(seen):
+            for played in seen["rounds"]:
+                played["gate_destroyed_ms"] = [-1] * 6
+        for seen, on in ((None, True), ({"sa-normal-1": quiet}, False)):
+            with self.subTest(on=on):
+                self.setUp()
+                run = self.realm.strand(4, FULL, source=self.built(), played=1, killed=True, seen=seen)
+                out = sorted(self.realm.logs.glob("worldserver-20261220_04*.out"))[-1]
+                self.approvals = [f"strand {run.name} none {out} {sha(out)} the power went out"]
+                if on:
+                    self.assertRegex(self.goes_on(), "for: .*finished sa-normal-1")
+                else:
+                    self.refused(f"strand: {run.name}.* lost: sa-normal-1")
+
+    def test_strand_s_runs_beside_the_sets_are_read_whatever_folder_is_named(self):
+        """A lost one there wasn't seen (T3). And no run counts twice because it is in both."""
+        other = records.Realm(self.data / "elsewhere")
+        for hour, run in enumerate((PROBE, SMALL, FULL, FULL)):
+            other.strand(hour + 5, run, source=self.built())
+        self.answer()
+        self.argv[self.argv.index("--strand") + 1] = str(other.runs)
+        self.assertEqual(self.command(self.argv)[0], 0)
+        lost = self.realm.strand(9, FULL, source=self.built(), spoil={"sa-led": "behavior"})
+        code, said = self.command(self.argv)
+        self.assertEqual(code, 1)
+        self.assertRegex(said, f"strand: {lost.name} did not pass")
+        shutil.rmtree(lost)
+        for path in sorted(self.runs.glob("*-sota-*"))[1:]:  # a probe is left, and one full run in both folders
+            shutil.rmtree(path)
+        for path in sorted(other.runs.glob("*-sota-*"))[2:3]:
+            shutil.rmtree(path)
+        [last] = other.runs.glob("*_080000-sota-*")
+        shutil.copytree(last, self.runs / last.name)
+        code, said = self.command(self.argv)
+        self.assertEqual(code, 1)
+        self.assertRegex(said, f"strand: {last.name} is in two folders")
+
+    def test_without_the_approvals_file_every_reason_is_named_all_the_same(self):
+        """M8."""
+        self.report["paused"] = "x"
+        said = self.refused("approvals.txt can't be read", change=lambda: (self.data / "approvals.txt").unlink())
+        for words in ("paused", "guard: no signed line"):
+            self.assertRegex(said, words)
+
+    def test_it_leaves_no_compiled_files_beside_itself(self):
+        """It is started in the live checkout (M10)."""
+        here = self.data / "scripts"
+        shutil.copytree(ROOT / "scripts" / "release_checks", here / "release_checks",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(ROOT / "scripts" / "ac-release-native.py", here)
+        done = subprocess.run([sys.executable, "-I", str(here / "ac-release-native.py"), "report", "--help"],
+                              capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([path.name for path in here.rglob("__pycache__")], [])
 
     def test_every_part_has_to_be_named(self):
         """--dungeon too, or any dungeon's report would open this release (C6)."""

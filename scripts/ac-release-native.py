@@ -30,7 +30,7 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
     if not isinstance(report, dict):
         raise Refused(["report.json holds no report"])
     mine = sets.check(files, Path(repo), run, report, build, dungeon)
-    test = strand.check(files, Path(runs).resolve(), report.get("source"))
+    test = strand.check(files, [Path(runs).resolve()], report.get("source"), None, None)
     used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs, signed, build, digest)
     if bad := mine.bad + test.bad + wrong:
         raise Refused(bad)
