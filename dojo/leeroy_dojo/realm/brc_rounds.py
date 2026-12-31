@@ -61,7 +61,8 @@ LINES = {**brc.LINES, **{name: f"{brc.LINES.get(name, '')} {last}" for name, las
     dojo_brc_chain="cut_by", dojo_brc_beauty="runty_hit", dojo_brc_mech="karsh_plans").items()}}
 
 FOLDER = re.compile(r"-brc-(?:diag|rounds)-")  # a folder of either, by its name
-CHANGED = {"worldserver_sha256": "the worldserver", "layout_sha256": "the layout"}  # a configuration file by its name
+CHANGED = dict(worldserver_sha256="the worldserver", layout_sha256="the layout", rows_sha256="the world's rows",
+               judge="the judge's commit")  # a configuration file by its name
 TO_ASK = "to the PM"  # with seeds played again the rounds never say yes by themselves (PM, 2026-12-30)
 ROOM_PULL = re.compile(r"meant=(?:none|\d+) in=(?:none|\d+(?:,\d+)*) boss=([01]) left=(na|\d+)")  # DcRoomPull::Text
 # dungeon-clear's own lines (DcPullActions, DungeonClearRoomTrashValue, DcFirstContact); it has no record field for these

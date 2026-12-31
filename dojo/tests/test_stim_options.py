@@ -155,7 +155,6 @@ class OptionsTest(RunHarness):
         """Review of the unread lines, I1. The file is the runner's own, as a kill leaves it while the stimulus is under
         way: what that one wrote into the world's log nobody has read, and the next boot writes over it. Without
         log_tags only what a stimulus reported counts, so one that reported nothing holds nothing."""
-        source = dict(revisions={})
         for tags in (TAGS, ()):
             self.native, self.logged, left = FakeNative(), 0, {}
             command = self.native.command
@@ -166,7 +165,8 @@ class OptionsTest(RunHarness):
                     left[token] = (folder / "progress.json").read_bytes()
                 return command(text)
             self.native.command = asked
-            folder = Path(self.run_with(log_tags=tags)["out"])
+            report = self.run_with(log_tags=tags)
+            folder, source = Path(report["out"]), report["source"]
             (folder / "report.json").unlink()
             self.assertEqual(len(left), 9)
             for before, (token, kept) in enumerate(left.items()):
