@@ -141,6 +141,7 @@ struct GroupRezWay
     bool water = false;    // it ends in water, where a straight line is how one swims
     float from = 0.0f;     // the rezzer's height
     float to = 0.0f;       // the height asked for: the body's or the cast spot's
+    float floor = 0.0f;    // the ground found from there
     float end = 0.0f;      // the height the line ends at: over a gap that is the terrain under the dungeon
 };
 
