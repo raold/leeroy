@@ -369,6 +369,16 @@ class StonecoreIntroTest(unittest.TestCase):
         self.assertRegex(got.detail, "run 1: (Slabhide's intro never moved|dojo_sc_intro)")
         self.assertIn(why, got.detail)
 
+    def test_its_mech_line_has_the_last_count_too(self):
+        """Third review of #857, R3: builds before #824 lack azil_followers_max, and a line cut inside the word looks
+        the same."""
+        early = self.early()
+        mech = next(x for x in early["log"] if x.startswith("dojo_sc_mech "))
+        at = mech.index(" azil_followers_max=na")
+        for cut in (mech.replace(" azil_followers_max=na", ""), *(mech[:at + n] for n in (0, 5, 19, 20))):
+            with self.subTest(end=cut[at:]):
+                self.unread({**early, "log": [cut if x == mech else x for x in early["log"]]})
+
     def test_a_later_line_beside_a_whole_early_one_is_read_too(self):
         """Third review of #857, R1: in front of it or behind it, with a space between."""
         early = self.early()
