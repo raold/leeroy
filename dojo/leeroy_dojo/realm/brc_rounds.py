@@ -10,11 +10,12 @@ one table here (PLANS), and nothing of it can be typed but the plan's name, whic
     full              one run from the entrance to its end, seed 47: no verdict
 
   r5, the next one's, after a repair at Rom'ogg and one that keeps members from sinking through the floor, as two did
-  in Beauty's room on r4 (PM, 2026-12-31)
+  in Beauty's room on r4 and as they could in Corla's. No answer of r4 carries over (PM, 2026-12-31)
     romogg-again      from the entrance, seeds 48-52: all five. 4 or 5 wins: the sets may start; 3: the next round; 2 or
                       fewer: stop, to the PM
     romogg-more       the same start, seeds 53-57, only where those five are settled at exactly 3 wins: all five. 8 or
                       more wins of the ten: the sets may start; else to the PM
+    corla-again       as corla, seeds 77-81
     beauty-again      as beauty, seeds 72-76
     full-again        as full, seed 58
 
@@ -42,8 +43,7 @@ kind are neither the sets' nor a stimulus's, so `realm sets` never takes the run
 
 The report's first line answers whether the sets may start. "Yes" needs every round of the plan played that is due, the
 wins its table asks for, no early stop, no try that waits for a person, no crash or hang under one, and a full run that
-cleared the dungeon as a set counts it (PM, 2026-12-30): Karsh and Obsidius have no round of their own. The line ends
-with what the plan covers."""
+cleared the dungeon as a set counts it (PM, 2026-12-30): Karsh and Obsidius have no round of their own."""
 
 from __future__ import annotations
 
@@ -59,9 +59,7 @@ from .layout import LayoutError
 
 NOTICE = "These are the rounds before a build's sets, not a gate: no gate may read them."
 KIND = "dojo-brc-rounds"
-SCOPES = dict(r4="This covers the rounds only: Karsh and Obsidius have none of their own on this build.",
-              r5="This covers Rom'ogg, Beauty and one full run on this build alone: Corla's answer comes from r4 and is "
-                 "not in it, and Karsh and Obsidius have no round of their own.")
+SCOPE = "This covers the rounds only: Karsh and Obsidius have none of their own on this build."
 
 ALL, THREE = "all its seeds", "three wins or three losses"
 ENOUGH = 3  # THREE's wins or losses
@@ -110,6 +108,7 @@ PLANS = dict(r4=ROUNDS, r5=(
     AGAIN,
     Round("romogg-more", "brc", "romogg", "Rom'ogg", "Rom'ogg, five more", tuple(range(53, 58)), ALL,
           ((8, MAY_START), (0, TO_ASK)), AGAIN),
+    Round("corla-again", "brc-corla", "corla", "Corla", "Corla, again", tuple(range(77, 82)), THREE),
     Round("beauty-again", "brc-beauty", "beauty", "Beauty", "Beauty, again", tuple(range(72, 77)), THREE),
     Round("full-again", "brc", "", "The full run", "The full run", (58,), ALL)))
 FIRST_PLAN = "r4"  # of a folder from before there were two, which names none
@@ -461,7 +460,7 @@ def text(report: dict) -> str:
     """The report for a reader. Its first line says whether the sets may start."""
     first = f"May the sets start? {report['may_start']}" + (f": {'; '.join(report['because'])}" if report["because"] else "")
     beside = f" ({'; '.join(report['beside'])})" if report["beside"] else ""
-    out = [f"{first}{beside}. {SCOPES[report['plan']]}", report["notice"], "",
+    out = [f"{first}{beside}. {SCOPE}", report["notice"], "",
            *brc_diag._session_text(report, GAMES[report["plan"]].label)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
     for before in report["played_before"]:

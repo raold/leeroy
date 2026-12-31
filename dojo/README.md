@@ -3173,12 +3173,13 @@ folder (`plan` in its `state.json`; one without it is `r4`), and another one typ
 | `beauty` | `brc-beauty` | 42-46 | three wins or three losses | which of the two |
 | `full` | the entrance, to the end | 47 | one run | none |
 
-`r5`, for the next build, after two repairs (PM, 2026-12-31). Corla's answer comes from `r4`, and the first line says so:
+`r5`, for the next build, after two repairs (PM, 2026-12-31). No answer of `r4` carries over to it:
 
 | Round | Start | Seeds | Ends after | Answer |
 |---|---|---|---|---|
 | `romogg-again` | the entrance, to Rom'ogg's first pull | 48-52 | all five | 4 or 5 wins: the sets may start; 3: the next round; 2 or fewer: stop, to the PM |
 | `romogg-more` | the same | 53-57 | all five | 8 wins or more of the ten: the sets may start; else to the PM |
+| `corla-again` | `brc-corla` | 77-81 | three wins or three losses | which of the two |
 | `beauty-again` | `brc-beauty` | 72-76 | three wins or three losses | which of the two |
 | `full-again` | the entrance, to the end | 58 | one run | none |
 
@@ -3242,9 +3243,10 @@ that ended or hung under no try.
   by itself, and no ruling changes it. A script's error in it, or anything else to look at, is named in the first line
   and doesn't keep the sets from starting.
 
-`--only <round>` plays only the rounds named, all of the one plan. The answer needs all of them in one folder, so the rest is played by a
-resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and `rounds-report.json`; its
-name and kind are neither the sets' nor a stimulus's, so `realm sets` never takes the full run for one of its own.
+`--only <round>` plays only the rounds named, all of the one plan. The answer needs all of them in one folder, so the
+rest is played by a resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and
+`rounds-report.json`; its name and kind are neither the sets' nor a stimulus's, so `realm sets` never takes the full run
+for one of its own.
 
 ### Build with the harness
 
