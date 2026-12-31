@@ -7,10 +7,11 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from conftest import make_persona
-from leeroy_mind.guild.protocol import Job, JobSkip
+from leeroy_mind.guild.protocol import Job, JobSkip, StringDo, register as register_guild
 from leeroy_mind.llm.scheduler import LLMScheduler
 from leeroy_mind.personas.io import PersonaCache, save_persona
-from leeroy_mind.protocol import Ack, Group, Hello, Member
+from leeroy_mind.protocol import Ack, Group, Hello, HumanSay, Member
+from leeroy_mind.raidlead.protocol import RaidLead, register
 from leeroy_mind.raidlead.service import RaidLeadService
 from leeroy_mind.talk.raid import RaidState
 from leeroy_mind.talk.world import WorldView
@@ -42,9 +43,11 @@ class Source:
     def __init__(self):
         self.turns = []
         self.marks = []  # (turn, owed, pre_pull) as the raid lead marked each (talk/fight.py)
+        self.then = []  # what each does with the lines she said (guild/service.py), or None
 
-    def add(self, turn, *, run=None, owed=False, pre_pull=False):
+    def add(self, turn, *, run=None, owed=False, pre_pull=False, then=None):
         self.turns.append(turn)
+        self.then.append(then)
         self.marks.append((turn, owed, pre_pull))
 
 
@@ -93,12 +96,22 @@ class Bridge:
         self.sent = []
         self.wire = WireContract()
         self.acks = deque()
+        self.says = deque()  # what comes of each human_say: (ok, error), or an exception; default ok
+        self.switch = deque()  # the same for each raid_lead probe
+        self.strings = lambda cmd: "in_instance"  # native's refusal code of a string_do; "" carries it out
 
     async def send(self, cmd, *, preserve_id=False):
         cmd_id, refusal = self.wire.send(cmd, preserve_id=preserve_id)
         self.sent.append(cmd)
-        ok, error = (False, refusal) if refusal else self.acks.popleft() if self.acks else (True, "")
-        return Ack(0, cmd_id, ok, error)
+        if isinstance(cmd, StringDo) and not refusal:
+            code = self.strings(cmd)
+            return Ack(0, cmd_id, not code, code)
+        script = (self.says if isinstance(cmd, HumanSay) and self.says else
+                  self.switch if isinstance(cmd, RaidLead) and self.switch else self.acks)
+        answer = (False, refusal) if refusal else script.popleft() if script else (True, "")
+        if isinstance(answer, Exception):
+            raise answer
+        return Ack(0, cmd_id, *answer)
 
 
 def done(cmd, *, skip=()):
@@ -119,6 +132,8 @@ class Arbiter:
 
 
 def make_app(store, clock, tmp_path, *, llm=None):
+    register_guild()  # attach() does it in the app; without it the fake bridge refuses the types
+    register()
     cast = seed(store)
     world = WorldView(is_officer=lambda g: CAST.get(g, ("",) * 6)[5] == "officer")
     world.human_guid = HUMAN

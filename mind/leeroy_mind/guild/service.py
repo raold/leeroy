@@ -51,10 +51,11 @@ class GuildTurnSource:
         self._turns = deque(maxlen=capacity)
         self.managed = False
 
-    def add(self, turn, *, run=None, owed=False, pre_pull=False):
+    def add(self, turn, *, run=None, owed=False, pre_pull=False, then=None):
         """`owed`: an answer to a question of his; `pre_pull`: a line said before the pull by
-        construction (Pipeline.speak's keywords, talk/fight.py). The managed lane keeps them."""
-        marks = {k: True for k, v in (("owed", owed), ("pre_pull", pre_pull)) if v}
+        construction (Pipeline.speak's keywords, talk/fight.py). `then`: awaited with the lines that
+        went out, [] for a turn dropped as it was spoken. The managed lane keeps them."""
+        marks = {k: v for k, v in (("owed", owed), ("pre_pull", pre_pull), ("then", then)) if v}
         self._turns.append((self.app.human_guid, turn, run, marks, self.app.clock.now()))
 
     def take(self, now):
@@ -393,6 +394,7 @@ class GuildLife:
         if row is None:
             return
         owner, turn, run, marks = row
+        then = marks.pop("then", None)
         online = self.ports.human_online()
         try:
             try:
@@ -406,7 +408,9 @@ class GuildLife:
                 if self.app.clock.now() >= turn.deadline:
                     _expired(turn, marks, "lane")
                 return
-            await self.ports.speak(turn, run, **marks)
+            lines = await self.ports.speak(turn, run, **marks)
+            if then is not None:
+                await then(lines)
         finally:
             await self.ports.release_gpu("guild_speech")
 
