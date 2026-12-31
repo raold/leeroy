@@ -7,6 +7,7 @@ repository into a folder of its own: never of this checkout's copy, which may be
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import hashlib
 import io
 import json
@@ -26,7 +27,10 @@ WORDS = 4  # of a reason, at least
 # What no report holds and the PM may allow all the same, each by its id. Any other id refuses, or a typo would look like
 # an approval (PM, 2026-12-30).
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
-NAMES = dict(merges=2, rows_unknown=1, finding=1)  # how many words of a line name what it signs
+NAMES = dict(merges=2, rows_unknown=1, strand=1, finding=1)  # how many words of a line name what it signs
+HALTED = re.compile(r"^Halting process\.\.\.\s*$", re.M)  # the core's last word, at an orderly end alone
+# How the runner of Strand's test begins the error of a boot that was refused, before any world.
+NO_BOOT = ("the live realm stops SotA acceptance before a boot: ", "fg_game: ", "preflight did not pass: ")
 # Runs in the judge's own code: argv is its dojo/, the realm's data folder, the sets' folder and the table's key.
 ASK = r'''
 import json, sys
@@ -214,7 +218,7 @@ def check_report(repo, run, digest: str, strand, approvals, build: str) -> dict[
             bad += _runs(report, run, _ask_judge(repo, judge, run, kind[1]))
         except Refused as error:
             bad += error.reasons
-    wrong, needs = check_strand(repo, Path(strand), build)
+    wrong, needs, _ = check_strand(Path(strand))
     bad += wrong
     needs |= _report_needs(report) | {("finding", name): Need(what, required=False) for name, what in FINDINGS.items()}
     used, wrong = _signed(needs, Path(approvals))
@@ -223,38 +227,90 @@ def check_report(repo, run, digest: str, strand, approvals, build: str) -> dict[
     return used
 
 
-def check_strand(repo: Path, runs: Path, build: str) -> tuple[list[str], dict[tuple[str, ...], Need]]:
-    """Why Strand's registered test is no pass (sota-dojo-gate.md, D2): of the last full run's build, the probe, the 7v7
-    and the last two full runs each passed. A run that broke off is none. And what a signed line can allow."""
-    found = []
-    for folder in sorted(Path(runs).glob("*-sota-*")):
+class StrandRun(NamedTuple):
+    name: str
+    before: str  # when the next run began, as its folder says it
+    source: dict
+    size: int
+    matches: int
+    probe: bool
+    parts: tuple  # its AB baseline, no-strand control, switch-off control and led case: whether each was in it
+    passed: bool
+    lost: bool  # a match of it is over that the bots lost
+    broke: str | None  # the error that it ended on
+    booted: bool  # whether that error can be a world's
+
+
+def _strand_run(folder: Path, before: str) -> StrandRun:
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    parts = tuple(report[part] for part in ("ab_baseline", "negative", "switch_off", "led"))
+    if (report["kind"] != "dojo-sota-acceptance" or not COMMIT.fullmatch(report["source"]["revisions"]["source"])
+            or any(type(report[count]) is not int for count in ("size", "matches"))
+            or any(type(flag) is not bool for flag in (*parts, report["probe"], report["ok"], report["stopped"]))):
+        raise ValueError("no report of Strand's test")
+    said = [f"{name}: {report[name]}" for name in ("error", "shutdown_error") if name in report]
+    if not report["stopped"]:
+        said.append("its world did not stop")
+    broke = "; ".join(said) or None
+    lost = any(case["behavior_problems"] for case in report["cases"])
+    return StrandRun(folder.name, before, report["source"], report["size"], report["matches"], report["probe"], parts,
+                     report["ok"] and broke is None and not lost, lost, broke,
+                     len(said) != 1 or not str(report.get("error")).startswith(NO_BOOT))
+
+
+def _no_crash(run: StrandRun, proof: Path) -> str | None:
+    """What this evidence lacks to call the run's error plumbing. The report never says whether its world crashed, and a
+    crash is no plumbing (B14; PM, 2026-12-30). A refused boot had no world. Any other error needs the output of the
+    last world that the run started, with the core's last word."""
+    if not run.booted:
+        return None
+    worlds = sorted(path.name for path in proof.parent.glob("worldserver-*.out")
+                    if run.name[:15] <= path.name[12:27] < run.before)
+    if proof.name not in worlds[-1:]:
+        return "the output of the run's last world, worldserver-<its start>.out"
+    if not HALTED.search(proof.read_text(encoding="utf-8", errors="replace")):
+        return f"an orderly end of the world in {proof.name}, and a crash is no plumbing"
+    return None
+
+
+def check_strand(runs: Path) -> tuple[list[str], dict[tuple[str, ...], Need], str | None]:
+    """Why Strand's registered test is no pass (sota-dojo-gate.md, D2), what a signed line can allow, and the commit
+    that it ran on. The build is the last full run's: its last probe, its last 7v7 and the last two full runs each
+    passed, and so did every shorter run of the kind since then. A run of the build that ended on an error is none,
+    once a person signs that it was plumbing; but one in which the bots had lost a match by then is a lost run all the
+    same."""
+    bad, needs, found = [], {}, []
+    folders = sorted(runs.glob("*-sota-*"))
+    for folder, after in zip(folders, [*(later.name[:15] for later in folders[1:]), "9"]):
         try:
-            report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-            if "error" not in report:
-                keys = ("size", "matches", "negative", "ab_baseline", "probe", "switch_off", "led")
-                found.append((folder.name, tuple(report[key] for key in keys), report["source"], report))
-        except (OSError, ValueError, KeyError) as error:
-            return [f"strand: {folder.name} can't be read ({type(error).__name__})"], {}
+            found.append(_strand_run(folder, after))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            bad.append(f"strand: {folder.name} can't be read ({type(error).__name__})")
 
-    def passed(report):
-        return (report.get("kind") == "dojo-sota-acceptance" and report.get("ok") is True
-                and report.get("stopped") is True)
-
-    def full(shape):
-        return shape[0] == 15 and shape[1] >= 3 and shape[2:] == (True, True, False, True, True)
-    whole = [run for run in found if full(run[1])]
-    if not whole:
-        return ["strand: no full run"], {}
-    source = whole[-1][2]
-    mine = [run for run in found if run[2] == source]
-    bad = [f"strand: {name} did not pass" for name, _, its, report in whole[-2:] if its != source or not passed(report)]
-    if len(whole) < 2:
-        bad.append("strand: one full run, not two")
-    for what, wanted in (("probe", lambda s: s[4] is True),
-                         ("7v7", lambda s: s[0] == 7 and s[1] >= 1 and s[2] is True and s[5:] == (True, True))):
-        if not any(wanted(shape) and passed(report) for _, shape, _, report in mine):
-            bad.append(f"strand: no passed {what} of the last full run's build")
-    return bad, {}
+    def full(run):
+        return run.size == 15 and run.matches >= 3 and all(run.parts) and not run.probe
+    counted = [run for run in found if run.broke is None or run.lost]
+    pair = [run for run in counted if full(run)][-2:]
+    if not pair:
+        return [*bad, "strand: no full run"], needs, None
+    source = pair[-1].source
+    if any(run.source["revisions"] != source["revisions"] for run in pair):
+        bad.append("strand: the last two full runs are of two builds")
+    for run in found:
+        if run.broke is not None and run.source["revisions"] == source["revisions"]:
+            needs["strand", run.name] = Need(f"it ended on {run.broke}", proves=partial(_no_crash, run))
+    for what, size, registered, count in (
+            ("probe", lambda run: run.probe, lambda run: True, 1),
+            ("7v7", lambda run: run.size == 7 and run.matches >= 1, lambda run: all(run.parts[1:]), 1),
+            ("full run", lambda run: run.size == 15 and run.matches >= 1, full, 2)):
+        ran = [run for run in counted if size(run) and run.source["revisions"] == source["revisions"]]
+        whole = [n for n, run in enumerate(ran) if registered(run)][-count:]
+        if len(whole) < count:
+            bad.append(f"strand: {len(whole)} {what} of the last full run's build, not {count}")
+            continue
+        bad += [f"strand: {run.name} did not pass" for run in ran[whole[0]:] if not run.passed]
+        bad += [f"strand: {ran[n].name} ran under other settings" for n in whole if ran[n].source != source]
+    return bad, needs, source["revisions"]["source"]
 
 
 def check_numbers(module: str, series: list[str], missing: list[str], live: list[str]) -> list[str]:

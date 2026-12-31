@@ -144,7 +144,7 @@ class ReportTest(ReportCase):
 
     def test_strand_s_own_test_has_to_have_passed_too(self):
         shutil.rmtree(max(self.strand.iterdir()))
-        self.refused("strand: one full run")
+        self.refused("strand: 1 full run")
 
     def test_the_report_has_to_be_the_one_the_pm_read(self):
         self.refused("sha256", digest="0" * 64)
@@ -371,7 +371,7 @@ class StrandTest(unittest.TestCase):
         strand(self.runs, *reports)
         self.approvals.write_text("\n".join(signed), encoding="utf-8")
         try:
-            bad, needs = release.check_strand(None, self.runs, "a" * 40)
+            bad, needs, _ = release.check_strand(self.runs)
         except Exception as error:  # noqa: BLE001 - a report that stops the check has no reason for the reader
             self.fail(f"the check stopped: {error!r}")
         return bad + release._signed(needs, self.approvals)[1]
@@ -497,6 +497,10 @@ class StrandTest(unittest.TestCase):
         self.assertEqual(self.strand(PROBE, SMALL, FULL, lost, FULL, FULL, signed=[self.sign(3, proof)]), [])
         self.assertTrue(self.strand(PROBE, SMALL, FULL, lost, FULL, FULL))
 
+    def test_a_report_that_passed_with_a_lost_match_is_no_pass(self):
+        lost = dict(FULL, cases=[dict(name="sa-normal-2", behavior_problems=["no winner"])])
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, lost))
+
     def test_another_build_s_run_is_no_pass(self):
         other = dict(FULL, source=self.OTHER)
         self.assertTrue(self.strand(PROBE, SMALL, FULL, other))
@@ -517,14 +521,17 @@ class StrandTest(unittest.TestCase):
         damaged += [json.dumps({k: v for k, v in whole.items() if k != gone}) for gone in whole]
         damaged += [json.dumps(dict(whole, **more)) for more in (
             dict(kind="dojo-brc-sets"), dict(source={}), dict(source=dict(revisions={})), dict(cases=None),
-            dict(cases=[{}]), dict(cases=["x"]))]
+            dict(cases=[{}]), dict(cases=["x"]), dict(size="15"), dict(matches=None), dict(matches=True),
+            dict(source=dict(revisions=dict(source="a" * 40 + "-dirty"))), dict(source=dict(revisions="a" * 40)))]
+        damaged += [json.dumps(dict(whole, **{flag: 1})) for flag in (
+            "ok", "stopped", "negative", "ab_baseline", "probe", "switch_off", "led")]
         for text in damaged:
             with self.subTest(text=text[:200]):
                 self.assertRegex(" ".join(self.strand(*self.WHOLE, text)), "20261220_040000-sota-0+4 can't be read")
         both = " ".join(self.strand("{", *self.WHOLE, "{"))
         self.assertRegex(both, "20261220_000000.*20261220_050000")
         (self.runs / "20261220_050000-sota-00000005" / "report.json").unlink()
-        self.assertTrue(release.check_strand(None, self.runs, "a" * 40)[0])
+        self.assertTrue(release.check_strand(self.runs)[0])
 
 
 class NumberTest(unittest.TestCase):
