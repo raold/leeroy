@@ -795,6 +795,90 @@ class NumberTest(unittest.TestCase):
         self.assertTrue(self.check((90, 91), (95,), live=(90, 91)))
 
 
+class JournalTest(unittest.TestCase):
+    """The same rule on a real plan: the journal of ac-release-patches.py, the build's series and the one that live had
+    before the import."""
+    MODULES = ("mod-playerbots", "mod-dungeon-clear", "mod-individual-progression")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-journal-")
+        self.addCleanup(temporary.cleanup)
+        self.repo, self.path = Path(temporary.name) / "repo", Path(temporary.name) / "modules.json"
+        init(self.repo)
+        self.live = self.commit(*(f"{module}/000{n}-x.patch" for module in self.MODULES for n in (1, 2)),
+                                "mod-ollama-chat/0001-x.patch")
+        self.build = self.commit("mod-playerbots/0004-x.patch", "mod-dungeon-clear/0003-x.patch")
+        self.missing = {"mod-playerbots": ["0004-x.patch"], "mod-dungeon-clear": ["0003-x.patch"],
+                        "mod-individual-progression": [], "mod-ollama-chat": []}
+
+    def commit(self, *patches):
+        for name in patches:
+            path = self.repo / "patches" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "patches")
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def run_it(self, text=None, build=None, live=None):
+        """The exit code and what the command said."""
+        said = dict(version=1, modules=[dict(name=name, patches=[dict(name=patch) for patch in patches])
+                                        for name, patches in self.missing.items()])
+        self.path.write_text(json.dumps(said) if text is None else text, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = release.main(["numbers", "--repo", str(self.repo), "--journal", str(self.path),
+                                     "--build", build or self.build, "--live", live or self.live])
+            except SystemExit:
+                self.fail("the command has no such check")
+            except Exception as error:  # noqa: BLE001 - a stack trace is no reason
+                self.fail(f"the command stopped: {error!r}")
+        return code, out.getvalue()
+
+    def refused(self, words, *args, **kw):
+        code, said = self.run_it(*args, **kw)
+        self.assertEqual(code, 1, said)
+        self.assertRegex(said, f"REFUSED: .*{words}")
+
+    def test_later_numbers_go_in_and_are_named(self):
+        code, said = self.run_it()
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, "mod-playerbots: 1 patch goes in: 0004-x.patch")
+        self.assertRegex(said, "mod-individual-progression: nothing goes in")
+
+    def test_a_number_below_an_installed_one_refuses(self):
+        self.missing["mod-dungeon-clear"] = ["0001-x.patch", "0003-x.patch"]
+        self.refused("0001-x.patch would go in below 0002-x.patch")
+
+    def test_a_patch_that_only_live_has_refuses(self):
+        live = self.commit("mod-dungeon-clear/0009-x.patch")
+        self.refused("mod-dungeon-clear: live has 0009-x.patch", live=live)
+
+    def test_a_module_that_the_import_doesn_t_bring_gets_nothing(self):
+        self.missing["mod-ollama-chat"] = ["0002-x.patch"]
+        self.refused("mod-ollama-chat: 0002-x.patch")
+
+    def test_a_module_without_a_plan_or_a_series_refuses(self):
+        for module in self.MODULES:
+            with self.subTest(module=module):
+                kept = self.missing.pop(module)
+                self.refused(f"{module}: not in the journal")
+                self.missing[module] = kept
+        for side in ("build", "live"):
+            with self.subTest(side=side):
+                self.refused("no series in eeeeeeee", **{side: "e" * 40})
+
+    def test_a_damaged_journal_refuses_in_words(self):
+        whole = dict(version=1, modules=[dict(name=name, patches=[]) for name in self.missing])
+        for text in ("{", "[]", "null", "{}", json.dumps(dict(whole, version=2)),
+                     json.dumps(dict(whole, modules=["x"])),
+                     json.dumps(dict(whole, modules=whole["modules"] + [dict(name="mod-playerbots", patches=[])])),
+                     json.dumps(dict(whole, modules=[dict(name=name) for name in self.missing])),
+                     json.dumps(dict(whole, modules=[dict(name=name, patches=[{}]) for name in self.missing]))):
+            with self.subTest(text=text[:90]):
+                self.refused("journal", text)
+
+
 class CommandTest(ReportCase):
     def test_the_release_s_self_test_runs_this_file(self):
         """CI calls ac-release.sh alone."""
