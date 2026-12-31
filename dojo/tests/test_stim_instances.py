@@ -533,11 +533,12 @@ class ProofTest(unittest.TestCase):
             yield ("brc", count, names, dict(a=kw["set_82"], b=kw["set_80"]),
                    *(self.mech(brc_runs, "brc", brc_runs.GOOD_MECH, **{count: value}) for value in (2, 0)))
 
-    def judge(self, key, sides, named=()):
+    def judge(self, key, sides, named=(), pulls=()):
         judge = {"brc": brc.judge, "tott": tott.judge, "tjs": tjs.judge, "sc": stonecore.judge}[key]
         self.assertIn("named", inspect.signature(judge).parameters, f"{key}: its judge takes no named line")
         module = {"brc": brc_runs, "tott": tott_runs, "tjs": tjs_runs, "sc": sc_runs}[key]
         stimuli = sc_runs.clean() if key == "sc" else told(key, GOOD[key]())
+        stimuli["wipe"] = [*stimuli["wipe"], *pulls]
         more = {} if key == "brc" else dict(counts=module.COUNTS)
         more |= dict(items=sc_runs.INSTALLED) if key == "sc" else {}
         return {g.name: g for g in judge(*sides.values(), stimuli, module.BOOT, module.IDS, **more, named=named)}
@@ -561,6 +562,48 @@ class ProofTest(unittest.TestCase):
                 with self.subTest(key, count=count, said=said[:60]):
                     bars = self.judge(key, sides, [said])
                     self.assertEqual({bars[name].verdict for name in names}, {"no data"})
+
+    def test_a_line_glued_to_one_of_the_pulls_proves_nothing(self):
+        """Review of #904, I1: the runner hands the pulls to the judge among the stimulus's own lines, a first or an end
+        line that lost its newline to the line behind it too."""
+        for key, count, names, sides, line, _ in self.cases():
+            boss = {"brc": "obsidius", "tott": "ozumat", "tjs": "liu"}.get(key)
+            for before in (OPENS[key].format(7), *([end_line(key, 7, boss)] if boss else [])):
+                with self.subTest(key, count=count, before=before[:14], line=line[:12]):
+                    bars = self.judge(key, sides, pulls=[f"{before} {line}"])
+                    self.assertEqual({bars[name].verdict for name in names}, {"no data"})
+
+    def test_the_glued_lines_that_the_runner_keeps_prove_nothing(self):
+        """The two courses of that review, from the boot's log on: Blackrock's and the Throne's last end line and the
+        mech line that closes the span, and the Stonecore's first line and a hit's, which no gate asks for."""
+        for key, count, names, sides, line, _ in self.cases():
+            boss = {"brc": "obsidius", "tott": "ozumat"}.get(key)
+            if key == "tjs" or key == "sc" and "_hit " not in line:
+                continue
+            first = OPENS[key].format(7)
+            log = ([first, f"{end_line(key, 7, boss)} {line}"] if boss else
+                   [f"{first} {line}", "dojo_sc_mech instance=7"])
+            with self.subTest(key, count=count):
+                folder = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, folder)
+                (folder / "boot").mkdir()
+                (folder / "boot" / "Server.log").write_text("\n".join(log) + "\n", encoding="utf-8")
+                case = dict(name="wipe", token="t", observation=dict(lines=[], facts=dict(instance=7)))
+                kept = stim.read_instances(folder, [("boot", 0)], [case], DUNGEONS[key].instance)
+                self.assertEqual(kept, {"t": dict(pulls=log if boss else log[:1], shows=[])})
+                bars = self.judge(key, sides, pulls=stim.stimuli_of([case], kept)["wipe"])
+                self.assertEqual({bars[name].verdict for name in names}, {"no data"})
+
+    def test_a_glued_line_of_s9_doesn_t_show_azil_s_evades(self):
+        sides = {k: v for k, v in sc_runs.FloorsTest().zero("azil_evades").items() if k != "stimuli"}
+        s9, = sc_runs.clean()["azil-evade"]
+        for lines, want in (([s9], "pass"), ([OPENS["sc"].format(7) + " " + s9], "no data"), ([s9 + " x"], "no data"),
+                            ([s9, "x " + s9], "no data")):
+            with self.subTest(lines=lines):
+                gate = {g.name: g for g in stonecore.judge(*sides.values(), sc_runs.clean() | {"azil-evade": lines},
+                                                           sc_runs.BOOT, sc_runs.IDS, sc_runs.COUNTS,
+                                                           sc_runs.INSTALLED)}["C9"]
+                self.assertEqual(gate.verdict, want, gate.detail)
 
     def test_what_a_table_keeps_of_a_line_is_what_its_judge_takes(self):
         for key, count, _, _, line, nothing in self.cases():

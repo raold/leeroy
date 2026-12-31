@@ -891,6 +891,18 @@ class ShownByTest(Played):
         _, bars = self.judge(out)
         self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 2 + ["pass"] * 3)
 
+    def test_a_mech_line_glued_to_an_end_line_of_the_pulls_shows_nothing(self):
+        """Review of #904, I1: it passed G7 and C1 while the report named no line that shows them."""
+        def change(report):
+            its = report["instances"]["brc-1"]
+            its["pulls"][-1] += f" {its['shows'].pop()}"
+        out = self.sets_folder()
+        self.stimuli(change=change)
+        report, bars = self.judge(out)
+        self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 3 + ["pass"] * 2)
+        self.assertRegex(bars["G7"]["detail"], "(?s)skull_hits never.*zealots_evolved never.*mind_controlled never")
+        self.assertEqual(report.get("shown_by"), None)
+
     def test_a_stimulus_run_of_another_source_shows_nothing(self):
         """The whole source: another config is enough. Such a run gives no pass at all, and one that an earlier judgment
         kept still shows no counter."""
