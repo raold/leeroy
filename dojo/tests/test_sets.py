@@ -6070,6 +6070,19 @@ class SetsTest(unittest.TestCase):
         self.in_world.discard(55795)
         self.refused_again(report, "item_template lacks .*: 55795")
 
+    def test_the_items_are_asked_for_before_the_first_report_found_is_kept(self):
+        """Review of #735, B4: a judgment that they refuse keeps nothing, not even the stimuli it found first."""
+        self.stonecore(key="brc")  # as the fixture names its stimulus runs
+        report = self.run_sets()
+        self.assertNotIn("judged_with", self.state(report))
+        self.stim("20261222_100000", "x", source=built("abc", rows=self.rows))
+        whole, self.table = self.table, dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.rows["item_template"] = "4"
+        self.refused_again(report, "item_template has changed since the run began, and .* 55795")
+        self.table = whole
+        self.judge_again(report)
+        self.assertIn("judged_with", self.state(report))
+
     def test_a_checksum_nobody_knows_on_either_side_is_not_the_run_s(self):
         self.stonecore()
         report = self.run_sets()
@@ -6106,6 +6119,17 @@ class SetsTest(unittest.TestCase):
         self.refused_uncounted("other files than here: third.sql$")
         self.table = dataclasses.replace(self.table, counted=whole)
         self.assertTrue(self.run_sets()["ok"])
+
+    def test_a_layer_s_file_is_one_of_the_counted_ones(self):
+        """Review of #735, B15: the Stonecore has no layers, the next such table may have some."""
+        path = self.root / "data/sql/a-layer.sql"
+        path.write_text(GEO_SQL, encoding="utf-8")
+        self.stonecore(layers=("a-layer",))
+        self.assertIn("a-layer.sql", self.table.counted)
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        path.write_text(GEO_SQL + "-- staged anew\n", encoding="utf-8")
+        self.assertRegex(sets.refusal(self.layout, self.table) or "", "other files than here: a-layer.sql$")
 
     def test_no_run_is_judged_again_with_the_counts_of_other_files(self):
         self.stonecore()
@@ -6409,6 +6433,14 @@ class StonecoreTableTest(unittest.TestCase):
         self.assertEqual((t.xp_lines, t.s5_runs, t.variants, t.party), (None, True, None, None))
         self.assertIs(t.cleared, stonecore.cleared)
         self.assertIs(t.stim_gates, stonecore.stimulus_gates)
+
+    def test_it_asks_the_dojo_world_for_the_rows_no_id_tells_from_older_ones(self):
+        """Review of #735, M2. The rows of 2026-12-24 have the same ids, but not the mark on eight spells of which each
+        caster puts its own on a target. One of the eight stands for its file, and the map's two rows for the other."""
+        self.assertEqual(sets.TABLES["sc"].world_rows,
+                         (("map_dbc", (("ID", 725),)),
+                          ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
+                          ("spell_custom_attr", (("spell_id", 78859), ("attributes", 0x00400000)))))
 
     def test_its_items_are_the_loot_its_judge_reads(self):
         loot = [i for found in stonecore.LOOT.values() for i in found]
