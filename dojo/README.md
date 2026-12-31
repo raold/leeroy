@@ -1368,6 +1368,16 @@ then his lines are lost, and the run is unread. The Vortex Pinnacle's judge is s
 boss's kill is left out of his bars only if it never got to a boss behind him and dungeon-clear's record says so too,
 for the first boss as for the others. The record can be read in full, is no success, names no kill of him or of one
 behind him, and names none of them whose pull no line shows. Rule D: G10 judges the members alive at every paid kill.
+
+**A run whose party regrouped** (the PM's rule of 2026-12-24, in all five judges; `gates.after_regroups`). With
+dungeon-clear 0028 a party gives up raising its dead beside a boss and starts again at the entrance; its record holds
+when, and at which boss (`regroups`, from schema 15 on). From that second on nothing helps a bar: a kill is none of the
+needed ones and carries no median, and the clear is no clean one. A line that breaks a bar still fails it. So the bars
+are read twice, with the late kills and without them, and the worse verdict stands; what was left out is printed beside
+every bar that it changes. A kill left out was seen, so its lines aren't lost. A kill that the record doesn't time is
+late once the run regrouped. A record of schema 15 without the field leaves the run unread, and an older one could not
+regroup. Such a run is never left out as one that ended before the first boss, for a party regroups only at a boss.
+
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
