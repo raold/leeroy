@@ -94,8 +94,17 @@ made() { # made NAME DAYS_OLD [cut]: a set from before
     if [ "${3:-}" = cut ]; then printf 'INSERT INTO `t` VAL' > "$sets/$1/acore_world.sql"; fi
     touch -d "$2 days ago" "$sets/$1"
 }
-old() { (cd "$sets" && ls -1 | grep -v '^new_' | paste -sd' '); } # all but the set of this run
-new() { (cd "$sets" && ls -1 | grep -c '^new_'); }
+old() { # the names in db_backup, all but the set of this run
+    local path names=''
+    for path in "$sets"/*; do
+        case "${path##*/}" in new_*|'*') ;; *) names+=" ${path##*/}" ;; esac
+    done
+    printf '%s' "${names# }"
+}
+new() { # how many sets of this run there are
+    local paths=("$sets"/new_*)
+    if [ -e "${paths[0]}" ]; then printf '%s' "${#paths[@]}"; else printf 0; fi
+}
 
 # --- the password ---------------------------------------------------------------------------
 for secret in plain 'ha#sh' "sin'gle" 'dou"ble' 'two  spaces ' 'back\slash\\n' 'eq="ual= "' ' `$HOME` $(x) %PATH% !' '\'; do
