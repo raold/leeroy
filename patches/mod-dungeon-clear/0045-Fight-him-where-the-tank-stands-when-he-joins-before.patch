@@ -23,12 +23,12 @@ them, holding back until the tank arrived or 10s were over.
 ---
  .../DungeonClear/Action/DcPullActions.cpp     |  12 +-
  src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   8 ++
- .../Dungeon/DungeonClear/Util/DcBossRound.h   |  22 ++++
- .../DungeonClear/Util/DcBossRoundLive.cpp     |  12 ++
- .../DungeonClear/Util/DcBossRoundLive.h       |   4 +
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   |  30 +++++
+ .../DungeonClear/Util/DcBossRoundLive.cpp     |  21 ++++
+ .../DungeonClear/Util/DcBossRoundLive.h       |   5 +
  t/TestBossRound.cpp                           | 112 ++++++++++++++++++
  t/TestRoundFight.cpp                          |  58 +++++++++
- 7 files changed, 225 insertions(+), 3 deletions(-)
+ 7 files changed, 243 insertions(+), 3 deletions(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 index b1289596..db55daed 100644
@@ -90,7 +90,7 @@ index f09aa3c7..d3b8ecb7 100644
      // still an ownership decision": a successful camp computation that the
      // hysteresis keeps must still hold the camp against Advance's trailing.
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
-index f74402b1..7d68d56f 100644
+index f74402b1..0cad6d87 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
 @@ -12,6 +12,7 @@
@@ -116,7 +116,7 @@ index f74402b1..7d68d56f 100644
      // The log's word for a camp that isn't held, or nullptr.
      inline char const* Name(Hold why)
      {
-@@ -230,6 +239,19 @@ namespace DcBossRound
+@@ -230,6 +239,27 @@ namespace DcBossRound
          return buf;
      }
  
@@ -128,27 +128,39 @@ index f74402b1..7d68d56f 100644
 +    };
 +
 +    // A fight that stays where the tank is (FightsHere): that place, and the camp of the pull it was on its way to.
-+    inline std::string FormatHere(Place const&, std::optional<Place> const&)
++    inline std::string FormatHere(Place const& here, std::optional<Place> const& oldCamp)
 +    {
-+        return "round-join: the pull hasn't begun, fighting here";
++        char buf[256];
++        std::snprintf(buf, sizeof(buf), "round-join: the pull hasn't begun, fighting here at=%.1f,%.1f,%.1f", here.x,
++                      here.y, here.z);
++        std::string line = buf;
++        if (!oldCamp)
++            return line + " old_camp=none";
++        std::snprintf(buf, sizeof(buf), " old_camp=%.1f,%.1f,%.1f off=%.1f", oldCamp->x, oldCamp->y, oldCamp->z,
++                      std::hypot(here.x - oldCamp->x, here.y - oldCamp->y, here.z - oldCamp->z));
++        return line + buf;
 +    }
 +
      // `lastMs` 0 = no line yet in this pull. The difference is unsigned, so the clock may wrap.
      inline bool LogDue(std::uint32_t lastMs, std::uint32_t nowMs, bool joinedNow)
      {
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-index a09500d8..998d1644 100644
+index a09500d8..2c6977b8 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
-@@ -15,6 +15,7 @@
- #include "ObjectAccessor.h"
- #include "Player.h"
- #include "Playerbots.h"
-+#include "StringFormat.h"
- #include "Timer.h"
- #include "WaypointMgr.h"
- #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
-@@ -250,6 +251,17 @@ void DcBossRoundLive::LogCamp(Player* bot, DcPullContext& pull)
+@@ -144,6 +144,11 @@ namespace
+         return DcRoundFight::Does(recovers, loots);
+     }
+ 
++    DcBossRound::Place PlaceOf(Position const& at)
++    {
++        return { at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() };
++    }
++
+     // INFO in a `.dc test` run, DEBUG everywhere else.
+     void LogLine(Player* bot, std::string const& line)
+     {
+@@ -250,6 +255,22 @@ void DcBossRoundLive::LogCamp(Player* bot, DcPullContext& pull)
      LogLine(bot, DcBossRound::Format(line));
  }
  
@@ -157,9 +169,14 @@ index a09500d8..998d1644 100644
 +    std::optional<RoomBoss> const room = Room(bot, ctx);
 +    if (!room || !DcBossRound::FightsHere(room->facts, begun, freshCamp))
 +        return false;
-+    DcRun::Of(ctx).AddTestExtra("roundJoinHere");
-+    LogLine(bot, Acore::StringFormat("round-join: the pull hasn't begun, fighting here ({:.1f}yd to its camp)",
-+                                     bot->GetExactDist(&PullOf(ctx).camp)));
++    DcPullContext const& pull = PullOf(ctx);
++    std::optional<DcBossRound::Place> oldCamp;
++    if (pull.HasCamp())
++    {
++        oldCamp = PlaceOf(pull.camp);
++        DcRun::Of(ctx).AddTestExtra("roundJoinHere");
++    }
++    LogLine(bot, DcBossRound::FormatHere(PlaceOf(*bot), oldCamp));
 +    return true;
 +}
 +
@@ -167,15 +184,16 @@ index a09500d8..998d1644 100644
  {
      DcPullContext& pull = PullOf(ctx);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
-index b54b949e..b12266e8 100644
+index b54b949e..fadb564b 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
-@@ -51,6 +51,10 @@ namespace DcBossRoundLive
+@@ -51,6 +51,11 @@ namespace DcBossRoundLive
      void Watch(Player* bot, AiObjectContext* ctx);
      void WatchFight(Player* bot, AiObjectContext* ctx);
  
 +    // He joins and a drag would begin: does the fight stay where the tank is (DcBossRound::FightsHere)? `begun` = the
-+    // pull was past phase Idle, `freshCamp` = a camp was made for this fight. Counts and logs each yes.
++    // pull was past phase Idle, `freshCamp` = a camp was made for this fight. Logs each yes, and counts
++    // it where a camp is dropped.
 +    bool FightsHere(Player* bot, AiObjectContext* ctx, bool begun, bool freshCamp);
 +
      // Has the tank to wait with this pull (DcRoundWait::AskNow)? `stand` is where it tags from. `formed` = the party is
