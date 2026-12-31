@@ -58,8 +58,10 @@ The judge reads a run's lines in order and works out which legs are open from th
 asks the instance's own rule whether a leg was live (R14). In an "n of 10" bar a run without a reading counts as not
 clean: the bar passes when it is met anyway, and is no data when reading that run could decide it. Fail closed: a set of
 the wrong size, a missing or malformed line, a population too small or a zero that nothing could have broken makes a
-gate "no data", never a pass, and a known fail beats no data (R1). Verdicts carry ids and counts only, never a log
-line's text or a bot's name.
+gate "no data", never a pass, and a known fail beats no data (R1). A run is left out of a bar as one that never killed a
+boss only by a done mask that nothing contradicts, and only if dungeon-clear's record says so as well (PM, 2026-12-30);
+G5's pass needs each run's own lines to agree (gates.ends).
+Verdicts carry ids and counts only, never a log line's text or a bot's name.
 
 G1 also fails on another dungeon's boot error that holds one of SPAWN_GROUPS' numbers, a spawn id for example: read the
 line it counts."""
@@ -834,21 +836,64 @@ class _Parsed:
         value = rows[0].get("done_mask", "") if len(rows) == 1 else ""
         return int(value) if g.COUNT.fullmatch(value) else None
 
+    def _sound_mask(self) -> int | None:
+        """The done mask as rule E may believe it, which leaves a run out by it (review r1 of #820, M8): from a whole
+        mech line, of the three bosses alone, and naming each one with a done line or with a kill field written."""
+        try:
+            rows = self._rows(MECH_TAG, MECH)
+        except Malformed:
+            return None
+        if len(rows) != 1:
+            return None
+        mask = rows[0]["done_mask"]
+        told = {b for b, names in KILL_FIELDS.items()
+                if b in self.done or any(rows[0][name] is not None for name in names)}
+        return mask if mask <= ALL_DONE and all(mask >> BOSSES.index(b) & 1 for b in told) else None
+
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
-        there, his lines are lost (rule E). Without a readable mask that is every boss without a done line. So it is
+        there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line. So it is
         beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
-        does, or can't be read: a run that fought him and never killed him has those."""
-        mask = self.raw_mask()
+        does, or can't be read: a run that fought him and never killed him has those. And so it is when the run got to
+        a boss behind him, or when dungeon-clear's record doesn't say as well that it ended before his kill."""
+        mask = self._sound_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
                "the mask names {}'s kill, its lines are lost")
-        return {b: why.format(b) if mask is None or mask >> i & 1 else
-                g.TORN if self.torn else f"{b}'s encounter lines are lost"
-                for i, b in enumerate(BOSSES) if b not in self.done and (
-                    mask is None or mask >> i & 1 or self.torn or b in self.dead
-                    or b in self.told and not self.pulled[b])}
+        lost = {}
+        for i, b in enumerate(BOSSES):
+            if b in self.done:
+                continue
+            behind = next((x for x in BOSSES[i + 1:] if x in self.told or self.pulled[x]), None)
+            if mask is None or mask >> i & 1:
+                lost[b] = why.format(b)
+            elif self.torn:
+                lost[b] = g.TORN
+            elif b in self.dead or b in self.told and not self.pulled[b]:
+                lost[b] = f"{b}'s encounter lines are lost"
+            elif behind:
+                lost[b] = f"{b} has no kill, but the run got to {behind}"
+            elif reason := self._recorded(b):
+                lost[b] = reason
+        return lost
+
+    def _recorded(self, boss: str) -> str | None:
+        """What keeps dungeon-clear's record from saying too that the run never killed the boss (PM, 2026-12-30): it
+        can't be read or is a success, it names his kill, or it names him or one behind him and no line shows a pull.
+        Its bossesKilled isn't read, for it may count objectives."""
+        record = self.run.record
+        if "record" in self.bad or not isinstance(record, dict):
+            return self.bad.get("record", "record: missing")
+        try:
+            named = g.named(record)
+        except Malformed as why:
+            return str(why)
+        if not g.failed(record):
+            return "its record is a success or has no result"
+        kills = g.killed(record)
+        return next((f"dungeon-clear's record names {b}" for b in BOSSES[BOSSES.index(boss):]
+                     if ENTRIES[b] in kills or ENTRIES[b] in named and not self.pulled[b]), None)
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable."""
@@ -1241,16 +1286,18 @@ def _crossings(a: list[_Parsed], b: list[_Parsed], stimuli: dict) -> Gate:
 def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
     """C6 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the placed elites that pay, the
-    summons and the other elites set aside and counted. A run whose mask names a kill that has no line, or that has
-    neither, is unread for it. A known fail beats an unread run and a missing item table."""
+    summons and the other elites set aside and counted. Set A needs gold lines of its own: set B's don't stand in for
+    them. A run whose mask names a kill that has no line, or that has neither, is unread for it. A known fail beats an
+    unread run and a missing item table."""
     if _sizes(a, b):
         return Gate("C6", "no data", _sizes(a, b))
     lo, hi = GOLD_RANGE
     kills = good = golds = gold_ok = summons = others = 0
+    own = False
     dropped: set[int] = set()
     missing: set[int] = set()
     unread = []
-    for p in a + b:
+    for i, p in enumerate(a + b):
         dropped |= p.dropped
         if "loot" in p.bad:
             unread.append(f"run {p.label}: {p.bad['loot']}")
@@ -1264,6 +1311,7 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
         summons += sum(r["summon"] for r in p.gold)
         others += sum(1 for r in p.gold if not r["summon"] and r["entry"] not in PAYERS)
         golds += len(placed)
+        own |= bool(placed) and i < len(a)
         gold_ok += sum(1 for r in placed if lo <= r["copper"] <= hi)
     detail = (f"{good}/{kills} kills with their drops from their lists, {gold_ok}/{golds} elite golds within "
               f"{lo}-{hi} copper, summon kills set aside {summons}, elites that pay nothing set aside {others}, "
@@ -1272,12 +1320,12 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
         detail += "; no installed item table"
     few = [why for ok, why in _killed(a) if not ok]
     if not unread:
-        detail += "" if golds else "; no elite gold"
+        detail += "" if own else "; no elite gold in set A"
     detail += "".join(f"; {why}" for why in few)
     detail += "".join(f"; {u}" for u in unread)
     if dropped or missing or good < kills or gold_ok < golds:
         return Gate("C6", "fail", detail)
-    if unread or items is None or few or not golds:
+    if unread or items is None or few or not own:
         return Gate("C6", "no data", detail)
     return Gate("C6", "pass", detail)
 
@@ -1374,7 +1422,7 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "G1": g.load(boot, named, sizes, MAP, LABEL),
         "G2": _clears("G2", a, SET_84, CLEARS_84), "G3": _clears("G3", b, SET_82, CLEARS_82),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
-        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths), a, "vp", BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
         "G7": _mechanics(a),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
