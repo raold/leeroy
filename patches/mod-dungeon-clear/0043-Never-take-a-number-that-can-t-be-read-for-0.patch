@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 31 Dec 2026 01:07:07 -0500
+Date: Thu, 31 Dec 2026 01:32:35 -0500
 Subject: [PATCH] Never take a number that can't be read for 0
 
 "DungeonClear.PullSetback.Heroic = 35yd" was a setback of 0 in heroics,
@@ -11,6 +11,13 @@ default decides, else the next line down. A plain line that can't be read
 keeps its default, as before. Both are now logged once per line, at start
 and at each reload.
 
+"nan" and "inf" count as unreadable now; before, they were taken as
+written. No comparison with nan says anything, and several settings are
+multiplied by 1000 and cast to uint32, which is undefined for inf.
+
+A whole number from 2147483648 up came out as 0 on Windows, where lround
+gives 32 bits. It's rounded in 64 bits now.
+
 A ".Heroic" or ".Raid" line of a setting that is read without a bot, such
 as SteepPass or Enable, never counts. The log now says that instead of
 "it counts as off". Tests pin which settings these are, and how the heroic
@@ -18,10 +25,10 @@ and raid values are stored and picked.
 ---
  README.md                                     |   9 +
  .../Dungeon/DungeonClear/Settings/DcNumber.h  |  42 ++++
- .../DungeonClear/Settings/DcSettings.cpp      | 141 ++++++--------
- .../Settings/DcSettingsRegistry.h             |  11 ++
- t/TestSettingsRegistry.cpp                    | 182 ++++++++++++++++--
- 5 files changed, 289 insertions(+), 96 deletions(-)
+ .../DungeonClear/Settings/DcSettings.cpp      | 141 +++++------
+ .../Settings/DcSettingsRegistry.h             |  11 +
+ t/TestSettingsRegistry.cpp                    | 225 +++++++++++++++++-
+ 5 files changed, 332 insertions(+), 96 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
 
 diff --git a/README.md b/README.md
@@ -318,7 +325,7 @@ index d2161817..334a97e0 100644
 +
  #endif
 diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
-index 9be4846a..076ec1d3 100644
+index 9be4846a..f9fe1ec3 100644
 --- a/t/TestSettingsRegistry.cpp
 +++ b/t/TestSettingsRegistry.cpp
 @@ -8,11 +8,16 @@
@@ -338,7 +345,7 @@ index 9be4846a..076ec1d3 100644
  #include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
  #include "Ai/Dungeon/DungeonClear/Settings/DcSwitch.h"
  
-@@ -41,6 +46,42 @@ namespace
+@@ -41,6 +46,45 @@ namespace
                  out.push_back(&d);
          return out;
      }
@@ -348,6 +355,7 @@ index 9be4846a..076ec1d3 100644
 +    {
 +        std::set<std::string> with;
 +        std::set<std::string> without;
++        std::string code;  // all of it but the table
 +    };
 +
 +    Reads ReadsInTheCode()
@@ -362,6 +370,8 @@ index 9be4846a..076ec1d3 100644
 +            std::ostringstream text;
 +            text << in.rdbuf();
 +            std::string const code = SourceText::Words(text.str());
++            if (file.path().filename() != "DcSettingsRegistry.h")
++                out.code += code;
 +            for (char const* call : { "DcSettings::GetBool(", "DcSettings::GetUInt(", "DcSettings::GetInt(",
 +                                      "DcSettings::GetFloat(" })
 +                for (std::size_t at = code.find(call); at != std::string::npos; at = code.find(call, at + 1))
@@ -381,7 +391,7 @@ index 9be4846a..076ec1d3 100644
  }
  
  TEST(DcSettingsRegistryTest, SentinelMeansNoHeroicLayer)
-@@ -372,17 +413,85 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
+@@ -372,17 +416,93 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
      }
  }
  
@@ -399,7 +409,7 @@ index 9be4846a..076ec1d3 100644
 +        }
 +    };
 +    none(DcType::Float, { "35yd", "3,5", "ture", "", "1 1", "nan", "inf" });
-+    none(DcType::UInt, { "35yd", "3.5", "-5", "", "1 1", "99999999999" });
++    none(DcType::UInt, { "35yd", "3.5", "-5", "", "1 1", "4294967296", "99999999999" });
 +    none(DcType::Int, { "2x", "1.5", "", "1 1", "99999999999" });
 +}
 +
@@ -415,6 +425,7 @@ index 9be4846a..076ec1d3 100644
 +    for (Case const& c : { Case{DcType::Float, "35", 35.0}, Case{DcType::Float, "2.5", 2.5},
 +                           Case{DcType::Float, "0", 0.0}, Case{DcType::Float, "-1", -1.0},
 +                           Case{DcType::UInt, "60", 60.0}, Case{DcType::UInt, "0", 0.0},
++                           Case{DcType::UInt, "4294967295", 4294967295.0},
 +                           Case{DcType::Int, "8", 8.0}, Case{DcType::Int, "-3", -3.0} })
 +    {
 +        DcNumberRead const read = DcReadNumber(c.type, c.raw);
@@ -450,6 +461,13 @@ index 9be4846a..076ec1d3 100644
 +        {
 +            EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
 +        }
++        // Its name stands nowhere else either, so no read that gets the name from elsewhere can pass a bot with it.
++        if (DcSameOnEveryMap(d.key))
++        {
++            std::string const name = '"' + std::string(d.key) + '"';
++            EXPECT_EQ(SourceText::Count(reads.code, name.c_str()),
++                      SourceText::Count(reads.code, ("(ObjectGuid::Empty, " + name).c_str())) << d.key;
++        }
 +    }
 +}
 +
@@ -469,7 +487,7 @@ index 9be4846a..076ec1d3 100644
                                  "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
                                  "it {}. Use 1 or 0.\", full, "
                                  "d.unreadableIsOff ? \"counts as off\" : \"keeps its default\");"));
-@@ -396,7 +505,7 @@ TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
+@@ -396,7 +516,7 @@ TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
  {
      std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
      EXPECT_TRUE(SourceText::Has(settings,
@@ -478,7 +496,7 @@ index 9be4846a..076ec1d3 100644
                                  "if (read.unreadable) "
                                  "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
                                  "{}. Use 1 or 0.\", full, "
-@@ -405,16 +514,67 @@ TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
+@@ -405,16 +525,99 @@ TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
      std::string const heroic = SourceText::Between(settings, "bool ResolveHeroic(", "bool ResolveRaid(");
      std::string const raid = SourceText::Between(settings, "bool ResolveRaid(", "void PopulateConfCache(");
      EXPECT_TRUE(SourceText::Has(heroic,
@@ -531,6 +549,8 @@ index 9be4846a..076ec1d3 100644
 +{
 +    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
 +    EXPECT_TRUE(SourceText::Has(settings,
++                                "double const normal = ConfValueUncached(kDcSettings[i]); "
++                                "g_confCache[i].store(normal, std::memory_order_relaxed); "
 +                                "double heroic = normal; "
 +                                "bool const layered = ResolveHeroic(kDcSettings[i], normal, heroic); "
 +                                "g_confCacheHeroic[i].store(heroic, std::memory_order_relaxed); "
@@ -553,4 +573,34 @@ index 9be4846a..076ec1d3 100644
 +                                "if (hasRaid && map->IsRaid()) return RaidConfValue(d); "
 +                                "if (hasHeroic && map->IsHeroic()) return ConfValue(d, true); } } "
 +                                "return ConfValue(d, false);"));
++}
++
++// A run's own value comes first, and a read with a bot takes the map from it, for a server-only setting too.
++TEST(DcLayerWiringTest, ARunsOwnValueComesFirstAndABotBringsItsMap)
++{
++    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "if (d.playerFacing && !owner.IsEmpty()) { auto const runIt = g_overrides.find(owner); "
++                                "if (runIt != g_overrides.end()) { auto const keyIt = runIt->second.find(d.key); "
++                                "if (keyIt != runIt->second.end()) return keyIt->second; } } "
++                                "bool const hasRaid = HasRaidLayer(d);"));
++    EXPECT_EQ(SourceText::Count(settings, "return GetRaw(runOwner, *d) != 0.0;"), 1);
++    EXPECT_EQ(SourceText::Count(settings, "return static_cast<int32>(std::lround(GetRaw(runOwner, *d)));"), 1);
++    EXPECT_EQ(SourceText::Count(settings, "return static_cast<float>(GetRaw(runOwner, *d));"), 1);
++    EXPECT_EQ(SourceText::Count(settings, "return GetRaw(OwnerForBot(bot, *d), *d, bot) != 0.0;"), 1);
++    EXPECT_EQ(SourceText::Count(settings,
++                                "return static_cast<int32>(std::lround(GetRaw(OwnerForBot(bot, *d), *d, bot)));"),
++              1);
++    EXPECT_EQ(SourceText::Count(settings, "return static_cast<float>(GetRaw(OwnerForBot(bot, *d), *d, bot));"), 1);
++}
++
++// lround gives a long, which has 32 bits on Windows: 3000000000 came out as 0 there. Linux, where these tests run,
++// can't show that by a value.
++TEST(DcNumberWiringTest, AWholeNumberFrom0UpIsRoundedIn64Bits)
++{
++    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
++    EXPECT_EQ(SourceText::Count(settings, "return static_cast<uint32>(std::llround(GetRaw(runOwner, *d)));"), 1);
++    EXPECT_EQ(SourceText::Count(settings,
++                                "return static_cast<uint32>(std::llround(GetRaw(OwnerForBot(bot, *d), *d, bot)));"),
++              1);
 +}
