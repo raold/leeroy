@@ -564,7 +564,7 @@ def _lost(p: _Parsed, boss: str) -> bool:
     """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read,
     dungeon-clear's record names his kill, or anything tells of him while no encounter line does. A run that fought him
     and never killed him has those, and is none of his kills."""
-    return boss not in p.done and (
+    return boss not in p.done and boss not in g.late(p) and (
         p.torn or boss in p.dead or any(MET.get(entry) == boss for entry in g.killed(p.run.record))
         or boss not in p.engaged | p.wiped and _fought(p, boss))
 
@@ -831,7 +831,8 @@ def _neptulon(runs: list[_Parsed], unread: int):
     def lost(p):
         """The mask names a kill without its lines, or there is none to tell or to believe, or another line tells of
         him."""
-        return "ozumat" not in p.done and ("mech" in p.bad or p.mech.get("done_mask", him) & him or _lost(p, "ozumat"))
+        return "ozumat" not in {*p.done, *g.late(p)} and (
+            "mech" in p.bad or p.mech.get("done_mask", him) & him or _lost(p, "ozumat"))
     unread += sum(1 for p in runs if lost(p))
     if not kills:
         return [(None, "no Ozumat kill")]

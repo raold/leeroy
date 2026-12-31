@@ -811,7 +811,8 @@ def _lost(p: _Parsed, boss: str) -> bool:
     """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
     anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
     none of his kills."""
-    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged and _fought(p, boss))
+    return boss not in p.done and boss not in g.late(p) and (
+        p.torn or boss in p.dead or boss not in p.engaged and _fought(p, boss))
 
 
 def _lost_note(lost: list[_Parsed], boss: str) -> str:

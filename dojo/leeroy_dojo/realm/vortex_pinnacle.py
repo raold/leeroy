@@ -953,7 +953,7 @@ class _Parsed:
                "the mask names {}'s kill, its lines are lost")
         lost = {}
         for i, b in enumerate(BOSSES):
-            if b in self.done:
+            if b in self.done or b in g.late(self):
                 continue
             behind = next((x for x in BOSSES[i + 1:] if x in self.told or self.pulled[x]), None)
             if mask is None or mask >> i & 1:

@@ -9,7 +9,7 @@ import test_tott_judge
 import test_vortex_pinnacle_judge
 from leeroy_dojo.realm import brc, stonecore, tjs, tott, vortex_pinnacle
 from leeroy_dojo.realm import gates as g
-from test_brc_judge import run
+from test_brc_judge import ended, run
 
 ENTRIES = {"romogg": 39665, "corla": 39679, "karsh": 39698, "beauty": 39700, "obsidius": 39705}
 KILLED_AT = {"romogg": 300, "corla": 600, "karsh": 900, "beauty": 1200, "obsidius": 1500}
@@ -220,6 +220,18 @@ class LeftOutKillsTest(unittest.TestCase):
             with self.subTest(judge.__name__):
                 self.assertTrue(lost(p, judge.BOSSES[1]))
                 self.assertTrue(lost(g._counted(p, judge.ENTRIES)[0], judge.BOSSES[1]))
+
+    def test_blackrocks_count_of_kills_knows_the_late_ones(self):
+        """Its record counts two kills and one is left out, so Karsh, whom the run never killed, has lost no line. With
+        one more in the count than lines and late kills together he may have."""
+        for counted, may_have in ((2, False), (3, True)):
+            r = run(**ended("karsh"))
+            kills = [{"t": t, "entry": ENTRIES[b], "via": "mask"} for t, b in ((300, "romogg"), (600, "corla"))]
+            r.record.update(schema=15, regroups=[{"t": 400, "entry": 39679}], bossTimeline=kills, bossesKilled=counted)
+            q, what = g._counted(brc._Parsed.of(r), ENTRIES)
+            with self.subTest(counted):
+                self.assertEqual((what, list(q.done)), ("corla", ["romogg"]))
+                self.assertIs(q.lost("karsh", False), may_have)
 
     def test_with_the_regroups_unknown_every_kill_stays_unread(self):
         for judge, p, lost in self.each("x"):

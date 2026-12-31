@@ -779,7 +779,7 @@ class _Parsed:
                "the mask names {}'s kill, its lines are lost")
         return {b: why.format(b) if mask is None or mask >> i & 1 else
                 g.TORN if self.torn else f"{b}'s encounter lines are lost"
-                for i, b in enumerate(BOSSES) if b not in self.done and (
+                for i, b in enumerate(BOSSES) if b not in {*self.done, *g.late(self)} and (
                     mask is None or mask >> i & 1 or self.torn or b in self.dead or b in self.told - self.engaged)}
 
     def clear_problem(self) -> str:

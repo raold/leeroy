@@ -329,10 +329,12 @@ class _Parsed:
         names his or can't be read, nor can a line that may tell of him, another one still tells of his death, or of him
         while no encounter line does, the run fought a boss behind him, or its plan counters read na: no mask says here
         that he was never killed."""
-        return not seen and (self.torn or self.killed is None or self.killed > len(self.done) or self.plans_shared()
-                             or any(MET.get(entry) == boss for entry in g.killed(self.run.record))
-                             or boss in self.dead or (self.traced(boss) and boss not in self.engaged | self.wiped)
-                             or any(self.traced(b) or self.recorded(b) for b in BOSSES[BOSSES.index(boss) + 1:]))
+        late = g.late(self)
+        return not seen and boss not in late and (
+            self.torn or self.killed is None or self.killed > len(self.done) + len(late) or self.plans_shared()
+            or any(MET.get(entry) == boss for entry in g.killed(self.run.record))
+            or boss in self.dead or (self.traced(boss) and boss not in self.engaged | self.wiped)
+            or any(self.traced(b) or self.recorded(b) for b in BOSSES[BOSSES.index(boss) + 1:]))
 
     def recorded(self, boss: str) -> bool:
         """Whether dungeon-clear's record names the boss or a mob of his (MET): as an opponent, a pull or a kill."""

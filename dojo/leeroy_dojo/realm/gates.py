@@ -236,9 +236,14 @@ def _counted(p, entries: dict[str, int]):
     q = copy.copy(p)
     q.done = {boss: row for boss, row in p.done.items() if boss not in late}
     q.kills = {boss: row for boss, row in p.kills.items() if boss not in late}
-    if not unknown:  # its record is malformed, so cleared() says None or False by itself
-        q.cleared = lambda: False
+    if not unknown:  # its record is malformed, so cleared() says None or False by itself, and no kill is known as late
+        q.cleared, q.late = lambda: False, frozenset(late)
     return q, "unknown" if unknown else " ".join(b for b in entries if b in late) or "no kill"
+
+
+def late(p) -> frozenset[str]:
+    """The bosses whose kills `_counted` left out of a parsed run: seen, so none of them has lost its lines."""
+    return getattr(p, "late", frozenset())
 
 
 def _worse(full: Gate, clean: Gate, note: str) -> Gate:
@@ -314,12 +319,16 @@ def got_no_further(run: Run, mobs, most: int) -> None:
         raise Malformed(f"its record counts {record['bossesKilled']} kills and objectives")
     if seen := sorted(named(record).intersection(mobs)):
         raise Malformed(f"its record names {seen[0]}")
+    if seen := [entry for _, entry in regroups(run) if entry in mobs]:
+        raise Malformed(f"its party regrouped at {seen[0]}")
 
 
 def met_no_boss(run: Run, mobs, most: int) -> None:
     """The same for a run without an encounter line, which ended before the first boss: its record tells of no kill of a
     boss either, and of no second of a fight with one, in a timeline whose every row says what the run did."""
     got_no_further(run, mobs, most)
+    if regroups(run):  # only at a boss's disc
+        raise Malformed("its party regrouped at a boss")
     record = run.record
     status = record.get("statusTimeline")
     if not isinstance(status, list) or not status or \
