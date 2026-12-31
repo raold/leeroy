@@ -3,6 +3,7 @@ helps a bar and never counts as one of the needed ones, but a line that breaks a
 
 import unittest
 
+import test_brc_judge
 import test_stonecore_judge
 import test_tjs_judge
 import test_tott_judge
@@ -244,6 +245,45 @@ class LeftOutKillsTest(unittest.TestCase):
         """The Throne's bar on him asks for Ozumat's lines by itself."""
         p = next(p for judge, p, _ in self.each([{"t": 350, "entry": 1}]) if judge is tott)
         self.assertNotIn("unread", tott._neptulon([p] * 9 + [g._counted(p, tott.ENTRIES)[0]], 0)[0][1])
+
+
+# Each judge's whole good sets as its own tests write them, and those tests' call of it.
+WHOLE = (
+    (brc, lambda a: test_brc_judge.gates(set_82=a), lambda: [run() for _ in range(10)]),
+    (tott, lambda a: test_tott_judge.gates(set_82=a), lambda: [test_tott_judge.run() for _ in range(10)]),
+    (tjs, lambda a: test_tjs_judge.judged(a), test_tjs_judge.set_a),
+    (stonecore, lambda a: test_stonecore_judge.judged(a), test_stonecore_judge.set_a),
+    (vortex_pinnacle, lambda a: test_vortex_pinnacle_judge.judged(a), test_vortex_pinnacle_judge.set_a),
+)
+
+
+class EveryJudgeTest(unittest.TestCase):
+    """The five judges read their bars through the rule, in their own order, with nothing changed without a regroup."""
+
+    def sets(self, regroups, count):
+        """Each judge's set A with these regroups in its first `count` runs, all bosses killed after them."""
+        for judge, judged_, set_a in WHOLE:
+            runs = set_a()
+            for r in runs[:count]:
+                r.record.update(schema=15, regroups=regroups)
+            yield judge, judged_(runs), judged_(set_a())
+
+    def test_two_clears_after_a_regroup_are_no_clean_ones(self):
+        for judge, got, good in self.sets([{"t": 200, "entry": 1}], 2):
+            with self.subTest(judge.__name__):
+                self.assertEqual((good["G2"].verdict, got["G2"].verdict), ("pass", "fail"))
+                self.assertIn(f"not counted, after a regroup: A1 ({' '.join(judge.BOSSES)}), A2 (", got["G2"].detail)
+
+    def test_a_record_that_does_not_say_leaves_the_clears_open(self):
+        for judge, got, _ in self.sets(None, 2):
+            with self.subTest(judge.__name__):
+                self.assertEqual(got["G2"].verdict, "no data")
+
+    def test_a_record_without_a_regroup_changes_no_bar(self):
+        for judge, got, good in self.sets([], 10):
+            with self.subTest(judge.__name__):
+                self.assertEqual(got, good)
+                self.assertEqual(list(got), list(judge.ORDER))
 
 
 class EndedBeforeABossTest(unittest.TestCase):
