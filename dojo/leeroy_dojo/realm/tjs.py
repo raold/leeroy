@@ -125,6 +125,16 @@ kill: without the reading they are unread, never left out. So is a run for a bar
 his death, or of him while no encounter line does. And so is one with any of these lines glued to other text or damaged,
 for nobody can say what it told (gates.torn; PM, 2026-12-30).
 
+A bar that passes with nobody hit needs proof that a hit would be counted (gate rule H, as A29 registered it on
+2026-12-24): one hit line of the row's own spells in either set for Hydrolance, Wash Away and Jade Fire (G7) and
+Corrupted Waters (C6), and for C6 another on dry floor in Mari's room. C5 reads a Liu kill only with her beaten line in
+its pull. Lines that say the same have to agree, or G5 has no data (gates.ends): the wipe lines and the fight lines'
+wipes, the engages and the ends, the members missing at a kill and its deaths, and the deaths that an event inside a
+pull tells of and those at its end. So do these rows' hit lines and their counts (PM, 2026-12-31): lines that show on
+their own what the row forbids fail it as the count would, whatever the count says, and lines that only say more than
+the count leave the run unread for that row. Mari's and Liu's are compared for a boss pulled once, as a line names no
+pull; the waters' always. Set B's dry hits are named beside C6, which judges set A alone.
+
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
 another has no data fails it; only a median (G4-G6) goes no data on an unread run (A16). G5's deaths a clear come from
@@ -136,6 +146,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from collections import Counter
 from dataclasses import dataclass, field
 
 from . import gates as g
@@ -432,6 +443,8 @@ ROW_NEED, TRIAL_NEED = 8, 4  # G7's "in >= 8/10" rows, and the trial's "in >= 4/
 HYDRO_MEMBERS = 3
 WASH_HITS = 4
 STREAK_S = 3  # R6: "3 s in a row"
+STREAK_GAP_MS = 1500  # and the longest gap between two hits of a row
+WATERS_BANDS = ("dry", "wading", "unknown")  # the floors with a count of their own
 SUN_MS = 60000
 HAUNTING_MS = 30000
 L2_AT = 2
@@ -449,6 +462,12 @@ CORRUPTED_WATERS = 115167
 NOTHINGNESS = 106228  # on the mechanics line (nothingness_hits) and in S5's own line, so no hit line may name it
 HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
 HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
+COUNTED_HITS = tuple(sorted(set(HIT_SPELLS) - {0} | {NOTHINGNESS}))  # 0 is the Sha's melee
+# Gate rule H as A29 registered it before any set (PM, 2026-12-24): these rows pass with nobody hit, so a pass needs one
+# hit line of the row's own spells in either set. The observer writes it for a hit that it counted.
+HIT_ROWS = {label: dict(HIT_GROUPS)[name] for label, name in (
+    ("Hydrolance", "hydrolance"), ("Wash Away", "wash_away"), ("Jade Fire", "jade_fire"))} | {
+    "Corrupted Waters": (CORRUPTED_WATERS,)}
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"tjs_encounter": "boss event ms", "dojo_tjs_fight": "boss pull result ms", "dojo_tjs_end": "boss result ms",
          "tjs_engaged": "boss by entry", "tjs_credit_lost": "boss entry", "tjs_scroll_back": "path",
@@ -469,7 +488,8 @@ LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7"), BOSSES), "G12": ("lorewalker
           "C5": ("mari", "liu"), "C6": ("mari",), "C8": ("sha",)}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
 
-EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")
+OWN_EVENTS = ("beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")  # no pull begins or ends with them
+EVENTS = ("engage", "wipe", "done", *OWN_EVENTS)
 REASONS = {"bounds_end": ("figments", "expiry"), "breath_retry": ("no_kill", "no_breath", "no_killer")}
 ENCOUNTER = {"boss": "boss", "event": EVENTS, "ms": "count", "alive": "count", "deaths": "count"}
 VARIANTS = ("none", "suns", "trial")
@@ -566,6 +586,7 @@ class _Parsed:
     lorewalker_variants: set[str] = field(default_factory=set)
     mech: dict = field(default_factory=dict)
     hits: list[dict] = field(default_factory=list)
+    least: dict[str, int] = field(default_factory=dict)  # what the hit lines alone show of a count (_by_the_lines)
     xp: list[dict] = field(default_factory=list)
     script_expiry: int = 0  # the script's bounds_end reason=expiry lines in the Sha's kill pull (A15, A20)
     mask_suspect: bool = False  # the done mask disagrees with the done lines, so it is no reading of its own
@@ -590,6 +611,7 @@ class _Parsed:
         p.told = g.told(run.lines, "tjs", MET, HIT_SPELLS, OWN_LINES)
         p.dead = g.dead(run.lines, "tjs", ENTRIES)
         p.torn = g.torn(run.lines, "tjs", BOSSES, LINES)
+        p._by_the_lines()
         return p
 
     def _record(self):
@@ -720,6 +742,34 @@ class _Parsed:
         if any(h["spell"] not in HIT_SPELLS for h in self.hits):
             raise Malformed("dojo_tjs_hit: a spell the contract does not name")
 
+    def _by_the_lines(self):
+        """What the hit lines show on their own of the counts of the same hits: never more than a count that counts,
+        for one call raises it and keeps the line (gate rule H; PM, 2026-12-31). A line that can't be read shows
+        nothing, and hides no other. A line names no pull, so Mari's and Liu's kill fields are told only for a boss
+        pulled once. Hydrolance lines at one time are one volley's: its number is the script's count of them. Two of
+        one member at different times may be, so they show one pair."""
+        hits = []
+        for line in self.run.lines or ():
+            try:
+                hits += _rows([line], "dojo_tjs_hit", HIT)
+            except Malformed:
+                continue
+
+        def of(row):
+            return [h for h in hits if h["spell"] in HIT_ROWS[row]]
+        bands = Counter(h["floor_band"] for h in of("Corrupted Waters"))
+        self.least = {"waters_hits": bands.total(), **{f"waters_hits_{b}": bands[b] for b in WATERS_BANDS}}
+        if "encounter" in self.bad:
+            return
+        if "mari" in self.done and len(self.pulls["mari"]) == 1:
+            struck = {(h["ms"], h["victim"]) for h in of("Hydrolance")}
+            washed = Counter(h["victim"] for h in of("Wash Away"))
+            self.least |= {"hydro_pairs": len({victim for _, victim in struck}),
+                           "hydro_members_max": max(Counter(ms for ms, _ in struck).values(), default=0),
+                           "wash_hits_max": max(washed.values(), default=0)}
+        if "liu" in self.done and len(self.pulls["liu"]) == 1:
+            self.least["jade_fire_streak_s_max"] = _streak(of("Jade Fire"))
+
     def _xp(self):
         if "mech" in self.bad:
             raise Malformed("dojo_tjs_xp: dojo_tjs_mech unusable")
@@ -792,6 +842,28 @@ def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, 
 
 def _m(p: _Parsed, key: str):
     return p.mech[key]
+
+
+def _most(p: _Parsed, count: str) -> int:
+    """The count, or what its own hit lines show if that is more."""
+    return max(_m(p, count), p.least.get(count, 0))
+
+
+def _split(p: _Parsed, *counts: str) -> str:
+    """Which of these counts are below their own hit lines, "" for none."""
+    return ", ".join(f"{count}={_m(p, count)} beside {_most(p, count)} by its hit lines" for count in counts
+                     if _most(p, count) > _m(p, count))
+
+
+def _streak(hits: list[dict]) -> int:
+    """R6 from hit lines alone: the most seconds in a row that one member was hit. A gap over STREAK_GAP_MS ends it."""
+    longest, chains = 0, {}
+    for h in sorted(hits, key=lambda h: h["ms"]):
+        first, last = chains.get(h["victim"], (h["ms"], h["ms"]))
+        chains[h["victim"]] = (h["ms"] if h["ms"] - last > STREAK_GAP_MS else first, h["ms"])
+        first, last = chains[h["victim"]]
+        longest = max(longest, 1 + (last - first) // 1000)
+    return longest
 
 
 def _killed(runs: list[_Parsed], boss: str) -> list[_Parsed]:
@@ -1029,7 +1101,43 @@ def _bounds_clause(p: _Parsed):
                    "Bounds below its floor")(p)
 
 
-def _mechanics(stim: dict[str, Gate]):
+def _agreed(clause, count: str, most: int, *others: str):
+    """The clause of a count that may be `most` at most. Its hit lines fail it as the count would, whatever the count
+    and the clause's floor say, and a pass needs these counts to be no lower than their lines (gate rule H)."""
+    def reading(p):
+        if p.least.get(count, 0) > most:
+            return False, ""
+        ok, why = clause(p)
+        split = _split(p, count, *others)
+        return (None, split) if split and ok is not False else (ok, why)
+    return reading
+
+
+def _broken(unread: list[_Parsed], **most: int) -> tuple[int, str]:
+    """How many runs that can't be read as a whole have hit lines which break one of these bounds all the same, and
+    their names: such a run is one the bar can't be saved by."""
+    out = [p for p in unread if any(p.least.get(count, 0) > n for count, n in most.items())]
+    return len(out), "".join(f"; run {p.number}: unread, but its hit lines alone break it" for p in out)
+
+
+def _counting(part, kills: list[_Parsed], *counts: str):
+    """A part that passes needs these counts to be no lower than their hit lines in every kill, also in one that the bar
+    does without: one that is shows that the counter doesn't count (gate rule H). A fail stays a fail."""
+    ok, detail = part
+    odd = "".join(f"; run {p.number}: {split}" for p in kills if (split := _split(p, *counts)))
+    return (None, detail + odd) if ok is True and odd else part
+
+
+def _shown(part, hits: list[dict], *rows: str):
+    """A part that passes with nobody hit needs a hit line of each of these HIT_ROWS (A29). A fail stays a fail."""
+    ok, detail = part
+    never = [row for row in rows if not any(h["spell"] in HIT_ROWS[row] for h in hits)]
+    if ok is not True or not never:
+        return part
+    return None, detail + "".join(f"; no {row} hit line in either set" for row in never)
+
+
+def _mechanics(stim: dict[str, Gate], hits: list[dict]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         u = len(unread)
         told, apart = _told_apart(runs)
@@ -1047,17 +1155,25 @@ def _mechanics(stim: dict[str, Gate]):
         rearms = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "hydro_rearm")
         pairs = sum(_m(p, "hydro_pairs") for p in mari)
         again = sum(1 for p in mari for event, _ in p.kill_pull("mari").events if event == "burst_rearm")
+        fire = {id(p): f"; run {p.number}: {split}" for p in _killed(runs, "liu")
+                if (split := _split(p, "jade_fire_streak_s_max")) and _most(p, "jade_fire_streak_s_max") < STREAK_S}
+        wet, wet_note = _broken(unread, hydro_members_max=HYDRO_MEMBERS, wash_hits_max=WASH_HITS)
+        burnt, burnt_note = _broken(unread, jade_fire_streak_s_max=STREAK_S - 1)
         return [
             _every_kill(runs, "mari", lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
                         f"four waters, then Bubble Burst (cast again after a loss: {again}), in every Mari kill", u),
             _every_kill(runs, "mari", lambda p: _m(p, "bubble_dmg") == 0, "no damage on Mari while bubbled", u),
-            _row(runs, u, "mari", (
-                ("Hydrolance", _clause(_hydro_floor, lambda p: _m(p, "hydro_members_max") <= HYDRO_MEMBERS,
-                                       "Hydrolance below its floor", valid=True)),
-                ("Wash Away", _clause(lambda p: _m(p, "wash_seen") >= 1 and _m(p, "wash_ticks") >= 1,
-                                      lambda p: _m(p, "wash_hits_max") <= WASH_HITS, "Wash Away below its floor"))),
-                 ROW_NEED, f"Hydrolance on at most {HYDRO_MEMBERS} members a volley (re-arms {rearms}, pairs {pairs})"
-                 f" and nobody hit by Wash Away more than {WASH_HITS} times"),
+            _with(_shown(_counting(_row(runs, u - wet, "mari", (
+                ("Hydrolance", _agreed(_clause(
+                    _hydro_floor, lambda p: _m(p, "hydro_members_max") <= HYDRO_MEMBERS, "Hydrolance below its floor",
+                    valid=True), "hydro_members_max", HYDRO_MEMBERS, "hydro_pairs")),
+                ("Wash Away", _agreed(_clause(
+                    lambda p: _m(p, "wash_seen") >= 1 and _m(p, "wash_ticks") >= 1,
+                    lambda p: _m(p, "wash_hits_max") <= WASH_HITS, "Wash Away below its floor"),
+                    "wash_hits_max", WASH_HITS))),
+                ROW_NEED, f"Hydrolance on at most {HYDRO_MEMBERS} members a volley (re-arms {rearms}, pairs {pairs})"
+                f" and nobody hit by Wash Away more than {WASH_HITS} times"), mari, "hydro_members_max", "hydro_pairs",
+                "wash_hits_max"), hits, "Hydrolance", "Wash Away"), wet_note),
             per_variant(_every_kill(
                 _forced(told, "suns"), "lorewalker",
                 lambda p: _m(p, "suns_dead") == SUNS and _m(p, "zao_corrupted") == 1,
@@ -1070,9 +1186,11 @@ def _mechanics(stim: dict[str, Gate]):
             _every_kill(runs, "liu",
                         lambda p: lo_e <= _m(p, "essence_pct") <= hi_e and lo_y <= _m(p, "yulon_pct") <= hi_y,
                         f"Jade Essence at {lo_e:g}-{hi_e:g}% and Yu'lon at {lo_y:g}-{hi_y:g}% in every Liu kill", u),
-            _floored_ratio(runs, u, "liu", lambda p: _m(p, "jade_fire_puddles") >= 1,
-                           lambda p: _m(p, "jade_fire_streak_s_max") < STREAK_S, ROW_NEED,
-                           f"nobody in Jade Fire {STREAK_S} s in a row"),
+            _with(_shown(_counting(_floored_ratio(
+                [p for p in runs if id(p) not in fire], u + len(fire) - burnt, "liu",
+                lambda p: _m(p, "jade_fire_puddles") >= 1, lambda p: _most(p, "jade_fire_streak_s_max") < STREAK_S,
+                ROW_NEED, f"nobody in Jade Fire {STREAK_S} s in a row"), _killed(runs, "liu"),
+                "jade_fire_streak_s_max"), hits, "Jade Fire"), "".join(fire.values()) + burnt_note),
             _row(runs, u, "sha", (
                 ("Bounds", _bounds_clause),
                 ("Release Doubt", _clause(lambda p: _m(p, "gathering_doubt_seen") >= 1,
@@ -1281,15 +1399,21 @@ def _figment_count(stim: dict[str, Gate]):
 def _liu_guard(p: _Parsed):
     """C5's Liu reading (A10) and why it has none: True or False; None for a Liu kill whose lethal hit the observer
     never saw and that has no known fail (A21 Q17, A22 N2: only the lethal hit's time is unread, so a guard's kill or a
-    late DONE still fails) or a run closed too soon; "out" for a run with no lethal hit."""
+    late DONE still fails), one without her beaten line in its pull (A29: that line alone shows a pull stuck after she
+    was beaten, so a kill without it says that it can't be trusted) or a run closed too soon; "out" for a run with no
+    lethal hit."""
     lethal, breath = _m(p, "lethal_to_breath_ms"), _m(p, "breath_to_done_ms")
     if "liu" in p.done:
-        retried = {r for e, r in p.kill_pull("liu").events if e == "breath_retry"} & set(GUARD_KILLS)
-        if _m(p, "lethal_seen") == 0:
-            if retried or breath > BREATH_DONE_MS:
-                return False, ""
+        events = p.kill_pull("liu").events
+        blind = _m(p, "lethal_seen") == 0
+        if {r for e, r in events if e == "breath_retry"} & set(GUARD_KILLS) or breath > BREATH_DONE_MS or (
+                not blind and lethal > BREATH_MS):
+            return False, ""
+        if blind:
             return None, f"run {p.number}: no lethal hit seen, no reading"
-        return not retried and lethal <= BREATH_MS and breath <= BREATH_DONE_MS, ""
+        if not any(e == "beaten" for e, _ in events):
+            return None, f"run {p.number}: no beaten line in Liu's kill pull, no reading"
+        return True, ""
     last = p.pulls.get("liu", [])[-1:]
     if last and any(e == "beaten" for e, _ in last[0].events):
         if lethal is None or breath is None:  # the script's pull, none on the observer's line
@@ -1357,21 +1481,40 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
     ]
 
 
-def _waters(runs: list[_Parsed], unread: list[_Parsed]):
-    """A run with a hit on a floor the observer could not find, and none on dry floor, is unread and named (r1 M3). One
-    that ended before Mari never met her waters and is left out (rule E)."""
-    gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
-            and not _counted_any(p, MARI_PULLS + BEHIND_DOORS)]
-    blind = [p for p in runs if _m(p, "waters_hits_unknown") > 0 and _m(p, "waters_hits_dry") == 0]
-    out = {id(p) for p in gone + blind}
-    verdict, detail = _floored_every([p for p in runs if id(p) not in out], len(unread) + len(blind),
-                                     lambda p: _m(p, "waters_ticks") >= 1, lambda p: _m(p, "waters_hits_dry") == 0,
-                                     "no Corrupted Waters hit on dry floor")
-    there = SET_86 - len(unread) - len(gone)
-    return [(verdict, detail + "".join(f"; run {p.number}: {_m(p, 'waters_hits_unknown')} Corrupted Waters hits with "
-                                       f"no floor reading" for p in blind)),
-            (True if there >= REACHED_NEED else None, f"{there} of {SET_86} runs got there (needs {REACHED_NEED})"
-             + (", not " + ", ".join(f"run {p.number} (no Mari pull)" for p in gone) if gone else ""))]
+def _waters(hits: list[dict], other: list[_Parsed]):
+    """A run with a hit on a floor the observer could not find, and none on dry floor, is unread and named (r1 M3), and
+    so is one whose hit lines say more than its counts; a dry one among them fails it (gate rule H). One
+    that ended before Mari never met her waters and is left out (rule E). A pass needs two proofs (A29): a hit of the
+    waters shows that they are recorded, and one of any spell in Mari's room on dry floor that the floor reading knows
+    it. The dry hits of `other`, set B, are named and judge nothing."""
+    dry = any(HIT_SPELLS[h["spell"]] == "mari" and h["floor_band"] == "dry" for h in hits)
+
+    def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
+                and not _counted_any(p, MARI_PULLS + BEHIND_DOORS)]
+        blind = [p for p in runs if _most(p, "waters_hits_dry") == 0 and _m(p, "waters_hits_unknown") > 0]
+        counts = ("waters_hits", *(f"waters_hits_{band}" for band in WATERS_BANDS))
+        split = {id(p): f"; run {p.number}: {why}" for p in runs
+                 if _most(p, "waters_hits_dry") == 0 and (why := _split(p, *counts))}
+        out = {id(p) for p in gone + blind} | set(split)
+        verdict, detail = _shown(_floored_every(
+            [p for p in runs if id(p) not in out], len(unread) + len(out - {id(p) for p in gone}),
+            lambda p: _m(p, "waters_ticks") >= 1, lambda p: _most(p, "waters_hits_dry") == 0,
+            "no Corrupted Waters hit on dry floor"), hits, "Corrupted Waters")
+        if not dry and verdict is not False:
+            verdict, detail = None, f"{detail}; no hit line on dry floor in Mari's room in either set"
+        lost, note = _broken(unread, waters_hits_dry=0)
+        verdict, detail = False if lost else verdict, detail + note
+        for p in other:
+            if n := p.least["waters_hits_dry"] if "mech" in p.bad else _most(p, "waters_hits_dry"):
+                detail += (f"; not judged here: {n} Corrupted Waters hit{'s' * (n > 1)} on dry floor in set B's run "
+                           f"{p.number}")
+        there = SET_86 - len(unread) - len(gone)
+        return [(verdict, detail + "".join(f"; run {p.number}: {_m(p, 'waters_hits_unknown')} Corrupted Waters hits "
+                                           f"with no floor reading" for p in blind) + "".join(split.values())),
+                (True if there >= REACHED_NEED else None, f"{there} of {SET_86} runs got there (needs {REACHED_NEED})"
+                 + (", not " + ", ".join(f"run {p.number} (no Mari pull)" for p in gone) if gone else ""))]
+    return parts
 
 
 def _amounts(runs: list[_Parsed]) -> Gate:
@@ -1418,13 +1561,15 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
     a = [_Parsed.of(r, i, True) for i, r in enumerate(set_86, 1)]
     b = [_Parsed.of(r, i) for i, r in enumerate(set_85, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
+    hits = [h for p in a + b if "hit" not in p.bad for h in p.hits]
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True),
+        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs", BOSSES,
+                     OWN_EVENTS),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim), True),
+        "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim, hits), True),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],
         "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _suns, True),
         "C1": _set_gate("C1", a, ("encounter", "mech"), _doors(stim), True),
@@ -1432,7 +1577,7 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
         "C3": _set_gate("C3", a, ("encounter", "fight", "mech"), _credit, True),
         "C4": _set_gate("C4", a, ("encounter", "mech"), _figment_count(stim), True),
         "C5": _set_gate("C5", a, ("encounter", "mech"), _stuck, True),
-        "C6": _set_gate("C6", a, ("mech",), _waters, True),
+        "C6": _set_gate("C6", a, ("mech",), _waters(hits, b), True),
         "C7": _amounts(a),
         "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
     }

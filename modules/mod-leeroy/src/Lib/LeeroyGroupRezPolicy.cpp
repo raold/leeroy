@@ -1,5 +1,6 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyGroupRezPolicy.h"
+#include <algorithm>
 
 namespace Leeroy::Guild
 {
@@ -192,6 +193,15 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
     if (thirsty)
         return {GroupRezStep::Drink, thirsty->guid, block};
     return {GroupRezStep::None, 0, block};
+}
+
+bool GroupRezMayWalk(GroupRezWay const& way)
+{
+    float const step = 3.0f; // a step or a slope in the floor
+    bool const down = way.from - std::min(way.to, way.end) > step;
+    bool const noFloor = way.to - way.floor > step;
+    bool const throughFloor = way.straight && way.mesh && !way.water && down && noFloor;
+    return !way.none && !throughFloor;
 }
 
 bool GroupRezBlockLogDue(std::map<GroupRezBlock, std::uint64_t>& logged, GroupRezBlock block, std::uint64_t now)

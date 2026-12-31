@@ -1,4 +1,4 @@
-From 98d9028b6e9a43a4f05878ab6fcad5a96c671976 Mon Sep 17 00:00:00 2001
+From 4ebc68ce004d8275a8903ae2a6a564d4abbfa02f Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 16:50:23 -0500
 Subject: [PATCH] fix(Dungeon/TOTT): Kill Ozumat's sappers together, without
@@ -15,13 +15,16 @@ tries by five bots it never ended.
   each took the nearest to itself.
 - The Blight Beasts are no longer in that order. They come without end while
   a sapper lives.
+- A sapper counts only within 40 yd of Neptulon. The script lets each fall
+  from 77 yd above the floor. In one try a bot ran for one there, and ended
+  on the ground under the platform.
 ---
  src/Ai/Dungeon/TOTT/TOTTActions.cpp     |  2 +-
  src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp |  3 ++-
- src/Ai/Dungeon/TOTT/TOTTRules.h         | 18 ++++++++++-----
+ src/Ai/Dungeon/TOTT/TOTTRules.h         | 23 +++++++++++++++-----
  src/Ai/Dungeon/TOTT/TOTTTriggers.cpp    | 29 +++++++++++++++----------
  src/Ai/Dungeon/TOTT/TOTTTriggers.h      |  8 +++----
- 5 files changed, 38 insertions(+), 22 deletions(-)
+ 5 files changed, 43 insertions(+), 22 deletions(-)
 
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 index 95852d3a..105889c3 100644
@@ -37,10 +40,10 @@ index 95852d3a..105889c3 100644
  
  bool TottTakeElevatorAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
-index 30318f21..66d73b6d 100644
+index c1afb879..ab5497f0 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp
-@@ -63,7 +63,8 @@ float TottPositionMultiplier::GetValue(Action* action)
+@@ -71,7 +71,8 @@ float TottPositionMultiplier::GetValue(Action* action)
      if (dynamic_cast<TottMovementAction*>(action) || dynamic_cast<AttackAction*>(action) ||
          dynamic_cast<AvoidAoeAction*>(action) || dynamic_cast<SummonAction*>(action) || bot->GetMapId() != TOTT_MAP_ID)
          return 1.0f;
@@ -51,7 +54,7 @@ index 30318f21..66d73b6d 100644
      return 1.0f;
  }
 diff --git a/src/Ai/Dungeon/TOTT/TOTTRules.h b/src/Ai/Dungeon/TOTT/TOTTRules.h
-index 065e0bcf..ef8e7cb3 100644
+index 0f1e636a..aca2805c 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTRules.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTRules.h
 @@ -46,6 +46,7 @@ enum ThroneOfTheTidesIds : std::uint32_t
@@ -62,7 +65,17 @@ index 065e0bcf..ef8e7cb3 100644
      NPC_OZUMAT_FACELESS_SAPPER = 44752,
      NPC_OZUMAT_BLIGHT_BEAST = 44841,
      NPC_OZUMAT_BLIGHT = 44801,       // phase 2
-@@ -288,8 +289,8 @@ inline bool MayHitGhursha(bool absorbUp, std::uint32_t schoolMask)
+@@ -74,6 +75,9 @@ constexpr float CONE_RING = 3.0f;
+ constexpr std::uint32_t MAGIC_SCHOOLS = 126;
+ // Ozumat: phase 1's invaders count within this distance of Neptulon.
+ constexpr float INVADER_REACH = 30.0f;
++// Phase 2: a sapper counts within this distance of Neptulon. They land 28 to 31 yd from him, and the script lets them
++// fall from 77 yd above the floor, where no way leads: a bot that ran to one there got the floor under the platform.
++constexpr float SAPPER_REACH = 40.0f;
+ // Phase 3: everyone stays within this distance of Neptulon, and one that strayed walks back to the nearer one.
+ constexpr float NEPTULON_HOLD = 20.0f;
+ constexpr float NEPTULON_RETURN = 15.0f;
+@@ -295,8 +299,8 @@ inline bool MayHitGhursha(bool absorbUp, std::uint32_t schoolMask)
  // R8: the others fight an enslaved member until the charm ends. PartyMemberToHeal already skips a charmed member.
  inline bool AttacksEnslaved(bool isHealer, bool charmed) { return !isHealer && charmed; }
  
@@ -73,7 +86,7 @@ index 065e0bcf..ef8e7cb3 100644
  enum class TargetRule
  {
      Enslaved,
-@@ -303,7 +304,7 @@ inline bool Follows(TargetRule rule, bool isTank, bool isHealer)
+@@ -310,7 +314,7 @@ inline bool Follows(TargetRule rule, bool isTank, bool isHealer)
  {
      if (isHealer)
          return false;
@@ -82,7 +95,7 @@ index 065e0bcf..ef8e7cb3 100644
  }
  
  enum class OzumatPhase
-@@ -320,7 +321,8 @@ inline OzumatPhase PhaseOf(bool ozumatThere, bool selectable)
+@@ -327,7 +331,8 @@ inline OzumatPhase PhaseOf(bool ozumatThere, bool selectable)
      return selectable ? OzumatPhase::Three : OzumatPhase::Two;
  }
  
@@ -92,12 +105,14 @@ index 065e0bcf..ef8e7cb3 100644
  inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNeptulon)
  {
      switch (phase)
-@@ -328,13 +330,19 @@ inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNep
+@@ -335,13 +340,21 @@ inline int OzumatRank(OzumatPhase phase, std::uint32_t entry, float yardsFromNep
          case OzumatPhase::One:
              return entry == NPC_OZUMAT_DEEP_MURLOC_INVADER && yardsFromNeptulon <= INVADER_REACH ? 0 : -1;
          case OzumatPhase::Two:
 -            return entry == NPC_OZUMAT_FACELESS_SAPPER ? 0 : entry == NPC_OZUMAT_BLIGHT_BEAST ? 1 : -1;
-+            return entry == NPC_OZUMAT_VICIOUS_MINDLASHER ? 0 : entry == NPC_OZUMAT_FACELESS_SAPPER ? 1 : -1;
++            if (entry == NPC_OZUMAT_VICIOUS_MINDLASHER)
++                return 0;
++            return entry == NPC_OZUMAT_FACELESS_SAPPER && yardsFromNeptulon <= SAPPER_REACH ? 1 : -1;
          case OzumatPhase::Three:
              return entry == NPC_OZUMAT ? 0 : -1;
      }
@@ -114,7 +129,7 @@ index 065e0bcf..ef8e7cb3 100644
  
  // Where a bot that strayed walks back to: NEPTULON_RETURN from him, on the side it is on.
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
-index bfbc04e1..28da9fbe 100644
+index 32ee5597..ec398f04 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp
 @@ -108,9 +108,10 @@ bool Attackable(Player* bot, Unit* unit)
@@ -186,7 +201,7 @@ index bfbc04e1..28da9fbe 100644
      {
          spots = TottRules::SpotsTowardOzumat(by, PointOf(ozumat));
          // On one of them already, measured on the ground (m3): it stays, whatever it reaches from there.
-@@ -582,7 +589,7 @@ bool TottForcedTargetTrigger::IsActive()
+@@ -619,7 +626,7 @@ bool TottForcedTargetTrigger::IsActive()
  bool TottNeptulonTrigger::IsActive()
  {
      Position to;
@@ -196,7 +211,7 @@ index bfbc04e1..28da9fbe 100644
  
  bool TottElevatorTrigger::IsActive() { return TottTakesElevator(bot); }
 diff --git a/src/Ai/Dungeon/TOTT/TOTTTriggers.h b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
-index b7843a8b..09b6950a 100644
+index ebb0e977..670ddd94 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTTriggers.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTTriggers.h
 @@ -40,11 +40,11 @@ bool TottInMagmaSplash(Player* bot);

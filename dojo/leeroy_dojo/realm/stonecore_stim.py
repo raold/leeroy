@@ -65,25 +65,26 @@ PRESENCE_GAP_S = 300  # Q1: each boot reads the live realm twice, 5 min apart
 
 DUNGEON = Dungeon(key="sc", label="Stonecore", sessions=(FIRST_BOOT, SECOND_BOOT, THIRD_BOOT), session_names=SESSIONS,
                   gates=stonecore.STIM_GATES, judge=stonecore.stimulus_gates,
-                  scope="S1-S4 and S6-S8: G8, G9, G11, C2b, C5b and C7; S9's line and S8's evades are printed after "
-                        "the gates, for no gate reads them yet; G10 comes from S5's clear at level 83 in the sets",
+                  scope="S1-S4 and S6-S9: G8, G9, G11, C2b, C5b, C7, C9-S9 and C9-S8; S9's line and S8's evades are "
+                        "printed after the gates too; G10 comes from S5's clear at level 83 in the sets",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, deadlines=DEADLINES,
                   slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True,
-                  hits=tuple(sorted(stonecore.HIT_SPELLS)))
+                  hits=stonecore.COUNTED_HITS)
 
-# What no gate reads yet: its name, its stimulus, the one field shown (or None: the line), and what it should say.
-READINGS = (("S9", "azil-evade", None, "evades=1 fixture_alive=1"), ("S8", "azil-wipe", "evades", "evades=0"))
+# C9's lines: the name, its stimulus, the one field shown (or None: the line), what it should say and who reads that.
+READINGS = (("S9", "azil-evade", None, "evades=1 fixture_alive=1", "C9-S9 reads these two"),
+            ("S8", "azil-wipe", "evades", "evades=0", "C9-S8 reads it"))
 
 
 def readings(report):
-    """S9's line and S8's evades as they were written, or that there is none, each beside what it should say. The report
-    passes whatever they say, so a person reads them before the sets."""
+    """S9's line and S8's evades as they were written, or that there is none, each beside what it should say: a gate
+    names no value of a line that it can't read, and none reads the rest of S9's."""
     stimuli, out = stimuli_of(report.get("stimuli", [])), []
-    for name, stimulus, field, expected in READINGS:
+    for name, stimulus, field, expected, reader in READINGS:
         lines = [line for line in stimuli.get(stimulus, []) if f"{stonecore.STIM_TAG} " in line]
         if field:
             lines = [" ".join(re.findall(rf"\b{field}=\S*", line)) or f"no {field}" for line in lines]
-        out.append(f"{name}: {'; '.join(lines) or 'no line'} (expected {expected}; no gate reads it)")
+        out.append(f"{name}: {'; '.join(lines) or 'no line'} (expected {expected}; {reader})")
     return out
 
 

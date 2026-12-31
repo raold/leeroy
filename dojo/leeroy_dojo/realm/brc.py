@@ -81,14 +81,19 @@ beside them only the trash's flat amounts and deaths outside of any pull (gates.
 ten is read so, beside nine whose lines show Rom'ogg and the end of each of his pulls; else it is unread.
 
 The count behind a bar that wants a 0 has to be shown to count (rule H, PM, 2026-12-24), or its pass is no data; a fail
-stays one. In the build, in any line of either set or of a stimulus, above 0 once: skull_hits and zealots_evolved (G7),
+stays one. In the build, in any line of either set, of a stimulus or of a run that a person named (`named`: the control
+runs of brc_control.py, or the rounds), above 0 once: skull_hits, zealots_evolved and mind_controlled (G7),
 zealot_unbeamed_s_max (G7's zealots and C4's 15 s), stall_samples (C1). In the run itself, or it is unread for that
 part: RAZ_NEAR_S of raz_near_samples (C1), a return longer than 0 s beside a leave (C4), and no line that tells of a
 Skullcracker's hit beside skull_hits=0 (G7). Where dungeon-clear's own record says that a run ended in a stall, that run
 needs stall_samples above 0, or C1 has no data: the reading missed one. Lines that say the same have to agree, or G5 has
 no data (gates.ends): the wipe lines and the fight lines' wipes, the engages and the ends, the members missing at a kill
-and its deaths, and a pull in which the whole group died with an end of it. mind_controlled and flicker_max_10s are not
-shown to count yet.
+and its deaths, and a pull in which the whole group died with an end of it.
+
+flicker_max_10s is the one named exception (PM, 2026-12-31): no setting makes a plan change between Go and Stuck. In its
+place C5 needs plans heard from both bosses in READ_82 runs, and one whole dojo_brc_romogg line of the build with run_bots
+and stuck_bots above 0: they take the same way in, so Go and Stuck are told apart on it. The count over ten seconds is
+shown by the native unit tests alone, and C5 says so as long as it was never above 0 in the build.
 
 Fail closed: a set of the wrong size, a run missing or duplicating a line it must carry, a malformed field or an
 empty population makes its gates "no data", never a pass. Every stimulus line is judged. Verdicts carry ids and counts
@@ -96,6 +101,7 @@ only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 
@@ -178,8 +184,18 @@ FLAT = {"spell": "count", "amount": "int"}
 BEAM = {"instance": "count", "pull": "count1", "member": "count", "post": "flag", "stacks": "count", "left_ms": "count",
         "back_ms": "int", "ended": ("back", "over"), "died": "flag", "feared": "flag"}
 BEAM_LEAVE_STACKS, BEAM_AURA_MS, BEAM_BACK_MS = 70, 15000, 20000
+ROMOGG = {"instance": "count", "pull": "count1", "result": ("kill", "wipe"), "ms": "count", "clock": ("cfh", "tick"),
+          **dict.fromkeys(("helpers", "helpers_fighting", "chains", "chains_killed", "skull_begun", "skull_landed",
+                           "skull_hits"), "count"),
+          **dict.fromkeys(("chain_bots", "run_bots", "stuck_bots"), "count|na"), "danger_yd": "count"}
+NOT_COUNTED = ("flicker_max_10s was never above 0 in this build: its count over ten seconds is shown only by the native "
+               "unit tests (BrcFlicker...), in no world")
+ACCEPTED = "accepted as an exception (PM, 2026-12-31)"  # and that is said where it passes all the same
 UNBEAMED_S, SLOW_RUNS = 15, 2
 RAZ_NEAR_S = 3  # C1: the one recorded kill of Rom'ogg with a reading beside Raz had 4 s of it
+# The spells its observer counts as hits: Magma Blast, Berserker Charge, Little Big Flame Breath, Heat Wave, Karsh's
+# Cleave, which is the original game's, and the Skullcracker's blow, which 75543 triggers.
+COUNTED_HITS = (76070, 76030, 76665, 75851, 15284, 75428)
 # Any line that tells of a player hit by the Skullcracker's blow (75428), glued to other text or not.
 SKULL_HIT = re.compile(r"brc_(?:skull_hit(?:\s|$)|skull_landed .*\b(?:hits|killed)=[1-9]|"
                        r"romogg .*\bskull_hits=[1-9]|death .*\bspell:75428\b)")
@@ -213,6 +229,28 @@ def _mech(lines) -> dict:
     if len(rows) != 1:
         raise Malformed("dojo_brc_mech: missing" if not rows else "dojo_brc_mech: twice")
     return rows[0] | g.apart(_raw(lines, "dojo_brc_mech")[0], {k: MECH[k] for k in MECH_LATER})
+
+
+def whole_line(line: str, tag: str) -> bool:
+    """Whether a line is this one alone: its tag, then fields, with no other text before, between or after them."""
+    return bool(re.fullmatch(rf"{re.escape(tag)}(?: \w+=\S+)+ *", line))
+
+
+def romogg_lines(lines) -> list[dict]:
+    """Every whole dojo_brc_romogg line among these, read. One that is cut, glued to other text or damaged is none."""
+    found = []
+    for line in lines:
+        if whole_line(line, "dojo_brc_romogg"):
+            with contextlib.suppress(Malformed):
+                found += _rows([line], "dojo_brc_romogg", ROMOGG)
+    return found
+
+
+def told_apart(lines) -> dict[str, int] | None:
+    """What shows that Go and Stuck are told apart on their way in: a line with bots told to run and bots told that they
+    are stuck. `na`, a second instance's, tells nothing."""
+    return next(({name: row[name] for name in ("run_bots", "stuck_bots")} for row in romogg_lines(lines)
+                 if row["run_bots"] and row["stuck_bots"]), None)
 
 
 @dataclass
@@ -444,8 +482,8 @@ def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
         g.shown((skull, detail), most, "skull_hits"),
         g.shown(_counted(runs, unread, lambda p: "corla" in p.done and m(p, "zealots_evolved") == 0, 8,
                          "no zealot evolved"), most, "zealots_evolved", "zealot_unbeamed_s_max"),
-        _counted(runs, unread, lambda p: "corla" in p.done and m(p, "mind_controlled") == 0, 9,
-                 "nobody mind-controlled"),
+        g.shown(_counted(runs, unread, lambda p: "corla" in p.done and m(p, "mind_controlled") == 0, 9,
+                         "nobody mind-controlled"), most, "mind_controlled"),
         *_every_kill(runs, unread, "karsh", lambda p: m(p, "karsh_armour") >= 1, "Karsh's armour broken"),
         *_every_kill(runs, unread, "obsidius", lambda p: m(p, "obsidius_69") >= 1 and m(p, "obsidius_34") >= 1,
                      "both Obsidius transformations"),
@@ -578,8 +616,9 @@ def _late_returns(runs: list[_Parsed]) -> str:
     return f"returns over 20 s: {len(late)} of {reported} reported{causes}"
 
 
-def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str, Gate]:
-    """C1 to C7 and C9. `most`: what the build's lines show of each count (gate rule H); `both`: both sets' runs."""
+def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict | None) -> dict[str, Gate]:
+    """C1 to C7 and C9. `most`: what the build's lines show of each count (gate rule H); `both`: both sets' runs; `told`:
+    what shows Go and Stuck told apart (told_apart)."""
     m = lambda p, k: p.mech[k]  # noqa: E731
     number = {id(p): i for i, p in enumerate(runs, 1)}
     gates = {}
@@ -676,8 +715,12 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str
         heard = [p for p in rs if {"corla", "karsh"} <= p.engaged and m(p, "beam_plans") and m(p, "karsh_plans")]
         return [(True if len(heard) >= READ_82 else None,
                  f"{len(heard)}/{len(rs)} runs fought Corla and Karsh with plans heard from both (needs {READ_82})"),
-                (True, f"at most 3 Go/Stuck changes in 10 s {len(rs)}/{len(rs)}")]
+                (True, f"at most 3 Go/Stuck changes in 10 s {len(rs)}/{len(rs)}"),
+                *([] if told else [(None, "no whole dojo_brc_romogg line of this build has run_bots and stuck_bots above "
+                                          "0")])]
     gates["C5"] = _set_gate("C5", runs, ("mech",), flicker)
+    if not most.get("flicker_max_10s"):
+        gates["C5"].detail += f"; {NOT_COUNTED}" + (f"; {ACCEPTED}" if gates["C5"].verdict == "pass" else "")
 
     problem = _problem(runs, SET_82, ("flat",))
     if problem:
@@ -711,14 +754,16 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str
 
 
 def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
-          ids: LoadIds) -> list[Gate]:
+          ids: LoadIds, named=()) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `boot` is the
     boot log from the world's start to the first run and its error and warning lines (None when there is no boot
-    log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data."""
+    log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data.
+    `named`: whole lines of other runs of this build, which only show that a counter counts."""
     a = [_Parsed.of(r) for r in set_82]
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
     b = [_Parsed.of(r) for r in set_80]
-    most = g.seen(a + b, stimuli, lambda line: _mech([line]))
+    most = g.seen(a + b, stimuli, lambda line: _mech([line]), named)
+    told = told_apart(line for lines in (*(p.run.lines for p in a + b), *stimuli.values(), named) for line in lines)
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
              "G4": _set_gate("G4", a, ("encounter",), _fight_length),
@@ -726,7 +771,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
-    gates.update(_checklist(a, most, a + b))
+    gates.update(_checklist(a, most, a + b, told))
     return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)
 
 
