@@ -115,6 +115,22 @@ struct Map : MeshedMap
     bool IsInWater(uint32, float, float, float z, float) const { return inWater && z < FLOOR - 10.0f; }
 };
 
+struct WorldLocation
+{
+    float x;
+    float y;
+    float z;
+    uint32 GetMapId() const { return 645; }
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
+    void Relocate(float toX, float toY, float toZ)
+    {
+        x = toX;
+        y = toY;
+        z = toZ;
+    }
+};
 struct Vehicle;
 struct Unit
 {
@@ -125,6 +141,7 @@ struct Unit
     float GetPositionX() const { return x; }
     float GetPositionY() const { return y; }
     float GetPositionZ() const { return z; }
+    WorldLocation GetWorldLocation() const { return { x, y, z }; }
     float GetAngle(Unit const* to) const { return std::atan2(to->y - y, to->x - x); }
     float GetExactDist2d(float toX, float toY) const { return std::hypot(toX - x, toY - y); }
     float GetExactDist2d(Unit const* to) const { return GetExactDist2d(to->x, to->y); }
@@ -346,16 +363,28 @@ public:
     FleeAction(PlayerbotAI* ai, Player* owner) : MovementAction(ai, owner, "flee") {}
     bool Execute(Event event) override;
 };
-struct WorldLocation
+// mod-leeroy's side of patch 0011: a fire on the ground, and the spot beside it that a follower is sent to instead.
+struct PlayerbotHazardFilter
 {
-    float x;
-    float y;
-    float z;
-    uint32 GetMapId() const { return 645; }
-    float GetPositionX() const { return x; }
-    float GetPositionY() const { return y; }
-    float GetPositionZ() const { return z; }
+    float from = 0.0f;
+    float to = 0.0f;
+    WorldLocation beside{};
+    static PlayerbotHazardFilter* Get();
+    bool SafeFollowSpot(Player*, float& x, float& y, float& z)
+    {
+        if (x <= from || x >= to)
+            return false;
+        x = beside.x;
+        y = beside.y;
+        z = beside.z;
+        return true;
+    }
 };
+PlayerbotHazardFilter fire;
+PlayerbotHazardFilter* PlayerbotHazardFilter::Get() { return &fire; }
+namespace
+{
+#include "NoFloorDoorHazards.inc"  // its last line closes the namespace, as in FollowActions.cpp
 // FollowAction and FollowChatShortcutAction carry the mark (CMakeLists.txt reads it in their headers).
 class FollowAction : public MovementAction
 {
@@ -490,6 +519,7 @@ struct Scene
         ResetMesh();
         pathsBuilt = 0;
         lastMovement = LastMovement();
+        fire = PlayerbotHazardFilter();
         said.clear();
         steps.clear();
         // The enemy stands east of the bot, so a step back goes west.
@@ -506,7 +536,9 @@ struct Scene
     {
         steps.clear();
         FollowAction action(&ai, &bot);
-        return action.GoToPlace({ x, y, z }, ai.master, MovementPriority::MOVEMENT_NORMAL);
+        WorldLocation place{ x, y, z };
+        KeepOffHazards(&bot, place);  // as Execute does with the place in the formation
+        return action.GoToPlace(place, ai.master, MovementPriority::MOVEMENT_NORMAL);
     }
 };
 
@@ -699,6 +731,29 @@ void AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader()
     check(!s.Follow(15.0f, 0.0f, TERRAIN) && steps.empty(), "beside its leader it stays");
 }
 
+// The leader stands in a fire. Its own place is kept off the fire like a place in the formation.
+void AFollowerWithoutAFloorAtItsPlaceDoesNotGoIntoTheFireOfItsLeader()
+{
+    Scene s;
+    hole = [](float x, float) { return x > 14.0f && x < 16.0f; };
+    s.leader.x = 20.0f;
+    s.ai.master = &s.leader;
+    fire.from = 19.0f;
+    fire.to = 26.0f;
+    fire.beside = { 18.0f, 2.0f, FLOOR };
+    check(s.Follow(15.0f, 0.0f, TERRAIN) && steps.size() == 1, "it follows");
+    check(steps[0].x == 18.0f && steps[0].y == 2.0f && steps[0].z == FLOOR, "to the spot beside the fire");
+    s.bot.x = 18.0f;
+    s.bot.y = 2.0f;
+    check(!s.Follow(15.0f, 0.0f, TERRAIN) && steps.empty(), "and stays there");
+    s.bot.x = s.bot.y = 0.0f;
+    fire.beside = { 15.0f, 0.0f, TERRAIN };
+    check(!s.Follow(15.0f, 0.0f, TERRAIN) && steps.empty(), "that spot has no floor either: it stays where it is");
+    fire.to = 19.5f;
+    check(s.Follow(15.0f, 0.0f, TERRAIN) && steps.size() == 1 && steps[0].x == 20.0f && steps[0].z == FLOOR,
+          "the leader stands beside the fire: to the leader's own place");
+}
+
 // A leader over the gap, on the way across or falling: its own place has no floor either. The follower stays where it is
 // and asks again on its next turn.
 void AFollowerDoesNotGoAfterALeaderOverAHole()
@@ -748,6 +803,7 @@ int main()
              &TheWayDownCorlasRampStaysOpen,
              &AFollowerGoesDownToItsLeader,
              &AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader,
+             &AFollowerWithoutAFloorAtItsPlaceDoesNotGoIntoTheFireOfItsLeader,
              &AFollowerDoesNotGoAfterALeaderOverAHole,
              &AFollowerGoesDownToALeaderOnTheTerrain,
          })
