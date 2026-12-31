@@ -3585,6 +3585,50 @@ in the file is checked on each load whether a layout names it or not.
 test, the first phase of the Blackrock Caverns gate. The armed worker still
 refuses a scenario at any cap but 80. A layout that switches overlays needs
 `provision --configs-only` before its next start.
+`like-live` and `dungeon-gate-lab` belong to the readings between a dungeon's
+sets and its release, never to a judged run: `realm sets` refuses both.
+`like-live` is `dungeon-gate` with mod-leeroy on for the synthetic guild and a
+named list of keys (`conf.LIVE_KEYS`) that no one types in: each entry says
+`"from": "live"`, `provision` reads the value from the live install's own config
+file at that moment, and the preflight reads it there again, so a realm fails
+once live has changed until it is provisioned again. A key that stands in live's
+file not at all or twice is refused. No other overlay may read live or set
+`MapUpdate.Threads`, and never an identity, a port or a secret comes from there.
+`dungeon-gate-lab` is `dungeon-gate` with the gear quality the plans ask for by
+name, for dungeon-clear's lab, which can't name one. The lab's scenarios are in
+`dojo/lab`; a world finds them by `DC_LAB_DIR`, never in the module's checkout,
+since a file added there makes it dirty and no run starts on a dirty checkout.
+`realm --layout <layout> brc-live <reading>` plays one of Blackrock Caverns'
+three (PM, 2026-12-30), and which seeds, which overlay and what each is read for
+is one table in `brc_live.py`: `corla-human` (seeds 61 to 65, `dungeon-gate-lab`),
+`like-live` (66 to 68) and `clash` (69 and 70, both `like-live`). They come after
+the sets: the runner refuses until a run of `realm sets` on the same build has
+played every seed of A and B. It runs from the sets' checkout and holds the world's
+rows from its first boot on, as they do. The report
+(`live-report.txt` and `.json` in `<data>/runs/<stamp>-brc-live-<reading>-<id>`)
+gives a reading's answer and never a gate's. Its first line names the bosses it was
+read at and those nobody met, its second the sets' runs on this build with their
+verdicts, and whether one ran on another binary or other rows, which the runner also
+prints before the first seed. A try without the
+person, with somebody hidden, in other gear, played by a second party or in an older
+try's instance says nothing, and neither does a run without a boss pull that can be
+read. A pull with a cut line, with more than 15 s without the healer's mana before
+the first death, or missing in the numbers is named and counts neither way. A try that
+was cut off with its group in the dungeon has spent its seed and is shown. At Corla
+a win with something missing in its lines waits for a person, and a loss with a
+Flame Caller in the fight counts neither way. A clash run without a line of proof
+for each of the four bots is empty, which is not the same as no clash, and a run
+of `like-live` needs the record that shows its group dressed and rested as asked:
+what a run without its proof shows is named beside the answer and is none. For
+`clash` the runner makes the lab's character mod-leeroy's owner, unless that is the
+live owner's number, and takes the four bots into the synthetic guild, and puts both
+back after each run; where the world went down first, the next world of the reading
+clears the guild. While `mod_leeroy.conf` names that character its original lies in
+the run's folder (`mod_leeroy.conf.original`), named in `state.json`. After a kill of
+the runner `--resume` puts it back before anything is checked, with no world running
+and only over exactly what the runner wrote; until then the preflight refuses every
+runner and names the folder. A file that somebody changed since is left as it is:
+the refusal names both, and `provision` makes it right.
 `brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
 in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
 overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but

@@ -1,0 +1,30 @@
+{
+  "about": "Corla with four bots and one character without a bot's AI (Blackrock Caverns seeds 61 to 65 and 71, PM 2026-12-30). On normal she has two beams, and a bot takes a post only where it is no tank: with a person in the group three bots share them instead of four. The character leads the group, is the bots' master, follows the tank and does nothing else: it holds no post and deals no damage. The lab hides what joins a map after its staging and isn't listed, and what stands within 41 yards of the region's centre. So the centre is an empty corner, the listed spawns bring in every grid that the party walks through before the staging, and 0 stands for what a script summons, which has no spawn id (the lab waits 12 s for a spawn 0 before it starts). Its line `staged ... 0 hidden` shows that nobody is missing.",
+  "schema": 1,
+  "geometry": {
+    "map": 645,
+    "dungeon": "brc-corla",
+    "heroic": false,
+    "region": { "center": [450.0, 1150.0, 200.0], "radius": 1.0 },
+    "hide": "region",
+    "objective": 39679,
+    "objectiveName": "Corla, Herald of Twilight"
+  },
+  "actors": {
+    "native": {
+      "packs": {
+        "corla": [5400009],
+        "summoned": [0]
+      }
+    }
+  },
+  "party": {
+    "level": 82,
+    "ilvl": 245,
+    "start": [463.26, 943.31, 191.97, 6.067],
+    "react": "fast",
+    "seedTarget": false,
+    "human": { "slot": 2, "script": "humans/follows-the-tank" }
+  },
+  "goal": { "kill": "pack:corla", "timeoutS": 900 }
+}
