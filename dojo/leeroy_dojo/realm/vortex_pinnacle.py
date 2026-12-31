@@ -513,6 +513,8 @@ def _s10(stimuli: dict) -> Gate:
     its member and no other, and a client's inside the forged trigger's own call. The hang rule and the poll reach the
     same spot in time, so only those tell a broken box or script. A placement counts only with the member in the box
     on a live leg, a poll's only when no script handled a trigger; a client's trigger its script did not handle fails.
+    A line that says caught while no vp_catch line names its member is no data: a line is missing then, not a catch (PM
+    2026-12-31). What its own fields break fails without that line too, so the sets can judge it alone.
     The void bar holds here too, and this is its floor: one placement the observer's own reading saw over the void."""
     rows, why = _stim(stimuli, "box")
     try:
@@ -521,18 +523,23 @@ def _s10(stimuli: dict) -> Gate:
         rows, why, said = None, str(e), []
 
     def own_path(r, catches, island):
+        """None: the line says caught, and the catch's own line is missing."""
         mine = [(c["island"], c["via"]) for c in catches if c["guid"] == r["guid"]]
-        return mine == [(str(ISLANDS.index(island)), "box")] and r["in_call"] != 0
+        if not (r["handled"] == int(r["path"] == "client") and r["in_call"] != 0
+                and _within(r["caught_ms"], BOX_CATCH_MS) and _landed(r, island)):
+            return False
+        return mine == [(str(ISLANDS.index(island)), "box")] if mine else None
     parts = []
     for trigger, island in BOX_ISLAND.items():
         for path in ("client", "poll"):
-            mine = [(r, catches) for r, catches in zip(rows or (), said) if (r["trigger"], r["path"]) == (trigger, path)
+            mine = [own_path(r, catches, island) for r, catches in zip(rows or (), said)
+                    if (r["trigger"], r["path"]) == (trigger, path)
                     and r["live"] == 1 and r["in_box"] == 1 and (path == "client" or not r["handled"])]
-            parts.append(_each(mine, why or f"S10: no {path} placement in {trigger} to read",
-                               lambda pair, i=island: pair[0]["handled"] == int(pair[0]["path"] == "client")
-                               and own_path(*pair, i) and _within(pair[0]["caught_ms"], BOX_CATCH_MS)
-                               and _landed(pair[0], i),
-                               f"S10 {trigger} {path}: caught to {island} by its own path"))
+            ok, detail = _each(mine, why or f"S10: no {path} placement in {trigger} to read", bool,
+                               f"S10 {trigger} {path}: caught to {island} by its own path")
+            if lost := mine.count(None):
+                ok, detail = False if False in mine else None, f"{detail}, {lost} without a catch line"
+            parts.append((ok, detail))
     over = [r["void_ms"] for r in rows or () if r["void_ms"] > 0]
     longest = max(over, default=0)
     parts.append((False if longest > VOID_MS else True if over else None,

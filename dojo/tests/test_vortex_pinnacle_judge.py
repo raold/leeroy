@@ -603,6 +603,8 @@ class S10Test(unittest.TestCase):
     def test_a_fault_beside_a_missing_catch_line_fails(self):
         self.assertEqual(self.c2({(6477, "client"): dict(vias=()), (6663, "poll"): dict(vias=("hang",))}), "fail")
         self.assertEqual(self.c2({(6477, "client"): dict(vias=()), (6663, "poll"): dict(caught_ms=9000)}), "fail")
+        for key in BOXES:  # the same placement twice
+            self.assertEqual(self.c2({key: dict(vias=())}, extra=box(*key, vias=("hang",))), "fail", key)
 
     def test_a_catch_belongs_to_the_placement_it_came_before(self):
         lines = own_lines()["box"]
