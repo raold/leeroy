@@ -112,6 +112,7 @@ Playerbots.BotActiveAloneForceWhenIsFriend
 Playerbots.BotAutologin
 Playerbots.BotRepairWhenSummon
 Playerbots.BotSendMailEnabled
+Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
 Playerbots.BrcSkullcrackerDefenses
@@ -210,6 +211,7 @@ Playerbots.botActiveAloneSmartScale
 
 # Added by our patches: an invalid value reads as off. For the others it is their compiled default.
 PLAYERBOTS_OURS = frozenset("""
+Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
 Playerbots.BrcSkullcrackerDefenses

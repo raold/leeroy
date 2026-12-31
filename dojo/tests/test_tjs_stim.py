@@ -15,7 +15,7 @@ from leeroy_dojo.realm import basis, brc_stim, mysql, sets, stim, tjs, tjs_stim,
 from leeroy_dojo.realm.layout import LayoutError
 from leeroy_dojo.realm.stim import core_pin_refusal
 from test_tjs_judge import clean
-from test_tott_stim import RECEIVE_LOOP, RUNTIME, WORLD_SESSION, stage_world, write_core
+from test_tott_stim import RECEIVE_LOOP, RUNTIME, WORLD_SESSION, damage_rows, stage_world, write_core
 from test_tott_stim import held as stim_held
 
 PREP = 77
@@ -84,14 +84,15 @@ def write_tjs_core(root, loop=RECEIVE_LOOP, near=NEAR_TELEPORT):
 
 def stage_tjs_world(layout, triggers=10):
     """TJS's world content: its two --sql-out files, the creatures one with `triggers` of Wise Mari's Bottom volley
-    triggers (56542) on map 960 and one on another map, which is not counted, and the spell layer."""
+    triggers (56542) on map 960 and one on another map, which is not counted, and the spell layer: the synthetic spells
+    and the ones counted as hits."""
     stage_world(layout, SLUGS)
     folder = Path(layout.data) / "sql"
     creatures = folder / f"{SLUGS[1]}.sql"
     rows = [f"INSERT INTO `creature` (`guid`, `id`, `map`) VALUES ({9100 + n}, 56542, 960);" for n in range(triggers)]
     rows.append("INSERT INTO `creature` (`guid`, `id`, `map`) VALUES (9200, 56542, 1);")
     creatures.write_text(creatures.read_text(encoding="utf-8") + "\n".join(rows) + "\n", encoding="utf-8")
-    (folder / f"{SPELL_SLUG}.sql").write_text(SPELLS, encoding="utf-8")
+    (folder / f"{SPELL_SLUG}.sql").write_text(SPELLS + damage_rows(tjs_stim.DUNGEON.hits), encoding="utf-8")
 
 
 class FakeNative:
@@ -336,6 +337,10 @@ class RunTest(unittest.TestCase):
                 SPELLS.replace("COMMIT;", "INSERT INTO `spell_dbc` (`ID`, `SpellName_Lang_enUS`) VALUES (91003);\nCOMMIT;"),
                 encoding="utf-8")
 
+        def harmless_hit():  # Wash Away as a spell that only triggers another
+            path = folder / f"{SPELL_SLUG}.sql"
+            path.write_text(path.read_text(encoding="utf-8").replace("(106334, 2)", "(106334, 32)"), encoding="utf-8")
+
         def no_spell_rows():
             (folder / f"{SPELL_SLUG}.sql").write_text("INSERT INTO `spellradius_dbc` VALUES (9001, 8, 0, 8);\n",
                                                       encoding="utf-8")
@@ -349,7 +354,8 @@ class RunTest(unittest.TestCase):
         for case, words in ((no_file, (SLUGS[1], "--sql-out")), (no_rows, ("guids 13", "sql-load")),
                             (not_sql_out, (f"{SLUGS[0]}.sql", "line 1")),
                             (no_spell_file, (SPELL_SLUG, "spell layer")),
-                            (no_spells, ("spell layer", SPELL_SLUG, "spells 2", "sql-load")),
+                            (no_spells, ("spell layer", SPELL_SLUG, f"spells {2 + len(tjs_stim.DUNGEON.hits)}", "sql-load")),
+                            (harmless_hit, ("TJS", "106334 does no damage")),
                             (bad_spell_row, (f"{SPELL_SLUG}.sql", "line 6")),
                             (no_spell_rows, (f"{SPELL_SLUG}.sql", "no spell_dbc rows")),
                             (short_triggers, (f"{SLUGS[1]}.sql", "holds 9 creature rows", "not the 10", "StandTriggers")),

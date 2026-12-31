@@ -114,7 +114,7 @@ HANDOFFS = (("zealot_unbeamed_s_max", 15, "a zealot unbeamed for {} s"), ("zealo
 LATE_STACKS, LONG_FIGHT_MS = 70, 80000
 OWN_LINES = dict(  # of his pulls, without his name
     romogg=("dojo_brc_romogg", "dojo_brc_chain", r"dojo_brc_skull\w*"), corla=("dojo_brc_beam", "dojo_brc_unbeamed"),
-    karsh=("dojo_brc_karsh",), beauty=("dojo_brc_beauty",), obsidius=("dojo_brc_obsidius",))
+    karsh=("dojo_brc_karsh",), beauty=("dojo_brc_beauty", "dojo_brc_roar"), obsidius=("dojo_brc_obsidius",))
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
     "romogg": ("dojo_brc_romogg", (), ("helpers", "chains", "chains_killed", "skull_begun", "skull_landed",
@@ -419,6 +419,12 @@ def own_lines(lines, *instances: int | None) -> list[str]:
     return [line for line in lines if mine.search(line)] if named else []
 
 
+def span(server, mine) -> list[str]:
+    """What stands between the run's first line and its last. One party plays at a time, so it is the run's own, whatever
+    instance a line names."""
+    return server[server.index(mine[0]):len(server) - server[::-1].index(mine[-1])] if mine else []
+
+
 def running_instance(dc_lines, run: str) -> int | None:
     """The instance dungeon-clear's log names for a run, once its party stands in it."""
     named = re.compile(rf"TESTRUN {re.escape(run)} running: instance (\d+) ")
@@ -484,11 +490,10 @@ def _living(text: str) -> dict[int, int] | None:
 
 
 def trash_lines(server, mine, boss: str, pull: int) -> tuple[list[dict], str | None]:
-    """The pull's trash lines, and what is wrong with the first one that can't be read though it may be the pull's. One
-    party plays at a time, so what stands between the run's first line and its last is the run's own, whatever instance
-    it names. A line of a later pull changes nothing."""
+    """The pull's trash lines, and what is wrong with the first one in the run's span that can't be read though it may be
+    the pull's. A line of a later pull changes nothing."""
     read, wrong, own = [], None, set(mine)
-    for line in server[server.index(mine[0]):len(server) - server[::-1].index(mine[-1])] if mine else []:
+    for line in span(server, mine):
         if not TORN.search(line):
             continue
         try:
@@ -1371,6 +1376,7 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
             found.checks.append(check)
             continue
         t = game.read_try(part, entry, log["server"], log["dc"], errors)
+        t.shown["launched"] = i + 1  # its place among the folder's runs, as they were launched
         if void:
             found.held[entry["plan"]] = t
             continue

@@ -343,6 +343,22 @@ class BrcObserverWiringTest(unittest.TestCase):
                 }
                 return pups;"""))
 
+    def test_a_roar_is_told_of_as_it_has_gone_off(self):
+        """The cast's hook runs once its hits are done, and the roar is instant: its fears are on, or were resisted. The
+        line is there also if they all were."""
+        cast = words(method_body(class_body("BrcSpells"), "OnSpellCast"))
+        self.assertIn(words("""
+            if (spellInfo->Id == Id::TerrifyingRoar)
+            {
+                std::vector<RoarMember> members;
+                caster->GetMap()->DoForAllPlayers([&](Player* player) {
+                    members.push_back(RoarMember{ RoleOf(player), player->IsAlive(),
+                                                  player->HasAura(Id::TerrifyingRoar) });
+                });
+                Write(run->Roared(members, Now()));
+            }"""), cast)
+        self.assertEqual(OBSERVER.count("run->Roared("), 1)
+
     def test_an_engage_a_puppy_s_joining_and_trash_s_are_told_apart(self):
         """The core calls the hook after her script has called the puppies, so those already fight as she is read. The
         whole hook: a return for summoned creatures anywhere before would lose each puppy that joins later."""
