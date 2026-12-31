@@ -3608,10 +3608,18 @@ the first death, or missing in the numbers is named and counts neither way. A tr
 was cut off with its group in the dungeon has spent its seed and is shown. At Corla
 a win with something missing in its lines waits for a person, and a loss with a
 Flame Caller in the fight counts neither way. A clash run without a line of proof
-for each of the four bots is empty, which is not the same as no clash. For `clash`
-the runner makes the lab's character mod-leeroy's owner, unless that is the live
-owner's number, and takes the four bots into the synthetic guild, and puts both
-back after each run; where the world went down first, the next one does.
+for each of the four bots is empty, which is not the same as no clash, and a run
+of `like-live` needs the record that shows its group dressed and rested as asked:
+what a run without its proof shows is named beside the answer and is none. For
+`clash` the runner makes the lab's character mod-leeroy's owner, unless that is the
+live owner's number, and takes the four bots into the synthetic guild, and puts both
+back after each run; where the world went down first, the next world of the reading
+clears the guild. While `mod_leeroy.conf` names that character its original lies in
+the run's folder (`mod_leeroy.conf.original`), named in `state.json`. After a kill of
+the runner `--resume` puts it back before anything is checked, with no world running
+and only over exactly what the runner wrote; until then the preflight refuses every
+runner and names the folder. A file that somebody changed since is left as it is:
+the refusal names both, and `provision` makes it right.
 `brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
 in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
 overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but

@@ -14,7 +14,9 @@ build: also a try that was cut off has spent its seed once its group was in the 
 that the machine's guard held runs again. All three come after a finished run of the sets on the same build.
 
 An answer holds for what was read alone. The report's first line names the bosses that were read and those that nobody
-met; a run without a readable boss pull says nothing, and one that says nothing leaves the answer to the PM.
+met; a run without a readable boss pull says nothing, and one that says nothing leaves the answer to the PM. Only a run
+with its proof gives an answer: for `clash` mod-leeroy's own line on each of the four bots, for `like-live` a record
+that shows the group dressed and rested as asked. What another one shows is named beside the answer (PM, 2026-12-31).
 
 The runs with a person are dungeon-clear's lab's (`dojo/lab`). It keeps a group for the next run and does not look at
 the seed as it does, so the lab is stopped after every try, and a try in the instance of an older one says nothing."""
@@ -22,6 +24,7 @@ the seed as it does, so the lab is stopped after every try, and a try in the ins
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -32,9 +35,10 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import basis, brc, brc_diag, gates, gear, ids, mysql, offline, presence, provision, rest, sets, trace, world
-from .conf import LIKE_LIVE, LIVE_KEYS
+from . import basis, brc, brc_diag, gates, gear, ids, lent, mysql, presence, provision, rest, sets, trace, world
+from .conf import LIKE_LIVE, LIVE_KEYS, render
 from .layout import LayoutError, read_conf
+from .lent import CONF
 from .ra import RaError
 
 KIND, LABEL = "dojo-brc-live", "BRC readings"
@@ -42,7 +46,6 @@ NOTICE = "These are readings, not a gate: no gate may read them."
 DUNGEON = "Blackrock Caverns"
 LAB = Path(__file__).resolve().parents[2] / "lab"
 GUILD = "Dojo Acceptance"
-CONF = "modules/mod_leeroy.conf"
 FILLED = {"Leeroy.HumanGuid": "fixture-owner", "Leeroy.GuildId": "fixture-guild"}
 POLL_S, PROOF_WAIT_S, STOP_WAIT_S = 5, 60, 60
 MINUTE_S = 60  # what one hazards_minute line sums up
@@ -405,7 +408,7 @@ def clashes(server: bytes, bots: bytes, marks, instance: int, members: set[int],
 def bosses(reading: Reading, tries: list[dict]) -> dict:
     """The bosses the tries read, those they met without a reading and those nobody met."""
     def reads(t, pull):
-        return t["proven"] and not (pull["off"] or pull["cut"]) if reading.owner else pull["short"] is not None
+        return t["proven"] and (not (pull["off"] or pull["cut"]) if reading.owner else pull["short"] is not None)
     met = {boss: [reads(t, p) for t in tries for p in t["pulls"] if p["boss"] == boss] for boss in brc.BOSSES}
     return dict(read=[b for b in met if any(met[b])], unread=[b for b in met if met[b] and not any(met[b])],
                 never=[b for b in met if not met[b]])
@@ -580,14 +583,75 @@ def _from_logs(layout, reading: Reading, out: Path, entry: dict) -> None:
         entry["guids"] = entry.get("guids") or guids(layout, told["names"])
 
 
-def _resumed(layout, out: Path, reading: Reading, checked: sets.Checked, live: dict, low: int | None,
-             reason: str | None) -> dict:
+def _state_of(out: Path, reading: Reading) -> dict:
     try:
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise LayoutError(f"{out.name} can't be read ({type(error).__name__})") from error
     if (state.get("kind"), state.get("reading")) != (KIND, reading.name):
         raise LayoutError(f"{out.name} holds no {reading.name} reading")
+    return state
+
+
+# mod-leeroy's config, lent to the lab's character for a run (`lent`)
+
+
+def _put(path: Path, data: bytes) -> None:
+    """The file whole or as it was, and on the disk before anything goes on."""
+    temp = path.with_name(path.name + ".tmp")
+    with temp.open("wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    sets._patiently(lambda: os.replace(temp, path))
+
+
+def _lend(layout, out: Path, state: dict, owner: int) -> None:
+    """The owner's place in the dojo's own config, once the original is safe in the run's folder and the state names
+    it."""
+    path = layout.configs / CONF
+    original = path.read_bytes()
+    text = render(original.decode("utf-8"), {"Leeroy.HumanGuid": str(owner)})
+    ours = (text.replace("\n", "\r\n") if b"\r\n" in original else text).encode("utf-8")
+    _put(out / lent.COPY, original)
+    state["lent"] = dict(copy=lent.COPY, original=hashlib.sha256(original).hexdigest(),
+                         ours=hashlib.sha256(ours).hexdigest())
+    sets._save(out, state)
+    _put(path, ours)
+
+
+def _give_back(layout, out: Path, state: dict) -> None:
+    """The original back in its place, byte for byte, and only then out of the state. A file that is neither the
+    original nor what `_lend` wrote is somebody's own since: it stays (PM, 2026-12-31)."""
+    if (told := state.get("lent")) is None:
+        return
+    path, copy = layout.configs / CONF, out / told["copy"]
+    if (now := lent.digest(path)) != told["original"]:
+        if now != told["ours"]:
+            raise LayoutError(f"somebody has changed {path} since {out.name} wrote it, so nothing was put back: look "
+                              f"at it beside the original, {copy}, or provision again")
+        if lent.digest(copy) != told["original"]:
+            raise LayoutError(f"the original of {path} is missing or not whole in {copy}, so nothing was put back: "
+                              "provision again")
+        _put(path, copy.read_bytes())
+    state["lent"] = None
+    sets._save(out, state)
+
+
+def _after_a_kill(layout, out: Path, reading: Reading, log) -> None:
+    """The config that a killed runner left lent goes back before the checks, which would refuse it."""
+    state = _state_of(out, reading)
+    if state.get("lent") is None:
+        return
+    if world.running(layout):
+        raise world.WorldError("the readings require a stopped dedicated dojo realm")
+    _give_back(layout, out, state)
+    log(f"{CONF} is as it was before {out.name} made the lab's character mod-leeroy's owner")
+
+
+def _resumed(layout, out: Path, reading: Reading, checked: sets.Checked, live: dict, low: int | None,
+             reason: str | None) -> dict:
+    state = _state_of(out, reading)
     if (state["source"], state["sql"], state["live"], state["low_mana"]) != (checked.source, checked.sql, live, low):
         raise LayoutError(f"the build, its rows or its settings changed since {out.name} began")
     if not (reason := (reason or "").strip()):
@@ -783,8 +847,7 @@ class Player:
 
     @contextlib.contextmanager
     def owned(self, entry: dict):
-        """The person as mod-leeroy's owner and the four bots in the synthetic guild, for this try alone. The dojo's own
-        config gets back what it held, byte for byte."""
+        """The person as mod-leeroy's owner and the four bots in the synthetic guild, for this try alone."""
         path = self.layout.configs / CONF
         if (owner := entry["guids"].get(entry["person"])) is None:
             raise world.WorldError("the database has no number for the character without a bot's AI")
@@ -793,18 +856,17 @@ class Player:
                                                          "fixture-guild": read_conf(path)["Leeroy.GuildId"]})
         except LayoutError as error:
             raise LayoutError(f"the lab's character can't be mod-leeroy's owner here: {error}") from None
-        before, bots = path.read_bytes(), [name for name in entry["names"] if name != entry["person"]]
-        self.state["guests"] = bots
+        self.state["guests"] = bots = [name for name in entry["names"] if name != entry["person"]]
         self.save()
         try:
             for name in bots:
                 self.ask(f'guild invite {name} "{GUILD}"')
-            offline._set(self.layout, CONF, {"Leeroy.HumanGuid": str(owner)})
+            _lend(self.layout, self.out, self.state, owner)
             self.ask(".reload config")
             entry["unowned_at"] = time.monotonic() + PROOF_WAIT_S
             yield
         finally:
-            path.write_bytes(before)
+            _give_back(self.layout, self.out, self.state)
             if world.running(self.layout):
                 self.ask(".reload config")
                 self.clear_guild()
@@ -825,6 +887,8 @@ def _left(reading: Reading, out: Path, state: dict) -> list[int]:
 
 def run(layout, name: str, resume=None, reason: str | None = None, log=print) -> dict:
     reading = READINGS[name]
+    if resume:
+        _after_a_kill(layout, Path(resume), reading, log)
     checked = check(layout, reading)
     live = settings(layout) if reading.overlay == LIKE_LIVE else {}
     low = low_mana(layout) if live else None
@@ -839,7 +903,7 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
         out.mkdir(parents=True)
         state = dict(kind=KIND, format=1, reading=name, source=checked.source, sql=checked.sql, overlay=reading.overlay,
                      rows=checked.rows, live=live, low_mana=low, sessions=[], runs=[], faults=[], inflight=None,
-                     resumed=[], guests=[])
+                     resumed=[], guests=[], lent=None)
     state["sets"] = after_sets(layout, checked.source)
     sets._save(out, state)
     log(_sets_text(state["sets"]))
@@ -941,6 +1005,7 @@ def _try(reading: Reading, folder: Path, state: dict, entry: dict, older: set) -
             why += ["no end line tells how her first pull ended"] * (fight["result"] not in CAME_TO and not why)
             nothing = False
         else:
+            found["proven"] = entry.get("record") is not None  # `run_one` gives none that shows other gear or rest
             found["pulls"] = mana(mine, state["low_mana"])
             nothing = all(pull["short"] is None for pull in found["pulls"])
         why += ["no boss pull that can be read"] * (nothing and not why)
@@ -977,8 +1042,9 @@ def _names(slugs) -> str:
 
 
 def _answer(reading: Reading, tries: list[dict], left: list[int]) -> str | None:
-    """An answer holds for the bosses that were read alone. While a seed is left or a run says nothing there is none,
-    but for a loss through mana and a place to read: one is enough."""
+    """An answer holds for the bosses that were read alone, in runs with their proof (`_aside` names what the others
+    show). While a seed is left or a run says nothing there is none, but for a loss through mana and a place to read:
+    one is enough."""
     if reading.name == "corla-human":
         return corla_answer([t["came_to"] for t in tries], _count(tries))
     read = bosses(reading, tries)["read"]
@@ -989,16 +1055,26 @@ def _answer(reading: Reading, tries: list[dict], left: list[int]) -> str | None:
         return f" (not known for {names}, for the PM)" if names else ""
     if reading.owner:
         unread = beside((t, p) for t in tries if t["proven"] for p in t["pulls"] if p["off"] or p["cut"])
-        if places := sum(len(t["found"]) for t in tries):
+        if places := sum(len(t["found"]) for t in tries if t["proven"]):
             return f"{places} {CLASH}{unread}"
         if not left and not all(t["proven"] for t in tries):
             return EMPTY
         return None if left or not read or any(t["why"] for t in tries) else f"{NO_CLASH} at {_names(read)}{unread}"
     unread = beside((t, p) for t in tries for p in t["pulls"] if p["short"] is None)
-    told = [(p["short"], f"seed {t['seed']} {p['boss']} pull {p['pull']}") for t in tries for p in t["pulls"]]
-    if short := ", ".join(name for short, name in told if short):
+    if short := ", ".join(f"seed {t['seed']} {p['boss']} pull {p['pull']}" for t in tries if t["proven"]
+                          for p in t["pulls"] if p["short"]):
         return f"{SHORT_OF_MANA}: {short}, so live gets the judged rest settings at the release{unread}"
     return None if left or not read or any(t["why"] for t in tries) else f"{MANA_HELD} at {_names(read)}{unread}"
+
+
+def _aside(reading: Reading, tries: list[dict]) -> str | None:
+    """What the runs without their proof show, whatever the answer is: it is none, and nobody may miss it."""
+    if reading.overlay != LIKE_LIVE:
+        return None
+    seen = sum(len(t["found"]) if reading.owner else sum(p["short"] is True for p in t["pulls"])
+               for t in tries if not t["proven"])
+    what = CLASH if reading.owner else SHORT_OF_MANA
+    return f"also {seen} {what} in runs without proof, for the PM" if seen else None
 
 
 def write(out) -> dict:
@@ -1014,10 +1090,11 @@ def write(out) -> dict:
                   source=state["source"], rows=state["rows"], overlay=state["overlay"], live=state["live"],
                   low_mana=state["low_mana"],
                   sets=state["sets"], tries=tries, left=left,
-                  answer=_answer(reading, tries, left),
+                  answer=_answer(reading, tries, left), aside=_aside(reading, tries),
                   bosses=bosses(reading, tries) if reading.overlay == LIKE_LIVE else None,
                   held=[v["seed"] for v in held.values()], resumed=state["resumed"],
-                  guests=state["guests"], world_ended=state.get("world_ended", []), paused=None)
+                  guests=state["guests"], lent=state.get("lent") is not None,
+                  world_ended=state.get("world_ended", []), paused=None)
     report.update(state.get("ended", {}))
     (out / "live-report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     (out / "live-report.txt").write_text(text(report), encoding="utf-8")
@@ -1041,7 +1118,8 @@ def _try_text(t: dict) -> list[str]:
                        + ", ".join(f"{m['entry']} (spawn {m['spawn']})" for m in t["named"]))
         if t["doubt"]:
             out.append(f"  nobody can tell whether another mob disturbed it: {t['doubt']}")
-    if "proven" not in t:
+    if "told" not in t:
+        out += ["  no record proves its gear and its rest settings"] * (not t.get("proven", True))
         out += [_mana_text(p) for p in t.get("pulls", [])]
         return out
     out.append("  mod-leeroy's rules were on for all four bots" if t["proven"] else
@@ -1077,7 +1155,7 @@ def _sets_text(found: list[dict]) -> str:
 
 def text(report: dict) -> str:
     answer = report["answer"] or ("No answer yet" if report["left"] else "No answer, for the PM")
-    out = [f"{report['reading']}: {report['about']}. {answer}."
+    out = [f"{report['reading']}: {report['about']}. {'; '.join(filter(None, [answer, report['aside']]))}."
            + (f" {_covers(report['bosses'])}." if report["bosses"] else ""), _sets_text(report["sets"]),
            report["notice"], report["out"]]
     if report["live"]:
@@ -1086,8 +1164,12 @@ def text(report: dict) -> str:
     out += [f"Stopped: {report[k]}" for k in ("error", "paused", "shutdown_error") if report.get(k)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
     if report["guests"]:
-        out.append(f"{', '.join(report['guests'])} are still in the guild; the next world of this reading takes them "
-                   "out")
+        out.append(f"{', '.join(report['guests'])} are still in the guild" + (
+            "; the next world of this reading takes them out" if report["left"] else
+            ", and no seed is left whose world would take them out: `guild uninvite` does, in the dojo's next world"))
+    if report["lent"]:
+        out.append(f"{CONF} was not put back: it may still name the lab's character as mod-leeroy's owner, and "
+                   "--resume puts the original back")
     if report["held"]:
         out.append(f"Held by the machine's guard, so played again: {brc_diag._seeds(report['held'])}")
     if report["left"]:

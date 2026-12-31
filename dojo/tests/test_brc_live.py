@@ -310,6 +310,14 @@ class ManaAnswerTest(unittest.TestCase):
         for left in ((), (67, 68)):
             self.assertIsNone(self.answer(False, True, left=left, why="cut off", proven=False))
 
+    def test_only_its_losses_of_mana_are_named_beside_the_answer(self):
+        reading = brc_live.READINGS["like-live"]
+        pulls = [dict(boss="corla", pull=n, short=short) for n, short in enumerate((False, None, True), 1)]
+        self.assertEqual(brc_live._aside(reading, [dict(proven=False, pulls=pulls)]),
+                         f"also 1 {brc_live.SHORT_OF_MANA} in runs without proof, for the PM")
+        self.assertIsNone(brc_live._aside(reading, [dict(proven=True, pulls=pulls)]))
+        self.assertIsNone(brc_live._aside(reading, [dict(proven=False, pulls=pulls[:2])]))
+
     def test_a_pull_nobody_can_read_is_named_and_counts_neither_way(self):
         self.assertEqual(self.answer(False, False), brc_live.MANA_HELD + " at Corla")
         said = self.answer(False, None)
@@ -1141,6 +1149,7 @@ class SessionTest(Base):
         self.assertEqual(report["tries"][0]["pulls"][0]["engage"], 50)
         self.assertIn(brc_live.SHORT_OF_MANA, report["answer"])
         self.assertIn("Playerbots.LowMana = 90", text)
+        self.assertNotRegex(text, "no record proves|without proof")
 
     def test_a_config_without_the_bots_threshold_is_refused(self):
         name = "modules/playerbots.conf"
@@ -1285,11 +1294,18 @@ class SessionTest(Base):
         first = self.play("clash")
         self.assertEqual((self.root / "configs/modules/mod_leeroy.conf").read_text(encoding="utf-8"),
                          LIKE_LIVE["modules/mod_leeroy.conf"])
-        self.assertIn("still in the guild", brc_live.text(first))
+        self.assertIn("still in the guild; the next world of this reading takes them out", brc_live.text(first))
         self.lab.sent.clear()
         report = self.play("clash", resume=first["out"], reason="read the dump")
         self.assertEqual([t.split()[1:3] for t in self.lab.sent[:4]], [["uninvite", name] for name in BOTS])
         self.assertNotIn("still in the guild", brc_live.text(report))
+
+    def test_after_the_last_seed_no_world_is_promised_that_clears_the_guild(self):
+        self.lab.plays[70] = "crash"
+        text = brc_live.text(self.play("clash"))
+        self.assertIn("Aa, Bb, Dd, Ee are still in the guild, and no seed is left whose world would take them out: "
+                      "`guild uninvite` does, in the dojo's next world", text)
+        self.assertNotIn("the next world of this reading", text)
 
     # The dojo's own config while the lab's character is mod-leeroy's owner (Codex on #881; the PM's ruling, 2026-12-31)
 
@@ -1341,12 +1357,13 @@ class SessionTest(Base):
         finally:
             self.lab.command, self.clock.on_sleep = command, sleep
 
-    def killed(self):
-        """The folder of a reading whose runner was killed in the middle of its first run."""
+    def killed(self, seed=69):
+        """The folder of a reading whose runner was killed in the middle of that seed's run."""
         kept = []
 
         def look():
-            if not kept and self.conf.read_bytes() == self.LENT and self.lab.party["polls"] == 3:
+            party = self.lab.party or dict(seed=None, polls=0)
+            if not kept and self.conf.read_bytes() == self.LENT and (party["seed"], party["polls"]) == (seed, 3):
                 kept.append(self.tree())
         self.watched(look)
         self.back_to(kept[0])
@@ -1398,11 +1415,14 @@ class SessionTest(Base):
                 [out] = self.mine()
                 guests = self.state(out)["guests"]
                 self.lab.sent.clear()
-                report = self.goes_on(out)
+                starts, report = self.starts, self.goes_on(out)
                 self.assertEqual([t["seed"] for t in report["tries"]], [69, 70])
                 self.assertEqual(self.conf.read_bytes(), self.ORIGINAL)
                 self.assertIsNone(self.state(out).get("lent", "not in the state"))
-                self.assertEqual([t.split()[2] for t in self.lab.sent[:len(guests)]], guests)
+                if self.starts > starts:
+                    self.assertEqual([t.split()[2] for t in self.lab.sent[:len(guests)]], guests)
+                    guests = []
+                self.assertEqual(report["guests"], guests)
 
     def test_the_original_is_on_the_disk_and_named_before_the_config_changes(self):
         synced, fsync = [], os.fsync
@@ -1426,6 +1446,13 @@ class SessionTest(Base):
         with patch.object(brc_live, "check", side_effect=LayoutError("the checks")), self.assertRaises(LayoutError):
             self.clash(resume=out, reason="x")
         self.assertEqual(self.conf.read_bytes(), self.ORIGINAL)
+
+    def test_after_a_kill_in_the_last_run_it_comes_back_though_no_world_does(self):
+        out, starts = self.killed(70), self.starts
+        report = self.goes_on(out)
+        self.assertEqual((self.starts, self.conf.read_bytes(), self.state(out)["lent"]), (starts, self.ORIGINAL, None))
+        self.assertEqual([t["seed"] for t in report["tries"]], [69, 70])
+        self.assertNotIn("not put back", brc_live.text(report))
 
     def test_a_config_that_somebody_changed_since_is_left_alone(self):
         out = self.killed()
@@ -1455,7 +1482,7 @@ class SessionTest(Base):
     def test_every_other_runner_names_the_folder_that_holds_the_original(self):
         out = self.killed()
         for name in ("clash", "like-live"):
-            self.held_up(out, out.name, "brc-live clash --resume", name=name)
+            self.held_up(out, f"{out.name} holds the original", f"brc-live clash --resume {out} --reason", name=name)
         with self.assertRaises(sets.world.WorldError) as caught:
             sets.world.preflight(self.layout)
         self.assertIn(out.name, str(caught.exception))
@@ -1485,6 +1512,19 @@ class SessionTest(Base):
         report = self.goes_on(out)
         self.assertEqual(([t["seed"] for t in report["tries"]], self.conf.read_bytes()), ([69, 70], self.ORIGINAL))
         self.assertNotIn("not put back", brc_live.text(report))
+
+    def test_a_program_that_reads_the_config_for_a_moment_holds_nothing_up(self):
+        replace, refused = os.replace, []
+
+        def busy(source, target):
+            if Path(target) == self.conf and len(refused) < 2:
+                refused.append(target)
+                raise PermissionError(13, "another program has it")
+            return replace(source, target)
+        self.like("like-live")
+        with patch.object(os, "replace", busy):
+            report = self.clash()
+        self.assertEqual((len(refused), report.get("error"), len(report["tries"])), (2, None, 2))
 
     def test_a_config_changed_while_a_run_plays_is_left_alone_too(self):
         def look():
