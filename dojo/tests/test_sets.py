@@ -2030,7 +2030,7 @@ class SetsTest(unittest.TestCase):
             d.mkdir()
             stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
             (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=built(source),
-                                                           stimuli=stimuli, gates=[])), encoding="utf-8")
+                                                           stimuli=stimuli, gates=[], ok=True)), encoding="utf-8")
         report = self.run_sets()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from new"])
@@ -2735,7 +2735,8 @@ class SetsTest(unittest.TestCase):
         """The list is for the reader: nothing in it can stop a judgment. Gates that can't be read may hold a fail, so
         since 2026-12-31 a person clears them first."""
         for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
-                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), stimuli=[], gates=3))),
+                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), stimuli=[], gates=3,
+                                                        ok=True))),
                            ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=built("abc"), runs=[1])))):
             folder = self.root / f"data/runs/20261222_010000-brc-{name}"
             folder.mkdir()

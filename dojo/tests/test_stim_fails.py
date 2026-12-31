@@ -703,6 +703,7 @@ class StimFailsTest(Fixture):
         self.put(9, "since", source=built("third"))
         self.now("20261222_120000")
         counted = sorted(Path(self.run_sets()["out"]).name for _ in range(2))
+        self.put(12, "same second", source=built("third"))
         self.source = built("other")
         self.put(7, "short", pulls=self.LACKS_AN_END, source=built("other"))
         self.assertEqual(self.cost(), counted)
@@ -751,13 +752,15 @@ class StimFailsTest(Fixture):
             self.run_sets()
         self.assertNotIn(self.NEW_SETS, str(refused.exception))
 
-    def not_ok(self, at, name, *cases, **fields):
-        """A finished stimulus run that did not pass (stim.passed): its report's fields, and what each case has else."""
+    def not_ok(self, at, name, *cases, lacks=None, **fields):
+        """A finished stimulus run that did not pass (stim.passed): its report's fields, one that it lacks, and what
+        each case has else."""
         folder = self.put(at, name, **dict(dict(ok=False, stopped=True), **fields))
         path = self.root / "data/runs" / folder / "report.json"
         report = json.loads(path.read_text(encoding="utf-8"))
         for case, more in zip(report["stimuli"], cases):
             case.update(more, observation=dict(case["observation"], **more.get("observation", {})))
+        report.pop(lacks, None)
         path.write_text(json.dumps(report), encoding="utf-8")
         os.utime(path, (1.7e9 + at, 1.7e9 + at))
         return folder
@@ -777,7 +780,7 @@ class StimFailsTest(Fixture):
                 ("the runner's guard", (dict(void="a game runs", by_guard=True),), {}, "wipe: void, a game runs"),
                 ("the world", (), dict(stopped=False), "its world was not seen down"),
                 ("nothing else", (), {}, "its report says ok: False"),
-                ("no ok", (), dict(ok=None), "its report says ok: None"),
+                ("no ok", (), dict(lacks="ok"), "its report says ok: None"),
                 ("a word", (), dict(ok="true"), "its report says ok: true")):
             for seeds in (None, {"A": 1}):
                 with self.subTest(how, seeds=seeds):

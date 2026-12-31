@@ -1118,8 +1118,7 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             unread_lines = ["its progress.json can't be read, so nobody knows its build or what its stimuli reported"]
         its = report.get("source")
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
-                          instances="instances" in report,
-                          known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
+                          report=report, known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
                           judge=its.get("judge") or its["revisions"].get("source") if isinstance(its, dict) else None,
                           failing=failed_there | _failing_gates(table, report.get("stimuli")),
                           unread_lines=unread_lines, guarded_lines=guarded_lines,
@@ -1278,7 +1277,7 @@ def _stimuli(layout, table: Sets, state: dict) -> dict | None:
 
 def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
     """Why no set may start, asked before every boot: a stimulus of this build failed, nobody has cleared one that could
-    not be judged, or the stimuli give no passes here or would leave a gate without data (_no_stimuli)."""
+    not be judged, or the stimuli give no passes here, or no sets that could be released (_no_stimuli)."""
     why = []
     if failed := failing(layout, table, state["source"]):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
@@ -1297,7 +1296,8 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
     """Why the run's stimuli give it no passes: they are not sound, or not the last ones on these rows and from this
     Python; one that has its report keeps it over a later run that is only unsound. A later commit's Python (basis.py)
     also needs a stimulus run of its own, and the rows that every one of the build had: only the Python may have
-    changed. Until these sets have begun, the stimuli's own instances have to be there whole too (_lacks)."""
+    changed. Until these sets have begun, the stimuli's own instances have to be there whole too (_lacks), and their
+    report has to say `ok`, as the release check asks (_not_ok)."""
     source, rows = state["source"], state.get("rows")
     later = source["judge"] != source["revisions"]["source"]
     for run in reversed(_stim_runs(layout, table, source)) if later else ():
@@ -1319,12 +1319,17 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
         return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
     if not found or state.get("runs") or state.get("voids"):  # none, or these sets have begun (gate rule F)
         return None
+    report, why = last[0]["report"], []
     if lacks := _lacks(table, found):
-        old = "" if last[0]["instances"] else (" is from before the runner read what the stimuli's own instances wrote "
-                                               "(its report has no `instances`), so it")
-        return (f"the last stimulus run {found['stimuli_report']}{old} lacks lines that the judge needs: {lacks}; all "
-                f"stimuli run again before the {table.label} sets start")
-    return None
+        old = "" if "instances" in report else (" is from before the runner read what the stimuli's own instances wrote "
+                                                "(its report has no `instances`), so it")
+        why.append(f"{old} lacks lines that the judge needs: {lacks}")
+    if not_ok := _not_ok(report):
+        why.append(f" did not pass: {not_ok}")
+    if not why:
+        return None
+    return (f"the last stimulus run {found['stimuli_report']}{' and'.join(why)}; all stimuli run again before the "
+            f"{table.label} sets start")
 
 
 def _lacks(table: Sets, found: dict) -> str:
@@ -1335,6 +1340,29 @@ def _lacks(table: Sets, found: dict) -> str:
     for gate in table.stim_gates(found["stimuli"]):
         said.setdefault(gate.name.partition("-")[0], {}).update(dict.fromkeys(gate.lacks))
     return ", ".join(f"{name} ({'; '.join(lacks)})" for name, lacks in said.items() if lacks)
+
+
+def _not_ok(report: dict) -> str:
+    """Why a finished stimulus report does not say `ok` (stim.passed), or an empty text."""
+    def reasons():
+        for gate in report["gates"]:
+            if gate["verdict"] != "pass":
+                yield f"{gate['name']} {gate['verdict']} ({gate.get('detail') or 'no detail'})"
+        for case in report["stimuli"]:
+            seen = case.get("observation") or {}
+            why = [f"void, {case['void']}"] if case.get("void") else [
+                *filter(None, [seen.get("failure")]), *["its cleanup did not pass"] * (seen.get("cleanup") is not True)]
+            if why:
+                yield f"{label_of(case)}: {', '.join(why)}"
+        if report.get("stopped") is False:
+            yield "its world was not seen down"
+
+    if report.get("ok") is True:
+        return ""
+    try:
+        return "; ".join(reasons()) or f"its report says ok: {report.get('ok')}"
+    except (KeyError, TypeError, AttributeError) as error:
+        return f"its report can't be read ({type(error).__name__})"
 
 
 def _said(folder: Path, file: str, take, encoding="utf-8") -> dict | None:
