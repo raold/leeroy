@@ -6,8 +6,11 @@ another process. An unidentified held lock always requires manual intervention.
 
 The identity rules and the actions live in leeroy_mind.lifecycle, which the guild
 console uses too; this script is their command line.
+
+`models` names the mind's models Ollama still has loaded. It only asks, and unloads nothing.
 """
 import argparse
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -24,12 +27,31 @@ else:
     _UNLOADED = None
 
 __all__ = ["OwnershipError", "Outcome", "Process", "WindowsProcesses", "canonical", "family",
-           "launch_problem", "matches", "mind_action", "run_action", "spawn_mind", "main"]
+           "launch_problem", "matches", "mind_action", "run_action", "spawn_mind", "still_loaded",
+           "main"]
+
+
+def still_loaded(data, admin=None):
+    """One line on the mind's models that Ollama lists as loaded, None when it lists none."""
+    from leeroy_mind.config import load_config
+    from leeroy_mind.console.gpuview import LocalAdmin
+    from leeroy_mind.llm.client import LLMError
+    from leeroy_mind.nightly.gpu import norm
+    cfg = load_config(data / "mind.toml")
+    models = cfg.models
+    own = {norm(m) for m in (models.live, models.live_fallback, models.reflection, models.embedding)}
+    try:
+        rows = asyncio.run((admin or LocalAdmin)(cfg.ollama.url, timeout=3).loaded())
+    except LLMError:
+        return "mind: Ollama did not answer; whether a model is still loaded is unknown"
+    found = [f"{m['name']} ({m['size_vram'] / 1e9:.1f} GB on the GPU)"
+             for m in rows if norm(m["name"]) in own]
+    return f"mind: still loaded in Ollama: {', '.join(found)}" if found else None
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("start", "stop", "status"))
+    parser.add_argument("action", choices=("start", "stop", "status", "models"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -46,6 +68,10 @@ def main(argv=None):
         return 1
     sys.path.insert(0, str(root / "mind"))
     try:
+        if args.action == "models":
+            if (line := still_loaded(data)) is not None:
+                print(line)
+            return 0
         from leeroy_mind.app import instance_lock_held
         return run_action(args.action, root, data, python, mind_base_python(root),
                           processes=WindowsProcesses(), locked=instance_lock_held)
