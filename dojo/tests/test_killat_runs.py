@@ -36,13 +36,13 @@ class EveryJudgeTest(unittest.TestCase):
 
     def test_blackrock_caverns(self):
         t = test_brc_judge
-        still = self.struck(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)])
+        still = self.struck(t.gates, [t.run() for _ in range(10)], t.five())
         self.assertIn("9/9 (needs 8), 1 unread", still.pop("C2"))  # rule E: whatever the struck one held, eight of ten
         self.runless(still, "G1", "G8", "G9", "G10", "C8")
 
     def test_throne_of_the_tides(self):
         t = test_tott_judge
-        self.runless(self.struck(t.gates, [t.run() for _ in range(10)], [t.run(level=80) for _ in range(5)]),
+        self.runless(self.struck(t.gates, [t.run() for _ in range(10)], t.five()),
                      "G1", "G8", "G9", "G10", "G11")
 
     def test_temple_of_the_jade_serpent(self):
@@ -115,7 +115,7 @@ class CountedBarsTest(unittest.TestCase):
         for _, row, need, bad in self.BRC[1:]:
             for good, want in ((need, True), (need - 1, None), (need - 2, False)):
                 runs = [t.run() for _ in range(good)] + [t.run(**bad) for _ in range(9 - good)]
-                parts = t.brc._mechanics([t.brc._Parsed.of(r) for r in runs], 1)
+                parts = t.brc._mechanics([t.brc._Parsed.of(r) for r in runs], 1, t.GOOD_MECH | t.SHOWN)
                 self.assertEqual([ok for ok, detail in parts if detail.startswith(row)], [want], (row, good))
 
     def test_blackrock_s_c4_allows_two_slow_runs_and_the_struck_one_may_be_one(self):

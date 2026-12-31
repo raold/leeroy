@@ -28,8 +28,8 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "cd54a95df5d02654f81c7e43cf0e44f0f1917ba86b1dae68b31e47dd9c2c77c1",
-    "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
+    "dojo/leeroy_dojo/realm/tott.py": "e6bd394068e87c2b37e6dd768caf622a7c38295c7c4ead178eb7260985a67345",
+    "dojo/leeroy_dojo/realm/tott_stim.py": "c89f51bf7eef90311b21f4298eeb4839eb5dac727c07d7932e657aadcce15c3c",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "d9a7be0e780c1455c851933ace1336b360702a01f7f46185c6e5e3cb5b8a3c16",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
@@ -675,7 +675,7 @@ class RunHarness(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, tott_stim.DUNGEON.slugs)
+        stage_world(self.layout, tott_stim.DUNGEON.slugs, tott_stim.DUNGEON.hits)
 
     def make_layout(self, overlay, traced):
         values = {"worldserver.conf": {"Logger.playerbots": trace.LOGGER_VALUE},

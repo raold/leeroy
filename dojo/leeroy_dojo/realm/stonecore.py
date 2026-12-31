@@ -49,7 +49,15 @@ a forced pull (nobody answered it by proximity) is named in its gate's detail an
 Fail closed: a set of the wrong size, a missing or malformed line or an empty population makes a gate "no data", never a
 pass, and a known fail beats no data (R1). A mech line whose fields disagree with its run's event lines (intro, gone
 and door) leaves the run unread, unless reading the line as written fails a bar: the disagreement only ever makes a
-verdict stricter (PM, #733). Verdicts carry ids and counts only, never a log line's text or a bot's name."""
+verdict stricter (PM, #733). Verdicts carry ids and counts only, never a log line's text or a bot's name.
+
+Gate rule H (PM, 2026-12-24): a bar that passes on a 0 (G7's hits and well streak, C4's deaths, C9's evades) needs that
+very count above 0 once in the build, in a mech line of any run or stimulus; for G7 a hit line of the very spell is as
+good, which the observer writes where it raises the count. A hit line that its kill's count lacks leaves the run unread
+for that row, and so do deaths at the followers in dungeon-clear's record that fol_deaths lacks for C4. G5's pass needs
+each run's own lines to agree (gates.ends). C5 needs azil_followers_max, the most of Azil's followers alive at one
+sample of the kill pull: a build without it has no data there, for nothing says that the reading 5 s after her done
+would have seen one."""
 
 from __future__ import annotations
 
@@ -136,13 +144,38 @@ HIT_SPELLS = {81828: "corborus", 80800: "slabhide", 80807: "slabhide", 78807: "o
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"sc_encounter": "boss event ms", "dojo_sc_fight": "boss pull result ms", "dojo_sc_loot": "boss credit",
          "dojo_sc_reentry": "boss victim", "dojo_sc_door": "entry pull state", "dojo_sc_gone": "entry guid",
-         "dojo_sc_gold": "entry summon", "dojo_sc_m1": "entry ms", "dojo_sc_hit": "spell src ms"}
+         "dojo_sc_gold": "entry summon", "dojo_sc_m1": "entry ms", "dojo_sc_hit": "spell src ms",
+         "dojo_sc_intro": "intro step ms"}
 # The bosses' entries: a line with one of them tells of him. No other mob stands here: the hits of the summons that only
 # his fight has tell of him by their spell, and some of Azil's followers fight before her pull (NO_PROOF in
 # tests/test_judge_traces.py). Slabhide's walls have her pull in their line.
 ENTRIES = {"corborus": 43438, "slabhide": 43214, "ozruk": 42188, "azil": 42333}
 MET = {entry: boss for boss, entry in ENTRIES.items()}
 OWN_LINES = {"slabhide": r"dojo_sc_door .*\bpull=[1-9]\d*"}
+# Gate rule H: the count that a hit line of each spell shows. The counts of NON_TANKS leave the tank's own hits out.
+HIT_COUNTS = {81828: "corb_charge_hits", 80800: "slab_fissure_hits", 80807: "slab_sandblast_nontank_hits",
+              78807: "ozr_shatter_hits", 78903: "ozr_slam_nontank_hits", 79021: "azil_shard_hits",
+              WELL_DAMAGE: "azil_well_streak_s_max"}
+NON_TANKS = frozenset((80807, 78903))
+DEVOUT_FOLLOWER = 42428  # the pack's before Azil, and her own summons
+# C2 under rule E: what dungeon-clear's record and a line name only in a run that got to Slabhide (she, Ozruk, Azil,
+# their summons and stalkers, the followers), and the record's bossesKilled before her intro, which counts objectives
+# too: Millhouse's three groups, Corborus's intro and Corborus.
+FROM_SLABHIDE = frozenset((43214, 43159, 43242, 43357, 42188, 42189, 42333, 42355, 42499, DEVOUT_FOLLOWER))
+BEFORE_SLABHIDE = 5
+# What a run that ended before her intro may have written.
+EARLY_LINES = re.compile(
+    r"(?:^|\s)(?:dojo_sc_open instance=\d+|dojo_sc_mech instance=\d+ .*|"
+    r"sc_encounter boss=corborus event=\w+ ms=\d+ alive=\d+ deaths=\d+|"
+    r"dojo_sc_fight boss=corborus pull=\d+ result=\w+ ms=\d+ tank_loss_pct_s=[\d.]+|"
+    r"dojo_sc_loot boss=corborus items=[\d,]* credit=\d+|"
+    rf"dojo_sc_reentry boss=corborus victim=\d+ role=(?:{'|'.join(ROLES)}) hazard=(?:{'|'.join(HAZARDS)}) "
+    r"out_ms=\d+ move=\w+|"
+    r"dojo_sc_intro intro=corborus step=\w+ ms=\d+ progress=\d+|"
+    rf"dojo_sc_hit spell=81828 victim=\d+ role=(?:{'|'.join(ROLES)}) src=\d+ ms=\d+ pct=[\d.]+ dist=[\d.]+|"
+    r"dojo_sc_door entry=\d+ guid=\d+ pull=0 state=open ms=na|dojo_sc_(?:gone|gold|m1) entry=(\d+) "
+    r"(?:guid=\d+ ms=-?\d+|summon=[01] copper=\d+ items=[\d,]*|ms=\d+))\s*$")
+EARLY_COUNTS = ("done_mask", "millhouse_gone_10s", "last_group_party_kills")
 
 # The span's boundaries: sets.py pairs each span with its dc record by instance, which the judge never reads
 OPEN_TAG, OPEN = "dojo_sc_open", {"instance": "count"}
@@ -181,8 +214,12 @@ KILL_FIELDS = {
     "azil": ("azil_grips", "azil_grip_interrupts", "azil_shards", "azil_shard_hits", "azil_wells",
              "azil_well_streak_s_max", "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil",
              "reentries_azil")}
-# C5's floors (the gate audit's stonecore-4): what each boss summons, seen in the kill pull. Azil's followers need none.
-SUMMONS_SEEN = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": None}
+# A kill pull's count that builds before #824 don't write, read on its own: the most Devout Followers (42428) of
+# Azil's own alive at one sample. Without it C5 has no reading of her kill (PM, 2026-12-25).
+KILL_LATER = {"azil": ("azil_followers_max",)}
+MECH_LATER = {name: "count|na" for names in KILL_LATER.values() for name in names}
+# C5's floors (the gate audit's stonecore-4): what each boss summons, seen in the kill pull.
+SUMMONS_SEEN = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_max"}
 RATE_FIELDS = frozenset({"deadband_s"})
 MECH = {name: kind for name, kind in RUN_FIELDS} | {
     name: ("rate|na" if name in RATE_FIELDS else "count|na") for names in KILL_FIELDS.values() for name in names}
@@ -389,6 +426,14 @@ def _rows(lines, tag: str, schema: dict) -> list[dict]:
     return g.rows(lines, tag, schema, BOSSES)
 
 
+def _mech(lines) -> dict:
+    """The one mech line among these."""
+    rows = _rows(lines, MECH_TAG, MECH)
+    if len(rows) != 1:
+        raise Malformed("dojo_sc_mech: missing" if not rows else "dojo_sc_mech: twice")
+    return rows[0] | g.apart(g.raw(lines, MECH_TAG)[0], MECH_LATER)
+
+
 def stalls(run: Run) -> list[int] | None:
     """R11: the intro hooks dc fired and never reported done by the run's close (their last line a fired one); None
     when the runner collected no DungeonClear.log span."""
@@ -413,6 +458,7 @@ class _Parsed:
     done: dict[str, dict] = field(default_factory=dict)
     engaged: set[str] = field(default_factory=set)
     wiped: set[str] = field(default_factory=set)
+    died: Counter = field(default_factory=Counter)  # each boss's deaths over all his pulls
     unended: set[str] = field(default_factory=set)  # the bosses with a pull whose end no script line tells
     kills: dict[str, dict] = field(default_factory=dict)
     intro: dict[str, dict[str, int]] = field(default_factory=dict)  # intro -> step -> its first ms
@@ -474,6 +520,7 @@ class _Parsed:
             if boss not in open_pulls:
                 raise Malformed("sc_encounter: a wipe or done outside a pull")
             open_pulls.discard(boss)
+            self.died[boss] += r["deaths"]
             if event == "done":
                 if boss in self.done:
                     raise Malformed("sc_encounter: done twice")
@@ -539,18 +586,32 @@ class _Parsed:
         return self.intro.get(which, {}).get("moved")
 
     def order_ok(self) -> bool | None:
-        """C2 from the intro lines (R10): Corborus's intro moved before Slabhide's. Without Slabhide's it holds if
-        Corborus's moved, and reads nothing without either."""
+        """C2 from the intro lines (R10): Corborus's intro moved before Slabhide's. Without Slabhide's there is no order
+        to read (PM, 2026-12-25)."""
         c, s = self.moved("corborus"), self.moved("slabhide")
-        if s is None:
-            return None if c is None else True
-        return c is not None and c < s
+        return None if s is None else c is not None and c < s
+
+    def before_slabhide(self):
+        """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
+        Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that agrees with the other lines
+        and has every later count at 0 or na, and no line but those of the way to her."""
+        if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
+            raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
+        g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
+        if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
+            raise Malformed("not one opening line")
+        if self.moved("corborus") is None:
+            raise Malformed("no line that Corborus's intro moved")
+        if why := next((self.bad[k] for k in ("encounter", "mech") if k in self.bad), None):
+            raise Malformed(why)
+        if self._sound_mask() is None:
+            raise Malformed("no done mask to believe")
+        if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
+            raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
 
     def _mech(self):
-        rows = _rows(self.run.lines, MECH_TAG, MECH)
-        if len(rows) != 1:
-            raise Malformed("dojo_sc_mech: missing" if not rows else "dojo_sc_mech: twice")
-        mech = rows[0]
+        mech = _mech(self.run.lines)
         if "encounter" not in self.bad:
             mask = mech["done_mask"]
             if mask > ALL_DONE or {b for i, b in enumerate(BOSSES) if mask >> i & 1} != set(self.done):
@@ -582,6 +643,10 @@ class _Parsed:
                 disagree = "dojo_sc_mech: walls_closed_ms does not match the door lines"
             elif (mech["walls_open_after_ms"] <= WALLS_OPEN_MS) != opened:
                 disagree = "dojo_sc_mech: walls_open_after_ms does not match the door lines"
+        if not disagree and "encounter" not in self.bad:
+            disagree = next((f"dojo_sc_mech: {boss}'s {name} is set in a run without its kill"
+                             for boss, names in KILL_LATER.items() for name in names
+                             if boss not in self.done and mech[name] is not None), "")
         if disagree:
             self.suspect = mech
             raise Malformed(disagree)
@@ -595,6 +660,26 @@ class _Parsed:
         self.hits = _rows(self.run.lines, HIT_TAG, HIT)
         if any(h["spell"] not in HIT_SPELLS for h in self.hits):
             raise Malformed("dojo_sc_hit: a spell the contract does not name")
+
+    def uncounted(self, count: str) -> int | None:
+        """The spell of a hit line that this count of a kill pull, at 0, lacks (gate rule H). A hit line names no pull,
+        so only a run that pulled the boss once is read."""
+        boss = next(b for b, names in KILL_FIELDS.items() if count in names)
+        if "hit" in self.bad or boss in self.wiped or self.mech[count]:
+            return None
+        return next((h["spell"] for h in self.hits if HIT_COUNTS.get(h["spell"]) == count
+                     and not (h["spell"] in NON_TANKS and h["role"] == "tank")), None)
+
+    def follower_deaths(self) -> int:
+        """The deaths at a Devout Follower in dungeon-clear's record, less the ones of Azil's pulls: her summons are
+        Devout Followers too, and a death while nobody is on her is filed under one of them. A record without its list
+        of them is malformed, and so is one with a death that doesn't say at whom."""
+        deaths = self.run.record.get("deaths") if isinstance(self.run.record, dict) else []
+        if not isinstance(deaths, list) or \
+                not all(isinstance(d, dict) and g.whole(d.get("opponentEntry")) for d in deaths):
+            raise Malformed("record: bad deaths")
+        return sum(1 for d in deaths if d["opponentEntry"] == DEVOUT_FOLLOWER and not d.get("onBoss")) - \
+            self.died["azil"]
 
     def _loot(self):
         for tag in (LOOT_TAG, GOLD_TAG):
@@ -666,12 +751,28 @@ class _Parsed:
         value = raws[0].get("done_mask", "") if len(raws) == 1 else ""
         return int(value) if g.COUNT.fullmatch(value) else None
 
+    def _sound_mask(self) -> int | None:
+        """The done mask as rule E may believe it, which leaves a run out by it (review r1 of #820, M8): from a whole
+        mech line, of the four bosses alone, and naming each one with a done line or with a kill field written."""
+        lines = self.run.lines if self.run.no_lines is None else []
+        try:
+            mech = _mech(lines)
+        except Malformed:
+            return None
+        written = g.raw(lines, MECH_TAG)[0]
+        if any(mech[name] is None and written.get(name, "na") != "na" for name in MECH_LATER):
+            return None  # cut or damaged in a later field, so no whole line
+        mask = mech["done_mask"]
+        told = {b for b, names in KILL_FIELDS.items()
+                if b in self.done or any(mech[n] is not None for n in (*names, *KILL_LATER.get(b, ())))}
+        return mask if mask <= ALL_DONE and all(mask >> BOSSES.index(b) & 1 for b in told) else None
+
     def lost_kills(self) -> dict[str, str]:
         """The bosses whose kill the done mask names and no done line does, and why each is unread: the run did get
-        there, his lines are lost (rule E). Without a readable mask that is every boss without a done line. So it is
+        there, his lines are lost (rule E). Without a mask to believe that is every boss without a done line. So it is
         beside a mask that lacks his kill, when another line tells of his death, or of him while no encounter line
         does, or can't be read: a run that fought him and never killed him has those."""
-        mask = self._raw_mask()
+        mask = self._sound_mask()
         if "encounter" in self.bad:
             return {}
         why = ("no done mask tells whether {} was killed" if mask is None else
@@ -722,6 +823,24 @@ def _stricter(build, runs: list[_Parsed]) -> Gate:
     if other.verdict != "fail":
         return gate
     return Gate(gate.name, "fail", other.detail + "".join(f"; run {p.number}: {p.bad['mech']}" for p in suspects))
+
+
+def _seen(runs: list[_Parsed], stimuli: dict) -> dict[str, float]:
+    """The most that this build's lines show of each count (gate rule H): a mech line's own, and 1 for a hit line of the
+    very spell. The tank's own Sand Blast or Ground Slam shows its non-tank count once a line of another role shows that
+    roles are told apart."""
+    most = g.seen(runs, stimuli, lambda line: _mech([line]))
+    hits = [h for p in runs if "hit" not in p.bad for h in p.hits]
+    for line in (x for lines in stimuli.values() for x in lines):
+        try:
+            hits += _rows([line], HIT_TAG, HIT)
+        except Malformed:
+            continue
+    roles = any(h["role"] != "tank" for h in hits)
+    for h in hits:
+        if h["spell"] in HIT_COUNTS and (roles or h["spell"] not in NON_TANKS):
+            most[HIT_COUNTS[h["spell"]]] = max(most.get(HIT_COUNTS[h["spell"]], 0), 1)
+    return most
 
 
 def _m(p: _Parsed, key: str):
@@ -817,44 +936,53 @@ def _row(runs: list[_Parsed], unread: int, boss: str, clauses, need: int, label:
     return verdict, f"{detail} [{'; '.join(counts)}]" + "".join(f"; {n}" for n in notes)
 
 
-def _clause(floor, ok, why: str, valid: bool = False):
+def _clause(floor, ok, why: str, valid: bool = False, count: str = ""):
+    """`count`: the count that the clause passes on at 0, which has to hold each hit line of the kill (gate rule H)."""
     def reading(p):
         got = _reading(p, floor, ok, valid)
+        lacks = p.uncounted(count) if got and count else None
+        if lacks:
+            return None, f"a hit by {lacks} that {count} lacks"
         return got, why if got is None else ""
     return reading
 
 
-def _mechanics(runs: list[_Parsed], unread: list[_Parsed]):
+def _mechanics(runs: list[_Parsed], unread: list[_Parsed], most: dict):
+    """G7. `most`: what the build's lines show of each count (gate rule H)."""
     u = len(unread)
     return [
         *_every_kill(runs, "corborus", lambda p: _m(p, "corb_submerges") >= 1, "a submerge in every Corborus kill", u),
-        _row(runs, u, "corborus", (
+        g.shown(_row(runs, u, "corborus", (
             ("Thrashing Charge", _clause(lambda p: _m(p, "corb_charges") >= 1,
-                                         lambda p: _m(p, "corb_charge_hits") == 0, "Thrashing Charge below its floor")),
-        ), ROW_NEED, "nobody hit by Thrashing Charge 81828"),
+                                         lambda p: _m(p, "corb_charge_hits") == 0, "Thrashing Charge below its floor",
+                                         count="corb_charge_hits")),
+        ), ROW_NEED, "nobody hit by Thrashing Charge 81828"), most, "corb_charge_hits"),
         *_every_kill(runs, "slabhide", lambda p: _m(p, "slab_air") >= 1, "an air phase in every Slabhide kill", u),
-        _row(runs, u, "slabhide", (
+        g.shown(_row(runs, u, "slabhide", (
             ("Lava Fissure", _clause(lambda p: _m(p, "slab_fissures") >= 1, lambda p: _m(p, "slab_fissure_hits") == 0,
-                                     "Lava Fissure below its floor")),
+                                     "Lava Fissure below its floor", count="slab_fissure_hits")),
             ("Sand Blast", _clause(lambda p: _m(p, "slab_sandblasts") >= 1,
-                                   lambda p: _m(p, "slab_sandblast_nontank_hits") == 0, "Sand Blast below its floor")),
-        ), ROW_NEED, "nobody hit by Lava Fissure 80800 and no non-tank by Sand Blast 80807"),
-        _row(runs, u, "ozruk", (
+                                   lambda p: _m(p, "slab_sandblast_nontank_hits") == 0, "Sand Blast below its floor",
+                                   count="slab_sandblast_nontank_hits")),
+        ), ROW_NEED, "nobody hit by Lava Fissure 80800 and no non-tank by Sand Blast 80807"), most,
+            "slab_fissure_hits", "slab_sandblast_nontank_hits"),
+        g.shown(_row(runs, u, "ozruk", (
             ("Shatter", _clause(lambda p: _m(p, "ozr_shatters") >= 1, lambda p: _m(p, "ozr_shatter_hits") == 0,
-                                "Shatter below its floor")),
+                                "Shatter below its floor", count="ozr_shatter_hits")),
             ("Ground Slam", _clause(lambda p: _m(p, "ozr_slams") >= 1, lambda p: _m(p, "ozr_slam_nontank_hits") == 0,
-                                    "Ground Slam below its floor")),
-        ), ROW_NEED, "nobody hit by Shatter 78807 and no non-tank by Ground Slam 78903"),
-        _row(runs, u, "azil", (
+                                    "Ground Slam below its floor", count="ozr_slam_nontank_hits")),
+        ), ROW_NEED, "nobody hit by Shatter 78807 and no non-tank by Ground Slam 78903"), most,
+            "ozr_shatter_hits", "ozr_slam_nontank_hits"),
+        g.shown(_row(runs, u, "azil", (
             ("Force Grip", _clause(lambda p: _m(p, "azil_grips") >= 1, lambda p: _m(p, "azil_grip_interrupts") >= 1,
                                    "Force Grip never cast", valid=True)),
             ("Seismic Shard", _clause(lambda p: _m(p, "azil_shards") >= 1, lambda p: _m(p, "azil_shard_hits") == 0,
-                                      "Seismic Shard below its floor")),
+                                      "Seismic Shard below its floor", count="azil_shard_hits")),
             ("Gravity Well", _clause(lambda p: _m(p, "azil_wells") >= 1,
                                      lambda p: _m(p, "azil_well_streak_s_max") < STREAK_S,
-                                     "Gravity Well below its floor")),
+                                     "Gravity Well below its floor", count="azil_well_streak_s_max")),
         ), ROW_NEED, "Force Grip 79351 interrupted, nobody hit by a Seismic Shard, nobody in Gravity Well "
-                     f"{STREAK_S} s in a row"),
+                     f"{STREAK_S} s in a row"), most, "azil_shard_hits", "azil_well_streak_s_max"),
     ]
 
 
@@ -862,16 +990,16 @@ def _stall_note(runs: list[_Parsed], hook: int) -> str:
     return "".join(f"; run {p.number}: stall=hook{hook}" for p in runs if hook in (stalls(p.run) or ()))
 
 
-def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "") -> Gate:
+def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "", out: _Parsed | None = None) -> Gate:
     """An every-run bar from a per-run reading (True, False, or None with its reason): a read run that fails it fails
-    the bar whatever the unread ones hold, and an unread run is named."""
+    the bar whatever the unread ones hold, and an unread run is named. `out` is the one that rule E leaves out."""
     if len(runs) != SET_84:
         return Gate(name, "no data", f"{len(runs)} runs; the bar needs {SET_84}")
-    got = [(p,) + reading(p) for p in runs]
+    got = [(p,) + reading(p) for p in runs if p is not out]
     unread = [f"run {p.number}: {why}" for p, ok, why in got if ok is None]
     good = sum(1 for _, ok, _ in got if ok)
     bad = sum(1 for _, ok, _ in got if ok is False)
-    detail = f"{label} {good}/{len(runs)}" + "".join(f"; {u}" for u in unread) + note
+    detail = f"{label} {good}/{len(got)}" + "".join(f"; {u}" for u in unread) + note
     return Gate(name, "fail" if bad else "no data" if unread else "pass", detail)
 
 
@@ -895,12 +1023,28 @@ def _millhouse(runs: list[_Parsed]) -> Gate:
 
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
+    """C2. Slabhide is the second boss, so rule E leaves out a run that ended before her intro (PM, 2026-12-25), at most
+    one of set A's ten: both its log and dungeon-clear's record have to say so (before_slabhide). Any other run without
+    that intro is unread."""
+    why, early = {}, []
+    for p in runs:
+        if "intro" in p.bad or p.order_ok() is not None:
+            continue
+        try:
+            p.before_slabhide()
+            early.append(p)
+        except Malformed as e:
+            why[id(p)] = str(e)
+
     def reading(p):
         if "intro" in p.bad:
             return None, p.bad["intro"]
         ok = p.order_ok()
-        return ok, "" if ok is not None else "no intro moved"
-    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", _stall_note(runs, 77))
+        return ok, "" if ok is not None else "Slabhide's intro never moved (" + why.get(
+            id(p), f"{len(early)} runs ended before it, at most 1 is left out") + ")"
+    out = early[0] if len(early) == 1 else None
+    note = f", not run {out.number}, which ended before it" if out else ""
+    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", note + _stall_note(runs, 77), out)
 
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
@@ -911,9 +1055,10 @@ def _walls(runs: list[_Parsed], unread: list[_Parsed]):
                        f"{WALLS_OPEN_MS // 1000} s of done, every Slabhide kill", len(unread))
 
 
-def _followers(runs: list[_Parsed]) -> Gate:
+def _followers(runs: list[_Parsed], most: dict) -> Gate:
     """C4: median deaths in the follower pack's pull at most 1, no wipe in it in >= 9/10. A run with no follower
-    engaged is no data for C4, never a pass (P3); the wipe count still fails beside it."""
+    engaged is no data for C4, never a pass (P3); the wipe count still fails beside it. Gate rule H: fol_deaths, whose
+    fifth at once is the wipe, above 0 once in the build, and holding what dungeon-clear recorded."""
     if len(runs) != SET_84:
         return Gate("C4", "no data", f"{len(runs)} runs; the bar needs {SET_84}")
     read = [p for p in runs if "mech" not in p.bad and _m(p, "fol_engaged") > 0]
@@ -924,25 +1069,34 @@ def _followers(runs: list[_Parsed]) -> Gate:
         statistics.median(deaths) <= FOLLOWER_DEATHS,
         f"median deaths in the pack's pull {statistics.median(deaths):g} (max {FOLLOWER_DEATHS})")
     wipes = g.ratio(read, lambda p: _m(p, "fol_wipe") == 0, FOLLOWER_NEED, "no wipe in the pack's pull", len(unread))
-    parts = [median, wipes] + ([(None, "; ".join(unread))] if unread else [])
-    return g.gate("C4", parts, fail_first=True)
+    for p in read:
+        try:
+            if p.follower_deaths() > _m(p, "fol_deaths"):
+                unread.append(f"run {p.number}: fol_deaths lacks deaths at the followers in dungeon-clear's record")
+        except Malformed as why:
+            unread.append(f"run {p.number}: {why}")
+    parts = [g.shown(part, most, "fol_deaths") for part in (median, wipes)]
+    return g.gate("C4", parts + ([(None, "; ".join(unread))] if unread else []), fail_first=True)
 
 
 def _summons(runs: list[_Parsed], unread: list[_Parsed]):
-    """C5, with R7's floor on Corborus's and Slabhide's clauses (the gate audit's stonecore-4): a kill pull that saw
-    none of the boss's summons has none to leave, so its 0 reads nothing and the run is named; one left still fails."""
+    """C5, with R7's floor on every clause (the gate audit's stonecore-4): a kill pull that saw none of the boss's
+    summons, or whose line doesn't say, has none to leave, so its 0 reads nothing and the run is named; one left still
+    fails."""
     parts = []
     for boss, seen in SUMMONS_SEEN.items():
         def clear(p, key=f"summons_alive_5s_{boss}"):
             return _m(p, key) == 0
-        got = [(p, _reading(p, lambda p: seen is None or _m(p, seen) >= 1, clear)) for p in _killed(runs, boss)]
+        got = [(p, _reading(p, lambda p: _m(p, seen), clear)) for p in _killed(runs, boss)]
         blank, lost = [p for p, ok in got if ok is None], _lost(runs, boss)
         parts.append(_reached(runs, boss))
         parts.append(g.every([p for p, ok in got if ok is not None], clear,
                              f"none of {boss}'s summons alive 5 s after the done",
                              len(unread) + len(blank) + len(lost)))
         parts += lost
-        parts += [(None, f"run {p.number}: {seen} 0 in {boss}'s kill pull") for p in blank]
+        for why, value in (("not read", None), ("0", 0)):
+            if of := ", ".join(f"run {p.number}" for p in blank if _m(p, seen) == value):
+                parts.append((None, f"{seen} {why} in {boss}'s kill pull: {of}"))
     return parts
 
 
@@ -962,9 +1116,10 @@ def _flat(runs: list[_Parsed]) -> Gate:
 def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> Gate:
     """C8 over every kill of sets A and B: each boss's drop count from its own list, every id installed, no dropped id
     ever (boss or elite trash corpse, summons' included), elite gold in its band over the elites placed in creature
-    rows, the summons set aside and counted (r1 I-6). Set A needs each boss's kill in LATE_NEED runs (_reached); set B
-    has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines, or that has neither, is unread
-    for it. A known fail beats an unread run and a missing item table."""
+    rows, the summons set aside and counted (r1 I-6). Set A needs each boss's kill in LATE_NEED runs (_reached), and
+    each of its runs with a kill a gold line of its own, for Millhouse's elites stand before Corborus (PM, 2026-12-25);
+    set B has no such floor (PM, 2026-12-24). A run whose mask names a kill without its lines, or that has neither, is
+    unread for it. A known fail beats an unread run and a missing item table."""
     if len(a) != SET_84 or len(b) != SET_82:
         return Gate("C8", "no data", f"{len(a)} and {len(b)} runs; the bar needs {SET_84} and {SET_82}")
     runs = [(f"A{p.number}", p) for p in a] + [(f"B{p.number}", p) for p in b]
@@ -986,6 +1141,8 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
             if items is not None:
                 missing |= {i for i in got if i not in items}
         placed = [r for r in p.gold if not r["summon"]]
+        if label[0] == "A" and p.done and not placed:
+            unread.append(f"run {label}: boss kills and no elite gold")
         summons += len(p.gold) - len(placed)
         golds += len(placed)
         gold_ok += sum(1 for r in placed if lo <= r["copper"] <= hi)
@@ -1008,14 +1165,14 @@ def _loot(a: list[_Parsed], b: list[_Parsed], items: frozenset[int] | None) -> G
     return Gate("C8", "pass", detail)
 
 
-def _evades(runs: list[_Parsed], unread: list[_Parsed]):
+def _evades(runs: list[_Parsed], unread: list[_Parsed], most: dict):
     """C9: azil_evades is the run's (the gate audit's stonecore-3: her pull has ended by the evade's hook), so an evade
     fails in a run that never killed her too; a clean run without her kill is left out like any other late bar's."""
     evaded = [p for p in runs if "azil" not in p.done and _m(p, "azil_evades") > 0]
     lost = _lost(runs, "azil")
-    return [_reached(runs, "azil"), *lost,
-            g.every(_killed(runs, "azil") + evaded, lambda p: _m(p, "azil_evades") == 0,
-                    "no Azil evade in every run that killed her or saw one", len(unread) + len(lost))]
+    return [_reached(runs, "azil"), *lost, g.shown(
+        g.every(_killed(runs, "azil") + evaded, lambda p: _m(p, "azil_evades") == 0,
+                "no Azil evade in every run that killed her or saw one", len(unread) + len(lost)), most, "azil_evades")]
 
 
 def _phase_3(runs: list[_Parsed], unread: list[_Parsed]):
@@ -1108,21 +1265,25 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
     b = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
     c = [_Parsed.of(r, i) for i, r in enumerate(clear_83, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
+    most = _seen(a + b + c, stimuli)
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),
         "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
         "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": _stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a),
+        "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
+                     "sc", BOSSES),
         "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"), _mechanics, True), a),
+        "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
+                                            lambda read, unread: _mechanics(read, unread, most), True), a),
         "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
         "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
         "C3": _set_gate("C3", a, ("encounter", "fight", "door"), _walls, True),
-        "C4": _stricter(_followers, a),
+        "C4": _stricter(lambda r: _followers(r, most), a),
         "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
         "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
-        "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"), _evades, True), a),
+        "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"),
+                                            lambda read, unread: _evades(read, unread, most), True), a),
         "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
         "W": _watch(a, stimuli),
     }
