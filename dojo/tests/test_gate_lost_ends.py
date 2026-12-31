@@ -192,6 +192,20 @@ class DamagedPairTest(unittest.TestCase):
                 self.assertEqual({what: pairs[0] for what, pairs in got.items() if what != "no data"}, {})
                 self.assertGreater(len(got["no data"]), 1500)
 
+    def test_an_event_of_the_script_s_own_is_no_end_and_an_unknown_one_is_damage(self):
+        """The Jade Serpent's script writes more than a pull's begin and end (PM, 2026-12-31): its judge names them, and
+        they count for nothing. In every other dungeon, and by any other name, such a line can't be read."""
+        for key in sorted(AGREE):
+            lines, his = self.log(key)
+            read = self.agreed(key)
+            at = next(i for i in his if " event=engage " in lines[i])
+            own = tjs.tjs.EVENTS[3:] if key == "tjs" else ()
+            for event in (*tjs.tjs.EVENTS[3:], "enraged"):
+                line = re.sub(r" alive=\d+", " alive=1", lines[at].replace("event=engage", f"event={event}"))
+                with self.subTest(dungeon=key, event=event):
+                    self.assertEqual(read([*lines[:at + 1], line, *lines[at + 1:]]),
+                                     "pass" if event in own else "no data")
+
     def test_the_judge_goes_on_and_g5_has_no_data(self):
         """The same pairs in one of set A's ten, for the fields that name a line's pull and boss."""
         for key in sorted(AGREE):
