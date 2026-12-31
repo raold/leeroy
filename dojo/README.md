@@ -1328,7 +1328,7 @@ reads `no data`, never a pass. Ratio bars count over the registered ten runs, so
 that never reached the boss counts against them, and every stimulus line is judged and must
 name its own stimulus (the xp stimulus runs at level 81). A known reporting asymmetry (PM ruling 2026-12-23, no change): C2
 ("5 stacks of 75846" in >= 8/10) counts a run that never reached Karsh as a failure, the stricter reading of a ratio
-bar, while C1 reads cleared runs only and C3 reads only the runs that engaged Obsidius, each at least nine of them
+bar, while C1 reads only the runs with five kills and C3 only those that engaged Obsidius, each at least nine of them
 (rule E below); a run whose lines are lost leaves C2 `no data` only if it could decide the bar. Round 1's C2
 `fail 0/10` was all unreached runs; C2 has to pass anyway. G1 reads the boot log, which must
 reach `WORLD: World Initialized`, and its error and warning lines. A
@@ -1373,8 +1373,9 @@ run is unread. In the Vortex Pinnacle, as in Blackrock Caverns and the Throne, a
 is left out only beside nine others that show him and the end of each of his pulls. Rule D: G10 judges the members
 alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
-  and C9 read theirs. C1 leaves a run out as no clear only if its record and its lines agree on that: one without a
-  clear beside lines with five kills, or the other way round, leaves C1 `no data` (PM, 2026-12-31). C5 is `no data` unless 9 of set A's 10 fought
+  and C9 read theirs. C1 reads each run with five kills in its record and in its lines, one over the time limit too;
+  with five in only one of them, or an encounter line that can't be read, C1 is `no data`. Only a clear in time counts
+  toward its nine (PM, 2026-12-31). C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
 - C4 needs a member who held a post to have left a beam at 70 stacks in nine of set A's ten runs, and only such members
   are on the 20 s clock (`beam_left`, `beam_return_s_max`); the others are printed beside them (`beam_left_other`,
@@ -1384,8 +1385,8 @@ alive at every paid kill.
 - The count behind a bar that wants a 0 must be shown to count (rule H, registered 2026-12-24), or its pass is `no
   data`; a fail stays one. `skull_hits` and `zealots_evolved` (G7), `zealot_unbeamed_s_max` (G7's zealots and C4's 15 s)
   and `stall_samples` (C1) have to be above 0 once in the build: in a line of either set, or in a mech line among the
-  stimuli's. A cleared run needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave at 70
-  stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
+  stimuli's. A run with five kills needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave
+  at 70 stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
   Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
   `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that field.
 - G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
