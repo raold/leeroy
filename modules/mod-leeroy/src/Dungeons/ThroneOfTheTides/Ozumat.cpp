@@ -683,6 +683,9 @@ struct npc_ozumat_vicious_mindlasher : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
     }
 

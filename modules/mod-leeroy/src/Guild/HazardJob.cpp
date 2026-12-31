@@ -2,12 +2,12 @@
 #include "HazardJob.h"
 #include "GuildPorts.h"
 #include "HumanizerJob.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyHazardPolicy.h"
 #include "LeeroyHumanizer.h"
 #include "OfflineRaidJob.h"
 #include "Realm/RealmPorts.h"
 #include "CellImpl.h"
-#include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DynamicObject.h"
@@ -1430,7 +1430,7 @@ std::vector<HazardZone> ScanHazardZones(Player* reference, std::vector<HazardPoi
 
 void ReloadHazards()
 {
-    enabled.store(sConfigMgr->GetOption<bool>("Leeroy.Hazards.Enable", true), std::memory_order_relaxed);
+    enabled.store(FeatureOn("Leeroy.Hazards.Enable", true), std::memory_order_relaxed);
     untilPass = 0;
 }
 

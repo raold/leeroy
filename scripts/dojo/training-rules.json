@@ -17,6 +17,9 @@
         "Logger.playerbots.dungeonclear": {"value": "4,DungeonClear", "why": "route the offline raid milestones to their timestamped file from startup"},
         "Appender.WormRoute": {"value": "2,5,1,WormRoutes.log,w", "why": "retain numeric launched-spline and pool geometry; core LogCommon.h defines DEBUG as level 5"},
         "Logger.playerbots.toc_worm": {"value": "5,WormRoute", "why": "enable only the content-free worm route audit at core DEBUG level 5 without broad playerbots debug logging"},
+        "RecordUpdateTimeDiffInterval": {"value": "1", "why": "write every tick over MinRecordUpdateTimeDiff (stock 100 ms): at the stock 300000 the core drops all but one in 5 minutes, so a gate could not count a run's slow ticks"},
+        "Appender.Ticks": {"value": "2,4,1,Ticks.log,a", "why": "the slow ticks in a file of their own with the time on each line, kept over a restart: Server.log has no times and its lines are the judges', so it gets no prefix"},
+        "Logger.time.update": {"value": "4,Ticks", "why": "the slow ticks go to Ticks.log only: five lines each would otherwise fill Server.log"},
         "BindIP": {"value": "127.0.0.1", "why": "loopback only; the training realm takes no outside client"},
         "MapUpdate.Threads": {"value": "0", "why": "D11: map updates stay on the world thread for the first worker"},
         "Console.Enable": {"value": "0", "why": "a hidden process has no console; it is driven through RA on loopback"},
@@ -125,7 +128,7 @@
       }
     },
     "dungeon-gate": {
-      "about": "The Cataclysm dungeon gates' realm (Blackrock Caverns, brc-dojo-gate D1, D3 and 2c; Throne of the Tides): each gate's sets (A at level 82, B at 80, S5 at 81, by `.dc test plan`) and stimuli (`realm brc-stim`, `realm tott-stim`), with mod-leeroy off. Live's cap since release 1221, and an add-class pool for dungeon-clear's test parties; nothing else differs from a training realm.",
+      "about": "The Cataclysm dungeon gates' realm (Blackrock Caverns, brc-dojo-gate D1, D3 and 2c; Throne of the Tides): each gate's sets (A at level 82, B at 80, S5 at 81, by `.dc test plan`) and stimuli (`realm brc-stim`, `realm tott-stim`), with mod-leeroy off. Live's cap since release 1221, an add-class pool for dungeon-clear's test parties, and groups that drink up to 65 % mana between fights; nothing else differs from a training realm.",
       "files": {
         "worldserver.conf": {
           "MaxPlayerLevel": {"value": "90", "why": "live's cap since release 1221 (PM ruling 2026-12-22, brc-dojo-gate 2c); the party levels stay 82, 80 and 81, and G10's xp line needs a cap above 81"},
@@ -138,6 +141,9 @@
         },
         "modules/playerbots.conf": {
           "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}
+        },
+        "modules/mod_dungeon_clear.conf": {
+          "DungeonClear.RestManaPct": {"value": "65", "why": "between fights dungeon-clear waits until everyone has 65 % mana, and without the food cheat a bot drank only below 40 %, so a member between the two held the group up (PM ruling 2026-12-25 03:08, for every dungeon); each run's record says what its tank had, and another value is a harness fault"}
         }
       }
     },
@@ -157,6 +163,9 @@
         },
         "modules/playerbots.conf": {
           "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}
+        },
+        "modules/mod_dungeon_clear.conf": {
+          "DungeonClear.RestManaPct": {"value": "65", "why": "between fights dungeon-clear waits until everyone has 65 % mana, and without the food cheat a bot drank only below 40 %, so a member between the two held the group up (PM ruling 2026-12-25 03:08, for every dungeon); each run's record says what its tank had, and another value is a harness fault"}
         }
       }
     },
@@ -176,6 +185,9 @@
         "modules/playerbots.conf": {
           "Playerbots.LogInGroupOnly": {"value": "0", "why": "every bot's engine logs, grouped with a client or not: the capture's master is the client-less human fixture, which playerbots already counts as a client, so this only rules out a silent trace"},
           "Playerbots.AddClassAccountPoolSize": {"value": "20", "why": "`.dc test start` claims each party member from the add-class pool on its driver's faction (the dojo's Dojodriver, which dungeon-clear creates as a human warrior: Alliance), one character a class, five distinct classes, one run at a time; a bot's faction is a coin flip at creation, so 20 accounts leave each class at least 2 on that side with odds of about 0.9998 (2 in 10,000 against), and the sets runner checks the pool before it starts"}
+        },
+        "modules/mod_dungeon_clear.conf": {
+          "DungeonClear.RestManaPct": {"value": "65", "why": "between fights dungeon-clear waits until everyone has 65 % mana, and without the food cheat a bot drank only below 40 %, so a member between the two held the group up (PM ruling 2026-12-25 03:08, for every dungeon); each run's record says what its tank had, and another value is a harness fault"}
         }
       }
     }

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -137,12 +138,43 @@ enum class HydroPhase : std::uint32_t
 float HydroFacing(std::uint32_t phase);
 HydroPhase NextHydroPhase(std::uint32_t phase);
 
+// Whether a Bubble Burst that was refused or cut is cast again. Its end is the only way into phase two, so she would
+// stay in her bubble without it: always, but not once she is dead, out of her fight, beaten or already washing.
+bool BurstAgain(bool alive, bool engaged, bool beaten, bool washing);
+
 // A scripted kill's killer, as raw guids: the loot recipient while alive in the instance, else the first living
 // member, else nobody (0), when there is no kill and the encounter resets.
 std::uint64_t Killer(std::uint64_t lootRecipient, std::vector<std::uint64_t> const& livingMembers);
 
 // One figment for each living member.
 std::uint32_t FigmentCount(std::vector<bool> const& membersAlive);
+
+// One Bounds of Reality and its figments. The spell (117665) is channeled, so its aura goes up in the Sha's update after
+// the cast, while its figments are made in the cast's own call: they can all be dead before the aura is there. AuraUp()
+// and FigmentDied() say whether the Bounds end now, by their figments. AuraGone() ends them with their aura, and says
+// whether they were still open: then it ran out, or something took it off.
+class BoundsWave
+{
+public:
+    // The cast, with the figments it makes. Their number is Generation() from here on.
+    void Begin(std::uint32_t figmentsMade);
+    bool AuraUp();
+    // One left from an earlier Bounds counts for nothing.
+    bool FigmentDied(std::uint32_t generation);
+    bool AuraGone();
+    // The Sha died or evaded. The generation goes on, so no figment of an earlier pull shares the next one's.
+    void Clear();
+    std::uint32_t Generation() const;
+
+private:
+    bool EndsNow();
+
+    std::uint32_t current = 0;
+    std::uint32_t made = 0;
+    std::uint32_t dead = 0;
+    bool open = false;
+    bool up = false;
+};
 
 // Finding 11's floors: the wading pool at 174.16-174.17, the lower pool at 170.19-170.21, the dry walkway at 174.698.
 // Wash Away spares anyone above the wading pool.
@@ -181,6 +213,27 @@ enum class ScrollBack : std::uint32_t
     SpawnId = 2
 };
 std::string ScrollBackLine(ScrollBack path);
+
+// No creature of these spawns comes back for `seconds`: not one that lives and leaves now, not one already dead. Both
+// times count. The map brings a spawn back at its saved time unless a living object of it stands. But a corpse saves
+// its creature's own time again as it decays, and a creature loaded dead also rises at its own time.
+template <typename Map, typename SpawnIds>
+void KeepAway(Map& map, SpawnIds const& spawnIds, std::time_t now, std::uint32_t seconds)
+{
+    for (auto const spawnId : spawnIds)
+    {
+        std::time_t back = now + seconds; // the core takes it by reference and may write it
+        map.SaveCreatureRespawnTime(spawnId, back);
+
+        auto const [first, last] = map.GetCreatureBySpawnIdStore().equal_range(spawnId);
+        for (auto it = first; it != last; ++it)
+        {
+            it->second->SetRespawnDelay(seconds);
+            if (!it->second->IsAlive())
+                it->second->SetRespawnTime(seconds);
+        }
+    }
+}
 
 // The fifth Haunting Sha's death corrupts Zao.
 bool ZaoCorruptsAt(std::uint32_t sunsDefeated);

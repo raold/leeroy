@@ -362,6 +362,132 @@ std::string_view FigmentsFailure(bool secondBoundsSeen, bool killInTime, bool pa
     return partyLost ? "party_lost" : "";
 }
 
+std::string_view ReasonName(std::optional<BoundsReason> reason)
+{
+    if (!reason)
+        return "na";
+    switch (*reason)
+    {
+        case BoundsReason::Figments:
+            return "figments";
+        case BoundsReason::Expired:
+            return "expired";
+        case BoundsReason::Reset:
+            return "reset";
+        case BoundsReason::Early:
+            return "early";
+    }
+    return "na";
+}
+
+BoundsEnd::Step BoundsEnd::Next(uint64_t nowMs, BoundsSeen const& seen)
+{
+    if (state == State::Settled || state == State::Gone)
+        return Step::None;
+    auto const enter = [this, nowMs](State next)
+    {
+        state = next;
+        since = nowMs;
+    };
+    uint64_t const waited = nowMs - since;
+    // A death settles only what was read against him before it: a wipe takes his Bounds off as well.
+    if (seen.lost)
+    {
+        if (state == State::Last && waited > BoundsSoonMs)
+        {
+            backMs = static_cast<uint32_t>(waited);
+            enter(State::Settled);
+        }
+        else if (state == State::Back && *backMs > BoundsSoonMs)
+            enter(State::Settled);
+        return Step::None;
+    }
+    // Before the figments are looked at: his evade takes them with the aura, and they would read as killed.
+    if (seen.evaded || seen.expired)
+    {
+        reason = seen.evaded ? BoundsReason::Reset : BoundsReason::Expired;
+        if (state == State::Last)
+            backMs = static_cast<uint32_t>(waited);
+        enter(State::Settled);
+        return Step::None;
+    }
+    switch (state)
+    {
+        case State::Waiting:
+            if (seen.auraUp)
+            {
+                enter(State::All);
+                break;
+            }
+            [[fallthrough]];  // over before a tick saw it up
+        case State::All:
+        case State::One:
+            if (!seen.auraUp && (seen.figmentsAlive || !seen.figmentsMade))
+            {
+                reason = BoundsReason::Early;
+                enter(State::Settled);
+            }
+            else if (!seen.figmentsAlive)
+            {
+                otherHand = seen.figmentsMade > 0;
+                held = true;
+                enter(seen.auraUp ? State::Last : State::Gone);
+            }
+            else if (state == State::All && waited >= BoundsKillMs)
+            {
+                enter(State::One);
+                return Step::KillAllButOne;
+            }
+            else if (state == State::One && waited >= BoundsHoldMs)
+            {
+                held = true;
+                enter(State::Last);
+                return Step::KillLast;
+            }
+            break;
+        case State::Last:
+            if (seen.auraUp && waited < BoundsBackMs)
+                break;
+            if (otherHand && !seen.auraUp && waited <= BoundsSoonMs)
+            {
+                enter(State::Gone);
+                break;
+            }
+            backMs = static_cast<uint32_t>(waited);
+            if (!seen.auraUp)
+                reason = seen.figmentsMade ? BoundsReason::Figments : BoundsReason::Early;
+            enter(seen.auraUp ? State::Settled : State::Back);
+            break;
+        case State::Back:
+            if (waited > BoundsFightMs)
+                enter(State::Settled);
+            break;
+        case State::Settled:
+        case State::Gone:
+            break;
+    }
+    if (seen.fought && state == State::Back)
+    {
+        fightsMs = static_cast<uint32_t>(nowMs - since);
+        enter(State::Settled);
+    }
+    return Step::None;
+}
+
+void BoundsFigments::Cast(uint32_t living)
+{
+    livingAtCast = living;
+    made = 0;
+}
+
+void BoundsFigments::Up() { ++count; }
+
+void BoundsFigments::Figment(uint64_t guid)
+{
+    if (seen.insert(guid).second)
+        ++made;
+}
+
 bool InsideRoom(Point at, Point door, Point home)
 {
     float const dx = home.x - door.x, dy = home.y - door.y;

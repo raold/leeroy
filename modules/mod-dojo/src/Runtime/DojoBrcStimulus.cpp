@@ -20,6 +20,7 @@
 // fresh instance (the dojo raises AccountInstancesPerHour for this).
 #include "DojoBrc.h"
 #include "DojoBrcStim.h"
+#include "DojoFixtureWatch.h"
 #include "DojoHuman.h"
 #include "DojoRuntime.h"
 #include "BlackrockCaverns.h"
@@ -68,10 +69,7 @@ constexpr char const* FixtureName = "Dojomaster";
 constexpr uint32 FixtureLevel = 80;
 constexpr uint32 TrialMs = 180000;      // the whole stimulus, cleanup aside
 constexpr uint32 EnterMs = 30000;       // the far teleport into map 645
-constexpr uint32 SettleMs = 3000;       // at the staging spot: his grid active, FreeIfUnlocked's second gone
-constexpr uint32 ForceAfterMs = 3000;   // a pull nobody answered by proximity is forced
 constexpr uint32 ReturnMs = 45000;      // DespawnOnEvade's 30 s and the respawn
-constexpr uint32 AppearMs = 2000;       // after he is back: OnAppear's FreeIfUnlocked comes a second later
 constexpr uint32 AnswerMs = 3000;       // a puppy answering a pull
 constexpr uint32 PuppyHomeMs = 20000;   // Lucky back at his post after the wipe
 constexpr uint32 QuietMs = 2000;        // at the pull spot before a pull
@@ -81,6 +79,7 @@ constexpr float WardenYards = 60.0f;    // Obsidius' own warden scan
 constexpr float StageYards = 35.0f;
 constexpr float WatchYards = 80.0f;
 constexpr float NearYards = 4.0f;
+constexpr float StepYards = 2.5f;       // the step nearer: 1.5 yd, since the server announces a move from 1 yd on
 constexpr float MeleeYards = 0.5f;      // past both reaches: inside melee range (both reaches + 4/3)
 constexpr float Pi = 3.14159265f;
 constexpr uint32 LavaDrool = 76628;     // Beauty's puppies' pool: a persistent area aura, which AddAura cannot place
@@ -283,10 +282,13 @@ struct Trial
     S::Spot stage{};
     std::string afterRevive;
     bool wiped = false, gone = false, back = false, forced = false, attackable = false;
+    bool locked = false;                     // read so after the wipe or the restart: G8 has failed
+    bool stepped = false;                    // an unanswered pull's one step nearer, or the press's
     bool pressing = false, pressed = false;  // the press: the fixture inside his melee range, then its swing
     bool counted = false;                    // ...counted for this pull
     uint32 forcedPulls = 0;                  // the pulls that needed it
     uint32 backMs = 0;
+    S::StagedWait stagedWait;                // before Obsidius is read from the staging spot
     // S3
     S::QuickKill clock;
     // S4
@@ -305,25 +307,32 @@ struct Trial
         entered = true;
         return true;
     }
-    void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; }
-    void Fail(std::string_view why) { failure = std::string(why); Phase("cleanup"); }
+    void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; stagedWait = {}; }
     void Note(std::string const& note) { notes.push_back(note); }
     void Line(std::string const& line)
     {
         lines.push_back(line);
         LOG_INFO("module.dojo", "{}", line);
     }
-    // A failure in a step that runs what the stimulus tests: with the failing line when that is what went wrong. A
-    // wipe's test begins once the first pull was wiped, the puppy's likewise (his first pull answered and wiped in one
-    // tick), a restart's as the fixture is back.
-    void FailTested(std::string_view why)
+    // Every ending but the reading itself. `tested`: a failure in a step that runs what the stimulus tests, with the
+    // failing line when that is what went wrong. A wipe's test begins once the first pull was wiped, the puppy's
+    // likewise (his first pull answered and wiped in one tick), a restart's as the fixture is back. Beauty in writes
+    // S4's line whatever ended it, so she is looked for first; so does Obsidius read as locked for S1 and S2.
+    void Fail(std::string_view why, bool tested = false)
     {
+        LookForBeauty();
         bool const puppy = start.kind == S::Kind::Puppy;
         bool const restart = start.kind == S::Kind::Restart;
-        if (S::FailureWritesLine(start.kind, puppy ? watch.Pulls() > 0 : restart || wiped, why))
+        bool const begun = S::TestBegun(start.kind, wiped, watch.Pulls());
+        if (S::EndingWritesLine(start.kind, tested && begun, !watch.BeautyOut(), locked, why))
             Line(puppy ? Dojo::Brc::FormatPuppyStim(watch.BeautyOut(), watch.Pulls())
                        : Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls));
-        Fail(why);
+        failure = std::string(why);
+        Phase("cleanup");
+    }
+    void FailTested(std::string_view why)
+    {
+        Fail(why, true);
     }
 
     std::string Start(std::string const& args)
@@ -353,7 +362,7 @@ struct Trial
         failure.clear(); lines.clear(); notes.clear();
         facts = json::object();
         elapsed = instance = backMs = pull = forcedPulls = 0;
-        cleanup = wiped = gone = back = forced = attackable = pressing = pressed = false;
+        cleanup = wiped = gone = back = forced = attackable = locked = stepped = pressing = pressed = false;
         clock = S::QuickKill();
         watch = S::PuppyWatch();
         lucky.Clear();
@@ -406,6 +415,7 @@ struct Trial
             return;
         if (player->GetGroup() || player->GetLevel() != FixtureLevel || !player->IsAlive())
         { Fail("unclean_brc_fixture"); return; }
+        Dojo::WatchFixture(player->GetGUID());
         Map* map = player->GetMap();
         if (start.kind == S::Kind::Restart)
         {
@@ -512,17 +522,94 @@ struct Trial
         if (!obsidius) { FailTested("obsidius_missing"); return; }
         std::vector<S::Candidate> const candidates = Candidates(obsidius, { StageYards, StageYards + 5.0f });
         std::optional<std::size_t> const chosen = S::PullSpot(candidates, Watchers(obsidius, player, {}));
-        if (!chosen) { Fail("no_stage_spot"); return; }
+        if (!chosen)
+        {
+            uint32 const wardens = LivingWardens(obsidius);
+            facts["wardens_alive"] = wardens;
+            locked = S::NoSpotReadsLocked(start.kind, wardens, obsidius->IsAlive());
+            Fail("no_stage_spot");
+            return;
+        }
         stage = candidates[*chosen].at;
         player->NearTeleportTo(stage.x, stage.y, stage.z, player->GetAngle(obsidius));
         Phase("staged");
+    }
+
+    // Who killed the fixture, for the facts and the failure.
+    Dojo::Dungeon::FixtureDeath Death()
+    {
+        Dojo::Dungeon::FixtureDeath const death = Dojo::FixtureDeathAt(elapsed);
+        facts["fixture_died"] = json{ { "by", death.by }, { "summoner", death.summoner }, { "spell", death.spell },
+            { "at_ms", death.atMs }, { "phase", state } };
+        return death;
+    }
+
+    // The wipe: the fixture killed by him, so he wins the fight and leaves.
+    void Wiped()
+    {
+        wiped = true;
+        gone = back = false;
+        Phase("return");
+    }
+
+    // A fixture that waits for its pull is healed at each look. A dead one would read as a boss or a puppy that answers
+    // nobody, so its killer says what is read (S::ReadDeath), before anything is asked of the boss, who may have left.
+    bool FixtureLost(Player* player, Map* map)
+    {
+        if (player->IsAlive())
+        {
+            player->SetFullHealth();
+            return false;
+        }
+        Dojo::Dungeon::FixtureDeath const death = Death();
+        bool const puppy = start.kind == S::Kind::Puppy;
+        bool const restart = start.kind == S::Kind::Restart;
+        bool const tested = S::TestBegun(start.kind, wiped, pull);
+        bool open = false;  // Obsidius, as he is now and as this round read him
+        if (puppy)
+            LookForBeauty();
+        else
+        {
+            Creature* obsidius = BossCreature(map, Boss::Obsidius);
+            bool const now = !obsidius || (obsidius->IsAlive() && !obsidius->IsImmuneToPC());
+            open = S::AttackableAtDeath(state != "staged", attackable, now);
+        }
+        switch (S::ReadDeath(start.kind, tested, open, !watch.BeautyOut(), death))
+        {
+            case S::DeathReads::Nothing:
+                Fail(Dojo::Dungeon::FixtureDied(death));
+                break;
+            case S::DeathReads::Fought:
+                if (!tested) { Wiped(); break; }
+                // From the staging spot he came himself, and one who is locked attacks no player.
+                Line(Dojo::Brc::FormatWipeStim(restart, state == "staged" || attackable, true, forcedPulls));
+                Phase("cleanup");
+                break;
+            case S::DeathReads::Locked:
+                Line(Dojo::Brc::FormatWipeStim(restart, false, false, forcedPulls));
+                Phase("cleanup");
+                break;
+            // By her own kill she was in, though she may have left since.
+            case S::DeathReads::BeautyCame:
+                watch.SawBeauty(true);
+                Fail(Dojo::Dungeon::FixtureDied(death));
+                break;
+            case S::DeathReads::Answered:
+                watch.Pulled(true);
+                facts["pull" + std::to_string(watch.Pulls()) + "_answered"] = true;
+                Phase(watch.Pulls() == 1 ? "puppy_home" : "puppy_watch");
+                break;
+        }
+        return true;
     }
 
     // His readings from the staging spot, before the pull: the wardens his own scan finds, whether he is free and
     // whether the fixture may attack him.
     void Staged(Player* player, Map* map)
     {
-        if (phaseMs < SettleMs)
+        if (FixtureLost(player, map))
+            return;
+        if (!stagedWait.Over(phaseMs))
             return;
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
         if (!obsidius) { FailTested("obsidius_missing"); return; }
@@ -533,21 +620,31 @@ struct Trial
             facts["raz_area" + when] = script->GetData(L::DATA_RAZ_LAST_AREA_INDEX);
         attackable = obsidius->IsAlive() && player->IsValidAttackTarget(obsidius);
         facts["attackable" + when] = attackable;
+        locked = S::TestBegun(start.kind, wiped, pull) && !attackable;
         Phase("pull");
     }
 
-    // A pull by walking up to him. One he does not answer by proximity is pressed: the fixture steps inside his melee
-    // range, faces him and swings. It reads as forced only once a swing put them in combat or he engaged after it.
+    // The fixture beside a boss, so many yards past both reaches and facing him.
+    void StandBy(Player* player, Creature* boss, float yards)
+    {
+        float x, y, z;
+        boss->GetNearPoint(player, x, y, z, player->GetCombatReach(), yards, boss->GetOrientation());
+        player->NearTeleportTo(x, y, z, boss->GetAngle(x, y) + Pi);
+    }
+
+    // A pull by walking up to him. One he does not answer gets one step nearer, since the server tells him of a fixture
+    // that stands still only once, and is then pressed: the fixture steps inside his melee range, faces him and swings.
+    // It reads as forced only once a swing put them in combat or he engaged after it; `_answer` says what he answered.
     void Pull(Player* player, Map* map)
     {
+        if (FixtureLost(player, map))
+            return;
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
         if (!obsidius) { FailTested("obsidius_missing"); return; }
         if (First())
         {
-            pressing = pressed = counted = false;
-            float x, y, z;
-            obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, obsidius->GetOrientation());
-            player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
+            stepped = pressing = pressed = counted = false;
+            StandBy(player, obsidius, NearYards);
             return;
         }
         bool const engaged = Engaged(obsidius, map, Boss::Obsidius);
@@ -560,34 +657,37 @@ struct Trial
         }
         if (!engaged && phaseMs < S::EngageWaitMs)
         {
-            if (!pressing && phaseMs >= ForceAfterMs)
+            switch (S::NextPullMove(phaseMs, stepped, pressing))
             {
-                // No swing reaches him from the pull spot: in first, facing him.
-                pressing = true;
-                float x, y, z;
-                obsidius->GetNearPoint(player, x, y, z, player->GetCombatReach(), MeleeYards,
-                    obsidius->GetOrientation());
-                player->NearTeleportTo(x, y, z, obsidius->GetAngle(x, y) + Pi);
-            }
-            else if (pressing && !pressed)
-            {
-                player->SetFacingToObject(obsidius);
-                pressed = player->Attack(obsidius, true);
+                case S::PullMove::Wait:
+                    break;
+                case S::PullMove::Step:
+                    stepped = true;
+                    StandBy(player, obsidius, StepYards);
+                    break;
+                case S::PullMove::Press:  // no swing reaches him from the pull spot: in first, facing him
+                    stepped = pressing = true;
+                    StandBy(player, obsidius, MeleeYards);
+                    break;
+                case S::PullMove::Swing:
+                    if (pressed)
+                        break;
+                    player->SetFacingToObject(obsidius);
+                    pressed = player->Attack(obsidius, true);
+                    break;
             }
             return;
         }
         facts[which + "_engaged"] = engaged;
         facts[which + "_ms"] = phaseMs;
+        facts[which + "_answer"] = std::string(S::PullAnswer(engaged, stepped, pressed));
         player->AttackStop();
         if (std::string_view why = S::PullFailure(start.kind, wiped, engaged); !why.empty())
         { FailTested(why); return; }
         if (start.kind == S::Kind::Wipe && !wiped)
         {
-            // The wipe: the fixture killed by him, so he wins the fight and leaves.
             Unit::Kill(obsidius, player);
-            wiped = true;
-            gone = back = false;
-            Phase("return");
+            Wiped();
             return;
         }
         Line(Dojo::Brc::FormatWipeStim(start.kind == S::Kind::Restart, attackable, engaged, forcedPulls));
@@ -607,7 +707,7 @@ struct Trial
             back = true;
             backMs = phaseMs;
         }
-        bool const settled = back && alive && phaseMs >= backMs + AppearMs;
+        bool const settled = back && alive && phaseMs >= backMs + S::AppearMs;
         bool const inFight = alive && (obsidius->IsInEvadeMode() || Engaged(obsidius, map, Boss::Obsidius));
         std::string_view const why = S::ReturnFailure(gone, settled, inFight);
         if (!why.empty() && phaseMs < ReturnMs)
@@ -633,6 +733,7 @@ struct Trial
             player->ResurrectPlayer(1.0f);
             player->SpawnCorpseBones();
         }
+        Dojo::WatchFixture(player->GetGUID());  // the wipe's own kill is not the next death's
         Phase(afterRevive);
     }
 
@@ -641,9 +742,7 @@ struct Trial
     {
         Creature* boss = BossCreature(map, start.boss);
         if (!boss || !boss->IsAlive()) { Fail("boss_missing"); return; }
-        float x, y, z;
-        boss->GetNearPoint(player, x, y, z, player->GetCombatReach(), NearYards, boss->GetOrientation());
-        player->NearTeleportTo(x, y, z, boss->GetAngle(x, y) + Pi);
+        StandBy(player, boss, NearYards);
         forced = false;
         Phase("engage");
     }
@@ -651,11 +750,12 @@ struct Trial
     void Engage(Player* player, Map* map)
     {
         Creature* boss = BossCreature(map, start.boss);
+        if (!player->IsAlive()) { Fail(Dojo::Dungeon::FixtureDied(Death())); return; }
         if (!boss || !boss->IsAlive()) { Fail("boss_missing"); return; }
         player->SetFullHealth();
         if (!Engaged(boss, map, start.boss))
         {
-            if (!forced && phaseMs >= ForceAfterMs)
+            if (!forced && phaseMs >= S::ForceAfterMs)
             {
                 forced = true;
                 facts["forced_pull"] = true;
@@ -699,7 +799,7 @@ struct Trial
     void Kill(Player* player, Map* map)
     {
         Creature* boss = BossCreature(map, start.boss);
-        if (!player->IsAlive()) { Fail("fixture_died"); return; }
+        if (!player->IsAlive()) { Fail(Dojo::Dungeon::FixtureDied(Death())); return; }
         S::KillMoment moment;
         moment.bossInFight = boss && !boss->IsInEvadeMode() && Engaged(boss, map, start.boss);
         if (!moment.bossInFight) { Fail(S::KillFailure(moment)); return; }
@@ -789,6 +889,17 @@ struct Trial
         return beauty && (beauty->IsInCombat() || Engaged(beauty, map, Boss::Beauty));
     }
 
+    // From the first pull on, for as long as the fixture is in the stimulus's own instance.
+    void LookForBeauty()
+    {
+        Player* player = Human();
+        if (start.kind != S::Kind::Puppy || pull == 0 || !player || !player->IsInWorld())
+            return;
+        Map* map = player->GetMap();
+        if (map->GetId() == L::MapId && map->GetInstanceId() == instance)
+            watch.SawBeauty(BeautyIn(map));
+    }
+
     void Spot(Player* player, Map* map)
     {
         Creature* beauty = BossCreature(map, Boss::Beauty);
@@ -837,6 +948,8 @@ struct Trial
 
     void Quiet(Player* player, Map* map)
     {
+        if (FixtureLost(player, map))
+            return;
         if (pull == 0 && player->IsInCombat()) { RecordEngaged(player); Fail("pull_spot_not_quiet"); return; }
         if (pull > 0)
             watch.SawBeauty(BeautyIn(map));
@@ -846,6 +959,8 @@ struct Trial
 
     void PullPuppy(Player* player, Map* map)
     {
+        if (FixtureLost(player, map))
+            return;
         Creature* puppy = Lucky(map);
         if (!puppy || !puppy->IsAlive()) { FailTested("lucky_missing"); return; }
         if (First())
@@ -876,15 +991,26 @@ struct Trial
         if (!puppy || !puppy->IsAlive()) { FailTested("lucky_missing"); return; }
         watch.SawBeauty(BeautyIn(map));
         std::string_view const why = S::HomeFailure(puppy->IsEngaged(), puppy->IsInEvadeMode());
-        if ((!why.empty() || phaseMs < AppearMs) && phaseMs < PuppyHomeMs)
+        if ((!why.empty() || phaseMs < S::AppearMs) && phaseMs < PuppyHomeMs)
             return;
         if (!why.empty()) { FailTested(why); return; }  // the second pull would count the first fight still going
         Revive(player, spot, player->GetAngle(puppy), "quiet");
     }
 
-    void PuppyWatch(Player* /*player*/, Map* map)
+    // Beauty may still join, but only against a living fixture: he is healed at each look, and one found dead ends the
+    // watch with no reading, or with the failing line if she was in. By her own kill she was, though she may have left.
+    void PuppyWatch(Player* player, Map* map)
     {
         watch.SawBeauty(BeautyIn(map));
+        if (!player->IsAlive())
+        {
+            Dojo::Dungeon::FixtureDeath const death = Death();
+            if (death.by == S::BeautyEntry)
+                watch.SawBeauty(true);
+            Fail(Dojo::Dungeon::FixtureDied(death));
+            return;
+        }
+        player->SetFullHealth();
         if (phaseMs < WatchMs)
             return;
         Line(Dojo::Brc::FormatPuppyStim(watch.BeautyOut(), watch.Pulls()));
@@ -895,6 +1021,7 @@ struct Trial
     void PrepDone(Player* player)
     {
         if (!player->IsAlive() || player->IsInCombat()) { Fail("prep_unclean"); return; }
+        Dojo::WatchFixture(ObjectGuid::Empty);
         if (!Dojo::EndHumanFixture(start.token)) { failure = "human_cleanup_failed"; active = false; Phase("cleanup_failed"); return; }
         cleanup = true;
         active = false;
@@ -903,6 +1030,7 @@ struct Trial
 
     void Cleanup()
     {
+        Dojo::WatchFixture(ObjectGuid::Empty);
         Player* player = Human();
         if (!player)
         {

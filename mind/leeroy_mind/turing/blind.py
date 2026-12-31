@@ -17,14 +17,16 @@ import sqlite3
 import sys
 import time
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable, Sequence
 
 from leeroy_mind.logs import log
 
 from . import corpus
-from .corpus import Line, name_pattern
+from .corpus import Line
 
 RULES = ("admin", "owner_life", "meetup", "explicit", "gendered", "photo", "one_word")
 BLIND_DIR = Path("turing") / "blind"
@@ -32,6 +34,7 @@ LINES_PER_CELL = 15      # per side and medium
 EXCERPT_GAP = 600.0      # seconds between two lines of one excerpt, at most
 EXCERPT_LEN = (4, 8)
 MEDIA = ("whisper", "dm")
+GLUED_MIN = 4            # letters of a listed word looked for at the start and the end of a longer one
 
 
 @dataclass(frozen=True)
@@ -106,38 +109,115 @@ def _explicit(words, text) -> bool:
     return any(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", text, re.I) for w in words)
 
 
+def rule(text: str, name: str, cfg: BlindCfg) -> bool:
+    """Whether the rule `name` (one of RULES) matches this line, whatever the others say."""
+    t = text.strip().replace("’", "'")
+    match name:
+        case "admin":
+            return bool(_ADMIN.search(t))
+        case "owner_life":
+            return _any(cfg.owner_life, t)
+        case "meetup":
+            return bool(_MEETUP.search(t))
+        case "explicit":
+            return _explicit(cfg.explicit, t)
+        case "gendered":
+            return bool(_GENDER.search(t)) or _explicit(cfg.gendered, t)
+        case "photo":
+            return bool(_PHOTO.search(t))
+        case "one_word":
+            return len(re.findall(r"\w+", t)) < 2
+    raise ValueError(f"no blind rule {name}")
+
+
 def excluded(text: str, cfg: BlindCfg) -> str | None:
     """The first rule (RULES order) that keeps this line out of a set, or None."""
-    t = text.strip().replace("’", "'")
-    if _ADMIN.search(t):
-        return "admin"
-    if _any(cfg.owner_life, t):
-        return "owner_life"
-    if _MEETUP.search(t):
-        return "meetup"
-    if _explicit(cfg.explicit, t):
-        return "explicit"
-    if _GENDER.search(t) or (cfg.gendered and _explicit(cfg.gendered, t)):
-        return "gendered"
-    if _PHOTO.search(t):
-        return "photo"
-    if len(re.findall(r"\w+", t)) < 2:
-        return "one_word"
-    return None
+    return next((name for name in RULES if rule(text, name, cfg)), None)
+
+
+# Letters, apostrophes and hyphens that casefold and NFD leave apart from the plain one.
+_PLAIN = {**dict.fromkeys("’‘‛ʼʻʹ′`´＇", "'"), "æ": "ae", "œ": "oe", "ø": "o", "ð": "d", "đ": "d",
+          "ł": "l", "þ": "th", "ı": "i", "\u2010": "-", "\u2011": "-"}
+_TOKENS = re.compile(r"(\[(?:NAME|PLACE|GUILD)\])")
+# Between the words of a listed name: spaces, one hyphen or underscore, or nothing ("new-ashford",
+# "nightsfall"); never a full stop or a dash between spaces, which part two sentences.
+_JOIN = r"(?:\s+|[-_])?"
+# Around a name, in folded text. "_" is no letter ("_Belra_"). A name joined by an apostrophe to a
+# longer word is part of that word (Zul'Gurub, Anub'arak); "belra'll" and "belra'd" are not.
+_BEFORE = r"(?<![^\W_])(?<![^\W_]{2}')"
+_AFTER = r"(?:'?s)?(?![^\W_]|'(?!(?:ll|ve|re)(?![^\W_]))[^\W_]{2})"
+
+
+def _fold(text: str) -> tuple[str, Sequence[int]]:
+    """`text` without case, accents or kinds of apostrophe, and the place in `text` that each of its
+    characters came from, then the end: folding may change the length."""
+    if text.isascii():
+        return text.lower().replace("`", "'"), range(len(text) + 1)
+    out, at = [], []
+    for i, char in enumerate(text):
+        for c in unicodedata.normalize("NFD", char.casefold()):
+            if not unicodedata.combining(c):
+                plain = _PLAIN.get(c, c)
+                out.append(plain)
+                at += [i] * len(plain)
+    return "".join(out), [*at, len(text)]
+
+
+def _listed(words: Iterable[str], *, letters: int = 1) -> list[str]:
+    """Each listed name of two characters or more (and `letters` letters) as a pattern for folded
+    text, longest first: its apostrophes may be left out, its words joined in any way (_JOIN)."""
+    names = {" ".join(re.split(r"[\s_-]+", _fold(w)[0].strip(" _-"))) for w in words if w}
+    return ["".join("'?" if c == "'" else _JOIN if c == " " else re.escape(c) for c in w)
+            for w in sorted(names, key=lambda w: (-len(w), w))
+            if len(w) >= 2 and sum(map(str.isalnum, w)) >= letters]
+
+
+@lru_cache(maxsize=16)
+def _masked(words: tuple[str, ...]) -> re.Pattern | None:
+    listed = _listed(words)
+    return re.compile(f"{_BEFORE}({'|'.join(listed)}){_AFTER}") if listed else None
 
 
 def _swap(text: str, words: Sequence[str], token: str) -> str:
-    pattern = name_pattern(words, min_len=2)
-    return text if pattern is None else pattern.sub(lambda m: token + m.group(0)[len(m.group(1)):],
-                                                    text)
+    """Every listed word as `token`, its ending kept ("[NAME]'s"); a token already there stays."""
+    pattern = _masked(tuple(words))
+    if pattern is None:
+        return text
+    out = _TOKENS.split(text)
+    for k in range(0, len(out), 2):
+        low, at = _fold(out[k])
+        said, end = "", 0
+        for m in pattern.finditer(low):
+            said += out[k][end:at[m.start(1)]] + token
+            end = at[m.end(1)]
+        out[k] = said + out[k][end:]
+    return "".join(out)
 
 
 def mask(text: str, names: Sequence[str], places: Sequence[str], guilds: Sequence[str]) -> str:
     """Guild names as [GUILD], places as [PLACE], then every name (cast, real names, his) as
-    [NAME]; WoW zones and bosses are left alone."""
+    [NAME], however typed: any case, with or without its accents and apostrophes, its words joined
+    or hyphenated, between underscores, possessive. Longer words that hold one, and WoW zones and
+    bosses, are left alone."""
     text = _swap(text, guilds, "[GUILD]")
     text = _swap(text, places, "[PLACE]")
     return _swap(text, names, "[NAME]")
+
+
+@lru_cache(maxsize=16)
+def _loose(words: tuple[str, ...]) -> list[tuple[str, re.Pattern]]:
+    begins, ends = r"(?<![^\W_])", r"(?:'?s)?(?![^\W_])"
+    kinds = (("whole", 1, begins, ends), ("glued", GLUED_MIN, begins, ""), ("glued", GLUED_MIN, "", ends))
+    return [(kind, re.compile(f"{before}(?:{'|'.join(listed)}){after}"))
+            for kind, letters, before, after in kinds if (listed := _listed(words, letters=letters))]
+
+
+def leftover(text: str, words: Sequence[str]) -> str | None:
+    """What a masked text still holds of the listed words, outside its tokens: "whole" for one as a
+    word of its own, "glued" for one of GLUED_MIN letters or more that begins or ends a longer word
+    ("belrabot", "lilbelra", but "willing" too for a Will), else None. Looser than the mask, to check it."""
+    low = " [] ".join(_fold(part)[0] for part in _TOKENS.split(text)[::2])
+    return next((kind for kind, pattern in _loose(tuple(words)) if pattern.search(low)), None)
 
 
 @dataclass

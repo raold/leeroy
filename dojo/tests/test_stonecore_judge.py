@@ -477,11 +477,17 @@ OZR = dict(ozr_shatters=2, ozr_shatter_hits=0, ozr_slams=4, ozr_slam_nontank_hit
 AZIL = dict(azil_grips=3, azil_grip_interrupts=2, azil_shards=4, azil_shard_hits=0, azil_wells=3,
             azil_well_streak_s_max=1, azil_land_ms=90000, azil_p3_melee_hits=12, summons_alive_5s_azil=0,
             reentries_azil=0)
+AZIL_LATER = dict(azil_followers_max=12)  # builds before #824 don't write it
 RUN_FIELDS = dict(done_mask=15, intro_order_ok=1, millhouse_gone_10s=1, last_group_party_kills=0, fol_engaged=60,
                   fol_deaths=0, fol_wipe=0, azil_pre_engage_hits=0, azil_evades=0)
 # The fields a boss's kill writes, na in a run without it (R9: each carries a written bit in the observer).
 KILL_FIELDS = {"corborus": tuple(CORB), "slabhide": tuple(SLAB), "ozruk": tuple(OZR), "azil": tuple(AZIL)}
-MECH = {**RUN_FIELDS, **CORB, **SLAB, **OZR, **AZIL}
+MECH = {**RUN_FIELDS, **CORB, **SLAB, **OZR, **AZIL, **AZIL_LATER}
+NOT_KILLED = {b: dict.fromkeys((*names, *(AZIL_LATER if b == "azil" else ())), "na")
+              for b, names in KILL_FIELDS.items()}
+# The counts that a bar passes on at 0, each above 0 once in the build (gate rule H): set B's last run
+SHOWN = dict(corb_charge_hits=1, slab_fissure_hits=1, slab_sandblast_nontank_hits=1, ozr_shatter_hits=1,
+             ozr_slam_nontank_hits=1, azil_shard_hits=1, azil_well_streak_s_max=1, fol_deaths=1, azil_evades=1)
 
 
 def enc(boss, event, ms=0, alive=5, deaths=0):
@@ -551,7 +557,7 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
     if mech is not False:
         fields = dict(MECH) | {"done_mask": sum(1 << i for i, b in enumerate(BOSSES) if b not in skip)}
         for boss in skip:
-            fields |= {k: "na" for k in KILL_FIELDS[boss]}
+            fields |= NOT_KILLED[boss]
         fields |= (mech or {})
     out = ["dojo_sc_open instance=7", *intros, *gones]
     for boss in wipes:
@@ -574,17 +580,22 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
         out.append(f"dojo_sc_fight boss={boss} pull={pull} result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}")
         items = (loot or {}).get(boss, GOOD_LOOT[boss])
         out.append(f"dojo_sc_loot boss={boss} items={items} credit=5")
+    if hits is HITS and "azil" in set(skip) - set(wipes):  # nobody stands in the well of a boss that was never pulled
+        hits = ()
     out += list(golds) + list(hits) + list(xp)
     if fields is not None:
         out.append(mech_line(fields))
     return out + list(extra)
 
 
+CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner has it (runs.py): no line at all
+
+
 def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
     rec = record if record is not True else {
         "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "stonecore"}
+        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "stonecore"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
 
@@ -597,8 +608,10 @@ def set_a(replace=None, **kw):
     return runs
 
 
-def set_b(**kw):
-    return [set_run(level=82, **kw) for _ in range(5)]
+def set_b(shown=SHOWN, **kw):
+    unread = {field for boss in kw.get("skip", ()) for field in KILL_FIELDS[boss]}
+    last = {**kw, "mech": {k: v for k, v in shown.items() if k not in unread} | kw.get("mech", {})}
+    return [set_run(level=82, **over) for over in (kw, kw, kw, kw, last)]
 
 
 def clear_83(**kw):
@@ -1096,11 +1109,43 @@ class SummonsGoneTest(unittest.TestCase):
                 self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(mech={field: 1})})), "fail")
         self.assertEqual(verdict_of("C5"), "pass")
 
-    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites"}
+    FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_max"}
+
+    def test_a_count_of_her_followers_without_her_kill_hides_no_breach(self):
+        """No observer writes that. The line contradicts itself, so its run is unread, but a fail that the line shows
+        as written stays one, as on main, where the judge doesn't know this count."""
+        hit = {"mech": {"corb_charge_hits": 1}}
+        odd = {"skip": ("azil",), "mech": {"azil_followers_max": 12}}
+        both = {"skip": ("azil",), "mech": {"azil_followers_max": 12, "corb_charge_hits": 1}}
+        why = "run 3: dojo_sc_mech: azil's azil_followers_max is set in a run without its kill"
+        for runs, want in (((odd,), "no data"), ((hit, hit, odd), "no data"), ((hit, hit, both), "fail")):
+            got = judged(a=set_a(replace=dict(enumerate(runs, 3 - len(runs)))))["G7"]
+            with self.subTest(runs=runs):
+                self.assertEqual(got.verdict, want, got.detail)
+                self.assertIn(why, got.detail)
+
+    def test_a_line_without_the_count_of_followers_seen_alive_passes_nothing(self):
+        """PM, 2026-12-25: the observer doesn't write it yet. Until it does no pass of C5 stands, a fail does, and no
+        other bar asks for it."""
+        for value in (None, "na", "1.5"):
+            lost = dict(mech={"azil_followers_max": value})
+            for over, runs in (({4: lost}, "run 5"), (dict.fromkeys(range(10), lost), "run 1, run 2, ")):
+                with self.subTest(value=value, runs=runs):
+                    got = judged(a=set_a(replace=over))
+                    self.assertEqual({name for name, bar in got.items() if bar.verdict not in ("pass", "report")},
+                                     {"C5"})
+                    self.assertEqual(got["C5"].verdict, "no data")
+                    self.assertIn("azil_followers_max not read in azil's kill pull: " + runs, got["C5"].detail)
+                    left = {**over, 6: dict(mech={**lost["mech"], "summons_alive_5s_azil": 1})}
+                    self.assertEqual(verdict_of("C5", a=set_a(replace=left)), "fail")
+        # A run that never killed her has none to show, and one whose line has a reading of her kill did kill her.
+        for value, want in ((None, "pass"), ("na", "pass"), (0, "no data"), (12, "no data")):
+            skip = dict(skip=("azil",), mech={"azil_followers_max": value})
+            self.assertEqual(verdict_of("C5", a=set_a(replace={4: skip})), want, value)
 
     def test_a_kill_that_saw_none_of_them_is_unread_and_named(self):
         """The audit's stonecore-4 (PM 2026-12-24): none alive afterwards says nothing of a kill that saw no Rock Borer
-        43917, or no stalactite trigger 43159. One is enough."""
+        43917, no stalactite trigger 43159, or no Devout Follower 42428 alive. One is enough."""
         for boss, floor in self.FLOORS.items():
             with self.subTest(boss=boss):
                 gate = judged(a=set_a(replace={2: dict(mech={floor: 0})}))["C5"]
@@ -1198,6 +1243,24 @@ class LootTest(unittest.TestCase):
         failing = set_a(golds=(), replace={0: dict(golds=(), loot={"azil": "55812"})})
         self.assertEqual(c8(a=failing, b=set_b(golds=())).verdict, "fail")
 
+    def test_set_a_s_runs_need_gold_lines_of_their_own(self):
+        """PM, 2026-12-25: with all of set A's lost, set B's passed the bar. A run with a boss kill went through
+        Millhouse's elites, so without a line of one it has lost them."""
+        self.assertEqual(c8(b=set_b(golds=())).verdict, "pass")
+        summon = ("dojo_sc_gold entry=43014 summon=1 copper=0 items=",)
+        for golds in ((), summon):
+            for runs, named in ((range(10), "run A10"), ((4,), "run A5")):
+                with self.subTest(golds=golds, runs=runs):
+                    gate = c8(a=set_a(replace=every_index(dict(golds=golds), runs)))
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertIn(f"{named}: boss kills and no elite gold", gate.detail)
+        self.assertEqual(c8(a=set_a(golds=(), replace={0: dict(golds=(), loot={"azil": "55812"})})).verdict, "fail")
+        self.assertEqual(c8(a=set_a(golds=()), items=INSTALLED - {55812}).verdict, "fail")
+
+    def test_a_run_without_a_kill_may_have_no_gold(self):
+        early = dict(golds=(), skip=BOSSES, wipes=("corborus",))
+        self.assertEqual(c8(a=set_a(replace={4: early})).verdict, "pass")
+
     def test_no_kill_in_either_set_is_no_data(self):
         """The same rule for the kills: every pull a wipe leaves every run read with no done line, no data, never 0/0
         passed."""
@@ -1286,6 +1349,7 @@ class LateFightFloorTest(unittest.TestCase):
             ("C9", "azil", dict(mech={"azil_evades": 1})), ("C10", "azil", dict(mech={"azil_p3_melee_hits": 0})))
 
     def test_nine_kills_that_meet_the_bar_pass(self):
+        """The tenth run's mask says that he was never killed: it has no kill to read, even if it went on past him."""
         for name, boss, _ in self.BARS:
             with self.subTest(name=name, boss=boss):
                 self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), "pass")
@@ -1304,11 +1368,281 @@ class LateFightFloorTest(unittest.TestCase):
                     runs = set_a(replace=every_index(dict(skip=(boss,)), without) | {9: broken})
                     self.assertEqual(verdict_of(name, a=runs), "fail")
 
+    def test_a_kill_only_the_mask_still_names_is_unread_never_a_boss_not_reached(self):
+        """Rule E (owner, 2026-12-24): a run whose lines for a boss are lost did get there. C3 and C8 read no mech line,
+        so they ask its mask; a breach still fails beside such a run."""
+        def without(boss):
+            return dict(log=[line for line in run_lines() if f"boss={boss}" not in line
+                             and not (boss == "slabhide" and line.startswith("dojo_sc_door"))])
+        for name, bosses in (("C3", ("slabhide",)), ("C8", BOSSES)):
+            for boss in bosses:
+                with self.subTest(name=name, boss=boss):
+                    gate = judged(a=set_a(replace={4: without(boss)}))[name]
+                    self.assertEqual(gate.verdict, "no data")
+                    self.assertIn(f"5: the mask names {boss}'s kill, its lines are lost", gate.detail)
+                    broken = self.NO_WALLS if name == "C3" else dict(loot={"azil": "55812"} if boss != "azil" else
+                                                                     {"corborus": ""})
+                    self.assertEqual(verdict_of(name, a=set_a(replace={4: without(boss), 9: broken})), "fail")
+        for boss in BOSSES:
+            b = set_b()
+            b[2] = set_run(level=82, **without(boss))
+            self.assertEqual(verdict_of("C8", b=b), "no data", boss)
+
+    def test_without_its_mask_a_run_may_have_lost_a_boss_s_lines(self):
+        """Without a readable done mask nothing tells a loss from a boss not reached, so the run is unread for every
+        boss without a done line."""
+        for name, skip in (("C3", ("slabhide", "ozruk", "azil")), ("C8", ("azil",))):
+            for mech in (False, {"done_mask": "x"}):
+                with self.subTest(name=name, mech=mech):
+                    gate = judged(a=set_a(replace={4: dict(skip=skip, mech=mech)}))[name]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertIn(f"5: no done mask tells whether {skip[0]} was killed", gate.detail)
+                    self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(mech=mech)})), "pass")
+
+    def test_a_crashed_run_has_no_line_and_leaves_these_bars_no_data(self):
+        """It is a failed run, not a missing one, only for G2 and G3."""
+        got = judged(a=set_a(replace={4: CRASHED}))
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G7", "C3", "C5", "C8", "C9", "C10")},
+                         {"G2": "pass", **dict.fromkeys(("G7", "C3", "C5", "C8", "C9", "C10"), "no data")})
+
     def test_set_b_has_no_floor(self):
         """C8 alone reads set B's kills, and G3 lets two of its five runs stop early."""
         for boss in BOSSES:
             with self.subTest(boss=boss):
                 self.assertEqual(verdict_of("C8", b=set_b(skip=(boss,))), "pass")
+
+
+def hit(spell, role="dps", ms=50000):
+    return f"dojo_sc_hit spell={spell} victim=5 role={role} src=42355 ms={ms} pct=50.00 dist=0.00"
+
+
+class FloorsTest(unittest.TestCase):
+    """Gate rule H (2026-12-24): a bar that passes on a 0 shows that the count behind it does count."""
+    SPELLS = {81828: "corb_charge_hits", 80800: "slab_fissure_hits", 80807: "slab_sandblast_nontank_hits",
+              78807: "ozr_shatter_hits", 78903: "ozr_slam_nontank_hits", 79021: "azil_shard_hits",
+              79249: "azil_well_streak_s_max"}
+    BUILD = {**dict.fromkeys(SPELLS.values(), "G7"), "fol_deaths": "C4", "azil_evades": "C9"}
+    LABEL = {count: f"{count} never above 0 in this build" for count in BUILD}
+
+    def zero(self, count):
+        """Every run with this count at 0 and without a hit line, and the other counts as they are."""
+        kw = dict(mech={count: 0}, hits=() if count == "azil_well_streak_s_max" else HITS)
+        return {"a": set_a(**kw), "b": set_b(**kw), "c": clear_83(**kw)}
+
+    def test_a_count_never_above_0_in_the_build_leaves_its_bar_without_data(self):
+        for count, name in self.BUILD.items():
+            with self.subTest(count=count):
+                bars = judged(**self.zero(count))
+                self.assertEqual(bars[name].verdict, "no data", bars[name].detail)
+                self.assertIn(self.LABEL[count], bars[name].detail)
+                self.assertEqual({k for k, bar in bars.items() if bar.verdict not in ("pass", "report")}, {name})
+
+    def test_nothing_that_the_observer_counts_is_the_first_set_s_reading(self):
+        """The audit's S1: every hit count at 0 and no hit line at all, which is also what a dead hook writes."""
+        dead = dict(mech=dict.fromkeys(self.SPELLS.values(), 0), hits=())
+        gate = judged(a=set_a(**dead), b=set_b(**dead), c=clear_83(**dead))["G7"]
+        self.assertEqual(gate.verdict, "no data")
+        for count in self.SPELLS.values():
+            self.assertIn(self.LABEL[count], gate.detail)
+
+    def test_one_line_of_the_build_above_0_is_enough_wherever_it_stands(self):
+        for count, name in self.BUILD.items():
+            for where in ("a", "b", "c", "stimuli"):
+                with self.subTest(count=count, where=where):
+                    kw = self.zero(count)
+                    if where == "stimuli":
+                        kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], mech_line({**MECH, count: 1})]}
+                    else:
+                        kw[where][0] = (clear_83(mech={count: 1})[0] if where == "c" else
+                                        set_run(level={"a": 84, "b": 82}[where], mech={count: 1}))
+                    want = "fail" if (count, where) == ("azil_evades", "a") else "pass"
+                    self.assertEqual(verdict_of(name, **kw), want)
+
+    def test_a_hit_line_of_the_very_spell_shows_its_count(self):
+        """The observer writes it where it raises the count. Another spell's says nothing: its id may be right alone."""
+        for spell, count in self.SPELLS.items():
+            for other in self.SPELLS:
+                with self.subTest(spell=spell, other=other):
+                    want = "pass" if other == spell else "no data"
+                    for where, level in (("b", 82), ("stimuli", 0)):
+                        kw = self.zero(count)
+                        if where == "stimuli":
+                            kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], hit(other)]}
+                        else:
+                            kw["b"][0] = set_run(level=level, mech={count: 0}, hits=(hit(other),))
+                        self.assertEqual(verdict_of("G7", **kw), want)
+
+    def test_the_tank_s_own_hit_shows_a_non_tank_s_count_once_roles_are_told_apart(self):
+        """Sand Blast and Ground Slam hit the tank in every clean run, and its lines say role=tank. Beside a line with
+        another role they show the spell and the role; alone, a reading that calls everybody a tank writes the same."""
+        for spell in (80807, 78903):
+            with self.subTest(spell=spell):
+                quiet = dict(mech={self.SPELLS[spell]: 0}, hits=())
+                kw = dict(a=set_a(**quiet | dict(hits=(hit(spell, "tank"),))), b=set_b(**quiet), c=clear_83(**quiet))
+                self.assertEqual(verdict_of("G7", **kw), "no data")
+                kw["b"][0] = set_run(level=82, **quiet | dict(hits=HITS))
+                self.assertEqual(verdict_of("G7", **kw), "pass")
+
+    def test_a_line_that_is_lost_or_cannot_be_read_shows_nothing(self):
+        for count, name in self.BUILD.items():
+            for gone in (False, {count: 1, "corb_charges": "x"}, {count: "x"}):
+                with self.subTest(count=count, gone=gone):
+                    kw = self.zero(count)
+                    hits = () if count == "azil_well_streak_s_max" else HITS
+                    kw["b"][0] = set_run(level=82, mech=gone, hits=hits)
+                    if gone:
+                        kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], mech_line({**MECH, **gone})]}
+                    self.assertEqual(verdict_of(name, **kw), "no data")
+        for torn in (hit(81828).replace("role=dps", "role=x"), hit(81828).replace(" victim=5", "")):
+            kw = self.zero("corb_charge_hits")
+            kw["b"][0] = set_run(level=82, mech={"corb_charge_hits": 0}, hits=(torn,))
+            kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], torn]}
+            self.assertEqual(verdict_of("G7", **kw), "no data", torn)
+
+    def test_a_missing_proof_never_hides_a_fail(self):
+        for count, name, bad in (("corb_charge_hits", "G7", {"corb_submerges": 0}),
+                                 ("azil_shard_hits", "G7", {"azil_grip_interrupts": 0}),
+                                 ("azil_well_streak_s_max", "G7", {"ozr_shatter_hits": 1}),
+                                 ("fol_deaths", "C4", {"fol_wipe": 1}), ("azil_evades", "C9", {"azil_evades": 2})):
+            with self.subTest(count=count, bad=bad):
+                kw = self.zero(count)
+                kw["a"][:3] = [set_run(mech={count: 0, **bad}) for _ in range(3)]
+                self.assertEqual(verdict_of(name, **kw), "fail")
+
+    def test_a_hit_line_that_the_count_lacks_leaves_the_run_unread(self):
+        """He was pulled once, so the line is from the pull that killed him."""
+        for spell, count in self.SPELLS.items():
+            with self.subTest(spell=spell):
+                over = dict(mech={count: 0}, hits=(hit(spell),))
+                gate = g7({0: over})
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn(f"run 1: a hit by {spell} that {count} lacks", gate.detail)
+                broken = every_index(dict(mech={count: 3}), (3, 4, 5))
+                self.assertEqual(g7({0: over} | broken).verdict, "fail")
+                boss = next(b for b, fields in KILL_FIELDS.items() if count in fields)
+                self.assertEqual(g7(every_index(over | dict(wipes=(boss,)), (0, 1, 2))).verdict, "pass")
+        for spell in (80807, 78903):
+            self.assertEqual(g7(every_index(dict(hits=(hit(spell, "tank"),)), (0, 1, 2))).verdict, "pass")
+
+    @staticmethod
+    def died(count, **over):
+        """A run whose dungeon-clear record holds this many deaths, each with whom the group fought then."""
+        got = set_run(**{k: v for k, v in over.items() if k not in ("entry", "boss")})
+        got.record["deaths"] = [{"t": 900, "name": "b", "opponent": "x", "opponentEntry": over.get("entry", 42428),
+                                 "onBoss": over.get("boss", False)} for _ in range(count)]
+        return got
+
+    def test_the_followers_deaths_have_to_hold_what_dungeon_clear_recorded(self):
+        for deaths, over, want in ((1, dict(mech={"fol_deaths": 1}), "pass"), (1, {}, "no data"),
+                                   (2, dict(mech={"fol_deaths": 1}), "no data"), (1, dict(entry=42696), "pass"),
+                                   (1, dict(boss=True), "pass"), (1, dict(boss_deaths={"azil": 1}), "pass"),
+                                   (2, dict(boss_deaths={"azil": 1}), "no data"),
+                                   (5, dict(wipes=("azil",)), "pass"), (0, {}, "pass")):
+            with self.subTest(deaths=deaths, over=over):
+                runs = set_a()
+                runs[2] = self.died(deaths, **over)
+                gate = judged(a=runs)["C4"]
+                self.assertEqual(gate.verdict, want, gate.detail)
+                if want == "no data":
+                    self.assertIn("run 3: fol_deaths lacks deaths at the followers", gate.detail)
+                runs[:2] = [set_run(mech={"fol_wipe": 1, "fol_deaths": 5}) for _ in range(2)]
+                self.assertEqual(verdict_of("C4", a=runs), "fail")
+
+    def test_a_death_in_the_record_that_does_not_say_at_whom_is_unread(self):
+        for row in ({}, {"opponentEntry": None, "onBoss": False}, {"opponentEntry": "42428", "onBoss": False}, "x"):
+            with self.subTest(row=row):
+                runs = set_a()
+                runs[2] = self.died(1, entry=42696)
+                self.assertEqual(judged(a=runs)["C4"].verdict, "pass")
+                runs[2].record["deaths"].append(row)
+                gate = judged(a=runs)["C4"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("run 3: record: bad deaths", gate.detail)
+
+    def test_a_run_in_which_slabhide_s_intro_never_moved_has_no_order_to_read(self):
+        """The PM's ruling of 2026-12-25. All ten like that passed C2."""
+        quiet = dict(intros=INTROS[:3], mech={"intro_order_ok": "na"})
+        for runs in (range(10), (4,)):
+            with self.subTest(runs=runs):
+                gate = judged(a=set_a(replace=every_index(quiet, runs)))["C2"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5: Slabhide's intro never moved", gate.detail)
+        early = (intro("slabhide", "sent", 50000, 0), intro("slabhide", "moved", 50400, 2)) + INTROS[:3]
+        runs = set_a(replace={4: quiet, 5: dict(intros=early, mech={"intro_order_ok": 0})})
+        self.assertEqual(verdict_of("C2", a=runs), "fail")
+
+    def test_a_done_mask_that_cannot_be_true_tells_nothing(self):
+        """Review r1 of #820, M8: the mask is believed only in a whole mech line that agrees with itself and names every
+        boss with a done line. The run lost all of Azil's or Slabhide's lines."""
+        def lost(boss, mech):
+            return dict(log=[x for x in run_lines(mech=mech, doors=(), hits=()) if f"boss={boss}" not in x])
+        for name, boss, denies in (("C8", "azil", 7), ("C3", "slabhide", 13)):
+            none = NOT_KILLED[boss]
+            for mech in ({"done_mask": denies}, {"done_mask": denies, **none, "fol_engaged": "x"},
+                         {"done_mask": denies | 16, **none}, {"done_mask": 0, **none},
+                         {"done_mask": denies, **none, KILL_FIELDS[boss][-1]: 0},
+                         {"done_mask": denies, **none, [*none][-1]: 0},
+                         {"done_mask": denies, **none, "azil_followers_max": "x"},
+                         {"done_mask": denies, **none, "azil_followers_max": ""}):
+                with self.subTest(name=name, mech={k: v for k, v in mech.items() if v != "na"}):
+                    gate = judged(a=set_a(replace={4: lost(boss, mech)}))[name]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertIn(f"5: no done mask tells whether {boss} was killed", gate.detail)
+                    broken = dict(loot={"corborus": ""}) if name == "C8" else LateFightFloorTest.NO_WALLS
+                    self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, mech), 9: broken})), "fail")
+            whole = {"done_mask": denies, **none}
+            self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, whole)})), "pass")
+
+    def test_a_wipe_line_and_the_fight_line_s_wipe_have_to_agree(self):
+        """Her wipe is the run's last pull, so no later engage stands inside an open one."""
+        over = dict(skip=("azil",), wipes=("azil",))
+        whole = run_lines(**over)
+        self.assertEqual(verdict_of("G5", a=set_a(replace={0: over})), "pass")
+        for gone in (("event=wipe",), ("result=wipe",), ("event=wipe", "result=wipe")):
+            with self.subTest(gone=gone):
+                log = [x for x in whole if not any(g in x for g in gone)]
+                gate = judged(a=set_a(replace={0: dict(log=log)}))["G5"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertRegex(gate.detail, "run 1: azil (wiped|engaged) ")
+                self.assertEqual(verdict_of("G5", a=set_a(replace={0: dict(log=log)}, deaths=3)), "fail")
+
+    def test_members_missing_at_a_kill_have_to_be_among_its_deaths(self):
+        for deaths, alive, want in ((0, 5, "pass"), (1, 4, "pass"), (0, 4, "no data"), (1, 3, "no data")):
+            with self.subTest(deaths=deaths, alive=alive):
+                log = [enc("azil", "done", KILL_MS["azil"], alive, deaths) if "boss=azil event=done" in x else x
+                       for x in run_lines()]
+                self.assertEqual(verdict_of("G5", a=set_a(replace={0: dict(log=log)})), want)
+
+    # The counts whose 0 in every line of the build still leaves a bar's pass, and why.
+    SILENT = {"last_group_party_kills": "C1: by hand, the last group's deaths in one run (silent-lines.md, S4)",
+              **dict.fromkeys((f"summons_alive_5s_{b}" for b in ("corborus", "slabhide", "azil")),
+                              "C5: each kill's own count of them seen says that there were some (silent-lines.md, S3)"),
+              "fol_wipe": "C4: five of the deaths that fol_deaths counts",
+              **dict.fromkeys(("walls_closed_ms", "walls_open_after_ms"), "C3: its door lines decide (PM, #733)"),
+              "azil_land_ms": "C10: at least one hit after it",
+              **dict.fromkeys(("azil_pre_engage_hits", "deadband_s", *(f"reentries_{b}" for b in BOSSES)),
+                              "a watch line")}
+
+    def test_every_count_at_0_in_the_whole_build_leaves_no_silent_pass_but_the_listed(self):
+        good = {name for name, bar in judged().items() if bar.verdict == "pass"}
+        for count in MECH:
+            with self.subTest(count=count):
+                bars = judged(**self.zero(count))
+                self.assertEqual({name for name in good if bars[name].verdict != "pass"} == set(), count in self.SILENT)
+
+    def test_every_kind_of_line_lost_in_the_whole_build_leaves_no_silent_pass(self):
+        kinds = {x.split()[0] for x in run_lines()}
+        self.assertEqual(kinds, {"sc_encounter", "dojo_sc_open", "dojo_sc_fight", "dojo_sc_intro", "dojo_sc_gone",
+                                 "dojo_sc_door", "dojo_sc_hit", "dojo_sc_loot", "dojo_sc_gold", "dojo_sc_mech"})
+        good = {name for name, bar in judged().items() if bar.verdict == "pass"}
+        quiet = {"dojo_sc_open": "bounds the run's span", "dojo_sc_hit": "C6's report; its counts are shown elsewhere"}
+        for kind in kinds:
+            with self.subTest(kind=kind):
+                a, b = set_a(), set_b()
+                for r in a + b:
+                    r.lines[:] = [x for x in r.lines if x.split()[0] != kind]
+                bars = judged(a=a, b=b)
+                self.assertEqual({name for name in good if bars[name].verdict != "pass"} == set(), kind in quiet)
 
 
 class KillFieldsNaTest(unittest.TestCase):
@@ -1387,6 +1721,52 @@ class XpTest(unittest.TestCase):
     def test_a_line_at_another_level_is_malformed(self):
         lines = [xp_line(m, level=84 if m == 1 else 83) for m in range(1, 6)]
         self.assertEqual(self.g10(*lines).verdict, "no data")
+
+    def test_a_line_without_its_member_or_paid_kills_is_damaged(self):
+        """The Stonecore's lines have always named both. One without them breaks the contract: no data, beside which
+        another member's share still fails (2026-12-24)."""
+        for name in ("member", "paying_kills", "dead_kills"):
+            whole = [xp_line(m) for m in range(1, 6)]
+            whole[4] = re.sub(rf" {name}=\S+", "", whole[4])
+            self.assertEqual(self.g10(*whole).verdict, "no data", name)
+            whole[0] = xp_line(1, gained5=100000)
+            self.assertEqual(self.g10(*whole).verdict, "fail", name)
+
+    def test_a_breach_fails_beside_another_line_that_cannot_be_read(self):
+        """Review r1 of #820, M5: whatever is torn in one member's line, another member's share still counts."""
+        for over, own in ((dict(dead_kills="x"), "no data"), (dict(gained="x"), "no data"), (dict(level=84), "no data"),
+                          (dict(level="x"), "no data"), (dict(gained="1 gained=1"), "no data"),
+                          (dict(member="x"), "fail"), (dict(member=1), "fail"), (dict(paying_kills=""), "fail")):
+            for low, want in ((None, "no data"), (2, own), (3, "fail")):
+                with self.subTest(over=over, low=low):
+                    lines = [xp_line(**({"member": m} | ({"gained5": 100000} if m == low else {})
+                                        | (over if m == 2 else {}))) for m in range(1, 6)]
+                    self.assertEqual(self.g10(*lines).verdict, want)
+
+    def test_a_line_too_many_is_no_data(self):
+        """Five good lines don't make up for it: it may be one of theirs, written twice with another number."""
+        for over in ({}, dict(dead_kills="x"), dict(gained="x"), dict(level=84), dict(level="x"), dict(member="x")):
+            lines = [*(xp_line(m) for m in range(1, 6)), xp_line(**({"member": 2} | over))]
+            self.assertEqual(self.g10(*lines).verdict, "no data", over)
+
+    def test_a_dead_member_s_share_that_cannot_be_read_is_no_data_too(self):
+        """Nobody judges it, but its line is damaged, and a damaged line never passes."""
+        for torn in ("x", "na", ""):
+            lines = [xp_line(m, **({"gained5": torn, "dead_kills": 1} if m == 2 else {})) for m in range(1, 6)]
+            self.assertEqual(self.g10(*lines).verdict, "no data", torn)
+
+    def test_a_damaged_share_of_five_is_na(self):
+        """Coordinator, 2026-12-24: it takes a pass away and never hides another member's fail."""
+        for torn in ("x", "", "-1", "56000O", "na", None):
+            with self.subTest(torn=torn):
+                lines = [xp_line(m, **({"gained5": torn} if m == 2 else {})) for m in range(1, 6)]
+                if torn is None:
+                    lines = [line.replace(" gained5=None", "") for line in lines]
+                got = self.g10(*lines)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no share of five in 1 of 5 lines", got.detail)
+                self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000)).verdict, "fail")
+                self.assertEqual(self.g10(*lines[:4], xp_line(5, gained5=100000, dead_kills=1)).verdict, "no data")
 
     def test_a_clear_needs_a_line_for_each_member(self):
         self.assertEqual(self.g10(*[xp_line(m) for m in range(1, 5)]).verdict, "no data")

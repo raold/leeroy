@@ -12,6 +12,9 @@ namespace
 {
 namespace Enc = Dungeon::Encounter;
 
+// A Bounds without its aura this long after its cast isn't on its way any more: the aura follows in his next update.
+constexpr uint64_t LostBoundsMs = 2000;
+
 std::size_t Index(Boss boss)
 {
     return static_cast<std::size_t>(boss);
@@ -133,13 +136,6 @@ void Run::Engage(Boss boss, uint64_t nowMs)
     counts[Index(boss)].engaged = nowMs;
 }
 
-void Run::CloseWave(PullCounts& c)
-{
-    if (c.wave && c.wave->second != c.wave->first)
-        ++c.figmentsWrong;
-    c.wave.reset();
-}
-
 void Run::FireHit(PullCounts& c, uint64_t player, uint64_t puddle, uint64_t nowMs)
 {
     auto [chain, fresh] = c.fireChain.try_emplace(player, nowMs, nowMs);
@@ -205,13 +201,19 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
             mech.Add(MechId::WatersTicks, c.watersTicks);
             uint64_t const burstAt = c.burstStart.value_or(closeMs);
             uint64_t const goneAt = c.bubbleGone.value_or(closeMs);
+            // A burst reads from its end, or from when it was due if none came, but never from later than one cut and
+            // its recast allow: the bubble's bar fails a burst that is lost, and one that is cut again and again.
+            std::optional<uint64_t> burstEnd = c.burstEnd;
+            if (c.burstStart && c.burstLast)
+                burstEnd = std::min(burstEnd.value_or(*c.burstLast + BurstCastMs),
+                    *c.burstStart + BurstRecastMs + BurstCastMs);
             MariChain chain;
             chain.waters = c.waters;
             chain.burst = c.burstStart.has_value();
             chain.water4ToBurst = c.water4 ? Ms(Since(*c.water4, burstAt)) : 0;
-            chain.burstEndToGone = c.burstEnd ? Ms(Since(*c.burstEnd, goneAt)) : 0;
+            chain.burstEndToGone = burstEnd ? Ms(Since(*burstEnd, goneAt)) : 0;
             bool const late = c.water4 && Since(*c.water4, burstAt) > BurstWindowMs;
-            bool const held = c.burstEnd && Since(*c.burstEnd, goneAt) > BubbleGoneMs;
+            bool const held = burstEnd && Since(*burstEnd, goneAt) > BubbleGoneMs;
             if (c.water4 && (late || held))
                 mech.Add(MechId::BubbleStuckPulls);
             mech.Flag(MechId::BubbleGoneSeen, c.burstEnd && c.bubbleGone);
@@ -294,18 +296,32 @@ std::vector<std::string> Run::End(Boss boss, bool kill, bool partyLeft, Sample c
         }
         case Boss::Sha:
         {
-            CloseWave(c);
             if (!kill)
                 break;
+            uint32_t expected = 0, made = c.strayFigments, wrong = 0;
+            for (PullCounts::Wave const& wave : c.waves)
+            {
+                if (!wave.up)
+                {
+                    // Cut by his own death: no Bounds. He fought on without it: one was lost, and its figments say so.
+                    if (closeMs > wave.at + LostBoundsMs)
+                        made += wave.made;
+                    continue;
+                }
+                expected += wave.living;
+                made += wave.made;
+                if (wave.made != wave.living)
+                    ++wrong;
+            }
             mech.Set(MechId::BoundsCasts, c.bounds);
             mech.Set(MechId::BoundsByFigments, c.boundsByFigments);
             mech.Set(MechId::BoundsExpired, c.boundsExpired);
             mech.Set(MechId::GatheringDoubtSeen, c.doubtSeen);
             mech.Set(MechId::ReleaseHeals, c.releaseHeals);
             mech.Set(MechId::TouchDispels, c.touchDispels);
-            mech.Set(MechId::FigmentsExpected, c.figmentsExpected);
-            mech.Set(MechId::FigmentsMade, c.figmentsMade);
-            mech.Set(MechId::FigmentsWrong, c.figmentsWrong);
+            mech.Set(MechId::FigmentsExpected, expected);
+            mech.Set(MechId::FigmentsMade, made);
+            mech.Set(MechId::FigmentsWrong, wrong);
             break;
         }
     }
@@ -335,6 +351,15 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
     lastStates = states;
     Read(sample, nowMs);
     return lines;
+}
+
+void Run::Baseline(std::array<uint8_t, BossCount> const& states)
+{
+    if (lastRead)
+        return;
+    watch.Start(states);
+    lastStates = states;
+    lastRead = openMs;
 }
 
 void Run::Read(Sample const& sample, uint64_t nowMs)
@@ -415,10 +440,19 @@ void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
         pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
 }
 
-void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
+void Run::Prepared(uint32_t casterEntry, uint32_t spell, uint64_t nowMs, uint32_t living)
 {
-    if (casterEntry == Id::Mari && spell == Id::BubbleBurst && Open(Boss::Mari) && !Of(Boss::Mari).burstStart)
-        Of(Boss::Mari).burstStart = nowMs;
+    if (casterEntry == Id::Sha && spell == Id::Bounds && Open(Boss::Sha))
+    {
+        Of(Boss::Sha).waves.push_back({ nowMs, living, 0, false });
+        return;
+    }
+    if (casterEntry != Id::Mari || spell != Id::BubbleBurst || !Open(Boss::Mari))
+        return;
+    PullCounts& c = Of(Boss::Mari);
+    if (!c.burstStart)
+        c.burstStart = nowMs;
+    c.burstLast = nowMs;
 }
 
 void Run::Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs)
@@ -518,7 +552,7 @@ void Run::Damage(Who attacker, bool meleeDps, Who victim, uint32_t damage, uint6
         Of(Boss::Lorewalker).shasHit.insert(victim.guid);
 }
 
-void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living, uint64_t)
+void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint64_t)
 {
     if (spell == Id::Touch && who.IsPlayer())
     {
@@ -542,10 +576,9 @@ void Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks, uint32_t living,
     else if (spell == Id::Bounds && who.entry == Id::Sha && Open(Boss::Sha))
     {
         PullCounts& c = Of(Boss::Sha);
-        CloseWave(c);  // a wave's figments are those made before the next Bounds
         ++c.bounds;
-        c.figmentsExpected += living;
-        c.wave = std::make_pair(living, 0u);
+        if (!c.waves.empty())
+            c.waves.back().up = true;
     }
 }
 
@@ -597,9 +630,7 @@ void Run::Created(Who who, uint64_t nowMs)
             if (Open(Boss::Sha))
             {
                 PullCounts& c = Of(Boss::Sha);
-                ++c.figmentsMade;
-                if (c.wave)
-                    ++c.wave->second;
+                ++(c.waves.empty() ? c.strayFigments : c.waves.back().made);
             }
             break;
         default:
