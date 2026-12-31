@@ -27,7 +27,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import brc, brc_diag, gates, gear, ids, mysql, offline, presence, raids, rest, sets, trace, world
+from . import brc, brc_diag, gates, gear, ids, mysql, offline, presence, provision, raids, rest, sets, trace, world
 from .conf import LIKE_LIVE, LIVE_KEYS
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -39,6 +39,7 @@ LAB = Path(__file__).resolve().parents[2] / "lab"
 GUILD = "Dojo Acceptance"
 CONF = "modules/mod_leeroy.conf"
 POLL_S, PROOF_WAIT_S, STOP_WAIT_S = 5, 60, 60
+LOGIN_TRIES = 5
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ READINGS = {r.name: r for r in (
             "Full runs with mod-leeroy's owner in the group, read for clashes alone", "brc/full-human", 3300, True))}
 
 WAITS, GOES_ON = "the release waits", "the release goes on, with a note on the beams for the owner"
+TO_PM = "two disturbed tries, for the PM"
 LOSSES = 3
 SHORT_OF_MANA, MANA_HELD = "lost with too little mana", "no pull was lost with too little mana"
 LOW_MANA = "Playerbots.LowMana"  # the percentage from which on the bots themselves call a member's mana low
@@ -86,7 +88,7 @@ QUEUED = re.compile(r"Lab batch (\S+): 1 run\(s\) of 1 scenario")
 # Reading a run's lines
 
 
-def corla(lines) -> dict:
+def corla(lines, server=()) -> dict:
     """How a try at Corla ended by her first pull's end line, and what became of her zealots. `came_to` is None where
     nobody can tell."""
     first = brc_diag._fights(lines)[0]
@@ -95,11 +97,11 @@ def corla(lines) -> dict:
         counts = brc_diag._counters(lines, "dojo_brc_mech", ("zealots_evolved", "zealot_unbeamed_s_max"), "corla", 1)
     except gates.Malformed:
         counts = {}
-    return dict(came_to=CAME_TO.get(pull["result"]), ms=pull["ms"], evolved=counts.get("zealots_evolved"),
-                unbeamed_s=counts.get("zealot_unbeamed_s_max"))
+    return dict(came_to=CAME_TO.get(pull["result"]), result=pull["result"], ms=pull["ms"], look=[], named=[], doubt=None,
+                evolved=counts.get("zealots_evolved"), unbeamed_s=counts.get("zealot_unbeamed_s_max"))
 
 
-def corla_answer(results) -> str | None:
+def corla_answer(results, disturbed=0) -> str | None:
     """What the tries say of the release, or None while the open and the missing ones could still change it."""
     lost = results.count("lost")
     left = len(READINGS["corla-human"].seeds) - lost - results.count("won")
@@ -125,7 +127,7 @@ def mana(lines, low: int) -> list[dict]:
             lost = CAME_TO.get(end["result"]) == "lost"
             short = lost and (None if lowest is None else lowest < low)
             found.append(dict(boss=boss, pull=end["pull"], result=end["result"], ms=end["ms"], engage=engage, lowest=lowest,
-                              short=short))
+                              short=short, unread=None))
     return found
 
 
@@ -157,12 +159,17 @@ def clashes(server: bytes, bots: bytes, marks, instance: int, members: set[int],
             else:
                 pull = (m.group(3), int(m.group(2))) if m.group(1) == "state" else None
         elif pull and ((m := ACTS.search(text)) or "hazards_minute" in text and MOVED.search(text)):
-            found.append(dict(boss=pull[0], pull=pull[1], step=step, line=m.group(1) if m else "hazards_minute",
+            found.append(dict(boss=pull[0], pull=pull[1], step=step, line=m.group(1) if m else "hazards_minute", outside=False,
                               guid=int(m.group(2)) if m and m.group(2) else None, text=text.strip()))
     for one in found:
         step = one.pop("step")
         one["beside"] = dict(Counter(name for n, name in rules if abs(n - step) <= 1))
-    return dict(unproven=sorted(members - on), found=found)
+    return dict(unproven=sorted(members - on), pulls=[], found=found)
+
+
+def bosses(reading: Reading, tries: list[dict]) -> dict:
+    """The bosses the tries read, those they met without a reading and those nobody met."""
+    return dict(read=[], unread=[], never=[])
 
 
 # The checks before the first boot
