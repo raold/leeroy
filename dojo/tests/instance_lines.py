@@ -7,9 +7,10 @@ OPENS = {"brc": "dojo_brc_pool instance={} pool=645001 spawned=1 limit=1 entries
          "tott": "dojo_tott_open instance={}", "tjs": "dojo_tjs_open instance={} forced=none",
          "sc": "dojo_sc_open instance={}"}
 LAST = {"brc": " raz=0", "tott": "", "tjs": " home_yd=na evade=none"}  # an end line's own fields, after the shared ones
-# The bosses that each stimulus engages, in order, those killed on the way and a second pull too.
+# The bosses that each stimulus engages, in order, those killed on the way and a second pull too. Blackrock's wipe pulls
+# Obsidius twice, but the first for only 11 to 39 ms: the end of the one that the fixture leaves in is asked for (LEFT).
 PULLED = {
-    "brc": {("wipe", None): ("obsidius", "obsidius"),
+    "brc": {("wipe", None): ("obsidius",),
             **{("quickkill", boss): (boss,) for boss in ("romogg", "corla", "karsh", "beauty", "obsidius")},
             ("puppy", None): (), ("restart-prep", None): (), ("restart", None): ("obsidius",)},
     "tott": {("wipe", None): ("ozumat", "ozumat"),
@@ -24,6 +25,7 @@ PULLED = {
             ("s7", "a"): ("lorewalker",), ("s7", "b"): ("liu", "sha"),
             ("restart-prep", None): ("mari", "lorewalker"), ("restart", None): (), ("figments", None): ("liu", "sha"),
             ("entrance", None): ()}}
+LEFT = {"brc": {"wipe": "obsidius"}}  # the pull that the fixture leaves in ends as lost, and only that one
 
 
 def end_line(key, instance, boss, pull=1, result="lost"):

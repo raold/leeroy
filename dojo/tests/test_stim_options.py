@@ -15,7 +15,7 @@ from test_brc_stim import INSTANCE, LINES, FakeNative, RunHarness
 TAGS = ("dojo_brc_stim", "dojo_brc_step", "brc_encounter")
 OWN = LINES["wipe"][0]
 WORD = "1,12,1,0,5404003,5404009"
-WIPED = opened("brc", 1, "obsidius", "obsidius")  # what the runner reads of the wipe's own instance, log_tags or not
+WIPED = opened("brc", 1, "obsidius")  # what the runner reads of the wipe's own instance, log_tags or not
 
 
 def mark(token, at):

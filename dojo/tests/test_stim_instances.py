@@ -15,7 +15,7 @@ import test_brc_judge as brc_runs
 import test_stonecore_judge as sc_runs
 import test_tjs_judge as tjs_runs
 import test_tott_judge as tott_runs
-from instance_lines import OPENS, PULLED, boot_log, end_line, opened, pulls_of, told, whole
+from instance_lines import LEFT, OPENS, PULLED, boot_log, end_line, opened, pulls_of, told, whole
 from leeroy_dojo.realm import brc, brc_stim, gates, runs, sets, stim, stonecore, stonecore_stim, tjs, tjs_stim, tott
 from leeroy_dojo.realm import tott_stim
 from test_brc_stim import INSTANCE, RunHarness
@@ -39,6 +39,16 @@ FAILS = {  # a stimulus's line that fails its gates, whatever its instance says
 def judged(key, pulls=None, **stimuli):
     lines = told(key, {**GOOD[key](), **{name.replace("_", "-"): said for name, said in stimuli.items()}}, pulls)
     return {gate.name: gate for gate in DUNGEONS[key].judge(lines)}
+
+
+def damaged(end):
+    """An end line that is not whole, in every way: cut, glued, with a field missing, twice or out of its contract."""
+    fields = dict(x.split("=") for x in end.split()[1:])
+    ms, pull, boss = (f"{name}={fields[name]}" for name in ("ms", "pull", "boss"))
+    return (end[:-6], end + end, "x " + end, end + " x", end.replace(f" {ms}", ""), end.replace(ms, "ms=?"),
+            end.replace(f"result={fields['result']}", "result=x"), end.replace(pull, "pull=0"),
+            end.replace(f"instance={fields['instance']} ", "instance=0 "), f"{end} {pull}",
+            end.replace(boss, "boss=nobody"))
 
 
 def verdicts(bars):
@@ -65,12 +75,16 @@ class EndLinesTest(unittest.TestCase):
                             self.assertIn(f"{name}: ", bars[gate].detail)
 
     def test_the_verdict_names_the_boss_and_how_many_of_its_pulls_have_no_end(self):
-        for lines, words in ((opened("brc", 1, "obsidius"), "wipe: 1 of obsidius's 2 pulls has no end line"),
-                             (opened("brc", 1), "wipe: 2 of obsidius's 2 pulls have no end line"),
-                             ([], "wipe: its instance's log was not read")):
-            gate = judged("brc", {**pulls_of("brc"), "wipe": lines})["G8"]
-            self.assertEqual(gate.verdict, "no data")
-            self.assertIn(words, gate.detail)
+        for key, lines, words in (
+                ("tott", opened("tott", 1, "ozumat"), "wipe: 1 of ozumat's 2 pulls has no end line"),
+                ("tott", opened("tott", 1), "wipe: 2 of ozumat's 2 pulls have no end line"),
+                ("tott", [], "wipe: its instance's log was not read"),
+                ("brc", opened("brc", 1), "wipe: obsidius's pull has no end line"),
+                ("brc", [], "wipe: its instance's log was not read")):
+            with self.subTest(key, words=words):
+                gate = judged(key, {**pulls_of(key), "wipe": lines})["G8"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertTrue(gate.detail.endswith(f"; {words}"), gate.detail)
 
     def test_a_known_fail_stays_a_fail_without_any_line_of_the_instance(self):
         for key, (name, gate, lines) in FAILS.items():
@@ -79,26 +93,26 @@ class EndLinesTest(unittest.TestCase):
                     self.assertEqual(judged(key, pulls, **{name: lines})[gate].verdict, "fail")
 
     def test_how_a_pull_ended_is_never_judged(self):
-        """A31: a pull that lasts under a second may end as lost, a quick kill's too."""
+        """A31: a pull that lasts under a second may end as lost, a quick kill's too. Only of Blackrock's wipe is the end
+        that says lost asked for (BlackrockWipeTest)."""
         for key in GOOD:
             for result in ("kill", "wipe", "reset", "lost", "unknown"):
-                pulls = {name: [line.replace("result=lost", f"result={result}") for line in lines]
+                pulls = {name: lines if name in LEFT.get(key, {}) else
+                         [line.replace("result=lost", f"result={result}") for line in lines]
                          for name, lines in pulls_of(key).items()}
                 with self.subTest(key, result=result):
                     self.assertEqual(set(verdicts(judged(key, pulls)).values()), {"pass"})
 
     def test_a_line_that_is_not_whole_or_not_this_pull_s_is_no_end(self):
-        """The wipe's second pull at Obsidius. The same line twice is one pull; another instance's or another boss's
-        says nothing of this one."""
-        first, second = end_line("brc", 1, "obsidius"), end_line("brc", 1, "obsidius", 2)
-        for other in (first, second[:-6], second + second, "x " + second, second + " x", second.replace(" ms=1001", ""),
-                      second.replace("ms=1001", "ms=?"), second.replace("result=lost", "result=x"),
-                      second.replace("pull=2", "pull=0"), second.replace("instance=1", "instance=9"),
-                      second.replace("instance=1", "instance=0"), second + " pull=2", second.replace("obsidius", "karsh"),
-                      second.replace("obsidius", "nobody")):
-            with self.subTest(other=other):
-                got = judged("brc", {**pulls_of("brc"), "wipe": [OPENS["brc"].format(1), first, other]})
-                self.assertEqual(verdicts(got), verdicts(judged("brc")) | {"G8": "no data"})
+        """The second pull of the wipe's boss. The same line twice is one pull; another instance's or another boss's says
+        nothing of this one."""
+        for key, boss, another in (("brc", "obsidius", "karsh"), ("tott", "ozumat", "ulthok"), ("tjs", "liu", "sha")):
+            first, second = end_line(key, 1, boss, 1, "wipe"), end_line(key, 1, boss, 2)
+            for other in (first, *damaged(second), second.replace("instance=1", "instance=9"),
+                          second.replace(boss, another)):
+                with self.subTest(key, other=other):
+                    got = judged(key, {**pulls_of(key), "wipe": [OPENS[key].format(1), first, other]})
+                    self.assertEqual(verdicts(got), verdicts(judged(key)) | {"G8": "no data"})
 
     def test_an_end_line_counts_for_its_own_instance(self):
         """The Sha's quick kill kills Liu on the way. With his line in Mari's instance, his own has none of his."""
@@ -143,6 +157,71 @@ class EndLinesTest(unittest.TestCase):
                     self.assertEqual({v for name, v in got.items() if name not in names} - {"report"}, {"pass"})
 
 
+class BlackrockWipeTest(unittest.TestCase):
+    """S1 pulls Obsidius twice, but its first pull can't be asked for: the fixture dies as soon as he has engaged, 11 to 39
+    ms in the six recorded runs, and the observer reads once a second. What is asked for is the end of the pull that is
+    played out (PM, 2026-12-31). The observer numbers the pulls that it saw, so that one is his first or his second; it
+    ends as the fixture leaves, and only such an end reads lost."""
+    WIPED, PLAYED = end_line("brc", 1, "obsidius", 1, "wipe"), end_line("brc", 1, "obsidius", 2)
+    ALONE = "dojo_brc_end instance=1 pull=1 boss=obsidius result=lost ms=0 boss_pct=na alive=na raz=0"  # a recorded run's
+
+    def g8(self, *ends):
+        got = judged("brc", {**pulls_of("brc"), "wipe": [OPENS["brc"].format(1), *ends]})
+        self.assertEqual(verdicts(got) | {"G8": "pass"}, verdicts(judged("brc")))
+        return got["G8"].verdict, got["G8"].detail.partition("; wipe: ")[2]
+
+    def test_without_the_wipe_s_end_the_other_is_enough(self):
+        self.assertEqual(self.g8(self.ALONE), ("pass", ""))
+
+    def test_the_wipe_s_end_alone_is_no_data(self):
+        for result in ("wipe", "reset", "unknown", "kill"):
+            with self.subTest(result=result):
+                self.assertEqual(self.g8(self.WIPED.replace("result=wipe", f"result={result}")),
+                                 ("no data", "obsidius's pull that the fixture left in has no end line"))
+
+    def test_both_ends_pass(self):
+        for result in ("wipe", "reset", "unknown"):
+            wiped = self.WIPED.replace("result=wipe", f"result={result}")
+            with self.subTest(result=result):
+                self.assertEqual(self.g8(wiped, self.PLAYED), ("pass", ""))
+                self.assertEqual(self.g8(self.PLAYED, wiped), ("pass", ""))
+
+    def test_both_there_and_one_of_them_not_whole_is_no_data(self):
+        for bad in damaged(self.WIPED):
+            with self.subTest(wiped=bad):
+                self.assertEqual(self.g8(bad, self.PLAYED), ("no data", "an end line is not whole"))
+                self.assertEqual(self.g8(bad, self.ALONE), ("no data", "an end line is not whole"))
+        for bad in damaged(self.PLAYED):
+            with self.subTest(left=bad):
+                self.assertEqual(self.g8(self.WIPED, bad), ("no data", "an end line is not whole"))
+                self.assertEqual(self.g8(self.ALONE, bad), ("no data", "an end line is not whole"))
+
+    def test_a_second_pull_without_the_first_or_two_ends_of_one_is_no_data(self):
+        """The number says that the observer saw the wipe's pull, so its line is gone from the log."""
+        gone = "no data", "an end line of obsidius's pulls is missing or there twice"
+        for ends in ((self.PLAYED,), (self.WIPED, self.PLAYED.replace("pull=2", "pull=3")),
+                     (self.WIPED, self.PLAYED.replace("pull=2", "pull=1")), (self.PLAYED, self.PLAYED)):
+            with self.subTest(ends=ends):
+                self.assertEqual(self.g8(*ends), gone)
+
+    def test_the_last_pull_is_the_one_that_the_fixture_left_in(self):
+        self.assertEqual(self.g8(self.ALONE, self.WIPED.replace("pull=1", "pull=2")),
+                         ("no data", "obsidius's pull that the fixture left in has no end line"))
+
+    def test_an_end_of_another_boss_or_instance_is_not_his(self):
+        for other in (self.ALONE.replace("obsidius", "karsh"), self.ALONE.replace("instance=1", "instance=9")):
+            with self.subTest(other=other):
+                verdict, why = self.g8(other)
+                self.assertEqual(verdict, "no data")
+                self.assertIn("obsidius's pull has no end line", why)
+
+    def test_after_the_restart_and_in_a_quick_kill_every_result_is_an_end(self):
+        """S2 pulls him once and S3 each boss once, so there is nothing to tell apart."""
+        pulls = {name: [line.replace("result=lost", "result=reset") for line in lines] if name != "wipe" else lines
+                 for name, lines in pulls_of("brc").items()}
+        self.assertEqual(set(verdicts(judged("brc", pulls)).values()), {"pass"})
+
+
 class TablesTest(unittest.TestCase):
     def test_every_stimulus_of_a_table_names_the_bosses_it_pulls(self):
         """The tables beside the ones written out in instance_lines, in the order of the boots."""
@@ -156,6 +235,7 @@ class TablesTest(unittest.TestCase):
                 for name, arg in begun:
                     want.setdefault(name, []).append(pulled[name, None if arg == stim.PREPARED else arg])
                 self.assertEqual({name: [*cases] for name, cases in own.engaged.items()}, want)
+                self.assertEqual(getattr(own, "left", None), LEFT.get(key, {}))
 
     def test_every_dungeon_of_the_sets_reads_the_same_lines_as_its_stimuli(self):
         for key, table in sets.TABLES.items():
@@ -184,7 +264,8 @@ class TablesTest(unittest.TestCase):
         self.assertEqual((own.tags, own.engaged), (("dojo_sc_open", "dojo_sc_mech"), {}))
 
     def test_the_observers_own_lines_are_read(self):
-        """Each end line of the C++ tests' files stands for a wipe's two."""
+        """Each end line of the C++ tests' files stands for a wipe's two. Of Blackrock's, one that says lost is enough
+        and any other is not."""
         files = Path(__file__).resolve().parents[2] / "modules/mod-dojo/tests/fixtures"
         for key, file in (("brc", "brc_diag_lines"), ("tott", "tott_lines"), ("tjs", "tjs_lines")):
             said = [json.loads(line) for line in (files / f"{file}.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -196,9 +277,12 @@ class TablesTest(unittest.TestCase):
                 pulls = [OPENS[key].format(fields["instance"])]
                 pulls += [line.replace(f"pull={fields['pull']} boss={fields['boss']}", f"pull={n} boss={boss}")
                           for n in (1, 2)]
+                both, one = "pass", "no data"
+                if key in LEFT:
+                    both = one = "pass" if fields["result"] == "lost" else "no data"
                 with self.subTest(line=line):
-                    self.assertEqual(judged(key, {**pulls_of(key), "wipe": pulls})["G8"].verdict, "pass")
-                    self.assertEqual(judged(key, {**pulls_of(key), "wipe": pulls[:2]})["G8"].verdict, "no data")
+                    self.assertEqual(judged(key, {**pulls_of(key), "wipe": pulls})["G8"].verdict, both)
+                    self.assertEqual(judged(key, {**pulls_of(key), "wipe": pulls[:2]})["G8"].verdict, one)
                     self.assertEqual({*fields}, {x.split("=")[0] for x in end_line(key, 1, boss).split()[1:]})
 
 
@@ -236,7 +320,7 @@ class RunnerTest(RunHarness):
         report = self.play()
         self.assertTrue(report["ok"], report)
         read = self.read(report)
-        self.assertEqual(read["wipe"], dict(pulls=opened("brc", 1, "obsidius", "obsidius"), shows=[]))
+        self.assertEqual(read["wipe"], dict(pulls=opened("brc", 1, "obsidius"), shows=[]))
         self.assertEqual(read["quickkill-corla"], dict(pulls=opened("brc", 3, "corla"), shows=[]))
         self.assertEqual(read["restart-prep"], dict(pulls=opened("brc", INSTANCE), shows=[]))
         self.assertEqual(read[f"restart-{INSTANCE}"], dict(pulls=opened("brc", INSTANCE, "obsidius"), shows=[]))
@@ -244,7 +328,6 @@ class RunnerTest(RunHarness):
 
     def test_a_missing_end_line_takes_its_own_gate_s_data_and_nothing_else(self):
         for session, line, gate in (("before-restart", end_line("brc", 1, "obsidius"), "G8"),
-                                    ("before-restart", end_line("brc", 1, "obsidius", 2), "G8"),
                                     ("before-restart", end_line("brc", 4, "karsh"), "G9"),
                                     ("after-restart", end_line("brc", INSTANCE, "obsidius"), "G8")):
             with self.subTest(session, line=line):
@@ -253,6 +336,21 @@ class RunnerTest(RunHarness):
                 report = self.play()
                 self.assertEqual(self.bars(report), {"G8": "pass", "G9": "pass", "C8": "pass"} | {gate: "no data"})
                 self.assertFalse(report["ok"])
+                self.no_error(report)
+                self.doCleanups()
+
+    def test_blackrock_s_wipe_keeps_both_ends_where_the_observer_saw_both(self):
+        """A damaged one reaches the judge too, and G8 has no data for it."""
+        alone, left = end_line("brc", 1, "obsidius"), end_line("brc", 1, "obsidius", 2)
+        wiped = end_line("brc", 1, "obsidius", 1, "wipe")
+        for ends, want in (((wiped, left), "pass"), ((wiped[:-6], left), "no data"), ((wiped[:-6], alone), "no data"),
+                           ((wiped, left[:-6]), "no data"), ((wiped,), "no data"), ((left,), "no data")):
+            with self.subTest(ends=ends):
+                self.setUp()
+                self.edit = lambda session, lines, ends=ends: [y for x in lines for y in (ends if x == alone else [x])]
+                report = self.play()
+                self.assertEqual(self.read(report)["wipe"]["pulls"], [OPENS["brc"].format(1), *ends])
+                self.assertEqual(self.bars(report), {"G8": want, "G9": "pass", "C8": "pass"})
                 self.no_error(report)
                 self.doCleanups()
 
