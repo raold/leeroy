@@ -32,8 +32,8 @@ MOVED = QUIET.replace("exit_members=0", "exit_members=1")
 # The zealots field of the lab's first real pull (seed 71, 2026-12-31): the two that she has on normal.
 ZEALOTS = ("zealots=17379391805648273621/50284/100.00/585.03/982.90/11;"
            "17379391805648273622/50284/100.00/561.96/983.02/11")
-# dungeon-clear's answers to a lab command while its test driver isn't there yet (DcTestDriver.cpp). The first three pass
-# by themselves; the last one ends the same way and stays for good.
+# dungeon-clear's answers to a lab command while its test driver isn't there yet (DcTestDriver.cpp). The first three
+# pass by themselves; the last one ends the same way and stays for good.
 CREATED = "created the test driver character 'Dojodriver' \u2014 it is logging in \u2014 retry in a few seconds"
 WRITTEN = ("test driver 'Dojodriver' was just created and is still being written to the database \u2014 retry in a few "
            "seconds")
@@ -103,6 +103,7 @@ class CorlaTest(unittest.TestCase):
         for name, words, change in (
                 ("nobody planned for her beams", "no bot planned",
                  lambda r: her_pull(result=r, mech=dict(beam_plans=0))),
+                ("no counts", "beams", lambda r: her_pull(result=r)[:-1]),
                 ("no stage line", "stage", lambda r: her_pull(result=r)[1:]),
                 ("another start's", "stage", lambda r: [made(diag.STAGE, instance=7), *her_pull(result=r)[1:]]),
                 ("a gap", "no state line for 20 s", lambda r: [*her_pull(result=r)[:5], *her_pull(result=r)[8:]]),
@@ -395,13 +396,15 @@ class Lab:
     (no puppet), `hang` (no record until it is stopped), `same` (the instance of the try before), `refused`, `unstaged`
     (no line of its staging), `hidden` (it hid a mob), `again` (the first party goes away in the run and a second one
     plays it), `resetup` (the first party's setup fails). `replies` are what it answers first, `logs[seed]` more lines
-    of her pull, `late` what the server logs two polls after a run's end."""
+    of her pull, `late` what the server logs two polls after a run's end. As in a real one the counts of her fight come
+    once the group has left (`counts`: how many polls later, None for never)."""
 
     def __init__(self, test):
         self.test, self.plays, self.batches, self.sent, self.env = test, {}, [], [], []
         self.party = self.instance = None
         self.proof = range(100)  # the seeds in whose runs mod-leeroy's rules come on
         self.replies, self.logs, self.mech, self.late = [], {}, {}, ()
+        self.counts, self.leaving = 1, None
 
     def command(self, text):
         self.sent.append(text)
@@ -413,10 +416,12 @@ class Lab:
                 return f"scenario {found.group(1)}: no dungeon row for map 645"
             self.batches.append(f"lb-{len(self.batches) + 1}")
             self.party = dict(seed=seed, scenario=found.group(1), polls=0, batch=self.batches[-1])
+            self.test.log("DungeonClear.log", f"LAB BATCH {self.batches[-1]} queued 1 runs (1 scenarios)")
             return f"Lab batch {self.batches[-1]}: 1 run(s) of 1 scenario(s) queued; up to 1 parallel parties"
         if text == ".dc lab stop":
             if self.party and self.plays.get(self.party["seed"]) == "hang":
                 self.record("stopped")
+            self.leave()
             self.party = None
             return "Lab stopped: 0 queued run(s) dropped, 1 party(ies) stopping"
         if text == ".reload config" and self.party and self.party["seed"] in self.proof:
@@ -436,7 +441,19 @@ class Lab:
         return "".join(f"{stamp}TESTRUN tr-1 provisioned {name} (a b c, level 82)\n"
                        for name in ("Aa", "Bb", "Cc", "Dd", "Ee"))
 
+    def leave(self):
+        """The group goes, and the observer closes its instance."""
+        if self.party and self.instance and self.party["polls"] and not self.party.get("left"):
+            self.party["left"] = True
+            mech = self.mech.get(self.party["seed"], {})
+            self.leaving = [self.counts, made(diag.MECH, instance=self.instance, **mech)]
+
     def tick(self):
+        if self.leaving and self.leaving[0] is not None:
+            self.leaving[0] -= 1
+            if self.leaving[0] <= 0:
+                self.test.log("Server.log", self.leaving[1])
+                self.leaving = None
         if not self.party:
             return
         self.party["polls"] += 1
@@ -461,11 +478,11 @@ class Lab:
             if play == "crash":
                 self.test.running = False
             elif play != "hang":
-                lines = her_pull(self.instance, play if play in ("wipe", "reset") else "kill",
-                                 self.mech.get(self.party["seed"]))
+                lines = her_pull(self.instance, play if play in ("wipe", "reset") else "kill")[:-1]
                 lines[3:3] = [made(line, instance=self.instance) for line in self.logs.get(self.party["seed"], ())]
                 self.test.log("Server.log", *lines)
                 self.record("objective-killed")
+                self.leave()
             self.party["over"] = 6
 
 
@@ -678,6 +695,18 @@ class SessionTest(Base):
         for out in self.mine():
             shutil.rmtree(out)
         self.assertEqual(self.play()["answer"], brc_live.WAITS)
+
+    def test_the_runner_waits_for_the_counts_that_come_once_the_group_has_left(self):
+        """The observer writes them as the last member leaves the instance, after the lab's record (2026-12-31)."""
+        self.lab.counts = 6
+        report = self.play()
+        self.assertEqual([(t["came_to"], t["evolved"]) for t in report["tries"]], [("won", 2)] * 5)
+        for out in self.mine():
+            shutil.rmtree(out)
+        self.lab.counts = None
+        report = self.play()
+        self.assertEqual((len(report["tries"]), report["answer"]), (5, None))
+        self.assertRegex(report["tries"][0]["why"], "win.* person.*beams")
 
     def test_two_disturbed_tries_stop_the_call_and_are_the_pm_s(self):
         caller = joined("corla", 5400018, 39708)
