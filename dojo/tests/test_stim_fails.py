@@ -19,10 +19,12 @@ import test_stonecore_judge
 import test_tjs_judge
 import test_tott_judge
 import test_vortex_pinnacle_judge
+from instance_lines import pulls_of
 from leeroy_dojo.realm import brc, brc_stim, cli, gates, sets, stonecore, tjs, tjs_stim, tott_stim, vortex_pinnacle
 from leeroy_dojo.realm.layout import LayoutError
 
-GOOD = {name: lines for name, lines in test_brc_judge.STIMULI.items() if name != "xp"}  # S5 writes the xp lines
+# S5 writes the xp lines, and restart-prep none.
+GOOD = {name: lines for name, lines in test_brc_judge.STIMULI.items() if name != "xp"} | {"restart-prep": []}
 G8_FAIL = dict(wipe=["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=1"])
 C8_FAIL = dict(puppy=["dojo_brc_stim name=puppy beauty_out=0 pulls=2"])
 ENDINGS = ("whole", "error", "killed", "cut short")
@@ -86,9 +88,10 @@ class StimFailsTest(Fixture):
         """A stimulus run of `at` o'clock, whose files say so too: finished, ended with an error, killed before its
         report, or killed as it wrote it. Its lines are good ones but for `lines`; a stimulus of None never ran."""
         folder = self.root / "data/runs" / f"20261222_{at:02}0000-brc-stim-{name}"
-        cases = [dict(name=stimulus, observation=dict(lines=said))
+        cases = [dict(name=stimulus, token=stimulus, observation=dict(lines=said))
                  for stimulus, said in {**GOOD, **(lines or {})}.items() if said is not None]
-        self.stim(f"20261222_{at:02}0000", name, stimuli=cases, **extra,
+        its = {stimulus: dict(pulls=pulls, shows=[]) for stimulus, pulls in pulls_of("brc").items()}
+        self.stim(f"20261222_{at:02}0000", name, stimuli=cases, instances=its, **extra,
                   **(dict(error="RA timed out") if ending == "error" else {}))
         report = folder / "report.json"
         text = report.read_text(encoding="utf-8")

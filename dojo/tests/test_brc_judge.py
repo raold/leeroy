@@ -1377,7 +1377,7 @@ class UnassembledRunTest(unittest.TestCase):
 
 class SummaryTest(unittest.TestCase):
     def test_one_line_per_gate_in_order(self):
-        text = brc.summary(brc.judge([run() for _ in range(10)], five(), STIMULI, BOOT, IDS))
+        text = brc.summary(brc.judge([run() for _ in range(10)], five(), told("brc", STIMULI), BOOT, IDS))
         self.assertEqual([line.split()[0] for line in text.splitlines()], list(brc.ORDER))
         self.assertEqual(text.count(" pass:") + text.count(" report:"), len(brc.ORDER))
         json.dumps([g.__dict__ for g in brc.judge([], [], {}, None, IDS)])

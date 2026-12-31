@@ -50,7 +50,8 @@ Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, 
 reads their numbers, only that a hit is told of (rule H, below), and a span carries them like any other line. So are
 round 3's (`dojo_brc_stage`, `dojo_brc_state`, `dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`,
 registered 2026-12-24 before theirs); C4 prints the late returns of the last. None of their numbers is judged, but that
-they were written tells how far a run got (rule E, below).
+they were written tells how far a run got (rule E, below), and a stimulus's gate asks for an end line of each pull that
+it makes (INSTANCE).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended, empty without one. The mobs that it names
@@ -188,6 +189,8 @@ ROMOGG = {"instance": "count", "pull": "count1", "result": ("kill", "wipe"), "ms
           **dict.fromkeys(("helpers", "helpers_fighting", "chains", "chains_killed", "skull_begun", "skull_landed",
                            "skull_hits"), "count"),
           **dict.fromkeys(("chain_bots", "run_bots", "stuck_bots"), "count|na"), "danger_yd": "count"}
+COUNTERS = ("skull_hits", "zealots_evolved", "zealot_unbeamed_s_max", "mind_controlled", "stall_samples",
+            "flicker_max_10s")  # behind the bars that want a 0 or little
 NOT_COUNTED = ("flicker_max_10s was never above 0 in this build: its count over ten seconds is shown only by the native "
                "unit tests (BrcFlicker...), in no world")
 ACCEPTED = "accepted as an exception (PM, 2026-12-31)"  # and that is said where it passes all the same
@@ -209,6 +212,7 @@ MAP_LINE = map_line(645)
 
 
 _raw = g.raw
+whole_line = g.whole_line
 _whole = g.whole
 
 
@@ -226,11 +230,6 @@ def _mech(lines) -> dict:
     if len(rows) != 1:
         raise Malformed("dojo_brc_mech: missing" if not rows else "dojo_brc_mech: twice")
     return rows[0] | g.apart(_raw(lines, "dojo_brc_mech")[0], {k: MECH[k] for k in MECH_LATER})
-
-
-def whole_line(line: str, tag: str) -> bool:
-    """Whether a line is this one alone: its tag, then fields, with no other text before, between or after them."""
-    return bool(re.fullmatch(rf"{re.escape(tag)}(?: \w+=\S+)+ *", line))
 
 
 def romogg_lines(lines) -> list[dict]:
@@ -573,9 +572,29 @@ def _puppy(stimuli: dict) -> Gate:
     return Gate("C8", "pass" if good == len(rows) else "fail", f"Beauty out after both pulls in {good}/{len(rows)}")
 
 
+def shows(line: str) -> dict[str, float]:
+    """What a whole line shows to be above 0 (gate rule H): these counts of the mech line, and Go and Stuck told apart
+    in Rom'ogg's."""
+    if whole_line(line, "dojo_brc_mech"):
+        with contextlib.suppress(Malformed):
+            row, = _rows([line], "dojo_brc_mech", MECH)
+            return {name: row[name] for name in COUNTERS if row[name]}
+    return told_apart([line]) or {}
+
+
+# S1 pulls Obsidius twice, S3 each boss once, S2 Obsidius after the restart; its prep and S4 fight no boss to an end.
+INSTANCE = g.Instance(
+    tags=("dojo_brc_pool", "dojo_brc_mech"), shows=shows, end="dojo_brc_end", fields={**g.PULL_END, "raz": "count"},
+    bosses=BOSSES,
+    engaged={"wipe": (("obsidius", "obsidius"),), "quickkill": tuple((boss,) for boss in BOSSES), "puppy": ((),),
+            "restart-prep": ((),), "restart": (("obsidius",),)},
+    reads={"G8": ("wipe", "restart-prep", "restart"), "G9": ("quickkill",), "C8": ("puppy",)})
+
+
 def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
-    """G8, G9, G10 and C8 from the stimuli's lines alone, as judge() has them: the stimulus runner's verdicts."""
-    return [_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _puppy(stimuli)]
+    """G8, G9, G10 and C8 from the stimuli's lines and their instances' alone, as judge() has them: the stimulus
+    runner's verdicts."""
+    return g.ended([_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _puppy(stimuli)], stimuli, INSTANCE)
 
 
 def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
@@ -755,11 +774,12 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `boot` is the
     boot log from the world's start to the first run and its error and warning lines (None when there is no boot
     log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data.
-    `named`: whole lines of other runs of this build, which only show that a counter counts."""
+    `named`: whole lines of other runs of this build and of its stimuli's instances, which only show that a counter
+    counts."""
     a = [_Parsed.of(r) for r in set_82]
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
     b = [_Parsed.of(r) for r in set_80]
-    most = g.seen(a + b, stimuli, lambda line: _mech([line]), named)
+    most = g.seen(a + b, stimuli, lambda line: _mech([line]), map(shows, named))
     told = told_apart(line for lines in (*(p.run.lines for p in a + b), *stimuli.values(), named) for line in lines)
     gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
              "G3": _clears("G3", b, SET_80, CLEARS_80),
@@ -767,7 +787,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
              "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc", BOSSES),
              "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
-             "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
+             **{gate.name: gate for gate in stimulus_gates(stimuli)}}
     gates.update(_checklist(a, most, a + b, told))
     return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)
 

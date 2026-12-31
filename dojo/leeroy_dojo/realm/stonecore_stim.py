@@ -64,7 +64,7 @@ SLUGS = ("stonecore", "stonecore-creatures")
 PRESENCE_GAP_S = 300  # Q1: each boot reads the live realm twice, 5 min apart
 
 DUNGEON = Dungeon(key="sc", label="Stonecore", sessions=(FIRST_BOOT, SECOND_BOOT, THIRD_BOOT), session_names=SESSIONS,
-                  gates=stonecore.STIM_GATES, judge=stonecore.stimulus_gates,
+                  gates=stonecore.STIM_GATES, judge=stonecore.stimulus_gates, instance=stonecore.INSTANCE,
                   scope="S1-S4 and S6-S9: G8, G9, G11, C2b, C5b, C7, C9-S9 and C9-S8; S9's line and S8's evades are "
                         "printed after the gates too; G10 comes from S5's clear at level 83 in the sets",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, deadlines=DEADLINES,

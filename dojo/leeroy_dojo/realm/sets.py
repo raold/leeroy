@@ -85,7 +85,8 @@ from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import CLEARED_FILE, LEEROY, STAMP, VOID_FILE, missing_rows, sql_path, stimuli_of, undated, unjudged
+from .stim import (CLEARED_FILE, LEEROY, STAMP, VOID_FILE, entered, label_of, missing_rows, sql_path, stimuli_of,
+                   undated, unjudged)
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
@@ -176,6 +177,7 @@ class Sets:
     rest: dict = field(default_factory=lambda: dict(rest.GATE), hash=False)  # the rest settings its runs must have had
     shown_by: Callable | None = None  # (folders, source) -> (lines, what each folder shows): other runs of the build that
     #                                   show a counter to its judge (gate rule H); None: its judge takes none
+    instance: gates.Instance | None = None  # the lines of a stimulus's instance that show one: its judge takes those
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -197,13 +199,13 @@ BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
            specs=(SetSpec("A", 82, 245, 17, 10), SetSpec("B", 80, 232, 27, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
            stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared,
-           stim_gates=brc.stimulus_gates,
+           stim_gates=brc.stimulus_gates, instance=brc.INSTANCE,
            clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"), shown_by=_brc_shown)
 
 
-def _tott_judge(set_82, set_80, stimuli, boots, load_ids) -> list:
+def _tott_judge(set_82, set_80, stimuli, boots, load_ids, named=()) -> list:
     """tott.judge at the counts the staged rows' dry run gave (G1)."""
-    return tott.judge(set_82, set_80, stimuli, boots, load_ids, tott.LOAD_COUNTS)
+    return tott.judge(set_82, set_80, stimuli, boots, load_ids, tott.LOAD_COUNTS, named)
 
 
 # Set A's fresh parties (PM 2026-12-24): 1 to 3 ran before, and fixes were built from those runs. B and S5 never ran.
@@ -212,14 +214,14 @@ TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
             tags=("dojo_tott_open", "dojo_tott_mech"),
             slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
             stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge, cleared=tott.cleared,
-            stim_gates=tott.stimulus_gates,
+            stim_gates=tott.stimulus_gates, instance=tott.INSTANCE,
             clears=(tott.CLEARS_82, tott.CLEARS_80), runless=("G1", "G8", "G9", "G11"))
 
 
-def _tjs_judge(set_86, set_85, stimuli, boots, load_ids) -> list:
+def _tjs_judge(set_86, set_85, stimuli, boots, load_ids, named=()) -> list:
     """tjs.judge at the counts of its four files' staged rows (G1). Ids without the instance script, which only
     jade-serpent-960's UPDATE gives, were read from other rows: G1 is no data, never a pass (#723 r1 I1)."""
-    judged = tjs.judge(set_86, set_85, stimuli, boots, load_ids, tjs.LOAD_COUNTS)
+    judged = tjs.judge(set_86, set_85, stimuli, boots, load_ids, tjs.LOAD_COUNTS, named)
     if tjs.INSTANCE_SCRIPT in load_ids.scripts:
         return judged
     return [gates.Gate("G1", "no data", f"{tjs.LABEL} ids lack {tjs.INSTANCE_SCRIPT}") if g.name == "G1" else g
@@ -263,7 +265,7 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            tags=("dojo_tjs_open", "dojo_tjs_mech"),
            slugs=("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
            stim_kind="dojo-tjs-stim", xp_lines=None, judge=_tjs_judge, cleared=tjs.cleared,
-           stim_gates=tjs.stimulus_gates,
+           stim_gates=tjs.stimulus_gates, instance=tjs.INSTANCE,
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
                        ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))),
@@ -1008,7 +1010,7 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
         unsound += [f"ended with {key}" for key in STIM_ABORTS if key in report]
         stimuli = {}
         try:
-            stimuli = stimuli_of(report.get("stimuli") or [])
+            stimuli = stimuli_of(report.get("stimuli") or [], report.get("instances"))
             table.stim_gates(stimuli)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
@@ -1401,6 +1403,36 @@ def _with_failing(judged: list, failed: dict[str, dict[str, str]], used: str) ->
     return out + [fail(gate, by) for gate, by in failed.items() if gate not in named]
 
 
+def _stimuli_show(layout, table: Sets, name: str, source) -> tuple[list[str], dict | None]:
+    """What the stimulus run that the sets are judged with shows of the build's counters (gate rule H; PM, 2026-12-31):
+    the whole lines of its stimuli's instances for the judge, and for the report the run with its hashes, and each
+    counter's value with the stimulus and the line. They come from the very same source alone, and never from a void
+    stimulus. None where no line shows any."""
+    def take(report):
+        logs = report.get("native_logs") or {}
+        said = dict(folder=name, kind=report["kind"], counters={}, nothing=[], differs=[],
+                    worldserver_sha256=report["source"].get("worldserver_sha256"),
+                    logs={session: hashes.get("Server.log") for session, hashes in logs.items()})
+        lines = []
+        for case in report["stimuli"]:
+            if case.get("void") or case.get("refused"):
+                continue
+            for line in (report.get("instances") or {}).get(case.get("token"), {}).get("shows", ()):
+                if not isinstance(line, str) or not (shown := table.instance.shows(line)):
+                    continue
+                lines.append(line)
+                by = f"stimulus {label_of(case)}, {line.split()[0]} instance={entered(case)}"
+                said["counters"] |= {counter: dict(value=value, by=by, line=line) for counter, value in shown.items()
+                                     if value > said["counters"].get(counter, dict(value=0))["value"]}
+        if lines and report["source"] != source:
+            lines = []
+            said.update(counters={}, nothing=["another source than the run's"])
+        return dict(lines=lines, said=said if said["counters"] or said["nothing"] else None)
+
+    found = _said(Path(layout.data) / "runs" / name, "report.json", take)
+    return found.get("lines", []), found.get("said")
+
+
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict, named=()) -> dict:
     """`named`: whole lines of other runs of this build, which show a counter to the judge (gate rule H)."""
     if table.limit:
@@ -1435,6 +1467,11 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict, n
             stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
     else:
         report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
+    if found and table.instance:
+        shows, said = _stimuli_show(layout, table, found["stimuli_report"], state["source"])
+        named = [*named, *shows]
+        if said:
+            report["shown_by"] = [*report.get("shown_by", ()), said]
     judged = table.judge(a, b, stimuli, boots, load_ids, *([named] if named else []))
     if why := report.get("void_error"):  # any run may be void: neither a pass nor a loss
         judged = [gates.Gate(g.name, "no data", why) for g in judged]
@@ -1604,7 +1641,7 @@ def rejudge(layout, table: Sets, out: Path, log=print, shown_by=()) -> dict:
 
 
 def shown_text(report: dict) -> list[str]:
-    """What the folders of --shown-by gave, and each run of theirs that gave nothing."""
+    """What the folders of --shown-by and the stimuli gave, and each run of a folder that gave nothing."""
     out = []
     for said in report.get("shown_by", []):
         hashes = [f"{name} {(value or 'unknown')[:12]}" for name, value in

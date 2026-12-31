@@ -312,7 +312,8 @@ class RunnerTest(RunHarness):
             return brc_runs.mech_line({**brc_runs.GOOD_MECH, **counts}).replace("dojo_brc_mech ",
                                                                                 f"dojo_brc_mech instance={n} ")
         rises, romogg = mech(2, skull_hits=3), brc_runs.ROMOGG.replace("instance=1 ", "instance=2 ")
-        for name, line, want in (("whole", rises, [rises]), ("nothing above 0", mech(2), []),
+        nothing = mech(2, zealot_unbeamed_s_max=0, flicker_max_10s=0)
+        for name, line, want in (("whole", rises, [rises]), ("nothing above 0", nothing, []),
                                  ("glued", rises + " x", []), ("cut", rises.rsplit(" ", 1)[0] + " raz_near_sam", [])):
             with self.subTest(name):
                 self.setUp()
