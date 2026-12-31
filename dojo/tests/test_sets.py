@@ -23,8 +23,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_stonecore_judge
+import test_vortex_pinnacle_judge
 from leeroy_dojo.realm import brc, brc_stim, cli, gates, gear, ids, rest, runs, sets, stonecore, stonecore_stim, tjs
-from leeroy_dojo.realm import tjs_stim, tott, tott_stim
+from leeroy_dojo.realm import tjs_stim, tott, tott_stim, vortex_pinnacle
 from leeroy_dojo.realm.layout import LayoutError
 from test_realm import running_worlds
 from test_tott_stim import damage_rows, spell_dbc
@@ -35,7 +36,8 @@ SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
 FULL = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
 TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
-ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER, "sc": stonecore.ORDER}  # each judge's gates
+ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER, "sc": stonecore.ORDER,
+          "vp": vortex_pinnacle.ORDER}  # each judge's gates
 TJS_SEEDS = (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)  # A24: set A's ten, five suns then five trial
 
 
@@ -115,7 +117,8 @@ class FakeDc:
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
     other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
-    clear (RA drops). `told` names the lines a seed's run writes to DungeonClear.log before its record."""
+    clear (RA drops). `told` names the lines a seed's run writes to DungeonClear.log before its record, `bots` those it
+    writes to Playerbots.log."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -132,7 +135,7 @@ class FakeDc:
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
         self.clear_kills = False
-        self.told = {}
+        self.told, self.bots = {}, {}
 
     def command(self, text):
         self.sent.append(text)
@@ -233,6 +236,7 @@ class FakeDc:
             return
         p["done"] = True
         self.test.log("DungeonClear.log", *self.told.get(p["seed"], ()))
+        self.test.log("Playerbots.log", *self.bots.get(p["seed"], ()))
         i = p["instance"]
         killed = None if p["seed"] in self.unread else 0 if stopped else 2 if {p["seed"], plan} & self.lose else 5
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
@@ -550,7 +554,7 @@ class SetsTest(unittest.TestCase):
         self.dc.force = None  # a new world: no force pending, and no plan of the last one is still running
         for p in self.dc.plans.values():
             p["done"] = p["ended"] = True
-        for name in ("Server.log", "Errors.log", "DungeonClear.log"):
+        for name in ("Server.log", "Errors.log", "DungeonClear.log", "Playerbots.log"):
             (self.logs / name).write_text("", encoding="utf-8")
         self.log("Server.log", "Using configuration file worldserver.conf", READY)
         self.log("Errors.log", "Table `creature` has creature (GUID: 7) with wrong map")
@@ -570,7 +574,7 @@ class SetsTest(unittest.TestCase):
     def keep_logs(self, layout, out, started_at):
         self.calls.append(("logs", Path(out).name))
         kept = {}
-        for name in ("Server.log", "DungeonClear.log"):
+        for name in ("Server.log", "DungeonClear.log", "Playerbots.log"):
             if (self.logs / name).exists():
                 (Path(out) / name).write_bytes((self.logs / name).read_bytes())
                 kept[name] = "sha"
@@ -4822,8 +4826,11 @@ class SetsTest(unittest.TestCase):
                                           ("tott", tott, (tott.SET_82, tott.SET_80), (tott.CLEARS_82, tott.CLEARS_80)),
                                           ("tjs", tjs, (tjs.SET_86, tjs.SET_85), (tjs.CLEARS_86, tjs.CLEARS_85)),
                                           ("sc", stonecore, (stonecore.SET_84, stonecore.SET_82),
-                                           (stonecore.CLEARS_84, stonecore.CLEARS_82))):
+                                           (stonecore.CLEARS_84, stonecore.CLEARS_82)),
+                                          ("vp", vortex_pinnacle, (vortex_pinnacle.SET_84, vortex_pinnacle.SET_82),
+                                           (vortex_pinnacle.CLEARS_84, vortex_pinnacle.CLEARS_82))):
             with self.subTest(table=key):
+                self.assertIn(key, sets.TABLES)
                 self.assertEqual(sets.TABLES[key].clears, clears)
                 self.assertEqual(clears, (9, 3))
                 self.assertEqual(tuple(spec.total for spec in sets.TABLES[key].specs[:2]), runs)
@@ -6087,6 +6094,65 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(report["stopped_early"], {"A": dict(clears=0, runs=1, needed=3)})
         self.assertEqual(len(self.starts()), 1)
 
+    # Each run's part of Playerbots.log, which has no times and no plan's lines: by its size before and after the run
+
+    def bot_parts(self, args):
+        return {r.record["compSeed"] if r.record else None: r.bot_lines for runs in args[:3] for r in runs}
+
+    def test_each_run_has_what_the_bots_logged_while_it_ran(self):
+        self.stonecore()
+        self.dc.bots = {1: ["one"], 2: ["vp_radius_fallback spell=88308 effect=0", "\u00e4 second"], 12: ["twelve"]}
+        report = self.run_sets()
+        want = {1: ("one",), 2: tuple(self.dc.bots[2]), 3: (), 11: (), 12: ("twelve",), 16: ()}
+        self.assertEqual(self.bot_parts(self.judged[-1]), want)
+        self.judge_again(report)
+        self.assertEqual(self.bot_parts(self.judged[-1]), want)
+
+    def test_what_the_bots_log_between_two_runs_is_no_run_s(self):
+        self.stonecore()
+        self.dc.bots = {1: ["one"], 2: ["two"]}
+        self.live = []
+        real = self.presence
+
+        def between(*args, **kw):  # asked after every run
+            self.log("Playerbots.log", "between")
+            return real(*args, **kw)
+        self.patches["presence"].stop()
+        patch.object(sets.presence, "owner_offline", side_effect=between).start()
+        self.run_sets()
+        parts = self.bot_parts(self.judged[-1])
+        self.assertEqual((parts[1], parts[2], parts[3]), (("one",), ("two",), ()))
+
+    def test_a_run_whose_part_of_the_bots_log_is_not_known_has_none(self):
+        """Never an empty one: a state from before, a log that is gone and one shorter than the run's part."""
+        self.stonecore()
+        self.dc.bots = {1: ["one"], 2: ["two"]}
+        report = self.run_sets()
+        [session] = self.state(report)["sessions"]
+        log = Path(report["out"]) / session["name"] / "Playerbots.log"
+        whole = log.read_bytes()
+        log.write_bytes(whole[:-1])
+        self.judge_again(report)
+        parts = self.bot_parts(self.judged[-1])
+        self.assertEqual((parts[1], parts[2]), (("one",), None))
+        log.unlink()
+        self.judge_again(report)
+        self.assertEqual(set(self.bot_parts(self.judged[-1]).values()), {None})
+        log.write_bytes(whole)
+        state = self.state(report)
+        for run in state["runs"]:
+            run.pop("bots", None)
+        (Path(report["out"]) / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.judge_again(report)
+        self.assertEqual(set(self.bot_parts(self.judged[-1]).values()), {None})
+
+    def test_a_run_whose_world_died_keeps_what_the_bots_logged_until_then(self):
+        self.stonecore()
+        self.dc.bots, self.dc.crash = {1: ["one"], 3: ["three"]}, {2}
+        self.run_through()
+        parts = self.bot_parts(self.judged[-1])
+        self.assertEqual((parts[1], parts[None], parts[3]), (("one",), (), ("three",)))
+
     # The loot's items
 
     def test_the_items_are_asked_for_once_before_the_first_boot_and_kept(self):
@@ -6441,9 +6507,11 @@ class TjsTableTest(unittest.TestCase):
             self.assertEqual(t.world_rows, (("spell_custom_attr", (("spell_id", spell), ("attributes", 0x00400000))),))
 
     def test_each_table_counts_the_hits_of_its_stimuli_on_the_same_files(self):
-        """Held there to what the judge or the observer counts (test_stim_hits)."""
+        """Held there to what the judge or the observer counts (test_stim_hits). The Pinnacle's stimuli aren't here yet:
+        its table is held to its judge's own."""
         stimuli = dict(brc=brc_stim, tott=tott_stim, tjs=tjs_stim, sc=stonecore_stim)
-        self.assertEqual(set(stimuli), set(sets.TABLES))
+        self.assertEqual(set(stimuli) | {"vp"}, set(sets.TABLES))
+        self.assertEqual(set(sets.TABLES["vp"].hits), set(vortex_pinnacle.HIT_SPELLS))
         for key, module in stimuli.items():
             with self.subTest(key):
                 table, dungeon = sets.TABLES[key], module.DUNGEON
@@ -6579,6 +6647,70 @@ class StonecoreTableTest(unittest.TestCase):
             dataclasses.replace(sets.TJS, item_ids=(55792,))
         with self.assertRaisesRegex(ValueError, "A, B and S5"):
             dataclasses.replace(t, specs=t.specs[:2])
+
+
+class VortexPinnacleTableTest(unittest.TestCase):
+    """The Pinnacle's sets (vortex-pinnacle-plan.md, "Dojo gate", registered on 2026-12-24): A at 84/245 on seeds 1 to
+    10, B at 82/232 on 11 to 15, and the clear at 83/245 on 16, which its judge calls S6 and the runner S5."""
+
+    def setUp(self):
+        self.assertIn("vp", sets.TABLES)
+        self.table = sets.TABLES["vp"]
+
+    def test_it_is_registered_with_its_three_sets(self):
+        t = self.table
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total, s.listed) for s in t.specs],
+                         [("A", 84, 245, 1, 10, ()), ("B", 82, 232, 11, 5, ()), ("S5", 83, 245, 16, 1, ())])
+        self.assertEqual((t.key, t.token, t.overlay, t.tags, t.slugs, t.layers, t.stim_kind),
+                         ("vp", "vortex-pinnacle", "dungeon-gate", ("dojo_vp_open", "dojo_vp_mech"),
+                          ("vortex-pinnacle", "vortex-pinnacle-creatures"), (), "dojo-vp-stim"))
+        self.assertEqual((t.xp_lines, t.s5_runs, t.variants, t.party), (None, True, None, None))
+        self.assertIs(t.cleared, vortex_pinnacle.cleared)
+        self.assertIs(t.stim_gates, vortex_pinnacle.stimulus_gates)
+
+    def test_its_plan_names_the_dungeon_as_dungeon_clear_does(self):
+        self.assertTrue(self.table.specs[2].command(self.table.token, 16).startswith(
+            ".dc test plan start vortex-pinnacle total=1 concurrent=1 level=83 ilvl=245 "))
+
+    def test_its_items_are_the_loot_its_judge_reads(self):
+        loot = [i for found in vortex_pinnacle.LOOT.values() for i in found]
+        self.assertEqual((sorted(self.table.item_ids), len(set(loot))), (sorted(loot), 19))
+
+    def test_the_gates_that_read_no_run_are_the_stimuli_s_own(self):
+        """C2 and C3 have a half over the sets."""
+        self.assertEqual(set(self.table.runless), {"G1", *vortex_pinnacle.STIM_GATES} - {"C2", "C3"})
+
+    def test_it_asks_the_dojo_world_for_the_map_s_own_rows(self):
+        self.assertEqual(self.table.world_rows,
+                         (("map_dbc", (("ID", 657),)),
+                          ("instance_template", (("map", 657), ("script", "instance_vortex_pinnacle")))))
+
+    def test_nothing_starts_before_its_rows_are_staged_and_counted(self):
+        self.assertIs(self.table.counted, vortex_pinnacle.LOAD_FILES)
+        self.assertEqual((vortex_pinnacle.LOAD_COUNTS, vortex_pinnacle.LOAD_FILES), ({}, {}))
+        self.assertIn("nobody has counted the Vortex Pinnacle's --sql-out files yet",
+                      sets._uncounted(SimpleNamespace(), self.table))
+
+    def judged(self, *runs, items=frozenset(), counts=None):
+        t = test_vortex_pinnacle_judge
+        with patch.object(vortex_pinnacle, "LOAD_COUNTS", counts or {}):
+            return {g.name: g for g in self.table.judge(*runs, {}, (t.BOOT,), t.IDS, items)}
+
+    def test_its_judge_is_the_pinnacle_s_at_the_pinned_counts(self):
+        """The bosses' three spawn groups are the judge's own, beside the counted guids."""
+        whole = dict(entries=100, guids=300, spells=200)
+        counted = self.judged([], [], [], counts=whole)
+        self.assertEqual((tuple(counted), counted["G1"].verdict), (vortex_pinnacle.ORDER, "pass"))
+        for counts in ({}, whole | dict(spells=201)):
+            self.assertEqual(self.judged([], [], [], counts=counts)["G1"].verdict, "no data")
+
+    def test_its_judge_gets_each_set_and_the_items_in_their_places(self):
+        t = test_vortex_pinnacle_judge
+        loot = frozenset(i for found in vortex_pinnacle.LOOT.values() for i in found)
+        got = self.judged(t.set_a(), t.set_b(), t.clear_83(), items=loot)
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G3", "G10", "C6")},
+                         dict.fromkeys(("G2", "G3", "G10", "C6"), "pass"))
+        self.assertEqual(self.judged(t.set_a(), t.set_b(), t.clear_83())["C6"].verdict, "fail")
 
 
 class FakeClient:
