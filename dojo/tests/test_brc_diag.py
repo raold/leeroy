@@ -54,6 +54,7 @@ ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh hel
           "danger_yd=13")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
           "charge_d=2 breath_tank_raw=5100 pups_at_engage=3 pups_joined=2 pup_deaths_ms=12000,18500 runty_hit=1")
+UNBEAMED = "dojo_brc_unbeamed instance=77 pull=1 zealot=9001 x=585.03 y=982.90 from_ms=0 to_ms=31100 ended=died"
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
@@ -950,6 +951,7 @@ class ReadTest(unittest.TestCase):
                 ("no end line", read("karsh", kill[:-1])),
                 ("no end line", read("karsh", without(kill, "dojo_brc_state", "dojo_brc_end"), record())),
                 ("no end line", read("karsh", [made(KARSH)], record())),
+                ("no end line", read("corla", [UNBEAMED], record())),
                 ("record tells of a fight with him", read("karsh", [], blamed)),
                 ("record tells of a fight with him", read("karsh", [])),  # it counts a kill
                 ("an unreadable line", read("karsh", stage=[STAGE + " from=x"])),
