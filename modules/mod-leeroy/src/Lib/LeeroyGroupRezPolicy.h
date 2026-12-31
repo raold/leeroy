@@ -132,6 +132,20 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
     std::vector<GroupRezCandidate> const& candidates, GroupRezMemory& memory, GroupRezCasters const& casters,
     std::uint64_t now, std::uint64_t releaseMs);
 
+// How the way to a body, or to a spot to cast from, came back.
+struct GroupRezWay
+{
+    bool none = false;     // no path, or a shortcut through the air
+    bool straight = false; // a straight line that asked no mesh
+    bool mesh = false;     // the map has a mesh where it ends
+    bool water = false;    // it ends in water, where a straight line is how one swims
+    float down = 0.0f;     // how far below the rezzer it leads
+};
+
+// May the rezzer walk it? Where the floor has a gap the mesh has nothing, and the way to a body that sank through it is
+// a straight line down through the floor. Without a mesh every way is a straight line, on the best floor too.
+bool GroupRezMayWalk(GroupRezWay const& way);
+
 // True when group_rez_blocked for this reason is due (once per kGroupRezBlockLogMs); records it.
 bool GroupRezBlockLogDue(std::map<GroupRezBlock, std::uint64_t>& logged, GroupRezBlock block, std::uint64_t now);
 }

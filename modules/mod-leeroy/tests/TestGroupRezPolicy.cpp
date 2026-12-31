@@ -1,6 +1,8 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "LeeroyGroupRezPolicy.h"
 #include "TestHarness.h"
+#include <fstream>
+#include <iterator>
 #include <string>
 using namespace Leeroy::Guild;
 namespace
@@ -424,4 +426,45 @@ LEEROY_TEST(GroupRez_NoRezBeginsWhereAMovingNpcArrivesFirst)
     d = Decide(Bot(), false, {lane}, later, 0);
     CHECK(d.step == GroupRezStep::Cast);
     CHECK_EQ(d.caster, 7u);
+}
+
+// 2026-12-31: members sank through gaps in Blackrock's floor, up to 27 yards. One who dies down there must not draw the
+// rezzer after them.
+LEEROY_TEST(GroupRez_NobodyIsSentDownThroughTheFloorToABody)
+{
+    auto const goes = [](bool straight, bool mesh, bool water, float down)
+    {
+        return GroupRezMayWalk({ false, straight, mesh, water, down });
+    };
+    CHECK(!goes(true, true, false, 27.0f));   // the body lies under the floor
+    CHECK(!goes(true, true, false, 680.0f));  // it lies over the gap: the line ends on the terrain under the dungeon
+    CHECK(!goes(true, true, false, 3.1f));
+    CHECK(goes(true, true, false, 3.0f));     // a step in the floor
+    CHECK(goes(true, true, false, -12.0f));   // from under the floor back up to the body
+    CHECK(goes(true, false, false, 27.0f));   // no mesh there: the Lich King's platform, the Eye of Eternity
+    CHECK(goes(true, true, true, 27.0f));     // swimming down to a body
+    CHECK(goes(false, true, false, 27.0f));   // the mesh leads down there: a ramp
+    CHECK(!GroupRezMayWalk({ true, false, true, false, 0.0f }));
+    CHECK(!GroupRezMayWalk({ true, true, false, true, 0.0f }));
+}
+
+// Both ways a rezzer is sent, to the body and to a spot to cast from, ask it.
+LEEROY_TEST(GroupRez_BothWaysAskWhetherTheyMayBeWalked)
+{
+    std::ifstream in(LEEROY_SOURCE "/Guild/GroupRezJob.cpp");
+    std::string const text{std::istreambuf_iterator<char>(in), {}};
+    auto const part = [&](std::string const& from, std::string const& to)
+    {
+        auto const at = text.find(from);
+        CHECK(at != std::string::npos);
+        return at == std::string::npos ? std::string() : text.substr(at, text.find(to, at) - at);
+    };
+    CHECK(part("std::optional<HazardPoint> CastSpot(", "\n}").find("if (!MayWalk(caster, path, spot.x, spot.y, spot.z))") != std::string::npos);
+    CHECK(part("bool Approach(", "\n}").find("if (!MayWalk(caster, path, body->GetPositionX(), body->GetPositionY(), body->GetPositionZ()))")
+        != std::string::npos);
+    std::string const asks = part("bool MayWalk(", "\n}");
+    CHECK(asks.find("MeshTile::IsAt(") != std::string::npos);
+    CHECK(asks.find("PATHFIND_NOT_USING_PATH") != std::string::npos);
+    CHECK(asks.find("MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN") != std::string::npos);
+    CHECK(asks.find("path.GetPath().back().z") != std::string::npos); // where the line ends, not only where the body lies
 }

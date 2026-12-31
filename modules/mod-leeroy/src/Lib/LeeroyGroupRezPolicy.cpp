@@ -194,6 +194,12 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
     return {GroupRezStep::None, 0, block};
 }
 
+// Stub: any way the mesh didn't refuse.
+bool GroupRezMayWalk(GroupRezWay const& way)
+{
+    return !way.none;
+}
+
 bool GroupRezBlockLogDue(std::map<GroupRezBlock, std::uint64_t>& logged, GroupRezBlock block, std::uint64_t now)
 {
     if (block == GroupRezBlock::None)
