@@ -55,13 +55,14 @@ def again():  # from the folders alone: the state keeps a copy of the stimuli's 
     fresh = {name: value for name, value in copy.deepcopy(state).items() if name != "judged_with"}
     if held := sets._take_voids(run, fresh):
         raise ValueError(f"the guard held {', '.join(str(one['plan']) for one in held)}, and the state doesn't say so")
-    named = []
-    if shown := report.get("shown_by"):  # the runs that showed the judge that a counter counts
-        lines, now = table.shown_by([run.parent / of["folder"] for of in shown], source)
-        if json.loads(json.dumps(now)) != shown:
-            raise ValueError("the runs in shown_by don't show what the report says")
+    now, named, shown = dict(void_error=None), [], report.get("shown_by", [])
+    # The runs that showed the judge that a counter counts. It adds the sets' own stimuli by itself.
+    if others := [of["folder"] for of in shown if of["folder"] != report["stimuli_report"]]:
+        lines, now["shown_by"] = table.shown_by([run.parent / name for name in others], source)
         named = [lines]
-    said = sets.judge(layout, table, run, fresh, ids.load_ids(paths, layers=layers), dict(void_error=None), *named)
+    said = sets.judge(layout, table, run, fresh, ids.load_ids(paths, layers=layers), now, *named)
+    if json.loads(json.dumps(said.get("shown_by", []))) != shown:
+        raise ValueError("the runs in shown_by don't show what the report says")
     return dict(gates=[[gate["name"], gate["verdict"]] for gate in said["gates"]],
                 **{name: said[name] for name in ("crashed", "manual", "boots", "stimuli_report")})
 def rows(folder):
@@ -101,6 +102,12 @@ def _of_another(build: str, records: dict[str, dict]) -> bool:
     build's."""
     named = {commit_of(records[name]) for name in OF_A_BUILD if name in records}
     return bool(named) and None not in named and build not in named
+
+
+def _named(report: dict) -> list[str]:
+    """The folders in `shown_by` that a person named. The judge lists the sets' own stimuli there too, and those are
+    asked as the run that the passes rest on (PM, 2026-12-31)."""
+    return [of["folder"] for of in report.get("shown_by") or [] if of["folder"] != report.get("stimuli_report")]
 
 
 def _kept(files: Files, run: Path, key: str, build: str,
@@ -516,12 +523,12 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
         if report.get("kind") != f"dojo-{dungeon}-sets" or not re.fullmatch(
                 rf"\d{{8}}_\d{{6}}-{re.escape(dungeon)}-sets-\w+", run.name):
             raise Refused([f"dungeon: {dungeon} was asked for, and {run.name} is of the kind {report.get('kind')}"])
-        shown = {run.parent / of["folder"] for of in report.get("shown_by") or []}
+        shown = {run.parent / name for name in _named(report)}
         kept, damaged, rests = _kept(files, run, dungeon, build, shown)
         found.rests.extend(rests)
         judge, wrong = commits(repo, report, build)
         found.bad.extend(wrong)
-        if "shown_by" not in report and any(gate.get("verdict") == "no data" for gate in report.get("gates") or []):
+        if not shown and any(gate.get("verdict") == "no data" for gate in report.get("gates") or []):
             found.bad.append(f"shown_by: missing; {RESUMED}")
         if damaged:
             raise Refused(damaged)  # nothing that rests on them can be asked
@@ -560,7 +567,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, kept: dict[str, Kep
           for end in report.get("world_ended", [])),
         *(f"held {void.get('set')} {void.get('seed')} {void['plan']}: {_text(void.get('void'))}"
           for void in report["voids"]), *_earlier_reports(files, kept[run.name])])
-    shown = _shown(files, [kept[Path(of["folder"]).name] for of in report.get("shown_by") or []], realm, said)
+    shown = _shown(files, [kept[Path(name).name] for name in _named(report)], realm, said)
     for part in (_signable(report, said), named, stimuli, shown, _other_runs(
             files, run, kept, dungeon, build, realm)):
         found.bad.extend(part.bad)

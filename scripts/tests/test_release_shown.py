@@ -178,7 +178,8 @@ class ShownTest(JudgedCase):
 
     # The sets' own stimuli: the judge lists them too as soon as a line of theirs shows a counter
 
-    RISEN = dict(skull_hits=4, zealots_evolved=2, mind_controlled=1, stall_samples=110)
+    RISEN = dict(skull_hits=4, zealots_evolved=2, zealot_unbeamed_s_max=4, mind_controlled=1, stall_samples=110,
+                 flicker_max_10s=1)
 
     def own(self, folder=STIM, **shows):
         """These counters rise in one instance of the stimuli. Returns what the judge writes of them by itself."""
@@ -230,6 +231,8 @@ class ShownTest(JudgedCase):
                                 title="a table without --shown-by")
             git(self.repo, "update-ref", "refs/remotes/origin/main", other)
             self.judged_by(other)
+            self.approvals = [f"merges 901 {self.merged} it only adds a line"]
+            self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
             self.report["shown_by"] = [self.own(**self.RISEN)]
             self.goes_on()
         finally:
