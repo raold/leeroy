@@ -234,7 +234,7 @@ class ShownTest(JudgedCase):
                                 title="a table without --shown-by")
             git(self.repo, "update-ref", "refs/remotes/origin/main", other)
             self.judged_by(other)
-            self.approvals = [f"merges 901 {self.merged} it only adds a line"]
+            self.approvals.append(f"merges 901 {self.merged} it only adds a line")
             self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
             self.report["shown_by"] = [self.own(**self.RISEN)]
             self.goes_on()
