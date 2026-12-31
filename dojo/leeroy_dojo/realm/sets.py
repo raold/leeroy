@@ -290,9 +290,10 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
                  "only its clear is judged (A24)")
 
 
-def _stonecore_judge(set_84, set_82, clear_83, stimuli, boots, load_ids, items) -> list:
+def _stonecore_judge(set_84, set_82, clear_83, stimuli, boots, load_ids, items, named=()) -> list:
     """stonecore.judge at G1's pinned counts."""
-    return stonecore.judge(set_84, set_82, clear_83, stimuli, boots, load_ids, stonecore.LOAD_COUNTS, items)
+    return stonecore.judge(set_84, set_82, clear_83, stimuli, boots, load_ids, stonecore.LOAD_COUNTS, items,
+                           named)
 
 
 # Its seeds were registered on 2026-12-22 and none had been played by 2026-12-31. Once a run has begun they are spent:
@@ -303,7 +304,8 @@ STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
                  specs=(SetSpec("A", 84, 245, 1, 10), SetSpec("B", 82, 232, 11, 5), SetSpec("S5", 83, 245, 16, 1)),
                  tags=(stonecore.OPEN_TAG, stonecore.MECH_TAG), slugs=("stonecore", "stonecore-creatures"),
                  stim_kind="dojo-sc-stim", xp_lines=None, judge=_stonecore_judge, cleared=stonecore.cleared,
-                 stim_gates=stonecore.stimulus_gates, clears=(stonecore.CLEARS_84, stonecore.CLEARS_82),
+                 stim_gates=stonecore.stimulus_gates, instance=stonecore.INSTANCE,
+                 clears=(stonecore.CLEARS_84, stonecore.CLEARS_82),
                  runless=("G1", *stonecore.STIM_GATES), token="stonecore", s5_runs=True,
                  item_ids=tuple(item for loot in stonecore.LOOT.values() for item in loot),
                  counted=stonecore.LOAD_FILES,
