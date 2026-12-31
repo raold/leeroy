@@ -1,0 +1,664 @@
+// Patch 0121: no move takes a bot down through the floor. MoveTo with its search and its door, Move, MoveAway, "flee",
+// the way to a place in the formation, Karathress' drop to the ground and the engine's DoNextAction come from the
+// applied module; the bot, the map with its holes, the core's path generator, the queue and the clock are game
+// boundaries.
+//
+// 2026-12-31, Rom'ogg, seed 37: a damage dealer stepped back from an enemy, 5yd, to a spot over a gap in the floor. The
+// core's collision check called it valid and gave it the height of the terrain 680yd below, so there was nothing left
+// to compare with the height asked for, and an exact waypoint never reaches the search of patch 0120.
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <functional>
+#include <iostream>
+#include <list>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using std::abs;
+using uint8 = std::uint8_t;
+using uint32 = std::uint32_t;
+
+namespace
+{
+void check(bool pass, char const* what)
+{
+    if (pass)
+        return;
+    std::cerr << "no floor door regression: " << what << "\n";
+    throw std::runtime_error(what);
+}
+}  // namespace
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#define INVALID_HEIGHT -100000.0f
+#define MAX_FALL_DISTANCE 250000.0f
+constexpr uint32 IN_MILLISECONDS = 1000;
+constexpr uint32 SSC_MAP_ID = 548;
+constexpr float CARIBDIS_CYCLONE_DROP_HEIGHT = 1.0f;
+constexpr float FLOOR = 191.0f;
+constexpr float TERRAIN = -489.0f;
+
+enum PathType
+{
+    PATHFIND_NORMAL = 0x01,
+    PATHFIND_SHORTCUT = 0x02,
+    PATHFIND_INCOMPLETE = 0x04,
+    PATHFIND_NOPATH = 0x08,
+    PATHFIND_NOT_USING_PATH = 0x10
+};
+enum class MovementPriority
+{
+    MOVEMENT_IDLE,
+    MOVEMENT_WANDER,
+    MOVEMENT_NORMAL,
+    MOVEMENT_COMBAT,
+    MOVEMENT_FORCED
+};
+enum StandState
+{
+    UNIT_STAND_STATE_STAND
+};
+enum MoveType
+{
+    MOVE_RUN,
+    MOVE_RUN_BACK
+};
+enum MotionSlot
+{
+    MOTION_SLOT_CONTROLLED
+};
+enum MotionType
+{
+    IDLE_MOTION_TYPE,
+    EFFECT_MOTION_TYPE
+};
+namespace G3D
+{
+struct Vector3
+{
+    float x;
+    float y;
+    float z;
+};
+}  // namespace G3D
+namespace Movement
+{
+using PointsArray = std::vector<G3D::Vector3>;
+}
+
+// The room: one floor with the mesh on it, and whatever a test takes out of it.
+std::function<bool(float, float)> hole;      // no floor and no mesh
+std::function<bool(float, float)> platform;  // a floor without the mesh, at platformZ: a lift, a ship's deck
+float platformZ = 0.0f;
+bool inWater = false;  // the bottom of every hole
+bool mapHasMesh = true;
+int pathsBuilt = 0;
+
+struct Player;
+struct Map
+{
+    bool CheckCollisionAndGetValidCoords(Player const*, float, float, float, float& x, float& y, float& z,
+                                         bool = true) const
+    {
+        // As the core does over a hole: "valid", with the height of the next ground below.
+        z = platform(x, y) ? platformZ : hole(x, y) ? TERRAIN : FLOOR;
+        return true;
+    }
+    bool IsInWater(uint32, float, float, float z, float) const { return inWater && z < FLOOR - 10.0f; }
+};
+struct DisableMgr
+{
+    static bool IsPathfindingEnabled(Map const*) { return mapHasMesh; }
+};
+
+struct Vehicle;
+struct Unit
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = FLOOR;
+    uint32 GetMapId() const { return 645; }
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
+    float GetAngle(Unit const* to) const { return std::atan2(to->y - y, to->x - x); }
+    float GetExactDist2d(float toX, float toY) const { return std::hypot(toX - x, toY - y); }
+    float GetExactDist2d(Unit const* to) const { return GetExactDist2d(to->x, to->y); }
+    float GetExactDist(float toX, float toY, float toZ) const { return std::hypot(GetExactDist2d(toX, toY), toZ - z); }
+    float GetSpeed(MoveType type) const { return type == MOVE_RUN ? 7.0f : 4.5f; }
+    bool CanFly() const { return false; }
+};
+struct VehicleSeatEntry
+{
+    bool CanControl() const { return true; }
+};
+struct Vehicle
+{
+    VehicleSeatEntry seat;
+    Unit base;
+    VehicleSeatEntry const* GetSeatForPassenger(Unit const*) { return &seat; }
+    Unit* GetBase() { return &base; }
+};
+struct MotionMaster
+{
+    MotionType GetMotionSlotType(MotionSlot) const { return IDLE_MOTION_TYPE; }
+    void Clear() {}
+};
+struct Spline
+{
+    bool Finalized() const { return true; }
+};
+struct Guid
+{
+    uint32 GetCounter() const { return 11; }
+};
+struct Player : Unit
+{
+    Map map;
+    MotionMaster motion;
+    Spline spline;
+    Spline* movespline = &spline;
+    Vehicle* vehicle = nullptr;
+    bool flying = false;
+    bool swimming = false;
+    Map* GetMap() { return &map; }
+    MotionMaster* GetMotionMaster() { return &motion; }
+    Vehicle* GetVehicle() { return vehicle; }
+    float GetMapHeight(float atX, float atY, float from, bool = true, float = 50.0f) const
+    {
+        float const top = platform(atX, atY) ? platformZ : hole(atX, atY) ? TERRAIN : FLOOR;
+        return top <= from + 2.0f ? top : TERRAIN;
+    }
+    float GetMapWaterOrGroundLevel(float atX, float atY, float from) const { return GetMapHeight(atX, atY, from); }
+    uint32 GetPhaseMask() const { return 1; }
+    float GetCollisionHeight() const { return 2.0f; }
+    bool IsFlying() const { return flying; }
+    bool isSwimming() const { return swimming; }
+    bool InBattleground() const { return false; }
+    bool IsSitState() const { return false; }
+    void SetStandState(StandState) {}
+    void StopMoving() {}
+    float GetOrientation() const { return 0.0f; }
+    Guid GetGUID() const { return Guid(); }
+};
+
+class PathGenerator
+{
+public:
+    explicit PathGenerator(Player* owner) : _owner(owner) {}
+    bool CalculatePath(float x, float y, float z) { return CalculatePath(_owner->x, _owner->y, _owner->z, x, y, z); }
+    bool CalculatePath(float fromX, float fromY, float fromZ, float x, float y, float z, bool = false)
+    {
+        ++pathsBuilt;
+        bool const mesh = mapHasMesh && Meshed(fromX, fromY, fromZ) && Meshed(x, y, z);
+        _type = mesh ? PATHFIND_NORMAL : PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
+        _length = std::hypot(std::hypot(x - fromX, y - fromY), z - fromZ);
+        return true;
+    }
+    Movement::PointsArray GetPath() const { return {}; }
+    float getPathLength() const { return _length; }
+    PathType GetPathType() const { return _type; }
+
+private:
+    // The core looks for the mesh up to 50yd above and below a point.
+    static bool Meshed(float x, float y, float z)
+    {
+        return !hole(x, y) && !platform(x, y) && std::fabs(z - FLOOR) <= 50.0f;
+    }
+    Player* _owner;
+    PathType _type = PATHFIND_NOPATH;
+    float _length = 0.0f;
+};
+
+struct LastMovement
+{
+    uint32 noFloorSaidMs = 0;
+    int set = 0;
+    void Set(uint32, float, float, float, float, float, MovementPriority) { ++set; }
+};
+LastMovement lastMovement;
+Unit* currentTarget = nullptr;
+template <class T>
+T ValueOf(std::string const& name);
+template <>
+LastMovement& ValueOf<LastMovement&>(std::string const& name)
+{
+    check(name == "last movement", "a value the test doesn't know");
+    return lastMovement;
+}
+template <>
+Unit* ValueOf<Unit*>(std::string const& name)
+{
+    check(name == "current target", "a unit the test doesn't know");
+    return currentTarget;
+}
+#define AI_VALUE(type, name) ValueOf<type>(name)
+
+uint32 getMSTime() { return 1; }
+uint32 getMSTimeDiff(uint32 from, uint32 to) { return to - from; }
+
+std::vector<std::string> said;  // the action and the door of each line
+template <class Door, class... Args>
+void Say(char const*, char const*, Door const& door, Args const&...)
+{
+    said.push_back(door);
+}
+#define LOG_INFO(logger, ...) Say(logger, __VA_ARGS__)
+
+struct PlayerbotMechanicGuard
+{
+    static PlayerbotMechanicGuard* Get() { return nullptr; }
+    bool Active() const { return false; }
+    bool MechanicRefuses(Player*, float, float, float) const { return false; }
+};
+struct Rebuff
+{
+    void RollBuffPendingCycle() {}
+};
+struct PlayerbotAI
+{
+    Player* master = nullptr;
+    Rebuff forceRebuff;
+    Player* GetMaster() { return master; }
+    float GetReactDelay() const { return 100.0f; }
+};
+struct Config
+{
+    int DisableMoveSplinePath = 0;
+    float MaxWaitForMove = 5000.0f;
+    int MaxMovementSearchTime = 3;
+    float FleeDistance = 5.0f;
+    float FollowDistance = 1.5f;
+    bool LogValuesPerTick = false;
+    uint32 IterationsPerTick = 10;
+} sPlayerbotAIConfig;
+
+struct Event
+{
+};
+class Action
+{
+public:
+    explicit Action(std::string const& name) : _name(name) {}
+    virtual ~Action() = default;
+    virtual bool Execute(Event event) = 0;
+    virtual bool isUseful() { return true; }
+    virtual bool isPossible() { return true; }
+    void setRelevance(float) {}
+    std::string const getName() const { return _name; }
+
+private:
+    std::string _name;
+};
+
+struct Step
+{
+    float x;
+    float y;
+    float z;
+    bool backwards;
+};
+std::vector<Step> steps;
+
+class MovementAction : public Action
+{
+public:
+    MovementAction(PlayerbotAI* ai, Player* owner, std::string const& name = "a move")
+        : Action(name), botAI(ai), bot(owner)
+    {
+    }
+    bool Execute(Event) override { return false; }
+    bool MoveTo(uint32 mapId, float x, float y, float z, bool idle = false, bool react = false,
+                bool normal_only = false, bool exact_waypoint = false,
+                MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
+                bool backwards = false);
+    bool Move(float angle, float distance);
+    bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
+
+protected:
+    virtual bool FollowsLeaderDown() const { return false; }
+    bool GoesThroughFloor(float x, float y, float z);
+    PlayerbotAI* botAI;
+    Player* bot;
+
+private:
+    const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
+                                                  bool normal_only = false, float step = 8.0f);
+    void SayNoFloor(char const* door, float x, float y, float z, float ground);
+    void UpdateMovementState() {}
+    bool IsMovingAllowed() { return true; }
+    bool IsDuplicateMove(float, float, float) { return false; }
+    bool IsWaitingForLastMove(MovementPriority) { return false; }
+    float MoveDelay(float distance, bool backwards) { return distance / (backwards ? 4.5f : 7.0f); }
+    void DoMovePoint(Unit*, float x, float y, float z, bool, bool backwards)
+    {
+        steps.push_back({ x, y, z, backwards });
+    }
+};
+class FleeAction : public MovementAction
+{
+public:
+    FleeAction(PlayerbotAI* ai, Player* owner) : MovementAction(ai, owner, "flee") {}
+    bool Execute(Event event) override;
+};
+struct WorldLocation
+{
+    float x;
+    float y;
+    float z;
+    uint32 GetMapId() const { return 645; }
+    float GetPositionX() const { return x; }
+    float GetPositionY() const { return y; }
+    float GetPositionZ() const { return z; }
+};
+// FollowAction and FollowChatShortcutAction carry the mark (CMakeLists.txt reads it in their headers).
+class FollowAction : public MovementAction
+{
+public:
+    using MovementAction::MovementAction;
+    bool GoToPlace(WorldLocation const& place, Player* leader, MovementPriority priority);
+
+protected:
+    bool FollowsLeaderDown() const override { return true; }
+};
+class FathomLordKarathressDropToGroundAfterCycloneAction : public MovementAction
+{
+public:
+    using MovementAction::MovementAction;
+    bool Execute(Event event) override;
+};
+
+#include "NoFloorDoorSearch.inc"
+#include "NoFloorDoorSay.inc"
+#include "NoFloorDoorThrough.inc"
+#include "NoFloorDoorMoveTo.inc"
+#include "NoFloorDoorMove.inc"
+#include "NoFloorDoorMoveAway.inc"
+#include "NoFloorDoorFlee.inc"
+#include "NoFloorDoorFollow.inc"
+#include "NoFloorDoorCyclone.inc"
+
+// The engine's own turn over a queue.
+struct NextAction
+{
+};
+struct ActionNode
+{
+    Action* action;
+    std::string getName() const { return action->getName(); }
+    std::vector<NextAction> getPrerequisites() const { return {}; }
+    std::vector<NextAction> getAlternatives() const { return {}; }
+    std::vector<NextAction> getContinuers() const { return {}; }
+};
+struct ActionBasket
+{
+    Action* action;
+    float relevance;
+    float getRelevance() const { return relevance; }
+    bool isSkipPrerequisites() const { return true; }
+    Event getEvent() const { return Event(); }
+};
+struct Queue
+{
+    std::list<ActionBasket> baskets;  // the most relevant first
+    uint32 Size() const { return uint32(baskets.size()); }
+    ActionBasket* Peek() { return baskets.empty() ? nullptr : &baskets.front(); }
+    ActionNode* Pop()
+    {
+        ActionNode* node = new ActionNode{ baskets.front().action };
+        baskets.pop_front();
+        return node;
+    }
+    void RemoveExpired() {}
+};
+struct PerformanceData
+{
+};
+struct PerfMonitorScope
+{
+    explicit PerfMonitorScope(PerformanceData*) {}
+    ~PerfMonitorScope() {}
+};
+struct PerfMonitorOperation
+{
+    void finish() {}
+};
+constexpr int PERF_MON_ACTION = 0;
+struct PerfMonitor
+{
+    PerfMonitorOperation* start(int, std::string const&, int*) { return nullptr; }
+} sPerfMonitor;
+struct Multiplier
+{
+    PerformanceData* GetPerfData() { return nullptr; }
+    float GetValue(Action*) { return 1.0f; }
+    void NoteBlock() {}
+    std::string getName() const { return "none"; }
+};
+struct Context
+{
+    int performanceStack = 0;
+};
+class Engine
+{
+public:
+    Engine(PlayerbotAI* ai, std::vector<ActionBasket> const& wanted) : botAI(ai), _wanted(wanted) {}
+    bool DoNextAction(Unit* unit, uint32 depth, bool minimal);
+
+private:
+    template <class... Args>
+    void LogAction(char const*, Args...)
+    {
+    }
+    void LogValues() {}
+    void ProcessTriggers(bool) { queue.baskets.assign(_wanted.begin(), _wanted.end()); }
+    void PushDefaultActions() {}
+    Action* InitializeAction(ActionNode* node) { return node->action; }
+    bool MultiplyAndPush(std::vector<NextAction> const&, float, bool, Event, char const*) { return false; }
+    void PushAgain(ActionNode*, float, Event) {}
+    bool ListenAndExecute(Action* action, Event event) { return action->Execute(event); }
+
+    PlayerbotAI* botAI;
+    std::vector<ActionBasket> _wanted;
+    Queue queue;
+    std::vector<Multiplier*> multipliers;
+    Context _context;
+    Context* aiObjectContext = &_context;
+    float lastRelevance = 0.0f;
+};
+#include "NoFloorDoorTurn.inc"
+
+namespace
+{
+struct Scene
+{
+    Player bot;
+    PlayerbotAI ai;
+    Unit enemy;
+    Player leader;
+    Scene()
+    {
+        hole = [](float, float) { return false; };
+        platform = [](float, float) { return false; };
+        inWater = false;
+        mapHasMesh = true;
+        pathsBuilt = 0;
+        lastMovement = LastMovement();
+        said.clear();
+        steps.clear();
+        // The enemy stands east of the bot, so a step back goes west.
+        enemy.x = 3.0f;
+        currentTarget = &enemy;
+    }
+    bool To(float x, float y, float z, bool exact, MovementPriority priority = MovementPriority::MOVEMENT_COMBAT)
+    {
+        steps.clear();
+        MovementAction action(&ai, &bot);
+        return action.MoveTo(645, x, y, z, false, false, false, exact, priority);
+    }
+    bool Follow(float x, float y, float z)
+    {
+        steps.clear();
+        FollowAction action(&ai, &bot);
+        return action.GoToPlace({ x, y, z }, ai.master, MovementPriority::MOVEMENT_NORMAL);
+    }
+};
+
+void AStepBackDoesNotGoThroughTheFloor()
+{
+    Scene s;
+    hole = [](float x, float y) { return x < -4.0f && std::fabs(y) < 1.0f; };
+    FleeAction flee(&s.ai, &s.bot);
+    check(flee.Execute(Event()), "there is floor to the side");
+    check(steps.size() == 1 && steps[0].z == FLOOR, "the step goes there, on the floor");
+    check(steps[0].backwards && steps[0].x < 0.0f, "backwards, and away from the enemy");
+    check(said.size() == 1 && said[0] == "drop", "the refused angle is said, with its door");
+
+    // Move() asks for the lowered height itself, so the search finds just what it was asked for.
+    Scene t;
+    hole = [](float x, float) { return x < -4.0f; };
+    MovementAction spread(&t.ai, &t.bot, "spread");
+    check(!spread.Move(float(M_PI), 8.0f), "a move away from the group to a hole");
+    check(steps.empty() && lastMovement.set == 0, "nobody moves");
+}
+
+// With holes all round the bot stays, and the turn goes to the next action: in the same tick, and in each one after.
+void AllAnglesRefusedCostNoTurn()
+{
+    struct Heal : Action
+    {
+        int cast = 0;
+        Heal() : Action("heal") {}
+        bool Execute(Event) override
+        {
+            ++cast;
+            return true;
+        }
+    } heal;
+    Scene s;
+    hole = [](float x, float y) { return std::hypot(x, y) > 4.0f; };
+    FleeAction flee(&s.ai, &s.bot);
+    check(!flee.Execute(Event()), "no angle has a floor");
+    Engine engine(&s.ai, { { &flee, 39.0f }, { &heal, 20.0f } });
+    for (int tick = 1; tick <= 5; ++tick)
+        check(engine.DoNextAction(nullptr, 0, false) && heal.cast == tick, "the heal comes in the same turn");
+    check(steps.empty() && lastMovement.set == 0, "the bot stays, and no move is on record that others would wait for");
+    check(said.size() == 1, "said once");
+}
+
+void AnExactWaypointPassesTheSameDoor()
+{
+    Scene s;
+    hole = [](float x, float) { return x > 4.0f; };
+    check(!s.To(5.0f, 0.0f, TERRAIN, true), "an exact waypoint");
+    check(!s.To(5.0f, 0.0f, TERRAIN, true, MovementPriority::MOVEMENT_FORCED), "a forced one, a mechanic's own spot");
+    check(!s.To(5.0f, 0.0f, TERRAIN, false), "and an ordinary move to the lowered height");
+    check(steps.empty(), "nobody moves");
+}
+
+// What a normal step costs: one comparison. No path is built and no water is asked for.
+void OtherMovesAreNotAsked()
+{
+    Scene s;
+    check(s.To(20.0f, 0.0f, FLOOR, true) && pathsBuilt == 0, "on the level");
+    check(s.To(20.0f, 0.0f, FLOOR + 15.0f, true) && pathsBuilt == 0, "upwards");
+    check(s.To(20.0f, 0.0f, FLOOR - 15.0f, true) && pathsBuilt == 0, "down a slope");
+    check(s.To(1.0f, 0.0f, FLOOR - 2.9f, true) && pathsBuilt == 0, "down a step");
+    // Under 45 degrees passes, and so does a drop of 3yd: a gap over a floor just below stays open.
+    hole = [](float, float) { return true; };
+    check(s.To(5.0f, 0.0f, FLOOR - 4.9f, true) && pathsBuilt == 0, "4.9yd down on a step of 5yd");
+}
+
+void ASteepWayDownToAFloorWithTheMeshStaysOpen()
+{
+    Scene s;
+    s.bot.z = FLOOR + 12.0f;  // on a ledge, or thrown up into the air
+    check(s.To(2.0f, 0.0f, FLOOR, true) && steps.size() == 1, "the floor below has the mesh");
+    hole = [](float x, float) { return x < 1.0f; };
+    check(s.To(2.0f, 0.0f, FLOOR, true), "though the bot itself is over a gap");
+    check(said.empty(), "nothing to say");
+}
+
+void MapsWithoutTheMeshAndWaterStayOpen()
+{
+    Scene s;
+    hole = [](float, float) { return true; };
+    mapHasMesh = false;
+    check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "a map without the mesh says nothing about a floor");
+    mapHasMesh = true;
+    inWater = true;
+    check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "down into the water");
+    inWater = false;
+    check(!s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "neither of the two");
+    s.bot.swimming = true;
+    check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "a swimmer");
+    s.bot.swimming = false;
+    s.bot.flying = true;
+    check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "a flyer");
+    s.bot.flying = false;
+    Vehicle mount;
+    s.bot.vehicle = &mount;
+    check(s.To(2.0f, 0.0f, FLOOR - 20.0f, true), "a vehicle finds its own way");
+}
+
+// Karathress' cyclone leaves a bot hanging in the air, and its strategy puts it down: straight, exact and on purpose.
+void ADropOnPurposeGoesOnWorking()
+{
+    Scene s;
+    s.bot.z = FLOOR + 14.0f;
+    FathomLordKarathressDropToGroundAfterCycloneAction drop(&s.ai, &s.bot);
+    check(drop.Execute(Event()), "the drop to the ground");
+    check(steps.size() == 1 && steps[0].z == FLOOR && said.empty(), "ends on the floor");
+}
+
+// A lift has no mesh. Whoever follows a leader who rides one down goes there.
+void AFollowerGoesDownToItsLeader()
+{
+    Scene s;
+    platformZ = FLOOR - 30.0f;
+    platform = [](float x, float) { return x > 4.0f; };
+    s.leader.x = 6.0f;
+    s.leader.z = platformZ;
+    check(!s.Follow(5.0f, 0.0f, platformZ), "nobody to follow");
+    s.ai.master = &s.leader;
+    check(s.Follow(5.0f, 0.0f, platformZ) && steps.size() == 1, "down to the leader on the lift");
+    check(!s.To(5.0f, 0.0f, platformZ, true), "without the mark the same move is refused");
+}
+
+// A place in the formation can lie over a gap as long as the leader stands beside it. Nobody stays behind for that.
+void AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader()
+{
+    Scene s;
+    hole = [](float x, float) { return x > 14.0f && x < 16.0f; };
+    s.leader.x = 20.0f;
+    check(!s.Follow(15.0f, 0.0f, TERRAIN) && steps.empty(), "without a leader to go to it stays");
+    s.ai.master = &s.leader;
+    check(s.Follow(15.0f, 0.0f, TERRAIN), "it follows");
+    check(steps.size() == 1 && steps[0].x == 20.0f && steps[0].z == FLOOR, "to the leader's own place");
+    check(s.Follow(18.0f, 0.0f, FLOOR) && steps.size() == 1 && steps[0].x == 18.0f, "a place with a floor is taken");
+    s.bot.x = 19.0f;
+    check(!s.Follow(15.0f, 0.0f, TERRAIN) && steps.empty(), "beside its leader it stays");
+}
+}  // namespace
+
+int main()
+{
+    AStepBackDoesNotGoThroughTheFloor();
+    AllAnglesRefusedCostNoTurn();
+    AnExactWaypointPassesTheSameDoor();
+    OtherMovesAreNotAsked();
+    ASteepWayDownToAFloorWithTheMeshStaysOpen();
+    MapsWithoutTheMeshAndWaterStayOpen();
+    ADropOnPurposeGoesOnWorking();
+    AFollowerGoesDownToItsLeader();
+    AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader();
+    std::cout << "no floor door tests passed\n";
+    return 0;
+}

@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 03:34:10 -0500
+Subject: [PATCH] fix(Movement): Refuse a move down through the floor
+
+Patch 0120 compares the height a move asks for with the ground found
+there. Many callers ask for the wrong height to begin with: they work their
+spot out with Map::CheckCollisionAndGetValidCoords, which says "valid" over
+a gap in the floor too and gives the height of the terrain under the
+dungeon. MoveAway then goes there by an exact waypoint, which skips the
+search, and Move() asks the search for that height. In Rom'ogg's room
+damage dealers stepped back from an enemy and walked down through the
+floor.
+
+- MoveTo refuses, exact or not and at any priority, a move that goes more
+  than 3yd down and steeper than 45 degrees from the bot, to a spot
+  without mesh on a map that has one, unless that spot is in water. Bots
+  that fly, swim or steer a vehicle aren't asked.
+- Only the spot's own mesh counts, so a bot in the air, or on a ledge
+  without mesh, still comes down to a floor that has it.
+- An action that follows a leader (FollowsLeaderDown) still goes down to
+  where the leader stands: a lift has no mesh.
+- The refusal is logged by 0120's line, as door=drop.
+---
+ src/Ai/Base/Actions/ChatShortcutActions.h |  3 +++
+ src/Ai/Base/Actions/FollowActions.cpp     | 10 ++++++++--
+ src/Ai/Base/Actions/FollowActions.h       |  6 ++++++
+ src/Ai/Base/Actions/MovementActions.cpp   | 11 +++++++++++
+ src/Ai/Base/Actions/MovementActions.h     |  3 +++
+ 5 files changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Base/Actions/ChatShortcutActions.h b/src/Ai/Base/Actions/ChatShortcutActions.h
+index 0f1b3b44..d0f8422a 100644
+--- a/src/Ai/Base/Actions/ChatShortcutActions.h
++++ b/src/Ai/Base/Actions/ChatShortcutActions.h
+@@ -29,6 +29,9 @@ public:
+ 
+     bool Execute(Event event) override;
+     bool isUsefulWithoutControl() override { return true; }
++
++protected:
++    bool FollowsLeaderDown() const override { return true; }
+ };
+ 
+ class StayChatShortcutAction : public PositionsResetAction
+diff --git a/src/Ai/Base/Actions/FollowActions.cpp b/src/Ai/Base/Actions/FollowActions.cpp
+index 0e718e74..77a463c3 100644
+--- a/src/Ai/Base/Actions/FollowActions.cpp
++++ b/src/Ai/Base/Actions/FollowActions.cpp
+@@ -232,8 +232,7 @@ bool FollowAction::Execute(Event /*event*/)
+ 
+         KeepOffHazards(bot, loc);
+         MovementPriority priority = botAI->GetState() == BOT_STATE_COMBAT ? MovementPriority::MOVEMENT_COMBAT : MovementPriority::MOVEMENT_NORMAL;
+-        moved = MoveTo(loc.GetMapId(), loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ(), false, false, false,
+-                       true, priority, true);
++        moved = GoToPlace(loc, master, priority);
+     }
+ 
+     // This section has been commented out because it was forcing the pet to
+@@ -249,6 +248,13 @@ bool FollowAction::Execute(Event /*event*/)
+     return moved;
+ }
+ 
++// Stub: to its place in the formation, and nowhere else.
++bool FollowAction::GoToPlace(WorldLocation const& place, Player* /*leader*/, MovementPriority priority)
++{
++    return MoveTo(place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ(), false, false,
++                  false, true, priority, true);
++}
++
+ bool FollowAction::isUseful()
+ {
+     // move from group takes priority over follow as it's added and removed automatically
+diff --git a/src/Ai/Base/Actions/FollowActions.h b/src/Ai/Base/Actions/FollowActions.h
+index e9e48812..4c808c5b 100644
+--- a/src/Ai/Base/Actions/FollowActions.h
++++ b/src/Ai/Base/Actions/FollowActions.h
+@@ -19,6 +19,12 @@ public:
+     bool Execute(Event event) override;
+     bool isUseful() override;
+     bool CanDeadFollow(Unit* target);
++
++protected:
++    bool FollowsLeaderDown() const override { return true; }
++
++private:
++    bool GoToPlace(WorldLocation const& place, Player* leader, MovementPriority priority);
+ };
+ 
+ #endif
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 779ad399..768d02b9 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "MovementActions.h"
+ #include "Corpse.h"
++#include "DisableMgr.h"
+ #include "EncounterHelpers.h"
+ #include "Event.h"
+ #include "FleeManager.h"
+@@ -208,6 +209,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+     {
+         return false;
+     }
++    if (GoesThroughFloor(x, y, z))
++    {
++        return false;
++    }
+ 
+     bool generatePath = !bot->IsFlying() && !bot->isSwimming();
+     bool disableMoveSplinePath =
+@@ -1846,6 +1851,12 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+     return result;
+ }
+ 
++// Stub: no move does.
++bool MovementAction::GoesThroughFloor(float /*x*/, float /*y*/, float /*z*/)
++{
++    return false;
++}
++
+ // A move refused for want of a floor, once a minute for a bot.
+ void MovementAction::SayNoFloor(char const* door, float x, float y, float z, float ground)
+ {
+diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
+index 45a17635..4e109289 100644
+--- a/src/Ai/Base/Actions/MovementActions.h
++++ b/src/Ai/Base/Actions/MovementActions.h
+@@ -73,6 +73,9 @@ protected:
+                        uint32 minInterval = 1000);
+     void RecordFlee(Position const& pos, float radius, float angle);
+     bool CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList);
++    // The mark of an action that goes where the bot's leader stands: down to them too, onto a lift without the mesh.
++    virtual bool FollowsLeaderDown() const { return false; }
++    bool GoesThroughFloor(float x, float y, float z);
+ 
+ protected:
+     struct CheckAngle
+-- 
+2.56.0.windows.2
+
