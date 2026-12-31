@@ -1119,6 +1119,14 @@ def _broken(unread: list[_Parsed], **most: int) -> tuple[int, str]:
     return len(out), "".join(f"; run {p.number}: unread, but its hit lines alone break it" for p in out)
 
 
+def _counting(part, kills: list[_Parsed], *counts: str):
+    """A part that passes needs these counts to be no lower than their hit lines in every kill, also in one that the bar
+    does without: one that is shows that the counter doesn't count (gate rule H). A fail stays a fail."""
+    ok, detail = part
+    odd = "".join(f"; run {p.number}: {split}" for p in kills if (split := _split(p, *counts)))
+    return (None, detail + odd) if ok is True and odd else part
+
+
 def _shown(part, hits: list[dict], *rows: str):
     """A part that passes with nobody hit needs a hit line of each of these HIT_ROWS (A29). A fail stays a fail."""
     ok, detail = part
@@ -1154,7 +1162,7 @@ def _mechanics(stim: dict[str, Gate], hits: list[dict]):
             _every_kill(runs, "mari", lambda p: _m(p, "waters") >= 4 and _m(p, "burst") == 1,
                         f"four waters, then Bubble Burst (cast again after a loss: {again}), in every Mari kill", u),
             _every_kill(runs, "mari", lambda p: _m(p, "bubble_dmg") == 0, "no damage on Mari while bubbled", u),
-            _with(_shown(_row(runs, u - wet, "mari", (
+            _with(_shown(_counting(_row(runs, u - wet, "mari", (
                 ("Hydrolance", _agreed(_clause(
                     _hydro_floor, lambda p: _m(p, "hydro_members_max") <= HYDRO_MEMBERS, "Hydrolance below its floor",
                     valid=True), "hydro_members_max", HYDRO_MEMBERS, "hydro_pairs")),
@@ -1163,8 +1171,8 @@ def _mechanics(stim: dict[str, Gate], hits: list[dict]):
                     lambda p: _m(p, "wash_hits_max") <= WASH_HITS, "Wash Away below its floor"),
                     "wash_hits_max", WASH_HITS))),
                 ROW_NEED, f"Hydrolance on at most {HYDRO_MEMBERS} members a volley (re-arms {rearms}, pairs {pairs})"
-                f" and nobody hit by Wash Away more than {WASH_HITS} times"), hits, "Hydrolance", "Wash Away"),
-                wet_note),
+                f" and nobody hit by Wash Away more than {WASH_HITS} times"), mari, "hydro_members_max", "hydro_pairs",
+                "wash_hits_max"), hits, "Hydrolance", "Wash Away"), wet_note),
             per_variant(_every_kill(
                 _forced(told, "suns"), "lorewalker",
                 lambda p: _m(p, "suns_dead") == SUNS and _m(p, "zao_corrupted") == 1,
@@ -1177,11 +1185,11 @@ def _mechanics(stim: dict[str, Gate], hits: list[dict]):
             _every_kill(runs, "liu",
                         lambda p: lo_e <= _m(p, "essence_pct") <= hi_e and lo_y <= _m(p, "yulon_pct") <= hi_y,
                         f"Jade Essence at {lo_e:g}-{hi_e:g}% and Yu'lon at {lo_y:g}-{hi_y:g}% in every Liu kill", u),
-            _with(_shown(_floored_ratio([p for p in runs if id(p) not in fire], u + len(fire) - burnt, "liu",
-                                        lambda p: _m(p, "jade_fire_puddles") >= 1,
-                                        lambda p: _most(p, "jade_fire_streak_s_max") < STREAK_S, ROW_NEED,
-                                        f"nobody in Jade Fire {STREAK_S} s in a row"), hits, "Jade Fire"),
-                  "".join(fire.values()) + burnt_note),
+            _with(_shown(_counting(_floored_ratio(
+                [p for p in runs if id(p) not in fire], u + len(fire) - burnt, "liu",
+                lambda p: _m(p, "jade_fire_puddles") >= 1, lambda p: _most(p, "jade_fire_streak_s_max") < STREAK_S,
+                ROW_NEED, f"nobody in Jade Fire {STREAK_S} s in a row"), _killed(runs, "liu"),
+                "jade_fire_streak_s_max"), hits, "Jade Fire"), "".join(fire.values()) + burnt_note),
             _row(runs, u, "sha", (
                 ("Bounds", _bounds_clause),
                 ("Release Doubt", _clause(lambda p: _m(p, "gathering_doubt_seen") >= 1,

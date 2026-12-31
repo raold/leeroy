@@ -1836,7 +1836,7 @@ class HitCountTest(unittest.TestCase):
         volley = [self.hit(106105, victim=v, ms=13000) for v in range(1, tjs.HYDRO_MEMBERS + 2)]
         fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
         slow = [self.hit(107110, victim=13, ms=60000 + 1500 * n) for n in range(3)]
-        burnt = dict(jade_fire_streak_s_max=tjs.STREAK_S)
+        burnt = dict(jade_fire_streak_s_max=tjs.STREAK_S + 1)
         for name, hits, count in (("wash", wash, dict(wash_hits_max=tjs.WASH_HITS + 1)),
                                   ("volley", volley, dict(hydro_members_max=tjs.HYDRO_MEMBERS + 1, hydro_pairs=9)),
                                   ("fire", fire, burnt), ("slow", slow, burnt),
@@ -1867,6 +1867,18 @@ class HitCountTest(unittest.TestCase):
                     self.assertEqual(gate.verdict, "no data", gate.detail)
                     for run in range(1, runs + 1):
                         self.assertRegex(gate.detail, rf"run {run}: [^;]*{said} by its hit lines")
+
+    def test_a_kill_missed_by_one_count_still_shows_that_the_row_s_other_counter_does_not_count(self):
+        wash, one = [self.hit(106334)], [self.hit(106267)]
+        for hits, mech, said in (
+                (wash, dict(hydro_members_max=4, wash_hits_max=0), "wash_hits_max=0 beside 1"),
+                (one, dict(wash_hits_max=5, hydro_members_max=0, hydro_pairs=0), "hydro_members_max=0 beside 1"),
+                (one, dict(wash_hits_max=5, hydro_pairs=0), "hydro_pairs=0 beside 1")):
+            with self.subTest(said=said):
+                gate = self.bar("G7", hits, mech=mech)
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertRegex(gate.detail, rf"run 1: [^;]*{said} by its hit lines")
+                self.assertEqual(self.bar("G7", hits, runs=3, mech=mech).verdict, "fail")
 
     def test_lines_that_agree_say_nothing_more(self):
         wash = [self.hit(106334, victim=v, ms=30000 + 1000 * v) for v in (11, 12, 13, 11, 12, 13)]
