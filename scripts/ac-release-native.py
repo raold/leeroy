@@ -22,6 +22,9 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 MAIN = "refs/remotes/origin/main"
 GOOD_GATES = ("pass", "report")
 WORDS = 4  # of a reason, at least
+# What no report holds and the PM may allow all the same, each by its id. Any other id refuses, or a typo would look like
+# an approval (PM, 2026-12-30).
+FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
 # Runs in the judge's own code: argv is its dojo/, the realm's data folder, the sets' folder and the table's key.
 ASK = r'''
 import json, sys
@@ -159,7 +162,7 @@ def _approved(report: dict, path: Path) -> tuple[list[str], list[str]]:
         elif what == "rows_unknown" and len(rest) == 3 and rest[0] in unknown:
             proof = Path(rest[1])
             wrong = None if proof.is_file() and _sha(proof) == rest[2] else f"its evidence {proof.name} with that hash"
-        elif what == "finding" and rest:
+        elif what == "finding" and rest and rest[0] in FINDINGS:
             wrong = "a reason of at least four words" if len(rest) < 1 + WORDS else None
         else:
             wrong = "anything in this report that it fits"
