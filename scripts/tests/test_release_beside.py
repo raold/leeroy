@@ -251,25 +251,22 @@ class RestartTest(BesideCase):
                 self.world(45, end, up)
                 self.lacks("restart", "but for the killed one: worldserver-20261220_184500.out")
 
-    def test_it_names_the_output_of_each_of_its_worlds(self):
+    def test_each_case_names_the_outputs_of_its_worlds_and_they_are_there(self):
         """One that is gone may have been a crash, and nothing else would say so."""
-        gone = "worldserver-20261220_180100.out"
-        for old, new, other in ((f", {gone}", "", gone), (gone, self.KILLED, gone),
-                                (gone, "worldserver-20261220_170100.out", "worldserver-20261220_170100.out"),
-                                (", worldserver-20261220_184100.out", "", "worldserver-20261220_184100.out")):
+        first, last = (f"worldserver-20261220_18{minute}100.out" for minute in (0, 4))
+        for old, new, why in ((f", {first}", "", "R1"), (first, "worldserver-20261220_170100.out", "20261220_170100"),
+                              (first, "worldserver-20261220_180200.out", "20261220_180200")):
             with self.subTest(old=old, new=new):
                 self.evidence(old, new)
-                self.lacks("restart", f"the output of each of its worlds.*{other}")
+                self.lacks("restart", f"the outputs of its worlds.*{why}")
         self.evidence("R1", "R1")
         self.goes_on()
+        (self.realm.logs / last).unlink()
+        self.lacks("restart", f"the outputs of its worlds.*{last}")
+
+    def test_a_world_that_was_started_after_it_needs_no_name(self):
         self.world(45, ENDED)
-        self.lacks("restart", "the output of each of its worlds.*worldserver-20261220_184500.out")
-        (self.realm.logs / "worldserver-20261220_184500.out").unlink()
         self.goes_on()
-        (self.realm.logs / gone).unlink()
-        self.lacks("restart", f"the output of each of its worlds.*{gone}")
-        self.evidence(f", {gone}", "")
-        self.lacks("restart", "the output of each of its worlds.*R1")
 
     def test_the_killed_world_had_come_up(self):
         self.realm.world("18:21", CRASHED, up=False)

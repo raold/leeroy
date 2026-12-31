@@ -38,7 +38,7 @@ def _cases(text: str) -> str | None:
 
 def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
     """What stands against its worlds: only the one that was killed didn't end in order, and one came up after it. Each
-    is named, since an output that is gone may have been a crash."""
+    case names its own, since an output that is gone may have been a crash. A world that nobody names came later."""
     its = worlds.of(files, folder, realm)
     named = {case: {name[0] for line in text.splitlines() if line.startswith(f"{case} ")
                     for name in worlds.OUTPUT.finditer(line)} for case in CASES}
@@ -51,9 +51,9 @@ def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
         return f"worlds that came up and ended in order, but for the killed one: {', '.join(bad)}"
     if not any(world.began > killed[0].began for world in its):
         return f"a world that came up after the killed one, {killed[0].file}"
-    if other := [case for case in CASES if not named[case]] + sorted(
-            set().union(*named.values()) ^ {world.file for world in its}):
-        return f"the output of each of its worlds in the line of its case, and no other: see {', '.join(other)}"
+    if gone := [case for case in CASES if not named[case]] + sorted(
+            set().union(*named.values()) - {world.file for world in its}):
+        return f"in the line of each case the outputs of its worlds, and those in its time: see {', '.join(gone)}"
     return None
 
 
