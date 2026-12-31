@@ -1980,8 +1980,8 @@ mech line among the stimuli's. A run needs two seconds of `before_ulthok_samples
 beside any Enslave line (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
 `stall_samples` has to have one too, or C2 has no data. G5 passes only if each run's lines agree (`gates.ends`): the
 script's wipe lines with the observer's fight lines per boss, the engages with the ends, and the members missing at a
-kill with its deaths. So in the four judges that have this check a pull without its end takes G5's pass even where it
-could not decide the bar; the Jade Serpent's doesn't have it yet.
+kill with its deaths. So in every dungeon's judge a pull without its end takes G5's pass even where it could not decide
+the bar.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
@@ -2389,8 +2389,14 @@ a variant with no judged member is `no data`, as is a clear with a member's line
 a judged member fails. Times from an event to one that never came read long, to the run's close, beside a flag for the
 event (Liu's summon, the doors' opening). It fails closed as Throne of the Tides' judge does, and C7 (hit sizes, Mari's
 reach, wading Corrupted Waters hits) is reported, not judged. C6 reads a run with a Corrupted Waters hit on a floor the
-observer could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it. The
-judge
+observer could not find (`waters_hits_unknown`) and none on dry floor as unread, named; a dry hit still fails it.
+Four rows pass with nobody hit, so a pass needs proof that a hit would be counted (rule H, as A29 registered it on
+2026-12-24): one `dojo_tjs_hit` line of the row's own spells in either set, for Hydrolance, Wash Away and Jade Fire (G7)
+and Corrupted Waters (C6). C6 needs a second one, of any of Mari's spells with `floor_band=dry`, which shows that the
+floor reading knows dry floor. Without them the pass is `no data` and a fail stays a fail; a hit line from another run
+of the build, a stimulus included, is read by a person. C5 reads a Liu kill only with the script's `event=beaten` line
+in its pull, the one line that would show a pull stuck after she was beaten. G5 passes only if each run's lines agree
+(`gates.ends`), as in the other dungeons. The judge
 reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs
 every one of its kill fields. With the fight lines usable, a boss without its kill needs `na` in the others, and its
 last-pull fields set exactly when the observer wrote a fight line for it. Otherwise the run's mech line is unusable, so
