@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, fggame, ids, mysql, offline, presence, raids, trace, world
+from . import basis, conf, fggame, ids, mysql, offline, presence, trace, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -391,13 +391,13 @@ def unread_twice(layout, d, source):
 
 
 def save_progress(out, report):
-    """What a run killed before its report leaves of it: its build and the stimuli it began, whose failing lines count
-    (sets.py); of the one under way only that it began. report.json comes at the end only: the machine's guard takes it
-    for the end of the run."""
+    """What a run killed before its report leaves of it: its build, its rows and the stimuli it began, whose failing
+    lines count (sets.py); of the one under way only that it began. report.json comes at the end only: the machine's
+    guard takes it for the end of the run."""
     written = out / "progress.json.tmp"
     with contextlib.suppress(OSError):  # a file another process holds open costs no run
-        written.write_text(json.dumps({key: report[key] for key in ("kind", "source", "stimuli")}, indent=2) + "\n",
-                           encoding="utf-8")
+        kept_so_far = {key: report[key] for key in ("kind", "source", "rows", "stimuli")}
+        written.write_text(json.dumps(kept_so_far, indent=2) + "\n", encoding="utf-8")
         with written.open("rb+") as kept:  # on the disk first, so that a power loss leaves one of the two whole
             os.fsync(kept.fileno())
         written.replace(out / "progress.json")
@@ -569,13 +569,17 @@ def run(layout, d, log=print):
     why, hits = hit_layers(layout, d)
     if why:
         raise LayoutError(why)
-    source = raids.provenance(layout)
+    source, rows = basis.read(layout)
     if why := unread_twice(layout, d, source):
         raise LayoutError(why)
+    merges = basis.merges(source["revisions"]["source"], source["judge"])
+    for said in basis.to_read(merges):
+        log(f"{d.label} stimuli: {said}")
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, preflight=preflight,
+    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, rows=rows, merges=merges,
+                  preflight=preflight,
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
                   native_logs={}, scope=d.scope, hits=hits)
     save_progress(out, report)
@@ -609,6 +613,8 @@ def run(layout, d, log=print):
                     carry = carried(case) if d.carry else None
                 world.stop(layout, log=log)
                 keep_logs()
+            basis.hold(layout, rows)
+            if index:
                 owner_offline(layout, log, d)
             boot(session)
             with world.ra(layout) as client:
