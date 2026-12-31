@@ -682,7 +682,7 @@ class NoRecordTest(unittest.TestCase):
 
     def read(self, case, dc_lines=(), name="R1", party=PARTY, rec=None, **more):
         lines = [dc(-60000, text) for text in [*party, RAN]]
-        return patrolrez.judge(name, case.lines, [*lines, *dc_lines], rec, run="tr-tp-1", **more)
+        return patrolrez.judge(name, case.lines, [*lines, *joins(dc_lines)], rec, run="tr-tp-1", **more)
 
     def test_a_contact_that_was_not_the_tanks_own_pull_fails(self):
         """Every way in which an attempt can end leaves these lines."""
@@ -1218,7 +1218,8 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.assertNotIn("own pull", torn.detail)
 
     def test_undated_a_contact_counts_for_four_minutes_after_the_order(self):
-        """The order came two seconds before the watch. Nobody is raised: 30 s after all stood outside, others may."""
+        """The order came two seconds before the watch. Nobody is raised here: since 2026-12-31 anybody may begin it once all
+        have stood outside for 30 s."""
         undated = CutShortTest().undated
         self.fails(self.r1(undated(up=None), contact(238000, "Priesta")), "240.0 s after the blow was ordered", ask=True)
         self.asks(self.r1(undated(up=None), contact(239000, "Priesta")), "watch")
@@ -1232,9 +1233,10 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.asks(self.r1(undated(), contact(88000, "Priesta")), "watch")
         self.asks(self.r1(lost(undated(more=lambda p, s: dict(at=BODY) if p == PRIEST and s < 60 else {}, up=30),
                                PRIEST, (30,)), contact(60000, "Magea")), "watch")
-        ends = undated(up=None, seconds=50, end=None)  # nobody knows what came after the last reading
+        ends = undated(up=None, seconds=50, end=None)  # nobody knows what came after the last reading, second 51
+        ends.lines.append(step("done", 200000, "party_gone"))
         self.fails(self.r1(ends, contact(77000, "Priesta")), "79.0 s after the blow was ordered", ask=True)
-        self.asks(self.r1(ends, contact(78000, "Priesta")), "watch")
+        self.asks(self.r1(ends, contact(79000, "Priesta")), "watch")
 
     def test_a_record_nobody_can_use_goes_to_a_person(self):
         """The log would name the party and shows a contact broken: nobody may pass that over."""
@@ -1322,7 +1324,7 @@ class TogetherTest(unittest.TestCase):
                 self.fails(Case(more=away(MAGE, 36.01)), contact(90000, who),
                            words=("contact with him after 90.0 s: one 36.0 yd from the tank",))
                 self.fails(Case(more=lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s > 70 else {}),
-                           contact(90000, who), words=("contact with him after 90.0 s: 1 dead",))
+                           contact(90000, who), words=("contact with him after 90.0 s: ", "1 dead"))
         self.passes(Case(more=away(MAGE, 36.01)), contact(89000))
         self.passes(Case(more=away(MAGE, 40.0, since=91)), contact(90000, "Magea"))
         self.fails(Case(more=away(TANK, 40.0, since=61)), contact(90000, "Magea"), words=("40.0 yd from the tank",))
@@ -1371,6 +1373,13 @@ class TogetherTest(unittest.TestCase):
         self.asks(case(40.0), contact(75000))
         self.passes(case(), contact(90000, "Magea"))
 
+    def test_the_thirty_seconds_begin_again_with_every_raise(self):
+        """It may leave a walk behind as the first one did."""
+        again = Case(more=lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and 70 <= s < 80 else {})
+        self.fails(again, contact(109000, "Priesta"), words=("not the tank's own pull",))
+        self.passes(again, contact(110000, "Priesta"))
+        self.passes(again, contact(109000))
+
     def test_r4_by_the_same_rule(self):
         once = dict(name="R4", rec=record(regroups=[dict(t=100, entry=39665, name="Rom'ogg Bonecrusher")]))
         case, line = RegroupTest().case, regrouped(39500)
@@ -1381,7 +1390,7 @@ class TogetherTest(unittest.TestCase):
         self.fails(case(away(MAGE, 40.0, at=ENTRANCE)), line, contact(200000), came(200000, "rest"),
                    words=("point 6: one 40.0 yd",), **once)
         for who in ("Tanka", "Magea"):
-            self.fails(case(), line, contact(98000, who), words=("point 5",), **once)
+            self.fails(case(), line, contact(98000, who), came(98000), came(200000), words=("point 5",), **once)
 
     def test_the_reader_sees_every_contact(self):
         got = self.passes(Case(more=away(MAGE, 12.0)), rescue(3000), contact(80000), contact(82000, "Magea"),

@@ -411,6 +411,14 @@ class RunTest(SessionTest):
         self.assertEqual((report["ok"], report.get("raised")), (True, ["R1"]), report)
         self.assertIn("  a raise from outside in R1", patrolrez_run.text(report))
 
+    def test_only_a_pass_counts_as_a_raise(self):
+        """A world that went down behind a good raise leaves no data."""
+        case = lines_of.Case()
+        got = lines_of.judge("R1", case.lines, (), lines_of.record(), world_gone=True)
+        self.assertEqual((got.verdict, got.crashed, got.raised), ("no data", True, True))
+        for verdict, wanted in ((got.verdict, []), ("fail", []), ("pass", ["R1"])):
+            self.assertEqual(patrolrez_run._raised([dict(case="R1", verdict=verdict, raised=got.raised)]), wanted)
+
     def test_a_raise_on_other_rows_does_not_count(self):
         """As its pass doesn't."""
         self.scenarios(only=("R1",))
@@ -1511,7 +1519,7 @@ class CliTest(unittest.TestCase):
         args = parser.parse_args(["realm", "--layout", "L", "patrolrez", "--only", "R4", "--go-on", "read"])
         for ok, code in ((True, 0), (False, 1)):
             report = dict(out="o", source={}, go_on="read", attempts=[], earlier=[], cases={}, not_run=[],
-                          self_res_used=0, read_backs=[], paused=None, ok=ok)
+                          raised=[], self_res_used=0, read_backs=[], paused=None, ok=ok)
             with patch.object(cli, "load", return_value="layout"), \
                     patch.object(patrolrez_run, "run", return_value=report) as run, \
                     contextlib.redirect_stdout(io.StringIO()) as printed:
