@@ -372,6 +372,9 @@ class StrandTest(unittest.TestCase):
     def test_another_build_s_run_or_one_nobody_can_read_is_no_pass(self):
         other = dict(self.FULL, source=dict(revisions=dict(source="c" * 40), worldserver_sha256="b" * 64))
         self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, other))
+        # A new build's first full run after the old one's last is no pair.
+        self.assertTrue(self.strand(other, self.PROBE, self.SMALL, self.FULL))
+        self.assertEqual(self.strand(other, self.PROBE, self.SMALL, self.FULL, self.FULL), [])
         self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, self.FULL, "{"))
 
 

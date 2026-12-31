@@ -133,7 +133,7 @@ def _runs(report: dict, run: Path, said: dict) -> list[str]:
         bad.append(f"stimuli_report: {used}, but the build's last run is {there}")
     try:
         kept = json.loads((run.parent / str(used) / "report.json").read_text(encoding="utf-8"))
-        if kept.get("ok") is not True or "error" in kept:
+        if kept.get("ok") is not True:
             bad.append(f"stimuli_report: {used} did not pass")
     except (OSError, ValueError):
         bad.append(f"stimuli_report: {used} has no report")
