@@ -209,8 +209,64 @@ def killed(record) -> frozenset[int]:
 
 
 def named(record) -> frozenset[int]:
-    """The mobs that the record names, or Malformed if one of its lists can't be read."""
-    return frozenset(_mobs(record, True))
+    """The mobs that the record names, or Malformed if one of its lists can't be read or if it tells of somebody without
+    saying whom (review of #884, I3): a kill without an entry that is no objective's, a wipe or a death on a boss
+    without his, or more kills and objectives than it lists. dungeon-clear counts no more than its rows, and says of
+    every wipe and death whether it was on a boss."""
+    names = frozenset(_mobs(record, True))
+    ends = [(record["wipeOpponentEntry"], record.get("wipeOnBoss")),
+            *((row["opponentEntry"], row.get("onBoss")) for row in record["deaths"])]
+    if any(not entry and on_boss is not False for entry, on_boss in ends):
+        raise Malformed("its record tells of a wipe or a death on a boss, and not on whom")
+    if any(not row["entry"] and row.get("via") != "anchor" for row in record["bossTimeline"]):
+        raise Malformed("its record tells of a kill, and not whose")
+    if not whole(count := record.get("bossesKilled")) or count > len(record["bossTimeline"]):
+        raise Malformed("its record counts more kills than it lists")
+    return names
+
+
+def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -> str | None:
+    """Why a run without the boss's kill isn't said to have ended before it by its lines and by dungeon-clear's record,
+    or None (PM, 2026-12-30). Its mech line, which says whom it killed, can't be read, a pull of his has no end in its
+    lines, or one tells of a boss behind him; or the record can't be read or is no failure, names his kill or that of
+    one behind him, names one of them while no line shows a pull of his (`pulled`), or lists more kills than the lines
+    show, whoever they were. Its bossesKilled says nothing of him, for it may count objectives."""
+    if "mech" in p.bad:
+        return p.bad["mech"]
+    if boss in p.unended:
+        return f"no line tells the end of {boss}'s pull"
+    if on := next((b for b in behind if b in p.done or b in pulled or b in p.told), None):
+        return f"{boss} has no kill, but the run got to {on}"
+    record = p.run.record
+    if "record" in p.bad or not isinstance(record, dict):
+        return p.bad.get("record", "record: missing")
+    try:
+        names = named(record)
+    except Malformed as why:
+        return str(why)
+    if not failed(record):
+        return "its record is a success or has no result"
+    kills = killed(record)
+    for one in (boss, *behind):
+        mobs = {entry for entry, name in met.items() if name == one}
+        if mobs & kills or mobs & names and one not in pulled:
+            return f"dungeon-clear's record names {one}"
+    if (listed := sum(1 for row in record["bossTimeline"] if row["entry"])) > len(p.done):
+        return f"dungeon-clear's record lists {listed} kills, the lines show {len(p.done)}"
+    return None
+
+
+def both_say(bars: list[Gate], runs: list, leaves: dict[str, tuple[str, ...]], why) -> list[Gate]:
+    """Set A's bars, each pass of one on a boss's fight taken back that leaves a run out which its lines and
+    dungeon-clear's record don't both show to have ended before his kill (rule E; PM, 2026-12-30, for every boss).
+    `leaves` has the bosses of each such bar, and why(p, boss) what is missing in a run without his kill, or None."""
+    out = []
+    for bar in bars:
+        gone = [(i, next(filter(None, (why(p, b) for b in leaves.get(bar.name, ()) if b not in p.done)), None))
+                for i, p in enumerate(runs, 1)] if bar.verdict == "pass" else []
+        lost = [f"run {i} may not be left out: {reason}" for i, reason in gone if reason]
+        out.append(Gate(bar.name, "no data", "; ".join([bar.detail, *lost])) if lost else bar)
+    return out
 
 
 def got_no_further(run: Run, mobs, most: int) -> None:
@@ -249,7 +305,7 @@ def no_more(p, dungeon: str, early: re.Pattern, mobs) -> None:
     the line names), if it names one of `mobs`, or if one of them can't be read (PM, 2026-12-30)."""
     if p.torn:
         raise Malformed(TORN)
-    tag = re.compile(rf"(?:dojo_|(?<![a-zA-Z])){dungeon}_\w|{_start(dungeon)}\w")
+    tag = re.compile(rf"(?:dojo_|(?<![a-zA-Z])){dungeon}_|{_start(dungeon)}\w")
     for line in p.run.lines:
         if tag.search(line):
             own = early.fullmatch(line) if len(tag.findall(line)) == 1 else None
@@ -263,7 +319,6 @@ def leave_out_early(runs: list, first: str, early, parse) -> list:
     the same conditions (PM, 2026-12-25). Those over the whole run read it as it is, and in G2 it is a non-clear.
     early(p) raises Malformed for a run that doesn't prove it. At most one is read so, for nine of the ten have to have
     reached him, as their lines show with the end of each pull: else each stays unread for want of one."""
-    shows = lambda p: first in p.engaged | p.wiped | set(p.done) and first not in p.unended  # noqa: E731
     alone = []
     for i, p in enumerate(runs):
         if not p.no_encounter:
@@ -275,15 +330,21 @@ def leave_out_early(runs: list, first: str, early, parse) -> list:
             alone.append(i)
         except Malformed as e:
             p.bad["encounter"] += f" ({e})"
-    if len(alone) > 1:
-        why = f"{len(alone)} runs ended before the first boss, at most 1 is left out"
-    elif blank := [i for i, p in enumerate(runs, 1) if i - 1 not in alone and not shows(p)]:
-        why = f"the lines of run {blank[0]} don't show {first} and the end of each pull"
-    else:
+    why = too_few(runs, first, alone, lambda p: first in p.engaged | p.wiped | set(p.done))
+    if not why:
         return [parse(p, True) if i in alone else p for i, p in enumerate(runs)]
     for i in alone:
         runs[i].bad["encounter"] += f" ({why})"
     return runs
+
+
+def too_few(runs: list, first: str, alone: list[int], shows) -> str:
+    """Why the runs `alone`, which ended before the first boss, may not be left out: at most one is, and each of the
+    others' lines have to show him (`shows`) and the end of each pull. "" if nothing is missing."""
+    if len(alone) > 1:
+        return f"{len(alone)} runs ended before the first boss, at most 1 is left out"
+    blank = [i for i, p in enumerate(runs) if i not in alone and not (shows(p) and first not in p.unended)]
+    return f"the lines of run {blank[0] + 1} don't show {first} and the end of each pull" if alone and blank else ""
 
 
 def problem(runs: list, size: int, kinds: tuple[str, ...]) -> str | None:
@@ -589,13 +650,13 @@ TORN = "a line of its log can't be read"
 def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) -> bool:
     """Whether a run has a line that may have told how far it got and can't be read. `holds` has the names of the lines
     that tell so, each with the fields that say it and the one right behind them, without which the line was cut there.
-    Such a line has other text glued to its front, inside its name or right behind it, lacks its head or one of these
-    fields, or has something in one that never stands there, as a boss that the dungeon doesn't know. A boss whose name
-    no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run out (PM,
-    2026-12-30)."""
+    Such a line has other text glued to its front, inside its name or right behind it, lacks its head, its name behind
+    it or one of these fields, or has something in one that never stands there, as a boss that the dungeon doesn't know.
+    A boss whose name no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run
+    out (PM, 2026-12-30)."""
     can = {**CAN_HOLD, "boss": "|".join((*bosses, "none")), "from": rf"\d+|{dungeon}-(?:{'|'.join(bosses)})"}
     own = re.compile(rf"(?:dojo_)?(?:{'|'.join({name.removeprefix('dojo_') for name in holds})})(?!\w)")
-    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|"  # inside its name, where no field stands yet
+    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|{_start(dungeon)}\s|"  # inside its name, or without it
                      rf"{_start(dungeon)}[a-z0-9_]*[^a-z0-9_\s]")  # or where other text follows
     him = re.compile(rf"\bboss=(?:{'|'.join(bosses)})\b")
     ours = re.compile(rf"{_start(dungeon)}\w+ .*\bboss=")

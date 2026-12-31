@@ -7,6 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates, stonecore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -591,13 +592,22 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
 CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner has it (runs.py): no line at all
 
 
-def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
+def set_run(killed=None, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
+    """Every run has the five members' XP lines at its end; the fewer bosses it killed, the fewer kills paid."""
+    paid = 6 + 25 * len(set(BOSSES) - set(log_kw.get("skip", ())))
+    log_kw.setdefault("xp", [xp_line(m, level=level, paying_kills=paid) for m in range(1, 6)])
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "opponentEntry": 0} for _ in range(deaths)], "dungeon": "stonecore"}
+        **dc_way.ended("stonecore", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "stonecore"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(**log_kw), manual=manual,
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
+
+
+def ended(boss):
+    """A run that ended before this boss's kill. Before the first one it has a wipe on him: without any encounter line
+    it would be unread."""
+    return dict(skip=BOSSES[BOSSES.index(boss):], wipes=BOSSES[:1] if boss == BOSSES[0] else ())
 
 
 def set_a(replace=None, **kw):
@@ -829,8 +839,8 @@ class MechanicsTest(unittest.TestCase):
                 self.assertIn("run 1", gate.detail)
 
     def test_a_run_without_the_kill_counts_against_its_row(self):
-        self.assertEqual(g7(every_index(dict(skip=("ozruk",)), (0, 1))).verdict, "pass")
-        self.assertEqual(g7(every_index(dict(skip=("ozruk",)), (0, 1, 2))).verdict, "fail")
+        self.assertEqual(g7(every_index(ended("ozruk"), (0, 1))).verdict, "pass")
+        self.assertEqual(g7(every_index(ended("ozruk"), (0, 1, 2))).verdict, "fail")
 
     def test_a_known_fail_beats_an_unread_run(self):
         runs = {**every_index(dict(mech={"ozr_shatter_hits": 2}), (0, 1, 2)), 3: dict(mech=False)}
@@ -1167,7 +1177,7 @@ class SummonsGoneTest(unittest.TestCase):
     def test_a_run_without_the_kill_needs_no_floor(self):
         for boss in self.FLOORS:
             with self.subTest(boss=boss):
-                self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(skip=(boss,))})), "pass")
+                self.assertEqual(verdict_of("C5", a=set_a(replace={0: ended(boss)})), "pass")
 
 
 class FlatAmountsTest(unittest.TestCase):
@@ -1349,10 +1359,13 @@ class LateFightFloorTest(unittest.TestCase):
             ("C9", "azil", dict(mech={"azil_evades": 1})), ("C10", "azil", dict(mech={"azil_p3_melee_hits": 0})))
 
     def test_nine_kills_that_meet_the_bar_pass(self):
-        """The tenth run's mask says that he was never killed: it has no kill to read, even if it went on past him."""
+        """The tenth run's lines and record say that it ended before his kill. One that went on past him lost his
+        lines, whatever its mask says (PM, 2026-12-30)."""
         for name, boss, _ in self.BARS:
             with self.subTest(name=name, boss=boss):
-                self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), "pass")
+                self.assertEqual(verdict_of(name, a=set_a(replace={4: ended(boss)})), "pass")
+                on = "pass" if boss == BOSSES[-1] else "no data"
+                self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), on)
 
     def test_eight_kills_read_no_data_and_the_verdict_says_how_many(self):
         for name, boss, _ in self.BARS:
@@ -1590,8 +1603,15 @@ class FloorsTest(unittest.TestCase):
                     self.assertIn(f"5: no done mask tells whether {boss} was killed", gate.detail)
                     broken = dict(loot={"corborus": ""}) if name == "C8" else LateFightFloorTest.NO_WALLS
                     self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, mech), 9: broken})), "fail")
-            whole = {"done_mask": denies, **none}
-            self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, whole)})), "pass")
+            # A whole mask that denies him is believed, but not against the lines of a boss behind him.
+            doors = () if boss == "slabhide" else None  # the walls are hers
+            log = [x for x in run_lines(mech={"done_mask": denies, **none}, doors=doors, hits=())
+                   if f"boss={boss}" not in x]
+            whole = {"log": log, "record": set_run(skip=(boss,)).record}
+            gate = judged(a=set_a(replace={4: whole}))[name]
+            self.assertEqual(gate.verdict, "pass" if boss == "azil" else "no data", gate.detail)
+            if boss == "slabhide":
+                self.assertIn("run 5 may not be left out: slabhide has no kill, but the run got to ozruk", gate.detail)
 
     def test_a_wipe_line_and_the_fight_line_s_wipe_have_to_agree(self):
         """Her wipe is the run's last pull, so no later engage stands inside an open one."""
@@ -1655,8 +1675,8 @@ class KillFieldsNaTest(unittest.TestCase):
         self.assertEqual([name for name, _ in stonecore.RUN_FIELDS], list(RUN_FIELDS))
 
     def test_a_run_without_a_boss_s_kill_reads_its_fields_na(self):
-        self.assertEqual(verdict_of("C10", a=set_a(replace={0: dict(skip=("azil",))})), "pass")
-        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(skip=("slabhide",))})), "pass")
+        self.assertEqual(verdict_of("C10", a=set_a(replace={0: ended("azil")})), "pass")
+        self.assertEqual(verdict_of("C3", a=set_a(replace={0: ended("slabhide")})), "pass")
 
     def test_na_in_a_killed_boss_s_field_is_malformed_and_named(self):
         for boss, fields in KILL_FIELDS.items():
