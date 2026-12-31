@@ -3192,9 +3192,13 @@ command returns 0 when nothing asked for is left and nothing went wrong.
 
 ### The Blackrock Caverns rounds
 
-`realm --layout <layout> brc-rounds` plays the registered rounds on a new build, before its sets (PM, 2026-12-25). It is
-no gate either. It runs behind the diagnosis' checks and reads a try by the diagnosis' rules (above). Which seeds run and
-when a round is over stand in one table (`ROUNDS` in `realm/brc_rounds.py`), so neither can be typed:
+`realm --layout <layout> brc-rounds --plan <plan>` plays the registered rounds on a new build, before its sets (PM,
+2026-12-25). It is no gate either. It runs behind the diagnosis' checks and reads a try by the diagnosis' rules (above).
+Which seeds run and when a round is over stand in one table (`PLANS` in `realm/brc_rounds.py`), so neither can be typed.
+Only the plan's name is, and every new start needs it, so that no old plan starts by itself. A resume takes it from the
+folder (`plan` in its `state.json`; one without it is `r4`), and another one typed with it is refused.
+
+`r4`, for the first build:
 
 | Round | Start | Seeds | Ends after | Answer |
 |---|---|---|---|---|
@@ -3204,15 +3208,31 @@ when a round is over stand in one table (`ROUNDS` in `realm/brc_rounds.py`), so 
 | `beauty` | `brc-beauty` | 42-46 | three wins or three losses | which of the two |
 | `full` | the entrance, to the end | 47 | one run | none |
 
-The report's first line says whether the sets may start. "Yes" needs every round played, 8 wins at Rom'ogg, three each at
-Corla and Beauty, no early stop, no try that waits for a person, no server that went down or hung under a try, and a full
-run that cleared the dungeon as a set counts it, so within 2700 s, though the runner lets it go on for an hour. "No"
-names everything that is missing (PM, 2026-12-30):
+`r5`, for the next build, after two repairs (PM, 2026-12-31). No answer of `r4` carries over to it:
+
+| Round | Start | Seeds | Ends after | Answer |
+|---|---|---|---|---|
+| `romogg-again` | the entrance, to Rom'ogg's first pull | 48-52 | all five | 4 or 5 wins: the sets may start; 3: the next round; 2 or fewer: stop, to the PM |
+| `romogg-more` | the same | 53-57 | all five | 8 wins or more of the ten: the sets may start; else to the PM |
+| `corla-again` | `brc-corla` | 77-81 | three wins or three losses | which of the two |
+| `beauty-again` | `brc-beauty` | 72-76 | three wins or three losses | which of the two |
+| `full-again` | the entrance, to the end | 58 | one run | none |
+
+`romogg-more` plays only where the five before it are settled at exactly 3 wins. Then all five have to be won. With any
+other number, or a try among them that is open, disturbed or not played, it is "not needed", never "not played to the
+end", and the report says why. The rulings count as they are when the folder is read: one that turns 4 wins into 3 makes
+the round due after all, and `--resume` plays it. If the round has run and a later ruling takes its reason away, the
+first line says "no" and leaves it to the PM. Else a changed ruling could lift what the round showed.
+
+The report's first line says whether the sets may start, for the folder's own plan. "Yes" needs every round of it played
+that is due, the wins that its table asks for, no early stop, no try that waits for a person, no server that went down or
+hung under a try, and a full run that cleared the dungeon as a set counts it, so within 2700 s, though the runner lets it
+go on for an hour. "No" names everything that is missing (PM, 2026-12-30):
 
 - a try that waits for a ruling, in Rom'ogg's readings too;
 - a crash or a hang under a try goes to the PM, also after the try was ruled or its boss has won his round;
 - a full run that is lost or has no usable result goes to the PM, wherever it was lost: Karsh and Obsidius have no round
-  of their own, so without a clear nobody has seen them on this build.
+  of their own in either plan, so without a clear nobody has seen them on the build.
 
 The readers skip a line that is glued to other text as if it had never been written, and one that was cut off may lack a
 count. So a try with such a line in its run waits for a person, won or lost, and a full run with one has no usable result.
@@ -3258,9 +3278,10 @@ that ended or hung under no try.
   by itself, and no ruling changes it. A script's error in it, or anything else to look at, is named in the first line
   and doesn't keep the sets from starting.
 
-`--only <round>` plays only the rounds named. The answer needs all of them in one folder, so the rest is played by a
-resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and `rounds-report.json`; its
-name and kind are neither the sets' nor a stimulus's, so `realm sets` never takes the full run for one of its own.
+`--only <round>` plays only the rounds named, all of the one plan. The answer needs all of them in one folder, so the
+rest is played by a resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and
+`rounds-report.json`; its name and kind are neither the sets' nor a stimulus's, so `realm sets` never takes the full run
+for one of its own.
 
 ### Build with the harness
 
