@@ -190,7 +190,7 @@ class ReportTest(ReportCase):
     def test_the_stimulus_run_that_decided_may_hold_no_held_attempt_at_all(self):
         self.hold(STIM, STIM)
         self.report["voids"] = [dict(plan=STIM, set=None, seed=None, void="game")]
-        self.refused(STIM)
+        self.refused(f"the guard held {STIM}")
 
     def test_every_end_of_a_world_needs_its_reason(self):
         end = dict(session="s1", when="under A seed 17", log="x")
