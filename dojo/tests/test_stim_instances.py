@@ -3,6 +3,8 @@ stimulus made, without which its own gates have no data, and the lines that show
 
 import inspect
 import json
+import shutil
+import tempfile
 import unittest
 from collections import Counter
 from dataclasses import replace
@@ -108,6 +110,15 @@ class EndLinesTest(unittest.TestCase):
         got = judged("tjs", {**pulls_of("tjs"), "quickkill": moved})
         self.assertEqual(verdicts(got), verdicts(judged("tjs")) | {"G9": "no data"})
         self.assertIn("sha's pull has no end line", got["G9"].detail)
+
+    def test_the_instance_with_the_most_pulls_is_matched_first(self):
+        """Liu's own quick kill lost his end. The Sha's, which kills him on the way, still has both of its own."""
+        pulls = pulls_of("tjs")
+        liu = next(line for line in pulls["quickkill"] if " boss=liu " in line)
+        gate = judged("tjs", {**pulls, "quickkill": [x for x in pulls["quickkill"] if x != liu]})["G9"]
+        self.assertEqual(gate.verdict, "no data")
+        self.assertTrue(gate.detail.endswith("; quickkill: liu's pull has no end line"), gate.detail)
+        self.assertNotIn("sha's pull", gate.detail)
 
     def test_a_pull_that_no_table_names_takes_nothing_away(self):
         for key, boss in (("brc", "karsh"), ("tott", "ulthok"), ("tjs", "sha")):
@@ -290,13 +301,21 @@ class RunnerTest(RunHarness):
                 self.doCleanups()
 
     def test_an_instance_that_two_stimuli_of_a_boot_name_is_nobody_s(self):
-        self.facts = {"quickkill karsh": {"instance": 3}, "restart-prep": {"instance": INSTANCE}}
-        self.native.facts = self.facts
-        report = self.play()
-        self.assertEqual(self.bars(report), {"G8": "pass", "G9": "no data", "C8": "pass"})
-        read = self.read(report)
-        self.assertEqual([name for name, said in read.items() if said and "unread" in said],
-                         ["quickkill-corla", "quickkill-karsh"])
+        """Whether the log has two spans of it, or one with the pulls of both."""
+        one = whole("brc", 3, "corla", "karsh")
+        for how in ("two spans", "one span"):
+            with self.subTest(how):
+                self.setUp()
+                self.native.facts = {"quickkill karsh": {"instance": 3}, "restart-prep": {"instance": INSTANCE}}
+                if how == "one span":
+                    self.edit = lambda session, lines: lines if session != "before-restart" else [
+                        *(x for x in lines if "instance=3 " not in f"{x} "), *one]
+                report = self.play()
+                self.assertEqual(self.bars(report), {"G8": "pass", "G9": "no data", "C8": "pass"})
+                read = self.read(report)
+                self.assertEqual([name for name, said in read.items() if said and "unread" in said],
+                                 ["quickkill-corla", "quickkill-karsh"])
+                self.doCleanups()
 
     def test_a_stimulus_without_its_instance_is_not_read(self):
         for facts in ({}, {"instance": None}, {"instance": 0}, {"instance": -1}, {"instance": True}, {"instance": "7"},
@@ -340,6 +359,45 @@ class RunnerTest(RunHarness):
         report = self.play(**({"instance": None} if hasattr(brc_stim.DUNGEON, "instance") else {}))
         self.assertNotIn("instances", report)
         self.assertEqual(self.bars(report), dict.fromkeys(("G8", "G9", "C8"), "no data"))
+
+
+class KeptTest(unittest.TestCase):
+    """What stim.read_instances keeps of a boot's log."""
+
+    def read(self, lines, own=None, **case):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "boot").mkdir()
+        (folder / "boot" / "Server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cases = [dict(name="wipe", token="t", observation=dict(facts=dict(instance=1)), **case)]
+        return stim.read_instances(folder, [("boot", 0)], cases, own or brc.INSTANCE)
+
+    def test_a_void_or_refused_stimulus_has_nothing(self):
+        lines = whole("brc", 1, "obsidius", "obsidius")
+        self.assertEqual([*self.read(lines)], ["t"])
+        for case in (dict(void="its span is broken"), dict(refused="busy")):
+            with self.subTest(case):
+                self.assertEqual(self.read(lines, **case), {})
+
+    def test_without_an_end_line_of_its_own_only_the_first_is_kept(self):
+        lines = whole("brc", 1, "obsidius", "obsidius")
+        self.assertEqual(self.read(lines, replace(brc.INSTANCE, end=""))["t"]["pulls"], lines[:1])
+
+    def test_a_line_that_shows_nothing_more_than_those_before_it_is_not_kept(self):
+        def mech(**counts):
+            return self.mech_line(**{**dict.fromkeys(brc.COUNTERS, 0), **counts})
+        for shown, kept in (((dict(skull_hits=2), dict(skull_hits=2)), 1), ((dict(skull_hits=2), dict(skull_hits=1)), 1),
+                            ((dict(skull_hits=1), dict(skull_hits=2)), 2),
+                            ((dict(skull_hits=2), dict(skull_hits=1, stall_samples=1)), 2)):
+            with self.subTest(shown=shown):
+                own = replace(brc.INSTANCE, tags=("dojo_brc_pool", "dojo_brc_last"))
+                lines = [mech(**counts) for counts in shown]
+                read = self.read([OPENS["brc"].format(1), *lines, "dojo_brc_last instance=1"], own)["t"]
+                self.assertEqual(read["shows"], lines[:kept])
+
+    @staticmethod
+    def mech_line(**counts):
+        return brc_runs.mech_line({**brc_runs.GOOD_MECH, **counts}).replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")
 
 
 class ProofTest(unittest.TestCase):
@@ -426,8 +484,28 @@ class ProofTest(unittest.TestCase):
         for spell, boss in tjs.HIT_SPELLS.items():
             for band in tjs_runs.HitShownTest.BANDS:
                 with self.subTest(spell=spell, band=band):
+                    proof = boss == "mari" and band == "dry"
                     self.assertEqual(self.judge("tjs", sides, [hit(spell, band)])["C6"].verdict,
-                                     "pass" if boss == "mari" and band == "dry" else "no data")
+                                     "pass" if proof else "no data")
+                    self.assertEqual("dry floor in Mari's room" in tjs.INSTANCE.shows(hit(spell, band)), proof)
+
+    def test_the_tank_s_own_sand_blast_or_slam_proves_nothing(self):
+        """Their counts leave the tank's hits out, so his own don't show that they rise."""
+        for spell, count in sc_runs.FloorsTest.SPELLS.items():
+            sides = {k: v for k, v in sc_runs.FloorsTest().zero(count).items() if k != "stimuli"}
+            hit, proof = sc_runs.hit(spell, "tank"), spell not in stonecore.NON_TANKS
+            with self.subTest(spell=spell):
+                self.assertEqual(self.judge("sc", sides, [hit])["G7"].verdict, "pass" if proof else "no data")
+                self.assertEqual(bool(stonecore.INSTANCE.shows(hit)), proof)
+
+    def test_azil_s_evade_is_named_and_c9_still_asks_for_s9_itself(self):
+        line = self.mech(sc_runs, "sc", sc_runs.MECH, azil_evades=1)
+        self.assertEqual(stonecore.INSTANCE.shows(line).get("azil_evades"), 1)
+        sides = {k: v for k, v in sc_runs.FloorsTest().zero("azil_evades").items() if k != "stimuli"}
+        stimuli = sc_runs.clean() | {"azil-evade": []}
+        bars = {g.name: g for g in stonecore.judge(*sides.values(), stimuli, sc_runs.BOOT, sc_runs.IDS, sc_runs.COUNTS,
+                                                   sc_runs.INSTALLED, named=[line])}
+        self.assertEqual(bars["C9"].verdict, "no data", bars["C9"].detail)
 
     def test_a_proof_never_hides_a_fail(self):
         for key, bad in (("tott", dict(geyser_hits=1)), ("sc", dict(ozr_shatter_hits=1)), ("brc", dict(skull_hits=1))):

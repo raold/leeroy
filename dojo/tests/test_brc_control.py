@@ -863,6 +863,17 @@ class ShownByTest(Played):
         self.assertRegex(bars["G7"]["detail"], "(?s)skull_hits never.*zealots_evolved never.*mind_controlled never")
         self.assertFalse({name for said in report.get("shown_by", []) for name in said["counters"]} & {*self.RISEN})
 
+    def test_the_report_names_the_line_that_shows_the_most(self):
+        def change(report):
+            for token, hits in (("brc-1", 2), ("brc-3", 5), ("brc-4", 5), ("brc-5", 1)):
+                line = judged.mech_line(dict(skull_hits=hits))
+                report["instances"][token]["shows"] = [line.replace("_mech ", f"_mech instance={token[4:]} ")]
+        out = self.sets_folder()
+        self.stimuli(change=change)
+        said, = self.judge(out)[0]["shown_by"]
+        self.assertEqual((said["counters"]["skull_hits"]["value"], said["counters"]["skull_hits"]["by"]),
+                         (5, "stimulus quickkill-corla, dojo_brc_mech instance=3"))
+
     def test_a_stimulus_that_is_void_or_was_refused_shows_nothing(self):
         for key in ("void", "refused"):
             with self.case(key):
