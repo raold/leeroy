@@ -671,7 +671,8 @@ class ThroneEarlyTest(EarlyCase, unittest.TestCase):
              "dojo_tott_trash instance=7 event=x entry=40577 spawn=5401133 ms=61000",
              "dojo_tott_trash instance=7 event=join entry=40577", "x hp=9tott_progress from=0 to=1", "dojo_")
     LATER_LINES = ("dojo_tott_hall instance=7 pull=1 alive=0 dead=10 absent=0 living=",
-                   "dojo_tott_fight boss=ghursha pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00", "tott_sentry dead=1")
+                   "dojo_tott_fight boss=ghursha pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00",
+                   "tott_sentry dead=1")
     # The four recorded set runs that ended in Naz'jar's gauntlet (sets of 2026-12-22 and 12-23): their timelines, the
     # mobs of their pulls and their samples of door 1. Their build's mech line lacked the counts added since.
     RECORDED = (((134, 298), (39616, 40577), 410), ((79, 429), (39616, 40577), 563),

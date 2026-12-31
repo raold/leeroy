@@ -314,7 +314,7 @@ class RulesTest(unittest.TestCase):
         later = dataclasses.make_dataclass("Try", [("odd", str, None)], bases=(Try,))
         values = {field.name: ["x"] if field.default is dataclasses.MISSING else True if field.default is False else "x"
                   for field in dataclasses.fields(later)
-                  if field.name not in ("seed", "pull", "named", "doubt", "ruling", "shown")}
+                  if field.name not in ("seed", "pull", "named", "doubt", "spoiled", "ruling", "shown")}
         self.assertLessEqual({*FINDINGS, "cut", "entrance_stage", "odd"}, set(values))
         with patch.object(brc_diag, "Try", later):
             for pull in ("kill", "lost"):
@@ -1622,6 +1622,13 @@ class FollowTest(unittest.TestCase):
                     self.assertEqual(brc_diag._of_his_pulls([other + line, "dojo_brc_end boss=karsh"], boss),
                                      [other + line])
 
+    def test_an_end_line_glued_to_another_leaves_corla_s_pull_without_a_result(self):
+        for number, pull in (("pull=2 ", 2), ("", None)):
+            with self.subTest(pull=pull):
+                line = f"x hp=9dojo_brc_end instance=77 {number}boss=corla result=wipe ms=40000"
+                self.assertEqual([(f["pull"], f["result"], f["ms"]) for f in brc_diag.beams([line])["fights"]],
+                                 [(1, None, None), (pull, None, None)])
+
     def test_a_result_that_is_none_is_a_no_also_in_a_line_that_cannot_be_read(self):
         for line in (made(TELEPORTED, ms="x"), LATE + " ms=1", DIED.replace(" past=0", "")):
             with self.subTest(line=line):
@@ -2894,6 +2901,25 @@ class SessionTest(unittest.TestCase):
         self.realm.plays, self.realm.refuse = {}, {("brc-karsh", 4): 1}
         report = self.diag(resume=out, only=("karsh",), reason="second")
         self.assertEqual((report.get("error"), [s for _, s in self.ran()]), (None, [1, 2, 2, 3, 4, 4, 5]))
+
+    def test_a_crash_before_the_launch_counts_also_for_a_runner_killed_right_after(self):
+        self.realm.plays = {("brc-karsh", 2): "early"}
+        kept = {}
+
+        def sleep(seconds, after=self.clock.sleep):
+            after(seconds)
+            if not self.running and seconds == sets.GUARD_WAIT_S:
+                [out] = (self.root / "data/runs").iterdir()
+                kept[out] = (out / "state.json").read_bytes()
+                raise Killed
+        with patch.object(self.clock, "sleep", sleep), self.assertRaises(Killed):
+            self.diag(only=("karsh",))
+        [(out, state)] = kept.items()
+        (out / "state.json").write_bytes(state)  # a real kill leaves no time to write more
+        self.realm.plays, self.realm.refuse = {}, {("brc-karsh", 2): 1}
+        report = self.diag(resume=out, only=("karsh",), reason="read its log")
+        self.assertIn("2 plans in a row never launched", report.get("error") or "")
+        self.assertEqual([s for _, s in self.ran()], [1, 2, 2])
 
     def test_a_crash_before_the_launch_is_the_second_plan_in_a_row(self):
         self.realm.plays, self.realm.refuse = {("brc-karsh", 2): "early"}, {("brc-karsh", 2): 1}
