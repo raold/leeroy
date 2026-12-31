@@ -73,6 +73,12 @@ SMALL = dict(size=7, matches=1, negative=True, ab_baseline=False, probe=False, s
 FULL = dict(SMALL, size=15, matches=3, ab_baseline=True)
 
 
+def case(name, plumbing=(), behavior=()):
+    """A match of Strand's test as its runner reports it."""
+    return dict(name=name, ok=not plumbing and not behavior, plumbing_problems=list(plumbing),
+                behavior_problems=list(behavior))
+
+
 class ReportCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -157,6 +163,14 @@ class ReportTest(ReportCase):
         shutil.rmtree(self.strand)
         strand(self.strand, PROBE, SMALL, FULL, FULL)  # on a commit that nobody knows
         self.refused("strand: " + "a" * 8)
+
+    def test_strand_ran_with_the_core_of_the_judged_build(self):
+        self.source["revisions"]["core"] = "9" * 40
+        for path in self.runs.glob("*/report.json"):
+            path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), source=self.source)),
+                            encoding="utf-8")
+            date(path)
+        self.refused("strand: its core 11111111 is not the judged build's, 99999999")
 
     def test_the_report_has_to_be_the_one_the_pm_read(self):
         self.refused("sha256", digest="0" * 64)
@@ -538,14 +552,76 @@ class StrandTest(unittest.TestCase):
     def test_a_run_that_broke_off_after_the_bots_failed_is_a_failed_run(self):
         """A signed line calls the error plumbing, not the match that was lost before it."""
         proof = self.world("033000")
-        lost = dict(self.BROKE, cases=[dict(name="sa-normal-1", behavior_problems=["no demolisher destroyed"])])
+        lost = dict(self.BROKE, cases=[case("sa-normal-1", behavior=["no demolisher destroyed"])])
         self.assertTrue(self.strand(PROBE, SMALL, FULL, lost, FULL, signed=[self.sign(3, proof)]))
         self.assertEqual(self.strand(PROBE, SMALL, FULL, lost, FULL, FULL, signed=[self.sign(3, proof)]), [])
         self.assertTrue(self.strand(PROBE, SMALL, FULL, lost, FULL, FULL))
 
     def test_a_report_that_passed_with_a_lost_match_is_no_pass(self):
-        lost = dict(FULL, cases=[dict(name="sa-normal-2", behavior_problems=["no winner"])])
+        lost = dict(FULL, cases=[case("sa-normal-2", behavior=["no winner"])])
         self.assertTrue(self.strand(PROBE, SMALL, FULL, lost))
+
+    def test_a_run_with_a_match_nobody_can_judge_needs_a_signed_line_too(self):
+        """The registered counting: a plumbing fault is not a run. But only a person says so (PM, 2026-12-31)."""
+        unusable = [case("sa-normal-1"), case("sa-normal-2", plumbing=["invalid rounds"])]
+        proof = self.world("043000")
+        for run in self.WHOLE[:3]:
+            for ok in (False, True):
+                with self.subTest(run=run, ok=ok):
+                    runs = (*self.WHOLE, dict(run, ok=ok, cases=unusable))
+                    self.assertRegex(" ".join(self.strand(*runs)),
+                                     "strand: no signed line for 20261220_040000-sota-0+4 .*sa-normal-2")
+                    self.assertEqual(self.strand(*runs, signed=[self.sign(4, proof)]), [])
+        runs = (*self.WHOLE, dict(FULL, ok=False, cases=unusable))
+        self.assertTrue(self.strand(*runs[:3], runs[4], signed=[self.sign(3, self.world("033000"))]))  # it is none
+        self.assertEqual(self.strand(*self.WHOLE, dict(runs[4], source=self.OTHER)), [])
+        self.assertTrue(self.strand(*runs, signed=[self.sign(4, self.world("044000", "a crash's last line"))]))
+
+    def test_a_lost_match_beside_one_nobody_can_judge_is_still_lost(self):
+        proof = self.world("033000")
+        runs = (PROBE, SMALL, FULL, dict(FULL, ok=False, cases=[
+            case("sa-normal-1", behavior=["no winner"]), case("sa-normal-2", plumbing=["invalid rounds"])]), FULL)
+        self.assertEqual(self.strand(*runs, signed=[self.sign(3, proof)]),
+                         ["strand: 20261220_030000-sota-00000003 did not pass"])
+        self.assertEqual(self.strand(*runs, FULL, signed=[self.sign(3, proof)]), [])
+
+    def test_another_core_than_the_judged_build_s_refuses(self):
+        """T4 of Strand's gate."""
+        core = dict(STRAND_SOURCE, revisions=dict(STRAND_SOURCE["revisions"], core="9" * 40))
+        reasons = self.strand(*(dict(run, source=core) for run in self.WHOLE))
+        self.assertEqual(len(reasons), 1)
+        self.assertRegex(reasons[0], "strand: its core 99999999 is not the judged build's, 11111111")
+
+    def test_an_unreadable_run_that_shows_another_build_can_be_signed(self):
+        """By a record in its own folder (PM, 2026-12-31). A folder that doesn't show its build is this build's."""
+        name = "20261220_040000-sota-00000004"
+        this, other = STRAND_SOURCE["revisions"], self.OTHER["revisions"]
+
+        def reasons(text, records, proof, runs=self.WHOLE):
+            """With these records in the folder of a run whose report says this, and this one named as the proof."""
+            shutil.rmtree(self.runs, ignore_errors=True)
+            strand(self.runs, *runs, text)
+            for file, said in records.items():
+                (self.runs / name / file).write_text(said, encoding="utf-8")
+            path = self.root / proof[3:] if proof.startswith("../") else self.runs / name / proof
+            self.approvals.write_text(f"strand {name} {path} {sha(path)}", encoding="utf-8")
+            bad, needs, _ = release.check_strand(self.runs, this)
+            return bad + release._signed(needs, self.approvals)[1]
+
+        def record(**revisions):
+            return json.dumps(dict(source=dict(revisions=revisions)))
+        self.assertEqual(reasons("{", {"source.json": record(**other)}, "source.json"), [])
+        self.assertEqual(reasons(record(**other), {}, "report.json"), [])  # the damaged report itself
+        for said in (record(**this), record(source="c" * 40), record(**dict(other, core=None)), record(**dict(
+                other, source="c" * 40 + "-dirty")), json.dumps(other), "{", "[]", record()):
+            with self.subTest(said=said):
+                self.assertTrue(reasons("{", {"source.json": said}, "source.json"))
+        self.assertTrue(reasons("{", {"source.json": record(**other), "case.json": record(**this)}, "source.json"))
+        (self.root / "source.json").write_text(record(**other), encoding="utf-8")
+        self.assertTrue(reasons("{", {}, "../source.json"))  # from outside the folder
+        # The judged dungeon's build is no other one either, whatever build Strand's last full run had.
+        self.assertTrue(reasons("{", {"source.json": record(**this)}, "source.json",
+                                [dict(run, source=self.OTHER) for run in self.WHOLE]))
 
     def test_another_build_s_run_is_no_pass(self):
         other = dict(FULL, source=self.OTHER)
@@ -567,7 +643,9 @@ class StrandTest(unittest.TestCase):
         damaged += [json.dumps({k: v for k, v in whole.items() if k != gone}) for gone in whole]
         damaged += [json.dumps(dict(whole, **more)) for more in (
             dict(kind="dojo-brc-sets"), dict(source={}), dict(source=dict(revisions={})), dict(cases=None),
-            dict(cases=[{}]), dict(cases=["x"]), dict(size="15"), dict(matches=None), dict(matches=True),
+            dict(cases=[{}]), dict(cases=["x"]), dict(cases=[dict(case("x"), plumbing_problems=None)]),
+            dict(cases=[dict(name="x", ok=False, behavior_problems=["x"])]), dict(size="15"), dict(matches=None),
+            dict(matches=True),
             dict(source=dict(revisions=dict(source="a" * 40 + "-dirty"))), dict(source=dict(revisions="a" * 40)))]
         damaged += [json.dumps(dict(whole, **{flag: 1})) for flag in (
             "ok", "stopped", "negative", "ab_baseline", "probe", "switch_off", "led")]
@@ -667,6 +745,13 @@ class SeriesTest(unittest.TestCase):
         """D4: Strand's build is made from main."""
         aside = self.commit({}, main=False)
         self.assertRegex(" ".join(self.reasons(aside)), "not on origin/main")
+        # Merged later, it is main's by ancestry, but no build of main was made from it.
+        git(self.repo, "reset", "-q", "--soft", self.build)
+        self.commit({"note": "x"})
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", aside)
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertRegex(" ".join(self.reasons(aside)), "not on origin/main's first-parent line")
+        self.assertEqual(self.reasons(git(self.repo, "rev-parse", "HEAD")), [])
         self.assertTrue(self.reasons("e" * 40))
         for module in (self.PLAYERBOTS, self.CLEAR):
             with self.subTest(module=module):
