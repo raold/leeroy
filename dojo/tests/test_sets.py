@@ -2156,18 +2156,19 @@ class SetsTest(unittest.TestCase):
         """Second review, minor 5 (PM, 2026-12-31): the fails that can be read count, and what can't be read may be one,
         so a person has to look, as for a line nobody could judge."""
         fail = dict(name="G8", verdict="fail", detail="door")
+        said = "nobody could judge: .*-brc-stim-own .no cleared.json.: a gate of its own judge that can't be read: "
         for bad in (dict(name="G9"), dict(name="G9", verdict="maybe"), dict(verdict="fail", detail="x"),
                     dict(name=9, verdict="fail"), 3, None, "G9"):
-            with self.subTest(bad=bad):
-                self.no_folders()
-                self.dc = FakeDc(self)
-                for gated in ([fail, bad], [bad, fail]):
+            for gated, why in (([fail, bad], f"-stim-own: G8 .its own judge: door.; only a new build.*{said}"),
+                               ([bad, fail], f"-stim-own: G8 .its own judge: door.; only a new build.*{said}"),
+                               ([dict(fail, verdict="pass"), bad], said)):
+                with self.subTest(gated=gated):
+                    self.no_folders()
+                    self.dc = FakeDc(self)
                     self.stim_of("20261222_090000", "own", gates=gated)
                     self.stim_of("20261222_100000", "sound")
-                    self.starts_nothing("-brc-stim-own: G8 .its own judge: door.; only a new build.*nobody could judge: "
-                                        ".*-brc-stim-own .no cleared.json.: ")
-                self.stim_of("20261222_090000", "own", gates=[dict(fail, verdict="pass"), bad])
-                self.starts_nothing("nobody could judge: .*-brc-stim-own .no cleared.json.: a gate of its own judge")
+                    self.starts_nothing(why)
+            with self.subTest(bad=bad):  # the last of them once a person has read it
                 (self.root / "data/runs/20261222_090000-brc-stim-own/cleared.json").write_text(json.dumps(
                     dict(run="20261222_090000-brc-stim-own", reason="G9 passed in its log", by="PM")), encoding="utf-8")
                 self.assertEqual(self.run_sets()["left"], {})
@@ -2523,20 +2524,26 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(resumed["attempts"], [dict(folder=name, **others[name]) for name in sorted(others)])
 
     def test_a_folder_that_cannot_be_read_costs_no_verdict(self):
-        """The list is for the reader: nothing in it can stop a judgment."""
+        """The list is for the reader: nothing in it can stop a judgment. Gates that can't be read may hold a fail, so
+        since 2026-12-31 a person clears them first."""
         for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
                            ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), gates=3))),
                            ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=built("abc"), runs=[1])))):
             folder = self.root / f"data/runs/20261222_010000-brc-{name}"
             folder.mkdir()
             (folder / ("report.json" if name.startswith("stim") else "state.json")).write_text(text, encoding="utf-8")
+        said = dict(reason="its log has every gate", by="PM")
+        self.starts_nothing("-brc-stim-odd .no cleared.json.: a gate of its own judge that can't be read: 3")
+        (folder.parent / "20261222_010000-brc-stim-odd/cleared.json").write_text(
+            json.dumps(dict(said, run="20261222_010000-brc-stim-odd")), encoding="utf-8")
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
+        odd = dict(unread_lines=["a gate of its own judge that can't be read: 3"], clearing=said)
         self.assertEqual(report.get("attempts"), [
-            dict(folder=f"20261222_010000-brc-{name}", unread=f"{file} unreadable")
-            for name, file in (("sets-bare", "state.json"), ("sets-list", "state.json"), ("sets-odd", "state.json"),
-                               ("stim-bare", "report.json"), ("stim-list", "report.json"),
-                               ("stim-odd", "report.json"))])
+            dict(folder=f"20261222_010000-brc-{name}", unread=f"{file} unreadable", **more)
+            for name, file, more in (("sets-bare", "state.json", {}), ("sets-list", "state.json", {}),
+                                     ("sets-odd", "state.json", {}), ("stim-bare", "report.json", {}),
+                                     ("stim-list", "report.json", {}), ("stim-odd", "report.json", odd))])
 
     def test_a_stim_report_used_by_a_judge_that_raised_is_still_the_run_s(self):
         """I2: X is found, the judge raises, Y is made: the next judgment uses X, as the report already said."""
@@ -4058,12 +4065,14 @@ class SetsTest(unittest.TestCase):
                                  "20261222_110000-brc-stim-since")
 
     def test_a_stim_report_whose_own_gates_failed_is_still_the_newest_of_its_build(self):
-        """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11."""
+        """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11.
+        By `--judge`, since no set starts over it (PM, 2026-12-24)."""
+        out = Path(self.run_sets()["out"])
         self.stim("20261222_090000", "older")
-        self.stim("20261222_100000", "failed", ok=False, gates=[dict(name="G8", verdict="fail")])
-        report = self.run_sets()
-        [j] = self.judged
-        self.assertEqual(j["stimuli"]["wipe"], ["wipe from failed"])
+        self.stim("20261222_100000", "failed", ok=False, gates=self.read_gates(G8="fail"))
+        self.starts_nothing("-brc-stim-failed: G8 .its own judge: d.; only a new build")
+        report = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual(self.judged[-1]["stimuli"]["wipe"], ["wipe from failed"])
         self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-failed")
 
     def test_s5_s_cleared_xp_overrides_a_stim_report_s_own_xp(self):

@@ -2836,7 +2836,8 @@ included, and the runner holds the realm between runs:
   - **Passes come from one report:** the build's last stimulus run, or the one the set run already has. The last run
     decides, whatever it ran on (PM, 2026-12-24): from another commit's Python (`judge`), on other rows of the world, or
     on rows nobody knows, it gives no pass, no older run stands in for it, and all stimuli run again. This is asked
-    before every boot, on a resume too. A set run that has its report keeps it over a later run that is only unsound.
+    before every boot, on a resume too. A set run that has its report keeps it over a later run that is only unsound,
+    but never one on rows nobody knows.
   - **A newest run that isn't sound stands for nothing, and no older one stands in for it:** the guard held it, it ended
     with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
@@ -2856,11 +2857,14 @@ included, and the runner holds the realm between runs:
     only). Building them again clears none, though the worldserver's hash may differ, and neither does another overlay,
     layout or config, or a corrected world row by itself. If a build itself was broken, the PM decides. For the passes
     the whole `source` counts, the binary, the layout and the configs included. A stimulus run under another binary or
-    configuration is passed over: its passes don't count, its failing lines do, and it asks for no new build.
+    configuration is passed over: its passes don't count, its failing lines do, and it asks for no new build. That holds
+    only on the same rows: as the last run, one on other rows or on rows nobody knows holds the sets, whatever else it
+    ran under (PM, 2026-12-31).
   - **`attempts` lists every run of the build,** stimuli and sets, and `differs` names what a run had other than this
     one: `judge`, `binary`, `rows`, `rows unknown`, `configs` or `layout` (with its overlay).
   - **A run whose rows nobody knows** (from before 2026-12-25) stops the sets only while it is the last one. Its passes
-    never count and its failing lines always do. The log and the report name it in `rows_unknown`, and before the sets a
+    never count and its failing lines always do, also when `--judge` reads a set run that has no rows itself or that
+    kept this run's report (PM, 2026-12-31). The log and the report name it in `rows_unknown`, and before the sets a
     person writes for each what shows which rows it ran on.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
@@ -2868,8 +2872,9 @@ included, and the runner holds the realm between runs:
     one whose logs couldn't be read, or one of a run killed before they were. In a dungeon with `live_guards` it is one
     that the runner's own guard stopped without an answer, and in any dungeon all those of a run whose `progress.json`
     can't be read. The line it reported may be a failing one, and one that began and reported nothing may have left a
-    line in the log that nobody saw. A stimulus refused at its start holds nothing, and neither does a run the guard
-    held.
+    line in the log that nobody saw. In any dungeon a gate of the run's own judge that can't be read is one too: it may
+    be a fail, and the fails beside it count all the same. A stimulus refused at its start holds nothing, and neither
+    does a run the guard held.
     - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
       stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
       with or without `log_tags`, and they hold nothing. A game is only what the check names: it says "busy" too when it
@@ -2994,7 +2999,9 @@ the Python expects of the binary's lines isn't checked. So the stimuli's and the
 reports in `merges`, list each merge between the two commits that changed `modules/`, `patches/` or `scripts/dojo` (its
 number, commit and title, and in `sides` whether it changed `dojo/leeroy_dojo` as well, `both`, or not, `binary only`;
 `null` when the checkout cannot tell, or when the commit that judges is neither the build's nor main's own), and before
-such sets a person writes of each why the lines still mean the same.
+such sets a person writes of each why the lines still mean the same. A merge that changed only a judge, a bar of it too
+(such as #857), is not among them: `judged_by` stands for all of those. So the release step also asks that `judged_by`
+is the report's `source.judge`, the commit that the sets ran from.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
