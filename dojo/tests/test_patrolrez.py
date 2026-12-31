@@ -472,6 +472,9 @@ class CutShortTest(unittest.TestCase):
                 with self.subTest(before, kept=kept):
                     glued = dc(62000, before) + contact(62000, "Priesta")[:kept]
                     self.asks("R1", Case(), [glued, contact(80000)], "dungeon-clear's log")
+                    if kept > 25:  # its time is lost, its head is not
+                        glued = dc(62000, before) + contact(62000, "Priesta")[20:kept]
+                        self.asks("R1", Case(), [glued, contact(80000)], "dungeon-clear's log")
 
     def test_the_end_of_another_line_behind_a_whole_one_goes_to_a_person(self):
         """All of it but a last digit, which could be the whole one's own."""
@@ -483,6 +486,12 @@ class CutShortTest(unittest.TestCase):
         self.assertEqual(missed, [])
         self.asks("R1", Case(), [contact(80000) + contact(62000, "Priesta")[45:]], "dungeon-clear's log")
 
+    def test_a_line_that_lost_one_character_of_its_time_goes_to_a_person(self):
+        whole = contact(62000, "Priesta")
+        for at in range(19):
+            with self.subTest(at=at):
+                self.asks("R1", Case(), [whole[:at] + whole[at + 1:], contact(80000)], "dungeon-clear's log")
+
     def test_a_whole_failing_line_beside_it_still_fails(self):
         got = judge("R1", Case().lines, [contact(62000, "Priesta"), contact(63000, "Magea")[:70]], record())
         self.assertEqual((got.verdict, got.ask), ("fail", True), got.detail)
@@ -490,6 +499,24 @@ class CutShortTest(unittest.TestCase):
     def test_one_outside_the_watch_says_nothing_of_it(self):
         for ms in (-5000, 250000):
             self.assertEqual(judge("R1", Case().lines, [dc(ms, "[DC:Magea] first con")], record()).verdict, "pass")
+
+    def test_a_piece_without_a_time_hides_nothing_if_the_lines_round_it_are_outside_the_watch(self):
+        piece = contact(62000, "Priesta")[30:]
+        for name, lines in (("before", [piece, dc(-30000, "[DC:Tanka] waiting"), contact(80000)]),
+                            ("after", [contact(80000), dc(250000, "[DC:Tanka] waiting"), piece])):
+            with self.subTest(name):
+                self.assertEqual(judge("R1", Case().lines, lines, record()).verdict, "pass")
+        for name, lines in (("up to its begin", [piece, dc(0, "[DC:Tanka] waiting"), contact(80000)]),
+                            ("from its end on", [contact(80000), dc(240000, "[DC:Tanka] waiting"), piece])):
+            with self.subTest(name):
+                self.asks("R1", Case(), lines, "dungeon-clear's log")
+
+    def test_what_asks_a_person_comes_before_what_only_runs_again(self):
+        """The shaman had no self-res, which is no data by itself; the torn line is the one somebody has to read."""
+        case = Case("H", dead=SHAMAN, self_res=0)
+        got = judge("H", case.lines, [contact(80000)], record())
+        self.assertEqual((got.verdict, got.ask), ("no data", False), got.detail)
+        self.asks("H", case, [contact(62000, "Priesta")[:70], contact(80000)], "dungeon-clear's log")
 
     def test_dungeon_clear_s_other_lines_are_whole(self):
         others = [dc(30000, text) for text in (
@@ -533,6 +560,36 @@ class CutShortTest(unittest.TestCase):
                 self.assertIn("not the tank's own pull", got.detail)
                 early = judge("R1", changed(change).lines, [contact(-9000, "Priesta"), contact(80000)], record())
                 self.assertEqual((early.verdict, early.ask), ("no data", True), early.detail)
+
+    def undated(self, *lines, **more):
+        """A case whose watch-begin line is gone, or stands there as `lines`."""
+        case = Case(**more)
+        at = next(i for i, line in enumerate(case.lines) if "state=watching" in line)
+        case.lines[at:at + 1] = lines
+        return case
+
+    def test_where_nothing_dates_the_watch_no_time_is_compared_with_it(self):
+        """The tank pulls after 69 s, all five alive; a member dies in that fight. From the blow's order, the only time
+        left, the pull seems to come 2 s later, after the death."""
+        def dies(player, s):
+            return dict(alive=0, hp=0.0) if player == MAGE and s >= 70 else {}
+        self.assertEqual(judge("R1", Case(more=dies).lines, [contact(69000)], record()).verdict, "pass")
+        self.asks("R1", self.undated(more=dies), [contact(69000)], "watch")
+
+    def test_two_different_begins_date_nothing(self):
+        """By the first of them the tank's own pull would come before the raise."""
+        self.asks("R1", self.undated(step("watching", 30000), step("watching")), [contact(80000)], "watch")
+
+    def test_undated_a_contact_up_to_the_blow_s_order_says_nothing(self):
+        for ms in (-3000, -2000):
+            with self.subTest(ms):
+                self.asks("R1", self.undated(), [contact(ms, "Priesta"), contact(80000)], "watch")
+
+    def test_undated_and_without_a_reading_nobody_knows_that_the_blow_fell(self):
+        case = self.undated()
+        case.lines = [line for line in case.lines if not line.startswith("dojo_patrolrez instance")]
+        case.lines.insert(3, member(TANK, 0)[:60])
+        self.asks("R1", case, [contact(62000, "Priesta")])
 
     def test_nobody_knows_that_the_blow_fell_without_a_reading_after_it(self):
         lines = [step("waiting", -20000), step("striking", -2000), step("watching")[:60]]
@@ -591,15 +648,28 @@ class NoRecordTest(unittest.TestCase):
 
     def test_whom_he_held_is_known_by_the_blow_s_own_line(self):
         """No line joins a name to a number but that one: where the tank died, every other member is not the tank."""
-        got = self.read(Case(victim=lambda s: PRIEST if s == 62 else 0))
+        case = Case(victim=lambda s: PRIEST if s == 62 else 0)
+        got = self.read(case)
         self.assertEqual(got.verdict, "fail", got.detail)
+        self.assertNotIn("a pet's", got.detail)
+        case.lines = [line.replace("state=struck", "state=failed") for line in case.lines]
+        got = self.read(case)
+        self.assertEqual((got.verdict, got.ask), ("no data", True), got.detail)  # a blow that failed names nobody
         self.assertEqual(self.read(Case(victim=lambda s: TANK if s == 80 else 0)).verdict, "no data")
         for victim, verdict in ((PRIEST, "no data"), (SHAMAN, "fail")):  # the tank's number is not known here
             case = Case("H", dead=SHAMAN, victim=lambda s, victim=victim: victim if s == 80 else 0)
             got = self.read(case, [JudgeTest.HELD], name="H", cut="cut off")
             self.assertEqual((got.verdict, got.ask), (verdict, verdict == "no data"), got.detail)
         pet = Case("H", dead=SHAMAN, victim=lambda s: PRIEST if s == 80 else 0, his=lambda s: dict(player=0))
-        self.assertEqual(self.read(pet, [JudgeTest.HELD], name="H").verdict, "fail")
+        got = self.read(pet, [JudgeTest.HELD], name="H")
+        self.assertEqual(got.verdict, "fail", got.detail)
+        self.assertIn("a pet's", got.detail)
+
+    def test_with_two_shamans_in_the_log_nobody_knows_whose_self_res_it_was(self):
+        party = [p.replace("Magea (fire", "Magea (enh") for p in PARTY]
+        got = self.read(Case("H", dead=SHAMAN), [JudgeTest.HELD], name="H", party=party, cut="cut off")
+        self.assertEqual((got.verdict, got.ask), ("no data", True), got.detail)
+        self.assertIn("who the shaman is", got.detail)
 
     def test_a_log_that_does_not_name_the_party_or_the_instance_goes_to_a_person(self):
         for name, party in (("four", PARTY[:4]), ("nobody", []), ("no tank", [p.replace("tank", "dps") for p in PARTY]),

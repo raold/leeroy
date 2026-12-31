@@ -989,7 +989,7 @@ class LimitTest(SessionTest):
         stimuli = SimpleNamespace(trace=False, gates=(), core_pins=(), label="made-up")
         for runner, call in (("the scenarios", self.scenarios), ("the sets", lambda: sets.run(self.layout, sets.BRC)),
                              ("the diagnosis", lambda: brc_diag.run(self.layout, log=lambda _: None)),
-                             ("the rounds", lambda: brc_rounds.run(self.layout, log=lambda _: None)),
+                             ("the rounds", lambda: brc_rounds.run(self.layout, plan="r5", log=lambda _: None)),
                              ("the stimuli", lambda: stim.run(self.layout, stimuli))):
             with self.subTest(runner), patch.object(stim, "leeroy_refusal", return_value=None):
                 refusal = "it started"
@@ -1059,6 +1059,9 @@ class CutOffTest(SessionTest):
                 again = self.scenarios(only=("R1", "R2"), go_on="its runner was killed" if report is None else None)
                 self.assertEqual((self.cases(again), again["cases"].get("R1", {}).get("verdict")), ([("R2", "pass")], "fail"))
                 self.assertIn("contact with him after 5.0 s", patrolrez_run.text(again))
+                first = min((self.root / "data/runs").iterdir())
+                [session] = json.loads((first / "state.json").read_text(encoding="utf-8"))["sessions"]
+                self.assertEqual(set(session.get("native_logs", ())), {"Server.log", "DungeonClear.log"})
 
     def test_without_one_it_is_no_data_and_runs_again(self):
         for how in ("Ctrl+C", "RA", "killed"):
@@ -1079,8 +1082,17 @@ class CutOffTest(SessionTest):
                 report = self.cut_off(play, "a line")
                 self.assertEqual(self.cases(report), [("R1", verdict)])
                 self.clock.on_sleep = self.realm.tick
-                with self.assertRaisesRegex(LayoutError, "R1: a person looks at it first: .*--go-on"):
+                with self.assertRaisesRegex(LayoutError, "R1: a person looks at it first: .*--go-on") as refused:
                     self.scenarios(only=("R1",))
+                self.assertEqual(str(refused.exception).count("a person looks at it first"), 1)
+
+    def test_a_control_or_a_read_back_that_was_cut_off_just_runs_again(self):
+        """They prove nothing without their end, so nobody has to look for their logs."""
+        for case in ("control", "read-back"):
+            with self.subTest(case):
+                run = dict(set=case, plan="tp-1", run="tr-tp-1", session="s1")
+                got = patrolrez_run._unjudged(self.layout, self.root, run, True)
+                self.assertEqual((got.verdict, got.ask, got.detail), ("no data", False, "cut off before its result"))
 
     def test_a_run_without_a_record_is_read_from_its_logs(self):
         self.realm.plays = {"R1": ["nofail"]}
@@ -1118,6 +1130,16 @@ class CutOffTest(SessionTest):
         # Its world's own logs were still there for the next start.
         again = self.scenarios(only=("R1",), go_on="there is room again")
         self.assertEqual((self.cases(again), again["cases"]["R1"]["verdict"]), ([], "fail"))
+
+    def test_logs_another_world_wrote_over_since_are_asked_for_once(self):
+        with patch.object(sets.offline, "retain_runtime_logs", side_effect=OSError("the disk is full")):
+            report = self.cut_off("fail", "RA")
+        self.assertIn("R1: a person looks at it first", report.get("error", "no error"))
+        for name in ("Server.log", "DungeonClear.log"):
+            (self.logs / name).write_text("another world's\n", encoding="utf-8")
+        with self.assertRaisesRegex(LayoutError, "R1: a person looks at it first.*s1/.*--go-on") as refused:
+            self.scenarios(only=("R1",))
+        self.assertEqual(str(refused.exception).count("a person looks at it first"), 1)
 
     def test_of_a_killed_runner_s_held_attempt_what_broke_before_the_hold_counts(self):
         """The guard ends the runner before it shuts the world down."""
