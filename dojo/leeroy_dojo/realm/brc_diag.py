@@ -56,7 +56,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import brc, gates, gear, mysql, presence, rest, sets, world
+from . import brc, gates, gear, mysql, presence, rest, runs, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -668,6 +668,12 @@ def missing_mechanics(lines, boss: str, end: dict) -> list[str]:
             if all(v in (0, "none") for v in _counters(lines, tag, names, boss, end["pull"]).values())]
 
 
+def _pause_s(record: dict) -> int | None:
+    """After how many seconds a paused run gives up in the world that ran it."""
+    limit = (record.get("watchdog") or {}).get("pauseGraceS")
+    return limit if type(limit) is int else None
+
+
 def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine: list[str]) -> list[str]:
     """The harness faults that need no pull to be seen. A server that went down explains a missing line or record, and
     is the finding."""
@@ -684,6 +690,8 @@ def _run_faults(part: Part, entry: dict, instance: int | None, named: set, mine:
     if not record and not any(f.get("boss") == part.boss for f in gates.raw(mine, "dojo_brc_end")):
         return [("cut off before its result" if entry.get("cut") else "its plan ended without a record")
                 + (", and his pull has no end line" if _of_his_pulls(mine, part.boss) else "")]
+    if record and _pause_s(record) != runs.PAUSE_GRACE_S:  # a patrol scenario gives its runs a longer one
+        return [f"its record names a pause limit of {_pause_s(record)} s, not {runs.PAUSE_GRACE_S}"]
     if len(named) > 1:
         return ["its record and dungeon-clear's log name two instances"]
     if instance is None:
@@ -717,7 +725,7 @@ def _open_run(part: Part, entry: dict, server, dc) -> tuple[Try, set[int], list[
                 entrance_stage=not part.later and any("dojo_brc_stage" in line for line in mine))
     last = (record.get("statusTimeline") or [{}])[-1]
     found.shown = dict(plan=entry["plan"], session=entry["session"], instance=instance, result=None, ms=None,
-                       boss_pct=None, alive=None, raz=None, first_death=None, avoidable={}, counted={},
+                       boss_pct=None, alive=None, raz=None, first_death=None, avoidable={}, counted={}, pause_s=_pause_s(record),
                        later_pulls=[], walk_ins=[], began=bool(_of_his_pulls(mine, part.boss)),
                        dc=dict(result=record.get("result"), reason=record.get("failReason") or None,
                                last_status=": ".join(str(last[k]) for k in ("state", "detail") if last.get(k)) or None))
@@ -1213,6 +1221,8 @@ def _tries_text(boss: dict) -> list[str]:
     head = ["seed", "end", "time", "boss health", "alive", "first death", "hits",
             *(["all within 100 yd by 30 s"] if boss["boss"] == "karsh" else []), "reads as"]
     out = _table([head] + [_cells(row, boss["boss"]) for row in boss["tries"]], "  ")
+    limits = sorted({str(row.get("pause_s")) for row in boss["tries"]})
+    out.append(f"  a paused run gives up after, by the records: {', '.join(limits)} s")
     out += _zone_note(boss)
     out += [f"  {note}" for row in boss["tries"] for note in _notes(row)]
     return out + (_beam_notes(boss) if "beams" in boss else [])
@@ -1296,6 +1306,7 @@ class Diagnosis:
     kind, label, noun, no_part = KIND, LABEL, "diagnosis", "the diagnosis holds no part"
     folder, file = "brc-diag", "diag-report"
     parts, one_world = PARTS, False  # whether a call starts one world at most
+    sessions = Sessions
 
     def begin(self, checked: sets.Checked) -> dict:
         """What a new run's state.json holds beside the session's own."""
@@ -1304,6 +1315,10 @@ class Diagnosis:
     def admit(self, layout, out: Path, state: dict, parts, reason: str | None, resumed: bool) -> None:
         """Refuse a call that must not run, before anything starts; `state` takes the reason."""
         sets._explain(out if resumed else None, state if resumed else {}, reason)
+
+    def world_lines(self, dc: list[str], since: str) -> list[str]:
+        """What of a session's DungeonClear.log its tries are read from: all of it, the worlds before its own too."""
+        return dc
 
     def read_try(self, part: Part, entry: dict, server, dc, errors) -> Try:
         return read_try(part, entry, server, dc, errors)
@@ -1353,7 +1368,7 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
         errors = folder / "Errors.log"
         since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(session["started_at"])))
         logs[session["name"]] = dict(server=sets._lines(folder / "Server.log"),
-                                     dc=sets._lines(folder / "DungeonClear.log"), since=since,
+                                     dc=game.world_lines(sets._lines(folder / "DungeonClear.log"), since), since=since,
                                      errors=sets._lines(errors) if errors.is_file() else None)
     found = Found({part.name: [] for part in game.parts if part is not FOLLOWER}, [], {}, None)
     try:
@@ -1619,13 +1634,18 @@ def _blank(state: dict, out: Path, game: Diagnosis) -> dict:
                 paused=None)
 
 
+def still_held(state: dict) -> bool:
+    """Whether a run's runner still holds it, or was killed: its last try or its last session's logs aren't kept."""
+    return (state["inflight"] is not None or any("pending" in entry for entry in state["runs"])
+            or any("native_logs" not in session for session in state["sessions"][-1:]))
+
+
 def reread(out, game: Diagnosis = DIAGNOSIS) -> dict:
     """The report again from the run's directory alone, with the rulings and the guard's notes as they are now. Nothing
     starts, no realm is asked, and state.json stays as it is."""
     out = Path(out)
     state = _state(out, game)
-    if (state["inflight"] is not None or any("pending" in entry for entry in state["runs"])
-            or any("native_logs" not in session for session in state["sessions"][-1:])):
+    if still_held(state):
         raise LayoutError(f"the {game.noun} is not settled: its runner still holds it, or was killed. Then `realm "
                           "world-stop` ends its world, and --resume goes on")
     report = dict(_blank(state, out, game), sessions=len(state["sessions"]), **state.get("ended", {}))
@@ -1667,7 +1687,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
     out.mkdir(parents=True, exist_ok=bool(resume))
     sets._save(out, state)
     report = dict(_blank(state, out, game), preflight=checked.preflight)
-    sessions, begun = Sessions(layout, out, state, game.label, log), len(state["sessions"])
+    sessions, begun = game.sessions(layout, out, state, game.label, log), len(state["sessions"])
 
     def where(when: str) -> tuple[dict, bool]:
         """Where the run is, and whether its try is under way: its record ends it, as in the sets."""

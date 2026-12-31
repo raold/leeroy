@@ -477,7 +477,7 @@ def check(layout, reading: Reading) -> sets.Checked:
         raise LayoutError(f"{CONF} leaves mod-leeroy {'on' if on
                                                       else 'off'}, and {reading.overlay} doesn't; provision again")
     if world.running(layout):
-        raise world.WorldError("the readings require a stopped dedicated dojo realm")
+        raise world.WorldError(f"the readings require a stopped dedicated dojo realm{world.given_text(layout)}")
     if missing := [slug for slug in sets.BRC.slugs if not sets.sql_path(layout, slug).is_file()]:
         raise LayoutError(f"no --sql-out file for {', '.join(missing)} under {Path(layout.data) / 'sql'}")
     paths, layers = sets._paths(layout, sets.BRC)
@@ -644,7 +644,7 @@ def _after_a_kill(layout, out: Path, reading: Reading, log) -> None:
     if state.get("lent") is None:
         return
     if world.running(layout):
-        raise world.WorldError("the readings require a stopped dedicated dojo realm")
+        raise world.WorldError(f"the readings require a stopped dedicated dojo realm{world.given_text(layout)}")
     _give_back(layout, out, state)
     log(f"{CONF} is as it was before {out.name} made the lab's character mod-leeroy's owner")
 
