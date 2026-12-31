@@ -14,8 +14,10 @@ from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
 
 PREFLIGHT = "scripts/dojo/preflight.ps1"
-GIVEN = "worldserver.settings.json"
-FROM_ENV: dict[str, str] = {}
+GIVEN = "worldserver.settings.json"  # beside the PID record: what the world's start put into its environment
+# The settings one world may be started with, each by the name the core looks for in the environment before it reads its
+# files (IniKeyToEnvVarKey in its Config.cpp). The realm's files stay as they were provisioned.
+FROM_ENV = {"DungeonClear.TestRun.PauseGraceS": "AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S"}
 
 
 # R12 and the PM's Q4 ruling (2026-12-23): every boot holds on the foreground-game check, up to this cap, before it
@@ -36,14 +38,37 @@ class FgGameBusy(WorldError):
 
 
 def child_env(settings: dict[str, int] | None = None) -> dict[str, str]:
-    """This environment without AzerothCore's AC_* overrides (which would beat the instance's configs)."""
+    """This environment without AzerothCore's AC_* overrides (which would beat the instance's configs), but for the
+    `settings` this one world is to have: names of FROM_ENV, each with a whole number above 0."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("AC_")}
     env["AC_DISABLE_INTERACTIVE"] = "1"
+    for key, value in (settings or {}).items():
+        if key not in FROM_ENV or type(value) is not int or value < 1:
+            raise WorldError(f"no world takes {key} = {value!r} through its environment")
+        env[FROM_ENV[key]] = str(value)
     return env
 
 
 def given(layout: Layout) -> dict[str, int]:
-    return {}
+    """The settings the last started world got through its environment."""
+    path = Path(layout.run_dir) / GIVEN
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:  # started before this was written down, when no world could get any
+        return {}
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise WorldError(f"{norm(path)} can't be read, so nobody knows what the world was started with")
+    return found
+
+
+def given_text(layout: Layout) -> str:
+    """For the text that refuses a running world: what it got through its environment, if anything."""
+    if not (found := given(layout)):
+        return ""
+    return ("; the one that runs was started with " + ", ".join(f"{k} = {v}" for k, v in found.items())
+            + " in its environment")
 
 
 def preflight_report(layout: Layout) -> tuple[int, dict]:
@@ -213,7 +238,9 @@ def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = F
     preflight and that refusal, the boot holds on the foreground-game check (fg_watch, a reader the tests stub; by
     default fggame.watch on its configured script); a busy or unknown hold refuses it before anything runs. `ready`,
     the caller's last check, runs after the hold and right before the boot; its error refuses the boot (the guarded
-    stimuli read the live realm there again, r1 M-4)."""
+    stimuli read the live realm there again, r1 M-4). `settings` go into this one world's environment (child_env) and are
+    written down before it runs (given)."""
+    env = child_env(settings)
     preflight(layout)
     if not trace_ok and (why := trace.refusal(layout)):
         raise LayoutError(why)
@@ -227,7 +254,11 @@ def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = F
     _ports_free(layout)
     link_exe_configs(layout, log=log)
     stdout = layout.logs / f"worldserver-{time.strftime('%Y%m%d_%H%M%S')}.out"
-    p = mysql.spawn_detached(worldserver_args(layout), cwd=layout.runtime, stdout=stdout, env=child_env())
+    args = worldserver_args(layout)
+    note = Path(layout.run_dir) / GIVEN
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(json.dumps(settings or {}), encoding="utf-8")
+    p = mysql.spawn_detached(args, cwd=layout.runtime, stdout=stdout, env=env)
     log(f"started worldserver pid {p}; waiting for RA on 127.0.0.1:{layout.ports['ra']}")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

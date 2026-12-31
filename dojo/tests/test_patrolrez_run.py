@@ -274,7 +274,7 @@ class SessionTest(unittest.TestCase):
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={}, run_dir=root / "run",
-                                      ports=dict(ra=1))
+                                      ports=dict(ra=1), tmp=root)
         self.layout.run_dir.mkdir()
         self.running, self.stuck, self.source, self.owner = False, False, built("abc"), []
         self.files = []  # the realm's file as the preflight finds it, once for each look
@@ -741,6 +741,7 @@ class CrashTest(SessionTest):
     def test_a_world_that_was_gone_at_ctrl_c_ended_by_itself(self):
         """Ctrl+C never takes the world along: it is in a process group of its own."""
         def interrupted():
+            self.realm.tick()
             if self.started():
                 self.running = False
                 raise KeyboardInterrupt
@@ -875,6 +876,7 @@ class CrashTest(SessionTest):
 
     def test_ctrl_c_is_our_own_stop(self):
         def interrupted():
+            self.realm.tick()
             if self.started():
                 raise KeyboardInterrupt
         self.clock.on_sleep = interrupted
@@ -913,7 +915,7 @@ class LimitTest(SessionTest):
         self.assertEqual((self.realm.grace, seen, set(self.files)), ([300], {text}, {text}))
 
     def test_a_world_that_was_not_shown_to_give_300_plays_no_case(self):
-        for name, wanted in (("said 60", "60 s"), ("said nothing", "none"), ("norecord", "no record"),
+        for name, wanted in (("said 60", "60 s"), ("said nothing", "None"), ("norecord", "no record"),
                              ("the wrong gear", "196")):
             with self.subTest(name):
                 self.setUp()

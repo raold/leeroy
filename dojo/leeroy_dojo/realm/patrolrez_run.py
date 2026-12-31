@@ -22,10 +22,11 @@ A world that ended by itself or hung (`sets.Sessions`), or a run's end nobody kn
 guard excuses an end, and only while the attempt had no record yet. After any stop for a person, and after a runner that
 died, the next start needs `--go-on` with the reason, which its report prints; after a world's end, on any build.
 
-DungeonClear.TestRun.PauseGraceS is 300 for these runs alone, since waiting for Rom'ogg's place can take longer than the
-60 s after which a paused test run gives up. It is written into the stopped realm's file and put back whatever happens.
-A file that doesn't say 60 refuses the start. Once every case asked for is settled, passed or not, a new world runs one
-plan more, and its record must say 60 (`read_back`).
+DungeonClear.TestRun.PauseGraceS is 300 in these worlds alone, since waiting for Rom'ogg's place can take longer than the
+60 s after which a paused test run gives up. Each world gets it through its own environment (`world.start`); the realm's
+file says 60 at every moment, or the start is refused. Nothing but a run's record says which limit a world works with, so
+each new world plays one short run first, the read-back, and no case begins in it before that record says 300. Every
+case's own record has to say it too.
 
 The run's directory is `<data>/runs/<stamp>-patrolrez-<id>`: state.json in the sets' shape, as the guard reads it, each
 session's logs, patrolrez-report.json and patrolrez-report.txt. It holds dojo_killat lines, so it is never a set's or a
@@ -42,7 +43,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import brc_diag, falls, gates, mysql, offline, patrolrez, presence, rest, runs, sets, world
+from . import brc_diag, falls, gates, mysql, patrolrez, presence, rest, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
@@ -54,15 +55,15 @@ CONTROL = "control"
 CASES = (CONTROL, *patrolrez.CASES)
 SPOTS = (falls.CONTROL_SPOT, falls.CONTROL_HIGH)
 READ_BACK = "read-back"
-CONF, KEY, JUDGED_S = sets.DC_CONF, sets.PAUSE_KEY, runs.PAUSE_GRACE_S
 SCENARIO_S = 300
+SETTINGS = {sets.PAUSE_KEY: SCENARIO_S}  # what a world of the scenarios gets through its environment
 SCENARIOS = replace(TABLE, rest=dict(rest.GATE, pauseGraceS=SCENARIO_S))
-# _read_back reports the pause it finds, so run_one measures only the rest of its settings.
-AFTER = replace(TABLE, rest={name: want for name, want in rest.GATE.items() if name != "pauseGraceS"})
+# _shown says which pause limit the read-back's record names, so run_one measures only the rest of its settings.
+PROOF = replace(TABLE, rest={name: want for name, want in rest.GATE.items() if name != "pauseGraceS"})
 IN_A_ROW = 2  # attempts at a case without data, for a person
 REFUSALS = ("busy", "no such case", "no such instance", "bad_spot", "no_player", "not_a_bot", "not_in_a_dungeon",
             "another_instance", "no_party", "dead")
-ERRORS = ("error", "void_error", "shutdown_error", "limit_error")
+ERRORS = ("error", "void_error", "shutdown_error")
 
 
 class ForAPerson(Exception):
@@ -76,6 +77,15 @@ class Sessions(sets.Sessions):
 
     def begin(self, case: str) -> None:
         self.case, self.plan, self.attempt = case, None, True
+
+    def start(self) -> None:
+        self.live["settings"] = SETTINGS
+        sets._save(self.out, self.state)
+        world.start(self.layout, log=self.log, settings=SETTINGS)
+
+    def shown(self) -> bool:
+        """Whether a run in this very world has shown the pause limit it was given."""
+        return self.live is not None and self.live.get("pause_s") == SCENARIO_S
 
     def where(self, when: str) -> tuple[dict, bool]:
         """Where the run is, `when` a case is under way, and whether one is: its record ends it (PM, 2026-12-30)."""
@@ -103,8 +113,6 @@ def _attempts(out: Path, state: dict) -> list[dict]:
     """A folder's attempts as they count now: the guard may name one after it was judged."""
     held, found = sets.voids(out), []
     for run in [*state["runs"], *filter(None, [state["inflight"]])]:
-        if run["set"] == READ_BACK:
-            continue
         cut = "cut off before its " + ("result" if run in state["runs"] else "run")
         result = run.get("result") or asdict(patrolrez.Result(run["set"], "no data", cut))
         void = held.get(run["plan"])
@@ -266,6 +274,16 @@ def _proven(lines, record, waited: bool) -> patrolrez.Result:
     return patrolrez.Result(CONTROL, "fail" if waited else "no data", missing)
 
 
+def _shown(record) -> patrolrez.Result:
+    """The read-back's verdict: whether its record says that the world gives a paused run SCENARIO_S."""
+    if record is None:
+        return patrolrez.Result(READ_BACK, "no data", "the run left no record", ask=True)
+    if (limit := brc_diag._pause_s(record)) != SCENARIO_S:
+        return patrolrez.Result(READ_BACK, "no data", f"the world gives a paused run {limit} s and not {SCENARIO_S}, so "
+                                "no case is played in it", ask=True)
+    return patrolrez.Result(READ_BACK, "pass", f"the world gives a paused run {limit} s")
+
+
 def _run(layout, out: Path, state: dict, sessions, name: str, until,
          log) -> tuple[dict, dict | None, str | None, bool]:
     """One plan: its entry in the state, its record, why nobody can judge it, and whether a person looks at that first:
@@ -290,7 +308,7 @@ def _run(layout, out: Path, state: dict, sessions, name: str, until,
 
     record, fault, ask = None, None, False
     try:
-        record = sets.run_one(lambda: world.ra(layout), layout, AFTER if name == READ_BACK else SCENARIOS,
+        record = sets.run_one(lambda: world.ra(layout), layout, PROOF if name == READ_BACK else SCENARIOS,
                               sets.SetSpec(name, LEVEL, ILVL, SEED, 1), SEED, log, on_start=started,
                               on_launch=launched, until=until, on_end=ending)["record"]
     except sets.PreLaunch as error:
@@ -321,7 +339,8 @@ def _held(out: Path, plan: str) -> tuple[str, int | None] | None:
 
 def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
     note: dict = {}
-    entry, record, fault, ask = _run(layout, out, state, sessions, case, _until(layout, case, note), log)
+    until = (lambda plan, run: "its record is enough") if case == READ_BACK else _until(layout, case, note)
+    entry, record, fault, ask = _run(layout, out, state, sessions, case, until, log)
     gone, ended = not world.running(layout), None
     if gone:
         try:
@@ -329,8 +348,8 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
         except sets.WorldEnded as error:  # once its result is kept
             ended = error
     ours = _held(out, entry["plan"])
-    if fault or case == CONTROL:
-        got = (patrolrez.Result(case, "no data", fault, ask=ask) if fault else
+    if fault or case in (CONTROL, READ_BACK):
+        got = (patrolrez.Result(case, "no data", fault, ask=ask) if fault else _shown(record) if case == READ_BACK else
                _proven(_log(layout, "Server.log"), record, note.get("waited", False)))
         got = patrolrez.Result(case, "no data", ours[0]) if ours else patrolrez.crashed(got) if gone else got
     else:
@@ -339,6 +358,8 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
     if "refused" in note:
         got = replace(got, detail=f"{note['refused']}; {got.detail}")
     entry["result"] = asdict(got)
+    if case == READ_BACK and got.verdict == "pass":
+        sessions.live["pause_s"] = SCENARIO_S
     sets._save(out, state)
     log(f"{case}: {got.verdict} ({got.detail})")
     if ended:
@@ -363,36 +384,21 @@ def _cases(layout, out: Path, state: dict, sessions, cases, earlier: list[dict],
         settled = {case for case, v in _verdicts(earlier + attempts).items() if v["verdict"] != "no data"}
         if (case := next((c for c in cases if c not in settled), None)) is None:
             return None
-        if why := _enough(case, unsaid + attempts):
-            raise ForAPerson(why)
+        for name in (case,) if sessions.shown() else (case, READ_BACK):
+            if why := _enough(name, unsaid + attempts):
+                raise ForAPerson(why)
         if sessions.live is None:
-            sessions.begin(case)
+            sessions.begin(READ_BACK)
             if why := sessions.boot():
                 return why
-        _attempt(layout, out, state, sessions, case, log)
+        _attempt(layout, out, state, sessions, case if sessions.shown() else READ_BACK, log)
         if why := presence.owner_offline(layout, log, label=NAME):
             return why
 
 
-def _read_back(layout, out: Path, state: dict, sessions, report: dict, log) -> str | None:
-    """The pause limit a new world gives its runs, from a run's record."""
-    sessions.begin(READ_BACK)
-    if why := sessions.boot():
-        return why
-    _, record, fault, _ = _run(layout, out, state, sessions, READ_BACK, lambda plan, run: "its record is enough", log)
-    if not world.running(layout):
-        sessions.gone("under {}")
-    report["read_back"] = ((record or {}).get("watchdog") or {}).get("pauseGraceS")
-    if report["read_back"] != JUDGED_S:
-        report["error"] = (f"the world after the scenarios was not shown to give its runs {JUDGED_S} s of pause: "
-                           + (fault or f"the record says {report['read_back']}")
-                           + "; no judged run starts in one like it")
-    return None
-
-
-def _end(sessions, report: dict) -> bool:
-    """Whether the session's world was stopped, or there was none. One that is gone by now was not the runner's doing:
-    Ctrl+C never takes it along, and an unreadable file of the guard's says nothing of it."""
+def _end(sessions, report: dict) -> None:
+    """Stop the session's world, if there is one. One that is gone by now was not the runner's doing: Ctrl+C never takes
+    it along, and an unreadable file of the guard's says nothing of it."""
     try:
         try:
             if sessions.up and not world.running(sessions.layout):
@@ -401,19 +407,11 @@ def _end(sessions, report: dict) -> bool:
             sessions.end(sessions.at_its_end)
     except Exception as error:  # the report is always written
         report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
-    return "shutdown_error" not in report
-
-
-def _put_back(layout, report: dict) -> None:
-    try:
-        offline._set(layout, CONF, {KEY: str(JUDGED_S)})
-    except Exception as error:
-        report["limit_error"] = f"{layout.configs / CONF}: {KEY} may still be {SCENARIO_S} ({type(error).__name__})"
 
 
 def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
     cases = [case for case in CASES if not only or case in only]
-    checked = sets.check(layout, TABLE)  # refuses a file that says another limit than JUDGED_S
+    checked = sets.check(layout, TABLE)  # refuses a file with another pause limit than 60, too
     earlier, waits = _earlier(layout, checked.source)
     go_on = (go_on or "").strip() or None
     if waits and not go_on:
@@ -430,16 +428,12 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
         said = max((i for i, folder in enumerate(earlier) if folder["go_on"]), default=0)
     unsaid = [a for folder in earlier[said:] for a in folder["attempts"]]
     report = dict(out=str(out), source=checked.source, go_on=go_on, attempts=[], earlier=earlier, cases={},
-                  not_run=[], self_res_used=0, read_back=None, paused=None, ok=False)
+                  not_run=[], self_res_used=0, read_backs=[], paused=None, ok=False)
     sessions, stopped = Sessions(layout, out, state, NAME, log), None
     try:
-        offline._set(layout, CONF, {KEY: str(SCENARIO_S)})
         report["paused"] = _cases(layout, out, state, sessions, cases, before, unsaid, log)
         if sessions.up and not world.running(layout):  # a pause is no answer to that
             sessions.gone("after {}")
-        if _end(sessions, report) and not report["paused"]:
-            offline._set(layout, CONF, {KEY: str(JUDGED_S)})
-            report["paused"] = _read_back(layout, out, state, sessions, report, log)
     except ForAPerson as why:
         report["error"] = stopped = str(why)
     except sets.VoidsUnread as error:
@@ -460,17 +454,18 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
     finally:
         _end(sessions, report)
         sets.say_hung(state, report)
-        _put_back(layout, report)
         state["stopped"] = stopped
         sets._save(out, state)
         try:
-            report["attempts"] = _attempts(out, state)
+            attempts = _attempts(out, state)
+            report["read_backs"] = [a for a in attempts if a["case"] == READ_BACK]
+            report["attempts"] = [a for a in attempts if a["case"] != READ_BACK]
             report["cases"] = _verdicts(before + report["attempts"])
             report["not_run"] = [case for case in CASES if case not in report["cases"]]
             report["self_res_used"] = _used(layout, [*(folder["folder"] for folder in earlier), out.name])
         except sets.VoidsUnread as error:
             report["void_error"] = str(error)
-        report["ok"] = (report["read_back"] == JUDGED_S and not any(key in report for key in ERRORS)
+        report["ok"] = (not any(key in report for key in ERRORS)
                         and all(report["cases"].get(case, {}).get("verdict") == "pass" for case in CASES))
         (out / "patrolrez-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         (out / "patrolrez-report.txt").write_text(text(report), encoding="utf-8")
@@ -486,7 +481,7 @@ def text(report: dict) -> str:
     lines += [f"  {case}: not run" for case in report["not_run"]]
     lines.append(f"  {report['self_res_used'] or 'no'} line{'s' * bool(report['self_res_used'])} of a used self-res in "
                  "this build")
-    lines += ["  this session:", *rows(report["attempts"])]
+    lines += ["  this session:", *rows(report["read_backs"]), *rows(report["attempts"])]
     for folder in report["earlier"]:
         lines += [f"  {folder['folder']}" + (f", stopped: {folder['stopped']}" if folder["stopped"] else "") + ":",
                   *(f"    {end}" for end in folder["ends"]), *rows(folder["attempts"])]
@@ -494,7 +489,5 @@ def text(report: dict) -> str:
             lines.append(f"    other {', '.join(folder['differs'])} than now, so its passes don't count")
     if report["go_on"]:
         lines.append(f"  went on after a stop, because: {report['go_on']}")
-    if report["read_back"] is not None:
-        lines.append(f"  the world after them gives a paused run {report['read_back']} s")
     lines += [f"  {key}: {report[key]}" for key in ("paused", *ERRORS) if report.get(key)]
     return "\n".join(lines) + "\n"

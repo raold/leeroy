@@ -225,6 +225,8 @@ def run(layout: Layout, manifest: dict, stop_after: bool = True, log=print) -> d
     if not world.running(layout):
         world.start(layout, log=log)
         started = True
+    elif why := world.given_text(layout):
+        raise world.WorldError(f"the realm acceptance joins no world with settings of its own{why}")
     pid = world.pid(layout)
     report["worker_pid"] = pid
     names = [a["name"] for a in manifest["actors"]]

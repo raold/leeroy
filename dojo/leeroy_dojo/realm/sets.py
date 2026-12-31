@@ -1634,8 +1634,8 @@ class Checked:
 
 
 def _refuse_other_limit(layout) -> None:
-    """The patrol scenarios write a longer pause limit into the realm's file and put it back; one that died may not
-    have. Every provision writes 60 again, but none has to come between."""
+    """No judged run starts on another pause limit than dungeon-clear's own, which every provision writes. The patrol
+    scenarios get their longer one through their world's environment, never through this file."""
     path = layout.configs / DC_CONF
     value = read_conf(path).get(PAUSE_KEY) if path.is_file() else None
     named = re.findall(rf"(?m)^\s*{re.escape(PAUSE_KEY)}\s*=",
@@ -1644,7 +1644,7 @@ def _refuse_other_limit(layout) -> None:
         raise LayoutError(f"{path}: {PAUSE_KEY} is there {len(named)} times; leave one, {runs.PAUSE_GRACE_S}")
     if value != str(runs.PAUSE_GRACE_S):
         raise LayoutError(f"{path}: {PAUSE_KEY} is {value}, and no judged run starts with another than "
-                          f"{runs.PAUSE_GRACE_S}; a scenario run that died may have left it")
+                          f"{runs.PAUSE_GRACE_S}; 'realm provision' puts it back")
 
 
 def check(layout, table: Sets) -> Checked:
@@ -1652,7 +1652,7 @@ def check(layout, table: Sets) -> Checked:
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
-        raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm")
+        raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm{world.given_text(layout)}")
     _refuse_other_limit(layout)
     paths, layers = _paths(layout, table)
     try:
@@ -1733,6 +1733,9 @@ class Sessions:
             _save(self.out, state)
         self.end(lambda: at)
 
+    def start(self) -> None:
+        world.start(self.layout, log=self.log)
+
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
         basis.hold(self.layout, self.state["rows"])
@@ -1744,7 +1747,7 @@ class Sessions:
         self.state["sessions"].append(session)
         _save(self.out, self.state)
         try:
-            world.start(self.layout, log=self.log)
+            self.start()
             self.up = True
         finally:  # a world that failed to start still leaves its boot log for G1, if it wrote one since it began
             _keep_boot(self.layout, self.out / session["name"], session)
