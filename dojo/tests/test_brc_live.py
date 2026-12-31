@@ -393,6 +393,17 @@ class SessionTest(Base):
         self.assertEqual(report["tries"][0]["pulls"][0]["engage"], 50)
         self.assertIn(brc_live.SHORT_OF_MANA, report["answer"])
 
+    def test_a_plan_that_never_launched_has_not_spent_its_seed(self):
+        self.realm.refuse[("brc", 66)] = 1
+        self.realm.rested = {f"tp-{n}": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=True)) for n in range(1, 6)}
+        with patch.object(self.realm, "tick", self.wiping):
+            first = self.play("like-live")
+            self.assertRegex(first["error"], "no launch")
+            self.assertEqual(first["left"], [66, 67, 68])
+            report = self.play("like-live", resume=first["out"], reason="the pool was busy")
+        self.assertEqual([seed for _, seed in self.ran()], [66, 66, 67, 68])
+        self.assertEqual([(t["seed"], t["why"]) for t in report["tries"]], [(66, None), (67, None), (68, None)])
+
     def wiping(self):
         diag.FakeRealm.tick(self.realm)
         for plan, p in self.realm.plans.items():

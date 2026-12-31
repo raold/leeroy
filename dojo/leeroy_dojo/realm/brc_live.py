@@ -254,8 +254,9 @@ def _resumed(out: Path, reading: Reading, checked: sets.Checked, live: dict, rea
         raise LayoutError("a reading goes on only with --reason \"...\": why the last call ended, in a person's words")
     if sets._unexplained(out, state):
         sets._explain(out, state, reason)
-    if cut := state["inflight"]:
-        state["runs"].append(dict(cut, cut=True))
+    if cut := state["inflight"]:  # only a try whose group was in the dungeon has spent its seed
+        spent = cut.get("run") or cut.get("person")
+        state["runs" if spent else "faults"].append(dict(cut, cut=True))
         state["inflight"] = None
     state["resumed"].append(dict(at=time.strftime("%Y-%m-%d %H:%M"), reason=reason))
     return state
