@@ -186,12 +186,41 @@ def bridge_refusal(layout: Layout, values: dict[str, str]) -> str | None:
     return None
 
 
+def live_reader(layout: Layout):
+    """Reads one key of the live install's own configs, for the like-live overlay alone: the keys of conf.LIVE_KEYS and
+    no others. A key that does not stand there exactly once is refused: the core takes the first of two lines and a
+    compiled-in default for none, and neither is known here."""
+    def read(name: str, key: str) -> str:
+        if key not in conf.LIVE_KEYS.get(name, ()):
+            raise LayoutError(f"{key} in {name} is not read from live")
+        configs = layout.production.get("configs")
+        path = Path(configs) / name if isinstance(configs, str) else None
+        if path is None or not path.is_file():
+            raise LayoutError(f"cannot read the live install's {name}, where the {conf.LIKE_LIVE} overlay takes {key}")
+        found = [m.group(4) for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if not line.lstrip().startswith("#") and (m := conf.KEY_LINE.match(line)) and m.group(2) == key]
+        if len(found) != 1:
+            raise LayoutError(f"the live install's {name} has {key} {len(found)} times, so live's value is not known")
+        return conf.unquote(found[0])
+    return read
+
+
+def stock_values(name: str, dist: Path) -> dict[str, str]:
+    """The module's own values of the keys that every provision puts back (conf.EXTRA_FILES): these files are rendered
+    from the realm's own copy, where a value would outlive the overlay or the run that wrote it."""
+    keys = conf.EXTRA_FILES.get(name, {}).get("stock", ())
+    values = conf.parse(dist.read_text(encoding="utf-8")) if keys else {}
+    if missing := sorted(set(keys) - set(values)):
+        raise LayoutError(f"{dist.name} has no {', '.join(missing)}, so its stock value is not known")
+    return {key: values[key] for key in keys}
+
+
 def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only: set[str] | None = None,
                   log=print) -> list[str]:
     """Writes the instance's training configs from the dojo build's .dist files and checks each against the rules."""
     if "world" not in layout.ports or "ra" not in layout.ports:
         raise LayoutError("the layout needs ports.world and ports.ra")
-    rules = conf.load_rules(rules_path(layout), layout.rules_overlay)
+    rules = conf.load_rules(rules_path(layout), layout.rules_overlay, live_reader(layout))
     values = isolation_values(layout, manifest)
     dist_dir = layout.build_bin / "configs"
     written = []
@@ -203,13 +232,13 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
             raise LayoutError(f"no {dist_path}; build the dojo core first")
         dist_text = dist_path.read_text(encoding="utf-8")
         if name == "worldserver.conf":
-            # Module loggers are valid core logging registrations, but do not
-            # appear in the core .dist. Add only these reviewed slots;
+            # Module loggers and the slow ticks' appender are valid core logging
+            # registrations, but not in the core .dist. Add only these reviewed slots;
             # conf.render still refuses every other missing override.
             present = conf.parse(dist_text)
             for key in ("Appender.DungeonClear", "Logger.playerbots.dungeonclear",
                         "Logger.playerbots.dungeonclear.pull", "Appender.WormRoute",
-                        "Logger.playerbots.toc_worm"):
+                        "Logger.playerbots.toc_worm", "Appender.Ticks"):
                 if key not in present and key in file_rules.training:
                     dist_text = dist_text.rstrip() + f'\n{key} = ""\n'
         overrides = dict(file_rules.training)
@@ -253,23 +282,27 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
         for name, overrides in extras.items():
             if only is not None and name not in only:
                 continue
-            target = layout.configs / name
-            template = target if target.exists() else dist_dir / (name + ".dist")
-            target.write_text(conf.render(template.read_text(encoding="utf-8"), overrides), encoding="utf-8")
+            target, dist = layout.configs / name, dist_dir / (name + ".dist")
+            template = target if target.exists() else dist
+            text = conf.render(template.read_text(encoding="utf-8"), {**stock_values(name, dist), **overrides})
+            target.write_text(text, encoding="utf-8")
             if norm(target) not in written:
                 written.append(norm(target))
-    for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay).items():
+    for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay,
+                                               live_reader(layout)).items():
         if only is not None and name not in only:
             continue
         if not (configure.is_file() and json.loads(configure.read_text(encoding="utf-8")).get("offline_acceptance")):
             raise LayoutError(f"overlay {layout.rules_overlay!r} sets {name}, which needs the OfflineAcceptance build "
                               "and its ports.leeroy bridge")
-        identity = fixture_identity(layout)
-        refuse_live_identity(layout, identity)
+        identity = {}
+        if any(isinstance(v, conf.Fill) for v in entries.values()):  # a gate's realm has no synthetic guild
+            identity = fixture_identity(layout)
+            refuse_live_identity(layout, identity)
         values = {key: identity[v.marker] if isinstance(v, conf.Fill) else v for key, v in entries.items()}
         target = layout.configs / name
         text = conf.render(target.read_text(encoding="utf-8"), values)
-        refusal = bridge_refusal(layout, conf.parse(text))
+        refusal = bridge_refusal(layout, conf.parse(text)) if name == "modules/mod_leeroy.conf" else None
         if refusal:
             raise LayoutError(f"{name}: {refusal}")
         tmp = target.with_suffix(".tmp")

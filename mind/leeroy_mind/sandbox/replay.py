@@ -2,7 +2,7 @@
 captured (`bakeoff_turn`), his group then, the game events in the window before it and his line it
 answered; what each prompt carried of what he saw (perception), before and after; and a case saved
 to a private local file (mind-data/turing/cases/, never committed: `bakeoff_turn` rows are pruned
-after 14 days). The live mind.db is only read, on a read-only connection.
+after 90 days). The live mind.db is only read, on a read-only connection.
 
 The episode ends where perception's own measure does (observed.cutoff: the prompt's composition,
 else the reply's line less GUARD_S but never before his line), and a replay rebases every server
@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leeroy_mind import protocol
+from leeroy_mind.bakeoff.capture import RETENTION_S
 from leeroy_mind.perception.coverage import covered
 from leeroy_mind.perception.observed import (ENGAGE_S, REPLY, ZONE_S, Observed, PromptTurn,
                                              answered_line, cutoff)
@@ -69,7 +70,7 @@ def _turn(conn: sqlite3.Connection, turn_id: int):
     row = conn.execute("SELECT ts, guid, channel, line_id, messages, shape FROM bakeoff_turn "
                        "WHERE id=?", (turn_id,)).fetchone()
     if row is None:
-        raise LookupError(f"no bakeoff_turn {turn_id} (they are pruned after 14 days)")
+        raise LookupError(f"no bakeoff_turn {turn_id} (they are pruned after {RETENTION_S // 86400} days)")
     return row
 
 

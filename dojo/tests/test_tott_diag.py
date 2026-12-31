@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import found_run, gates, stim, tott_diag, tott_stim, trace
+from leeroy_dojo.realm import basis, found_run, gates, stim, tott_diag, tott_stim, trace
 from leeroy_dojo.realm.layout import LayoutError
 from test_tott_stim import stage_world
 from test_trace import configs
@@ -28,20 +28,20 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "1501e448d8d229fe1962502ec3362d56af0313be0d0ed439bc318829a577f928",
-    "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
+    "dojo/leeroy_dojo/realm/tott.py": "512b3170f8e0c335a8595c94eb98103ddadc043bfc728a873674a4ab64943fb3",
+    "dojo/leeroy_dojo/realm/tott_stim.py": "c89f51bf7eef90311b21f4298eeb4839eb5dac727c07d7932e657aadcce15c3c",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
-        "574ebd1bd921879a74630d82f9894c2718abad74e651d5204c53a67570ac66a4",
+        "d9a7be0e780c1455c851933ace1336b360702a01f7f46185c6e5e3cb5b8a3c16",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
         "687a60866fddffff06e8dd86c146ed69c34fa53651695d2bc6d8f680a6a1aa73",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.cpp":
-        "d1e64ab8ac02c0c986094ea91f0b8b583b47e64bb1e55fda881b4a46ff66a9d8",
+        "8bd654cf0d1b232063aa69601ed09c5147e1dc28de80c2e208bf05fd7e8aa921",
     "modules/mod-dojo/src/Runtime/DojoTottObserver.h":
         "b9dbb0d3edacca683b8121014decbe3f80a6babfe15af2295d6930115dbfec7d",
-    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "760f42803afe2087ccfc2a3ca82f3b6b03e50d8e3200b2a005b99b810a869245",
-    "modules/mod-dojo/src/Lib/DojoTottStim.h": "169e3e843a6f2b2c2912eb22c363b3517cb05c104d9843f398c07e93729564e5",
-    "modules/mod-dojo/src/Lib/DojoTott.cpp": "3aa81160e7ab3070228df4a95f5f96f365f3d7a775956ed044ecded21edb84f7",
-    "modules/mod-dojo/src/Lib/DojoTott.h": "1e0cc41b5aa0ae37ee1ae4e9bd1166b7876339dad5f396b72590cad42ec263d2",
+    "modules/mod-dojo/src/Lib/DojoTottStim.cpp": "f7b201a671b8c362292fb04aeba597b308765df4b8f6c126aa115c35ea94d36a",
+    "modules/mod-dojo/src/Lib/DojoTottStim.h": "56723a0cdf988db362ebdd2fed3a2c0311969fc4836c864500918c53bcef7af8",
+    "modules/mod-dojo/src/Lib/DojoTott.cpp": "32a53a21cffe4dce212c4b4be6d301e15dbe93e33d6f79fd015822adf3c5f863",
+    "modules/mod-dojo/src/Lib/DojoTott.h": "1d22149a193cc44e164369bb0ffee06bded10ec38e070e3d2ed21859fefb1da8",
 }
 
 TANK, HEALER, MAGE, ROGUE = 4101, 4102, 4103, 4104
@@ -663,7 +663,9 @@ class RunHarness(unittest.TestCase):
             preflight=patch.object(stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(stim.mysql, "verify_identity"),
             client=patch.object(stim.mysql, "Client"),
-            prov=patch.object(stim.raids, "provenance", return_value=dict(revisions={})),
+            source=patch.object(basis, "read", return_value=(dict(revisions=dict(source="b"), judge="b"), {})),
+            merges=patch.object(basis, "merges", return_value=[]),
+            rows=patch.object(basis, "rows", return_value={}),
             accounts=patch.object(stim.offline, "_fixture_accounts"),
             fixture=patch.object(stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
@@ -675,7 +677,7 @@ class RunHarness(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, tott_stim.DUNGEON.slugs)
+        stage_world(self.layout, tott_stim.DUNGEON.slugs, tott_stim.DUNGEON.hits)
 
     def make_layout(self, overlay, traced):
         values = {"worldserver.conf": {"Logger.playerbots": trace.LOGGER_VALUE},

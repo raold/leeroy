@@ -3,6 +3,7 @@ mod-leeroy off: wipe, a quick kill of each boss, the puppy and restart-prep, the
 restart in the instance restart-prep left the fixture in; G8, G9 and C8 judged from their lines."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,7 +74,8 @@ class FakeNative:
         if t["polls"] == 1 or key in self.never_done:
             return out | dict(state="login" if t["polls"] == 1 else "pull")
         if key in self.cleanup_failed:
-            return out | dict(state="cleanup_failed", failure="x; human_cleanup_failed")
+            return out | dict(state="cleanup_failed", failure="x; human_cleanup_failed",
+                              lines=self.fail_lines.get(key, []))
         return out | dict(state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
                           notes=self.notes.get(key, []),
                           lines=self.fail_lines.get(key, []) if key in self.fail else self.lines[key])
@@ -108,14 +110,19 @@ class RunHarness(unittest.TestCase):
                                       logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
-        self.calls = []
+        self.calls, self.world_rows = [], dict(creature="1")
+        self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
         self.live = []  # the live realm's answers to each presence check, in order; None (empty) once they run out
         patches = dict(
             running=patch.object(brc_stim.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(brc_stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(brc_stim.mysql, "verify_identity"),
             client=patch.object(brc_stim.mysql, "Client"),
-            prov=patch.object(brc_stim.raids, "provenance", return_value=dict(revisions={})),
+            source=patch.object(stim.basis, "read", side_effect=lambda _: (
+                dict(revisions=dict(source="b" * 40), judge="c" * 40), dict(self.world_rows))),
+            merges=patch.object(stim.basis, "merges", side_effect=lambda build, judge: [
+                dict(number=None, commit="e" * 40, title=f"{build[0]}..{judge[0]}", sides="both")]),
+            rows=patch.object(stim.basis, "rows", side_effect=self.rows),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(brc_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
@@ -126,7 +133,11 @@ class RunHarness(unittest.TestCase):
             sleep=patch.object(brc_stim.time, "sleep"))
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
+        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"), brc_stim.DUNGEON.hits)
+
+    def rows(self, layout):
+        self.rows_read.append((self.running, self.calls.count(("start",))))
+        return dict(self.world_rows)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
@@ -182,6 +193,7 @@ class RunTest(RunHarness):
         self.assertEqual([(g["name"], g["verdict"]) for g in report["gates"]],
                          [("G8", "pass"), ("G9", "pass"), ("C8", "pass")])
         self.assertIn("G10", report["scope"])
+        self.assertEqual(report["hits"], {str(s): "blackrock-caverns-creatures.sql" for s in brc_stim.DUNGEON.hits})
         self.assertTrue(report["stopped"])
 
     def test_the_world_restarts_between_restart_prep_and_restart(self):
@@ -194,6 +206,31 @@ class RunTest(RunHarness):
         stopped_at = self.calls[4][1]
         self.assertLess(prep, stopped_at)
         self.assertLessEqual(stopped_at, restart)
+
+    def test_the_report_names_the_judge_and_the_rows_read_before_each_boot(self):
+        report = self.report()
+        self.assertEqual((report["source"]["judge"], report["rows"]), ("c" * 40, self.world_rows))
+        self.assertEqual([merge["title"] for merge in report["merges"]], ["b..c"])
+        self.assertEqual((self.rows_read, self.calls.count(("start",))), ([(False, 0), (False, 1)], 2))
+
+    def test_the_merges_a_person_reads_are_told_at_the_start(self):
+        said = []
+        brc_stim.run(self.layout, log=said.append)
+        self.assertEqual(["eeeeeeee b..c (both)" in line for line in said if "eeeeeeee" in line], [True])
+
+    def test_no_world_boots_on_rows_that_changed_under_the_stimuli(self):
+        self.mocks["rows"].side_effect = [dict(self.world_rows), dict(self.world_rows, creature="9")]
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("changed since the run began: creature", report["error"])
+        self.assertEqual(len([c for c in self.calls if c[0] == "start"]), 1)
+
+    def test_a_checkout_that_may_not_judge_this_build_changes_nothing(self):
+        self.mocks["source"].side_effect = LayoutError("modules/ changed")
+        with self.assertRaisesRegex(LayoutError, "modules/ changed"):
+            brc_stim.run(self.layout, log=lambda _: None)
+        self.assertEqual([c for c in self.calls if c[0] != "presence"], [])
+        self.assertFalse((self.layout.data / "runs").exists())
 
     def test_each_token_is_its_own_and_fits_the_native_rule(self):
         self.report()
@@ -224,6 +261,35 @@ class RunTest(RunHarness):
         with self.assertRaises(LayoutError):
             brc_stim.run(self.layout, log=lambda _: None)
         self.assertEqual(self.calls, [])
+
+    def test_refused_while_a_stimulus_folder_is_named_ahead_of_the_clock(self):
+        """Review of #807, N1: the clock was ahead for the whole of that run. A new run would come before it by its
+        name, and the sets would go on with the older one."""
+        runs = self.layout.data / "runs"
+        ahead = "20261222_130000-brc-stim-ahead"
+        for name in (ahead, "20261222_110000-brc-stim-before", "20261222_130000-tott-stim-other",
+                     "20261222_140000-brc-sets-other"):  # no stimulus: the clock may be behind it
+            (runs / name).mkdir(parents=True)
+        with patch.object(brc_stim.time, "strftime", lambda fmt, *args: "20261222_120000"):
+            with self.assertRaisesRegex(LayoutError, f"{ahead} is named ahead of this PC's clock .20261222_120000."):
+                brc_stim.run(self.layout, log=lambda _: None)
+            self.assertEqual((self.calls, len(list(runs.iterdir()))), ([], 4))
+        with patch.object(brc_stim.time, "strftime", lambda fmt, *args: "20261222_130001"):
+            self.assertTrue(self.report()["ok"])
+
+    def test_refused_while_a_stimulus_folder_has_no_date_in_front(self):
+        """Review of the unread lines, m4: the clock never passes such a name, so the refusal says what helps."""
+        for name in ("backup-brc-stim-x", "old-20261222_110000-brc-stim-x"):
+            with self.subTest(name=name):
+                folder = self.layout.data / "runs" / name
+                folder.mkdir(parents=True)
+                with self.assertRaises(LayoutError) as refused:
+                    brc_stim.run(self.layout, log=lambda _: None)
+                self.assertRegex(str(refused.exception), f"{name} begins with no date.*give it back its old name")
+                for other in ("clock", "out of runs"):  # its failing lines would go with it
+                    self.assertNotIn(other, str(refused.exception))
+                self.assertEqual(self.calls, [])
+                folder.rmdir()
 
     def test_a_gate_that_fails_fails_the_run(self):
         wipe = "dojo_brc_stim name=wipe obsidius_attackable=1 engaged=0 forced=1"
@@ -256,6 +322,83 @@ class RunTest(RunHarness):
         self.assertEqual({g["name"]: g["verdict"] for g in report["gates"]}["G8"], "no data")
         self.assertTrue(report["stopped"])
         self.assertEqual(list(report["native_logs"]), ["before-restart"])
+
+    def test_a_run_killed_at_any_time_leaves_its_build_and_every_stimulus_it_began(self):
+        """PM, 2026-12-24: a failing line of a run that never wrote its report counts too, and the stimulus under way is
+        named, without what it has not reported yet. report.json itself comes only at the end, since the machine's guard
+        takes it for the end of the run."""
+        left, command = [], self.native.command
+
+        def asked(text):
+            if text.startswith("dojo brc start "):
+                [folder] = (self.layout.data / "runs").iterdir()
+                self.assertFalse((folder / "report.json").exists())
+                left.append(json.loads((folder / "progress.json").read_text(encoding="utf-8")))
+            return command(text)
+        self.native.command = asked
+        report = self.report()
+        self.assertEqual(len(left), 9)
+        for finished, progress in enumerate(left):
+            began = [*report["stimuli"][:finished], dict(report["stimuli"][finished], observation=None)]
+            self.assertEqual(progress, dict(kind="dojo-brc-stim", source=report["source"], rows=report["rows"],
+                                            stimuli=began))
+
+    def test_a_run_killed_as_its_world_stops_leaves_its_last_stimulus_too(self):
+        """Its cleanup unproved or its deadline past, a stimulus ends the run at once: what it reported is kept before
+        the world is stopped, which takes a while."""
+        line = "dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=0"
+        self.native = FakeNative(cleanup_failed=("wipe",), fail_lines={"wipe": [line]})
+        left = []
+
+        def stop(layout, log=print):
+            [folder] = (self.layout.data / "runs").iterdir()
+            left.append(json.loads((folder / "progress.json").read_text(encoding="utf-8")))
+            self.running = False
+        self.mocks["stop"].side_effect = stop
+        self.assertIn("cleanup is unproved", self.report()["error"])
+        self.assertEqual([case["observation"]["lines"] for case in left[0]["stimuli"]], [[line]])
+
+    def test_a_run_killed_as_it_keeps_its_progress_leaves_what_it_had_kept_before(self):
+        """The file is written beside the last one and then put in its place, never into it."""
+        write, saves = stim.Path.write_text, []
+
+        def killed(path, text, *args, **kw):
+            if not path.name.startswith("progress.json"):
+                return write(path, text, *args, **kw)
+            saves.append(path.name)
+            if len(saves) < 5:  # the build, then each stimulus as it begins and as it ends
+                return write(path, text, *args, **kw)
+            write(path, text[:len(text) // 2], *args, **kw)
+            raise KeyboardInterrupt
+        with patch.object(stim.Path, "write_text", killed), self.assertRaises(KeyboardInterrupt):
+            self.report()
+        [folder] = (self.layout.data / "runs").iterdir()
+        kept = json.loads((folder / "progress.json").read_text(encoding="utf-8"))
+        self.assertEqual([(case["name"], case["observation"] is None) for case in kept["stimuli"]],
+                         [("wipe", False), ("quickkill", True)])
+
+    def test_its_progress_is_on_the_disk_before_it_takes_the_last_one_s_place(self):
+        """PM, 2026-12-25: so that a power loss leaves one of the two whole."""
+        sync, replace, order = os.fsync, stim.Path.replace, []
+
+        def synced(handle):
+            [written] = (self.layout.data / "runs").glob("*/progress.json.tmp")
+            order.append(("on the disk", json.loads(written.read_text(encoding="utf-8"))))
+            sync(handle)
+
+        def placed(path, target):
+            order.append(("in its place", json.loads(path.read_text(encoding="utf-8"))))
+            return replace(path, target)
+        with patch.object(os, "fsync", synced), patch.object(stim.Path, "replace", placed):
+            report = self.report()
+        self.assertEqual([step for step, _ in order], ["on the disk", "in its place"] * (len(order) // 2))
+        self.assertEqual([kept for _, kept in order[::2]], [kept for _, kept in order[1::2]])
+        self.assertEqual(order[-1][1]["stimuli"], report["stimuli"])
+
+    def test_a_progress_file_that_cannot_be_written_stops_no_run(self):
+        with patch.object(stim.Path, "replace", side_effect=PermissionError("another process reads it")) as refused:
+            self.assertTrue(self.report()["ok"])
+        self.assertTrue(refused.called)
 
     def test_each_session_keeps_its_own_native_logs_before_the_next_boot(self):
         report = self.report()

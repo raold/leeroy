@@ -2,6 +2,7 @@
 perception harness's invented evening (tests/perception/conftest.py)."""
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 from leeroy_mind.__main__ import main
@@ -72,8 +73,10 @@ def test_panel_unit_writes_one_row_per_metric(h):
 def test_every_unit_takes_the_documented_keywords(h):
     evening(h.store)
     for unit, compute in panel.UNITS.items():
-        got = compute(h.store.conn, human=1, start=T0 - 3600, end=T0 + 80000, names=("Testmage",))
-        assert got and all(isinstance(m, panel.Metric) for m in got.values()), unit
+        got = compute(h.store.conn, human=1, start=T0 - 3600, end=T0 + 80000, names=("Testmage",),
+                      stop=threading.Event())
+        assert got or unit == "picker", unit  # no picker is installed here
+        assert all(isinstance(m, panel.Metric) for m in got.values()), unit
 
 
 def test_the_speech_unit_reads_his_circle_at_the_windows_end(h, monkeypatch):
