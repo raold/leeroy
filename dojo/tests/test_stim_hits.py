@@ -93,6 +93,25 @@ class StimHitsTest(unittest.TestCase):
             with self.subTest(columns=columns):
                 self.assertRegex(self.refusal((91001,), spell(91001, **columns)), r"91001.*no damage")
 
+    def test_a_damage_aura_counts_only_under_an_effect_that_applies_it(self):
+        """The core's SpellEffectInfo::IsAura: a plain aura, a persistent area's and the six area auras."""
+        for effect in (6, 27, 35, 65, 119, 128, 129, 143):
+            with self.subTest(effect=effect):
+                self.assertIsNone(self.refusal((91001,), spell(91001, Effect_2=effect, EffectAura_2=3)))
+        for effect in (64, 3, 28, 77, 164):  # a trigger, a dummy, a summon, a script's, an aura removed
+            with self.subTest(effect=effect):
+                self.assertRegex(str(self.refusal((91001,), spell(91001, Effect_2=effect, EffectAura_2=3))),
+                                 r"91001 does no damage \(place\.sql\)")
+
+    def test_an_aura_left_over_from_the_original_does_no_damage(self):
+        """Ours turns a damage aura into a trigger and leaves the aura's column as it was."""
+        self.original({91001: {EFFECT[1]: 6, AURA[1]: 3}})
+        change = "UPDATE `spell_dbc` SET `Effect_1` = 64 WHERE `ID` = 91001;"
+        for spells, layer in (((spell(91001, Effect_1=64),), ()), ((), (spell(91001), change))):
+            with self.subTest(spells=spells, layer=layer):
+                self.assertRegex(str(self.refusal((91001,), *spells, layer=layer)), r"91001 does no damage")
+        self.assertIsNone(self.refusal((91001,), layer=(spell(91001),)))  # unchanged, it still hurts
+
     def test_a_spell_of_the_original_game_is_read_from_the_world_s_spell_dbc(self):
         """A boss may cast one that no file of ours holds: Karsh's Cleave is one."""
         for slot in (1, 2, 3):
