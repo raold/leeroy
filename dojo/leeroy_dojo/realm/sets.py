@@ -170,12 +170,16 @@ class Sets:
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
     limit: str = ""  # what the sets say nothing about, as their ruling words it: every judgment's report states it
     rest: dict = field(default_factory=lambda: dict(rest.GATE), hash=False)  # the rest settings its runs must have had
+    token: str | None = None  # dungeon-clear's name for the dungeon in `.dc test plan start`, when it is not the key
+    s5_runs: bool = False  # S5's runs go to the judge whole, after set B's, and the item ids come last
+    item_ids: tuple = ()  # with s5_runs: its loot, each id with a row in the dojo world's item_template
+    counted: dict | None = field(default=None, hash=False)  # the sha256 of each --sql-out file G1's counts came from
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
-        if names != (("A", "B", "S5") if self.xp_lines is not None else ("A", "B")):
-            raise ValueError(f"{self.key}: sets {', '.join(names) or 'none'}; a table holds A, B and S5 with xp_lines, "
-                             "or A and B without")
+        if names != (("A", "B", "S5") if self.xp_lines is not None or self.s5_runs else ("A", "B")):
+            raise ValueError(f"{self.key}: sets {', '.join(names) or 'none'}; a table holds A, B and S5 with xp_lines "
+                             "or s5_runs, or A and B without")
         seeds = [seed for spec in self.specs for seed in spec.seeds()]
         if twice := sorted({seed for seed in seeds if seeds.count(seed) > 1}):
             raise ValueError(f"{self.key}: seeds {', '.join(map(str, twice))} named twice in one table")
@@ -323,6 +327,10 @@ def missing_world_rows(layout, checks) -> list[str]:
         if int(rows[0][0]) != 1:
             out.append(f"{table} " + " ".join(f"{c}={v}" for c, v in where))
     return out
+
+
+def missing_items(layout, asked) -> list[int]:
+    return []
 
 
 def find_record(layout, plan: str) -> dict | None:
@@ -580,6 +588,10 @@ def plan_events(paths, plan: str) -> tuple[str | None, bool]:
                 elif end.search(line):
                     ended = True
     return launched, ended
+
+
+def dc_spans(path: Path, plans) -> dict[str, tuple[tuple[str, ...] | None, str | None]]:
+    return dict.fromkeys(plans, (None, None))
 
 
 def _dc_log(layout) -> tuple[Path, ...]:

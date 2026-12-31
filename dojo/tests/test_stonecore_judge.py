@@ -1836,6 +1836,11 @@ class WatchTest(unittest.TestCase):
         self.assertIn("run 3: stall=hook76", detail)
         self.assertIn("run 4: no dc lines", detail)
 
+    def test_a_run_without_dc_lines_says_why_when_the_runner_knows(self):
+        runs = set_a(replace={3: dict(dc=None), 5: dict(dc=None)})
+        runs[3].no_dc_lines = "no END line"
+        self.assertIn("run 4: no dc lines (no END line); run 6: no dc lines;", judged(a=runs)["W"].detail)
+
     def test_m5_is_read_from_the_first_restart(self):
         """r1 M-5 (the PM's ruling of 2026-12-23): S4 runs no dc resume, so M5 is the planned path PathGenerator gives
         from the restart to Corborus, named as such (report-only)."""

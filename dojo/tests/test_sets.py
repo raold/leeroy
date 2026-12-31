@@ -20,7 +20,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, tjs, tott
+import test_stonecore_judge
+from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, stonecore, stonecore_stim, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 
 REPLACE = os.replace  # before any test patches it
@@ -29,7 +30,7 @@ SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
 FULL = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
 TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
-ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER}  # each judge's gates
+ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER, "sc": stonecore.ORDER}  # each judge's gates
 TJS_SEEDS = (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)  # A24: set A's ten, five suns then five trial
 
 
@@ -109,7 +110,7 @@ class FakeDc:
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
     other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
-    clear (RA drops)."""
+    clear (RA drops). `told` names the lines a seed's run writes to DungeonClear.log before its record."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -126,6 +127,7 @@ class FakeDc:
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
         self.clear_kills = False
+        self.told = {}
 
     def command(self, text):
         self.sent.append(text)
@@ -225,6 +227,7 @@ class FakeDc:
         if p["done"]:
             return
         p["done"] = True
+        self.test.log("DungeonClear.log", *self.told.get(p["seed"], ()))
         i = p["instance"]
         killed = None if p["seed"] in self.unread else 0 if stopped else 2 if {p["seed"], plan} & self.lose else 5
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
@@ -321,6 +324,40 @@ class PlanEventsTest(unittest.TestCase):
                             ("2026-12-22 10:41:00 TESTPLAN END tp-20261222-100000 res", True)):
             with self.subTest(tail=tail):
                 self.assertEqual(self.events(launched + tail, plan), ("tr-20261222-100007-1", ended))
+
+
+    def spans(self, text, *plans):
+        self.path.write_bytes(text.encode("utf-8"))
+        return sets.dc_spans(self.path, plans)
+
+    def test_a_plan_s_part_of_the_log_runs_from_its_launch_line_through_its_end_line(self):
+        """What other components wrote in between belongs to it; the line that refused a launch before it doesn't."""
+        text = self.WORLD_1 + self.WORLD_2
+        lines = text.splitlines()
+        self.assertEqual(self.spans(text, "tp-20261222-090000", "tp-10"),
+                         {"tp-20261222-090000": (tuple(lines[2:5]), None), "tp-10": (tuple(lines[5:7]), None)})
+
+    def test_a_plan_without_both_of_its_lines_has_no_part_and_the_missing_one_is_named(self):
+        """tp-1's END line isn't there, and tp-10's is no stand-in for it."""
+        refused = self.WORLD_1 + self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0]
+        self.assertEqual(self.spans(self.WORLD_1 + self.WORLD_2, "tp-1", "tp-20261222-100000", "tp-20261222-110000"),
+                         {"tp-1": (None, "no END line"), "tp-20261222-100000": (None, "no END line"),
+                          "tp-20261222-110000": (None, "no launch line")})
+        self.assertEqual(self.spans(refused, "tp-20261222-100000"), {"tp-20261222-100000": (None, "no launch line")})
+        ended = "2026-12-22 09:00:00 TESTPLAN END tp-3 result=stopped runs=0/1 ok=0 fail=0 duration=0s\n"
+        self.assertEqual(self.spans(ended, "tp-3"), {"tp-3": (None, "no launch line")})
+
+    def test_a_plan_s_first_launch_and_first_end_bound_its_part(self):
+        again = "2026-12-22 09:40:03 TESTPLAN END tp-10 result=completed runs=1/1 ok=1 fail=0 duration=1s\n"
+        lines = (self.WORLD_1 + again).splitlines()
+        self.assertEqual(self.spans(self.WORLD_1 + again, "tp-10"), {"tp-10": (tuple(lines[5:7]), None)})
+        launch = lines[5] + "\n"
+        self.assertEqual(self.spans(launch + self.WORLD_1, "tp-10"),
+                         {"tp-10": ((lines[5], *lines[:7]), None)})
+
+    def test_without_the_log_no_plan_has_a_part(self):
+        self.assertEqual(sets.dc_spans(self.path, ("tp-1", "tp-10")),
+                         dict.fromkeys(("tp-1", "tp-10"), (None, "no DungeonClear.log")))
 
 
 class OneSessionRa:
@@ -4191,8 +4228,10 @@ class SetsTest(unittest.TestCase):
         shipped = sets.TABLES[key]
         if key == "tjs":
             self.tjs()
+        if shipped.s5_runs:
+            self.stonecore()
 
-        def judge(a, b, stimuli, boots, load_ids):
+        def judge(a, b, *rest):
             self.judged.append(dict(a=a, b=b))
             return [gates.Gate(name, "pass", "judged") for name in ORDERS[key]]
         self.table = dataclasses.replace(self.table, key=key, label=shipped.label, specs=self.runner_specs(shipped),
@@ -4496,7 +4535,9 @@ class SetsTest(unittest.TestCase):
     def test_every_table_s_bars_are_its_judge_s_and_its_runs_too(self):
         for key, module, runs, clears in (("brc", brc, (brc.SET_82, brc.SET_80), (brc.CLEARS_82, brc.CLEARS_80)),
                                           ("tott", tott, (tott.SET_82, tott.SET_80), (tott.CLEARS_82, tott.CLEARS_80)),
-                                          ("tjs", tjs, (tjs.SET_86, tjs.SET_85), (tjs.CLEARS_86, tjs.CLEARS_85))):
+                                          ("tjs", tjs, (tjs.SET_86, tjs.SET_85), (tjs.CLEARS_86, tjs.CLEARS_85)),
+                                          ("sc", stonecore, (stonecore.SET_84, stonecore.SET_82),
+                                           (stonecore.CLEARS_84, stonecore.CLEARS_82))):
             with self.subTest(table=key):
                 self.assertEqual(sets.TABLES[key].clears, clears)
                 self.assertEqual(clears, (9, 3))
@@ -4510,13 +4551,15 @@ class SetsTest(unittest.TestCase):
                 self.setUp()
                 self.gated(key)
                 self.table = dataclasses.replace(self.table, judge=table.judge)
-                bare = {g.name: g for g in table.judge([], [], {}, (), gates.LoadIds(*[frozenset()] * 4))}
-                needs = {name for name, g in bare.items() if "0 runs; the bar needs" in g.detail}
+                s5, items = ([[]], [frozenset()]) if table.s5_runs else ([], [])
+                bare = {g.name: g for g in table.judge([], [], *s5, {}, (), gates.LoadIds(*[frozenset()] * 4), *items)}
+                needs = {name for name, g in bare.items()
+                         if "0 runs; the bar needs" in g.detail or g.verdict == "report"}
                 self.assertTrue({"G2", "G3", "G4", "C1"} <= needs)
                 self.dc.lose = set(self.table.specs[0].seeds()[:2])
                 report = self.run_sets(mode="proof")
                 said = self.verdicts(report)
-                early = needs - {"G2"} | ({"G10"} if table.xp_lines is not None else set())
+                early = needs - {"G2"} | ({"G10"} if len(table.specs) == 3 else set())
                 self.assertEqual({name for name, v in said.items() if v == self.EARLY}, early)
                 self.assertEqual(said["G2"], ("fail", "stopped: 0 clears in 2 runs, 9 needed"))
                 for name in set(bare) - early - {"G1", "G2"}:
@@ -5581,6 +5624,260 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(refusals, [])
 
 
+    # The Stonecore's shape (PM, 2026-12-31): S5's runs go to the judge whole, its loot's items are asked for before the
+    # first boot, each run has its part of DungeonClear.log, and G1's counts are bound to the files they came from.
+
+    LOOT = (55794, 55792, 55793)
+
+    def stonecore(self, **kw):
+        """The runner over a table of that shape, with the fixture's two files counted and its items in the world."""
+        self.in_world, self.items_asked = set(self.LOOT), []
+        self.rows["item_template"] = "3"
+
+        def missing(layout, asked):
+            self.items_asked.append((tuple(asked), self.calls.count(("start",))))
+            return sorted(set(asked) - self.in_world)
+        self.missing_items = patch.object(sets, "missing_items", side_effect=missing).start()
+        self.table = dataclasses.replace(self.table, **{**dict(
+            key="sc", label="Stonecore", token="stonecore", xp_lines=None, s5_runs=True, item_ids=self.LOOT,
+            judge=self.judge_whole, counted=self.fingerprints()), **kw})
+        return self.table
+
+    def fingerprints(self):
+        return ids.fingerprints(sorted((self.root / "data/sql").glob("*.sql")))
+
+    def judge_whole(self, *args, **kw):
+        self.judged.append(args)
+        self.assertEqual(kw, {})
+        return [gates.Gate("G1", "pass", "x")]
+
+    def state(self, report):
+        return json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+
+    def files(self, report):
+        return {p.name: p.read_bytes() for p in Path(report["out"]).iterdir() if p.is_file()}
+
+    def judge_again(self, report):
+        return sets.rejudge(self.layout, self.table, Path(report["out"]))
+
+    def refused_again(self, report, pattern):
+        """Judging again is refused by name: no judge asked, and the run's folder as it was."""
+        before, judged = self.files(report), len(self.judged)
+        with self.assertRaisesRegex(LayoutError, pattern):
+            self.judge_again(report)
+        self.assertEqual((self.files(report), len(self.judged)), (before, judged))
+
+    def test_s5_s_runs_go_to_the_judge_whole_and_everything_in_its_place(self):
+        """Each of the seven is told from every other, so that no two can change places."""
+        self.stonecore()
+        report = self.run_sets()
+        [args] = self.judged
+        self.assertEqual(len(args), 7)
+        a, b, s5, stimuli, boots, load_ids, items = args
+        self.assertEqual([[r.record["compSeed"] for r in runs] for runs in (a, b, s5)], [[1, 2, 3], [11, 12], [16]])
+        self.assertEqual(stimuli, {})
+        self.assertEqual([boot.lines[-1] for boot in boots], [READY])
+        self.assertEqual(load_ids.guids, frozenset({1645001}))
+        self.assertEqual(items, frozenset(self.LOOT))
+        self.assertEqual(report["xp"], "S5's runs go to the judge, whose G10 reads them")
+
+    def test_an_s5_run_that_is_no_clear_goes_to_the_judge_too(self):
+        self.stonecore()
+        self.dc.lose = {16}
+        self.run_sets()
+        [s5] = self.judged[0][2]
+        self.assertEqual((s5.record["compSeed"], self.cleared(s5)), (16, False))
+
+    def test_a_table_without_that_shape_gets_its_judge_asked_as_before_and_no_items(self):
+        for prepare in (lambda: None, self.tjs):
+            with self.subTest(prepare=prepare):
+                self.setUp()
+                prepare()
+                calls = []
+
+                def judge(*args, **kw):
+                    calls.append((len(args), kw))
+                    return [gates.Gate("G1", "pass", "x")]
+                self.table = dataclasses.replace(self.table, judge=judge)
+                with patch.object(sets, "missing_items") as missing:
+                    state = self.state(self.run_sets())
+                self.assertEqual(calls, [(5, {})])
+                missing.assert_not_called()
+                self.assertNotIn("items", state)
+
+    def test_plans_start_under_dungeon_clear_s_own_name(self):
+        self.stonecore()
+        self.run_sets()
+        self.assertEqual([start.split(" total=")[0] for start in self.starts()],
+                         [".dc test plan start stonecore"] * 6)
+
+    def test_g10_is_no_data_for_the_stop_when_proof_stops_before_s5(self):
+        self.stonecore(judge=lambda *args: [gates.Gate(name, "pass", "judged") for name in ("G2", "G3", "G10")],
+                       clears=(3, 2))
+        self.dc.lose = {11}
+        report = self.run_sets(mode="proof")
+        self.assertEqual(self.verdicts(report), dict(
+            G2=("pass", "judged"), G3=("fail", "stopped: 0 clears in 1 runs, 2 needed"), G10=self.EARLY))
+
+    # Each run's part of DungeonClear.log
+
+    HOOK = "[DC:Tank] Stonecore \u2014 hook 76 fired: areatrigger 6076 from (1.0,2.0,3.0), progress 0 -> 1"
+
+    def parts(self, args):
+        """Each run the judge got, by its seed: its first and last line and how many, or why it has none."""
+        return {r.record["compSeed"] if r.record else None:
+                (r.dc_lines[0].split()[1:3], r.dc_lines[-1].split()[1:3], len(r.dc_lines)) if r.dc_lines
+                else r.no_dc_lines for runs in args[:3] for r in runs}
+
+    def dc_log(self, report, *without):
+        """The run's one session's DungeonClear.log, without the lines that begin so."""
+        [session] = self.state(report)["sessions"]
+        path = Path(report["out"]) / session["name"] / "DungeonClear.log"
+        kept = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith(without)]
+        path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        return path
+
+    def test_each_run_has_its_own_part_of_dungeon_clear_s_log(self):
+        self.stonecore()
+        self.dc.told = {2: [self.HOOK]}
+        self.run_sets()
+        [args] = self.judged
+        self.assertEqual(self.parts(args), {
+            seed: ([f"tp-{n}", "launched"], ["END", f"tp-{n}"], 3 if seed == 2 else 2)
+            for n, seed in enumerate((1, 2, 3, 11, 12, 16), 1)})
+        self.assertEqual([stonecore.stalls(r) for r in args[0]], [[], [76], []])
+
+    def test_a_run_without_one_of_its_lines_has_no_part_and_says_which(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.dc_log(report, "TESTPLAN tp-1 launched ", "TESTPLAN END tp-2 ")
+        self.judge_again(report)
+        parts = self.parts(self.judged[-1])
+        self.assertEqual((parts[1], parts[2]), ("no launch line", "no END line"))
+        self.assertEqual(parts[3], (["tp-3", "launched"], ["END", "tp-3"], 2))
+        self.dc_log(report).unlink()
+        self.judge_again(report)
+        self.assertEqual(set(self.parts(self.judged[-1]).values()), {"no DungeonClear.log"})
+
+    def test_a_crashed_run_is_told_by_its_missing_end_line_and_the_next_world_s_runs_have_theirs(self):
+        self.stonecore()
+        self.dc.crash = {2}
+        self.run_through()
+        parts = self.parts(self.judged[-1])
+        self.assertEqual(parts[None], "no END line")
+        self.assertEqual({seed: part[0] for seed, part in parts.items() if seed}, {
+            1: ["tp-1", "launched"], 3: ["tp-3", "launched"], 11: ["tp-4", "launched"], 12: ["tp-5", "launched"],
+            16: ["tp-6", "launched"]})
+
+    def test_proof_reads_the_running_world_s_log_too(self):
+        """A dungeon whose clear needs those lines would otherwise have no lost run before its last world is down."""
+        self.stonecore(cleared=lambda run: None if run.dc_lines is None else self.cleared(run), clears=(3, 1))
+        self.dc.lose = {1}
+        report = self.run_sets(mode="proof")
+        self.assertEqual(report["stopped_early"], {"A": dict(clears=0, runs=1, needed=3)})
+        self.assertEqual(len(self.starts()), 1)
+
+    # The loot's items
+
+    def test_the_items_are_asked_for_once_before_the_first_boot_and_kept(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.assertEqual(self.items_asked, [(self.LOOT, 0)])
+        self.assertEqual(self.state(report)["items"], sorted(self.LOOT))
+
+    def test_sets_do_not_start_while_the_world_lacks_an_item_of_the_loot(self):
+        """The core skips the loot of an item without a row, so no kill would ever show C8 that it is missing."""
+        self.stonecore()
+        self.in_world -= {55793, 55792}
+        with self.assertRaisesRegex(LayoutError, "item_template lacks .*Stonecore's loot: 55792, 55793"):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual((self.calls, list((self.root / "data/runs").iterdir())), ([], []))
+
+    def test_judging_again_goes_by_the_items_the_run_began_with(self):
+        """Whatever the world holds by then, and for a shorter list too."""
+        self.stonecore()
+        report = self.run_sets()
+        self.in_world, self.rows["item_template"] = set(), "4"
+        for loot in (self.LOOT, self.LOOT[:2]):
+            self.table = dataclasses.replace(self.table, item_ids=loot)
+            self.judge_again(report)
+            self.assertEqual(self.judged[-1][6], frozenset(self.LOOT))
+        self.assertEqual(len(self.items_asked), 1)
+
+    def test_a_loot_list_that_has_grown_since_is_asked_for_again_while_the_items_are_the_run_s(self):
+        """Once: what was found then is kept as the run's."""
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.in_world.add(55795)
+        self.rows["creature"] = "9"  # another table may have changed
+        self.judge_again(report)
+        self.assertEqual(self.judged[-1][6], {*self.LOOT, 55795})
+        self.assertEqual(self.state(report)["items"], sorted((*self.LOOT, 55795)))
+        self.rows["item_template"] = "4"
+        self.judge_again(report)
+        self.assertEqual((self.judged[-1][6], len(self.items_asked)), ({*self.LOOT, 55795}, 2))
+
+    def test_a_loot_list_that_has_grown_since_is_refused_once_the_items_are_others(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.in_world.add(55795)
+        for now in ("4", None):
+            with self.subTest(now=now):
+                self.rows["item_template"] = now
+                self.refused_again(report, "item_template has changed since the run began, and .* 55795")
+        self.rows["item_template"] = "3"
+        self.in_world.discard(55795)
+        self.refused_again(report, "item_template lacks .*: 55795")
+
+    # G1's counts and the files they came from
+
+    def refused_uncounted(self, pattern):
+        with self.assertRaisesRegex(LayoutError, pattern):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual((self.calls, self.items_asked, list((self.root / "data/runs").iterdir())), ([], [], []))
+
+    def test_sets_whose_files_nobody_has_counted_do_not_start(self):
+        self.stonecore(counted={})
+        self.refused_uncounted("nobody has counted the Stonecore's --sql-out files yet")
+
+    def test_sets_do_not_start_on_other_files_than_the_counted_ones(self):
+        self.stonecore()
+        for name in ("test-dungeon.sql", "test-dungeon-creatures.sql"):
+            with self.subTest(name=name):
+                path = self.root / "data/sql" / name
+                path.write_text(SQL + "-- staged anew\n", encoding="utf-8")
+                self.refused_uncounted(f"G1's counts .*Stonecore.* other files than here: {name}$")
+                path.write_text(SQL, encoding="utf-8")
+        whole = self.table.counted
+        self.table = dataclasses.replace(self.table, counted={"test-dungeon.sql": whole["test-dungeon.sql"]})
+        self.refused_uncounted("other files than here: test-dungeon-creatures.sql$")
+        self.table = dataclasses.replace(self.table, counted=dict(whole, **{"third.sql": "0"}))
+        self.refused_uncounted("other files than here: third.sql$")
+        self.table = dataclasses.replace(self.table, counted=whole)
+        self.assertTrue(self.run_sets()["ok"])
+
+    def test_no_run_is_judged_again_with_the_counts_of_other_files(self):
+        self.stonecore()
+        report = self.run_sets()
+        whole = self.table.counted
+        for counted, why in (({}, "nobody has counted"), (dict(whole, **{"test-dungeon.sql": "0" * 64}),
+                                                          "other files than here: test-dungeon.sql")):
+            with self.subTest(why=why):
+                self.table = dataclasses.replace(self.table, counted=counted)
+                self.refused_again(report, why)
+
+    def test_a_table_that_binds_no_counts_is_not_asked_for_them(self):
+        self.assertIsNone(self.table.counted)
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+
+    def test_a_missing_file_is_named_before_any_count(self):
+        self.stonecore(counted={})
+        (self.root / "data/sql/test-dungeon.sql").unlink()
+        self.refused_uncounted("no --sql-out file for test-dungeon under")
+
+
 class BrcTableTest(unittest.TestCase):
     def test_brc_s_table_is_the_registered_sets(self):
         """Round 3's third pre-data entry (PM 2026-12-24, 14:59): the next 15 seeds in order, none left out. S5 keeps 16."""
@@ -5847,6 +6144,71 @@ class TjsTableTest(unittest.TestCase):
                 self.assertEqual(got["G1"], "no data")
 
 
+class StonecoreTableTest(unittest.TestCase):
+    """The Stonecore's sets (stonecore-plan.md Q8; PM, 2026-12-23 and 12-31): A at 84/245 on seeds 1 to 10, B at 82/232
+    on 11 to 15 and S5 at 83/245 on 16, whose run goes to the judge whole; dungeon-clear calls the dungeon `stonecore`,
+    the dojo `sc`."""
+
+    def test_the_stonecore_s_table_is_registered_with_its_three_sets(self):
+        t = sets.TABLES["sc"]
+        self.assertIs(t, sets.STONECORE)
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total, s.listed) for s in t.specs],
+                         [("A", 84, 245, 1, 10, ()), ("B", 82, 232, 11, 5, ()), ("S5", 83, 245, 16, 1, ())])
+        self.assertEqual((t.key, t.token, t.overlay, t.tags, t.slugs, t.layers, t.stim_kind),
+                         (stonecore_stim.DUNGEON.key, "stonecore", "dungeon-gate", ("dojo_sc_open", "dojo_sc_mech"),
+                          stonecore_stim.SLUGS, (), f"dojo-{stonecore_stim.DUNGEON.key}-stim"))
+        self.assertEqual((t.xp_lines, t.s5_runs, t.variants, t.party), (None, True, None, None))
+        self.assertIs(t.cleared, stonecore.cleared)
+        self.assertIs(t.stim_gates, stonecore.stimulus_gates)
+
+    def test_its_items_are_the_loot_its_judge_reads(self):
+        loot = [i for found in stonecore.LOOT.values() for i in found]
+        self.assertEqual((sorted(sets.TABLES["sc"].item_ids), len(set(loot))), (sorted(loot), 19))
+
+    def test_the_counts_and_the_files_they_came_from_are_there_together_or_not_at_all(self):
+        """Empty until the map's rows are staged; then all three counts, and the hash of each of its files."""
+        self.assertIs(sets.TABLES["sc"].counted, stonecore.LOAD_FILES)
+        if not stonecore.LOAD_FILES:
+            self.assertEqual(stonecore.LOAD_COUNTS, {})
+            return
+        self.assertEqual(set(stonecore.LOAD_FILES), {f"{slug}.sql" for slug in stonecore_stim.SLUGS})
+        self.assertTrue(all(re.fullmatch("[0-9a-f]{64}", found) for found in stonecore.LOAD_FILES.values()))
+        self.assertEqual(set(stonecore.LOAD_COUNTS), {"entries", "guids", "spells"})
+        self.assertTrue(all(type(n) is int and n > 0 for n in stonecore.LOAD_COUNTS.values()))
+
+    def judged(self, *runs, items=frozenset(), counts=None):
+        boot = gates.Boot(lines=(READY,), errors=())
+        found = gates.LoadIds(entries=frozenset({1}), guids=frozenset({2, 3}), spells=frozenset({4}),
+                              scripts=frozenset({"instance_stonecore"}))
+        with patch.object(stonecore, "LOAD_COUNTS", counts or {}):
+            return {g.name: g for g in sets.TABLES["sc"].judge(*runs, {}, (boot,), found, items)}
+
+    def test_its_judge_is_the_stonecore_s_at_the_pinned_counts(self):
+        counted = self.judged([], [], [], counts=dict(entries=1, guids=2, spells=1))
+        self.assertEqual((tuple(counted), counted["G1"].verdict), (stonecore.ORDER, "pass"))
+        for counts in ({}, dict(entries=1, guids=2, spells=2)):
+            self.assertEqual(self.judged([], [], [], counts=counts)["G1"].verdict, "no data")
+
+    def test_its_judge_gets_each_set_and_the_items_in_their_places(self):
+        t = test_stonecore_judge
+        loot = frozenset(i for found in stonecore.LOOT.values() for i in found)
+        got = self.judged(t.set_a(), t.set_b(), t.clear_83(), items=loot)
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G3", "G10", "C8")},
+                         dict.fromkeys(("G2", "G3", "G10", "C8"), "pass"))
+        self.assertEqual(self.judged(t.set_a(), t.set_b(), t.clear_83())["C8"].verdict, "fail")
+
+    def test_a_table_takes_s5_s_runs_one_way_and_names_its_items(self):
+        t = sets.TABLES["sc"]
+        with self.assertRaisesRegex(ValueError, "never both"):
+            dataclasses.replace(t, xp_lines=brc.xp_lines)
+        with self.assertRaisesRegex(ValueError, "items"):
+            dataclasses.replace(t, item_ids=())
+        with self.assertRaisesRegex(ValueError, "items"):
+            dataclasses.replace(sets.TJS, item_ids=(55792,))
+        with self.assertRaisesRegex(ValueError, "A, B and S5"):
+            dataclasses.replace(t, specs=t.specs[:2])
+
+
 class FakeClient:
     """The dojo's mysql.Client: answers by the first key its query contains, and keeps each query and schema."""
 
@@ -5923,6 +6285,20 @@ class SqlTest(unittest.TestCase):
         fake = self.client({"playerbots_account_type": []})
         self.assertEqual(sets.pool_counts(self.layout), {c: 0 for c in sets.CLASSES})
         self.assertEqual(len(fake.asked), 1)
+
+    def test_the_items_without_a_row_in_the_dojo_world_are_named(self):
+        fake = self.client({"FROM `item_template`": [["55792"], ["55801"]]})
+        self.assertEqual(sets.missing_items(self.layout, (55801, 55793, 55792, 55799)), [55793, 55799])
+        self.assertEqual(fake.asked, [("SELECT `entry` FROM `item_template` WHERE `entry` IN "
+                                       "(55792, 55793, 55799, 55801)", "dojo_world")])
+
+    def test_an_item_id_that_is_no_number_is_refused_before_any_query(self):
+        fake = self.client({})
+        for wrong in ("55792", True, 0, -1, None):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                sets.missing_items(self.layout, (55792, wrong))
+        self.assertEqual(fake.asked, [])
+
 
 class WorldRowsTest(unittest.TestCase):
     """#723 r1 M1: rows of the dojo world that name no G1 number, each asked for exactly once (SELECT only)."""
