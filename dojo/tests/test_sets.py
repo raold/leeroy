@@ -2000,6 +2000,11 @@ class SetsTest(unittest.TestCase):
         shutil.rmtree(self.root / "data/runs")
         (self.root / "data/runs").mkdir()
 
+    def no_folders_but(self, out):
+        for folder in (self.root / "data/runs").iterdir():
+            if folder != out:
+                shutil.rmtree(folder)
+
     def test_a_later_commits_sets_wait_for_the_stimuli_to_run_from_it(self):
         self.source = built("abc", judge="c")
         self.starts_nothing("the stimuli have not run from commit cccccccc")
@@ -2102,6 +2107,75 @@ class SetsTest(unittest.TestCase):
                 self.assertEqual([[name for name in unknown if name in line] for line in said if "rows" in line],
                                  [[name] for name in unknown])
                 self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["rows_unknown"], unknown)
+
+    def test_a_judgment_of_a_folder_without_rows_takes_no_pass_from_stimuli_without_them(self):
+        """Second review, minor 1 (PM, 2026-12-31): the rows of both are unknown, so nothing says they were the same.
+        The run is named, also where an earlier judgment kept its report. What fails in it still fails."""
+        for kept, own in itertools.product((False, True), ("pass", "fail")):
+            with self.subTest(kept=kept, own=own):
+                self.no_folders()
+                self.source, self.dc = built("abc"), FakeDc(self)
+                self.gated()
+
+                def judge(a, b, stimuli, boots, load_ids, whole=self.table.judge):
+                    lost = () if "wipe" in stimuli else ("G8", "G9")
+                    return [dataclasses.replace(gate, verdict="no data") if gate.name in lost else gate
+                            for gate in whole(a, b, stimuli, boots, load_ids)]
+                self.table = dataclasses.replace(self.table, judge=judge)
+                self.stim_of("20261222_100000", "since")
+                out = Path(self.run_sets()["out"])
+                before = self.state_of(dict(out=out))["judged_with"]
+                self.no_folders_but(out)
+                self.stim_of("20261222_090000", "first", rows=None, gates=self.read_gates(G8=own))
+                self.written_by_the_build(out, "judged_with")
+                if kept:
+                    state = self.state_of(dict(out=out))
+                    state["judged_with"] = dict(before, stimuli_report="20261222_090000-brc-stim-first")
+                    (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                with patch.object(sets.basis, "named", return_value="c" * 40):
+                    report = sets.rejudge(self.layout, self.table, out)
+                read = {name: verdict for name, (verdict, _) in self.verdicts(report).items() if verdict != "pass"}
+                self.assertEqual(read, dict(G8="fail" if own == "fail" else "no data", G9="no data"))
+                self.assertRegex(report["stimuli_report"], "^none found: .*-brc-stim-first: its rows are not known")
+                self.assertEqual((report["ok"], report["rows_unknown"]), (False, ["20261222_090000-brc-stim-first"]))
+                self.assertEqual([a.get("differs") for a in report["attempts"]], [["rows unknown"]])
+
+    def test_no_older_pass_stands_in_for_a_last_run_on_unknown_rows_under_another_configuration(self):
+        """Second review, minor 4 (PM, 2026-12-31): as where its rows are known to be others."""
+        for changed in (dict(configs={"modules/a.conf": "0"}), dict(layout_sha256="k"), dict(worldserver_sha256="w2")):
+            with self.subTest(changed=changed):
+                self.no_folders()
+                self.dc = FakeDc(self)
+                self.stim_of("20261222_090000", "sound")
+                self.stim_of("20261222_100000", "unknown", rows=None, **changed)
+                self.starts_nothing("-brc-stim-unknown: its rows are not known.*once the stimuli have run again")
+                self.stim_of("20261222_110000", "last")
+                self.assertEqual(self.run_sets()["stimuli_report"], "20261222_110000-brc-stim-last")
+
+    def test_a_gate_nobody_can_read_hides_no_fail_beside_it_and_holds_the_sets(self):
+        """Second review, minor 5 (PM, 2026-12-31): the fails that can be read count, and what can't be read may be one,
+        so a person has to look, as for a line nobody could judge."""
+        fail = dict(name="G8", verdict="fail", detail="door")
+        for bad in (dict(name="G9"), dict(name="G9", verdict="maybe"), dict(verdict="fail", detail="x"),
+                    dict(name=9, verdict="fail"), 3, None, "G9"):
+            with self.subTest(bad=bad):
+                self.no_folders()
+                self.dc = FakeDc(self)
+                for gated in ([fail, bad], [bad, fail]):
+                    self.stim_of("20261222_090000", "own", gates=gated)
+                    self.stim_of("20261222_100000", "sound")
+                    self.starts_nothing("-brc-stim-own: G8 .its own judge: door.; only a new build.*nobody could judge: "
+                                        ".*-brc-stim-own .no cleared.json.: ")
+                self.stim_of("20261222_090000", "own", gates=[dict(fail, verdict="pass"), bad])
+                self.starts_nothing("nobody could judge: .*-brc-stim-own .no cleared.json.: a gate of its own judge")
+                (self.root / "data/runs/20261222_090000-brc-stim-own/cleared.json").write_text(json.dumps(
+                    dict(run="20261222_090000-brc-stim-own", reason="G9 passed in its log", by="PM")), encoding="utf-8")
+                self.assertEqual(self.run_sets()["left"], {})
+
+    def test_a_fail_of_a_run_s_own_judge_without_a_detail_counts(self):
+        self.stim_of("20261222_090000", "own", gates=[dict(name="G8", verdict="fail")])
+        self.stim_of("20261222_100000", "sound")
+        self.starts_nothing("-brc-stim-own: G8 .its own judge: no detail.; only a new build")
 
     def test_the_failing_lines_of_a_run_whose_rows_nobody_knows_count(self):
         self.gated()
