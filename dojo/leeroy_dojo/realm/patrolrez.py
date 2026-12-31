@@ -1,4 +1,4 @@
-"""The judge of `dojo patrolrez`, the scenario of dungeon-clear 0028's gate: a member dies beside Rom'ogg's round, and
+"""The judge of `dojo patrolrez`, the scenario of dungeon-clear 0048's gate: a member dies beside Rom'ogg's round, and
 the party raises from outside his disc or starts again at the entrance (modules/mod-dojo/src/Lib/DojoPatrol.h).
 
 One case is one run. `judge` takes the module's lines, dungeon-clear's log and the run's record, if it left one:

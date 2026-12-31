@@ -98,7 +98,7 @@ def add_parser(sub) -> None:
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
     from .patrolrez_run import CASES as PATROL_CASES
     patrol = cmds.add_parser("patrolrez", help="a death beside Rom'ogg's round: the hold, the raises and the regroup of "
-                             "dungeon-clear 0028, one case per run")
+                             "dungeon-clear 0048, one case per run")
     patrol.add_argument("--only", action="append", choices=PATROL_CASES, help="run only these cases")
     patrol.add_argument("--go-on", metavar="REASON", help="go on after a crash or another stop for a person: what was "
                         "found; the report prints it")

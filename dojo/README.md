@@ -1999,7 +1999,7 @@ step.
   build, and after a run's end nobody knows, the next start needs `--go-on "<reason>"`. The report names each end with its
   place and time. A reason given on one build doesn't clear what another build stopped for. A folder without a
   `state.json` is named with what it holds and needs a reason once; one whose `state.json` is torn, or has a field that is
-  null or unknown, stops every start.
+  null or unknown, stops every start, and so does one under another name: its `state.json` says what it is.
 - A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So these worlds get
   `DungeonClear.TestRun.PauseGraceS = 300` through their environment (`AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S`), which
   the core asks before its files. The realm's file says 60 at every moment: the preflight and `realm sets`, `realm diag`

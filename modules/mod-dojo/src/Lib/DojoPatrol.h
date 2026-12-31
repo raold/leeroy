@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-// The scenario of dungeon-clear 0028's gate: a member dies beside a boss who walks a round (Rom'ogg, Blackrock
+// The scenario of dungeon-clear 0048's gate: a member dies beside a boss who walks a round (Rom'ogg, Blackrock
 // Caverns). Is a self-res beside him held, and is everybody raised from outside his way, or the party brought to the
 // entrance?
 // This part knows his round, the five cases and the order of the steps. The world side is Runtime/DojoPatrolRez.cpp.

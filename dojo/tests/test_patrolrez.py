@@ -1,4 +1,4 @@
-"""The scenario `dojo patrolrez` of dungeon-clear 0028's gate: its judge, on lines as the module writes them (the texts
+"""The scenario `dojo patrolrez` of dungeon-clear 0048's gate: its judge, on lines as the module writes them (the texts
 are TestPatrol.cpp's), and what its world side may touch."""
 
 import re

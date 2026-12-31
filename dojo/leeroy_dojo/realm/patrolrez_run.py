@@ -1,4 +1,4 @@
-"""`realm patrolrez`: the scenarios of dungeon-clear 0028's gate on a stopped dojo realm. `dojo patrolrez` sets a case
+"""`realm patrolrez`: the scenarios of dungeon-clear 0048's gate on a stopped dojo realm. `dojo patrolrez` sets a case
 up and writes what happens, patrolrez.py judges it; this runs them.
 
 Each case is an ordinary `brc` run from the entrance, seed 1, level 82, ilvl 245, one at a time through `realm sets`'
@@ -214,13 +214,31 @@ def _state_of(folder: Path) -> dict:
     return state
 
 
+def _renamed(folder: Path) -> bool:
+    """Whether a folder of another name holds a run of the scenarios: that stands in its state.json, a torn one too."""
+    try:
+        written = (folder / "state.json").read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    try:
+        state = json.loads(written)
+    except ValueError:
+        return KIND in written
+    return isinstance(state, dict) and state.get("kind") == KIND
+
+
 def _earlier(layout, source) -> tuple[list[dict], str | None]:
     """Every folder of this build, oldest first, and what a new session waits for a person's word on. A world that ended
     by itself or hung, and a folder that doesn't say what ran in it, wait on any build, and any later `--go-on` has read
     them. A stop of this build's own, and an attempt that nobody could read, wait for a `--go-on` of this build."""
     found, ended, own = [], None, None
-    for folder in sorted((Path(layout.data) / "runs").glob(f"*-{NAME}-*")):
+    for folder in sorted((Path(layout.data) / "runs").glob("*")):
         if not folder.is_dir():
+            continue
+        if f"-{NAME}-" not in folder.name:
+            if _renamed(folder):
+                raise LayoutError(f"{folder.name} is one of these runs under another name, so nobody knows its place among "
+                                  f"the others: give it its name again, <stamp>-{NAME}-<id>")
             continue
         if not (folder / "state.json").exists():
             holds = ", ".join(sorted(path.name for path in folder.iterdir())) or "nothing"
