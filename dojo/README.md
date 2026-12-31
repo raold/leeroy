@@ -1355,7 +1355,8 @@ judge's `LEAVES`): no line tells of a boss behind him, and the record can be rea
 of him or of one behind him, and names none of them whose pull no line shows. Else the run is unread there. So it is
 without a whole mech line, with a pull of his whose end no encounter line tells, for that run ended on him, or beside a
 record that tells of a kill without an entry, of a wipe or a death on a boss without his, of more kills than it lists,
-or that lists more kills than the lines show (PM, 2026-12-31). A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
+or that lists more kills than the lines show (PM, 2026-12-31). A run that ended before the first boss has no
+encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
 out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the whole run (G5, and
 the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
 PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, it holds
