@@ -8,7 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 LABEL="${1:-manual}"
 KEEP="${AC_KEEP:-5}"
-DUMP="$MYSQL_DIR/mysqldump.exe"
+DUMP="${AC_MYSQLDUMP:-$MYSQL_DIR/mysqldump.exe}"
 [ -x "$DUMP" ] || die "mysqldump not found at $DUMP (set MYSQL_DIR)"
 
 ac_db_creds WorldDatabaseInfo
