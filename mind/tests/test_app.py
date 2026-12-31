@@ -1348,8 +1348,9 @@ class ShutAdmin:
         self.calls.append(("preload", model, keep_alive))
 
 
-def _served(tmp_path, prepare) -> tuple[int, "ShutAdmin"]:
-    """The service from its start to a clean stop; `prepare(app)` gives the arbiter its admin."""
+def _served(tmp_path, prepare, *, ctrl_c: bool = False) -> tuple[int | None, "ShutAdmin"]:
+    """The service from its start to a clean stop; `prepare(app)` gives the arbiter its admin.
+    `ctrl_c`: stopped as asyncio.run does it, by a cancel (code None: it is passed on)."""
     from leeroy_mind.__main__ import serve
 
     async def main():
@@ -1369,6 +1370,11 @@ def _served(tmp_path, prepare) -> tuple[int, "ShutAdmin"]:
                 while not (apps and apps[0].world.online):
                     await asyncio.sleep(0.01)
             await asyncio.wait_for(connected(), 5.0)
+            if ctrl_c:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(asyncio.shield(task), 5.0)
+                return None, apps[0].arbiter.admin
             apps[0].request_stop()
             return await asyncio.wait_for(task, 5.0), apps[0].arbiter.admin
         finally:
@@ -1381,11 +1387,12 @@ def _stop_lines(caplog) -> list[str]:
             if (m := r.getMessage()).startswith(("shutdown_complete", "mind_model_"))]
 
 
-def test_a_clean_stop_unloads_the_live_model_as_its_last_step(tmp_path, caplog):
+@pytest.mark.parametrize("ctrl_c", [False, True])
+def test_a_clean_stop_unloads_the_live_model_as_its_last_step(tmp_path, caplog, ctrl_c):
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
-        code, admin = _served(tmp_path, ShutAdmin)
+        code, admin = _served(tmp_path, ShutAdmin, ctrl_c=ctrl_c)
     live = admin.app.cfg.models.live
-    assert code == 0 and admin.calls == [("unload", live)]
+    assert code == (None if ctrl_c else 0) and admin.calls == [("unload", live)]
     assert _stop_lines(caplog) == ["shutdown_complete", f"mind_model_unloaded: model={live}"]
 
 
