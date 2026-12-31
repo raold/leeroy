@@ -133,17 +133,46 @@ std::string FormatWatch(uint32_t instance, uint32_t map, uint64_t player, Covera
 
 std::optional<Lower> LowerWatch::See(Sample const& now)
 {
-    if (!now.leader || now.leader->z <= now.at.z)
+    if (!left_)
+        left_ = now.move;
+    if (!now.onFloor || !now.alive || !now.leader ||
+        std::hypot(now.leader->x - now.at.x, now.leader->y - now.at.y) > LeaderYd + 0.001f)
+    {
+        row_ = false;
         return {};
-    Lower lower;
-    lower.fall.at = now.at;
-    lower.leader = *now.leader;
-    return lower;
+    }
+    bool const second = row_;
+    row_ = now.leader->z - now.at.z > LowerYd;
+    std::optional<Lower> ask;
+    if (!row_)
+        stay_.reset();
+    else if (!stay_ || now.at.z < stay_->top - LowerYd)
+        stay_ = Stay{ last_.value_or(now), *left_, now.at.z };
+    else
+    {
+        stay_->top = std::max(stay_->top, now.at.z);
+        if (second && !stay_->asked)
+        {
+            stay_->asked = true;
+            Lower lower;
+            lower.fall.at = now.at;
+            lower.fall.from = stay_->from.at;
+            lower.fall.offMs = now.ms - stay_->from.ms;
+            lower.fall.move = stay_->from.move;
+            lower.fall.moveOff = stay_->moveOff;
+            lower.leader = *now.leader;
+            ask = lower;
+        }
+    }
+    last_ = now;
+    left_.reset();
+    return ask;
 }
 
-std::string FormatLower(uint32_t, uint32_t, uint64_t, Lower const&, uint32_t)
+std::string FormatLower(uint32_t instance, uint32_t map, uint64_t player, Lower const& lower, uint32_t path)
 {
-    return "";
+    return Who("dojo_lower", instance, map, player) + What(lower.fall) + At("leader_", lower.leader) +
+           " path=" + std::to_string(path);
 }
 
 std::string FormatKill(uint32_t instance, uint32_t map, uint64_t player, char const* state, Spot const& at)

@@ -88,7 +88,7 @@ class WorldSideTest(unittest.TestCase):
         self.assertEqual(self.source.count("NoWayUp("), 2)  # the function and its one call
         self.assertRegex(self.falls, r"if \(std::optional<Lower> const low = member\.lower\.See\(sample\)\)\s*"
                                      r"if \(uint32 const path = NoWayUp\(player, low->leader\)\)\s*"
-                                     r'LOG_INFO\("module\.dojo", "\{\}", FormatLower\(')
+                                     r'LOG_INFO\("module\.dojo", "\{\}",\s*FormatLower\(')
 
     def test_a_leader_above_has_to_stand_on_a_floor_himself(self):
         leader = self.source[self.source.index("std::optional<Spot> LeaderOf("):self.source.index("uint32 NoWayUp(")]
