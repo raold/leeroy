@@ -3599,7 +3599,8 @@ rows from its first boot on, as they do. The report
 (`live-report.txt` and `.json` in `<data>/runs/<stamp>-brc-live-<reading>-<id>`)
 gives a reading's answer and never a gate's. Its first line names the bosses it was
 read at and those nobody met, its second the sets' runs on this build with their
-verdicts, which the runner also prints before the first seed. A try without the
+verdicts, and whether one ran on another binary or other rows, which the runner also
+prints before the first seed. A try without the
 person, with somebody hidden, in other gear, played by a second party or in an older
 try's instance says nothing, and neither does a run without a boss pull that can be
 read. A pull with a cut line, with more than 15 s without the healer's mana before

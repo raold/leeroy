@@ -113,6 +113,7 @@ CUT = re.compile(r"\bdojo(?:_(?:b(?:r(?:c(?:_\w*)?)?)?)?)?$")  # a line of the o
 NO_LINE = "no line of it is left"
 STAGE = "brc-corla"  # Corla's later start, by dungeon-clear's token
 ZEALOTS = 2  # that kneel in her room on normal
+SETS_ON = {"binary": "on another binary", "rows": "on other rows", sets.ROWS_UNKNOWN: "on rows nobody knows"}
 
 
 # Reading a run's lines
@@ -512,7 +513,8 @@ def _verdict(folder: Path) -> str:
 
 def after_sets(layout, source) -> list[dict]:
     """The readings come after the sets (PM, 2026-12-31): the runs of theirs on this build in which every seed of A and
-    B was played and none of those is void, or a refusal. Whether one passed is no condition, but the report says it."""
+    B was played and none of those is void, or a refusal. Whether one passed is no condition, nor whether it ran on this
+    reading's binary and rows, but the report says it (`other`)."""
     asked = {(spec.name, seed) for spec in sets.BRC.specs if spec.name in ("A", "B") for seed in spec.seeds()}
     found = []
     for folder in sorted((Path(layout.data) / "runs").glob("*-brc-sets-*")):
@@ -521,7 +523,8 @@ def after_sets(layout, source) -> list[dict]:
             held = sets.voids(folder)
             if (state["kind"] == "dojo-brc-sets" and sets._same_build(state["source"], source)
                     and asked <= {(r["set"], r["seed"]) for r in state["runs"] if r["plan"] not in held}):
-                found.append(dict(run=folder.name, verdict=_verdict(folder)))
+                other = [SETS_ON[name] for name in sets._differs(state["source"], source) if name in SETS_ON]
+                found.append(dict(run=folder.name, verdict=_verdict(folder), other=other))
     if not found:
         raise LayoutError("the readings come after the sets, and no run of them on this build has played every seed of "
                           "A and B")
@@ -1068,7 +1071,8 @@ def _covers(found: dict) -> str:
 
 
 def _sets_text(found: list[dict]) -> str:
-    return "After the sets of this build: " + "; ".join(f"{s['run']} {s['verdict']}" for s in found)
+    return "After the sets of this build: " + "; ".join(
+        ", ".join([f"{s['run']} {s['verdict']}", *s["other"]]) for s in found)
 
 
 def text(report: dict) -> str:

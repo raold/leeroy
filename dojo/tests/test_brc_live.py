@@ -677,7 +677,8 @@ class SessionTest(Base):
         folder = self.root / "data/runs" / name
         folder.mkdir(exist_ok=True)
         (folder / "state.json").write_text(json.dumps(dict(dict(
-            kind="dojo-brc-sets", source=source or dict(self.source, rows_sha256=sets.basis.digest(self.rows)), sessions=[],
+            kind="dojo-brc-sets", sessions=[],
+            source=source or dict(self.source, rows_sha256=sets.basis.digest(self.rows)),
             runs=[r for r in runs if (r["set"], r["seed"]) not in without]), **state)), encoding="utf-8")
         return folder
 
