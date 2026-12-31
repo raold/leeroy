@@ -1348,10 +1348,11 @@ full (2026-12-30): one with a line that may have told how far it got, but is glu
 field, or holds what never stands there, as a boss nobody knows, is unread (`gates.torn`; each judge's `LINES` names
 these lines and their fields). Real console logs hold such lines. `tests/test_judge_traces.py` takes the names and the
 fields of the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing.
-Diagnostic lines are traces too, though no gate judges their numbers. dungeon-clear's own record is one as well, for
-Blackrock Caverns, Throne of the Tides and the Vortex Pinnacle: the mobs that it names as the opponent of a wipe or a
-death, as a pull or as a kill. In the first two a kill that only the record names leaves the bars over his kills `no
-data`. A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a
+Diagnostic lines are traces too, though no gate judges their numbers. dungeon-clear's own record is one as well: the
+mobs that it names as the opponent of a wipe or a death, as a pull or as a kill. In every dungeon a pass that leaves a
+run out of a boss's bars needs both to say that the run ended before his kill (PM, 2026-12-30; `gates.both_say`, each
+judge's `LEAVES`): no line tells of a boss behind him, and the record can be read in full, is no success, names no kill
+of him or of one behind him, and names none of them whose pull no line shows. Else the run is unread there. A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a
 fight leaves it out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the
 whole run (G5, and the bars that want no encounter line) read it as it is, if the record and the log both say that it
 ended there (the PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no
@@ -1362,11 +1363,9 @@ the end of each of his pulls; else such a run is unread. The Stonecore's C2 (one
 run that ended before Slabhide's, the second boss's, on the same two proofs (`stonecore.py`, `before_slabhide`).
 `tests/test_dc_record.py` has all these cases. A crashed run has no line at all (`runs.py`), so it leaves every one of
 these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has nothing to read in
-that run, whatever it did after him, unless another line tells of his death, or of him while no encounter line does:
-then his lines are lost, and the run is unread. The Vortex Pinnacle's judge is stricter (2026-12-30): a run without a
-boss's kill is left out of his bars only if it never got to a boss behind him and dungeon-clear's record says so too,
-for the first boss as for the others. The record can be read in full, is no success, names no kill of him or of one
-behind him, and names none of them whose pull no line shows. Rule D: G10 judges the members alive at every paid kill.
+that run, unless another line tells of his death, of a boss behind him, or of him while no encounter line does: then
+his lines are lost, and the run is unread. In the Vortex Pinnacle, as in Blackrock Caverns and the Throne, a run that
+never pulled the first boss is left out only beside nine others that show him and the end of each of his pulls. Rule D: G10 judges the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
