@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import release_records as records
 
@@ -44,6 +45,8 @@ class StepsTest(unittest.TestCase):
                 does(self.steps(), self.notes, *args)
         except self.refused as refused:
             return refused.reasons
+        except Exception as error:
+            self.fail(f"{type(error).__name__} ended it, and nobody was told how it stands")
         finally:
             self.said = out.getvalue()
         return None
@@ -98,6 +101,62 @@ class StepsTest(unittest.TestCase):
         self.assertIsNone(self.run_(self.made.back))  # again by hand, from the notes
         self.assertEqual(self.did, ["undo rows", "undo stop"])
 
+    def unwritable(self, when, times=99):
+        """The notes can't be replaced while `when` is true of what they would say, `times` times."""
+        replace, left = self.made.os.replace, [times]
+
+        def held(old, new):
+            if left[0] and when(json.loads(Path(old).read_text(encoding="utf-8"))["steps"]):
+                left[0] -= 1
+                raise PermissionError(13, "Access is denied")
+            return replace(old, new)
+        return mock.patch.multiple(self.made.os, replace=held), mock.patch("time.sleep")
+
+    def test_notes_that_another_program_holds_for_a_moment_are_written_again(self):
+        held, sleep = self.unwritable(lambda steps: steps.get("rows") == "begun", times=2)
+        with held, sleep as slept:
+            self.assertIsNone(self.run_(self.made.go))
+        self.assertEqual(slept.call_count, 2)
+        self.assertEqual(set(self.notes.steps().values()), {"done"})
+
+    def test_a_step_that_cannot_be_noted_takes_back_what_was_done(self):
+        """Also the one that starts the new server: it hasn't begun, so nothing new runs."""
+        for name, how, did in (("rows", "begun", ["edits", "stop"]), ("rows", "done", ["edits", "stop", "rows"]),
+                               ("start", "begun", ["edits", "stop", "rows"])):
+            with self.subTest(name=name, how=how):
+                self.setUp()
+                held, sleep = self.unwritable(lambda steps: steps.get(name) == how)
+                with held, sleep:
+                    self.assertRegex("\n".join(self.run_(self.made.go)), f"{name}: PermissionError(?s:.*)taken back")
+                self.assertEqual(self.did, [*did, *(f"undo {done}" for done in reversed(did) if done != "edits")])
+
+    def test_with_the_new_server_running_a_note_takes_nothing_back(self):
+        for name, how in (("start", "done"), ("watch", "begun")):
+            with self.subTest(name=name, how=how):
+                self.setUp()
+                held, sleep = self.unwritable(lambda steps: steps.get(name) == how)
+                with held, sleep:
+                    self.assertRegex("\n".join(self.run_(self.made.go)), "PermissionError(?s:.*)nothing was taken back")
+                self.assertEqual(self.did, list(NAMES[:4]))
+
+    def test_a_way_back_that_cannot_be_noted_goes_on(self):
+        """Each part of it can be done again, and what is left would keep the servers down."""
+        self.fails["rows"] = self.refused(["THE REASON"])
+        held, sleep = self.unwritable(lambda steps: "undone" in steps.values())
+        with held, sleep:
+            self.assertRegex("\n".join(self.run_(self.made.go)), "rows: THE REASON(?s:.*)everything before it was taken")
+        self.assertEqual(self.did, ["edits", "stop", "rows", "undo rows", "undo stop"])
+        self.assertIn("the notes can't say that rows was taken back (PermissionError)", self.said)
+
+    def test_after_a_whole_way_back_no_step_looks_half_done(self):
+        """`edits` stays as it was: it lies before everything that can be taken back."""
+        self.fails["watch"] = self.made.Dead(["gone"])
+        steps = self.steps()
+        self.steps = lambda: [step._replace(undo=None) if step.name in ("rows", "watch") else step for step in steps]
+        self.run_(self.made.go)
+        self.assertEqual(self.notes.steps(), dict(edits="done", stop="undone", rows="undone", start="undone",
+                                                  watch="undone"))
+
     def test_a_killed_run_is_taken_back_from_its_notes(self):
         for name in ("edits", "stop"):
             self.notes.put(name, "done")
@@ -133,6 +192,13 @@ class StepsTest(unittest.TestCase):
             self.made.state(self.steps(), self.notes)
         self.assertRegex(out.getvalue(), r"(?s)edits: done.*stop: done.*rows: begun, so perhaps half done.*"
                                          r"start: not begun")
+
+    def test_notes_that_cannot_be_read_hide_no_other_reason(self):
+        """It is printed at every end, also at one that has a reason of its own."""
+        self.notes.path.parent.mkdir()
+        self.notes.path.write_text("{", encoding="utf-8")
+        self.assertIsNone(self.run_(self.made.state))
+        self.assertRegex(self.said, "How it stands: .*phases.json can't be read")
 
     def test_what_a_step_has_to_remember_outlives_the_run(self):
         self.notes.put("edits", "done")

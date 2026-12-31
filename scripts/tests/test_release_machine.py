@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 import release_records as records
 
@@ -174,6 +176,16 @@ class ServersTest(MachineCase):
                             "    mind stopped\r\n")]
         self.assertEqual(self.machine.servers(), dict(auth=None, world=None, mind=None))
 
+    def test_a_program_whose_path_is_hidden_is_not_taken_for_a_stopped_server(self):
+        """It may be live's own: one such look would take a living server back."""
+        for old, new in (("running (pid 12); another one (pid 5) runs elsewhere",
+                          "stopped (1 whose path cannot be read)"),
+                         ("running (pid 11)", "stopped (1 running from elsewhere, 1 whose path cannot be read)")):
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "path cannot be read"):
+                self.assertEqual(self.ALL.count(old), 1)
+                self.answers = [(0, self.ALL.replace(old, new))]
+                self.machine.servers()
+
     def test_any_other_word_for_one_of_them_raises(self):
         for old, new in (("running (pid 11)", "unknown: the process list cannot be read"), ("(pid 12)", "(pid 12 14)"),
                          ("(running)", "(starting/stopping)"), ("    mind pid 13 (running)\n", ""),
@@ -204,6 +216,48 @@ class DoesTest(MachineCase):
         self.assertIn("and an error", said)
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), said.splitlines())
         self.assertEqual(out.getvalue().splitlines(), [f"  | {line}" for line in said.splitlines()])
+
+    def says(self, *lines):
+        (self.root / "scripts").mkdir(exist_ok=True)
+        (self.root / "scripts" / "say.py").write_text("\n".join(["import os, subprocess, sys, time", *lines, ""]),
+                                                      encoding="utf-8")
+        self.machine.bash = sys.executable
+
+    def test_a_program_that_a_script_leaves_running_doesn_t_hold_it(self):
+        """ac-server.sh starts a server that gets everything the script has open, and that runs for weeks."""
+        self.says("subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], stdout=sys.stdout)",
+                  "print('ok: release complete')")
+        began = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.machine.script("say.py"), (0, "ok: release complete"))
+        self.assertLess(time.monotonic() - began, 6)
+        self.assertEqual(out.getvalue(), "  | ok: release complete\n")
+
+    def test_nothing_that_goes_wrong_here_leaves_a_script_that_still_runs(self):
+        """It would die at its next word, in its own way back too."""
+        self.says("print('one', flush=True)", "time.sleep(1)", "print('two', flush=True)", "open('whole', 'w').close()",
+                  "sys.exit(3)")
+        for error in (OSError(28, "No space left on device"), ValueError("I/O operation on closed file"),
+                      KeyboardInterrupt()):
+            with self.subTest(error=error):
+                (self.root / "whole").unlink(missing_ok=True)
+                log = self.root / "said.log"
+                with mock.patch("builtins.print", side_effect=error):
+                    try:
+                        said = self.machine.script("say.py", log=log)
+                    except (OSError, ValueError, KeyboardInterrupt) as raised:
+                        said = raised
+                self.assertEqual(said, error if isinstance(error, KeyboardInterrupt) else (3, "one\ntwo"))
+                self.assertTrue((self.root / "whole").exists())
+                self.assertEqual(log.read_text(encoding="utf-8").split(), ["one", "two"])
+
+    def test_a_closed_window_or_ctrl_c_doesn_t_reach_a_script(self):
+        self.says("if os.name == 'nt':", "    import ctypes", "    all_ = (ctypes.c_ulong * 99)()",
+                  "    count = ctypes.windll.kernel32.GetConsoleProcessList(all_, 99)",
+                  "    print(count, os.getppid() in list(all_)[:count])", "else:",
+                  "    print(1, os.getsid(0) != os.getpid())")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertRegex(self.machine.script("say.py")[1], r"^[1-9]\d* False$")
 
     def test_the_mind_starts_again_as_another_process(self):
         up = ServersTest.ALL
