@@ -420,9 +420,9 @@ def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
     """G7. `most`: what the build's lines show of each count (gate rule H)."""
     m = lambda p, k: p.mech[k]  # noqa: E731
     most = most or {}
-    skull, detail = _counted(runs, unread + (torn := sum(1 for p in runs if p.hit_uncounted())),
-                             lambda p: "romogg" in p.done and m(p, "skull_casts") >= 1 and m(p, "skull_hits") == 0
-                             and not p.hit_uncounted(), 8, "Skullcracker cast, nobody hit")
+    clean = lambda p: "romogg" in p.done and m(p, "skull_casts") >= 1 and m(p, "skull_hits") == 0  # noqa: E731
+    skull, detail = _counted(runs, unread + (torn := sum(1 for p in runs if clean(p) and p.hit_uncounted())),
+                             lambda p: clean(p) and not p.hit_uncounted(), 8, "Skullcracker cast, nobody hit")
     if torn:
         detail += f", {torn} with a hit that skull_hits lacks"
     return [
