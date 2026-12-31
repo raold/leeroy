@@ -572,14 +572,14 @@ class StonecoreRunTest(unittest.TestCase):
     def test_a_fixture_dead_before_azil_s_wipe_is_c5b_no_data_and_says_so(self):
         """The stimulus ends on its own fault, fixture_died, with its line already written."""
         died = judge_azil_wipe(into_p2_ms=12000, followers_at_wipe=0, followers_gone_ms=60000, back_ms=60000,
-                               back_dist="0.00", attackable=0, killed=0, fixture_min_hp=0, fixture_died=1)
+                               back_dist="0.00", attackable=0, killed=0, fixture_min_hp=0, fixture_died=1, evades="na")
         self.native = ScNative(lines=sc_lines() | {"azil-wipe": [died]}, fail={"azil-wipe": "fixture_died"},
                                wrote=("azil-wipe",))
         report = self.report()
         self.assertFalse(report["ok"])
         self.assertEqual(self.starts(), self.ORDER)
         self.assertEqual(self.verdicts(report),
-                         {g: "no data" if g == "C5b" else "pass" for g in stonecore.STIM_GATES})
+                         {g: "no data" if g in ("C5b", "C9-S8") else "pass" for g in stonecore.STIM_GATES})
         detail, = (g["detail"] for g in report["gates"] if g["name"] == "C5b")
         self.assertIn("the fixture died before the wipe", detail)
 
@@ -1078,12 +1078,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(below[0], "C7: pass (as designed)")
         return below[1:]
 
-    def test_what_no_gate_reads_is_printed_after_the_gates(self):
-        """The review's I-1 (#824): S9 shows that C9's count of evades can rise, and the stimuli pass whatever its
-        line says. So a person reads it before the sets, and S8's evades too: as written, beside what they should be."""
-        nine = "(expected evades=1 fixture_alive=1; no gate reads it)"
-        eight = "(expected evades=0; no gate reads it)"
-        wipe, step = judge_azil_wipe(), judge_step("azil-evade", "azil-evade", "timeout")
+    def test_the_evades_are_printed_as_written_after_the_gates(self):
+        """The review's I-1 (#824): S9 shows that C9's count of evades can rise. C9-S9 and C9-S8 read them now, and a
+        person still sees them as written, a line no gate could read too, beside what they should be."""
+        nine = "(expected evades=1 fixture_alive=1; C9-S9 reads these two)"
+        eight = "(expected evades=0; C9-S8 reads it)"
+        wipe = judge_azil_wipe().replace(" evades=0", "")
+        step = judge_step("azil-evade", "azil-evade", "timeout")
         never = AZIL_EVADE.replace("evades=1", "evades=0")
         for stimuli, s9, s8 in (
                 ({"azil-evade": [AZIL_EVADE], "azil-wipe": [wipe + " evades=0"]}, AZIL_EVADE, "evades=0"),
@@ -1099,8 +1100,8 @@ class CliTest(unittest.TestCase):
         from leeroy_dojo import __main__ as entry
         with redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
             entry.main(["realm", "--help"])
-        self.assertIn("(S1-S4,S6-S9:G8,G9,G11,C2b,C5b,C7)", "".join(out.getvalue().split()))
-        self.assertIn("S9's line and S8's evades are printed after the gates", stonecore_stim.DUNGEON.scope)
+        self.assertIn("(S1-S4,S6-S9:G8,G9,G11,C2b,C5b,C7,C9-S9,C9-S8)", "".join(out.getvalue().split()))
+        self.assertIn("S1-S4 and S6-S9: G8, G9, G11, C2b, C5b, C7, C9-S9 and C9-S8", stonecore_stim.DUNGEON.scope)
 
     def test_realm_sc_stim_runs_the_stimuli_and_exits_on_their_verdict(self):
         from leeroy_dojo import __main__ as entry

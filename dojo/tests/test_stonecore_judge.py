@@ -56,7 +56,14 @@ def softlock(**over):
 def azil_wipe(**over):
     return stim("azil-wipe", **({"into_p2_ms": 24000, "followers_at_wipe": 3, "followers_gone_ms": 6000,
                                  "back_ms": 25000, "back_dist": "2.00", "attackable": 1, "killed": 1,
-                                 "fixture_max_hp": 24500, "fixture_min_hp": 12400, "fixture_died": 0} | over))
+                                 "fixture_max_hp": 24500, "fixture_min_hp": 12400, "fixture_died": 0, "evades": 0}
+                                | over))
+
+
+def azil_evade(**over):
+    """S9: the fixture leaves Azil's fight alive, so she evades for want of anybody to fight."""
+    return stim("azil-evade", **({"evades": 1, "fixture_alive": 1, "back_ms": 30400, "back_dist": "0.50",
+                                  "attackable": 1, "back_full": 1} | over))
 
 
 def teleport(**over):
@@ -67,7 +74,7 @@ def teleport(**over):
 def clean():
     return {"wipe": [wipe("corborus"), wipe("slabhide")], "quickkill": [quickkill(b) for b in BOSSES],
             "restart": [restart("corborus"), restart("slabhide")], "softlock": [softlock()],
-            "azil-wipe": [azil_wipe()], "teleport": [teleport()]}
+            "azil-wipe": [azil_wipe()], "azil-evade": [azil_evade()], "teleport": [teleport()]}
 
 
 def verdicts(stimuli):
@@ -76,7 +83,7 @@ def verdicts(stimuli):
 
 class StimulusGatesTest(unittest.TestCase):
     def test_clean_lines_pass_every_stimulus_gate_in_order(self):
-        self.assertEqual(stonecore.STIM_GATES, ("G8", "G9", "G11", "C2b", "C5b", "C7"))
+        self.assertEqual(stonecore.STIM_GATES, ("G8", "G9", "G11", "C2b", "C5b", "C7", "C9-S9", "C9-S8"))
         self.assertEqual([(g.name, g.verdict) for g in stonecore.stimulus_gates(clean())],
                          [(name, "pass") for name in stonecore.STIM_GATES])
 
@@ -130,7 +137,8 @@ class ForcedPullTest(unittest.TestCase):
                 got = self.gates(clean() | {stimulus: [step(stimulus, which, forced=1), *clean()[stimulus]]})
                 self.assertEqual({n: g.verdict for n, g in got.items()}, dict.fromkeys(stonecore.STIM_GATES, "pass"))
                 self.assertIn(f"{stimulus} step {which}: forced pull", got[name].detail)
-                self.assertEqual([n for n, g in got.items() if "forced" in g.detail], [name])
+                self.assertEqual([n for n, g in got.items() if "forced" in g.detail],
+                                 [name, "C9-S8"] if name == "C5b" else [name])  # S8's one pull is both gates'
 
     def test_g11_names_a_forced_pull_of_its_preparation(self):
         """S4 pulls Corborus only on the way to its second point, in restart-prep; the restart itself pulls nobody."""
@@ -442,6 +450,61 @@ class C5bTest(unittest.TestCase):
                 self.assertEqual(self.c5b(azil_wipe().replace(field, "")), "no data")
 
 
+class C9StimulusTest(unittest.TestCase):
+    """C9's two readings in the stimuli (#824; PM, 2026-12-31). S9: the fixture leaves Azil's fight alive and she
+    evades, which shows that the count of her evades can rise (gate rule H). S8: a full party death is no evade."""
+
+    def gate(self, name, **stimuli):
+        got = {g.name: g for g in stonecore.stimulus_gates(clean() | {k.replace("_", "-"): v
+                                                                      for k, v in stimuli.items()})}
+        self.assertIn(name, got)
+        return got[name]
+
+    def test_s9_passes_on_an_evade_and_never_fails(self):
+        """What S9 lacks says nothing of Azil: it leaves C9's count without its proof."""
+        for lines, want in (([azil_evade()], "pass"), ([azil_evade(evades=2)], "pass"),
+                            ([azil_evade(back_ms=60000, back_dist="0.00", attackable=0, back_full=0)], "pass"),
+                            ([azil_evade(evades=0)], "no data"), ([azil_evade(evades="na")], "no data"),
+                            ([azil_evade(evades="x")], "no data"), ([azil_evade() + " evades=1"], "no data"),
+                            ([azil_evade().replace(" evades=1", "")], "no data"),
+                            ([azil_evade(fixture_alive=0)], "no data"), ([], "no data"),
+                            ([azil_evade(), azil_evade(evades=0)], "no data"), ([azil_wipe()], "no data"),
+                            ([step("azil-evade", "azil-evade", "timeout"), azil_evade()], "no data")):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.gate("C9-S9", azil_evade=lines).verdict, want)
+
+    def test_s8_fails_on_an_evade_and_passes_without_one(self):
+        died = dict(fixture_died=1, fixture_min_hp=0)
+        for lines, want in (([azil_wipe()], "pass"), ([azil_wipe(evades=1)], "fail"),
+                            ([azil_wipe(), azil_wipe(evades=1)], "fail"),
+                            ([azil_wipe(evades="na"), azil_wipe(evades=1)], "fail"),
+                            ([azil_wipe(evades="na")], "no data"), ([azil_wipe(evades="x")], "no data"),
+                            ([azil_wipe().replace(" evades=0", "")], "no data"),
+                            ([azil_wipe(), azil_wipe(evades="na")], "no data"),
+                            ([azil_wipe() + " evades=0"], "no data"), ([azil_wipe(**died)], "no data"),
+                            ([azil_wipe(into_p2_ms=19999)], "no data"), ([], "no data"),
+                            ([step("azil-wipe", "azil-wipe", "timeout"), azil_wipe()], "no data"),
+                            ([step("azil-wipe", "azil-wipe", "timeout"), azil_wipe(evades=1)], "fail")):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.gate("C9-S8", azil_wipe=lines).verdict, want)
+
+    def test_c5b_reads_a_wipe_as_before_whatever_its_evades_say(self):
+        for line in (azil_wipe(), azil_wipe(evades=1), azil_wipe(evades="na"), azil_wipe(evades="x"),
+                     azil_wipe().replace(" evades=0", "")):
+            with self.subTest(line=line):
+                self.assertEqual(self.gate("C5b", azil_wipe=[line]).verdict, "pass")
+
+    def test_each_says_what_it_read(self):
+        for name, stimuli, words in (
+                ("C9-S9", {}, "S9: an evade counted as the fixture leaves her fight alive in 1/1"),
+                ("C9-S9", dict(azil_evade=[]), "no azil-evade stimulus"),
+                ("C9-S8", {}, "S8: no evade counted by the end of the watch after the wipe 1/1"),
+                ("C9-S8", dict(azil_wipe=[azil_wipe(evades="na")]), "no runs to judge, 1 unread"),
+                ("C9-S8", dict(azil_wipe=[]), "no azil-wipe stimulus")):
+            with self.subTest(name=name, words=words):
+                self.assertIn(words, self.gate(name, **stimuli).detail)
+
+
 class C7Test(unittest.TestCase):
     """S6 (Q5's pair): every member in Slabhide's room within 30 s of the fixture."""
 
@@ -666,7 +729,10 @@ class SetsEveryGateTest(unittest.TestCase):
         stim = {g.name: g for g in stonecore.stimulus_gates(stimuli)}
         got = judged(stimuli=stimuli)
         for name in stonecore.STIM_GATES:
-            self.assertEqual((got[name].verdict, got[name].detail), (stim[name].verdict, stim[name].detail))
+            if name in got:
+                self.assertEqual((got[name].verdict, got[name].detail), (stim[name].verdict, stim[name].detail))
+            else:  # a half of C9's
+                self.assertIn(f"{name}: {stim[name].detail}", got[name.partition("-")[0]].detail)
         self.assertEqual(got["C7"].verdict, "fail")
 
     def test_g1_reads_the_boot_log(self):
@@ -1327,6 +1393,20 @@ class AzilTest(unittest.TestCase):
                 self.assertEqual(verdict_of("C9", a=runs), "fail")
         self.assertEqual(verdict_of("C9", a=set_a(skip=("azil",), mech={"azil_evades": 1})), "fail")
 
+    def test_c9_takes_both_stimuli_s_readings(self):
+        """S9 proves that the count can rise, so ten clean kills pass with it and are no data without it; an evade at
+        S8's wipe is Azil's and fails C9 whatever else is missing."""
+        quiet = {k: f(mech={"azil_evades": 0}) for k, f in (("a", set_a), ("b", set_b), ("c", clear_83))}
+        for stimuli, want in (({}, "pass"), ({"azil-evade": [azil_evade(evades=0)]}, "no data"),
+                              ({"azil-evade": []}, "no data"), ({"azil-wipe": [azil_wipe(evades="na")]}, "no data"),
+                              ({"azil-wipe": [azil_wipe(evades=1)]}, "fail"),
+                              ({"azil-wipe": [azil_wipe(evades=1)], "azil-evade": []}, "fail")):
+            with self.subTest(stimuli=stimuli):
+                gate = judged(**quiet, stimuli=clean() | stimuli)["C9"]
+                self.assertEqual(gate.verdict, want, gate.detail)
+        evaded = quiet | {"a": set_a(mech={"azil_evades": 0}, replace={7: dict(mech={"azil_evades": 1})})}
+        self.assertEqual(verdict_of("C9", **evaded, stimuli=clean() | {"azil-evade": []}), "fail")
+
     def test_a_run_that_never_killed_her_and_saw_no_evade_leaves_c9_alone(self):
         self.assertEqual(verdict_of("C9", a=set_a(replace={7: dict(skip=("azil",), wipes=("azil",))})), "pass")
         self.assertEqual(verdict_of("C9", a=set_a(skip=("azil",))), "no data")  # nor is it a pass on its own
@@ -1436,9 +1516,11 @@ class FloorsTest(unittest.TestCase):
     LABEL = {count: f"{count} never above 0 in this build" for count in BUILD}
 
     def zero(self, count):
-        """Every run with this count at 0 and without a hit line, and the other counts as they are."""
+        """Every run with this count at 0 and without a hit line, and the other counts as they are. S9 shows Azil's
+        evades, so without them it saw none either."""
         kw = dict(mech={count: 0}, hits=() if count == "azil_well_streak_s_max" else HITS)
-        return {"a": set_a(**kw), "b": set_b(**kw), "c": clear_83(**kw)}
+        s9 = {"azil-evade": [azil_evade(evades=0)]} if count == "azil_evades" else {}
+        return {"a": set_a(**kw), "b": set_b(**kw), "c": clear_83(**kw), "stimuli": clean() | s9}
 
     def test_a_count_never_above_0_in_the_build_leaves_its_bar_without_data(self):
         for count, name in self.BUILD.items():
@@ -1457,17 +1539,20 @@ class FloorsTest(unittest.TestCase):
             self.assertIn(self.LABEL[count], gate.detail)
 
     def test_one_line_of_the_build_above_0_is_enough_wherever_it_stands(self):
+        """But for C9: S9 is a reading of its own there, so an evade in another run doesn't stand in for it."""
         for count, name in self.BUILD.items():
             for where in ("a", "b", "c", "stimuli"):
                 with self.subTest(count=count, where=where):
                     kw = self.zero(count)
                     if where == "stimuli":
-                        kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], mech_line({**MECH, count: 1})]}
+                        kw["stimuli"] |= {"wipe": [*clean()["wipe"], mech_line({**MECH, count: 1})]}
                     else:
                         kw[where][0] = (clear_83(mech={count: 1})[0] if where == "c" else
                                         set_run(level={"a": 84, "b": 82}[where], mech={count: 1}))
-                    want = "fail" if (count, where) == ("azil_evades", "a") else "pass"
-                    self.assertEqual(verdict_of(name, **kw), want)
+                    want = "pass" if name != "C9" else "fail" if where == "a" else "no data"
+                    gate = judged(**kw)[name]
+                    self.assertEqual(gate.verdict, want, gate.detail)
+                    self.assertNotIn(self.LABEL[count], gate.detail)
 
     def test_a_hit_line_of_the_very_spell_shows_its_count(self):
         """The observer writes it where it raises the count. Another spell's says nothing: its id may be right alone."""
@@ -1502,7 +1587,7 @@ class FloorsTest(unittest.TestCase):
                     hits = () if count == "azil_well_streak_s_max" else HITS
                     kw["b"][0] = set_run(level=82, mech=gone, hits=hits)
                     if gone:
-                        kw["stimuli"] = clean() | {"wipe": [*clean()["wipe"], mech_line({**MECH, **gone})]}
+                        kw["stimuli"] |= {"wipe": [*clean()["wipe"], mech_line({**MECH, **gone})]}
                     self.assertEqual(verdict_of(name, **kw), "no data")
         for torn in (hit(81828).replace("role=dps", "role=x"), hit(81828).replace(" victim=5", "")):
             kw = self.zero("corb_charge_hits")
