@@ -417,7 +417,7 @@ class StrandTest(unittest.TestCase):
         strand(self.runs, *reports)
         self.approvals.write_text("\n".join(signed), encoding="utf-8")
         try:
-            bad, needs, _ = release.check_strand(self.runs)
+            bad, needs, _ = release.check_strand(self.runs, STRAND_SOURCE["revisions"])
         except Exception as error:  # noqa: BLE001 - a report that stops the check has no reason for the reader
             self.fail(f"the check stopped: {error!r}")
         return bad + release._signed(needs, self.approvals)[1]
@@ -577,7 +577,7 @@ class StrandTest(unittest.TestCase):
         both = " ".join(self.strand("{", *self.WHOLE, "{"))
         self.assertRegex(both, "20261220_000000.*20261220_050000")
         (self.runs / "20261220_050000-sota-00000005" / "report.json").unlink()
-        self.assertTrue(release.check_strand(self.runs)[0])
+        self.assertTrue(release.check_strand(self.runs, STRAND_SOURCE["revisions"])[0])
 
 
 class SeriesTest(unittest.TestCase):

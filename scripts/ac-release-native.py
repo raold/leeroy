@@ -230,7 +230,8 @@ def _checked(repo: Path, run: Path, strand: Path, approvals: Path, build: str) -
             bad += _runs(report, run, _ask_judge(repo, judge, run, kind[1]))
         except Refused as error:
             bad += error.reasons
-    wrong, needs, ran = check_strand(strand)
+    source = report.get("source") if isinstance(report.get("source"), dict) else {}
+    wrong, needs, ran = check_strand(strand, source.get("revisions") or {})
     bad += wrong
     if ran:
         wrong, patches = check_series(repo, ran, build)
@@ -289,9 +290,9 @@ def _no_crash(run: StrandRun, proof: Path) -> str | None:
     return None
 
 
-def check_strand(runs: Path) -> tuple[list[str], dict[tuple[str, ...], Need], str | None]:
+def check_strand(runs: Path, judged: dict) -> tuple[list[str], dict[tuple[str, ...], Need], str | None]:
     """Why Strand's registered test is no pass (sota-dojo-gate.md, D2), what a signed line can allow, and the commit
-    that it ran on. The build is the last full run's: its last probe, its last 7v7 and the last two full runs each
+    that it ran on. `judged`: the commits of the judged dungeon's build. The build is the last full run's: its last probe, its last 7v7 and the last two full runs each
     passed, and so did every shorter run of the kind since then. A run of the build that ended on an error is none,
     once a person signs that it was plumbing; but one in which the bots had lost a match by then is a lost run all the
     same."""
