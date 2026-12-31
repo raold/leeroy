@@ -117,6 +117,29 @@ def ack(human: str, words: str, who: str, done: list[str], missed: list[tuple[st
         "was not done, and no promise beyond it.")
 
 
+SUMMONED = "the dead back on their feet at his side; they were summoned, so nobody has to run"
+
+# Why playerbots' `summon` was not said for him, or did not help.
+NO_SUMMON = {
+    "place": "you can't tell from here whether {human} is in one",
+    "dead": "{human} is dead right now",
+    "life": "you can't tell from here whether {human} is alive",
+    "fight": "{human}'s group is in a fight right now",
+    "unseen": "you can't tell from here whether the group is out of combat",
+    "refused": "the game didn't take the word that brings them back",
+    "nobody": "the word that brings them back was said, but the game confirmed nobody up again",
+}
+
+
+def summon_word(human: str, who: str, why: str, how: str) -> str:
+    """His release order inside an instance, not carried out: what he can do instead."""
+    return (f"{human} ordered {who} to release and run back. You did not pass that on: a released member "
+            f"never finds the way back into an instance, and {NO_SUMMON[why].format(human=human)}. Tell "
+            f"{human} in one short line, in your own voice, to {how} once {human} is alive and out of "
+            f"combat: that puts the dead back on their feet at {human}'s side. Keep the word `summon` "
+            f"exactly as it is.")
+
+
 def clarify(human: str) -> str:
     return (f"{human} gave the raid an order you couldn't make out. Ask {human} which order was "
             f"meant, in one short question.")

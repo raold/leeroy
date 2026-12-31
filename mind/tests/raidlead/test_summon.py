@@ -11,7 +11,7 @@ import pytest
 from conftest import run
 from leeroy_mind.guild.protocol import StringDo
 from leeroy_mind.protocol import Boss, Chat, Death, Hello, HumanSay, Login, Member, Resurrect
-from leeroy_mind.raidlead.service import attach
+from leeroy_mind.raidlead.service import KEY, attach
 
 from .rig import CAST, HUMAN, done, drain, make_app, ready
 
@@ -88,7 +88,8 @@ def test_in_an_instance_the_dead_are_summoned_and_nobody_releases(app, map_id):
         assert await order(app, service, map=map_id) == "order"
         assert told(app) == [("party", "summon", "")]
         assert orders(app) == [("follow", set(CAST))]
-        [(turn, _, _)] = app.guild.source.marks
+        [(turn, owed, _)] = app.guild.source.marks
+        assert owed  # a pull right after it holds her answer, and does not end it
         assert "Done, confirmed by the game" in turn.instruction and "Belra" in turn.instruction
         assert "Not for" not in turn.instruction and "release" not in turn.instruction
     run(main())
@@ -124,6 +125,17 @@ def test_a_summon_ends_the_holds_it_overrides(app):
         app.guild.ports.jobs.append(lambda c: done(c, skip=[(104, "busy")]))
         await order(app, service)
         assert set(service.held) == {104}
+        assert set(json.loads(app.store.get_meta(KEY))["held"]) == {"104"}
+    run(main())
+
+
+def test_without_a_raid_lead_one_of_those_he_ordered_answers(app):
+    async def main():
+        service = await party(app, members=(102, 104))  # no officer among them, so no lead by default
+        assert service.lead() is None
+        await service.event(Death(0, HUMAN, BLACKROCK, 0))
+        await order(app, service)
+        assert "Rowan is dead" in only_the_word(app) and app.guild.source.turns[0].speaker == 102
     run(main())
 
 
@@ -175,14 +187,16 @@ def test_the_whisper_the_game_reports_back_is_no_talk(app):
     """Typed in the group a bot command is no talk, whispered it is: she would answer her own summon."""
     async def main():
         service = await party(app)
-        await order(app, service, "Belra, release")
-        assert service.claims(whisper("summon", to=104), 1) is False  # one he typed to another
-        assert service.claims(whisper("summon back when?"), 2) is False
-        assert service.claims(whisper("summon"), 3) == "order"
-        assert service.claims(whisper("summon"), 4) is False  # each whisper answers for one line
-        sent = len(app.guild.ports.sent)
-        await drain(service)
-        assert len(app.guild.ports.sent) == sent
+
+        async def reported():
+            assert service.claims(whisper("summon", to=104), 1) is False  # one he typed to another
+            assert service.claims(whisper("summon back when?"), 2) is False
+            back = whisper("summon")
+            assert service.claims(back, 3) == "order"
+            await service.event(back)
+            assert service.claims(whisper("summon"), 4) is False  # each whisper answers for one line
+        await order(app, service, "Belra, release", during=reported)
+        assert told(app) == [("whisper", "summon", "Belra")] and orders(app) == [("follow", {102})]
     run(main())
 
 
