@@ -9,9 +9,13 @@ import json
 import pytest
 
 from conftest import run
+from leeroy_mind.bridge import AckTimeout, ConnectionLost, NotConnected
 from leeroy_mind.guild.protocol import StringDo
 from leeroy_mind.protocol import Boss, Chat, Death, Hello, HumanSay, Login, Member, Resurrect
+from leeroy_mind.raidlead.protocol import RaidLead
 from leeroy_mind.raidlead.service import KEY, attach
+from leeroy_mind.storage.prune import KEEP_DAYS
+from leeroy_mind.talk.turns import TurnKind
 
 from .rig import CAST, HUMAN, done, drain, make_app, ready
 
@@ -55,6 +59,12 @@ def told(app):
     return [(c.channel, c.text, c.to_name) for c in app.bridge.sent if isinstance(c, HumanSay)]
 
 
+def switch_and_word(app):
+    """The questions for native's switch and what was said, in their order."""
+    return [c.action if isinstance(c, RaidLead) else c.to_name or c.channel
+            for c in app.bridge.sent if isinstance(c, (RaidLead, HumanSay))]
+
+
 def asked(app):
     return [c.guid for c in app.bridge.sent if isinstance(c, StringDo)]
 
@@ -90,8 +100,9 @@ def test_in_an_instance_the_dead_are_summoned_and_nobody_releases(app, map_id):
         assert orders(app) == [("follow", set(CAST))]
         [(turn, owed, _)] = app.guild.source.marks
         assert owed  # a pull right after it holds her answer, and does not end it
-        assert "Done, confirmed by the game" in turn.instruction and "Belra" in turn.instruction
-        assert "Not for" not in turn.instruction and "release" not in turn.instruction
+        assert "back on their feet: Belra." in turn.instruction
+        assert "alive and following Rowan: Arkon, Coros, Dunna, Ebbo." in turn.instruction
+        assert "Not for" not in turn.instruction and "`summon`" not in turn.instruction
     run(main())
 
 
@@ -113,7 +124,8 @@ def test_who_is_not_up_yet_is_asked_once_more_and_named_if_still_down(app):
         assert orders(app) == [("follow", set(CAST)), ("follow", {102, 104})]
         [(turn, _, _)] = app.guild.source.marks
         confirmed, missed = turn.instruction.split("Not for ")
-        assert "Dunna" in confirmed and "Belra" not in confirmed and "Ebbo" not in confirmed
+        assert "alive and following Rowan: Arkon, Coros, Dunna." in confirmed and "on their feet" not in confirmed
+        assert "type `summon` in party chat" in missed  # one is still down
         assert "Belra (they're dead)" in missed and "Ebbo (they're busy)" in missed and "Dunna" not in missed
     run(main())
 
@@ -159,7 +171,7 @@ def test_an_order_for_some_is_whispered_to_them_alone(app, text, whom):
         await order(app, service, text)
         assert told(app) == [("whisper", "summon", name) for name in whom.values()]
         assert orders(app) == [("follow", set(whom))]
-        assert "Done, confirmed by the game" in app.guild.source.turns[0].instruction
+        assert f"following Rowan: {', '.join(whom.values())}." in app.guild.source.turns[0].instruction
     run(main())
 
 
@@ -230,6 +242,44 @@ def test_a_login_does_not_bring_him_back_to_life(app):
         await service.event(Login(0, HUMAN, True))
         await order(app, service)
         assert "Rowan is dead" in only_the_word(app)
+    run(main())
+
+
+def stored(app, *events, days=0):
+    for ev in events:
+        app.store.insert_game_event(ev, session_id=None, ts=app.clock.now() - days * 86400)
+
+
+@pytest.mark.parametrize("before,known", [
+    ([], True), ([Death(0, HUMAN, BLACKROCK, 0)], False),
+    ([Death(0, HUMAN, BLACKROCK, 0), Resurrect(0, HUMAN)], True),
+    ([Resurrect(0, HUMAN), Death(0, HUMAN, BLACKROCK, 0), Resurrect(0, 102)], False),
+    ([Death(0, 102, BLACKROCK, 0)], True)])
+def test_a_login_after_an_unanswered_death_leaves_his_life_unknown(app, before, known):
+    """A login tells nothing of his life: the last the mind stored of it does (it saw him die, was
+    restarted while he was away, and he comes back as he left)."""
+    async def main():
+        stored(app, *before)
+        service = await party(app)
+        await order(app, service)
+        if known:
+            assert told(app) == [("party", "summon", "")]
+            return
+        text = only_the_word(app)
+        assert "can't tell from here whether Rowan is alive" in text and asked(app) == []
+        await service.event(Resurrect(0, HUMAN))
+        await order(app, service)
+        assert told(app) == [("party", "summon", "")]
+    run(main())
+
+
+def test_a_death_older_than_the_rezzes_kept_counts_for_nothing(app):
+    """storage/prune.py keeps a rez for a week and a death on a raid's map for ever."""
+    async def main():
+        stored(app, Death(0, HUMAN, ICECROWN, 0), days=KEEP_DAYS["resurrect"] + 1)
+        service = await party(app)
+        await order(app, service)
+        assert told(app) == [("party", "summon", "")]
     run(main())
 
 
@@ -319,13 +369,14 @@ def test_an_order_for_one_he_cannot_have_now_names_the_whisper(app):
     run(main())
 
 
-def test_a_summon_the_game_refused_leaves_him_the_word(app):
+@pytest.mark.parametrize("refused", [(False, "human_offline"), NotConnected("")])
+def test_a_summon_the_game_refused_leaves_him_the_word(app, refused):
     async def main():
         service = await party(app)
-        app.bridge.acks.append((False, "human_offline"))
+        app.bridge.says.append(refused)
         await order(app, service)
         assert told(app) == [("party", "summon", "")] and orders(app) == []
-        assert "`summon`" in answer(app)
+        assert "`summon`" in answer(app) and "didn't take" in answer(app)
     run(main())
 
 
@@ -337,6 +388,205 @@ def test_a_summon_that_raised_nobody_is_never_called_done(app, job):
         await order(app, service)
         text = answer(app)
         assert "`summon`" in text and "confirmed nobody" in text and "Done" not in text
+    run(main())
+
+
+LOST = [AckTimeout(""), ConnectionLost(""), TimeoutError()]
+
+
+@pytest.mark.parametrize("lost", LOST)
+def test_a_summon_nobody_answered_for_may_have_been_heard(app, lost):
+    """The ack is lost, the word may not be: who gets up tells, and it is not said again."""
+    async def main():
+        service = await party(app)
+        await service.event(Death(0, 102, BLACKROCK, 0))
+        app.bridge.says.append(lost)
+        app.guild.ports.jobs.append(lambda c: done(c, skip=[(102, "dead")]))
+        await order(app, service)
+        assert told(app) == [("party", "summon", "")]
+        assert orders(app) == [("follow", set(CAST)), ("follow", {102})]
+        assert "back on their feet: Belra." in answer(app) and "didn't take" not in answer(app)
+    run(main())
+
+
+@pytest.mark.parametrize("lost", LOST)
+def test_with_nobody_up_it_stays_unclear_whether_the_word_got_through(app, lost):
+    async def main():
+        service = await party(app)
+        app.bridge.says.append(lost)
+        app.guild.ports.jobs.extend([lambda c: done(c, skip=[(g, "dead") for g in c.guids])] * 2)
+        await order(app, service)
+        assert told(app) == [("party", "summon", "")] and len(orders(app)) == 2
+        text = answer(app)
+        assert "isn't clear whether" in text and "`summon`" in text
+        assert "didn't take" not in text and "was said, but" not in text
+    run(main())
+
+
+def test_one_whisper_that_got_through_counts_for_the_order(app):
+    async def main():
+        service = await party(app)
+        app.bridge.says.extend([AckTimeout(""), (True, "")])
+        app.guild.ports.jobs.extend([lambda c: done(c, skip=[(g, "dead") for g in c.guids])] * 2)
+        await order(app, service, "tanks, release")
+        assert len(told(app)) == 2 and "was said, but" in answer(app)
+    run(main())
+
+
+def test_a_lost_whisper_reported_back_later_is_no_talk(app):
+    """It may have been said: then the game reports it, as it does every whisper of his."""
+    async def main():
+        service = await party(app)
+        app.bridge.says.append(AckTimeout(""))
+
+        async def reported():
+            assert service.claims(whisper("summon"), 3) == "order"
+        await order(app, service, "Belra, release", during=reported)
+    run(main())
+
+
+# -- native's switch -----------------------------------------------------------------------------
+
+def test_the_switch_is_asked_right_before_the_word(app):
+    """human_say knows nothing of Leeroy.RaidLead.Enable, which stops every other order in native."""
+    async def main():
+        service = await party(app)
+        await order(app, service)
+        assert switch_and_word(app) == ["probe", "party"]
+        app.bridge.sent.clear()
+        await order(app, service, "tanks, release")
+        assert switch_and_word(app) == ["probe", "Arkon", "probe", "Ebbo"]
+    run(main())
+
+
+@pytest.mark.parametrize("no", [(False, "raidlead_off"), (False, "human_offline"), AckTimeout(""), NotConnected("")])
+def test_without_a_yes_from_the_switch_nobody_is_summoned(app, no):
+    async def main():
+        service = await party(app)
+        app.bridge.switch.append(no)
+        await order(app, service)
+        assert "Rowan is dead" not in only_the_word(app)
+        assert service.native is (False if no == (False, "raidlead_off") else True)
+    run(main())
+
+
+def test_a_switch_turned_off_between_two_whispers_ends_them(app):
+    async def main():
+        service = await party(app)
+        app.bridge.switch.extend([(True, ""), (False, "raidlead_off")])
+        await order(app, service, "tanks, release")
+        assert told(app) == [("whisper", "summon", "Arkon")] and orders(app) == []
+        assert "whisper `summon` to each of them" in answer(app)
+    run(main())
+
+
+@pytest.mark.parametrize("ends", ["group", "death"])
+def test_no_whisper_follows_once_he_died_or_the_group_broke(app, ends):
+    async def main():
+        service, send = await party(app), app.bridge.send
+
+        async def ended(cmd, **kw):
+            if isinstance(cmd, HumanSay):
+                if ends == "group":
+                    service._break("test")
+                else:
+                    await service.event(Death(0, HUMAN, BLACKROCK, 0))
+            return await send(cmd, **kw)
+        app.bridge.send = ended
+        await order(app, service, "tanks, release")
+        assert told(app) == [("whisper", "summon", "Arkon")]
+    run(main())
+
+
+# -- what a follow proves ------------------------------------------------------------------------
+
+def test_the_living_who_follow_were_not_brought_back(app):
+    """Muted, his word is queued and never heard: the living follow all the same, wherever they are."""
+    async def main():
+        service = await party(app)
+        await service.event(Death(0, 102, BLACKROCK, 0))
+        app.guild.ports.jobs.extend([lambda c: done(c, skip=[(102, "dead")])] * 2)
+        await order(app, service)
+        text = answer(app)
+        assert "alive and following Rowan: Arkon, Coros, Dunna, Ebbo." in text and "on their feet" not in text
+        assert "Belra (they're dead)" in text and "type `summon` in party chat" in text
+        assert "don't say that anybody stands at Rowan's side" in text
+    run(main())
+
+
+def test_one_the_game_called_dead_before_is_back_on_their_feet(app):
+    async def main():
+        service = await party(app)
+        app.guild.ports.jobs.append(lambda c: done(c, skip=[(104, "dead"), (105, "elsewhere")]))
+        await order(app, service)
+        text = answer(app)
+        assert "back on their feet: Dunna." in text and "following Rowan: Arkon, Belra, Coros, Ebbo." in text
+    run(main())
+
+
+def test_a_death_from_before_a_new_connection_proves_nothing(app):
+    """The rez may have gone unseen: she follows him, and nobody knows that she was down."""
+    async def main():
+        service = await party(app)
+        await service.event(Death(0, 102, BLACKROCK, 0))
+        await service.event(Hello(0, "mod-leeroy", "1", 21, HUMAN, ("raidlead",)))
+        await service._probe()
+        await service.event(Login(0, HUMAN, True))
+        await order(app, service)
+        assert "on their feet" not in answer(app) and "Belra" in answer(app)
+    run(main())
+
+
+# -- the word itself -----------------------------------------------------------------------------
+
+async def she_said(app, *lines):
+    [then] = app.guild.source.then
+    await then(list(lines))
+    return app.guild.ports.said
+
+
+@pytest.mark.parametrize("text,sentence", [
+    ("release and run back", 'type "summon" in party chat once you\'re alive and out of combat'),
+    ("Belra, release", 'whisper Belra "summon" once you\'re alive and out of combat'),
+    ("tanks, release", 'whisper "summon" to each of them once you\'re alive and out of combat')])
+def test_a_line_without_the_word_gets_it_in_a_fixed_sentence(app, text, sentence):
+    async def main():
+        service = await party(app)
+        await service.event(Death(0, HUMAN, BLACKROCK, 0))
+        await order(app, service, text)
+        [(_, channel, said, kind)] = await she_said(app, "you're dead, I can't have them summoned")
+        assert (channel, said, kind) == ("party", sentence, TurnKind.CALLOUT)
+    run(main())
+
+
+@pytest.mark.parametrize("lines,fixed", [
+    (["get up first, then type summon"], 0), (["up first", 'then "summon", ok?'], 0),
+    (["Summon us once you're up"], 1), ([], 1)])
+def test_the_word_counts_only_as_he_has_to_type_it(app, lines, fixed):
+    """playerbots knows it in small letters alone; a line that never went out has not said it."""
+    async def main():
+        service = await party(app)
+        await service.event(Death(0, HUMAN, BLACKROCK, 0))
+        await order(app, service)
+        assert len(await she_said(app, *lines)) == fixed
+    run(main())
+
+
+def test_the_fixed_sentence_is_not_said_to_a_group_that_broke(app):
+    async def main():
+        service = await party(app)
+        await service.event(Death(0, HUMAN, BLACKROCK, 0))
+        await order(app, service)
+        service._break("test")
+        assert await she_said(app, "you're dead") == []
+    run(main())
+
+
+def test_with_all_of_them_up_no_word_is_owed(app):
+    async def main():
+        service = await party(app)
+        await order(app, service)
+        assert app.guild.source.then == [None]
     run(main())
 
 
