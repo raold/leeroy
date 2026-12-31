@@ -339,7 +339,7 @@ def shown_by(folders, source) -> tuple[list[str], list[dict]]:
         game = _game(folder)
         state = brc_diag._state(folder, game)
         try:
-            if brc_diag.unsettled(state):
+            if brc_diag.still_held(state):
                 raise LayoutError(f"--shown-by {folder.name}: it isn't settled, its runner still holds it, or was killed")
             its = state["source"]
             said = dict(folder=folder.name, kind=state["kind"], counters={}, nothing=[], differs=[],

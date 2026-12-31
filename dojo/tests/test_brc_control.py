@@ -267,6 +267,9 @@ class SessionTest(Played):
             with self.case(gone):
                 self.nothing("zealots", 91, lambda line: [] if gone in line else [line],
                              "DungeonClear.log doesn't hold it from its start to its end")
+        with self.case("another run's end"):
+            self.nothing("zealots", 91, lambda line: [line.replace("TESTRUN END tr-tp-1 ", "TESTRUN END tr-tp-10 ")],
+                         "DungeonClear.log doesn't hold it from its start to its end")
 
     def test_rom_ogg_s_own_line_has_to_show_that_no_bot_was_told_a_plan(self):
         """The mech line counts no plan of his, so a 0 there says nothing in a run that ends with him."""
@@ -275,6 +278,7 @@ class SessionTest(Played):
         for why, change in (("no whole dojo_brc_romogg line", lambda line: []),
                             ("no whole dojo_brc_romogg line", lambda line: [line[:-14]]),
                             ("no whole dojo_brc_romogg line", lambda line: ["hp=9 " + line]),
+                            ("^run_bots reads 2$", lambda line: [line, made(line, pull=2, run_bots=2)]),
                             *((f"^{name} reads {value}$", lambda line, name=name, value=value: [made(line, **{name: value})])
                               for name in ("chain_bots", "run_bots", "stuck_bots") for value in (1, "na"))):
             with self.case(why):
@@ -293,6 +297,15 @@ class SessionTest(Played):
             self.assertIn("restManaPct 5, not 65", report["error"])
             self.assertEqual((self.ran(), self.shown(report)), (FIRST[:1], dict.fromkeys(TOKENS)))
             self.assertRegex(self.why(report, "zealots", 91), "restManaPct 5, not 65")
+
+    def test_a_run_whose_gear_nobody_can_read_shows_nothing(self):
+        report = self.play()
+        state = self.state_of(report)
+        state["runs"][0]["unsaved"] = "nobody can read it"
+        self.write(report, "state.json", state)
+        again = brc_control.reread(report["out"])
+        self.assertEqual(self.shown(again), ALL_SHOWN | {"zealots": None})
+        self.assertEqual(self.why(again, "zealots", 91), "nobody can read it")
 
     def test_a_person_s_ruling_never_makes_a_try_count(self):
         report = self.play()
@@ -348,6 +361,16 @@ class SessionTest(Played):
         self.refused("only with --reason", resume=first["out"])
         report = self.play(resume=first["out"], reason="the rest")
         self.assertEqual((self.ran(), self.shown(report)), (FIRST, ALL_SHOWN))
+
+    def test_a_folder_that_launched_nothing_keeps_no_other_from_starting_and_one_cut_off_in_its_first_try_does(self):
+        report = self.play(only=("zealots",))
+        state = self.state_of(report)
+        [entry] = state["runs"]
+        self.write(report, "state.json", state | dict(runs=[], inflight=dict(
+            set=entry["set"], seed=entry["seed"], session=entry["session"], plan=entry["plan"])))
+        self.refused(f"{Path(report['out']).name}: go on there")
+        self.write(report, "state.json", state | dict(runs=[]))
+        self.assertEqual(self.shown(self.play()), ALL_SHOWN)
 
     def test_the_same_commits_under_another_binary_play_again_with_a_reason_that_the_report_keeps(self):
         old = Path(self.play()["out"]).name
@@ -416,6 +439,7 @@ class ShownByTest(Played):
         return {name: c["value"] for name, c in said["counters"].items()}
 
     def test_control_runs_give_their_whole_lines_and_the_report_names_them_by_hash(self):
+        self.realm.counts[94] = RISES[94] | dict(zealot_unbeamed_s_max=3)
         out = Path(self.play()["out"])
         lines, [said] = self.read(out)
         self.assertEqual([line.split()[0] for line in lines], ["dojo_brc_mech", "dojo_brc_mech", "dojo_brc_mech",
@@ -423,6 +447,7 @@ class ShownByTest(Played):
         self.assertEqual((said["folder"], said["kind"], said["nothing"], said["differs"], self.counters(said)),
                          (out.name, "dojo-brc-control", [], [], self.THREE))
         self.assertEqual(said["counters"]["skull_hits"], dict(value=4, by="skull seed 97"))
+        self.assertEqual(said["counters"]["zealot_unbeamed_s_max"], dict(value=44, by="zealots seed 91"))
         self.assertEqual((said["worldserver_sha256"], said["logs"]),
                          ("e" * 64, {"s1": raids.fingerprint(out / "s1/Server.log")}))
 
@@ -512,6 +537,17 @@ class ShownByTest(Played):
                 lines, [said] = self.read(out)
                 self.assertEqual((lines, said["counters"], len(said["nothing"])), ([], {}, 3))
                 self.assertRegex(said["nothing"][0], "^zealots seed 91: its logs aren't the ones that its runner kept$")
+            for there in (True, False):
+                with self.case(name, "no hash", there):
+                    out = Path(self.play()["out"])
+                    state = self.state_of(dict(out=out))
+                    state["sessions"][0]["native_logs"][name] = None
+                    self.write(dict(out=out), "state.json", state)
+                    if not there:
+                        (out / "s1" / name).unlink()
+                    lines, [said] = self.read(out)
+                    self.assertEqual((lines, said["counters"], len(said["nothing"])), ([], {}, 3))
+                    self.assertIn("its logs aren't the ones that its runner kept", said["nothing"][0])
 
     def test_a_folder_named_twice_is_read_once_and_two_folders_are_both_read(self):
         control, rounds = self.play()["out"], self.rounds(mind_controlled=1)["out"]
