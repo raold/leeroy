@@ -941,7 +941,7 @@ def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=Fa
     cases = plan(size=size, matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe,
                  switch_off=switch_off, led=led)
     if world.running(layout):
-        raise world.WorldError("SotA acceptance requires a stopped dedicated dojo realm")
+        raise world.WorldError(f"SotA acceptance requires a stopped dedicated dojo realm{world.given_text(layout)}")
     # #593 review r3, D1: the preflight's rules check refuses the 0 a killed switch-off control leaves, so it is put
     # back first.
     switch_on(layout, log)

@@ -508,6 +508,8 @@ def run(layout: Layout, manifest: dict, log=print) -> dict:
     report["live_before"] = acceptance.live_fingerprint(layout)
     if not world.running(layout):
         world.start(layout, log=log)
+    elif why := world.given_text(layout):
+        raise world.WorldError(f"the control acceptance joins no world with settings of its own{why}")
     report["worker_pid"] = world.pid(layout)
     names = [a["name"] for a in manifest["actors"]]
     guids = acceptance.fixture_guids(root, layout, names)

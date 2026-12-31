@@ -1631,7 +1631,7 @@ def check(layout, table: Sets) -> Checked:
     if why := refusal(layout, table):
         raise LayoutError(why)
     if world.running(layout):
-        raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm")
+        raise world.WorldError(f"the {table.label} sets require a stopped dedicated dojo realm{world.given_text(layout)}")
     paths, layers = _paths(layout, table)
     try:
         load_ids = ids.load_ids(paths, layers=layers)
@@ -1711,6 +1711,9 @@ class Sessions:
             _save(self.out, state)
         self.end(lambda: at)
 
+    def start(self) -> None:
+        world.start(self.layout, log=self.log)
+
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
         basis.hold(self.layout, self.state["rows"])
@@ -1722,7 +1725,7 @@ class Sessions:
         self.state["sessions"].append(session)
         _save(self.out, self.state)
         try:
-            world.start(self.layout, log=self.log)
+            self.start()
             self.up = True
         finally:  # a world that failed to start still leaves its boot log for G1, if it wrote one since it began
             _keep_boot(self.layout, self.out / session["name"], session)

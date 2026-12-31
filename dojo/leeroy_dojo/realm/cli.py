@@ -577,7 +577,7 @@ def run(args: argparse.Namespace) -> int:
         elif command == "world-stop":
             world.stop(layout)
         elif command == "world-status":
-            print(json.dumps({"running": world.running(layout), "pid": world.pid(layout)}, indent=2))
+            print(json.dumps(world.status(layout), indent=2))
         elif command == "ra":
             with world.ra(layout) as client:
                 print(client.command(" ".join(args.text)))
