@@ -1922,6 +1922,23 @@ class SetsLinesTest(unittest.TestCase):
     def test_a_wipe_or_done_outside_a_pull_is_malformed(self):
         self.assertEqual(verdict_of("G4", a=set_a({0: {"extra": (enc("mari", "done", 1000),)}})), "no data")
 
+    def test_the_encounter_events_are_the_script_s(self):
+        """Each event that the Temple's scripts write is one the judge knows, and none is left over: with an event of
+        its own a run's lines can't be read, and no bar that reads them would ever pass."""
+        text = {path.name: re.sub(r"//.*", "", path.read_text(encoding="utf-8")) for path in TJS_SOURCES.glob("*.*")}
+        calls = [(name, args) for name in text for args in re.findall(r"\bNote\(((?:[^;{]|\{\})*)\);", text[name])]
+        named = [re.search(r'(?:DATA_\w+), "(\w+)"', args) for _, args in calls]
+        # The two without a name of their own hand one on: Boss.h's Note, and Record with the boss state's event.
+        self.assertEqual(sorted((name, args) for (name, args), m in zip(calls, named) if not m),
+                         [("Boss.h", "boss, event, reason"), ("Instance.cpp", "boss, event, {}")])
+        self.assertEqual(re.findall(r"\bRecord\(((?:[^;{]|\{\})*)\);", "".join(text.values())),
+                         ["type, Brc::EncounterEvent(from, StateOf(state))"])
+        self.assertEqual("".join(text.values()).count("EncounterLine("), 1)
+        policy = (POLICY.parent / "LeeroyBrcPolicy.cpp").read_text(encoding="utf-8")
+        states = policy[policy.index("EncounterEvent(State from"):policy.index("EncounterLine(")]
+        self.assertEqual(sorted({m.group(1) for m in named if m} | set(re.findall(r'"(\w+)"', states))),
+                         sorted(tjs.EVENTS))
+
     def test_the_lorewalker_entries_are_mod_leeroy_s(self):
         header = (TJS_SOURCES / "TempleOfTheJadeSerpent.h").read_text(encoding="utf-8")
         npc = {name: int(value) for name, value in re.findall(r"(NPC_\w+) = (\d+)", header)}
