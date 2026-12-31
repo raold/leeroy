@@ -366,13 +366,10 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "bool Engine::Do
 add_executable(no_floor_door_test NoFloorDoor.cpp)
 target_include_directories(no_floor_door_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0123: a step away keeps to the bot's floor, and a member on a lower floor is said.
-# Until the patch is there: every step counts as one on the bot's own floor, and nobody looks for such a member.
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/StepAwayStruct.inc" "struct StepAway\n{\n}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/StepAwayKeeps.inc"
-    "bool MovementAction::KeepsTheFloor(float, float, float, StepAway&) { return true; }\n")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/StepAwayNone.inc"
-    "bool MovementAction::NoStepLeft(StepAway const&) { return false; }\n")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/StepAwayLowerFloor.inc" "void PlayerbotAI::NoteLowerFloor() {}\n")
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.h" "struct StepAway" StepAwayStruct)
+extract_method("${movement}" "bool MovementAction::KeepsTheFloor(" StepAwayKeeps)
+extract_method("${movement}" "bool MovementAction::NoStepLeft(" StepAwayNone)
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::NoteLowerFloor()" StepAwayLowerFloor)
 extract_method("${movement}" "bool MovementAction::Move(float angle, float distance" StepAwayMove)
 extract_method("${movement}" "bool MovementAction::MoveAway(" StepAwayMoveAway)
 extract_method("${movement}" "bool MovementAction::MoveFromGroup(" StepAwayFromGroup)
@@ -399,6 +396,10 @@ extract_method("${tott_steps}" "bool TottMovementAction::MovePathed(" StepAwayTo
 extract_method("${tott_steps}" "bool TottLeaveHazardAction::Execute(" StepAwayTottLeave)
 add_executable(step_away_test StepAway.cpp)
 target_include_directories(step_away_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+string(FIND "${update_ai}" "    NoteLowerFloor();\n" lower_floor)
+if(lower_floor LESS 0)
+    message(FATAL_ERROR "PlayerbotAI::UpdateAI must look for a member on a lower floor")
+endif()
 extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::EndRestEarly()" EndRestEarly)
 add_executable(end_rest_test EndRest.cpp)
 target_include_directories(end_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

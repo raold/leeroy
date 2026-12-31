@@ -1,4 +1,4 @@
-# Throne of the Tides (patches 0094, 0103, 0119 and 0122)
+# Throne of the Tides (patches 0094, 0103, 0119, 0122 and 0123)
 
 Throne of the Tides is the second Cataclysm 5-man ported to this server, as map 643.
 mod-leeroy scripts its four encounters (`modules/mod-leeroy/src/Dungeons/ThroneOfTheTides/`);
@@ -45,7 +45,9 @@ farthest apart), taken past both ends, so the step goes square off the line Erun
 wherever along it the bot stands, short of the first shard (by Erunak) or past the last too,
 never along it into the next shard or through him. A bot on the line itself has no side of its
 own: it tries the side away from where Erunak faces first, then the other side, and only then
-along the line. A non-tank takes no step into Magma Splash or his 3 yd ring. The hazards, the
+along the line. A spot more than 3 yd below the bot counts only if a whole way over the mesh leads
+there, no longer than twice the straight distance (0123): nobody steps off Ozumat's platform. A
+non-tank takes no step into Magma Splash or his 3 yd ring. The hazards, the
 geyser dummies (48983) and phase 3's Blight are never targets.
 
 ## The fights

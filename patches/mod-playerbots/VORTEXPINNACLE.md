@@ -1,4 +1,4 @@
-# The Vortex Pinnacle (patch 0101)
+# The Vortex Pinnacle (patches 0101 and 0123)
 
 The Vortex Pinnacle is a Cataclysm 5-man for this server, as map 657. Patch 0101 teaches the bots
 its three bosses and its trash. It needs mod-leeroy's scripts for them (#754,
@@ -74,6 +74,9 @@ if the walk's end beats where it stands, logging it once per hazard per bot:
 `vp_hazard_step reason=least_bad bot= hazard= from= to=`. `hazard` is the spell, or the creature's
 entry for a vortex or a gale (the triangle logs 46387); `from` and `to` are the yards outside the
 nearest edge (below 0 on its wrong side) where the bot stands and where it steps.
+A spot more than 3 yd below the bot counts only if a whole way over the mesh leads there, no longer
+than twice the straight distance (0123); one refused for that uses up none of the eight wall
+checks. With none left the bot stays, and the log says so once a minute: `move_no_floor door=step`.
 
 ## The fights
 

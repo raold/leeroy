@@ -209,6 +209,9 @@ struct Order
     float x, y, z;
     MovementPriority priority;
 };
+struct StepAway
+{
+};
 // The core's two refusals: the same spot for 5 s, and any other while an earlier order should still be under way.
 struct MovementAction
 {
@@ -236,6 +239,7 @@ struct MovementAction
         delayMs = 1200;
         return true;
     }
+    bool KeepsTheFloor(float, float, float, StepAway&) { return true; }
     bool MoveFromGroup(float yards)
     {
         fromGroup.push_back(yards);
@@ -244,7 +248,7 @@ struct MovementAction
 };
 struct BrcMovementAction : MovementAction
 {
-    bool MoveToSpot(Position const& to);
+    bool MoveToSpot(Position const& to, StepAway* away = nullptr);
 };
 struct BrcBeautySpreadAction : BrcMovementAction
 {

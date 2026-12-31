@@ -53,7 +53,9 @@ enum PathType
     PATHFIND_SHORTCUT = 0x02,
     PATHFIND_INCOMPLETE = 0x04,
     PATHFIND_NOPATH = 0x08,
-    PATHFIND_NOT_USING_PATH = 0x10
+    PATHFIND_NOT_USING_PATH = 0x10,
+    PATHFIND_SHORT = 0x20,
+    PATHFIND_FARFROMPOLY_START = 0x40
 };
 enum class MovementPriority
 {
@@ -214,11 +216,13 @@ public:
         bool const mesh = mapHasMesh && Meshed(fromX, fromY, fromZ) && Meshed(x, y, z);
         _type = mesh ? PATHFIND_NORMAL : PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
         _length = std::hypot(std::hypot(x - fromX, y - fromY), z - fromZ);
+        _end = { x, y, z };
         return true;
     }
     Movement::PointsArray GetPath() const { return {}; }
     float getPathLength() const { return _length; }
     PathType GetPathType() const { return _type; }
+    G3D::Vector3 const& GetActualEndPosition() const { return _end; }
 
 private:
     // The core looks for the mesh up to 50yd above and below a point, and for nothing where a tile is missing.
@@ -229,12 +233,14 @@ private:
     Player* _owner;
     PathType _type = PATHFIND_NOPATH;
     float _length = 0.0f;
+    G3D::Vector3 _end{};
 };
 
 struct LastMovement
 {
     uint32 noFloorSpotSaidMs = 0;
     uint32 noFloorDropSaidMs = 0;
+    uint32 noFloorStepSaidMs = 0;
     int set = 0;
     void Set(uint32, float, float, float, float, float, MovementPriority) { ++set; }
 };
@@ -322,6 +328,8 @@ struct Step
 };
 std::vector<Step> steps;
 
+#include "StepAwayStruct.inc"
+;
 class MovementAction : public Action
 {
 public:
@@ -334,12 +342,14 @@ public:
                 bool normal_only = false, bool exact_waypoint = false,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
                 bool backwards = false);
-    bool Move(float angle, float distance);
+    bool Move(float angle, float distance, bool away = false);
     bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
 
 protected:
     virtual bool FollowsLeaderDown() const { return false; }
     bool GoesThroughFloor(float x, float y, float z);
+    bool KeepsTheFloor(float x, float y, float z, StepAway& step);
+    bool NoStepLeft(StepAway const& step);
     PlayerbotAI* botAI;
     Player* bot;
 
@@ -406,6 +416,8 @@ public:
 #include "NoFloorDoorSearch.inc"
 #include "NoFloorDoorSay.inc"
 #include "NoFloorDoorThrough.inc"
+#include "StepAwayKeeps.inc"
+#include "StepAwayNone.inc"
 #include "NoFloorDoorMoveTo.inc"
 #include "NoFloorDoorMove.inc"
 #include "NoFloorDoorMoveAway.inc"

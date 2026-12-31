@@ -1,0 +1,725 @@
+From ba2590b9c322189c6c7ef2eb11e666b7b4c58c6d Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:16:11 -0500
+Subject: [PATCH] fix(Movement): Keep a step away on the bot's own floor
+
+At Ozumat a hunter stepped back from an enemy and off the platform, 7yd down
+to a second floor. No way leads up from there. The core's collision check
+calls such a step valid, for both floors are in the mesh.
+
+- A step away from an enemy or out of a ground effect whose end lies more
+  than 3yd below the bot is taken only if a whole way over the mesh leads
+  there, no longer than twice the straight distance. Otherwise the next angle
+  is tried. With none left the bot stays, and a line says so once a minute
+  (move_no_floor door=step).
+- It is asked in MoveAway, MoveFromGroup, FleePosition, StepOutOfArea and in
+  the steps out of a hazard of Blackrock Caverns, The Stonecore, the Throne of
+  the Tides, the Temple of the Jade Serpent and The Vortex Pinnacle. Walks to
+  a place, follow, chase, travel and formations are as before, and so is a bot
+  in flight, in water, in a vehicle, on a lift or on a map without a mesh.
+- A member of a dungeon group who is on a lower floor than the leader without
+  a way up is logged once a minute (move_lower_floor).
+---
+ src/Ai/Base/Actions/MovementActions.cpp       | 83 +++++++++++++++----
+ src/Ai/Base/Actions/MovementActions.h         | 20 ++++-
+ src/Ai/Base/Value/LastMovementValue.h         |  1 +
+ src/Ai/Dungeon/BRC/BRCActions.cpp             | 22 +++--
+ src/Ai/Dungeon/BRC/BRCActions.h               |  5 +-
+ src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 36 +++++---
+ src/Ai/Dungeon/STONECORE/STONECOREActions.h   |  2 +-
+ src/Ai/Dungeon/TJS/TJSActions.cpp             |  5 +-
+ src/Ai/Dungeon/TOTT/TOTTActions.cpp           | 10 ++-
+ src/Ai/Dungeon/TOTT/TOTTActions.h             |  5 +-
+ .../VORTEXPINNACLE/VORTEXPINNACLEActions.cpp  | 36 +++++---
+ .../VORTEXPINNACLE/VORTEXPINNACLEActions.h    |  4 +-
+ src/Bot/PlayerbotAI.cpp                       | 39 +++++++++
+ src/Bot/PlayerbotAI.h                         |  3 +
+ 14 files changed, 208 insertions(+), 63 deletions(-)
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efad03cdde1 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -1546,6 +1546,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+     {
+         return false;
+     }
++    StepAway step;
+     float init_angle = target->GetAngle(bot);
+     for (float delta = 0; delta <= M_PI / 2; delta += M_PI / 8)
+     {
+@@ -1563,7 +1564,9 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+             dz = bot->GetPositionZ();
+             exact = false;
+         }
+-        if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
++        // Without an exact spot the way is searched to the ground there.
++        if (KeepsTheFloor(dx, dy, exact ? dz : bot->GetMapHeight(dx, dy, dz), step) &&
++            MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
+                    backwards))
+         {
+             return true;
+@@ -1586,13 +1589,15 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+             dz = bot->GetPositionZ();
+             exact = false;
+         }
+-        if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
++        // Without an exact spot the way is searched to the ground there.
++        if (KeepsTheFloor(dx, dy, exact ? dz : bot->GetMapHeight(dx, dy, dz), step) &&
++            MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
+                    backwards))
+         {
+             return true;
+         }
+     }
+-    return false;
++    return NoStepLeft(step);
+ }
+ 
+ // just calculates average position of group and runs away from that position
+@@ -1625,13 +1630,13 @@ bool MovementAction::MoveFromGroup(float distance)
+             y /= count;
+             // x and y are now average position of the group members
+             float angle = bot->GetAngle(x, y) + M_PI;
+-            return Move(angle, distance - closestDist);
++            return Move(angle, distance - closestDist, true);
+         }
+     }
+     return false;
+ }
+ 
+-bool MovementAction::Move(float angle, float distance)
++bool MovementAction::Move(float angle, float distance, bool away)
+ {
+     float x = bot->GetPositionX() + cos(angle) * distance;
+     float y = bot->GetPositionY() + sin(angle) * distance;
+@@ -1644,6 +1649,10 @@ bool MovementAction::Move(float angle, float distance)
+                                                         bot->GetPositionZ(), x, y, z, false))
+         return false;
+ 
++    StepAway step;
++    if (away && !KeepsTheFloor(x, y, z, step))
++        return NoStepLeft(step);
++
+     return MoveTo(bot->GetMapId(), x, y, z);
+ }
+ 
+@@ -1886,6 +1895,50 @@ bool MovementAction::GoesThroughFloor(float x, float y, float z)
+     return true;
+ }
+ 
++// A step away goes in a straight line, so one that ends on a lower floor is a drop, even if a long way round leads
++// there. More than 3yd down it needs a whole way over the mesh from where the bot stands, no longer than twice the
++// straight distance: stairs and ramps have one. A bot without a mesh under it, on a lift or on a map that has none, is
++// not asked.
++bool MovementAction::KeepsTheFloor(float x, float y, float z, StepAway& step)
++{
++    float const mostBelow = 3.0f;
++    float const mostDetour = 2.0f;
++    float const mostEndOffset = 2.0f;
++    float const fromX = bot->GetPositionX();
++    float const fromY = bot->GetPositionY();
++    float const fromZ = bot->GetPositionZ();
++    if (fromZ - z <= mostBelow || bot->IsFlying() || bot->isSwimming() || bot->GetVehicle() ||
++        !MeshTile::IsAt(bot->GetMap(), fromX, fromY, fromZ))
++        return true;
++
++    // From the bot to itself: this asks for the mesh under it alone.
++    PathGenerator here(bot);
++    here.CalculatePath(fromX, fromY, fromZ, fromX, fromY, fromZ, false);
++    if (here.GetPathType() & (PATHFIND_NOT_USING_PATH | PATHFIND_NOPATH | PATHFIND_FARFROMPOLY_START))
++        return true;
++
++    PathGenerator way(bot);
++    way.CalculatePath(fromX, fromY, fromZ, x, y, z, false);
++    PathType const type = way.GetPathType();
++    G3D::Vector3 const& end = way.GetActualEndPosition();
++    if ((type & PATHFIND_NORMAL) &&
++        !(type & (PATHFIND_NOT_USING_PATH | PATHFIND_NOPATH | PATHFIND_SHORT | PATHFIND_INCOMPLETE)) &&
++        std::hypot(end.x - x, end.y - y, end.z - z) <= mostEndOffset &&
++        way.getPathLength() <= mostDetour * bot->GetExactDist(x, y, z))
++        return true;
++
++    step = {true, x, y, z};
++    return false;
++}
++
++bool MovementAction::NoStepLeft(StepAway const& step)
++{
++    if (step.refused)
++        SayNoFloor("step", AI_VALUE(LastMovement&, "last movement").noFloorStepSaidMs, step.x, step.y, step.z,
++                   bot->GetMapHeight(step.x, step.y, bot->GetPositionZ()));
++    return false;
++}
++
+ // A move refused for want of a floor, once a minute for a bot and a door. `saidMs` is the door's own clock.
+ void MovementAction::SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground)
+ {
+@@ -2300,7 +2353,7 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
+     return false;
+ }
+ 
+-Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
++Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius, StepAway& step)
+ {
+     Unit* currentTarget = AI_VALUE(Unit*, "current target");
+     std::vector<CheckAngle> possibleAngles;
+@@ -2354,7 +2407,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
+         {
+             continue;
+         }
+-        if (pos.GetExactDist(fleePos) > farestDis)
++        if (pos.GetExactDist(fleePos) > farestDis && KeepsTheFloor(dx, dy, dz, step))
+         {
+             farestDis = pos.GetExactDist(fleePos);
+             bestPos = fleePos;
+@@ -2367,7 +2420,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
+     return Position();
+ }
+ 
+-Position MovementAction::BestPositionForRangedToFlee(Position pos, float radius)
++Position MovementAction::BestPositionForRangedToFlee(Position pos, float radius, StepAway& step)
+ {
+     Unit* currentTarget = AI_VALUE(Unit*, "current target");
+     std::vector<CheckAngle> possibleAngles;
+@@ -2422,7 +2475,7 @@ Position MovementAction::BestPositionForRangedToFlee(Position pos, float radius)
+             continue;
+         }
+ 
+-        if (pos.GetExactDist(fleePos) > farestDis)
++        if (pos.GetExactDist(fleePos) > farestDis && KeepsTheFloor(dx, dy, dz, step))
+         {
+             farestDis = pos.GetExactDist(fleePos);
+             bestPos = fleePos;
+@@ -2442,14 +2495,15 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
+     if (!infoList.empty() && infoList.back().timestamp + minInterval > getMSTime())
+         return false;
+ 
++    StepAway step;
+     Position bestPos;
+     if (PlayerbotAI::IsMelee(bot))
+     {
+-        bestPos = BestPositionForMeleeToFlee(pos, radius);
++        bestPos = BestPositionForMeleeToFlee(pos, radius, step);
+     }
+     else
+     {
+-        bestPos = BestPositionForRangedToFlee(pos, radius);
++        bestPos = BestPositionForRangedToFlee(pos, radius, step);
+     }
+     if (bestPos != Position())
+     {
+@@ -2460,7 +2514,7 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
+             return true;
+         }
+     }
+-    return false;
++    return NoStepLeft(step);
+ }
+ 
+ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::vector<Position> const& otherAreas,
+@@ -2513,6 +2567,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
+         return true;
+     };
+ 
++    StepAway step;
+     for (float offset : AREA_EXIT_ANGLES)
+     {
+         float x = centre.GetPositionX() + std::cos(base + offset) * exitDistance;
+@@ -2531,7 +2586,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
+ 
+         // A wall can cut the spot short, so check it again where it ended up.
+         spot.Relocate(x, y, z);
+-        if (spot.GetExactDist(centre) < radius || !fits(spot))
++        if (spot.GetExactDist(centre) < radius || !fits(spot) || !KeepsTheFloor(x, y, z, step))
+             continue;
+ 
+         if (MoveTo(bot->GetMapId(), x, y, z, false, false, true, false, MovementPriority::MOVEMENT_COMBAT))
+@@ -2540,7 +2595,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
+             return true;
+         }
+     }
+-    return false;
++    return NoStepLeft(step);
+ }
+ 
+ void MovementAction::RecordFlee(Position const& pos, float radius, float angle)
+diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
+index bdf1496d5629b98101f43e69a566dcb23f0d006b..29bde6b6d1582214226aba376a36c38a3cc055cc 100644
+--- a/src/Ai/Base/Actions/MovementActions.h
++++ b/src/Ai/Base/Actions/MovementActions.h
+@@ -24,6 +24,15 @@ struct Position;
+ #define ANGLE_90_DEG M_PI_2
+ #define ANGLE_120_DEG (2.f * static_cast<float>(M_PI) / 3.f)
+ 
++// One try to step away, over all its angles: the last spot that was refused because it lies on a lower floor.
++struct StepAway
++{
++    bool refused = false;
++    float x = 0.0f;
++    float y = 0.0f;
++    float z = 0.0f;
++};
++
+ class MovementAction : public Action
+ {
+ public:
+@@ -59,15 +68,16 @@ protected:
+     void UpdateMovementState();
+     bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
+     bool MoveFromGroup(float distance);
+-    bool Move(float angle, float distance);
++    // `away`: a step away from somebody, which keeps to the floor.
++    bool Move(float angle, float distance, bool away = false);
+     bool GetRandomPointInCone(Position const& origin, float orientation, float halfArc, float minDistance,
+                               float maxDistance, Position& out, float maxBelow = 3.0f, float maxAbove = 3.0f,
+                               uint8 attempts = 8);
+     bool MoveInside(uint32 mapId, float x, float y, float z, float distance = sPlayerbotAIConfig.FollowDistance,
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+     void CreateWp(Player* wpOwner, float x, float y, float z, float o, uint32 entry, bool important = false);
+-    Position BestPositionForMeleeToFlee(Position pos, float radius);
+-    Position BestPositionForRangedToFlee(Position pos, float radius);
++    Position BestPositionForMeleeToFlee(Position pos, float radius, StepAway& step);
++    Position BestPositionForRangedToFlee(Position pos, float radius, StepAway& step);
+     bool FleePosition(Position pos, float radius, uint32 minInterval = 1000);
+     bool StepOutOfArea(Position const& centre, float radius, std::vector<Position> const& otherAreas = {},
+                        uint32 minInterval = 1000);
+@@ -76,6 +86,10 @@ protected:
+     // The mark of an action that goes where the bot's leader stands: down to them too, onto a lift without the mesh.
+     virtual bool FollowsLeaderDown() const { return false; }
+     bool GoesThroughFloor(float x, float y, float z);
++    // For a step away from an enemy or out of a ground effect, asked for each angle. What it refuses is kept in `step`.
++    bool KeepsTheFloor(float x, float y, float z, StepAway& step);
++    // The end of such a try when nothing moved the bot: it says so if a floor was the reason. Always false.
++    bool NoStepLeft(StepAway const& step);
+ 
+ protected:
+     struct CheckAngle
+diff --git a/src/Ai/Base/Value/LastMovementValue.h b/src/Ai/Base/Value/LastMovementValue.h
+index 371836b195788f2fa77d73efd0aaaf855b58ae85..2eb483ac21f68ddcc79f637e9634379544526375 100644
+--- a/src/Ai/Base/Value/LastMovementValue.h
++++ b/src/Ai/Base/Value/LastMovementValue.h
+@@ -73,6 +73,7 @@ public:
+     std::future<TravelPath> future;
+     uint32 noFloorSpotSaidMs = 0;  // when a move to a spot without a floor was last logged for the bot
+     uint32 noFloorDropSaidMs = 0;  // and a move down through the floor
++    uint32 noFloorStepSaidMs = 0;  // and a bot that stayed because every step away led to a lower floor
+ };
+ 
+ class LastMovementValue : public ManualSetValue<LastMovement&>
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index 02590cc7cf8bed1cccb007bc8436e69eebe2330f..7b2f93cfd903150aaa19674d0a7fbefbb5cb892a 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -52,30 +52,31 @@ bool NearAHealer(Player* bot, float x, float y)
+ }
+ }  // namespace
+ 
+-bool BrcMovementAction::MoveToSpot(Position const& to)
++bool BrcMovementAction::MoveToSpot(Position const& to, StepAway* away)
+ {
+     float x = to.GetPositionX();
+     float y = to.GetPositionY();
+     float z = to.GetPositionZ();
+     if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
+-                                                        bot->GetPositionZ(), x, y, z))
++                                                        bot->GetPositionZ(), x, y, z) ||
++        (away && !KeepsTheFloor(x, y, z, *away)))
+         return false;
+     return MoveTo(bot->GetMapId(), x, y, z, false, false, false, true, MovementPriority::MOVEMENT_COMBAT);
+ }
+ 
+-bool BrcMovementAction::StepOutOf(Position const& center, float radius)
++bool BrcMovementAction::StepOutOf(Position const& center, float radius, StepAway& away)
+ {
+     float const current = bot->GetExactDist2d(center);
+     if (current >= radius)
+         return false;
+-    float const away = center.GetAngle(bot);
++    float const outward = center.GetAngle(bot);
+     float const step = radius - current;
+     for (float delta : { 0.0f, float(M_PI / 8), float(-M_PI / 8), float(M_PI / 4), float(-M_PI / 4),
+                          float(M_PI / 2), float(-M_PI / 2) })
+     {
+-        Position const to(bot->GetPositionX() + std::cos(away + delta) * step,
+-                          bot->GetPositionY() + std::sin(away + delta) * step, bot->GetPositionZ());
+-        if (to.GetExactDist2d(center) >= radius - 0.5f && MoveToSpot(to))
++        Position const to(bot->GetPositionX() + std::cos(outward + delta) * step,
++                          bot->GetPositionY() + std::sin(outward + delta) * step, bot->GetPositionZ());
++        if (to.GetExactDist2d(center) >= radius - 0.5f && MoveToSpot(to, &away))
+             return true;
+     }
+     return false;
+@@ -158,10 +159,12 @@ bool BrcSkullcrackerRunAction::Execute(Event /*event*/)
+         last.msTime = 0;
+         last.lastdelayTime = 0;
+     }
++    StepAway away;
+     bool const ordered =
+         checked ? MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false,
+                          true, MovementPriority::MOVEMENT_FORCED)
+-                : StepOutOf(romogg->GetPosition(), SKULLCRACKER_RUN) || MoveAway(romogg, SKULLCRACKER_RUN);
++                : StepOutOf(romogg->GetPosition(), SKULLCRACKER_RUN, away) || MoveAway(romogg, SKULLCRACKER_RUN) ||
++                      NoStepLeft(away);
+     if (ordered)
+         BrcSkullcrackerRunOrdered(bot, romogg, moving);
+     return ordered;
+@@ -250,7 +253,8 @@ bool BrcKarshTankAction::Execute(Event /*event*/)
+ 
+ bool BrcKarshLavaAction::Execute(Event /*event*/)
+ {
+-    return BrcTooCloseToLava(bot) && StepOutOf(KARSH_LAVA, LAVA_RUN);
++    StepAway away;
++    return BrcTooCloseToLava(bot) && (StepOutOf(KARSH_LAVA, LAVA_RUN, away) || NoStepLeft(away));
+ }
+ 
+ bool BrcBeautySpreadAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
+index 5d6c4b94b4e350ecff2aabece3608619940f476a..d150698f959472bb877b08a5a227fc2ead8b3c50 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.h
++++ b/src/Ai/Dungeon/BRC/BRCActions.h
+@@ -17,9 +17,10 @@ public:
+     BrcMovementAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
+ 
+ protected:
+-    bool MoveToSpot(Position const& to);
++    // `away`: the try to step away that this spot belongs to. Such a step keeps to the floor.
++    bool MoveToSpot(Position const& to, StepAway* away = nullptr);
+     // Out of a circle, away from its middle, trying a few bearings around the straight line.
+-    bool StepOutOf(Position const& center, float radius);
++    bool StepOutOf(Position const& center, float radius, StepAway& away);
+ };
+ 
+ class BrcAttackChainsOfWoeAction : public AttackAction
+diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
+index 9e016a9168d8e70f45d19191e846fedba52f8156..62eb7589a4cd98cc4e230ae102f5abc525622c4b 100644
+--- a/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
++++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
+@@ -53,6 +53,7 @@ bool ScLeaveHazardAction::Execute(Event /*event*/)
+     // Review r1 (M10): a wall check only for a spot that is clear itself, and a few of them at most. Review r2 (N1):
+     // and only for one whose walk enters no keep-out the bot does not stand in.
+     int walks = 0;
++    StepAway step;
+     StonecoreRules::Point const* crossing = nullptr;
+     for (StonecoreRules::Point const& spot : spots)
+     {
+@@ -64,35 +65,46 @@ bool ScLeaveHazardAction::Execute(Event /*event*/)
+                 crossing = &spot;
+             continue;
+         }
+-        if (walks++ >= StonecoreRules::WALK_CAP)
++        if (walks >= StonecoreRules::WALK_CAP)
+             break;
+         StonecoreRules::Point end{};
+         // A wall can cut a step short inside a hazard: where the walk ends is what must be clear.
+-        if (WalkEnd(spot, end) && StonecoreRules::ClearOf(hazards, end) && MovePathed(end))
++        bool const clear = WalkEnd(spot, end) && StonecoreRules::ClearOf(hazards, end);
++        // A spot on a lower floor is no step at all, so it doesn't use up one of the few.
++        if (clear && !KeepsTheFloor(end.x, end.y, end.z, step))
++            continue;
++        ++walks;
++        if (clear && MovePathed(end))
+             return true;
+     }
+     // Review r3 (N4): when every clear spot's walk crosses a keep-out, the nearest of them, not the least bad spot.
+     StonecoreRules::Point end{};
+     if (crossing && walks < StonecoreRules::WALK_CAP && WalkEnd(*crossing, end) &&
+-        StonecoreRules::ClearOf(hazards, end) && MovePathed(end))
++        StonecoreRules::ClearOf(hazards, end) && KeepsTheFloor(end.x, end.y, end.z, step) && MovePathed(end))
+         return true;
+-    return StepLeastBad(hazards, spots);
++    return StepLeastBad(hazards, spots, step) || NoStepLeft(step);
+ }
+ 
+ // Hemmed in on every side (PM, 2026-12-22): the spot farthest from the nearest hazard's edge, if it beats where the bot
+ // stands; one wall check for it, and its walk's end must still beat where the bot stands.
+ bool ScLeaveHazardAction::StepLeastBad(StonecoreRules::Hazards const& hazards,
+-                                       std::vector<StonecoreRules::Point> const& spots)
++                                       std::vector<StonecoreRules::Point> spots, StepAway& step)
+ {
+     StonecoreRules::Point const at = PointOf(bot);
+-    int const pick = StonecoreRules::LeastBad(at, spots, hazards);
+-    if (pick < 0)
+-        return false;
+-    StonecoreRules::Point to{};
+     StonecoreRules::Edge const from = StonecoreRules::NearestEdge(at, hazards);
+-    if (!WalkEnd(spots[static_cast<std::size_t>(pick)], to) ||
+-        StonecoreRules::NearestEdge(to, hazards).clearance <= from.clearance)
+-        return false;
++    StonecoreRules::Point to{};
++    for (;;)
++    {
++        int const pick = StonecoreRules::LeastBad(at, spots, hazards);
++        if (pick < 0)
++            return false;
++        if (!WalkEnd(spots[static_cast<std::size_t>(pick)], to) ||
++            StonecoreRules::NearestEdge(to, hazards).clearance <= from.clearance)
++            return false;
++        if (KeepsTheFloor(to.x, to.y, to.z, step))
++            break;
++        spots.erase(spots.begin() + pick);  // on a lower floor: the next best
++    }
+     if (_loggedHazards.size() >= StonecoreRules::LOGGED_HAZARDS_CAP)
+         _loggedHazards.clear();
+     uint64 const key = ScHazardKey(hazards, from.hazard);
+diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.h b/src/Ai/Dungeon/STONECORE/STONECOREActions.h
+index 7fa06ea35c7df56b4a01d3720db46154bd8c9424..83da19ce892e7feb73936c1e691dbba4c3b09af4 100644
+--- a/src/Ai/Dungeon/STONECORE/STONECOREActions.h
++++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.h
+@@ -38,7 +38,7 @@ public:
+     bool Execute(Event event) override;
+ 
+ private:
+-    bool StepLeastBad(StonecoreRules::Hazards const& hazards, std::vector<StonecoreRules::Point> const& spots);
++    bool StepLeastBad(StonecoreRules::Hazards const& hazards, std::vector<StonecoreRules::Point> spots, StepAway& step);
+     // The hazards this bot has logged a least-bad step for (ScHazardKey).
+     std::unordered_set<uint64> _loggedHazards;
+ };
+diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
+index 53d57f6aebc4b089fa26e5e3a33423255573b668..315f6d0ed3d8f53e7655136b7c782f1d3629f31b 100644
+--- a/src/Ai/Dungeon/TJS/TJSActions.cpp
++++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
+@@ -43,17 +43,18 @@ bool TjsLeaveHazardAction::Execute(Event /*event*/)
+ {
+     TjsHazards const hazards = TjsLiveHazards(bot);
+     std::vector<TjsRules::Point> reachable;
++    StepAway step;
+     for (Position const& spot : TjsStepSpots(bot, hazards))
+     {
+         TjsRules::Point end{};
+-        if (!WalkEnd(spot, end))
++        if (!WalkEnd(spot, end) || !KeepsTheFloor(end.x, end.y, end.z, step))
+             continue;
+         // A wall can cut a step short inside a hazard: where the walk ends is what must be clear (Codex P2).
+         if (TjsClearOf(hazards, end) && MovePathed(Position(end.x, end.y, end.z)))
+             return true;
+         reachable.push_back(end);
+     }
+-    return StepLeastBad(hazards, reachable);
++    return StepLeastBad(hazards, reachable) || NoStepLeft(step);
+ }
+ 
+ // Hemmed in on every side (PM, 2026-12-22): among the ends of the walks toward the ring spots, the one farthest from
+diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
+index 105889c35a3aa4713f4005797c20298ed423cc13..aed0f230e95ff8e2046c04c49d803e7255e71757 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTActions.cpp
++++ b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
+@@ -24,13 +24,14 @@ float const RANGED_MAX = 20.0f;
+ float const ELEVATOR_SLACK = 3.0f;
+ }  // namespace
+ 
+-bool TottMovementAction::MoveToSpot(Position const& to)
++bool TottMovementAction::MoveToSpot(Position const& to, StepAway* away)
+ {
+     float x = to.GetPositionX();
+     float y = to.GetPositionY();
+     float z = to.GetPositionZ();
+     if (!bot->GetMap()->CheckCollisionAndGetValidCoords(bot, bot->GetPositionX(), bot->GetPositionY(),
+-                                                        bot->GetPositionZ(), x, y, z))
++                                                        bot->GetPositionZ(), x, y, z) ||
++        (away && !KeepsTheFloor(x, y, z, *away)))
+         return false;
+     return MovePathed(Position(x, y, z));
+ }
+@@ -45,11 +46,12 @@ bool TottLeaveHazardAction::Execute(Event /*event*/)
+ {
+     Creature* hazard = nullptr;
+     float keepOut = 0.0f;
++    StepAway away;
+     for (Position const& step : TottHazardSteps(bot, hazard, keepOut))
+-        if (MoveToSpot(step))
++        if (MoveToSpot(step, &away))
+             return true;
+     // Hemmed in on every side: straight away from the one it stands in.
+-    return hazard && MoveAway(hazard, keepOut + TottRules::STEP_PAST);
++    return (hazard && MoveAway(hazard, keepOut + TottRules::STEP_PAST)) || NoStepLeft(away);
+ }
+ 
+ bool TottLeaveMagmaSplashAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.h b/src/Ai/Dungeon/TOTT/TOTTActions.h
+index c271e2259f96781de836f485a691d0dcc6216ddb..a195e445dcadf1816b0a61fdc5aa004367b4f2e9 100644
+--- a/src/Ai/Dungeon/TOTT/TOTTActions.h
++++ b/src/Ai/Dungeon/TOTT/TOTTActions.h
+@@ -21,8 +21,9 @@ public:
+     TottMovementAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
+ 
+ protected:
+-    // A step close by: cut short where something blocks the straight line.
+-    bool MoveToSpot(Position const& to);
++    // A step close by: cut short where something blocks the straight line. `away`: the try to step away that this spot
++    // belongs to. Such a step keeps to the floor.
++    bool MoveToSpot(Position const& to, StepAway* away = nullptr);
+     // A walk to a spot across the room, along the navmesh.
+     bool MovePathed(Position const& to);
+ };
+diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
+index 118fdbf304fcb4cbfb5d1b9c97fc12dc4e34eff5..ed4c65e01a33143a9cd4704faa93cf95fce1b289 100644
+--- a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
++++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
+@@ -57,6 +57,7 @@ bool VpLeaveHazardAction::Execute(Event /*event*/)
+     // A wall check only for a spot that is clear itself and whose walk enters no keep-out the bot does not stand in,
+     // and a few of them at most.
+     int walks = 0;
++    StepAway step;
+     VortexPinnacleRules::Point const* crossing = nullptr;
+     for (VortexPinnacleRules::Point const& spot : spots)
+     {
+@@ -68,35 +69,46 @@ bool VpLeaveHazardAction::Execute(Event /*event*/)
+                 crossing = &spot;
+             continue;
+         }
+-        if (walks++ >= VortexPinnacleRules::WALK_CAP)
++        if (walks >= VortexPinnacleRules::WALK_CAP)
+             break;
+         VortexPinnacleRules::Point end{};
+         // A wall can cut a step short inside a hazard: where the walk ends is what must be clear.
+-        if (WalkEnd(spot, end) && VortexPinnacleRules::ClearOf(hazards, end) && MovePathed(end))
++        bool const clear = WalkEnd(spot, end) && VortexPinnacleRules::ClearOf(hazards, end);
++        // A spot on a lower floor is no step at all, so it doesn't use up one of the few.
++        if (clear && !KeepsTheFloor(end.x, end.y, end.z, step))
++            continue;
++        ++walks;
++        if (clear && MovePathed(end))
+             return true;
+     }
+     // When every clear spot's walk crosses a keep-out, the nearest of them, not the least bad spot.
+     VortexPinnacleRules::Point end{};
+     if (crossing && walks < VortexPinnacleRules::WALK_CAP && WalkEnd(*crossing, end) &&
+-        VortexPinnacleRules::ClearOf(hazards, end) && MovePathed(end))
++        VortexPinnacleRules::ClearOf(hazards, end) && KeepsTheFloor(end.x, end.y, end.z, step) && MovePathed(end))
+         return true;
+-    return StepLeastBad(hazards, spots);
++    return StepLeastBad(hazards, spots, step) || NoStepLeft(step);
+ }
+ 
+ // Hemmed in on every side: the spot farthest from the nearest hazard's edge, if it beats where the bot stands; one wall
+ // check for it, and its walk's end must still beat where the bot stands.
+ bool VpLeaveHazardAction::StepLeastBad(VortexPinnacleRules::Hazards const& hazards,
+-                                       std::vector<VortexPinnacleRules::Point> const& spots)
++                                       std::vector<VortexPinnacleRules::Point> spots, StepAway& step)
+ {
+     VortexPinnacleRules::Point const at = PointOf(bot);
+-    int const pick = VortexPinnacleRules::LeastBad(at, spots, hazards);
+-    if (pick < 0)
+-        return false;
+-    VortexPinnacleRules::Point to{};
+     VortexPinnacleRules::Edge const from = VortexPinnacleRules::NearestEdge(at, hazards);
+-    if (!WalkEnd(spots[static_cast<std::size_t>(pick)], to) ||
+-        VortexPinnacleRules::NearestEdge(to, hazards).clearance <= from.clearance)
+-        return false;
++    VortexPinnacleRules::Point to{};
++    for (;;)
++    {
++        int const pick = VortexPinnacleRules::LeastBad(at, spots, hazards);
++        if (pick < 0)
++            return false;
++        if (!WalkEnd(spots[static_cast<std::size_t>(pick)], to) ||
++            VortexPinnacleRules::NearestEdge(to, hazards).clearance <= from.clearance)
++            return false;
++        if (KeepsTheFloor(to.x, to.y, to.z, step))
++            break;
++        spots.erase(spots.begin() + pick);  // on a lower floor: the next best
++    }
+     if (_loggedHazards.size() >= VortexPinnacleRules::LOGGED_HAZARDS_CAP)
+         _loggedHazards.clear();
+     uint64 const key = VpHazardKey(hazards, from.hazard);
+diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
+index b25123357d485b2792db980f2e635fe7c07bf0cc..05158a4c81f061e2f9aa4b232847f2d6cb094454 100644
+--- a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
++++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
+@@ -39,8 +39,8 @@ public:
+     bool Execute(Event event) override;
+ 
+ private:
+-    bool StepLeastBad(VortexPinnacleRules::Hazards const& hazards,
+-                      std::vector<VortexPinnacleRules::Point> const& spots);
++    bool StepLeastBad(VortexPinnacleRules::Hazards const& hazards, std::vector<VortexPinnacleRules::Point> spots,
++                      StepAway& step);
+     // The hazards this bot has logged a least-bad step for (VpHazardKey).
+     std::unordered_set<uint64> _loggedHazards;
+ };
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index a00a0876a5f9b5aad71e2e1aadff82ad61bc54cc..b536145504747e47f5e8fa4e95dbf01a85213be8 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -32,6 +32,7 @@
+ #include "NewRpgStrategy.h"
+ #include "ObjectGuid.h"
+ #include "ObjectMgr.h"
++#include "PathGenerator.h"
+ #include "PerfMonitor.h"
+ #include "Player.h"
+ #include "PlayerbotAIConfig.h"
+@@ -330,6 +331,8 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+     if (!CanUpdateAI())
+         return;
+ 
++    NoteLowerFloor();
++
+     // Handle a spell that is still in its preparing phase (including channeled spells).
+     Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+     if (!currentSpell)
+@@ -2002,6 +2005,42 @@ void PlayerbotAI::EndRestEarly()
+     }
+ }
+ 
++// A member who has come down to a lower floor without a way up fights on from there, out of everybody's reach, and
++// nothing brings them back before the fight is over. The log says so once a minute, so that a run shows it.
++void PlayerbotAI::NoteLowerFloor()
++{
++    constexpr uint32 askEveryMs = 5 * IN_MILLISECONDS;
++    constexpr uint32 sayEveryMs = 60 * IN_MILLISECONDS;
++    constexpr float mostBelow = 3.0f;
++    constexpr float mostApart = 40.0f;  // the mesh looks no farther than some 74 polygons for a way
++    uint32 const now = getMSTime();
++    if (lowerFloorAskedMs && getMSTimeDiff(lowerFloorAskedMs, now) < askEveryMs)
++        return;
++    lowerFloorAskedMs = now ? now : 1;  // 0 is never
++
++    Group* group = bot->GetGroup();
++    Player* leader = group ? ObjectAccessor::FindPlayer(group->GetLeaderGUID()) : nullptr;
++    if (!leader || leader == bot || !bot->IsInMap(leader) || !bot->GetMap()->IsDungeon() ||
++        leader->GetPositionZ() - bot->GetPositionZ() <= mostBelow || bot->GetExactDist2d(leader) > mostApart)
++        return;
++    for (Player* player : {bot, leader})
++        if (!player->IsAlive() || player->IsFlying() || player->isSwimming() || player->GetVehicle())
++            return;
++
++    // Both stand on the mesh, and it knows no whole way: any other mark on the path means that one of them doesn't.
++    PathGenerator up(bot);
++    up.CalculatePath(leader->GetPositionX(), leader->GetPositionY(), leader->GetPositionZ());
++    if (up.GetPathType() != PATHFIND_INCOMPLETE ||
++        (lowerFloorSaidMs && getMSTimeDiff(lowerFloorSaidMs, now) < sayEveryMs))
++        return;
++    lowerFloorSaidMs = now ? now : 1;
++    LOG_INFO("playerbots",
++             "move_lower_floor bot={} map={} at={:.1f},{:.1f},{:.1f} leader={} leader_at={:.1f},{:.1f},{:.1f}",
++             bot->GetGUID().GetCounter(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
++             bot->GetPositionZ(), leader->GetGUID().GetCounter(), leader->GetPositionX(), leader->GetPositionY(),
++             leader->GetPositionZ());
++}
++
+ bool PlayerbotAI::DoSpecificAction(std::string const name, Event event, bool silent, std::string const qualifier)
+ {
+     std::ostringstream out;
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index c7ecc6d9f894367307ff1e480d2694cc7d4d027b..e11755673b1b0ebdc8e6fee591d080ea2f179338 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -435,6 +435,7 @@ public:
+     bool HasTargetExclusions() const;
+     bool HasForcedTarget() const;
+     void EndRestEarly();
++    void NoteLowerFloor();
+     void EvaluateHealerDpsStrategy();
+     bool ContainsStrategy(StrategyType type);
+     bool HasStrategy(std::string const name, BotState type);
+@@ -696,6 +697,8 @@ protected:
+     Position jumpDestination = Position();
+     uint32 nextTransportCheck = 0;
+     bool spellInterruptRequested = false;
++    uint32 lowerFloorAskedMs = 0;  // when the bot was last looked for on a floor below its leader's
++    uint32 lowerFloorSaidMs = 0;   // and when that was last logged
+ };
+ 
+ #endif

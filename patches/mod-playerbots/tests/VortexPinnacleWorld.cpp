@@ -565,7 +565,8 @@ public:
     bool Execute(Event event);
 
 private:
-    bool StepLeastBad(VortexPinnacleRules::Hazards const& hazards, std::vector<VortexPinnacleRules::Point> const& spots);
+    bool StepLeastBad(VortexPinnacleRules::Hazards const& hazards, std::vector<VortexPinnacleRules::Point> spots,
+                      StepAway& step);
     std::unordered_set<uint64> _loggedHazards;
 };
 class VpDragDragonAction : public VpMovementAction

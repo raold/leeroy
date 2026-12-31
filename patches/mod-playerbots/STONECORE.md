@@ -1,4 +1,4 @@
-# The Stonecore (patch 0099)
+# The Stonecore (patches 0099 and 0123)
 
 The Stonecore is a Cataclysm 5-man ported to this server, as map 725. mod-leeroy scripts its four
 encounters and the Millhouse event (`modules/mod-leeroy/src/Dungeons/Stonecore/`); patch 0099
@@ -61,6 +61,9 @@ nearest keep-out's edge, checks its walk once, and steps if the walk's end beats
 logging it once per hazard per bot: `sc_hazard_step reason=least_bad bot= hazard= from= to=`.
 `hazard` is the spell, or the creature's entry for a Gravity Well or a fissure; `from` and `to` are
 the yards outside the nearest edge (below 0 inside it) where the bot stands and where it steps.
+A spot more than 3 yd below the bot counts only if a whole way over the mesh leads there, no longer
+than twice the straight distance (0123); one refused for that uses up none of the eight wall
+checks. With none left the bot stays, and the log says so once a minute: `move_no_floor door=step`.
 
 A melee bot other than the tank, clear of every keep-out, whose stock reach toward its target would
 end in one (in front of Ozruk, within Ground Slam's circle; ahead of Slabhide, in Sand Blast) goes

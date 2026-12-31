@@ -738,8 +738,9 @@ public:
         return true;
     }
     // Straight out on the bot's side, an ordinary combat move as MoveToSpot's.
-    bool StepOutOf(Position const& center, float radius)
+    bool StepOutOf(Position const& center, float radius, StepAway& away)
     {
+        away.refused = lowerFloor;
         if (lowerFloor)
             return false;
         if (!Order(center.x + (bot->x < center.x ? -radius : radius), bot->y, bot->z,

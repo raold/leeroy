@@ -312,7 +312,7 @@ public:
 
     bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
     bool MoveFromGroup(float distance);
-    bool Move(float angle, float distance);
+    bool Move(float angle, float distance, bool away = false);
     bool FleePosition(Position pos, float radius, uint32 minInterval = 1000);
     bool StepOutOfArea(Position const& centre, float radius, std::vector<Position> const& otherAreas = {},
                        uint32 minInterval = 1000);
@@ -329,8 +329,8 @@ protected:
         steps.push_back({ x, y, z, exact });
         return true;
     }
-    Position BestPositionForMeleeToFlee(Position pos, float radius);
-    Position BestPositionForRangedToFlee(Position pos, float radius);
+    Position BestPositionForMeleeToFlee(Position pos, float radius, StepAway& step);
+    Position BestPositionForRangedToFlee(Position pos, float radius, StepAway& step);
     void RecordFlee(Position const& pos, float radius, float angle);
     bool CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList);
     bool KeepsTheFloor(float x, float y, float z, StepAway& step);
@@ -351,10 +351,10 @@ class BrcMovementAction : public MovementAction
 {
 public:
     using MovementAction::MovementAction;
-    bool MoveToSpot(Position const& to);
+    bool MoveToSpot(Position const& to, StepAway* away = nullptr);
 
 protected:
-    bool StepOutOf(Position const& center, float radius);
+    bool StepOutOf(Position const& center, float radius, StepAway& away);
 };
 class BrcKarshLavaAction : public BrcMovementAction
 {
@@ -380,7 +380,7 @@ class TottMovementAction : public MovementAction
 {
 public:
     using MovementAction::MovementAction;
-    bool MoveToSpot(Position const& to);
+    bool MoveToSpot(Position const& to, StepAway* away = nullptr);
 
 protected:
     bool MovePathed(Position const& to);

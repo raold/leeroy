@@ -1,4 +1,4 @@
-# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116 and 0118)
+# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118 and 0123)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);
@@ -19,6 +19,7 @@ escape, 0108's repeated run order and its wake-up, with playerbots' own two chec
 repeated move taken from the module's source. `tests/BrcZealotWiring.cpp` (0112) runs the strategy's
 list of units that are no target, playerbots' own pick with it, and "brc leave zealot".
 `tests/BrcBeamWiring.cpp` (0105) has the walk to a post as well, with a ramp that no straight line leaves (0118).
+`tests/StepAway.cpp` (0123) has the step out of a circle and the one out of Karsh's lava beside a lower floor.
 `tests/BrcDefenses.cpp` and `tests/BrcDefenseWiring.cpp` hold 0115's rules and its real functions, with
 the spells as the client's data has them. The `patches` workflow builds them all against the patched
 module.

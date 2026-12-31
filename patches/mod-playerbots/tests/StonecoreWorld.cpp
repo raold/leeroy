@@ -510,7 +510,7 @@ public:
     bool Execute(Event event);
 
 private:
-    bool StepLeastBad(StonecoreRules::Hazards const& hazards, std::vector<StonecoreRules::Point> const& spots);
+    bool StepLeastBad(StonecoreRules::Hazards const& hazards, std::vector<StonecoreRules::Point> spots, StepAway& step);
     std::unordered_set<uint64> _loggedHazards;
 };
 class ScReachAroundAction : public ScMovementAction

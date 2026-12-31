@@ -1,4 +1,4 @@
-# Temple of the Jade Serpent (patch 0097)
+# Temple of the Jade Serpent (patches 0097 and 0123)
 
 Temple of the Jade Serpent is the first Mists of Pandaria 5-man ported to this server, as map 960.
 mod-leeroy scripts its four encounters (`modules/mod-leeroy/src/Dungeons/TempleOfTheJadeSerpent/`);
@@ -49,6 +49,9 @@ clear of every live hazard, not only the one it stands in: rings 4, 7, 10, 13 an
 each tried straight away from the keep-out it stands in, then turned 45 and 90 degrees each way,
 then 135, then back (out of a wave's path, square off the way it runs). A step is cut short where
 something blocks the straight line, and the spot the walk then ends on is the one that must be clear.
+A spot more than 3 yd below the bot counts only if a whole way over the mesh leads there, no longer
+than twice the straight distance (0123); with none left the bot stays, and the log says so once
+a minute: `move_no_floor door=step`.
 When no such end is clear, the bot weighs those ends and takes the one farthest from the nearest live
 hazard's edge, but only if that beats where it stands (2026-12-22). It logs this once per hazard per
 bot: `tjs_hazard_step reason=least_bad bot= hazard= guid= from= to=`. `hazard` is the spell for
