@@ -359,7 +359,7 @@ class Release:
             Step("stop", "wait until nobody stands in a dungeon, look at the gate, stop the servers and the mind",
                  "they start last, on everything that was there before", self.stop),
             Step("configs", "write the planned configs", "the files from before", self.configs, self.configs_back),
-            Step("rows", "put the dungeon's rows in", 
+            Step("rows", "put the dungeon's rows in",
                  "the installer's own way back for the creatures; the client's patches stay as they are", self.rows,
                  self.rows_back),
             Step("release", "ac-release.sh --native: patch, build, start",
