@@ -9,11 +9,13 @@ one table here (PLANS), and nothing of it can be typed but the plan's name, whic
     corla, beauty     their later starts, seeds 1-5 and 42-46: three wins or three losses
     full              one run from the entrance to its end, seed 47: no verdict
 
-  r5, the next one's, after two repairs at Rom'ogg (PM, 2026-12-31)
+  r5, the next one's, after a repair at Rom'ogg and one that keeps members from sinking through the floor, as two did
+  in Beauty's room on r4 (PM, 2026-12-31)
     romogg-again      from the entrance, seeds 48-52: all five. 4 or 5 wins: the sets may start; 3: the next round; 2 or
                       fewer: stop, to the PM
     romogg-more       the same start, seeds 53-57, only where those five are settled at exactly 3 wins: all five. 8 or
                       more wins of the ten: the sets may start; else to the PM
+    beauty-again      as beauty, seeds 72-76
     full-again        as full, seed 58
 
 A folder plays one plan, and whatever is asked of its rounds is asked of that plan's alone. A round that isn't due is
@@ -58,8 +60,8 @@ from .layout import LayoutError
 NOTICE = "These are the rounds before a build's sets, not a gate: no gate may read them."
 KIND = "dojo-brc-rounds"
 SCOPES = dict(r4="This covers the rounds only: Karsh and Obsidius have none of their own on this build.",
-              r5="This covers Rom'ogg and one full run on this build alone: Corla's and Beauty's answers come from r4 "
-                 "and are not in it, and Karsh and Obsidius have no round of their own.")
+              r5="This covers Rom'ogg, Beauty and one full run on this build alone: Corla's answer comes from r4 and is "
+                 "not in it, and Karsh and Obsidius have no round of their own.")
 
 ALL, THREE = "all its seeds", "three wins or three losses"
 ENOUGH = 3  # THREE's wins or losses
@@ -108,6 +110,7 @@ PLANS = dict(r4=ROUNDS, r5=(
     AGAIN,
     Round("romogg-more", "brc", "romogg", "Rom'ogg", "Rom'ogg, five more", tuple(range(53, 58)), ALL,
           ((8, MAY_START), (0, TO_ASK)), AGAIN),
+    Round("beauty-again", "brc-beauty", "beauty", "Beauty", "Beauty, again", tuple(range(72, 77)), THREE),
     Round("full-again", "brc", "", "The full run", "The full run", (58,), ALL)))
 FIRST_PLAN = "r4"  # of a folder from before there were two, which names none
 BY_NAME = {part.name: part for plan in PLANS.values() for part in plan}
