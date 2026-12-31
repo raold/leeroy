@@ -294,7 +294,7 @@ def test_models_says_so_when_ollama_does_not_answer(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="ac-mind.py controls the mind on Windows only")
-@pytest.mark.parametrize("broken", [False, True])
+@pytest.mark.parametrize("broken", [None, "control", "mindlink"])
 def test_main_stop_uses_the_clean_stop_and_forces_when_it_will_not_load(rig, monkeypatch, capsys, broken):
     root, data, python, *_ = rig
     (python.parent.parent / "pyvenv.cfg").parent.mkdir(parents=True, exist_ok=True)
@@ -306,10 +306,10 @@ def test_main_stop_uses_the_clean_stop_and_forces_when_it_will_not_load(rig, mon
     monkeypatch.setattr(control, "stop_mind", lambda *a, **kw: seen.append(("clean", kw["link"].path)) or 0)
     monkeypatch.setattr(control, "run_action", lambda action, *a, **kw: seen.append((action,)) or 0)
     if broken:  # the owner edits these files in place: a broken one must not keep the mind up
-        monkeypatch.setitem(sys.modules, "leeroy_mind.console.mindlink", None)
+        monkeypatch.setitem(sys.modules, f"leeroy_mind.console.{broken}", None)
     assert control.main(["stop", "--root", str(root), "--data-dir", str(data)]) == 0
     assert seen == ([("stop",)] if broken else [("clean", data / "control.json")])
-    assert ("no clean stop" in capsys.readouterr().err) is broken
+    assert ("no clean stop" in capsys.readouterr().err) is bool(broken)
 
 
 def test_a_checkout_whose_lifecycle_will_not_load_fails_in_one_line(tmp_path):

@@ -1,8 +1,10 @@
 """Windows mind lifecycle helper for ac-server.sh; never selects Python by name alone.
 
-Stopping a console service is forced, as for the server script's existing console
-apps. Captured process handles and creation times prevent PID reuse from targeting
-another process. An unidentified held lock always requires manual intervention.
+`stop` asks the mind for its own shutdown first, through its control endpoint, as the
+console's Stop does. It is forced at once when the endpoint is off, does not answer or
+refuses, and after console.control.GRACEFUL_S when the mind has not ended by then; the line
+it prints says which. Captured process handles and creation times prevent PID reuse from
+targeting another process. An unidentified held lock always requires manual intervention.
 
 The identity rules and the actions live in leeroy_mind.lifecycle, which the guild
 console uses too; this script is their command line.
@@ -28,7 +30,16 @@ else:
 
 __all__ = ["OwnershipError", "Outcome", "Process", "WindowsProcesses", "canonical", "family",
            "launch_problem", "matches", "mind_action", "run_action", "spawn_mind", "still_loaded",
-           "main"]
+           "stop_mind", "main"]
+
+
+def stop_mind(root, data, python, base_python, *, processes, locked, link, **clock):
+    """The console's stop: prints its message and returns its exit code. The endpoint is asked once."""
+    from leeroy_mind.console.control import MindHandle
+    outcome = MindHandle(root, data, python=python, base_python=base_python, processes=processes,
+                         locked=locked, link=link, tries=1, **clock).act("stop")
+    print(f"    {outcome.message}")
+    return outcome.code
 
 
 def still_loaded(data, admin=None):
@@ -73,6 +84,15 @@ def main(argv=None):
                 print(line)
             return 0
         from leeroy_mind.app import instance_lock_held
+        if args.action == "stop":
+            try:
+                import leeroy_mind.console.control  # noqa: F401 - stop_mind's
+                from leeroy_mind.console.mindlink import MindLink
+            except Exception as exc:  # these files are edited in place: the stop must work without them
+                print(f"mind: {type(exc).__name__}; no clean stop, forcing it", file=sys.stderr)
+            else:
+                return stop_mind(root, data, python, mind_base_python(root), link=MindLink(data),
+                                 processes=WindowsProcesses(), locked=instance_lock_held)
         return run_action(args.action, root, data, python, mind_base_python(root),
                           processes=WindowsProcesses(), locked=instance_lock_held)
     except OwnershipError as exc:

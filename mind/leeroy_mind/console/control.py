@@ -1,7 +1,7 @@
 """Start, restart and stop from the console, through leeroy_mind.lifecycle (the rules
-scripts/ac-mind.py uses). One action at a time; each runs in a worker thread, since the rules
-wait on processes. With control off (--no-control, or nothing here can control a service)
-every action is refused and nothing is launched or stopped.
+scripts/ac-mind.py uses, whose stop is MindHandle's too). One action at a time; each runs in a
+worker thread, since the rules wait on processes. With control off (--no-control, or nothing
+here can control a service) every action is refused and nothing is launched or stopped.
 
 The mind is stopped cleanly when it can be: its control endpoint (leeroy_mind.endpoint) is
 asked to run the mind's own shutdown, the one Ctrl+C runs (asked again, STOP_TRIES times in
@@ -20,7 +20,10 @@ from .mindlink import STOP_S, LinkError
 
 SERVICES = ("mind", "voice")
 ACTIONS = ("start", "stop", "restart")
-GRACEFUL_S = 60.0  # the mind's own shutdown spends up to about 30 s on its last writes
+# The mind's own shutdown may spend 31 s on its last steps (extraction 10, activity 10, the bridge 1,
+# the chat model's unload 10) and 20 more on taking its members' play styles back. The longest one in
+# mind.log took 10.1 s (2026-12-19; the only one from 12-10 to 12-31).
+GRACEFUL_S = 60.0
 STOP_TRIES = 5  # asks of an endpoint that is there but does not answer, STOP_RETRY_S apart
 STOP_RETRY_S = 2.0
 
@@ -42,7 +45,7 @@ class MindHandle:
     def __init__(self, root: Path, data: Path, *, python: Path, base_python: str | None,
                  processes, locked, spawn=lifecycle.spawn_mind, sleep=time.sleep,
                  monotonic=time.monotonic, timeout: float = 30, link=None,
-                 graceful_s: float = GRACEFUL_S, base_problem: str = ""):
+                 graceful_s: float = GRACEFUL_S, tries: int = STOP_TRIES, base_problem: str = ""):
         self.root, self.data = Path(root), Path(data)
         self.python, self.base_python = Path(python), base_python
         self.base_problem = base_problem or "the mind venv's base interpreter is unknown"
@@ -50,7 +53,7 @@ class MindHandle:
         self._spawn, self._sleep, self._monotonic = spawn, sleep, monotonic
         self.timeout = timeout
         self.link = link  # a mindlink.MindLink, or None: every stop is forced
-        self.graceful_s = graceful_s
+        self.graceful_s, self.tries = graceful_s, tries
         self.launch = None  # the console's latest launch
         self.stopping = False
         # A lock probe takes the lock for a moment when nobody holds it: two at once would each
@@ -118,14 +121,14 @@ class MindHandle:
                                  "no action taken")
         if not found:
             return Outcome(0, "mind already stopped", "stopped"), ""
-        for attempt in range(STOP_TRIES):
+        for attempt in range(self.tries):
             try:
                 reply = self.link.call([p.pid for p in found], "stop", timeout=STOP_S)
                 break
             except LinkError as e:
                 # A checked endpoint that did not answer may only be busy (its few connection
                 # slots taken): the clean stop is worth a few more tries before force
-                if not e.unanswered or attempt == STOP_TRIES - 1:
+                if not e.unanswered or attempt == self.tries - 1:
                     return None, str(e)
                 self._sleep(STOP_RETRY_S)
         if reply.get("ok") is not True:
