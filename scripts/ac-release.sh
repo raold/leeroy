@@ -276,7 +276,8 @@ fi
 for raid in "${allow[@]}"; do printf 'note: explicit raid exception %s\n' "$raid"; done
 
 umask 077
-if ac_mysql_cnf CharacterDatabaseInfo 2>/dev/null && online=$("$mysql" --defaults-extra-file="$AC_CNF" -N -B acore_characters \
+if ! ac_mysql_cnf CharacterDatabaseInfo; then bad 'owner offline status unavailable: no private option file for the question to the database'
+elif online=$("$mysql" --defaults-extra-file="$AC_CNF" -N -B acore_characters \
     -e 'SELECT online FROM characters WHERE guid = 1' 2>/dev/null) && [[ $online == 0 ]]; then ok 'owner offline'; else bad 'owner online or offline status unavailable'; fi
 ac_drop_cnf
 if data_op raids "$(native_path "$data/mind.db")" "${allow[@]}"; then ok 'no unexcepted open raids'; else bad 'open raids or raid state unavailable'; fi

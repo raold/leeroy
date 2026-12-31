@@ -134,6 +134,7 @@ if command -v cygpath >/dev/null 2>&1; then
     fresh
     PATH="$scratch/stubs:$PATH" run new
     check 'no dump when the option file cannot be closed to others' is "$rc $(wc -c < "$CALLS") $(new)" '1 0 0'
+    check 'and it says why' says 'icacls could not close'
 else
     check 'only this user can open the option file'\''s folder' is "$(sed -n 2p "$SEEN")" 700
 fi

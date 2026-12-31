@@ -49,7 +49,10 @@ ac_mysql_cnf() {
     if command -v cygpath >/dev/null 2>&1; then
         AC_CNF_DIR=$(cygpath -m "$AC_CNF_DIR")
         # S-1-3-4: whoever owns it, under any account name and in any language of Windows
-        MSYS2_ARG_CONV_EXCL='*' icacls "$AC_CNF_DIR" /inheritance:r /grant:r '*S-1-3-4:(OI)(CI)F' >/dev/null 2>&1 || return 1
+        if ! MSYS2_ARG_CONV_EXCL='*' icacls "$AC_CNF_DIR" /inheritance:r /grant:r '*S-1-3-4:(OI)(CI)F' >/dev/null 2>&1; then
+            warn "icacls could not close $AC_CNF_DIR to other accounts; no password was written"
+            return 1
+        fi
     fi
     AC_CNF="$AC_CNF_DIR/client.cnf"
     (
