@@ -507,6 +507,78 @@ DOJO_TEST(BrcStimBeginsItsTestWithTheWipeTheRestartOrThePuppysPull)
     }
 }
 
+namespace
+{
+struct StagedReading
+{
+    bool read = false;
+    std::size_t tick = 0;
+    uint64_t phaseMs = 0;
+    uint64_t hisMs = 0;  // what Obsidius' own clock had seen by then
+};
+
+// The staging spot as the core runs it: each world tick with its length, the map's full pass on every third one from
+// `firstPass` on, which brings him all the time since the pass before, and then the stimulus's look.
+StagedReading ReadStaged(std::vector<uint32_t> const& ticks, std::size_t firstPass)
+{
+    StagedReading out;
+    StagedWait wait;
+    uint64_t sincePass = 0;
+    for (std::size_t i = 0; i < ticks.size(); ++i)
+    {
+        out.tick = i;
+        out.phaseMs += ticks[i];
+        sincePass += ticks[i];
+        if (i % 3 == firstPass)
+        {
+            out.hisMs += sincePass;
+            sincePass = 0;
+        }
+        if (wait.Over(out.phaseMs))
+        {
+            out.read = true;
+            break;
+        }
+    }
+    return out;
+}
+}  // namespace
+
+DOJO_TEST(BrcStimReadsObsidiusOnlyOnceHisOwnSecondIsOver)
+{
+    // A stall anywhere at the staging spot: he learns of it only with the map's next full pass.
+    for (std::size_t firstPass : { 0u, 1u, 2u })
+        for (std::size_t stalled = 0; stalled < 9; ++stalled)
+            for (uint32_t stall : { 1000u, 2980u, 2990u, 3000u, 5000u, 60000u })
+            {
+                std::vector<uint32_t> ticks(600, 10);
+                ticks[stalled] = stall;
+                StagedReading const reading = ReadStaged(ticks, firstPass);
+                CHECK(reading.read);
+                CHECK(reading.phaseMs >= SettleMs);
+                CHECK(reading.hisMs >= ObsidiusFreesMs);
+            }
+}
+
+DOJO_TEST(BrcStimWaitsAtTheStagingSpotNoLongerThanAPassNeeds)
+{
+    for (std::size_t firstPass : { 0u, 1u, 2u })
+    {
+        StagedReading const steady = ReadStaged(std::vector<uint32_t>(600, 10), firstPass);
+        CHECK(steady.read);
+        CHECK_EQ(steady.tick, std::size_t(301));  // the 300th tick ends SettleMs, and he is read two later
+    }
+}
+
+// Each wait against his second, with a second or more to spare: shorter, and he reads as locked, which fails G8.
+DOJO_TEST(BrcStimWaitsArePinned)
+{
+    CHECK_EQ(ObsidiusFreesMs, 1000u);
+    CHECK_EQ(SettleMs, 3000u);
+    CHECK_EQ(AppearMs, 2000u);
+    CHECK_EQ(SettleTicks, 3u);
+}
+
 DOJO_TEST(BrcStimReadsWardensBackAfterTheRestartWithoutAStagingSpot)
 {
     CHECK(NoSpotReadsLocked(Kind::Restart, 1, true));
