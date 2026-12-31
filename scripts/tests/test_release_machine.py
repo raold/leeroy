@@ -20,7 +20,10 @@ class MachineCase(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.settings = self.root / "machine.json"
-        self.said = dict(root=str(self.root), client="F:\\made-up\\client", mysql="F:\\made-up\\mysql.exe", owner=1)
+        self.said = dict(root=str(self.root), client="F:\\made-up\\client", mysql="F:\\made-up\\mysql.exe",
+                         bash="F:\\made-up\\bash.exe", owner=1, open=[], health=["^FAIL  a list nobody fills"],
+                         rows=dict(installer="F:\\made-up\\install.py", map="caverns", creatures="caverns-creatures",
+                                   map_id=645))
         self.settings.write_text(json.dumps(self.said), encoding="utf-8")
         configs = self.root / "build" / "bin" / "RelWithDebInfo" / "configs"
         configs.mkdir(parents=True)
@@ -44,7 +47,11 @@ class MachineCase(unittest.TestCase):
 
 class SettingsTest(MachineCase):
     def test_they_name_everything_and_nothing_else(self):
-        for wrong in ({**self.said, "owner": "1"}, {**self.said, "more": 1}, {**self.said, "root": ""}, [], *(
+        rows = self.said["rows"]
+        for wrong in ({**self.said, "owner": "1"}, {**self.said, "more": 1}, {**self.said, "root": ""}, [],
+                      {**self.said, "health": ["("]}, {**self.said, "health": [""]}, {**self.said, "health": [1]},
+                      {**self.said, "rows": {**rows, "map_id": "645"}}, {**self.said, "rows": {**rows, "map": ""}},
+                      {**self.said, "rows": {**rows, "more": 1}}, {**self.said, "rows": {}}, *(
                 {k: v for k, v in self.said.items() if k != name} for name in self.said)):
             with self.subTest(wrong=wrong):
                 self.settings.write_text(json.dumps(wrong), encoding="utf-8")
@@ -55,6 +62,10 @@ class SettingsTest(MachineCase):
         self.assertEqual((self.machine.root, self.machine.data), (self.root, self.root / "mind-data"))
         self.assertEqual(Path(self.machine.worldserver),
                          self.root / "build" / "bin" / "RelWithDebInfo" / "worldserver.exe")
+        self.assertEqual((self.machine.bash, self.machine.rows, self.machine.health),
+                         (self.said["bash"], self.said["rows"], self.said["health"]))
+        self.settings.write_text(json.dumps({**self.said, "health": []}), encoding="utf-8")
+        self.assertEqual(self.module.read(self.settings).health, [])
 
 
 class SqlTest(MachineCase):
@@ -128,6 +139,39 @@ class ProgramsTest(MachineCase):
         self.answers = [self.listed((7, "worldserver.exe", ""))]
         with self.assertRaises(ValueError):
             self.machine.players()
+
+
+    def test_a_command_goes_to_the_world_over_soap(self):
+        self.answers = [(0, "Supported test dungeons:\n")]
+        self.assertEqual(self.machine.say("dc test list"), "Supported test dungeons:\n")
+        self.assertEqual((Path(self.asked[0][-2]).name, self.asked[0][-1]), ("ac-soap.py", "dc test list"))
+
+
+class ServersTest(MachineCase):
+    ALL = ("    authserver.exe     running (pid 11)\n    worldserver.exe    running (pid 12); another one (pid 5) runs "
+           "elsewhere\n    mind pid 13 (running)\n")
+
+    def test_the_server_script_names_all_three(self):
+        self.answers = [(0, self.ALL)]
+        self.assertEqual(self.machine.servers(), dict(auth=11, world=12, mind=13))
+        asked, = self.asked
+        self.assertEqual((asked[0], Path(asked[1]), asked[2]),
+                         (self.said["bash"], self.root / "scripts" / "ac-server.sh", "status"))
+        self.answers = [(0, "    authserver.exe     stopped\r\n    worldserver.exe    stopped (1 of another copy)\r\n"
+                            "    mind stopped\r\n")]
+        self.assertEqual(self.machine.servers(), dict(auth=None, world=None, mind=None))
+
+    def test_any_other_word_for_one_of_them_raises(self):
+        for old, new in (("running (pid 11)", "unknown: the process list cannot be read"), ("(pid 12)", "(pid 12 14)"),
+                         ("(running)", "(starting/stopping)"), ("    mind pid 13 (running)\n", ""),
+                         ("    mind pid", "    mind pid 9 (running)\n    mind pid")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.assertEqual(self.ALL.count(old), 1)
+                self.answers = [(0, self.ALL.replace(old, new))]
+                self.machine.servers()
+        self.answers = [(1, self.ALL)]
+        with self.assertRaises(OSError):
+            self.machine.servers()
 
 
 class HoldersTest(MachineCase):

@@ -1,0 +1,213 @@
+"""release_checks/running.py: whether the new server lives, and whether it is the one that was judged. The server, its
+logs and its databases are made up; the judge's own first gate is the real one, from this checkout."""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+import release_records as records
+
+START = 1_798_700_000.0
+READY = "2026-12-31 07:00:00 WORLD: World Initialized In 1 Minutes 12 Seconds"
+SHA = "A" * 40
+LISTED = "Supported test dungeons:\n  brc  Blackrock Caverns (map 645, level 82)\n  other  Another (map 1, level 80)\n"
+
+
+class MadeUpServer:
+    """A machine with a clock of its own: `script` says at which second something changes."""
+    def __init__(self, root: Path):
+        self.root, self.binaries = root, root / "bin"
+        self.worldserver, self.bash = str(self.binaries / "worldserver.exe"), "bash"
+        self.clock, self.script, self.health = START, {}, [r"^FAIL +realm screen: .*blocklist"]
+        self.pid, self.mute, self.hidden, self.listed = 12, False, False, LISTED
+        self.applied = [["items_a.sql", SHA], ["older.sql", "B" * 40]]
+        self.healthy = (1, "ok   mind: runs\nFAIL realm screen: the blocklist is empty\nnote nothing\n")
+
+    def now(self):
+        return self.clock
+
+    def wait(self, seconds):
+        self.clock += seconds
+        for at in sorted(at for at in self.script if START + at <= self.clock):
+            for name, value in self.script.pop(at).items():
+                setattr(self, name, value)
+
+    def servers(self):
+        if self.hidden:
+            raise OSError("no list")
+        return dict(auth=11, world=self.pid, mind=13)
+
+    def players(self):
+        if self.mute or self.pid is None:
+            raise OSError("no answer")
+        return 0
+
+    def say(self, command):
+        assert command == "dc test list"
+        return self.listed
+
+    def sql(self, database, query):
+        assert (database, query) == ("WorldDatabaseInfo", "SELECT name, hash FROM updates"), query
+        return self.applied
+
+    def checked(self):
+        return self.healthy
+
+
+class RunningCase(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root, self.made = Path(temporary.name), records.part("running")
+        self.dead, self.refused = records.part("steps").Dead, records.part("approvals").Refused
+        self.machine = MadeUpServer(self.root)
+        self.said = ""
+
+    def does(self, act, *args):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                return act(*args)
+        finally:
+            self.said = out.getvalue()
+
+
+class LivesTest(RunningCase):
+    def up(self):
+        return self.does(self.made.up, self.machine, self.machine.wait)
+
+    def stays(self, pid=12):
+        return self.does(self.made.stays, self.machine, pid, START, self.machine.wait)
+
+    def test_it_is_up_as_soon_as_it_answers(self):
+        self.machine.mute, self.machine.script = True, {300: dict(mute=False)}
+        self.assertEqual(self.up(), 12)
+        self.assertLess(self.machine.clock, START + 330)
+
+    def test_a_list_that_cannot_be_read_is_asked_again(self):
+        self.machine.hidden, self.machine.script = True, {60: dict(hidden=False)}
+        self.assertEqual(self.up(), 12)
+
+    def test_a_server_that_never_answers_is_dead_after_ten_minutes(self):
+        for change in (dict(pid=None), dict(mute=True), dict(hidden=True)):
+            with self.subTest(change=change):
+                self.setUp()
+                vars(self.machine).update(change)
+                with self.assertRaisesRegex(self.dead, "10 minutes"):
+                    self.up()
+                self.assertAlmostEqual(self.machine.clock, START + 600, delta=20)
+
+    def test_it_has_to_stay_the_same_process_for_fifteen_minutes(self):
+        self.stays()
+        self.assertGreaterEqual(self.machine.clock, START + 900)
+        for change in (dict(pid=None), dict(pid=99)):
+            with self.subTest(change=change):
+                self.setUp()
+                self.machine.script = {360: change}
+                with self.assertRaisesRegex(self.dead, "after 6 minutes"):
+                    self.stays()
+
+    def test_one_look_that_fails_kills_nobody_but_the_last_one_has_to_see_it(self):
+        self.machine.script = {300: dict(hidden=True, mute=True), 360: dict(hidden=False, mute=False)}
+        self.stays()
+        for change in (dict(hidden=True), dict(mute=True)):
+            with self.subTest(change=change):
+                self.setUp()
+                self.machine.script = {600: change}
+                with self.assertRaises(self.refused) as raised:
+                    self.stays()
+                self.assertNotIsInstance(raised.exception, self.dead)
+                self.assertLess(self.machine.clock, START + 1300)  # it doesn't wait for ever
+
+
+class JudgedTest(RunningCase):
+    """Each check on its own: what it accepts, and what it names."""
+
+    def setUp(self):
+        super().setUp()
+        (bin_ := self.machine.binaries).mkdir()
+        (bin_ / "worldserver.exe").write_bytes(b"new")
+        self.log, self.made_at = [READY, "2026-12-31 07:00:01 all is well"], 60
+        self.trees, self.left = {"mod-a": "1" * 40, "mod-b": "2" * 40}, 0
+        self.found, self.boot = dict(self.trees), list
+
+    def reasons(self, only: str) -> str:
+        (self.machine.binaries / "Server.log").write_text("\n".join([*self.log, ""]), encoding="utf-8")
+        os.utime(self.machine.binaries / "worldserver.exe", (START + self.made_at,) * 2)
+        judged = self.made.Judged(since=START, trees=self.trees, tree_of=self.found.get, keys=["Made.Up", "Made.Too"],
+                                  sql={"items_a.sql": SHA}, rows_left=lambda: self.left, health=self.machine.checked,
+                                  boot=self.boot, key="brc", map_id=645)
+        found = self.does(self.made.look, self.machine, judged)
+        self.assertEqual({why.split(":")[0] for why in found} - {only}, set(), found)
+        return "\n".join(found)
+
+    def test_the_judged_server_passes_every_check(self):
+        self.assertEqual(self.reasons(""), "")
+        for name in ("code", "config", "sql", "rows", "boot", "listed", "health"):
+            self.assertRegex(self.said, rf"(?m)^  {name}: ok")
+
+    def test_another_tree_or_an_old_program_is_not_the_judged_code(self):
+        self.found["mod-b"] = "3" * 40
+        self.assertRegex(self.reasons("code"), "mod-b")
+        self.found["mod-b"] = None
+        self.assertRegex(self.reasons("code"), "mod-b")
+        self.found, self.made_at = dict(self.trees), -5
+        self.assertRegex(self.reasons("code"), "older than this release")
+
+    def test_a_key_that_fell_back_to_its_default_is_named(self):
+        for line in ('> Config: Missing property Made.Up in config file worldserver.conf, add "Made.Up = 1" to it',
+                     "> Config: Bad value defined for name 'Made.Up', going to use '1' instead"):
+            with self.subTest(line=line):
+                self.setUp()
+                self.log += [line, line.replace("Made.Up", "Another.Key")]
+                self.assertRegex(why := self.reasons("config"), "Made.Up")
+                self.assertNotIn("Another.Key", why)
+
+    def test_a_log_without_the_world_s_own_line_proves_nothing(self):
+        """The core writes that line and its complaints about a key through one logger."""
+        self.log = ["something else"]
+        self.assertRegex(self.reasons("config"), "World Initialized")
+
+    def test_an_item_file_that_was_not_applied_as_it_is_is_named(self):
+        for applied in ([], [["items_a.sql", "C" * 40]]):
+            with self.subTest(applied=applied):
+                self.machine.applied = applied
+                self.assertRegex(self.reasons("sql"), "items_a.sql")
+
+    def test_rows_that_differ_are_named(self):
+        self.left = 3
+        self.assertRegex(self.reasons("rows"), "3 statements")
+
+    def test_a_list_without_the_dungeon_is_named(self):
+        for listed in ("", LISTED.replace("map 645", "map 646"), LISTED.replace("  brc ", "  brcx "),
+                       LISTED.replace("Supported test dungeons", "Nothing")):
+            with self.subTest(listed=listed):
+                self.machine.listed = listed
+                self.assertRegex(self.reasons("listed"), "brc")
+
+    def test_a_health_line_that_live_did_not_have_is_named(self):
+        self.machine.healthy = (1, "ok   mind: runs\nFAIL bridge: down\nFAIL realm screen: the blocklist is empty\n")
+        self.assertRegex(why := self.reasons("health"), "bridge: down")
+        self.assertNotIn("blocklist", why)
+        for said in ((1, ""), (0, "no line of its own\n"), (1, "ok   mind: runs\n"), (2, "ok   mind: runs\n")):
+            with self.subTest(said=said):  # cut off, or it ends otherwise than its lines say
+                self.machine.healthy = said
+                self.assertTrue(self.reasons("health"))
+
+    def test_a_check_that_cannot_run_is_a_finding(self):
+        def gone():
+            raise OSError("gone")
+        self.machine.checked = gone
+        self.assertRegex(self.reasons("health"), "can't be read")
+
+    def test_what_the_judge_says_of_the_start_counts(self):
+        self.boot = lambda: ["G1 fail: 2 lines"]
+        self.assertRegex(self.reasons("boot"), "G1 fail")
+
+
+if __name__ == "__main__":
+    unittest.main()
