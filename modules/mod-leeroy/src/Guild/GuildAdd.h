@@ -20,6 +20,8 @@ bool GuildAddAwaiting(std::uint32_t guid);
 std::string GuildAddJoinRefusal(Player* human, Player* bot, std::string const& dayToken = {},
     std::string const& dungeon = {});
 bool GuildAddBring(Player* bot, Player* human);
+// May the bot enter the copy of the instance he stands in: its own save leads there, and the map lets it in.
+bool GuildAddMayEnter(Player* bot, Player* human);
 // guild_add_roster: the posted raid lineup the owner's add picker follows while Leeroy.GuildAdd.FollowRoster is on.
 // World thread (OnStartup).
 void RegisterGuildAddRosterHandler();

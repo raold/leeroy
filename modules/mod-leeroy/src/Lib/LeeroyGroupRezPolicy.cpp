@@ -16,6 +16,8 @@ bool Closer(GroupRezCandidate const& c, GroupRezCandidate const* best)
     return !best || c.distance < best->distance || (c.distance == best->distance && c.guid < best->guid);
 }
 
+constexpr float kNoGround = -100000.0f; // the core's INVALID_HEIGHT: at or below it no ground was found
+
 bool InReachOfSpell(GroupRezCandidate const& c)
 {
     return c.los && c.distance <= c.castRange;
@@ -195,15 +197,46 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
     return {GroupRezStep::None, 0, block};
 }
 
-std::uint32_t DecideGroupRezBeside(GroupRezBeside const&, std::vector<GroupRezFallen> const&,
-    std::optional<std::uint64_t>&, std::uint64_t, std::uint64_t)
+std::uint32_t DecideGroupRezBeside(GroupRezBeside const& his, std::vector<GroupRezFallen> const& fallen,
+    std::optional<std::uint64_t>& quietSince, std::uint64_t now, std::uint64_t quietMs)
 {
-    return 999; // red: nobody's guid
+    if (!his.here || his.fight || fallen.empty())
+    {
+        quietSince.reset();
+        return 0;
+    }
+    if (!quietSince)
+        quietSince = now;
+    std::uint64_t const quiet = now - *quietSince;
+    if (!quietMs || quiet < quietMs || his.busy)
+        return 0;
+
+    bool const ownFirst = quiet < kGroupRezSelfResMs;
+    bool deadRezzer = false;
+    for (auto const& f : fallen)
+    {
+        if (f.fenced)
+            continue;
+        if (f.waiting || (f.rezzer && f.selfRes && ownFirst))
+            return 0; // it is up in a moment, and may raise the others
+        deadRezzer = deadRezzer || f.rezzer;
+    }
+    GroupRezFallen const* best = nullptr;
+    for (auto const& f : fallen)
+    {
+        if (f.fenced || (f.selfRes && ownFirst))
+            continue;
+        if (!f.ghost && (his.rezzer || (deadRezzer && !f.rezzer)))
+            continue; // a rezzer raises it
+        if (!best || f.rezzer > best->rezzer || (f.rezzer == best->rezzer && f.guid < best->guid))
+            best = &f;
+    }
+    return best ? best->guid : 0;
 }
 
-bool GroupRezOnFloor(float, float)
+bool GroupRezOnFloor(float z, float ground)
 {
-    return false; // red
+    return ground > kNoGround && z - ground <= kGroupRezGroundYards;
 }
 
 bool GroupRezMayWalk(GroupRezWay const& way)

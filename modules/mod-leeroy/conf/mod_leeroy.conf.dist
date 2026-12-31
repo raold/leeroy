@@ -89,11 +89,16 @@ Leeroy.CastDeathLoop.Enable = 1
 # spell's range and in sight it gets off its mount (only on the ground) and casts; within
 # 100 yards it is walked in first. One short of mana is asked to drink. A bot outside a dungeon
 # or raid still dead after ReleaseSeconds of quiet releases and runs back from the graveyard
-# (0 never releases; at most 600). Inside an instance it waits for a rez as before. Honors
+# (0 never releases; at most 600). Inside an instance it waits for a rez: a released one never
+# finds the way back in. In a five-man dungeon RaiseBesideOwner raises one there when no living
+# bot of his group knows a rez: after ReleaseSeconds of quiet with him alive in there and out of
+# combat, one dead rezzer stands up beside him with half health and mana and raises the others;
+# with no dead rezzer all stand up, one a second, and so do those already released. Honors
 # Realm and training ownership. Logs group_rez_blocked with a reason code once a minute while a
 # body waits. Reloadable with .reload config.
 Leeroy.GroupRez.Enable = 1
 Leeroy.GroupRez.ReleaseSeconds = 60
+Leeroy.GroupRez.RaiseBesideOwner = 1
 
 # Auras the owner's character (Leeroy.HumanGuid) keeps: a comma list of spell ids; empty is off. About every 2 s,
 # while he is in the world, alive (not a ghost), not on a taxi, not in a vehicle and not in a battleground or arena,

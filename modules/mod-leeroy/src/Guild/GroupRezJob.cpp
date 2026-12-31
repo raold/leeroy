@@ -1,5 +1,6 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "GroupRezJob.h"
+#include "GuildAdd.h"
 #include "GuildPorts.h"
 #include "HazardJob.h"
 #include "LeeroyConfigSwitch.h"
@@ -10,6 +11,7 @@
 #include "Creature.h"
 #include "Event.h"
 #include "Group.h"
+#include "InstanceScript.h"
 #include "Log.h"
 #include "Map.h"
 #include "MeshTile.h"
@@ -45,8 +47,11 @@ constexpr std::uint32_t kApproachHoldMs = 1500;
 // (HazardRezSpots) is tried on the navmesh when a new one is needed.
 constexpr float kSpotMarginYards = 2.0f;
 constexpr std::size_t kSpotTries = kHazardRezSectors;
+// Spots tried round the owner for a bot to stand up at.
+constexpr int kBesideTries = 8;
 
 bool enabled = true;
+bool besideOwner = true; // Leeroy.GroupRez.RaiseBesideOwner
 std::uint64_t releaseMs = kGroupRezDefaultReleaseSeconds * 1000ull;
 std::uint32_t untilPass = 0;
 // World thread only. Keyed by the dead member; dropped once they stand up or release.
@@ -61,6 +66,9 @@ std::set<std::pair<std::uint32_t, std::uint32_t>> approachesLogged; // (body, re
 std::set<std::pair<std::uint32_t, std::uint32_t>> drinksLogged;     // (body, rezzer)
 std::map<std::pair<std::uint32_t, int>, std::uint64_t> refusalsLogged; // (rezzer, result) -> when
 std::map<std::uint32_t, std::uint64_t> combatClearsLogged;           // rezzer -> when
+std::optional<std::uint64_t> besideSince; // quiet in the owner's copy of a dungeon, with bots of his dead there
+std::optional<std::uint64_t> besideRezzerAt; // when a rezzer was last raised beside him
+std::map<std::uint32_t, std::uint64_t> besideRefused; // a bot that could not be raised beside him -> when
 
 std::uint64_t NowMs()
 {
@@ -110,8 +118,8 @@ bool Grounded(Player* player)
 {
     if (player->IsFalling())
         return false;
-    float const ground = player->GetMapHeight(player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
-    return ground > INVALID_HEIGHT && player->GetPositionZ() - ground <= kGroupRezGroundYards;
+    return GroupRezOnFloor(player->GetPositionZ(),
+        player->GetMapHeight(player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()));
 }
 
 bool InFlightForm(Player* player)
@@ -361,6 +369,118 @@ void Forget()
     drinksLogged.clear();
     refusalsLogged.clear();
     combatClearsLogged.clear();
+    besideSince.reset();
+    besideRezzerAt.reset();
+    besideRefused.clear();
+}
+
+// -- A dead bot stands up beside him (DecideGroupRezBeside) --
+
+// He and his copy of the instance, as the policy asks.
+GroupRezBeside HisCopy(Player* owner, std::vector<Player*> const& members, std::uint64_t now)
+{
+    GroupRezBeside his;
+    his.here = owner->IsAlive() && owner->GetMap()->IsNonRaidDungeon();
+    if (!his.here)
+        return his;
+    InstanceScript const* instance = owner->GetInstanceScript();
+    his.fight = owner->IsInCombat() || (instance && instance->IsEncounterInProgress());
+    his.busy = owner->IsNonMeleeSpellCast(false) || owner->GetTransport() || owner->GetVehicle()
+        || owner->IsInFlight() || owner->IsBeingTeleported() || !Grounded(owner);
+    // Between two maps it is in no world, and so not among the members.
+    his.rezzer = besideRezzerAt && now - *besideRezzerAt < kGroupRezArriveMs;
+    for (Player* member : members)
+    {
+        if (member == owner || !member->IsAlive() || member->GetMap() != owner->GetMap())
+            continue;
+        his.rezzer = his.rezzer || KnownRez(member) != 0;
+        his.fight = his.fight || AnyEngaged(member, [](Unit*) { return true; });
+    }
+    return his;
+}
+
+// His group's dead bots whose body lies in his copy; a released one is elsewhere itself, its corpse is not.
+std::vector<GroupRezFallen> FallenIn(Map* map, std::vector<Player*> const& members, std::uint64_t now)
+{
+    std::vector<GroupRezFallen> fallen;
+    for (Player* bot : members)
+    {
+        std::uint32_t const guid = bot->GetGUID().GetCounter();
+        if (bot->IsAlive() || !IsGroupBot(bot) || bot->IsBeingTeleported())
+            continue;
+        GroupRezFallen f;
+        f.guid = guid;
+        f.ghost = bot->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+        bool const here = f.ghost ? map->GetCorpseByPlayer(bot->GetGUID()) != nullptr : bot->GetMap() == map;
+        if (!here)
+            continue;
+        if (auto const refused = besideRefused.find(guid);
+            refused != besideRefused.end() && now - refused->second < kGroupRezRefusedMs)
+            continue;
+        f.rezzer = KnownRez(bot) != 0;
+        f.selfRes = !f.ghost && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL) != 0;
+        f.waiting = !f.ghost && (bot->isResurrectRequested() || BeingRezzed(bot, members));
+        f.fenced = Fenced(guid);
+        fallen.push_back(f);
+    }
+    return fallen;
+}
+
+// A spot kGroupRezBesideYards from him with a floor, in his sight, that he could walk to; none while he has no such
+// spot. The same questions a rezzer's way to a body is asked.
+std::optional<HazardPoint> SpotBeside(Player* owner)
+{
+    for (int i = 0; i < kBesideTries; ++i)
+    {
+        float const angle = owner->GetOrientation() + 2.0f * static_cast<float>(M_PI) * i / kBesideTries;
+        float x, y, z;
+        owner->GetNearPoint(owner, x, y, z, 0.0f, kGroupRezBesideYards, angle);
+        if (std::abs(z - owner->GetPositionZ()) > kGroupRezGroundYards
+            || !GroupRezOnFloor(z, owner->GetMapHeight(x, y, z)) || !owner->IsWithinLOS(x, y, z))
+            continue;
+        PathGenerator path(owner);
+        path.CalculatePath(x, y, z, false);
+        if (MayWalk(owner, path, x, y, z))
+            return HazardPoint{x, y, z};
+    }
+    return std::nullopt;
+}
+
+// Raises the one the policy names beside him, as playerbots' `summon` does, at half health and mana.
+void RaiseBeside(Player* owner, std::vector<Player*> const& members, std::uint64_t now)
+{
+    std::erase_if(besideRefused, [&](auto const& item) { return now - item.second >= kGroupRezRefusedMs; });
+    std::uint32_t const guid = besideOwner
+        ? DecideGroupRezBeside(HisCopy(owner, members, now), FallenIn(owner->GetMap(), members, now), besideSince, now,
+            releaseMs)
+        : 0;
+    Player* bot = guid ? FindOnline(guid) : nullptr;
+    if (!bot)
+        return;
+    std::optional<HazardPoint> const spot = SpotBeside(owner);
+    if (!spot)
+        return; // asked again next second
+    bool const ghost = bot->HasPlayerFlag(PLAYER_FLAGS_GHOST);
+    if (bot->GetMap() != owner->GetMap() && !GuildAddMayEnter(bot, owner))
+    {
+        besideRefused[guid] = now;
+        LOG_INFO("module.leeroy", "group_rez_beside_refused guid={} reason=entry", guid);
+        return;
+    }
+    bot->ResurrectPlayer(kGroupRezBesidePart, false);
+    if (!bot->IsAlive())
+    {
+        besideRefused[guid] = now;
+        LOG_INFO("module.leeroy", "group_rez_beside_refused guid={} reason=raise", guid);
+        return;
+    }
+    if (KnownRez(bot))
+        besideRezzerAt = now;
+    owner->GetMap()->ConvertCorpseToBones(bot->GetGUID()); // SpawnCorpseBones looks on the bot's own map only
+    bot->SpawnCorpseBones();
+    bool const there = bot->TeleportTo(owner->GetMapId(), spot->x, spot->y, spot->z, owner->GetOrientation());
+    LOG_INFO("module.leeroy", "group_rez_beside_owner guid={} body_map={} quiet_ms={} ghost={} there={}", guid,
+        owner->GetMapId(), now - besideSince.value_or(now), ghost ? 1 : 0, there ? 1 : 0);
 }
 
 struct Rezzer
@@ -374,6 +494,7 @@ struct Rezzer
 void ReloadGroupRez()
 {
     enabled = FeatureOn("Leeroy.GroupRez.Enable", true);
+    besideOwner = FeatureOn("Leeroy.GroupRez.RaiseBesideOwner", true);
     auto seconds = sConfigMgr->GetOption<std::uint32_t>("Leeroy.GroupRez.ReleaseSeconds",
         kGroupRezDefaultReleaseSeconds);
     releaseMs = std::min<std::uint32_t>(seconds, 600) * 1000ull;
@@ -431,6 +552,7 @@ void TickGroupRez(std::uint32_t diffMs)
             claimed.emplace(*memory.approachCaster, body);
 
     auto const now = NowMs();
+    RaiseBeside(owner, members, now);
     // One scan a rezzer a pass, at the moment of asking (HazardBlastersNear): what may come for it where it stands.
     std::map<std::uint32_t, std::vector<HazardBlaster>> scans;
     auto const scanOf = [&](Player* rezzer) -> std::vector<HazardBlaster> const&

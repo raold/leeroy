@@ -137,8 +137,11 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
 // Inside an instance no body is released, and a ghost never finds the way back in. With no living rezzer there, or for
 // one already released, nothing would ever raise it.
 
-// A dead rezzer's own soulstone or reincarnation goes first for this long; one held back for good must not hold the rest.
+// A dead rezzer's own soulstone or reincarnation goes first for this long: one held back for good must not hold up
+// the rest.
 inline constexpr std::uint64_t kGroupRezSelfResMs = 180000;
+// A rezzer raised outside is on no map until it has arrived beside him; for this long it counts as there.
+inline constexpr std::uint64_t kGroupRezArriveMs = 10000;
 // Health and mana it stands up with.
 inline constexpr float kGroupRezBesidePart = 0.5f;
 // It stands this far from him.

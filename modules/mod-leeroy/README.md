@@ -393,8 +393,25 @@ between casts on one body logs nothing.
 A bot outside a dungeon or raid that has lain dead through `Leeroy.GroupRez.ReleaseSeconds`
 (default 60, at most 600, 0 never) of quiet with no rez under way or waiting releases as
 playerbots' own auto-release does, and runs back from the graveyard (`group_rez_released`);
-a fight nearby restarts that clock. Inside an instance it waits for a rez, as before (stock
-playerbots never releases a bot there while he is on the map). Reloadable with `.reload config`.
+a fight nearby restarts that clock. Inside an instance it waits for a rez (stock playerbots never
+releases a bot there while he is on the map): a released bot never finds the way back in, since its
+ghost runs for the dungeon's coordinates on the map outside.
+
+**Raised beside him** (`Leeroy.GroupRez.RaiseBesideOwner`, default 1; five-man dungeons only). With
+no living rezzer in there nobody would ever raise the dead. So after `ReleaseSeconds` of quiet
+(`DecideGroupRezBeside`: he stands alive in his copy, is out of combat, no member there is engaged
+and no boss encounter is in progress) one dead bot that knows a rez stands up beside him, with half
+health and mana and no sickness, and raises the others by the rules above. With no dead rezzer all
+of them stand up. Those already released, whose body lies in his copy, all stand up as well, since no
+rez is cast on a ghost: that covers a whole group that died, where his own release takes theirs along.
+One stands up a second, never two in one tick. A dead rezzer's own soulstone or reincarnation goes
+first for 3 minutes; a rez under way is waited for; a Realm lease or training is left alone.
+Nobody stands up while he casts, rides a lift, a vehicle or a taxi, is being teleported or has no
+floor under him, though the clock runs on. The spot is 3 yards from him, in his sight, with the ground
+within 3 yards under it (`GroupRezOnFloor`, the same question a mounted rezzer is asked) and a way he
+could walk (`GroupRezMayWalk`). `group_rez_beside_owner guid= body_map= quiet_ms= ghost= there=`
+(`there=0`: raised, but the teleport failed); `group_rez_beside_refused guid= reason=entry|raise`, and
+that bot is passed over for 30 s. Reloadable with `.reload config`.
 Logs carry guids, spell ids, counts and codes only. **Native rebuild required.**
 
 # The owner's own auras (`Leeroy.OwnerAuras`)

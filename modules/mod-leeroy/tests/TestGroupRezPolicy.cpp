@@ -495,7 +495,7 @@ LEEROY_TEST(GroupRez_BothWaysAskWhetherTheyMayBeWalked)
     CHECK(asks.find("return GroupRezMayWalk(way);") != std::string::npos);
 }
 
-// -- A dead bot stands up beside him ------------------------------------------------------------------------------------
+// -- A dead bot stands up beside him -----------------------------------------------------------------------------------
 
 namespace
 {
@@ -653,7 +653,8 @@ LEEROY_TEST(GroupRezBeside_TheJobReadsAndRaisesAsTheRuleSays)
     for (char const* what : {"owner->IsNonMeleeSpellCast(false)", "owner->GetTransport()", "owner->GetVehicle()",
              "owner->IsInFlight()", "owner->IsBeingTeleported()", "!Grounded(owner)"})
         CHECK(has(his, what));
-    CHECK(has(his, "member->IsBeingTeleported()")); // a rezzer raised a second ago is still on its way in
+    // A rezzer raised a second ago may be between two maps: FindOnline does not know it then, so no member says so.
+    CHECK(has(his, "his.rezzer = besideRezzerAt && now - *besideRezzerAt < kGroupRezArriveMs;"));
 
     std::string const fallen = body("std::vector<GroupRezFallen> FallenIn(");
     CHECK(has(fallen, "map->GetCorpseByPlayer(bot->GetGUID())")); // released: its body in this very copy
@@ -670,5 +671,7 @@ LEEROY_TEST(GroupRezBeside_TheJobReadsAndRaisesAsTheRuleSays)
     auto const go = raise.find("bot->TeleportTo(");
     CHECK(enter != std::string::npos && up != std::string::npos && go != std::string::npos);
     CHECK(enter < up && up < go); // never raised outside for a copy it may not enter
+    CHECK(has(raise, "besideRezzerAt = now;"));
+    CHECK(has(raise, "owner->GetMap()->ConvertCorpseToBones(bot->GetGUID());")); // else its body lies there for good
     CHECK(has(raise, "group_rez_beside_owner guid={} body_map={} quiet_ms={} ghost={}"));
 }
