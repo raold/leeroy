@@ -68,6 +68,8 @@ jobs:
         run: bash scripts/tests/ac-release.sh
       - name: server wrapper self-test (scratch install, stub process list)
         run: bash scripts/tests/ac-server.sh
+      - name: database backup self-test (scratch install, stand-in mysqldump)
+        run: bash scripts/tests/ac-backup.sh
       - name: release module patch self-test (temporary repositories only)
         run: python3 scripts/tests/test_ac_release_patches.py
       - name: reviewer outcome accounting (synthetic records, no GitHub writes)
