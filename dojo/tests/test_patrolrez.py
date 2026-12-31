@@ -585,6 +585,19 @@ class CutShortTest(unittest.TestCase):
             with self.subTest(ms):
                 self.asks("R1", self.undated(), [contact(ms, "Priesta"), contact(80000)], "watch")
 
+    def test_undated_the_blow_s_order_has_to_be_there_once(self):
+        """The PM's condition (rulings-r2.md, 2026-12-31, 06:37)."""
+        once, order = self.undated(), step("striking", -2000)
+        got = judge("R1", once.lines, [contact(62000, "Priesta")], record())
+        self.assertEqual((got.verdict, got.ask), ("fail", True), got.detail)
+        for name, lines in (("twice", [order, order]), ("twice, other times", [step("striking", -9000), order]),
+                            ("cut", [order[:-20]]), ("gone", [])):
+            with self.subTest(name):
+                case = self.undated()
+                at = case.lines.index(order)
+                case.lines[at:at + 1] = lines
+                self.asks("R1", case, [contact(62000, "Priesta")])
+
     def test_undated_and_without_a_reading_nobody_knows_that_the_blow_fell(self):
         case = self.undated()
         case.lines = [line for line in case.lines if not line.startswith("dojo_patrolrez instance")]

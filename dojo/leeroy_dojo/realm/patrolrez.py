@@ -219,9 +219,9 @@ class Story:
             self.begun = begun[0]
         else:
             struck = [s["unix_ms"] for s in steps if s["state"] == "striking"]
-            if not struck or not self.readings:  # without a reading nobody knows that the blow fell
+            if len(struck) != 1 or not self.readings:  # without a reading nobody knows that the blow fell
                 raise Unread(self.torn[0])
-            self.begun = struck[-1]
+            [self.begun] = struck
             self.end = max(self.end, self.last["unix_ms"] - self.begun)
 
         self.boss: dict[int, Boss] = {}
