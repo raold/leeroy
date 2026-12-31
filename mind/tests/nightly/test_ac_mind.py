@@ -161,6 +161,102 @@ def test_explicit_equals_data_argument_is_recognized(rig):
     assert control.matches(row, python, base, data)
 
 
+class Link:
+    """The mind's control endpoint, as mindlink.MindLink: `error` it raises, or its answer `ok`. A
+    mind asked to stop is gone at once with `ends`, else never by itself."""
+
+    def __init__(self, processes, *, ok=True, error=None, ends=True):
+        self.processes, self.ok, self.error, self.ends, self.asked = processes, ok, error, ends, []
+
+    def call(self, pids, op, args=None, *, timeout=3.0):
+        self.asked.append((tuple(pids), op))
+        if self.error is not None:
+            raise self.error
+        if self.ok and self.ends:
+            self.processes.rows = []
+        return {"ok": self.ok}
+
+
+def stop_mind(rig, processes, link, *, locked=None):
+    """`ac-mind.py stop`: (its exit code, the seconds it waited)."""
+    root, data, python, base, *_ = rig
+    time = [0.0]
+
+    def sleep(seconds):
+        time[0] += seconds
+    code = control.stop_mind(root, data, python, base, processes=processes, link=link,
+                             locked=locked or (lambda _: bool(processes.rows)),
+                             monotonic=lambda: time[0], sleep=sleep)
+    return code, time[0]
+
+
+def test_stop_asks_for_the_minds_own_shutdown_and_kills_nothing(rig, capsys):
+    processes = Processes(rig[-2:])
+    link = Link(processes)
+    assert stop_mind(rig, processes, link)[0] == 0
+    assert link.asked == [((101, 100), "stop")] and processes.killed == []
+    assert "mind stopped cleanly" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how, words", [
+    ("off", "the mind has no control endpoint"),
+    ("unreachable", "did not answer"),
+    ("refuses", "refused the stop")])
+def test_a_stop_without_a_usable_endpoint_is_forced_at_once(rig, capsys, how, words):
+    """One try: a release does not wait for an endpoint that does not answer, as the console does."""
+    from leeroy_mind.console.mindlink import LinkError
+    processes = Processes(rig[-2:])
+    link = Link(processes, **{
+        "off": dict(error=LinkError("the mind has no control endpoint (it is off in mind.toml)")),
+        "unreachable": dict(error=LinkError("the control endpoint did not answer (TimeoutError)",
+                                            unanswered=True)),
+        "refuses": dict(ok=False)}[how])
+    assert stop_mind(rig, processes, link) == (0, 0.0)
+    assert len(link.asked) == 1 and processes.killed == [(101, 1120), (100, 1110)]
+    out = capsys.readouterr().out
+    assert "mind stopped by force (" in out and words in out
+
+
+def test_a_clean_stop_that_takes_too_long_is_forced_and_says_so(rig, capsys):
+    from leeroy_mind.console.control import GRACEFUL_S
+    processes = Processes(rig[-2:])
+    code, waited = stop_mind(rig, processes, Link(processes, ends=False))
+    assert code == 0 and GRACEFUL_S <= waited <= GRACEFUL_S + 1
+    assert processes.killed == [(101, 1120), (100, 1110)]
+    assert f"by force (it did not finish its clean stop within {GRACEFUL_S:g} s)" in capsys.readouterr().out
+
+
+def test_the_limit_leaves_room_for_every_budget_of_the_shutdown():
+    """A mind that spends each of its own budgets is still inside the limit, the unload included."""
+    from leeroy_mind import app, bridge
+    from leeroy_mind.console.control import GRACEFUL_S
+    from leeroy_mind.nightly import gpu
+    ordinary = (app.EXTRACT_BUDGET_S + app.ACTIVITY_BUDGET_S + bridge.BridgeClient.DRAIN_S + gpu.LEAVE_S)
+    assert ordinary + 20 <= GRACEFUL_S  # 20: playstyle/service.py's close, taking members' styles back
+
+
+def test_stop_asks_nothing_and_kills_nothing_it_cannot_identify(rig, capsys):
+    processes = Processes([])
+    link = Link(processes)
+    with pytest.raises(control.OwnershipError, match="unidentified"):  # somebody else holds the lock
+        stop_mind(rig, processes, link, locked=lambda _: True)
+    other = control.Process(201, 20, 2, rig[-2].exe, rig[-2].argv)
+    processes.rows = [*rig[-2:], other]
+    with pytest.raises(control.OwnershipError, match="multiple"):
+        stop_mind(rig, processes, link)
+    assert link.asked == [] and processes.killed == []
+    processes.rows = []
+    assert stop_mind(rig, processes, link) == (0, 0.0) and link.asked == []
+    assert "mind already stopped" in capsys.readouterr().out
+
+
+def test_a_forced_stop_whose_lock_stays_held_still_fails(rig):
+    processes = Processes(rig[-2:])
+    from leeroy_mind.console.mindlink import LinkError
+    with pytest.raises(control.OwnershipError, match="lock remains"):
+        stop_mind(rig, processes, Link(processes, error=LinkError("off")), locked=lambda _: True)
+
+
 def test_models_names_only_the_mind_s_own_still_loaded_ones(tmp_path):
     """`ac-mind.py models`, for ac-server.sh stop: one line, and nothing is asked but /api/ps."""
     (tmp_path / "mind.toml").write_text(
@@ -195,6 +291,41 @@ def test_models_says_so_when_ollama_does_not_answer(tmp_path):
             raise LLMError("/api/ps: a private path")
     assert control.still_loaded(tmp_path, Down) == (
         "mind: Ollama did not answer; whether a model is still loaded is unknown")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ac-mind.py controls the mind on Windows only")
+@pytest.mark.parametrize("fails, code, stops", [
+    (None, 0, ["clean"]),
+    ("leeroy_mind.console.control", 0, ["force"]),
+    ("leeroy_mind.console.mindlink", 0, ["force"]),
+    (RuntimeError("private"), 0, ["clean", "force"]),
+    (control.OwnershipError("unidentified"), 1, ["clean"])])  # a refusal is never forced
+def test_main_stop_forces_when_the_clean_way_fails_and_not_when_it_refuses(
+        rig, monkeypatch, capsys, fails, code, stops):
+    root, data, python, base, *_ = rig
+    venv = python.parent.parent
+    venv.mkdir(parents=True, exist_ok=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {base.parent}\n", encoding="utf-8")
+    seen = []
+
+    def clean(*a, link, **kw):
+        assert link.path == data / "control.json"
+        seen.append("clean")
+        if isinstance(fails, Exception):
+            raise fails
+        return 0
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(control, "WindowsProcesses", lambda: None)
+    monkeypatch.setattr(control, "run_action", lambda action, *a, **kw: seen.append(
+        "force" if action == "stop" else action) or 0)
+    if isinstance(fails, str):  # the owner edits these files in place: a broken one must not keep the mind up
+        monkeypatch.setitem(sys.modules, fails, None)
+    if fails != "leeroy_mind.console.control":  # there the real stop_mind fails at its import
+        monkeypatch.setattr(control, "stop_mind", clean)
+    assert control.main(["stop", "--root", str(root), "--data-dir", str(data)]) == code
+    err = capsys.readouterr().err
+    assert seen == stops and ("no clean stop" in err) is ("force" in stops) and "private" not in err
 
 
 def test_a_checkout_whose_lifecycle_will_not_load_fails_in_one_line(tmp_path):
