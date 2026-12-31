@@ -86,8 +86,9 @@ class BuildTest(BesideCase):
             for text in ("{", "[]", "", '{"kind": "a", "kind": "b"}'):
                 with self.subTest(what=what, text=text):
                     self.setUp()
-                    self.beside_file[what].write_text(text, encoding="utf-8")
-                    self.lacks(what, "that can be read|something in it")
+                    path = self.beside_file[what]
+                    path.write_text(text, encoding="utf-8")
+                    self.refused(f"REFUSED: {path.parent.name}/{path.name}: it can't be read whole")
 
     def test_a_report_that_changed_after_it_was_signed_refuses(self):
         for what in ("rounds", "corla", "restart"):

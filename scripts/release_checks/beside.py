@@ -8,7 +8,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Callable
 
-from .approvals import Need, Needs, Told, _whole
+from .approvals import Need, Needs, Told
 
 ROUNDS, LIVE = "dojo-brc-rounds", "dojo-brc-live"
 READINGS = dict(corla="corla-human", rest="like-live", clash="clash")  # by the word in the approval line
@@ -24,10 +24,9 @@ STOPPED = ("error", "paused", "shutdown_error")
 JUDGED_REST, LIVE_REST = "rest settings: the judged ones", "rest settings: live's own"
 
 
-def _report(kind: str, source: dict, reads: Callable[[dict], Told], data: bytes) -> Told:
+def _report(kind: str, source: dict, reads: Callable[[dict], Told], report: dict) -> Told:
     """What `reads` finds in a report of this kind that was played on the judged build and came to its end."""
     try:
-        report = _whole(data)
         if report["kind"] != kind:
             return Told("", f"a report of the kind {kind}, not {report['kind']}")
         if other := [name for name in BUILT if not source.get(name) or report["source"].get(name) != source[name]]:
@@ -35,7 +34,7 @@ def _report(kind: str, source: dict, reads: Callable[[dict], Told], data: bytes)
         if stopped := [f"{name}: {report[name]}" for name in STOPPED if report.get(name)]:
             return Told("", f"a report of a run that came to its end ({'; '.join(stopped)})")
         return reads(report)
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
+    except (KeyError, TypeError, AttributeError) as error:
         return Told("", f"a report that can be read ({type(error).__name__}: {error})")
 
 

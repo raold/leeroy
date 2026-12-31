@@ -1143,6 +1143,9 @@ class OtherRunTest(JudgedCase):
         self.goes_on()
 
 
+KILLED = "worldserver-20261220_182100.out"
+
+
 class DamagedTest(JudgedCase):
     """A file that is there and can't be read whole refuses with its name, whoever would have read it. Three times a
     caller had gone on without one (PM, 2026-12-31). So no list here says which files there are: a yes says what it
@@ -1207,7 +1210,7 @@ class DamagedTest(JudgedCase):
         rests = [path for path in self.rests_on() if path.suffix == ".json"]
         there = sorted(path for folder in self.runs.glob("*-brc-*") for path in folder.glob("*.json"))
         self.assertEqual(rests, there)
-        self.assertEqual(len(there), 25)
+        self.assertEqual(len(there), 29)  # those of the sets and stimuli, the rounds and the three readings
         for path in there:
             folder, name = path.parent.name, path.name
             for how, damage in self.WRONG.items():
@@ -1233,12 +1236,14 @@ class DamagedTest(JudgedCase):
         names = {path.name for path in rests}
         self.assertLessEqual({"Server.log", "boot-Server.log", "boot-Errors.log", "blackrock-caverns.sql",
                               "blackrock-caverns-creatures.sql", "covered.txt", "approvals.txt",
-                              "worldserver-20261220_120100.out"}, names)
+                              "worldserver-20261220_120100.out", "restart.txt", KILLED}, names)
         for path in rests:
             for how, damage in self.CUTS.items():
                 with self.subTest(folder=path.parent.name, name=path.name, how=how):
                     if (answer := self.damaged(path, damage)) is not None:
-                        self.assertEqual(answer[0], 1, answer[1])
+                        # The world that the restart test killed left its output cut, wherever that was.
+                        goes_on = (path.name, how) == (KILLED, "cut")
+                        self.assertEqual(answer[0], 0 if goes_on else 1, answer[1])
 
     def test_a_record_that_only_the_judge_s_own_code_reads_refuses(self):
         """A later judge may read one that nothing here knows of yet."""

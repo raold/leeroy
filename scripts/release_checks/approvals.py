@@ -34,13 +34,13 @@ class Told(NamedTuple):
 
 class Need(NamedTuple):
     """What an approval line may sign. `why`: what it is; `required`: refused without one; `proves`: the line names an
-    evidence file, and this says what the file and its content lack; `tells`: the same for a file whose own words count,
+    evidence file, and this says what the file and its content lack; `tells`: the same for a report whose own words count,
     the one of that name (`file`) in the folder that the line names; `reasoned`: with a reason behind it, as every line
     without evidence has one; `reason`: what that has to say."""
     why: str
     required: bool = True
     proves: Callable[[Path, bytes], str | None] | None = None
-    tells: Callable[[bytes], Told] | None = None
+    tells: Callable[[dict], Told] | None = None
     file: str = ""
     reasoned: bool = False
     reason: str = "the reason"
@@ -172,11 +172,12 @@ def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tupl
     if len(evidence) != 2 or reason and not need.reasoned and need.tells is None:
         return key, f"one {'folder' if need.file else 'evidence file'} and its sha256 behind the name", ""
     proof = Path(evidence[0]) / need.file
+    report = files.record(proof) if need.tells else None  # raises for one that can't be read whole
     if not proof.is_file() or not (data := files.read(proof)).strip() or files.sha(proof) != evidence[1]:
         return key, f"its evidence {proof.name} with that hash and something in it", ""
     if need.tells is None:
         return key, need.proves(proof, data), ""
-    told = need.tells(data)
+    told = need.tells(report)
     if told.lacks is None and told.asks and not _reasoned(reason):
         return key, f"a reason of at least {WORDS} words behind the hash, since {told.asks}", ""
     return key, told.lacks, told.says

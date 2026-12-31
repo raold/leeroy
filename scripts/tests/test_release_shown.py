@@ -163,17 +163,26 @@ class ShownTest(JudgedCase):
         self.show(self.control, self.rounds)
         self.refused(f"{self.rounds.name}: its s1/Server.log is another one than it kept")
 
+    def test_their_worlds_are_looked_for_in_their_own_realm(self):
+        there, output = records.Realm(self.data / "elsewhere", "claude-brc-2"), self.outputs[self.rounds]
+        shutil.move(output, there.logs / output.name)
+        self.refused(f"{self.rounds.name}: s1: no output of its world is there")
+        self.change(self.rounds / "rounds-report.json",
+                    lambda said: said["preflight"].update(layout=str(there.layout)))
+        self.goes_on()
+
     def test_worlds_that_nobody_can_read_refuse(self):
         self.change(self.rounds / "state.json", lambda state: state["sessions"][0].pop("started_at"))
         self.refused(f"{self.rounds.name}: its worlds can't be read")
 
     def test_a_report_from_behind_a_resume_says_what_has_to_follow(self):
         """`--resume` writes one without `shown_by`, so the gate has no data again."""
-        self.report.pop("shown_by")
         self.report["ok"] = False
         for gate in self.report["gates"]:
             if gate["name"] == "G7":
                 gate["verdict"] = "no data"
+        self.assertNotIn("--resume", self.refused("gates: G7 no data"))
+        self.report.pop("shown_by")
         said = self.refused("gates: G7 no data")
         self.assertRegex(said, "after every `--resume` comes `realm sets --judge .*--shown-by.* judge's checkout")
         self.report.update(stopped=..., preflight=..., sessions=...)
