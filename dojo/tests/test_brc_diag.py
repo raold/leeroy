@@ -54,6 +54,7 @@ ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh hel
           "danger_yd=13")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
           "charge_d=2 breath_tank_raw=5100 pups_at_engage=3 pups_joined=2 pup_deaths_ms=12000,18500 runty_hit=1")
+UNBEAMED = "dojo_brc_unbeamed instance=77 pull=1 zealot=9001 x=585.03 y=982.90 from_ms=0 to_ms=31100 ended=died"
 ROAR = "dojo_brc_roar instance=77 pull=1 ms=36012 tank=1 heal=0"
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
@@ -951,6 +952,7 @@ class ReadTest(unittest.TestCase):
                 ("no end line", read("karsh", kill[:-1])),
                 ("no end line", read("karsh", without(kill, "dojo_brc_state", "dojo_brc_end"), record())),
                 ("no end line", read("karsh", [made(KARSH)], record())),
+                ("no end line", read("corla", [UNBEAMED], record())),
                 ("no end line", read("beauty", [ROAR], record())),
                 ("record tells of a fight with him", read("karsh", [], blamed)),
                 ("record tells of a fight with him", read("karsh", [])),  # it counts a kill
@@ -1852,6 +1854,7 @@ class SessionTest(unittest.TestCase):
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
+        self.rows = dict(creature="1", spell_dbc="2")  # each table's checksum
         self.shut = None  # dungeon-clear's line for a landing it did not open
         self.stuck = False  # the world does not stop
         self.owner, self.asked = [], 0  # the live realm's answers, in order: None (offline) once they run out
@@ -1863,7 +1866,9 @@ class SessionTest(unittest.TestCase):
                 (sets.world, "running", lambda _: self.running), (sets.world, "preflight", lambda _: {"ok": True}),
                 (sets.world, "start", self.start), (sets.world, "stop", self.stop), (sets.world, "ra", self.ra),
                 (sets.mysql, "verify_identity", lambda *_: None), (sets.mysql, "Client", lambda *_: None),
-                (sets.raids, "provenance", lambda _: self.source),
+                (sets.basis, "read", lambda _: (dict(self.source, rows_sha256=sets.basis.digest(self.rows)),
+                                                dict(self.rows))),
+                (sets.basis, "rows", lambda _: dict(self.rows)),
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
@@ -3645,9 +3650,10 @@ class SessionTest(unittest.TestCase):
     def test_a_resume_refuses_another_build_another_cap_and_another_kind_of_run(self):
         report = self.diag(only=("karsh",))
         out = Path(report["out"])
-        self.source = dict(source="other")
-        with self.assertRaisesRegex(LayoutError, "another build"):
-            brc_diag.run(self.layout, resume=out, log=lambda _: None)
+        for other in (dict(source="other"), dict(source="abc", judge="c" * 40)):
+            self.source = other
+            with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
+                brc_diag.run(self.layout, resume=out, log=lambda _: None)
         self.source = dict(source="abc")
         (self.root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 80\n", encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "cap"):
@@ -3657,6 +3663,28 @@ class SessionTest(unittest.TestCase):
         (other / "state.json").write_text(json.dumps(dict(kind="dojo-brc-sets", source=self.source)), encoding="utf-8")
         with self.assertRaisesRegex(LayoutError, "no diagnosis"):
             brc_diag.run(self.layout, resume=other, log=lambda _: None)
+
+    def test_the_report_has_each_table_s_checksum_and_a_resume_on_other_rows_is_refused_before_a_boot(self):
+        report = self.diag(only=("karsh",))
+        self.assertEqual(report.get("rows"), self.rows)
+        self.assertEqual(brc_diag.reread(Path(report["out"])).get("rows"), self.rows)
+        boots, self.rows["creature"] = self.starts, "9"
+        with self.assertRaisesRegex(LayoutError, "its rows changed"):
+            brc_diag.run(self.layout, resume=Path(report["out"]), only=("corla",), log=lambda _: None)
+        self.assertEqual(self.starts, boots)
+
+    def test_a_second_boot_on_other_rows_is_refused_by_the_table_s_name(self):
+        self.pause("tp-1")  # a held try is the one end of a world that boots the next in the same call
+        self.realm.plays[("brc-karsh", 1)] = "crash"
+        boot = self.realm.boot
+
+        def changed():
+            boot()
+            self.rows["creature"] = "9"  # by a person, while the first world runs
+        self.realm.boot = changed
+        report = self.diag(only=("karsh",))
+        self.assertEqual(self.starts, 1)
+        self.assertIn("rows of the dojo world changed since the run began: creature", report["error"])
 
     # What it refuses
 
