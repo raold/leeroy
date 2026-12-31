@@ -167,6 +167,23 @@ OLDER = "20261220_090000-brc-stim-cccccccc"
 LINES = {"wipe": ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=1"],
          "restart": ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"]}
 WATCHED = "watched from 2026-12-20 12:00:00 to 2026-12-20 14:00:00: claude-brc\n"
+# What was played beside the sets, each by its approval line: the folder, the report's file and what it says of itself.
+BESIDE = {
+    "rounds": ("20261220_080000-brc-rounds-dddddddd", "rounds-report.json",
+               dict(kind="dojo-brc-rounds", may_start="yes", because=[], beside=[])),
+    **{f"reading {what}": (f"20261220_{hour}0000-brc-live-{name}-eeeeeeee", "live-report.json", dict(
+        kind="dojo-brc-live", reading=name, answer=answer, aside=None, left=[], held=[],
+        bosses=bosses and dict(read=["Corla", "Beauty"], unread=[], never=[])))
+       for what, hour, name, answer, bosses in (
+           ("corla", 15, "corla-human", "the release goes on, with a note on the beams for the owner", False),
+           ("rest", 16, "like-live", "no pull was lost with too little mana at Corla and Beauty", True),
+           ("clash", 17, "clash", "no line of a clash at Corla and Beauty", True))}}
+RESTARTED = """The restart test with bots inside, on the judged build {build}
+R1 passed: five bots inside, shut down between two fights
+R2 passed: the same in the fight with Corla
+R3 passed: the process was killed
+R4 passed: stopped without the rows, started with them
+"""
 
 
 def began(folder):
@@ -216,6 +233,21 @@ class JudgedCase(unittest.TestCase):
         for hour, run in enumerate((PROBE, SMALL, FULL, FULL)):
             self.realm.strand(hour, run, source=built)
         self.stim(STIM)
+        self.beside_file, self.beside = {}, {}
+        for line, (folder, name, said) in BESIDE.items():
+            (self.runs / folder).mkdir()
+            self.put_beside(line, self.runs / folder / name, self.runs / folder,
+                            json.dumps(dict(said, format=1, source=self.source, paused=None)))
+        proof = self.data / "restart.txt"
+        self.put_beside("restart", proof, proof, RESTARTED.format(build=self.source["worldserver_sha256"]))
+        self.whole = dict(self.beside)
+
+    def put_beside(self, line, path, named, text):
+        """The file of something played beside the sets, and its approval line, with the hash of the file as it is
+        when the command is asked."""
+        path.write_text(text, encoding="utf-8")
+        what = line.split()[-1]
+        self.beside_file[what], self.beside[what] = path, lambda: f"{line} {named} {sha(path)}"
 
     def passed(self, source):
         """What the runner and the judge write of whole sets that passed."""
@@ -301,7 +333,8 @@ class JudgedCase(unittest.TestCase):
         covered.write_text(self.guard or "", encoding="utf-8")
         lines = [f"release {self.build} {sha(run / 'report.json')}"]
         lines += [f"guard {covered} {sha(covered)}"] if self.guard is not None else []
-        signed.write_text("\n".join([*lines, *(line() if callable(line) else line for line in self.approvals), ""]),
+        signed.write_text("\n".join([*lines, *(line() if callable(line) else line
+                                               for line in [*self.beside.values(), *self.approvals]), ""]),
                           encoding="utf-8")
         self.argv = ["report", "--repo", str(self.repo), "--run", str(run), "--sha", sha(run / "report.json"),
                      "--strand", str(self.runs), "--build", self.build, "--dungeon", self.dungeon,
