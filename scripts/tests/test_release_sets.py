@@ -1365,7 +1365,7 @@ class DamagedTest(JudgedCase):
         rests = [path for path in self.rests_on() if path.suffix == ".json"]
         there = sorted(path for folder in self.runs.glob("*-brc-*") for path in folder.glob("*.json"))
         self.assertEqual(rests, there)
-        self.assertEqual(len(there), 29)  # those of the sets and stimuli, the rounds and the three readings
+        self.assertEqual(len(there), 33)  # those of the sets and stimuli, the rounds and the three readings
         for path in there:
             folder, name = path.parent.name, path.name
             for how, damage in self.WRONG.items():

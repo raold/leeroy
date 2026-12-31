@@ -185,10 +185,11 @@ ROWS = {"creature": "1", "spell_dbc": "2"}
 # What was played beside the sets, each by its approval line: the folder, the report's file and what it says of itself.
 BESIDE = {
     "rounds": ("20261220_080000-brc-rounds-dddddddd", "rounds-report.json",
-               dict(kind="dojo-brc-rounds", may_start="yes", because=[], beside=[])),
+               dict(kind="dojo-brc-rounds", plan="r5-rows", finished=True, may_start="yes", because=[], beside=[],
+                    rounds=[dict(name="obsidius", tries=[dict(plan="tp-rounds-1")])], full=dict(plan="tp-rounds-2"))),
     **{f"reading {what}": (f"20261220_{hour}0000-brc-live-{name}-eeeeeeee", "live-report.json", dict(
-        kind="dojo-brc-live", reading=name, answer=answer, aside=None, left=[], held=[],
-        bosses=bosses and dict(read=["Corla", "Beauty"], unread=[], never=[])))
+        kind="dojo-brc-live", reading=name, answer=answer, aside=None, left=[], held=[], world_ended=[],
+        tries=[dict(plan=f"tp-{name}-1")], bosses=bosses and dict(read=["Corla", "Beauty"], unread=[], never=[])))
        for what, hour, name, answer, bosses in (
            ("corla", 15, "corla-human", "the release goes on, with a note on the beams for the owner", False),
            ("rest", 16, "like-live", "no pull was lost with too little mana at Corla and Beauty", True),
@@ -298,7 +299,7 @@ class JudgedCase(unittest.TestCase):
         for line, (folder, name, said) in BESIDE.items():
             if line != "rounds":
                 folder = f"{began(folder) + timedelta(hours=self.AFTER):{STAMP}}{folder[15:]}"
-            (self.runs / folder).mkdir()
+            self.sessions(folder)
             self.put_beside(line, self.runs / folder / name, self.runs / folder,
                             json.dumps(dict(said, format=1, source=self.source, paused=None)))
         proof = self.restarted(18 + self.AFTER)
@@ -312,13 +313,29 @@ class JudgedCase(unittest.TestCase):
         what = line.split()[-1]
         self.beside_file[what], self.beside[what] = path, lambda: f"{line} {named} {sha(path)}"
 
+    def sessions(self, folder, ends=(ENDED,), booted=True, source=None):
+        """The state of something that was played beside the sets: a session for each of these ends, 20 minutes apart,
+        with its world's output and the log that it kept of it."""
+        run, ran = self.runs / folder, []
+        for n, end in enumerate(ends, 1):
+            start = began(folder) + timedelta(minutes=20 * (n - 1), seconds=20)
+            self.realm.world(start + timedelta(seconds=40), end, minutes=15)
+            ran.append(dict(name=f"s{n}", started_at=start.timestamp(), booted=booted, closed=True,
+                            native_logs=self.log(run / f"s{n}", end)))
+        (run / "state.json").write_text(json.dumps(dict(
+            source=source or self.source, sessions=ran, faults=[], inflight=None,
+            runs=[dict(session="s1", seed=61, plan="tp-1", record=dict(
+                instance=7, startedAtMs=int(ran[0]["started_at"] + 90) * 1000))])), encoding="utf-8")
+        return run
+
     def restarted(self, hour=18, ends=(ENDED, ENDED, CRASHED, ENDED, ENDED), up=()):
         """The evidence of a restart test that began at this hour, in its folder, with its worlds: these ends, the third
         one killed, and those in `up`, by their number, never up."""
         at = DAY + timedelta(hours=hour)
         folder = self.runs / f"{at:{STAMP}}-brc-restart"
         folder.mkdir()
-        its = [self.realm.world(at + timedelta(minutes=10 * n + 1), end, up=n not in up) for n, end in enumerate(ends)]
+        its = [self.realm.world(at + timedelta(minutes=20 * n + 1), end, up=n not in up, minutes=18)
+               for n, end in enumerate(ends)]
         (folder / "restart.txt").write_text(RESTARTED.format(
             *(world.name for world in its), build=self.source["worldserver_sha256"]), encoding="utf-8")
         return folder / "restart.txt"

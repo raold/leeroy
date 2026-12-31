@@ -320,6 +320,19 @@ class HoldersTest(MachineCase):
         self.assertNotIn("train", " ".join(asked))  # a watchdog beside the sets reads command lines
         self.assertIn("mind_link", self.how.get("input") or "")
 
+    def test_the_mind_s_own_rule_says_which_messages_wait_for_an_answer(self):
+        self.assertTrue(hasattr(self.machine, "owed"), "only the newest message is asked for")
+        self.answers = [(0, 'a line of a library\n{"discord_dm": 2}\n'), (0, "{}")]
+        self.assertEqual(self.machine.owed(), dict(discord_dm=2))
+        self.assertEqual([Path(arg) for arg in self.asked[0][-3:-1]], [self.root / "mind", self.root / "mind-data"])
+        self.assertAlmostEqual(float(self.asked[0][-1]), self.machine.now(), delta=60)
+        self.assertIn("count_unanswered", self.how.get("input") or "")
+        self.assertEqual(self.machine.owed(), {})
+        for answer in ((1, ""), (0, ""), (0, "null"), (0, "[]"), (0, '{"whisper": "1"}'), (0, '{"whisper": 0}')):
+            with self.subTest(answer=answer), self.assertRaises((OSError, ValueError)):
+                self.answers = [answer]
+                self.machine.owed()
+
     def test_any_other_answer_raises(self):
         for answer in ((1, ""), (0, ""), (0, "null"), (0, '"human"'), (0, "[1]"), (0, "{}")):
             with self.subTest(answer=answer), self.assertRaises((OSError, ValueError)):

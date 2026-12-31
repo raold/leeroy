@@ -7,6 +7,9 @@ import io
 import json
 from pathlib import Path
 import shlex
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -257,7 +260,7 @@ class InsideTest(StoppedCase):
             raise self.judged.Dead(["the new server is gone"])
         self.patch(self.judged.running, "stays", dies)
         self.run_(refuses="server: the new server is gone(.|\n)*everything before it was taken back")
-        self.assertRegex(self.said, "aren't restored(.|\n)*whether the owner has been in the game .* can't be read")
+        self.assertRegex(self.said, "aren't restored(.|\n)*Whether the owner has been in the game .* can't be read")
         self.machine.sql = sql
         self.untouched(restarted=True)
 
@@ -312,6 +315,22 @@ class EndTest(StoppedCase):
         self.machine.servers = servers
         self.main("back", go=["--go"])
         self.untouched(restarted=False)
+
+
+class MadeUpTest(unittest.TestCase):
+    def test_the_made_up_installation_can_be_driven_in_processes_of_its_own(self):
+        """Somebody who wants to end a release anywhere needs one that stays."""
+        with tempfile.TemporaryDirectory(prefix="", ignore_cleanup_errors=True) as folder:
+            for command, code, words in (
+                    ("new", 0, "made_up_release.py go "), ("same", 0, "everything is as it was before the release"),
+                    ("go", 0, "  look: done"), ("same", 1, "something isn't as it was before the release"),
+                    ("back", 0, "taken back"), ("same", 0, "everything is as it was before the release"),
+                    ("new", 1, "isn't empty")):
+                with self.subTest(command=command):
+                    ran = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("made_up_release.py")),
+                                          command, folder], capture_output=True, text=True, encoding="utf-8")
+                    self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+                    self.assertIn(words, ran.stdout)
 
 
 if __name__ == "__main__":

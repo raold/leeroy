@@ -2,12 +2,16 @@
 needs the PM's line, and what its report says decides whether that line is enough (PM, 2026-12-31)."""
 from __future__ import annotations
 
+from datetime import timedelta
 import json
+import os
+from pathlib import Path
 import shutil
 import unittest
 
 import release_records as records
 from release_records import CRASHED, ENDED, HALTED, sha
+import test_brc_live as played  # the dojo's own, for what the real runner writes
 
 from leeroy_dojo.realm import brc_live, brc_rounds
 
@@ -34,8 +38,81 @@ class BesideCase(records.JudgedCase):
         line = self.line(what)
         self.approvals.append(lambda: f"{line()} {words}")
 
+    def yes(self):
+        """What the release takes from a yes, as it asks for it itself."""
+        self.goes_on()
+        named = dict(zip(self.argv[1::2], self.argv[2::2]))
+        return records.command().check_report(*(named[f"--{name}"] for name in (
+            "repo", "run", "sha", "strand", "approvals", "build", "dungeon")))
+
 
 class RoundsTest(BesideCase):
+    OTHER = "20261220_070000-brc-rounds-ffffffff"
+
+    def another(self, says, **how):
+        """Another folder of rounds, by default this build's, with this in its report; None: without one."""
+        run = self.sessions(self.OTHER, **how)
+        if says is not None:
+            report = json.loads(self.beside_file["rounds"].read_text(encoding="utf-8"))
+            report.update(source=how.get("source", self.source), plan="r5", rounds=[], full=None)
+            (run / "rounds-report.json").write_text(json.dumps(dict(report, **says)), encoding="utf-8")
+        return run / "rounds-report.json"
+
+    def test_a_yes_names_the_plan_and_every_other_rounds_of_the_build(self):
+        """Which plans a build needs stands in no file, so whoever reads the yes has to see which ones were played."""
+        said = self.goes_on()
+        self.assertIn("plan r5-rows: May the sets start? yes", said)
+        self.assertNotIn(self.OTHER, said)
+        other = self.another({}, source=dict(self.source, rows_sha256="8" * 64))  # on other rows, and this build's
+        self.assertIn(f"rounds {self.OTHER} {sha(other)} plan r5: May the sets start? yes", self.goes_on())
+
+    def test_other_rounds_that_said_no_yes_need_a_line_with_the_reason(self):
+        for says, words in ((dict(may_start="no", because=["Beauty: three losses"]), "says no: Beauty: three losses"),
+                            (dict(paused="the owner is online"), "came to its end .paused: the owner is online"),
+                            (dict(finished=False), "finished"), (None, "no rounds-report.json")):
+            with self.subTest(says=says):
+                self.setUp()
+                self.another(says)
+                self.refused(f"rounds_run: no signed line for {self.OTHER} .*{words}")
+                self.approvals.append(f"rounds_run {self.OTHER} its rows were changed after it")
+                self.assertRegex(self.goes_on(), f"used: rounds_run {self.OTHER} its rows .*\n +for: .*{words}")
+
+    def test_other_rounds_that_can_t_be_read_refuse(self):
+        for name in ("rounds-report.json", "state.json"):
+            with self.subTest(name=name):
+                self.setUp()
+                (self.another({}).parent / name).write_text("{", encoding="utf-8")
+                self.refused(f"{self.OTHER}/{name}: it can't be read whole")
+        self.setUp()
+        (self.runs / self.OTHER).mkdir()  # its runner was killed before its first word
+        self.assertIn(f"rounds {self.OTHER}: empty", self.goes_on())
+
+    def test_another_build_s_rounds_are_let_go(self):
+        older = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        report = self.another(dict(may_start="no", because=["lost"]), source=older, ends=(CRASHED,))
+        self.assertNotIn(self.OTHER, self.goes_on())
+        report.write_text("{", encoding="utf-8")
+        self.assertIn(f"{self.OTHER} is another build's, and its rounds-report.json can't be read", self.goes_on())
+
+    def test_rounds_that_were_played_after_the_sets_had_begun_are_none_before_them(self):
+        for ends, folder in (((ENDED,), "20261220_143000-brc-rounds-dddddddd"), ((ENDED,) * 14, None)):
+            with self.subTest(folder=folder):
+                self.setUp()
+                path = self.beside_file["rounds"]
+                text = path.read_text(encoding="utf-8")
+                shutil.rmtree(path.parent)
+                run = self.sessions(folder or path.parent.name, ends=ends)
+                self.put_beside("rounds", run / path.name, run, text)
+                self.refused(f"{run.name}: these rounds went on after the sets had begun")
+
+    def test_a_report_of_rounds_in_no_form_of_its_runner_s_is_no_yes(self):
+        for said in (dict(because=None), dict(beside=None), dict(finished=False), dict(finished=...),
+                     dict(because=["the full run: not played"])):
+            with self.subTest(said=said):
+                self.setUp()
+                self.says("rounds", **said)
+                self.lacks("rounds", "a yes" if said.get("because") else next(iter(said)))
+
     def test_a_release_names_its_rounds_and_prints_what_they_say(self):
         self.says("rounds", beside=["Beauty: seed 52 lost a dog early"])
         said = self.goes_on()
@@ -66,6 +143,84 @@ class RoundsTest(BesideCase):
                 self.lacks("rounds", next(iter(said)) if "kind" not in said else "kind")
 
 
+class WorldTest(BesideCase):
+    """A world that crashed under something that a signed line names needs its own line, as one of the sets' does (PM,
+    2026-12-31). The three readings are the runs nearest to live."""
+    def its(self, what, **how):
+        """This run with these sessions, and their outputs."""
+        folder = self.beside_file[what].parent
+        self.sessions(folder.name, **how)
+        return folder, sorted(self.realm.logs.glob(f"worldserver-{folder.name[:11]}*.out"))
+
+    def test_a_crash_in_it_needs_its_line_and_the_yes_names_the_cause(self):
+        for what in ("rounds", "corla", "rest", "clash"):
+            for end in (CRASHED, HALTED):
+                with self.subTest(what=what, end=end[-20:]):
+                    self.setUp()
+                    folder, (out, _) = self.its(what, ends=(end, ENDED))
+                    self.reason(what)  # one behind the hash is none for a crash
+                    log = folder / "s1/Server.log"
+                    said = self.refused(f"crash: no signed line for {out.name} {sha(out)} .a world of {folder.name}")
+                    self.assertIn(f"crash: no signed line for {folder.name}/s1/Server.log {sha(log)}", said)
+                    lines = [f"crash {name} {sha(path)} the disk was full that night"
+                             for name, path in ((out.name, out), (f"{folder.name}/s1/Server.log", log))]
+                    self.approvals += lines
+                    said, why = self.goes_on(), f"a world of {folder.name} that did not end in order"
+                    for line in lines:
+                        self.assertIn(f"  used: {line}\n    for: {why}", said)
+
+    def test_a_crash_in_other_rounds_needs_it_too(self):
+        run = self.sessions("20261220_070000-brc-rounds-ffffffff", ends=(CRASHED,))
+        shutil.copy2(self.beside_file["rounds"], run)
+        self.refused(f"crash: no signed line for worldserver-20261220_070100.out .*{run.name}")
+
+    def test_what_the_report_says_of_a_world_s_end_is_in_the_yes(self):
+        for what in ("rounds", "corla", "clash"):
+            self.says(what, world_ended=[dict(when=f"under {what} seed 62", reason="read the dump", session="s1")])
+        said = self.goes_on()
+        for what in ("rounds", "corla", "clash"):
+            self.assertIn(f"its world ended under {what} seed 62: read the dump", said)
+
+    def test_an_output_that_is_gone_may_have_been_a_crash(self):
+        for what in ("rounds", "clash"):
+            with self.subTest(what=what):
+                self.setUp()
+                folder, (_, out) = self.its(what, ends=(ENDED, ENDED))
+                out.unlink()
+                self.refused(f"{folder.name}: s2: no output of its world is there")
+
+    def test_a_run_without_its_state_or_with_a_damaged_one_refuses(self):
+        for what in ("rounds", "rest"):
+            for text in (None, "{", '{"sessions": 1}'):
+                with self.subTest(what=what, text=text):
+                    self.setUp()
+                    state = self.beside_file[what].with_name("state.json")
+                    state.unlink() if text is None else state.write_text(text, encoding="utf-8")
+                    self.refused(f"REFUSED: {state.parent.name}(/state.json)?: ")
+
+    def test_a_folder_elsewhere_tells_nothing_of_its_worlds(self):
+        for what in ("rounds", "corla"):
+            with self.subTest(what=what):
+                self.setUp()
+                path = self.beside_file[what]
+                line, folder = self.line(what)(), Path(shutil.copytree(path.parent, self.data / path.parent.name))
+                self.approvals.append(line.replace(str(path.parent), str(folder)))
+                self.refused(f"{folder.name}: it doesn't lie beside the sets")
+
+    def test_an_attempt_that_the_guard_held_and_the_report_counts_refuses(self):
+        for what, plan in (("rounds", "tp-rounds-1"), ("rounds", "tp-rounds-2"), ("corla", "tp-corla-human-1")):
+            with self.subTest(plan=plan):
+                self.setUp()
+                folder = self.beside_file[what].parent
+                self.hold(folder.name, "tp-another")
+                self.goes_on()
+                self.hold(folder.name, "tp-another", plan)
+                self.refused(f"{folder.name}: the guard held {plan}, and its report counts it")
+
+    def test_a_yes_says_whose_crash_nobody_asked_for(self):
+        self.assertIn("a crash in a run that no signed line names goes by in silence", self.goes_on())
+
+
 class BuildTest(BesideCase):
     def test_each_ran_on_the_judged_build_with_its_binary_and_its_rows(self):
         for what in ("rounds", "corla", "rest", "clash"):
@@ -75,6 +230,13 @@ class BuildTest(BesideCase):
                     self.setUp()
                     self.says(what, source=dict(self.source, **{key: other}))
                     self.lacks(what, key)
+
+    def test_a_field_that_neither_of_them_has_is_no_same_build(self):
+        del self.source["worldserver_sha256"]
+        for what in ("rounds", "corla"):
+            self.says(what, source=self.source)
+        self.lacks("rounds", "worldserver_sha256")
+        self.lacks("corla", "worldserver_sha256")
 
     def test_another_judge_or_overlay_is_the_same_build(self):
         for what in ("rounds", "corla", "rest", "clash"):
@@ -101,6 +263,10 @@ class BuildTest(BesideCase):
 
 
 class ReadingTest(BesideCase):
+    def setUp(self):
+        super().setUp()
+        self.whole_rest = self.beside_file["rest"].read_text(encoding="utf-8")
+
     def test_all_three_are_needed(self):
         for what in ("corla", "rest", "clash"):
             with self.subTest(what=what):
@@ -161,6 +327,90 @@ class ReadingTest(BesideCase):
         self.says("corla", left=[65])
         self.goes_on()
 
+    def runner_says(self, how, **more):
+        """The report that the real runner leaves of Corla's reading, on the dojo tests' made-up realm. Every fight of
+        its five seeds is won, but for what `how` changes."""
+        test = type("Play", (played.SessionTest,), dict(runTest=lambda _: None))()
+        test.setUp()
+        try:
+            quiet = dict(beam_plans=3, zealots_evolved=0, zealot_unbeamed_s_max=1)
+            test.lab.mech = {seed: dict(quiet) for seed in range(61, 66)}
+            how(test)
+            report = test.play(**more)
+        finally:
+            test.doCleanups()
+        self.beside_file["corla"].write_text(json.dumps(dict(report, source=self.source)), encoding="utf-8")
+        return report
+
+    def test_two_disturbed_tries_can_be_signed_as_the_runner_leaves_them(self):
+        def disturbed(test):
+            caller = played.joined("corla", 5400018, 39708)
+            test.lab.plays[61], test.lab.logs = "wipe", {61: [caller], 62: [caller]}
+        report = self.runner_says(disturbed)
+        self.assertEqual([report[key] for key in ("answer", "paused", "left")],
+                         [brc_live.TO_PM, brc_live.TO_PM, [63, 64, 65]])
+        self.lacks("corla", f"a reason .*{brc_live.TO_PM}")
+        self.reason("corla")
+        self.assertRegex(self.goes_on(), f"{brc_live.TO_PM}; .*never played: seeds 63, 64, 65")
+
+    def test_a_pause_behind_the_last_seed_changes_nothing(self):
+        def comes_online(test):
+            test.owner = [None] * 5 + ["the owner is online"]
+        report = self.runner_says(comes_online)
+        self.assertEqual([report[key] for key in ("answer", "paused", "left")],
+                         [brc_live.GOES_ON, "the owner is online", []])
+        self.goes_on()
+
+    def test_any_other_pause_is_no_end(self):
+        for said in (dict(paused="the owner is online", left=[65]), dict(paused=brc_live.TO_PM, left=[65]),
+                     dict(answer=brc_live.TO_PM, paused="the owner is online", left=[65]), dict(error="KeyError"),
+                     dict(shutdown_error="it stayed up")):
+            with self.subTest(said=said):
+                self.setUp()
+                self.says("corla", **said)
+                self.reason("corla")
+                self.lacks("corla", "a report of a run that came to its end")
+
+    def test_a_yes_names_what_it_never_met_or_played_and_what_the_guard_held(self):
+        self.says("corla", left=[65], held=[62])
+        self.says("rest", bosses=dict(read=["Corla"], unread=["Beauty"], never=["Karsh"]),
+                  aside="also 1 pull in runs without proof, for the PM")
+        self.reason("rest")
+        said = self.goes_on()
+        self.assertRegex(said, "the reading corla-human: .*; never played: seeds 65; held by the guard: seeds 62")
+        self.assertRegex(said, "the reading like-live: .*for the PM; .*not readable: Beauty; never met: Karsh")
+
+    def test_a_reading_that_names_no_boss_or_no_seeds_isn_t_a_quiet_one(self):
+        for what, said in (("rest", dict(bosses=None)), ("clash", dict(bosses={})), ("rest", dict(bosses=[])),
+                           ("clash", dict(bosses=dict(read=[], unread=[], never=[]))), ("rest", dict(left=None)),
+                           ("corla", dict(left=None)), ("clash", dict(held=None)), ("corla", dict(world_ended=None))):
+            with self.subTest(what=what, said=said):
+                self.setUp()
+                self.says(what, **said)
+                self.reason(what)
+                self.lacks(what, "a report that")
+
+    def test_the_judged_rest_settings_can_be_chosen_by_a_word_of_their_own(self):
+        """The reading may have no answer, and the driver writes live's configs by this."""
+        line, answer = self.line("rest"), dict(answer=None, bosses=dict(read=[], unread=["Corla"], never=[]))
+        for said, words, judged in (
+                ({}, "", False), (answer, f" {SIGNED}", False), (answer, f" judged-rest {SIGNED}", True),
+                ({}, f" judged-rest {SIGNED}", True), (dict(answer=f"{brc_live.SHORT_OF_MANA}: seed 66"), "", True)):
+            with self.subTest(said=said, words=words):
+                self.beside_file["rest"].write_text(self.whole_rest, encoding="utf-8")
+                self.says("rest", **said)
+                self.approvals[:] = [f"{line()}{words}"]
+                self.assertEqual(self.yes().judged_rest, judged)
+                self.assertEqual("rest settings: live's own" in self.goes_on(), not judged)
+        for words in (" judged-rest", " judged-rest ok then"):
+            with self.subTest(words=words):
+                self.says("rest", answer=f"{brc_live.MANA_HELD} at Corla")
+                self.approvals[:] = [f"{line()}{words}"]
+                self.lacks("rest", "a reason")
+        corla = self.line("corla")
+        self.approvals[:] = [line(), f"{corla()} judged-rest"]
+        self.assertFalse(self.yes().judged_rest)  # the word means something in one line alone
+
     def test_a_clean_one_needs_no_reason_and_may_have_one(self):
         self.reason("rest")
         self.assertIn(brc_live.MANA_HELD, self.goes_on())
@@ -181,7 +431,7 @@ class ReadingTest(BesideCase):
 
 
 class RestartTest(BesideCase):
-    KILLED = "worldserver-20261220_182100.out"
+    KILLED = "worldserver-20261220_184100.out"
 
     def setUp(self):
         super().setUp()
@@ -192,9 +442,14 @@ class RestartTest(BesideCase):
         self.assertIn(old, self.text)
         self.beside_file["restart"].write_text(self.text.replace(old, new), encoding="utf-8")
 
-    def world(self, minute, end, up=True):
+    def world(self, end, up=True):
         """One more world in its time, and the evidence says nothing of it."""
-        self.realm.world(f"18:{minute:02}", end, up=up)
+        self.realm.world("19:45", end, up=up)
+
+    def stood(self, n, minutes):
+        """Its world of this number, from 0, had its last word so long after its start."""
+        path = sorted(self.realm.logs.glob("worldserver-20261220_1[89]*.out"))[n]
+        records.dated(path, records.began(path.stem.removeprefix("worldserver-")) + timedelta(minutes=minutes))
 
     def test_the_restart_test_needs_its_line(self):
         self.line("restart")
@@ -216,7 +471,8 @@ class RestartTest(BesideCase):
                          ("R3 passed", "not R3 passed"),
                          ("R4 passed", "R4 passed, but R2 failed"), ("R1 passed", "R1 passed\nR1 failed: a bot twice"),
                          ("R1 passed", "R1 passed\nR1 fai"), ("R1 passed", "R1\nR1 passed"),
-                         ("R1 passed", "failed: a bot twice\nR1 passed")):
+                         ("R1 passed", "failed: a bot twice\nR1 passed"), ("R4 passed", "R4 passed, FAILED at first"),
+                         ("R4 passed", "R4 passed, but a bot fails to load"), ("R1 passed", "a Failure\nR1 passed")):
             with self.subTest(new=new):
                 self.evidence(old, new)
                 self.lacks("restart", "R[1-4] passed")
@@ -249,12 +505,12 @@ class RestartTest(BesideCase):
         for end, up in ((CRASHED, True), (HALTED, True), (ENDED, False)):
             with self.subTest(end=end[-20:], up=up):
                 self.setUp()
-                self.world(45, end, up)
-                self.lacks("restart", "but for the killed one: worldserver-20261220_184500.out")
+                self.world(end, up)
+                self.lacks("restart", "but for the killed one: worldserver-20261220_194500.out")
 
     def test_each_case_names_the_outputs_of_its_worlds_and_they_are_there(self):
         """One that is gone may have been a crash, and nothing else would say so."""
-        first, last = (f"worldserver-20261220_18{minute}100.out" for minute in (0, 4))
+        first, last = "worldserver-20261220_180100.out", "worldserver-20261220_192100.out"
         for old, new, why in ((f", {first}", "", "R1"), (first, "worldserver-20261220_170100.out", "20261220_170100"),
                               (first, "worldserver-20261220_180200.out", "20261220_180200")):
             with self.subTest(old=old, new=new):
@@ -266,17 +522,60 @@ class RestartTest(BesideCase):
         self.lacks("restart", f"the outputs of its worlds.*{last}")
 
     def test_a_world_that_was_started_after_it_needs_no_name(self):
-        self.world(45, ENDED)
+        self.world(ENDED)
         self.goes_on()
 
     def test_the_killed_world_had_come_up(self):
-        self.realm.world("18:21", CRASHED, up=False)
+        self.realm.world("18:41", CRASHED, up=False)
         self.lacks("restart", "the output of the one world that it killed")
 
     def test_the_server_started_again_after_it_was_killed(self):
-        for minute in (31, 41):
-            (self.realm.logs / f"worldserver-20261220_18{minute}00.out").unlink()
+        for minute in (1, 21):
+            (self.realm.logs / f"worldserver-20261220_19{minute:02}00.out").unlink()
         self.lacks("restart", f"a world that came up after the killed one, {self.KILLED}")
+
+    def test_the_world_it_killed_didn_t_end_by_itself(self):
+        for broke in (">> ASSERTION FAILED: x", ">> ABORTED", ">> FATAL ERROR: y"):
+            with self.subTest(broke=broke):
+                records.dated(self.realm.world("18:41", f"{broke}\n  at a line", minutes=18), records.DAY + timedelta(
+                    hours=18, minutes=59))
+                self.lacks("restart", f"a world that somebody killed: {self.KILLED}")
+
+    def test_its_worlds_stood_for_15_minutes_after_each_start(self):
+        """From when they were up. The first one is where it began, and nobody started it for the test."""
+        self.stood(0, 3)
+        self.goes_on()
+        for n, minutes in ((1, 5), (2, 5), (3, 17), (4, 14)):
+            with self.subTest(n=n):
+                self.setUp()
+                self.stood(n, minutes)
+                self.lacks("restart", "at least four that stood for 15 minutes, the killed one among them: 3 did")
+        self.setUp()
+        self.realm.world("19:45", ENDED, minutes=18)  # one more doesn't stand in for the killed one
+        self.stood(2, 5)
+        self.lacks("restart", "the killed one among them")
+
+    def test_a_yes_prints_its_lines_and_says_what_nobody_checked(self):
+        self.text = self.text.replace("R2 passed: the same", "R2 passed, but it didn't reach Rom'ogg: the same")
+        self.beside_file["restart"].write_text(self.text, encoding="utf-8")
+        said = self.goes_on()
+        for line in self.text.splitlines():
+            self.assertIn(f"restart test: {line}", said)
+        self.assertRegex(said, "the restart test with bots inside.*NOT checked by this script: that no bot was loaded "
+                               "twice, and the way to Rom'ogg")
+
+    def test_a_folder_that_only_looks_like_one_refuses(self):
+        """A second try in a folder of another name is what a person does by hand."""
+        for name in ("20261220_200000-brc-restart-2", "20261220_200000-brc-restarted", "20261220_200000-BRC-restart",
+                     "20261220_200000-brc-restart-aaaaaaaa", "20261220_200000-brc-live-restart", "brc-restart-again"):
+            with self.subTest(name=name):
+                (self.runs / name).mkdir()
+                self.refused(f"{name}: it looks like a restart test, and one is a folder <date>_<time>-brc-restart")
+                (self.runs / name).rmdir()
+        # another dungeon's, and one from before the sets
+        for name in ("20261220_200000-tott-restart", "20261220_080000-brc-restart-2"):
+            (self.runs / name).mkdir()
+        self.goes_on()
 
     def test_the_newest_one_counts_and_each_before_it_needs_a_line(self):
         first = self.line("restart")()
@@ -290,9 +589,9 @@ class RestartTest(BesideCase):
 
     def test_one_between_the_stimuli_and_the_end_of_the_sets_refuses(self):
         """It writes to the characters' database. One from before the stimuli was another build's."""
-        self.restarted(9)
+        self.restarted(6)
         self.goes_on()
-        for hour in (11, 12.5):
+        for hour in (11, 12.5, 13.5):  # and one is made while the last session of the sets still plays
             with self.subTest(hour=hour):
                 self.setUp()
                 self.restarted(hour)

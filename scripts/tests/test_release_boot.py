@@ -49,6 +49,17 @@ class BootTest(records.JudgedCase):
             with self.subTest(line=line):
                 self.assertRegex(self.against([AT + line], [AT + line]), "^G1 fail")
 
+    def test_a_line_that_live_writes_in_its_server_log_alone_is_told_too(self):
+        """Live's settings leave warnings out, and one that is in no error log would go by."""
+        for line in ("map 645 has no script", "instance_made_up has no code"):
+            with self.subTest(line=line):
+                self.assertRegex(self.against(server=(READY, AT + line)), "^G1 fail")
+                self.assertRegex(self.against(server=(AT + line, READY), before=[AT + line]), "^G1 fail")
+        old = f"creature {self.entry} has no model"  # a number of live's own, which that log is full of
+        self.assertEqual(self.against([AT + old], [AT + old], server=(READY, AT + old)), "")
+        self.assertIn("1 older lines left out", self.said)
+        self.assertIn("live writes no warnings, which the judged starts did", self.said)
+
     def test_what_can_t_be_read_is_no_pass(self):
         self.assertRegex(self.against(server=["starting"]), "^G1 no data")
         for name in ("errors", "before", "server"):

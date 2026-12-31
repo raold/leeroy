@@ -8,7 +8,9 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import release_records as records
 
@@ -22,7 +24,7 @@ class MadeUpMachine:
     def __init__(self, root: Path):
         self.root, self.data, self.client = root, root / "mind-data", "F:\\made-up\\client"
         self.owner, self.worldserver = OWNER, LIVE
-        self.online, self.characters, self.at_play, self.leases = 0, [], 0, []
+        self.online, self.characters, self.at_play, self.leases, self.owes = 0, [], 0, [], {}
         self.running = [("explorer.exe", "C:\\Windows\\explorer.exe"), ("worldserver.exe", LIVE), ("System", None)]
 
     def now(self):
@@ -43,6 +45,9 @@ class MadeUpMachine:
 
     def holders(self):
         return self.leases
+
+    def owed(self):
+        return self.owes
 
     def programs(self):
         return self.running
@@ -141,16 +146,21 @@ class GuildTest(GateCase):
         self.change(("UPDATE meta SET value = ?", ("no JSON",)))
         self.shut("raids: ")
 
-    def test_the_newest_message_of_the_owner_s_is_answered_where_it_was_written(self):
-        self.says("human", 30, channel="other")
-        self.shut("discord: .*no answer")
-        self.says("mind", 29)
-        self.shut("discord: .*no answer")
-        self.says("mind", 28, channel="other", thread="t")
-        self.shut("discord: .*no answer")
+    def test_raids_that_nobody_could_ask_for_refuse(self):
+        """However that ends: a Python that can't start has another exit code than a raid that is open."""
+        for code in (1, 2, 3, 9009, -1):
+            with self.subTest(code=code), mock.patch.object(self.gate.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=code, stdout="", stderr="")):
+                self.shut("raids: ac-release-data.py says nothing")
+
+    def test_every_message_that_still_waits_for_its_answer_refuses(self):
+        """The mind's own rule says what an answer is and by when; its test is in mind/tests/test_release_owed.py."""
+        self.machine.owes = dict(discord_dm=2, whisper=1)
+        self.shut("discord: no answer yet to messages of the owner's: discord_dm 2, whisper 1")
         self.assertEqual(self.look(mind_down=True), "")
-        self.says("mind", 27, channel="other")
-        self.assertEqual(self.look(), "")
+        self.machine.owed = lambda: (_ for _ in ()).throw(ValueError("the mind says nothing"))
+        self.shut("discord: can't be read")
+        self.assertEqual(self.look(mind_down=True), "")
 
     def test_a_message_of_the_last_quarter_of_an_hour_refuses(self):
         self.says("human", 14)

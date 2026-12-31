@@ -53,6 +53,8 @@ class ShownTest(JudgedCase):
                                      for kind in ("control", "rounds") for folder in self.kept.glob(f"*-{kind}-*"))
         self.outputs = {folder: self.world_of(folder) for folder in (self.control, self.rounds)}
         self.show(self.control, self.rounds)
+        # These rounds were played for the counter alone, and their own answer isn't a yes.
+        self.approvals.append(f"rounds_run {self.rounds.name} played to show the judge a counter")
 
     def world_of(self, folder):
         """The output of the one world that a folder's session had, and what its runner wrote of it."""
@@ -87,7 +89,8 @@ class ShownTest(JudgedCase):
 
     def test_a_yes_names_every_folder_each_record_in_it_and_what_gave_nothing(self):
         other = Path(shutil.copytree(self.control, self.runs / OTHER))
-        self.change(other / "state.json", lambda state: state["source"]["revisions"].update(source=self.before))
+        self.change(other / "state.json", lambda state: (  # and how its world ended nobody can tell any more
+            state["source"]["revisions"].update(source=self.before), state["sessions"][0].update(started_at=1.7e9)))
         (self.control / "rulings.json").write_text("[]", encoding="utf-8")
         self.show(self.control, self.rounds, other)
         said = self.goes_on()

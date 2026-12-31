@@ -102,7 +102,6 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
     def setUp(self):
         super().setUp()
         self.tool("Playerbots.Old", "Playerbots.Old")
-        self.judged, self.refused_ = load("ac-release-judged"), records.part("approvals").Refused
         self.installer = self.root.parent / "install.py"
         self.write(self.installer, INSTALLER)
         self.world = dict(asked=[], sql={MAP: "the map\n", CREATURES: "its creatures\n"}, pending=None, conflicts=0,
@@ -120,17 +119,22 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         self.live = self.git("rev-parse", "HEAD")
         self.write(self.root / "mind/app.py", "the owner's\n")
         self.write(self.root / "mind/new.py", "the owner's own file\n")
-        self.machine = MadeUpMachine(self)
-        self.out = self.machine.data / "snapshots" / "judged-1"
         self.edited = self.git("status", "--porcelain")
-        args = types.SimpleNamespace(run=self.root.parent / "runs/sets", sha="", strand="", approvals="",
-                                     build=self.build, dungeon="brc", settings=self.settings)
-        self.release = self.judged.Release(self.machine, self.out, args, self.machine.wait)
         core = self.git_at(self.core, "rev-parse", "HEAD")
         self.report = dict(source=dict(revisions=dict(core=core), judge="j" * 40),
                            sql={f"{slug}.sql": hashlib.sha256(text.encode()).hexdigest()
                                 for slug, text in self.world["sql"].items()})
-        self.write(args.run / "report.json", json.dumps(self.report))
+        self.write(self.root.parent / "runs/sets/report.json", json.dumps(self.report))
+        self.stand_in()
+
+    def stand_in(self):
+        """What is made up in the process of the driver itself."""
+        self.judged, self.refused_ = load("ac-release-judged"), records.part("approvals").Refused
+        self.machine = MadeUpMachine(self)
+        self.out = self.machine.data / "snapshots" / "judged-1"
+        args = types.SimpleNamespace(run=self.root.parent / "runs/sets", sha="", strand="", approvals="",
+                                     build=self.build, dungeon="brc", settings=self.settings)
+        self.release = self.judged.Release(self.machine, self.out, args, self.machine.wait)
         self.yes = types.SimpleNamespace(used={}, rests=["sets: passed"], judged_rest=False)
         self.found, self.shut = [], []
         self.patch(self.judged.native, "check_report", lambda *_: self.yes)
@@ -138,6 +142,14 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         self.patch(self.judged.gate, "look", lambda *_, **how: self.looks.append(how) or self.shut)
         self.patch(self.judged.gate, "twice", lambda *_: None)
         self.patch(self.judged.running, "look", lambda *_: self.found)
+
+    def argv(self, command, out=None):
+        """What somebody types for it, but for the word that lets it start."""
+        args = [command, "--settings", str(self.settings), "--out", str(out or self.out)]
+        if command in ("check", "go"):
+            args += ["--run", str(self.root.parent / "runs/sets"), "--sha", "s", "--strand", "x", "--approvals", "a",
+                     "--build", self.build, "--dungeon", "brc"]
+        return args
 
     def patch(self, module, name, value):
         patched = mock.patch.object(module, name, value)
@@ -207,6 +219,16 @@ class GoTest(ReleaseCase):
         self.assertEqual(self.machine.actions(), [])
         self.assertEqual(list(self.release.notes.steps()), ["report", "rehearsal", "gate"])
         self.run_("go", refuses="notes of another run")
+
+    def test_check_can_be_asked_while_sets_are_played(self):
+        """Their world shuts the gate, and a check starts nothing that it could disturb: it tells, and `go` refuses."""
+        self.patch(self.judged.gate, "twice", mock.Mock(side_effect=self.refused_(["gate: shut"])))
+        self.assertIn("the gate is open now, and `go` looks at it again", self.run_("check"))
+        self.release.notes.path.unlink()
+        self.shut = ["machine: worldserver.exe runs, another world than live's", "client: wow.exe runs"]
+        self.assertIn("the gate is shut now, and `go` would refuse: machine: worldserver.exe runs, another world than "
+                      "live's; client: wow.exe runs", self.run_("check"))
+        self.untouched(restarted=False)
 
 
 class RehearsalTest(ReleaseCase):
@@ -355,10 +377,10 @@ class BackTest(ReleaseCase):
 
     def test_bots_in_battlegrounds_and_arenas_stand_in_no_dungeon(self):
         """`instance_template` lists these too. The list is the core's own, and on live hundreds of bots queue."""
-        listed = ("30 33 34 36 43 44 47 48 70 90 109 129 169 189 209 229 230 249 269 289 309 329 349 389 409 429 469 489 "
-                  "509 529 531 532 533 534 540 542 543 544 545 546 547 548 550 552 553 554 555 556 557 558 559 560 562 "
-                  "564 565 566 568 572 574 575 576 578 580 585 595 599 600 601 602 603 604 607 608 615 616 619 624 628 "
-                  "631 632 649 650 658 668 724").split()
+        listed = ("30 33 34 36 43 44 47 48 70 90 109 129 169 189 209 229 230 249 269 289 309 329 349 389 409 429 "
+                  "469 489 509 529 531 532 533 534 540 542 543 544 545 546 547 548 550 552 553 554 555 556 557 558 "
+                  "559 560 562 564 565 566 568 572 574 575 576 578 580 585 595 599 600 601 602 603 604 607 608 615 "
+                  "616 619 624 628 631 632 649 650 658 668 724").split()
         there = {**{name: "80" for name in "30 489 529 559 562 566 572 607 628".split()}, "571": "776"}
         sql = self.machine.sql
 
@@ -485,13 +507,9 @@ class BackTest(ReleaseCase):
 class MainTest(ReleaseCase):
     def main(self, command="check", *more, out=None, go=()):
         self.patch(self.judged.machines, "read", lambda _: self.machine)
-        args = ["--settings", str(self.settings), "--out", str(out or self.out)]
-        if command in ("check", "go"):
-            args += ["--run", str(self.root.parent / "runs/sets"), "--sha", "s", "--strand", "x", "--approvals", "a",
-                     "--build", self.build, "--dungeon", "brc"]
         with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
             try:
-                self.ended = self.judged.main([command, *args, *go], self.machine.wait)
+                self.ended = self.judged.main([*self.argv(command, out), *go], self.machine.wait)
             except SystemExit as error:
                 self.ended = error.code
         return said.getvalue()
