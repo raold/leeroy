@@ -7,10 +7,11 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from conftest import make_persona
-from leeroy_mind.guild.protocol import Job, JobSkip
+from leeroy_mind.guild.protocol import Job, JobSkip, StringDo, register as register_guild
 from leeroy_mind.llm.scheduler import LLMScheduler
 from leeroy_mind.personas.io import PersonaCache, save_persona
 from leeroy_mind.protocol import Ack, Group, Hello, Member
+from leeroy_mind.raidlead.protocol import register
 from leeroy_mind.raidlead.service import RaidLeadService
 from leeroy_mind.talk.raid import RaidState
 from leeroy_mind.talk.world import WorldView
@@ -93,10 +94,14 @@ class Bridge:
         self.sent = []
         self.wire = WireContract()
         self.acks = deque()
+        self.strings = lambda cmd: "in_instance"  # native's refusal code of a string_do; "" carries it out
 
     async def send(self, cmd, *, preserve_id=False):
         cmd_id, refusal = self.wire.send(cmd, preserve_id=preserve_id)
         self.sent.append(cmd)
+        if isinstance(cmd, StringDo) and not refusal:
+            code = self.strings(cmd)
+            return Ack(0, cmd_id, not code, code)
         ok, error = (False, refusal) if refusal else self.acks.popleft() if self.acks else (True, "")
         return Ack(0, cmd_id, ok, error)
 
@@ -119,6 +124,8 @@ class Arbiter:
 
 
 def make_app(store, clock, tmp_path, *, llm=None):
+    register_guild()  # attach() does it in the app; without it the fake bridge refuses the types
+    register()
     cast = seed(store)
     world = WorldView(is_officer=lambda g: CAST.get(g, ("",) * 6)[5] == "officer")
     world.human_guid = HUMAN
