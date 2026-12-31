@@ -113,7 +113,7 @@ HANDOFFS = (("zealot_unbeamed_s_max", 15, "a zealot unbeamed for {} s"), ("zealo
             ("mind_controlled", 0, "{} charmed"))  # of the mech line: the most each reads where the hand-offs worked
 LATE_STACKS, LONG_FIGHT_MS = 70, 80000
 OWN_LINES = dict(  # of his pulls, without his name
-    romogg=("dojo_brc_romogg", "dojo_brc_chain", r"dojo_brc_skull\w*"), corla=("dojo_brc_beam",),
+    romogg=("dojo_brc_romogg", "dojo_brc_chain", r"dojo_brc_skull\w*"), corla=("dojo_brc_beam", "dojo_brc_unbeamed"),
     karsh=("dojo_brc_karsh",), beauty=("dojo_brc_beauty",), obsidius=("dojo_brc_obsidius",))
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
