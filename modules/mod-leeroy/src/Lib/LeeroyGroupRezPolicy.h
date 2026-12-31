@@ -146,7 +146,8 @@ struct GroupRezWay
 };
 
 // May the rezzer walk it? Where the floor has a gap the mesh has nothing, and the way to a body that sank through it is
-// a straight line down through the floor. Without a mesh every way is a straight line, on the best floor too.
+// a straight line down through the floor. Without a mesh every way is a straight line, on the best floor too, and a real
+// floor may lack one where its map has it: a ship's deck. So a way down is refused only to where no floor is found.
 bool GroupRezMayWalk(GroupRezWay const& way);
 
 // True when group_rez_blocked for this reason is due (once per kGroupRezBlockLogMs); records it.

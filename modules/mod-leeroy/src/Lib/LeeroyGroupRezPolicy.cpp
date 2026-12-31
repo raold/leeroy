@@ -199,7 +199,8 @@ bool GroupRezMayWalk(GroupRezWay const& way)
 {
     float const step = 3.0f; // a step or a slope in the floor
     bool const down = way.from - std::min(way.to, way.end) > step;
-    bool const throughFloor = way.straight && way.mesh && !way.water && down;
+    bool const noFloor = way.to - way.floor > step;
+    bool const throughFloor = way.straight && way.mesh && !way.water && down && noFloor;
     return !way.none && !throughFloor;
 }
 

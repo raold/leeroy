@@ -368,8 +368,8 @@ point move to the end of its navmesh path, with playerbots' AI held 1.5 s on eac
 follow does not take it back, until it is in range and sight. No path, one that ends out of
 the spell's range of the body (`path=0`; a plain point move would cut straight through walls or
 off a ledge), one that leads straight down through a gap in the floor's mesh (more than 3 yards
-below the rezzer, not into water; also `path=0`), or a walk-in that has not got there within 25 s, gives that rezzer up for the body
-for a minute. A walk-in given up for any reason (a fight near the body, another rezzer's cast, the
+below the rezzer, not into water, and no floor within 3 yards under the body; also `path=0`), or
+a walk-in that has not got there within 25 s, gives that rezzer up for the body for a minute. A walk-in given up for any reason (a fight near the body, another rezzer's cast, the
 body up) stops where it is when the walker is out of combat. With no free rezzer that has the mana, the nearest short of it is asked to
 drink through playerbots' own `drink` action (its food cheat sits it down to regain mana; a
 mount or form is dropped first; `group_rez_drink guid= body= mana= cost= ok=`, once per pair),

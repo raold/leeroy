@@ -240,6 +240,7 @@ bool MayWalk(Player* caster, PathGenerator const& path, float x, float y, float 
         && (liquid.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN));
     way.from = caster->GetPositionZ();
     way.to = z;
+    way.floor = caster->GetMapHeight(x, y, z);
     way.end = path.GetPath().empty() ? z : path.GetPath().back().z;
     return GroupRezMayWalk(way);
 }
