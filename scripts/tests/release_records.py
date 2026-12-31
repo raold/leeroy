@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "dojo"), str(ROOT / "dojo" / "tests")]
 import test_brc_judge as good  # noqa: E402 - the dojo's own whole runs of Blackrock
 import test_sota as match  # noqa: E402 - and its made-up matches
+from instance_lines import pulls_of, told  # noqa: E402 - what the stimuli's own instances write
 from leeroy_dojo.realm import basis, brc, ids, sets, sota  # noqa: E402
 
 DAY = datetime(2026, 12, 20)
@@ -177,7 +178,8 @@ class Realm:
 
 SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
 OLDER = "20261220_090000-brc-stim-cccccccc"
-LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"}  # those come from S5
+LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"} | {"restart-prep": []}  # xp: from S5
+PULLS = {name: dict(pulls=lines, shows=[]) for name, lines in pulls_of("brc").items()}
 WATCHED = "watched from 2026-12-20 10:00:00 to 2026-12-20 14:00:00: claude-brc\n"
 ROWS = {"creature": "1", "spell_dbc": "2"}
 # What was played beside the sets, each by its approval line: the folder, the report's file and what it says of itself.
@@ -327,7 +329,8 @@ class JudgedCase(unittest.TestCase):
                     sql=ids.fingerprints(self.sql / name for name in SQL))
         state = dict(both, cap=85, set_seeds={spec.name: list(spec.seeds()) for spec in sets.BRC.specs}, quality="epic",
                      settings={}, sessions=[], faults=[], voids=[], inflight=None,
-                     judged_with=dict(stimuli_report=STIM, stimuli=LINES), runs=copy.deepcopy(_whole()[0]))
+                     judged_with=dict(stimuli_report=STIM, stimuli=told("brc", LINES)),
+                     runs=copy.deepcopy(_whole()[0]))
         report = dict(both, ok=True, preflight=self.preflight, paused=None, void_error=None, judged_by=source["judge"],
                       merges=[], left={}, stopped=True, faults=0, voids=[], not_booted=0, rows_unknown=[],
                       stimuli_report=STIM, crashed=0, manual=0, boots=2,
@@ -354,7 +357,8 @@ class JudgedCase(unittest.TestCase):
         said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows=ROWS,
                     preflight=self.preflight, out=str(run), stopped=True, native_logs=logs,
                     gates=[dict(name="G8", verdict="pass", detail="")],
-                    stimuli=[dict(name=name, observation=dict(lines=of)) for name, of in (lines or LINES).items()])
+                    stimuli=[dict(name=name, token=name, observation=dict(lines=of))
+                             for name, of in (lines or LINES).items()], instances=PULLS)
         (run / "report.json").write_text(json.dumps(dict(said, **more)), encoding="utf-8")
         return dated(run / "report.json", at + timedelta(minutes=30))
 

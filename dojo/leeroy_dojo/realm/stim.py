@@ -6,9 +6,10 @@ alone in a fresh normal instance of the dungeon's map, mod-leeroy off (the dunge
 switch says). The table's sessions run in order, the worldserver restarted between them: a stimulus whose argument is
 PREPARED goes back into the instance the session before's last stimulus left the fixture saved in. Before each boot the
 live realm must read 0 players (presence.owner_offline), and each session's native logs are kept in their own directory
-before the next boot overwrites them. The gates are judged from the stimuli's lines, and the report is always
-written. A dojo world without the dungeon's content (its install_cata.py --sql-out files' rows) is refused before the
-fixture or a boot, where it would otherwise fail at the first stimulus."""
+before the next boot overwrites them. The gates are judged from the stimuli's lines and the end line of each boss pull
+in their instances (read_instances), and the report is always written. A dojo world without the dungeon's content (its
+install_cata.py --sql-out files' rows) is refused before the fixture or a boot, where it would otherwise fail at the
+first stimulus."""
 
 import contextlib
 import hashlib
@@ -22,7 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import basis, conf, fggame, ids, mysql, offline, presence, trace, world
+from . import basis, conf, fggame, gates, ids, mysql, offline, presence, runs, trace, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -113,6 +114,7 @@ class Dungeon:
     log_tags: tuple = ()  # the words the judge reads lines by: a stimulus's lines are then its span of its own boot's
     #                       kept Server.log, the instance's lines among its own (log_span); () reads the native's alone
     carry: bool = False  # the prep's facts.carry, numbers between commas, follows the instance in the restart's command
+    instance: gates.Instance | None = None  # what else is read of each stimulus's own instance (read_instances)
 
 
 def sql_path(layout, slug: str) -> Path:
@@ -408,14 +410,23 @@ def save_progress(out, report):
         written.replace(out / "progress.json")
 
 
+def label_of(case):
+    return case["name"] + (f"-{case['arg']}" if case.get("arg") is not None else "")
+
+
+def entered(case):
+    """The instance that a stimulus's native reported, or None."""
+    instance = ((case.get("observation") or {}).get("facts") or {}).get("instance")
+    return instance if type(instance) is int and instance > 0 else None
+
+
 def prepared_instance(case):
     """The instance a session's last stimulus left the fixture saved in. One that failed reports the instance it
     entered, but its cleanup unbound the fixture from it."""
     observed = case.get("observation") or {}
     if observed.get("failure"):
         raise world.WorldError(f"{case['name']} failed ({observed['failure']}): no instance to restart into")
-    instance = (observed.get("facts") or {}).get("instance")
-    if type(instance) is not int or instance <= 0:
+    if (instance := entered(case)) is None:
         raise world.WorldError(f"{case['name']}: no instance to restart into")
     return instance
 
@@ -473,22 +484,63 @@ def read_logs(out, begun, cases, tags):
     return voids
 
 
-def stimuli_of(cases):
-    """Each stimulus's lines by name, as the judge reads them. One whose log is still to be read has none yet: its
-    native's own lines alone would read as if the instance had written nothing."""
+def read_instances(out, begun, cases, own):
+    """What each stimulus's own instance wrote into its boot's kept Server.log, by the stimulus's token. `pulls`: the
+    instance's first line, which says that its log was read, and each line that ends a boss pull. `shows`: the lines that
+    show a count above 0 (gate rule H), each only where it shows more than those before it. Or `unread`: why it can't be
+    read, which is no error of the run: the judge says what goes without data then. A void stimulus, or one refused at
+    its start, has nothing here."""
+    read = {}
+    ends = [first for _, first in begun[1:]] + [len(cases)]
+    for (session, first), end in zip(begun, ends):
+        why, found = None, []
+        try:
+            log = (out / session / "Server.log").read_text(encoding="utf-8", errors="replace")
+            found = runs.spans(log.splitlines(), own.tags)
+        except OSError as error:
+            why = f"{session}/Server.log can't be read ({type(error).__name__})"
+        named = Counter(map(entered, cases[first:end]))
+        for case in cases[first:end]:
+            if not case.get("void") and not case.get("refused"):
+                read[case["token"]] = dict(unread=why) if why else _of_instance(found, entered(case), named, own)
+    return read
+
+
+def _of_instance(found, instance, named, own):
+    mine = [span for span in found if span.instance == instance]
+    if instance is None:
+        return dict(unread="its native reported no instance")
+    if named[instance] > 1:
+        return dict(unread=f"instance {instance} is {named[instance]} stimuli's of this boot")
+    if len(mine) != 1 or mine[0].broken:
+        return dict(unread="; ".join(span.broken or f"instance {instance}: a span" for span in mine)
+                    or f"instance {instance}: no span")
+    lines, shows, most = mine[0].lines, [], {}
+    for line in lines:
+        shown = own.shows(line)
+        if any(value > most.get(name, 0) for name, value in shown.items()):
+            shows.append(line)
+            most |= {name: max(value, most.get(name, 0)) for name, value in shown.items()}
+    return dict(pulls=[lines[0], *(line for line in lines[1:] if own.end and own.end in line)], shows=shows)
+
+
+def stimuli_of(cases, instances=None):
+    """Each stimulus's lines by name, as the judge reads them, and behind them its instance's pulls (read_instances).
+    One whose log is still to be read has none yet: its native's own lines alone would read as if the instance had
+    written nothing."""
     out = {}
     for c in cases:
         if c.get("void") or c.get("log_lines", ()) is None:
             continue
         lines = c["log_lines"] if "log_lines" in c else (c.get("observation") or {}).get("lines") or []
-        out.setdefault(c["name"], []).extend(lines)
+        its = (instances or {}).get(c.get("token")) or {}
+        out.setdefault(c["name"], []).extend([*lines, *its.get("pulls", ())])
     return out
 
 
 def endings_of(cases):
     """How each stimulus that failed ended, by its name and argument."""
-    return {c["name"] + (f"-{c['arg']}" if c.get("arg") is not None else ""): c["observation"]["failure"]
-            for c in cases if (c.get("observation") or {}).get("failure")}
+    return {label_of(c): c["observation"]["failure"] for c in cases if (c.get("observation") or {}).get("failure")}
 
 
 def passed(report, d):
@@ -631,8 +683,7 @@ def run(layout, d, log=print):
                     save_progress(out, report)  # before the guard, which may wait long for the live realm
                     if d.live_guards and (why := guards_stop(layout, log, d)):
                         guard_voids(case, why)
-                        label = case["name"] + (f"-{case['arg']}" if case["arg"] is not None else "")
-                        raise world.WorldError(f"{label}: void, {why}")
+                        raise world.WorldError(f"{label_of(case)}: void, {why}")
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError, conf.ConfError) as error:
         report["error"] = str(error)
     finally:
@@ -659,8 +710,17 @@ def run(layout, d, log=print):
             if voids:
                 report["logs_error"] = "; ".join([*filter(None, [report.get("logs_error")]), *voids])
                 log(report["logs_error"])
+            if d.instance:
+                try:
+                    report["instances"] = read_instances(out, begun, report["stimuli"], d.instance)
+                except Exception as error:  # it costs the gates that read them, never the receipt
+                    report["instances"] = {c["token"]: dict(unread=f"{type(error).__name__}: {error}")
+                                           for c in report["stimuli"]}
+                for case in report["stimuli"]:
+                    if why := report["instances"].get(case["token"], {}).get("unread"):
+                        log(f"{d.label} stimuli: {label_of(case)}'s instance is not read: {why}")
             ends = (endings_of(report["stimuli"]),) if d.names_ends else ()
-            judged = d.judge(stimuli_of(report["stimuli"]), *ends)
+            judged = d.judge(stimuli_of(report["stimuli"], report.get("instances")), *ends)
             report["gates"] = [asdict(g) for g in judged if g.name in d.gates]
         except Exception as error:  # a malformed observation must never cost the receipt
             report["verdict_error"] = f"{type(error).__name__}: {error}"

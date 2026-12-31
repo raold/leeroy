@@ -908,3 +908,122 @@ def test_null_admin_loads_nothing_and_does_nothing(h):
         assert await arb.foreign_models(h.REFL) == [] and arb.holders == {"human"}
     run(go())
     assert arb.admin is admin and type(arb.admin).__name__ == "NullAdmin"
+
+
+# -- leave: a clean stop gives the chat model's room back ------------------------------------------
+
+def left(caplog) -> list[str]:
+    """The lines leave() logged."""
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("mind_model_")]
+
+
+def leave(arb, caplog, *held) -> list[str]:
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(arb.leave(frozenset(held)))
+    return left(caplog)
+
+
+def test_a_clean_stop_unloads_the_live_model_and_no_other(h, caplog):
+    admin = FakeAdmin([h.EMB, h.REFL, "someone/else:7b", h.LIVE]); arb = GpuArbiter(admin, h.settings)
+    assert leave(arb, caplog) == [f"mind_model_unloaded: model={h.LIVE}"]
+    assert admin.calls == [("unload", h.LIVE)] and admin.loaded == [h.EMB, h.REFL, "someone/else:7b"]
+
+
+def test_a_clean_stop_unloads_the_live_model_under_the_name_ollama_lists(h, caplog):
+    admin = FakeAdmin(["solo:latest"]); arb = GpuArbiter(admin, replace(h.settings, live_model="solo"))
+    assert leave(arb, caplog) == ["mind_model_unloaded: model=solo"]
+    assert admin.calls == [("unload", "solo:latest")]
+
+
+def test_a_clean_stop_asks_nothing_of_a_model_that_is_not_loaded(h, caplog):
+    admin = FakeAdmin([h.EMB]); arb = GpuArbiter(admin, h.settings)
+    assert leave(arb, caplog) == [f"mind_model_kept: model={h.LIVE} reason=not_loaded"]
+    assert admin.calls == []            # a request for it could load it
+
+
+@pytest.mark.parametrize("holder, reason", [
+    ("voice_gpu", "voice_gpu"), ("discord", "discord"), ("offline_raid", "offline_raid"),
+    ("human", "human"), ("tuning_preview", "tuning_preview"), ("selfie_request:4711", "selfie_request")])
+@pytest.mark.parametrize("still", [False, True])
+def test_a_clean_stop_leaves_the_model_to_any_other_holder(h, caplog, holder, reason, still):
+    """`still`: the lease stands to the end. Otherwise it stood when the stop began and this mind's
+    own shutdown dropped it: the voice worker, for one, keeps its VRAM past that."""
+    admin = FakeAdmin([h.LIVE, h.EMB]); arb = GpuArbiter(admin, h.settings)
+    if still:
+        arb.hold(holder)
+    assert leave(arb, caplog, *(() if still else (holder,))) == [
+        f"mind_model_kept: model={h.LIVE} reason={reason}"]     # a code, never an id
+    assert admin.calls == [] and h.LIVE in admin.loaded
+
+
+def test_the_mind_s_own_server_lease_does_not_keep_the_model(h, caplog):
+    admin = FakeAdmin([h.LIVE, h.EMB]); arb = GpuArbiter(admin, h.settings)
+    assert leave(arb, caplog, "server") == [f"mind_model_unloaded: model={h.LIVE}"]
+    assert admin.calls == [("unload", h.LIVE)]
+
+
+def test_a_clean_stop_leaves_a_paused_gpu_and_a_gpu_run_alone(h, caplog):
+    admin = FakeAdmin([h.LIVE, h.EMB]); arb = GpuArbiter(admin, h.settings)
+    arb.paused = True
+    assert leave(arb, caplog) == [f"mind_model_kept: model={h.LIVE} reason=gpu_paused"]
+    arb.run_hold = "gpu_run_cli"
+    caplog.clear()
+    assert leave(arb, caplog) == [f"mind_model_kept: model={h.LIVE} reason=gpu_run"]
+    assert admin.calls == []
+
+
+def test_a_clean_stop_never_unloads_the_embedding_model(h, caplog):
+    admin = FakeAdmin([h.EMB]); arb = GpuArbiter(admin, replace(h.settings, live_model=h.EMB))
+    assert leave(arb, caplog) == [f"mind_model_kept: model={h.EMB} reason=embedding"]
+    assert admin.calls == []
+
+
+def test_the_unload_comes_after_a_let_go_in_flight(h, caplog):
+    """The let-go is a request with a keep_alive: behind the unload it would load the model again."""
+    admin = FakeAdmin([h.LIVE, h.EMB]); arb = GpuArbiter(admin, h.settings)
+    async def go():
+        arb.hold("server")
+        await arb.release_live("server")
+        await arb.leave(frozenset({"server"}))
+    run(go())
+    assert admin.calls == [("preload", h.LIVE, "10m"), ("unload", h.LIVE)] and admin.loaded == [h.EMB]
+
+
+def test_an_ollama_that_does_not_answer_is_one_line(h, caplog):
+    assert leave(GpuArbiter(DownAdmin([h.LIVE]), h.settings), caplog) == [
+        f"mind_model_kept: model={h.LIVE} reason=ollama_failed"]
+    caplog.clear()
+    admin = FlakyAdmin([h.LIVE]); admin.down = True
+    assert leave(GpuArbiter(admin, h.settings), caplog) == [
+        f"mind_model_kept: model={h.LIVE} reason=ollama_failed"]
+    assert "Traceback" not in caplog.text
+
+
+@pytest.mark.parametrize("where", ["ollama", "lock"])
+def test_a_hung_ollama_or_lock_ends_the_wait_in_time(h, caplog, monkeypatch, where):
+    monkeypatch.setattr(gpu, "LEAVE_S", 0.05)
+
+    class Hung(FakeAdmin):
+        async def loaded_models(self):
+            await asyncio.Event().wait()
+    admin = Hung([h.LIVE]) if where == "ollama" else FakeAdmin([h.LIVE])
+    arb = GpuArbiter(admin, h.settings)
+    async def go():
+        if where == "lock":
+            await arb._lock.acquire()
+        await asyncio.wait_for(arb.leave(), 5)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=timeout"] and admin.calls == []
+
+
+def test_the_stop_s_requests_have_a_short_timeout_of_their_own(h, monkeypatch):
+    """The process waits for the thread of a request that is still out, so ending the wait is not
+    enough: the socket itself must give up."""
+    sent = capture_urlopen(monkeypatch, ps={"models": [{"name": h.LIVE}, {"name": h.EMB}]})
+    admin = HttpOllamaAdmin("http://localhost:11434"); arb = GpuArbiter(admin, h.settings)
+    run(arb.leave())
+    assert sent == [("/api/ps", None), ("/api/generate", {"model": h.LIVE, "keep_alive": 0})]
+    assert sent.timeouts == [gpu.LEAVE_SOCKET_S] * 2 and gpu.LEAVE_SOCKET_S <= 5 and gpu.LEAVE_S <= 10
+    run(admin.loaded_models())
+    assert sent.timeouts[-1] == 30.0    # the admin itself keeps its own

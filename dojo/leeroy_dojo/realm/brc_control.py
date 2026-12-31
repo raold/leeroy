@@ -41,8 +41,7 @@ HIS = re.compile(r"brc_romogg|_bots=")  # what no other line of Blackrock's hold
 STEEP = re.compile(r"steep|\[DC\] ?s|\[(?:DC?\]?)? ?$")
 # What stands around a run's lines: another run's, the world's start or its end.
 AROUND = re.compile(rf"\binstance=\d|{gates.WORLD_READY.pattern}|{brc_diag.SHUTDOWN.pattern}")
-COUNTERS = ("skull_hits", "zealots_evolved", "zealot_unbeamed_s_max", "mind_controlled", "stall_samples",
-            "flicker_max_10s")  # behind the bars that want a 0 or little, as `shown_by` prints them
+COUNTERS = brc.COUNTERS  # as `shown_by` prints them
 
 
 @dataclass(frozen=True)

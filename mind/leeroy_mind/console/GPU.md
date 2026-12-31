@@ -63,6 +63,15 @@ its process-control lock and the mind's OS lock during the unload, so a concurre
 Start cannot race it. The fallback accepts only loopback URLs and refuses HTTP
 redirects. `--no-control` prevents both pause and resume.
 
+A clean stop of the mind (its own shutdown: this console's Stop, `ac-server.sh stop`,
+`ac-mind.py stop`, a release, or Ctrl+C) unloads the live chat model as its last step,
+and no other model. It keeps it when voice, a Discord exchange, your WoW session, an
+offline raid or a requested photo held the GPU as the stop began; Ollama then drops it
+by itself ten minutes later. mind.log has one line, `mind_model_unloaded` or
+`mind_model_kept` with the reason. When the mind's control endpoint is off or does not
+answer, or the shutdown takes over 60 seconds, the process is ended by force: nothing is
+unloaded then, and the model stays loaded until something unloads it.
+
 Ops Switches and Tonight show the pause time. Health reports a note while paused
 and, after 24 hours, when the last night finished; a deliberate pause is never a
 failure.

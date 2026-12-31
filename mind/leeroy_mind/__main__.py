@@ -119,6 +119,8 @@ async def _serve(root: Path, *, make_llm=None, ollama_conf: Path | None = None,
         return 0
     finally:
         await app.stop()  # a Ctrl+C before run() still closes the db (a no-op after run())
+        # Here and not in stop(): a sandbox's app shares this Ollama and must not empty it
+        await app.arbiter.leave(app.held_at_stop)
 
 
 def cmd_run(args) -> int:

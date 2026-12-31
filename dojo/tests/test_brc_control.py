@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import test_brc_diag as diag
 import test_brc_judge as judged
+from instance_lines import PULLED, opened
 from leeroy_dojo.realm import brc, brc_control, brc_diag, brc_live, brc_rounds, cli, raids, sets, world
 from leeroy_dojo.realm.layout import LayoutError
 from test_brc_diag import made
@@ -804,6 +805,122 @@ class ShownByTest(Played):
         report, bars = self.judge(out, control, rounds)
         self.assertEqual(bars, alone)
         self.assertEqual([said["nothing"] for said in report.get("shown_by", [])], [["another worldserver"]] * 2)
+
+    # The stimuli of the build show a counter too
+
+    RISEN = dict(skull_hits=4, zealots_evolved=2, mind_controlled=1, stall_samples=110)
+
+    def stimuli(self, label="wipe", shows=RISEN, change=lambda report: None):
+        """A stimulus run of this build whose own gates pass, and in this stimulus's instance a mech line with these
+        counts."""
+        folder = self.root / "data/runs/20261231_110000-brc-stim-bbbbbbbb"
+        folder.mkdir(exist_ok=True)
+        cases, instances = [], {}
+        for i, ((name, arg), bosses) in enumerate(PULLED["brc"].items(), 1):
+            said = [line for line in judged.STIMULI.get(name, ()) if arg is None or f"boss={arg} " in line]
+            cases.append(dict(name=name, arg=arg, token=f"brc-{i}", observation=dict(
+                lines=said, failure="", cleanup=True, facts=dict(instance=i))))
+            line = judged.mech_line(shows).replace("dojo_brc_mech ", f"dojo_brc_mech instance={i} ")
+            instances[f"brc-{i}"] = dict(pulls=opened("brc", i, *bosses),
+                                         shows=[line] if label == name + (f"-{arg}" if arg else "") else [])
+        report = dict(kind="dojo-brc-stim", source=self.build(), rows=self.rows, stimuli=cases, instances=instances,
+                      gates=[], stopped=True, native_logs={"before-restart": {"Server.log": "7" * 64}})
+        change(report)
+        (folder / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        return folder
+
+    def verdicts(self, bars, *names):
+        return [bars[name]["verdict"] for name in names]
+
+    def test_a_stimulus_s_line_shows_a_counter_and_the_report_names_both(self):
+        """The one place where no data becomes a pass (PM, 2026-12-31, ruling 2)."""
+        out = self.sets_folder()
+        _, without = self.judge(out)
+        self.assertEqual(self.verdicts(without, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 5)
+        folder = self.stimuli("quickkill-karsh")
+        report, bars = self.judge(out)
+        self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["pass"] * 5, bars["G7"]["detail"])
+        self.assertEqual({name: bar for name, bar in bars.items() if name not in ("G7", "C1", "G8", "G9", "C8")},
+                         {name: bar for name, bar in without.items() if name not in ("G7", "C1", "G8", "G9", "C8")})
+        said, = report.get("shown_by", [])
+        self.assertEqual({key: said[key] for key in ("folder", "kind", "worldserver_sha256", "logs", "nothing", "differs")},
+                         dict(folder=folder.name, kind="dojo-brc-stim", worldserver_sha256="e" * 64, nothing=[],
+                              logs={"before-restart": "7" * 64}, differs=[]))
+        self.assertEqual({name: c["value"] for name, c in said["counters"].items() if name in self.RISEN}, self.RISEN)
+        for c in said["counters"].values():
+            self.assertEqual(c["by"], "stimulus quickkill-karsh, dojo_brc_mech instance=4")
+            self.assertTrue(c["line"].startswith("dojo_brc_mech instance=4 chain_up=1 "), c["line"])
+        text, = sets.shown_text(report)
+        self.assertIn(f"shown by {folder.name} (worldserver {'e' * 12}, before-restart/Server.log {'7' * 12}): ", text)
+        self.assertIn("skull_hits 4 (stimulus quickkill-karsh, dojo_brc_mech instance=4)", text)
+        self.assertEqual(json.loads((out / "report.json").read_text(encoding="utf-8")).get("shown_by"), [said])
+
+    def test_a_counter_at_0_in_the_stimuli_too_stays_no_data(self):
+        out = self.sets_folder()
+        self.stimuli(shows={})
+        report, bars = self.judge(out)
+        self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 2 + ["pass"] * 3)
+        self.assertRegex(bars["G7"]["detail"], "(?s)skull_hits never.*zealots_evolved never.*mind_controlled never")
+        self.assertFalse({name for said in report.get("shown_by", []) for name in said["counters"]} & {*self.RISEN})
+
+    def test_the_report_names_the_line_that_shows_the_most(self):
+        def change(report):
+            for token, hits in (("brc-1", 2), ("brc-3", 5), ("brc-4", 5), ("brc-5", 1)):
+                line = judged.mech_line(dict(skull_hits=hits))
+                report["instances"][token]["shows"] = [line.replace("_mech ", f"_mech instance={token[4:]} ")]
+        out = self.sets_folder()
+        self.stimuli(change=change)
+        said, = self.judge(out)[0]["shown_by"]
+        self.assertEqual((said["counters"]["skull_hits"]["value"], said["counters"]["skull_hits"]["by"]),
+                         (5, "stimulus quickkill-corla, dojo_brc_mech instance=3"))
+
+    def test_a_stimulus_that_is_void_or_was_refused_shows_nothing(self):
+        for key in ("void", "refused"):
+            with self.case(key):
+                out = self.sets_folder()
+                self.stimuli("quickkill-karsh", change=lambda report, key=key: report["stimuli"][3].update({key: "x"}))
+                _, bars = self.judge(out)
+                self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "C8"), ["no data", "no data", "pass", "pass"])
+
+    def test_a_line_that_is_not_whole_shows_nothing_whatever_the_report_holds(self):
+        def change(report):
+            shows = report["instances"]["brc-1"]["shows"]
+            shows[:] = [shows[0] + " x", "x " + shows[0], shows[0].rsplit(" ", 1)[0], shows[0] + " " + shows[0], "", 7]
+        out = self.sets_folder()
+        self.stimuli(change=change)
+        _, bars = self.judge(out)
+        self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 2 + ["pass"] * 3)
+
+    def test_a_mech_line_glued_to_an_end_line_of_the_pulls_shows_nothing(self):
+        """Review of #904, I1: it passed G7 and C1 while the report named no line that shows them."""
+        def change(report):
+            its = report["instances"]["brc-1"]
+            its["pulls"][-1] += f" {its['shows'].pop()}"
+        out = self.sets_folder()
+        self.stimuli(change=change)
+        report, bars = self.judge(out)
+        self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 3 + ["pass"] * 2)
+        self.assertRegex(bars["G7"]["detail"], "(?s)skull_hits never.*zealots_evolved never.*mind_controlled never")
+        self.assertEqual(report.get("shown_by"), None)
+
+    def test_a_stimulus_run_of_another_source_shows_nothing(self):
+        """The whole source: another config is enough. Such a run gives no pass at all, and one that an earlier judgment
+        kept still shows no counter."""
+        out = self.sets_folder()
+        self.stimuli()
+        self.judge(out)
+        self.stimuli(change=lambda report: report["source"].update(configs={"worldserver.conf": "2"}))
+        report, bars = self.judge(out)
+        self.assertEqual(self.verdicts(bars, "G7", "C1", "G8", "G9", "C8"), ["no data"] * 2 + ["pass"] * 3)
+        self.assertEqual([(said["counters"], said["nothing"]) for said in report.get("shown_by", [])],
+                         [({}, ["another source than the run's"])])
+
+    def test_a_named_folder_and_the_stimuli_are_both_listed(self):
+        rounds, out = self.rounds(mind_controlled=1)["out"], self.sets_folder()
+        folder = self.stimuli(shows=dict(skull_hits=4, zealots_evolved=2))
+        report, bars = self.judge(out, rounds)
+        self.assertEqual(self.verdicts(bars, "G7", "C1"), ["pass", "no data"])
+        self.assertEqual([said["folder"] for said in report["shown_by"]], [Path(rounds).name, folder.name])
 
     def test_a_folder_that_is_refused_leaves_the_report_as_it_was(self):
         out = self.sets_folder()

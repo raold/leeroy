@@ -451,6 +451,7 @@ class MindApp:
         self._started = self._stopping = self._closed = False
         self._stop_requested = asyncio.Event()
         self._stop_task: asyncio.Task | None = None
+        self.held_at_stop: frozenset[str] = frozenset()  # the GPU leases that stood when it began
         self._offline_tasks: set[asyncio.Task] = set()
         self._offline_lock = asyncio.Lock()  # one offline-hook run at a time (_after_session)
         self._banner_task: asyncio.Task | None = None  # the start banner's, once run() starts it
@@ -1637,6 +1638,7 @@ class MindApp:
 
     def _begin_stop(self) -> asyncio.Task:
         if self._stop_task is None:
+            self.held_at_stop = getattr(self.arbiter, "holders", frozenset())
             self._stopping = True
             self._stop_requested.set()
             self._stop_task = asyncio.ensure_future(self._shutdown())

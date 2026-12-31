@@ -33,13 +33,16 @@ own. The lock serializes only the GPU work:
   None, every loaded model but the embedding model);
 - run_hold: while a GPU run of another process still holds the GPU (gputrain sets and clears it),
   no reflection is allowed and ensure_model, make_room and a borrow refuse (GpuRunHeld), the let-go
-  and night_over do nothing; hand_over first awaits `before_hand_over`, outside the lock.
+  and night_over do nothing; hand_over first awaits `before_hand_over`, outside the lock;
+- leave: the service's last step on a clean stop: unloads the live model, unless another holder has
+  a lease. It never raises and is over within LEAVE_S.
 
 A lease counts from the call, so it is held even if the GPU work fails or its caller is
 cancelled. Use `async with arbiter.live(holder)`, or a bare acquire_live inside the try whose
 finally calls release_live (releasing a lease nobody holds does nothing)."""
 import asyncio
 import contextlib
+import copy
 import http.client
 import json
 import logging
@@ -59,6 +62,12 @@ PREEMPT_TIMEOUT = 30.0
 # How long Ollama keeps the live model once the last lease ends: a relog finds it loaded, and an
 # evening with nobody online gives the 16 GB back.
 RELEASED_KEEP_ALIVE = "10m"
+# What a clean stop spends at most on leave(), and what each wait on the socket gets of it: the
+# process does not end before the thread of a request that is still out.
+LEAVE_S = 10.0
+LEAVE_SOCKET_S = 4.0
+# The mind's own lease, which pins the live model for as long as it runs (server/lease.py).
+OWN_HOLDER = "server"
 
 
 def norm(name: str) -> str:
@@ -124,6 +133,12 @@ class HttpOllamaAdmin:
         self._preload_timeout = preload_timeout
         self.gpu_gate = None
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def brief(self, timeout: float) -> "HttpOllamaAdmin":
+        """This admin with `timeout` for /api/ps and an unload."""
+        out = copy.copy(self)
+        out._timeout = timeout
+        return out
 
     def _request(self, path: str, body: dict | None, timeout: float) -> bytes:
         try:
@@ -714,6 +729,42 @@ class GpuArbiter:
                 await self.admin.unload(name)
             self._prune_managed([n for n in listed if n not in gone])
             return gone
+
+    async def leave(self, held: frozenset[str] = frozenset()) -> None:
+        """The service's last step on a clean stop: unload the live model, and only it, if Ollama
+        lists it. `held` are the leases that stood when the stop began. This mind's shutdown drops
+        them, but a voice worker or a raid does not end with it, so any holder but OWN_HOLDER, then or
+        now, keeps the model (for RELEASED_KEEP_ALIVE, once the last lease is released). One log line
+        says which it was. It raises nothing, so the stop ends as it would have without it."""
+        live, reason = self._live, None
+        try:
+            async with asyncio.timeout(LEAVE_S):
+                await self.settled()  # a let-go behind the unload would load the model again
+                async with self._lock:
+                    others = sorted({h.partition(":")[0] for h in held | self._holders} - {OWN_HOLDER})
+                    if self.run_hold is not None:
+                        reason = "gpu_run"
+                    elif self.paused:
+                        reason = "gpu_paused"
+                    elif others:
+                        reason = ",".join(others)
+                    elif norm(live) == norm(self._embedding):
+                        reason = "embedding"
+                    else:
+                        brief = getattr(self.admin, "brief", None)
+                        admin = self.admin if brief is None else brief(LEAVE_SOCKET_S)
+                        listed = [n for n in await admin.loaded_models() if norm(n) == norm(live)]
+                        for name in listed:
+                            await admin.unload(name)
+                        reason = None if listed else "not_loaded"
+        except TimeoutError:
+            reason = "timeout"
+        except Exception:
+            reason = "ollama_failed"
+        if reason is None:
+            log("mind_model_unloaded", model=live)
+        else:
+            log("mind_model_kept", model=live, reason=reason)
 
     async def foreign_models(self, expected: str | None) -> list[str]:
         """The loaded models other than `expected` and the embedding model, as Ollama lists

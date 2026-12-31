@@ -1325,6 +1325,112 @@ def test_serve_snapshots_checks_and_stops(tmp_path, caplog):
         run(main())
 
 
+class ShutAdmin:
+    """The nightly FakeAdmin's part, for a whole service: it notes at each unload whether the app was
+    closed by then. `down`: Ollama does not answer."""
+
+    def __init__(self, app, *, down: bool = False):
+        self.app, self.down = app, down
+        self.loaded, self.calls = [app.cfg.models.live, app.cfg.models.embedding], []
+
+    async def loaded_models(self):
+        if self.down:
+            raise LLMError("/api/ps: connection refused")
+        return list(self.loaded)
+
+    async def unload(self, model):
+        with pytest.raises(sqlite3.ProgrammingError):  # after the last write
+            self.app.store.conn.execute("SELECT 1")
+        self.calls.append(("unload", model))
+        self.loaded.remove(model)
+
+    async def preload(self, model, keep_alive, *, options=None):
+        self.calls.append(("preload", model, keep_alive))
+
+
+def _served(tmp_path, prepare, *, ctrl_c: bool = False) -> tuple[int | None, "ShutAdmin"]:
+    """The service from its start to a clean stop; `prepare(app)` gives the arbiter its admin.
+    `ctrl_c`: stopped as asyncio.run does it, by a cancel (code None: it is passed on)."""
+    from leeroy_mind.__main__ import serve
+
+    async def main():
+        bridge = FakeBridge([hello(0), CAST])
+        port = await bridge.start()
+        (tmp_path / "mind.toml").write_text(off(toml(port)), encoding="utf-8")
+        seed_db(tmp_path / "mind.db", FakeClock(START))
+        apps = []
+
+        def ready(app):
+            app.arbiter.admin = prepare(app)
+            apps.append(app)
+        task = asyncio.create_task(serve(tmp_path, make_llm=lambda cfg: FakeLLM(),
+                                         ollama_conf=tmp_path / "none.conf", ready=ready))
+        try:
+            async def connected():
+                while not (apps and apps[0].world.online):
+                    await asyncio.sleep(0.01)
+            await asyncio.wait_for(connected(), 5.0)
+            if ctrl_c:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(asyncio.shield(task), 5.0)
+                return None, apps[0].arbiter.admin
+            apps[0].request_stop()
+            return await asyncio.wait_for(task, 5.0), apps[0].arbiter.admin
+        finally:
+            await bridge.stop()
+    return run(main())
+
+
+def _stop_lines(caplog) -> list[str]:
+    return [m for r in caplog.records
+            if (m := r.getMessage()).startswith(("shutdown_complete", "mind_model_"))]
+
+
+@pytest.mark.parametrize("ctrl_c", [False, True])
+def test_a_clean_stop_unloads_the_live_model_as_its_last_step(tmp_path, caplog, ctrl_c):
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        code, admin = _served(tmp_path, ShutAdmin, ctrl_c=ctrl_c)
+    live = admin.app.cfg.models.live
+    assert code == (None if ctrl_c else 0) and admin.calls == [("unload", live)]
+    assert _stop_lines(caplog) == ["shutdown_complete", f"mind_model_unloaded: model={live}"]
+
+
+def test_a_clean_stop_minds_a_lease_its_own_shutdown_dropped(tmp_path, caplog):
+    def prepare(app):
+        async def drop():
+            await app.arbiter.release_live("voice_gpu")
+        app.arbiter.hold("voice_gpu")
+        app.register_shutdown_drain(drop)
+        return ShutAdmin(app)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        code, admin = _served(tmp_path, prepare)
+    live = admin.app.cfg.models.live
+    assert code == 0 and admin.calls == [("preload", live, "10m")]  # so Ollama drops it by itself
+    assert _stop_lines(caplog) == ["shutdown_complete", f"mind_model_kept: model={live} reason=voice_gpu"]
+
+
+def test_a_clean_stop_ends_the_same_without_ollama(tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        code, admin = _served(tmp_path, lambda app: ShutAdmin(app, down=True))
+    live = admin.app.cfg.models.live
+    assert code == 0 and admin.calls == []
+    assert _stop_lines(caplog) == ["shutdown_complete",
+                                   f"mind_model_kept: model={live} reason=ollama_failed"]
+
+
+def test_an_app_that_is_not_the_service_leaves_the_model_alone(tmp_path):
+    """A sandbox's app shares the live mind's Ollama: its stop() unloads nothing."""
+    async def main():
+        (tmp_path / "mind.toml").write_text(off(toml(1)), encoding="utf-8")
+        seed_db(tmp_path / "mind.db", FakeClock(START))
+        app = MindApp(load_config(tmp_path / "mind.toml"), tmp_path, llm=FakeLLM(), clock=FakeClock(START))
+        app.arbiter.admin = admin = ShutAdmin(app)
+        await app.stop()
+        assert admin.calls == []
+    run(main())
+
+
 def _doctor_setup(tmp_path, port: int, *, model: str = ORION) -> Path:
     (tmp_path / "mind.toml").write_text(off(toml(port)), encoding="utf-8")
     seed_db(tmp_path / "mind.db", FakeClock(START))

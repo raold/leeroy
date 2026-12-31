@@ -23,7 +23,7 @@ SESSIONS = ("before-restart", "after-restart")  # each boot's directory for its 
 STIMULUS_DEADLINE_S = 300  # the native stimulus's own 180 s, then its cleanup and the far teleport home
 
 DUNGEON = Dungeon(key="brc", label="BRC", sessions=(BEFORE_RESTART, (("restart", PREPARED),)), session_names=SESSIONS,
-                  gates=GATES, judge=brc.stimulus_gates,
+                  gates=GATES, judge=brc.stimulus_gates, instance=brc.INSTANCE,
                   scope="S1-S4: G8, G9 and C8; G10 comes from S5's clear at level 81 in the sets (brc.xp_lines)",
                   overlay=LEEROY_OVERLAY, deadline_s=STIMULUS_DEADLINE_S,
                   slugs=("blackrock-caverns", "blackrock-caverns-creatures"), hits=brc.COUNTED_HITS)
