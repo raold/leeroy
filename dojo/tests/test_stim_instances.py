@@ -153,7 +153,19 @@ class TablesTest(unittest.TestCase):
                 self.assertIsNotNone(own)
                 self.assertIs(own, DUNGEONS[key].instance)
                 self.assertEqual(own.tags, table.tags)
-                self.assertGreaterEqual(len(inspect.signature(table.judge).parameters), 6, "it takes no named lines")
+                self.assertIn("named", inspect.signature(table.judge).parameters, "it takes no named lines")
+
+    def test_every_table_s_judge_hands_the_named_lines_on(self):
+        for key, module in (("tott", tott), ("tjs", tjs), ("sc", stonecore)):
+            table = sets.TABLES[key]
+            with self.subTest(key):
+                self.assertIn("named", inspect.signature(table.judge).parameters)
+                takes = inspect.signature(module.judge)
+                sides, last = ([[]] * 3, [frozenset()]) if table.s5_runs else ([[]] * 2, [])
+                with patch.object(module, "judge", return_value=[]) as judge:
+                    table.judge(*sides, {}, (), module.LoadIds(*[frozenset()] * 4), *last, named=["a line"])
+                self.assertEqual(takes.bind(*judge.call_args.args, **judge.call_args.kwargs).arguments["named"],
+                                 ["a line"])
 
     def test_the_stonecore_s_instances_are_read_for_their_proofs_alone(self):
         own = getattr(DUNGEONS["sc"], "instance", None)
