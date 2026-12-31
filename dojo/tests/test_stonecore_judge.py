@@ -1111,6 +1111,19 @@ class SummonsGoneTest(unittest.TestCase):
 
     FLOORS = {"corborus": "corb_borers", "slabhide": "slab_stalactites", "azil": "azil_followers_max"}
 
+    def test_a_count_of_her_followers_without_her_kill_hides_no_breach(self):
+        """No observer writes that. The line contradicts itself, so its run is unread, but a fail that the line shows
+        as written stays one, as on main, where the judge doesn't know this count."""
+        hit = {"mech": {"corb_charge_hits": 1}}
+        odd = {"skip": ("azil",), "mech": {"azil_followers_max": 12}}
+        both = {"skip": ("azil",), "mech": {"azil_followers_max": 12, "corb_charge_hits": 1}}
+        why = "run 3: dojo_sc_mech: azil's azil_followers_max is set in a run without its kill"
+        for runs, want in (((odd,), "no data"), ((hit, hit, odd), "no data"), ((hit, hit, both), "fail")):
+            got = judged(a=set_a(replace=dict(enumerate(runs, 3 - len(runs)))))["G7"]
+            with self.subTest(runs=runs):
+                self.assertEqual(got.verdict, want, got.detail)
+                self.assertIn(why, got.detail)
+
     def test_a_line_without_the_count_of_followers_seen_alive_passes_nothing(self):
         """PM, 2026-12-25: the observer doesn't write it yet. Until it does no pass of C5 stands, a fail does, and no
         other bar asks for it."""
