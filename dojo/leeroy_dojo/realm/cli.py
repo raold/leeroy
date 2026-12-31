@@ -99,12 +99,14 @@ def add_parser(sub) -> None:
     patrol.add_argument("--only", action="append", choices=PATROL_CASES, help="run only these cases")
     patrol.add_argument("--go-on", metavar="REASON", help="go on after a crash or another stop for a person: what was "
                         "found; the report prints it")
-    from .brc_rounds import NAMES as ROUNDS
+    from .brc_rounds import NAMES as ROUNDS, PLANS as ROUND_PLANS
     rounds = cmds.add_parser("brc-rounds", help="the registered rounds on a new Blackrock Caverns build, before its "
                              "sets: which seeds, and when each ends, is one table in the code",
                              epilog="One call starts one world. Whatever took it down, going on needs --resume and "
                              "--reason. Ctrl+C stops the world and writes the report.")
-    rounds.add_argument("--only", action="append", choices=ROUNDS, help="play only these rounds now")
+    rounds.add_argument("--plan", choices=tuple(ROUND_PLANS), help="which table of rounds a new start plays; --resume "
+                        "takes it from the folder")
+    rounds.add_argument("--only", action="append", choices=ROUNDS, help="play only these rounds of the plan now")
     folder = rounds.add_mutually_exclusive_group()
     folder.add_argument("--resume", type=Path, help="go on with the rounds in this directory; needs --reason")
     rounds.add_argument("--reason", help="why this call goes on, or why it plays seeds again that the same build has "
@@ -460,14 +462,15 @@ def run(args: argparse.Namespace) -> int:
         elif command == "brc-rounds":
             from . import brc_diag, brc_rounds
             if args.report:
-                if args.only or args.reason:
-                    raise LayoutError("--report reads the whole folder again: it takes no --only and no --reason")
+                if args.only or args.reason or args.plan:
+                    raise LayoutError("--report reads the whole folder again: it takes no --only, no --reason and no "
+                                      "--plan")
                 report = brc_rounds.reread(args.report)
             else:
-                report = brc_rounds.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                        reason=args.reason)
+                report = brc_rounds.run(layout, plan=args.plan, only=tuple(args.only) if args.only else None,
+                                        resume=args.resume, reason=args.reason)
             print(brc_rounds.text(report), end="")
-            asked = set(args.only or brc_rounds.NAMES) & set(report["left"])
+            asked = set(args.only or report["left"]) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
         elif command == "brc-live":
             from . import brc_live
