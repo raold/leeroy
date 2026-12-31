@@ -74,10 +74,13 @@ class Boot:
     errors: tuple[str, ...]  # its error and warning lines
 
 
+VERDICTS = ("pass", "fail", "no data", "report")
+
+
 @dataclass
 class Gate:
     name: str
-    verdict: str  # pass, fail, no data, report; partial: every gate of a --seeds run (sets.py), never judged
+    verdict: str  # one of VERDICTS; partial: every gate of a --seeds run (sets.py), never judged
     detail: str
 
 
