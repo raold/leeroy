@@ -1,11 +1,11 @@
 {
-  "about": "Corla with four bots and one character without a bot's AI (Blackrock Caverns seeds 61 to 65 and 71, PM 2026-12-30). On normal she has two beams, and a bot takes a post only where it is no tank: with a person in the group three bots share them instead of four. The character leads the group, is the bots' master, follows the tank and does nothing else: it holds no post and deals no damage. `rest` is every other spawn of the dungeon but Rom'ogg's pools, because the lab hides whatever is not listed; its 0 stands for what scripts summon, which has no spawn id.",
+  "about": "Corla with four bots and one character without a bot's AI (Blackrock Caverns seeds 61 to 65 and 71, PM 2026-12-30). On normal she has two beams, and a bot takes a post only where it is no tank: with a person in the group three bots share them instead of four. The character leads the group, is the bots' master, follows the tank and does nothing else: it holds no post and deals no damage. The lab hides what joins a map after its staging and isn't listed, and what stands within 41 yards of the region's centre. So the centre is an empty corner, the listed spawns bring in every grid that the party walks through before the staging, and 0 stands for what a script summons, which has no spawn id (the lab waits 12 s for a spawn 0 before it starts). Its line `staged ... 0 hidden` shows that nobody is missing.",
   "schema": 1,
   "geometry": {
     "map": 645,
     "dungeon": "brc-corla",
     "heroic": false,
-    "region": { "center": [209.9, 1133.0, 205.6], "radius": 1.0 },
+    "region": { "center": [450.0, 1150.0, 200.0], "radius": 1.0 },
     "hide": "region",
     "objective": 39679,
     "objectiveName": "Corla, Herald of Twilight"
@@ -14,23 +14,7 @@
     "native": {
       "packs": {
         "corla": [5400009],
-        "rest": [
-          0, 5400000, 5400001, 5400002, 5400003, 5400004, 5400005, 5400006, 5400007, 5400008, 5400010, 5400011,
-          5400012, 5400013, 5400014, 5400015, 5400016, 5400017, 5400018, 5400019, 5400020, 5400021, 5400022, 5400023,
-          5400024, 5400025, 5400026, 5400027, 5400028, 5400029, 5400030, 5400031, 5400032, 5400033, 5400034, 5400035,
-          5400036, 5400037, 5400038, 5400075, 5400076, 5400077, 5400078, 5400079, 5400080, 5400081, 5400082, 5400083,
-          5400084, 5400085, 5400086, 5400087, 5400088, 5400089, 5400090, 5400091, 5400092, 5400093, 5400094, 5400095,
-          5400096, 5400097, 5400098, 5400099, 5400100, 5400101, 5400102, 5400103, 5400104, 5400105, 5400106, 5400107,
-          5400108, 5400109, 5400110, 5400111, 5400112, 5400113, 5400114, 5400115, 5400116, 5400117, 5400118, 5400119,
-          5400120, 5400121, 5400122, 5400123, 5400124, 5400125, 5400126, 5400127, 5400128, 5400129, 5400130, 5400131,
-          5400132, 5400133, 5400134, 5400135, 5400136, 5400137, 5400138, 5400139, 5400140, 5400141, 5400142, 5400143,
-          5400144, 5400145, 5400146, 5400147, 5400148, 5400149, 5400150, 5400151, 5400152, 5400153, 5400154, 5400155,
-          5400156, 5400157, 5400158, 5400159, 5400160, 5400161, 5400162, 5400163, 5400164, 5400165, 5400166, 5400167,
-          5400168, 5400169, 5400170, 5400171, 5400172, 5400173, 5400174, 5400175, 5400176, 5400177, 5400178, 5400179,
-          5400180, 5400181, 5400182, 5400183, 5400184, 5400185, 5400186, 5400187, 5400188, 5400189, 5400190, 5400191,
-          5400192, 5400193, 5400194, 5400195, 5400196, 5400197, 5400198, 5400199, 5400200, 5400201, 5400202, 5400203,
-          5400204, 5400205, 5400206, 5400207, 5400208, 5400209, 5400210
-        ]
+        "summoned": [0]
       }
     }
   },
