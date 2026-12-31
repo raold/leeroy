@@ -91,7 +91,7 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 OPENED = re.compile(r"\[DC\] steep pass map=645 polys=(\d+) opened")
 NOT_OPENED = re.compile(r"\[DC\] steep pass map=645(?:: | expected=)")  # its four ways to fail
 REBUILT = re.compile(r"path rebuilt -> Karsh Steelbender\b.*\bcomplete=(true|false)")
-NOT_WALKED = re.compile(r"\bdojo_brc_follow .*\bresult=(teleported|late|died)(?!\S)")
+NOT_WALKED = re.compile(r"brc_follow .*\bresult=(teleported|late|died)(?!\S)")
 FOLLOW_STATUS = re.compile(r"dojo brcfollow: state=(\w+) failure=(\w+)")
 
 END = dict(pull="count1", boss="boss", result=("kill", "wipe", "reset", "lost", "unknown"), ms="count",
@@ -440,10 +440,12 @@ def _pull_lines(lines, tag: str, boss: str, pull: int) -> list[dict]:
 
 
 def _of_his_pulls(lines, boss: str) -> list[str]:
-    """The lines that tell of a fight with him, whether or not they can be read. A full run names no boss."""
+    """The lines that tell of a fight with him, whether or not they can be read, glued to other text too.
+
+    A full run names no boss."""
     if not boss:
         return []
-    his = re.compile(rf"\bdojo_brc_\w+ .*\bboss={boss}(?!\S)|\b(?:{'|'.join(OWN_LINES[boss])}) ")
+    his = re.compile(rf"brc_\w+ .*\bboss={boss}(?!\S)|(?:{'|'.join(OWN_LINES[boss])}) ")
     return [line for line in lines if his.search(line)]
 
 
@@ -614,7 +616,7 @@ def _fights(lines) -> list[dict]:
         if "dojo_brc_end" in line:
             lost |= pull is None
             try:
-                [end] = _ends([line], "corla")
+                [end] = _ends([line], "corla") or [None]  # none where its name is glued to other text
             except gates.Malformed:
                 end = None
             ends[pull] = None if pull in ends else end
@@ -867,7 +869,7 @@ def _walked(lines: list[str]) -> tuple[bool | None, str]:
     ended = [f for f in read if f["result"] != "walking"]
     failed = next((f for f in ended if f["result"] != "pass"), None)
     if failed is None and (words := next((m.group(1) for line in lines if (m := NOT_WALKED.search(line))), None)):
-        return False, f"{words}; {garbled}"
+        return False, f"{words}; {garbled or 'a line glued to other text'}"
     if garbled and failed is None:
         return None, garbled
     if not ended:
