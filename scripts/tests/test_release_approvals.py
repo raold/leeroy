@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import release_records as records
 from release_records import sha
@@ -178,6 +179,14 @@ class FileTest(ApprovalCase):
         self.evidence.unlink()
         with self.assertRaises(self.approvals.Refused):
             files.unchanged()
+
+    def test_a_record_that_another_program_holds_open_refuses(self):
+        path = self.root / "guard-void.json"
+        path.write_text("{}", encoding="utf-8")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")):
+            with self.assertRaises(self.approvals.Refused) as caught:
+                self.approvals.Files().record(path)
+        self.assertRegex(caught.exception.reasons[0], r"guard-void.json: it can't be read whole \(PermissionError")
 
     def test_a_record_that_is_there_and_can_t_be_read_whole_refuses_with_its_name(self):
         """Of a key that is there twice the last one would win, also over `"ok": false` (M2)."""
