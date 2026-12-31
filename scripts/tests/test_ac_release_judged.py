@@ -187,7 +187,7 @@ class GoTest(ReleaseCase):
         self.assertEqual((self.out / "errors-before.log").read_text(), "an old error\n")
         for words in ("Still to do by hand: the mind's own release", "way back: ", "the client's patches stay"):
             self.assertIn(words, said)
-        self.assertEqual(said.count("the client's patches: all three are the noted ones"), 3)
+        self.assertEqual(said.count("the client's patches: all three are the noted ones"), 4)
 
     def test_check_changes_nothing(self):
         self.run_("check")
@@ -282,6 +282,42 @@ class BackTest(ReleaseCase):
     def test_a_gate_that_shuts_before_the_stop_leaves_the_servers_up(self):
         self.shut = ["owner: the account is logged in"]
         self.run_(refuses="stop: gate: owner: the account is logged in")
+        self.untouched(restarted=False)
+
+    def test_everything_that_the_release_rests_on_is_asked_once_more_right_before_the_stop(self):
+        """An hour of rehearsals and dumps lies between the first question and the stop (PM, 2026-12-31)."""
+        def refuses():
+            raise self.refused_(["the guard held an attempt of the sets"])
+
+        def another(**changed):
+            return lambda: types.SimpleNamespace(**{**vars(self.yes), **changed})
+        bots = {"finding bots-inside R1 to R4 passed": "bots"}
+        differs = "stop: the signed lines allow something else than at the start"
+        for then, words in ((refuses, "stop: the guard held an attempt of the sets"),
+                            (another(judged_rest=True), differs), (another(used=bots), differs)):
+            with self.subTest(words=words):
+                self.setUp()
+                asked = []
+
+                def check(*args):
+                    asked.append(self.machine.actions())
+                    return self.yes if len(asked) == 1 else then()
+                self.patch(self.judged.native, "check_report", check)
+                self.run_(refuses=words)
+                self.assertEqual(asked, [[], ["backup pre-brc"]])
+                self.untouched(restarted=False)
+                self.doCleanups()
+
+    def test_whoever_went_into_a_dungeon_meanwhile_is_waited_for(self):
+        asked = []
+
+        def check(*args):
+            asked.append(self.machine.clock)
+            self.machine.inside = [["533", "10"]] * (len(asked) == 2)
+            return self.yes
+        self.patch(self.judged.native, "check_report", check)
+        self.run_(refuses="stop: inside after 15 minutes: 10 on map 533")
+        self.assertEqual(len(asked), 2)
         self.untouched(restarted=False)
 
     def test_nobody_may_stand_in_a_dungeon(self):
