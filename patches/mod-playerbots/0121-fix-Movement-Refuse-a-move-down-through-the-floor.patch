@@ -103,7 +103,7 @@ index e9e48812..4c808c5b 100644
  
  #endif
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 187b2bf9..6ca3f755 100644
+index 333d6e4f..2999c10a 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -209,6 +209,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
@@ -117,7 +117,7 @@ index 187b2bf9..6ca3f755 100644
  
      bool generatePath = !bot->IsFlying() && !bot->isSwimming();
      bool disableMoveSplinePath =
-@@ -1849,6 +1853,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1850,6 +1854,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  

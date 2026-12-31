@@ -339,6 +339,20 @@ void TheWayBackUpStaysOpen()
     check(lines.empty(), "nothing to say");
 }
 
+// The look 8yd lower finds the terrain. For whoever lies down there that is no way down, and it is far shorter than the
+// one back up. The spot has a floor, so that ground is not its floor: only a height within 0.5yd of it skipped that look.
+void WhoeverLiesOnTheTerrainGoesBackUpToTheFloor()
+{
+    spot = Floor(191.4f);
+    spot.startOnMesh = false;
+    check(Ends(193.4f, -489.1f) == 191.4f, "asked for 2yd above the floor");
+    check(Ends(192.0f, -489.1f) == 191.4f, "asked for 0.6yd above the floor");
+    check(Ends(190.8f, -489.1f) == 191.4f, "asked for 0.6yd below the floor");
+    check(Ends(191.95f, -489.1f) == 191.4f, "asked for the mesh's height, which lies a little off the floor");
+    check(Ends(193.4f, -489.1f, true) == 191.4f, "asked for 2yd above it, with normal_only");
+    check(lines.empty(), "nothing to say");
+}
+
 void WaterIsNoMissingFloor()
 {
     // Throne of the Tides: a spot in the water, its ground far below. The straight line is the true way.
@@ -399,6 +413,7 @@ int main()
              &ABotUnderTheFloorIsSentNoDeeper,
              &AWayOnTheMeshIsNeverRefused,
              &TheWayBackUpStaysOpen,
+             &WhoeverLiesOnTheTerrainGoesBackUpToTheFloor,
              &WaterIsNoMissingFloor,
              &TheOtherHeightsPassTheSameTest,
              &ARefusalIsSaidOnceAMinute,
