@@ -3594,7 +3594,8 @@ three (PM, 2026-12-30), and which seeds, which overlay and what each is read for
 is one table in `brc_live.py`: `corla-human` (seeds 61 to 65, `dungeon-gate-lab`),
 `like-live` (66 to 68) and `clash` (69 and 70, both `like-live`). They come after
 the sets: the runner refuses until a run of `realm sets` on the same build has
-played every seed of A and B. The report
+played every seed of A and B. It runs from the sets' checkout and holds the world's
+rows from its first boot on, as they do. The report
 (`live-report.txt` and `.json` in `<data>/runs/<stamp>-brc-live-<reading>-<id>`)
 gives a reading's answer and never a gate's. Its first line names the bosses it was
 read at and those nobody met, its second the sets' runs on this build with their

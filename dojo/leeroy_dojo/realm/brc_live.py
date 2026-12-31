@@ -32,7 +32,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import brc, brc_diag, gates, gear, ids, mysql, offline, presence, provision, raids, rest, sets, trace, world
+from . import basis, brc, brc_diag, gates, gear, ids, mysql, offline, presence, provision, rest, sets, trace, world
 from .conf import LIKE_LIVE, LIVE_KEYS
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -489,12 +489,12 @@ def check(layout, reading: Reading) -> sets.Checked:
         filled = read_conf(path)
         if any(filled.get(key) != identity[marker] for key, marker in FILLED.items()):
             raise LayoutError(f"{CONF} doesn't name the synthetic guild's own human and guild; provision again")
-    source = raids.provenance(layout)
+    source, rows = basis.read(layout)
     after_sets(layout, source)
     if gaps := sets.missing_rows(layout, ids.by_source(paths, layers=layers)):
         raise LayoutError("the dojo world lacks rows of the BRC --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
-    return sets.Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), sets._cap(layout))
+    return sets.Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), sets._cap(layout), rows)
 
 
 def _verdict(folder: Path) -> str:
@@ -835,7 +835,8 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
         out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-brc-live-{name}-{uuid.uuid4().hex[:8]}"
         out.mkdir(parents=True)
         state = dict(kind=KIND, format=1, reading=name, source=checked.source, sql=checked.sql, overlay=reading.overlay,
-                     live=live, low_mana=low, sessions=[], runs=[], faults=[], inflight=None, resumed=[], guests=[])
+                     rows=checked.rows, live=live, low_mana=low, sessions=[], runs=[], faults=[], inflight=None,
+                     resumed=[], guests=[])
     state["sets"] = after_sets(layout, checked.source)
     sets._save(out, state)
     log(_sets_text(state["sets"]))
@@ -1007,7 +1008,8 @@ def write(out) -> dict:
     tries, left = _tries(reading, out, state), _left(reading, out, state)
     report = dict(kind=KIND, format=1, notice=NOTICE, reading=reading.name, about=reading.about, dungeon=DUNGEON,
                   out=str(out),
-                  source=state["source"], overlay=state["overlay"], live=state["live"], low_mana=state["low_mana"],
+                  source=state["source"], rows=state["rows"], overlay=state["overlay"], live=state["live"],
+                  low_mana=state["low_mana"],
                   sets=state["sets"], tries=tries, left=left,
                   answer=_answer(reading, tries, left),
                   bosses=bosses(reading, tries) if reading.overlay == LIKE_LIVE else None,

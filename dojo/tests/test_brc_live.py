@@ -641,7 +641,7 @@ Base = type("Base", (unittest.TestCase,), {name: member for name, member in vars
 class SessionTest(Base):
     def setUp(self):
         super().setUp()
-        self.lab = Lab(self)
+        self.lab, self.source = Lab(self), dict(revisions=dict(source="abc"))
         self.dead = []  # commands sent while the world was down
         self.clock.on_sleep = lambda: (self.lab.tick(), self.realm.tick())
         plans, self.realm.command = self.realm.command, lambda text: (
@@ -669,13 +669,13 @@ class SessionTest(Base):
                                                                 encoding="utf-8")
 
     def sets_ran(self, *without, source=None, name="20231114_000000-brc-sets-0001", **state):
-        """A run of the sets, by default whole and of this build."""
+        """A run of the sets, by default whole and of this build: of its commits, whatever else has changed."""
         runs = [dict(set=spec.name, seed=seed,
                      plan=f"{spec.name}{seed}") for spec in sets.BRC.specs for seed in spec.seeds()]
         folder = self.root / "data/runs" / name
         folder.mkdir(exist_ok=True)
         (folder / "state.json").write_text(json.dumps(dict(dict(
-            kind="dojo-brc-sets", source=source or self.source, sessions=[],
+            kind="dojo-brc-sets", source=source or dict(self.source, rows_sha256="other"), sessions=[],
             runs=[r for r in runs if (r["set"], r["seed"]) not in without]), **state)), encoding="utf-8")
         return folder
 
@@ -728,7 +728,7 @@ class SessionTest(Base):
         shutil.rmtree(self.sets_ran())
         self.refused("sets")
         for name, how in (("a seed of B is left", dict(without=[("B", 27)])),
-                          ("another build's", dict(source=dict(source="old"))),
+                          ("another build's", dict(source=dict(revisions=dict(source="old")))),
                           ("another tool's", dict(kind="dojo-brc-stim"))):
             with self.subTest(name):
                 self.sets_ran(*how.pop("without", ()), **how)
@@ -1048,7 +1048,7 @@ class SessionTest(Base):
     def test_no_seed_is_played_twice_on_a_build(self):
         first = self.play()
         self.refused(Path(first["out"]).name)
-        self.source = dict(source="another")
+        self.source = dict(revisions=dict(source="another"))
         self.sets_ran()
         self.assertEqual(len(self.play()["tries"]), 5)
 
@@ -1061,9 +1061,22 @@ class SessionTest(Base):
                 self.refused("changed since", "like-live", resume=out, reason="x")
         with patch.object(brc_live.ids, "fingerprints", return_value=dict(other="rows")):
             self.refused("changed since", "like-live", resume=out, reason="x")
-        self.source = dict(source="another")
+        with patch.dict(self.rows, creature="9"):
+            self.refused("changed since", "like-live", resume=out, reason="x")
+        self.source = dict(revisions=dict(source="another"))
         self.sets_ran()
         self.refused("changed since", "like-live", resume=out, reason="x")
+
+    def test_the_report_has_each_table_s_checksum_and_no_world_starts_on_other_rows(self):
+        """As with the sets and the diagnosis since #827."""
+        report = self.play()
+        self.assertEqual((report["rows"], report["source"]["rows_sha256"]), (self.rows, sets.basis.digest(self.rows)))
+        shutil.rmtree(self.mine()[0])
+        starts = self.starts
+        changed = lambda _: self.rows.update(creature="9")  # by a person, after the checks
+        report = brc_live.run(self.layout, "corla-human", log=changed)
+        self.assertIn("rows of the dojo world changed since the run began: creature", report["error"])
+        self.assertEqual((self.starts, report["left"]), (starts, [61, 62, 63, 64, 65]))
 
     # Like live
 
