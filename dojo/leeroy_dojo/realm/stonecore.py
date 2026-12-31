@@ -628,9 +628,6 @@ class _Parsed:
                         raise Malformed(f"dojo_sc_mech: {boss}'s {name} is na in a run that killed it")
                     if boss not in self.done and not na:
                         raise Malformed(f"dojo_sc_mech: {boss}'s {name} is set in a run without its kill")
-                for name in KILL_LATER.get(boss, ()):
-                    if boss not in self.done and mech[name] is not None:
-                        raise Malformed(f"dojo_sc_mech: {boss}'s {name} is set in a run without its kill")
         if (mech["fol_engaged"] == 0) != (mech["fol_deaths"] is None) or \
                 (mech["fol_deaths"] is None) != (mech["fol_wipe"] is None):
             raise Malformed("dojo_sc_mech: fol_deaths and fol_wipe are na exactly when no follower was engaged")
@@ -650,6 +647,10 @@ class _Parsed:
                 disagree = "dojo_sc_mech: walls_closed_ms does not match the door lines"
             elif (mech["walls_open_after_ms"] <= WALLS_OPEN_MS) != opened:
                 disagree = "dojo_sc_mech: walls_open_after_ms does not match the door lines"
+        if not disagree and "encounter" not in self.bad:
+            disagree = next((f"dojo_sc_mech: {boss}'s {name} is set in a run without its kill"
+                             for boss, names in KILL_LATER.items() for name in names
+                             if boss not in self.done and mech[name] is not None), "")
         if disagree:
             self.suspect = mech
             raise Malformed(disagree)

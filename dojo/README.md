@@ -1651,6 +1651,11 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   (an opening stretch of 15.4 s can read 0 to 14900). A hitch of the server of a second or more also reads `taken`,
   with nobody in the beam. It has no
   `boss=` field, for the same reason as the chain window's lines below.
+- `dojo_brc_roar` (2026-12-30, before any build with it), one for each Terrifying Roar (76028) of Beauty's, as it goes
+  off: `ms` from her engage, by the clock of her `dojo_brc_state` lines, and `tank` and `heal`, whether her fear was on
+  that member then (`na` when it is dead or not there). A roar that nobody was feared by has its line too. The fear
+  lasts 4 s, less when it is dispelled, which the line doesn't tell. It has no `boss=` field, as the line above, but
+  it is written in her pull alone, so the judge takes it as a sign that the run got to her.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as
@@ -1722,7 +1727,13 @@ without the dungeon's content: each `--sql-out` file of the table's slugs (`blac
 them first); Throne of the Tides and the Temple of the Jade Serpent refuse the same with theirs. The Temple also
 refuses without its spell layer (`jade-serpent-spells.sql`, every `spell_dbc` row of it in the dojo world; its other
 DBC tables' positional rows are passed over) and when its creatures file holds other than the 10 Bottom volley triggers
-(npc 56542 on map 960) that Mari's stand counts on. It restores or
+(npc 56542 on map 960) that Mari's stand counts on. Each dungeon's table also names the spells its judge or observer
+counts as hits (`Dungeon.hits`): one that does no damage of its own in the dojo world refuses the run, since a bar that
+counts it would read no hits and pass, and so does a table that names none (`()` says that nothing is counted). It is
+read from those files, their `UPDATE`s applied, laid over the world's own `Spell.dbc` (`<assets>/dbc/`) as the core lays
+them: a column a row leaves out keeps the original's value. A `Spell.dbc` that is missing or not a whole 3.3.5a one
+refuses the run too, and so does a spell read from it that has a row of the core's own in the world's `spell_dbc`. The
+report's `hits` names the file each spell was read from. It restores or
 prepares the synthetic checkpoint
 (the whole characters schema, so a run that died between restart-prep and restart leaves nothing behind), boots the
 world and runs each stimulus through the native `dojo brc start <stimulus> <token> [boss | instance]`, polling

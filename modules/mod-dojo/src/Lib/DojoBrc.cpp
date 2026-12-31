@@ -452,6 +452,13 @@ std::string FormatUnbeamed(UnbeamedLine const& line)
            " ended=" + Ends[static_cast<std::size_t>(line.ended)];
 }
 
+std::string FormatRoar(RoarLine const& line)
+{
+    auto const flag = [](std::optional<bool> const& feared) { return feared ? Bit(*feared) : std::string("na"); };
+    return "dojo_brc_roar instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " ms=" + std::to_string(line.ms) + " tank=" + flag(line.tank) + " heal=" + flag(line.healer);
+}
+
 std::string FormatTrash(TrashLine const& line)
 {
     static constexpr std::array<char const*, 4> Reasons = { "fighting", "call_for_help", "hit", "unknown" };
@@ -988,6 +995,20 @@ void Run::MemberAura(uint32_t spell, Role role, uint32_t stacks)
         his.veilMax[RoleSlot(role)] = std::max(his.veilMax[RoleSlot(role)], stacks);
         ++his.shadowMelee;
     }
+}
+
+std::vector<std::string> Run::Roared(std::vector<RoarMember> const& members, uint64_t nowMs)
+{
+    if (closed || !Open(Boss::Beauty))
+        return {};
+    RoarLine line{ instance, pullsSeen[static_cast<std::size_t>(Boss::Beauty)], PullMs(Boss::Beauty, nowMs), {}, {} };
+    for (RoarMember const& member : members)
+        if (member.alive && member.role != Role::Dps)
+        {
+            std::optional<bool>& feared = member.role == Role::Tank ? line.tank : line.healer;
+            feared = feared.value_or(false) || member.feared;
+        }
+    return { FormatRoar(line) };
 }
 
 void Run::ShadowStruck(uint64_t attacker, uint64_t shadow, Role role, uint64_t nowMs)

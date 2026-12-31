@@ -446,6 +446,7 @@ GUARD_KILLS = ("no_kill", "no_breath")  # A10: no_killer is no I16 retry
 HIT_GROUPS = (("hydrolance", (106267, 106105, 106104)), ("wash_away", (106334,)), ("jade_fire", (107110,)),
               ("wither_will", (106736,)), ("sha_melee", (0,)))
 CORRUPTED_WATERS = 115167
+NOTHINGNESS = 106228  # on the mechanics line (nothingness_hits) and in S5's own line, so no hit line may name it
 HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
 HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
 # The lines that tell how far a run got, and the fields that say so (gates.torn).

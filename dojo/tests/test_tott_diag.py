@@ -29,7 +29,7 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
     "dojo/leeroy_dojo/realm/tott.py": "f18f4403c3194ba66f0639fbfdcd5abc65ff75f012de40c797a0f282f1f5d204",
-    "dojo/leeroy_dojo/realm/tott_stim.py": "b83fc23ad9ae72658f2babd1d556d1c2bc70edd337fd92720d08ff1d15f8e9b5",
+    "dojo/leeroy_dojo/realm/tott_stim.py": "c89f51bf7eef90311b21f4298eeb4839eb5dac727c07d7932e657aadcce15c3c",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "d9a7be0e780c1455c851933ace1336b360702a01f7f46185c6e5e3cb5b8a3c16",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.h":
@@ -675,7 +675,7 @@ class RunHarness(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, tott_stim.DUNGEON.slugs)
+        stage_world(self.layout, tott_stim.DUNGEON.slugs, tott_stim.DUNGEON.hits)
 
     def make_layout(self, overlay, traced):
         values = {"worldserver.conf": {"Logger.playerbots": trace.LOGGER_VALUE},

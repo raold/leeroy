@@ -148,6 +148,7 @@ class BlackrockTest(TraceCase):
            "dojo_brc_stage": ("karsh", "dojo_brc_stage instance=7 from=brc-karsh"),
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
+           "dojo_brc_roar": ("beauty", "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0"),
            "dojo_brc_obsidius": ("obsidius", "dojo_brc_obsidius instance=7 pull=1 twitchy_t=0")}
     # The lines of Rom'ogg's pulls that don't name him.
     FIRST = ("dojo_brc_chain instance=7 pull=1 chain=2 up_ms=30500 end_ms=39000 killed=1 end=death anchor=aura",
@@ -479,8 +480,8 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             "by_role case clock end end_cause ended ending engine evade event floor_band hazard intro island "
             "kick mode move name path plan raz reason result role spot state step unit variant why",
         "a yes or no":
-            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half held hostile in_danger "
-            "in_reach killed live los on past post range rooted sel shield spirit summon",
+            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half heal held hostile in_danger "
+            "in_reach killed live los on past post range rooted sel shield spirit summon tank",
         "a time":
             "after after_ms at at_ms back_ms blow_ms channel_end_ms died_ms end_ms first_d_ms first_h_ms first_t_ms "
             "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms s since_shield_ms "
@@ -731,7 +732,8 @@ class TornTest(EarlyRuns, unittest.TestCase):
                    "dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch", "vp_catch_noisland",
                    "vp_relocate", "vp_save")},
                **{name: why for name, why in VortexPinnacleTest.QUIET.items() if why == STIMULUS}},
-        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_xp": XP, "dojo_tjs_stim": STIMULUS,
+        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
+                "dojo_tjs_xp": XP + ", once a story was told",
                 **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
                                  "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
                                  "tjs_spawns_missing"), STOPPED)}}
@@ -952,7 +954,7 @@ class TempleTest(TraceCase):
     QUIET = {"dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
              "dojo_tjs_mech": "one line of counts, which the bars on late bosses read themselves",
              "dojo_tjs_hit": "a mob by its entry: EntryTest puts each boss's in",
-             "dojo_tjs_xp": "at the end of every run, wherever that was; only G10 reads it",
+             "dojo_tjs_xp": "at the end of every run that told a story, wherever that was; only G10 reads it",
              **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
                               "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
                               "tjs_spawns_missing"), STOPPED)}

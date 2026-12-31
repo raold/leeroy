@@ -369,6 +369,17 @@ class StonecoreIntroTest(unittest.TestCase):
         self.assertRegex(got.detail, "run 1: (Slabhide's intro never moved|dojo_sc_intro)")
         self.assertIn(why, got.detail)
 
+    def test_a_later_line_beside_a_whole_early_one_is_read_too(self):
+        """Third review of #857, R1: in front of it or behind it, with a space between."""
+        early = self.early()
+        for name, line in {x.split()[0]: x for x in early["log"]}.items():
+            for later in ("dojo_sc_fight boss=ozruk pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00",
+                          "dojo_sc_loot boss=azil items=55812,55819 credit=5", sc_runs.hit(80800),
+                          "dojo_sc_door entry=204381 guid=5403003 pull=1 state=closed ms=4000"):
+                for both in (f"{later} {line}", f"{line} {later}"):
+                    with self.subTest(early=name, line=both):
+                        self.unread({**early, "log": [both if x == line else x for x in early["log"]]})
+
     def test_one_run_that_ended_before_it_is_left_out_by_name(self):
         for killed in (True, False):
             for more in ((), ("dojo_sc_gold entry=43430 summon=0 copper=5000 items=", "dojo_sc_m1 entry=42696 ms=300")):
@@ -545,6 +556,15 @@ class EarlyCase:
         self.assertIn(f"run 1: {self.PREFIX}_encounter: ", got["G4"].detail)
         self.assertIn(why, got["G4"].detail)
 
+    def test_a_later_line_beside_a_whole_early_one_is_read_too(self):
+        """Third review of #857, R1: in front of it or behind it, with a space between."""
+        lines = {line.split()[0]: (early, line) for early in self.clean() for line in early["log"]}
+        for name, (early, line) in lines.items():
+            for later in self.LATER_LINES:
+                for both in (f"{later} {line}", f"{line} {later}"):
+                    with self.subTest(early=name, line=both):
+                        self.unread({**early, "log": [both if x == line else x for x in early["log"]]})
+
     def test_the_record_has_to_be_there_whole_and_to_name_no_boss(self):
         early = self.clean()[0]
         rec = early["record"]
@@ -640,6 +660,8 @@ class ThroneEarlyTest(EarlyCase, unittest.TestCase):
              "ott_trash instance=7 event=join entry=40577 spawn=5401133 ms=61000",
              "dojo_tott_trash instance=7 event=x entry=40577 spawn=5401133 ms=61000",
              "dojo_tott_trash instance=7 event=join entry=40577", "x hp=9tott_progress from=0 to=1", "dojo_")
+    LATER_LINES = ("dojo_tott_hall instance=7 pull=1 alive=0 dead=10 absent=0 living=",
+                   "dojo_tott_fight boss=ghursha pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00", "tott_sentry dead=1")
     # The four recorded set runs that ended in Naz'jar's gauntlet (sets of 2026-12-22 and 12-23): their timelines, the
     # mobs of their pulls and their samples of door 1. Their build's mech line lacked the counts added since.
     RECORDED = (((134, 298), (39616, 40577), 410), ((79, 429), (39616, 40577), 563),
@@ -696,7 +718,14 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
              *(death(killer=x) for x in BOSSES),
              # Such a line can be read in full when it is a whole one, and only then (PM, 2026-12-30).
              "x hp=9dojo_brc_flat spell=76478 amount=750", "c_flat spell=76478 amount=750", "x hp=9" + death(),
-             death().replace("taken5=", "taken="), "dojo_")
+             death().replace("taken5=", "taken="), "dojo_",
+             # Beauty's roar line (#860) is written in her open pull alone.
+             "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0",
+             "dojo_brc_roar instance=7 pull=0 ms=36012 tank=na heal=na", "dojo_brc_roar instance=7 pull=1",
+             "dojo_brc_roar", "x hp=9dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0")
+    LATER_LINES = ("dojo_brc_chain instance=7 pull=1 chain=2 up_ms=30500 end_ms=39000 killed=1 end=death anchor=aura",
+                   "dojo_brc_skull_hit instance=7 pull=1 cast=2 player=1001 role=t yd=3.46 rooted=1 plan=go "
+                   "raw_dmg=60000", "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0")
 
     def gates(self, runs):
         return brc_runs.gates(set_82=runs)
