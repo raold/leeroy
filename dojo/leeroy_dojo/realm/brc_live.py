@@ -5,26 +5,31 @@ Which seeds, which realm and what each is read for was registered before any dat
                   groups from her later start. Three losses or more: the release waits
     like-live     seeds 66-68, `like-live`: three full runs with live's own rest settings and mod-leeroy on. Read for
                   mana and rest alone; the character in them is a bot, so they say nothing about mod-leeroy's rules
-    clash         seeds 69 and 70, `like-live`: two full runs with that character as mod-leeroy's owner and the four bots
-                  in its guild. Read for whether its rules and the dungeon's own get in each other's way, and nothing else
+    clash         seeds 69 and 70, `like-live`: two full runs with that character as mod-leeroy's owner and the four
+                  bots in its guild. Read for whether its rules and the dungeon's own get in each other's way alone
 
 A reading is no gate. Its folder is `<data>/runs/<stamp>-brc-live-<reading>-<id>`, whose kind is neither the sets', a
 stimulus's nor the rounds'. One call plays one reading, since each has a realm of its own, and no seed runs twice on a
-build. A seed that the machine's guard held runs again.
+build: also a try that was cut off has spent its seed once its group was in the dungeon, and the report shows it. A seed
+that the machine's guard held runs again. All three come after a finished run of the sets on the same build.
 
-The runs with a person are dungeon-clear's lab's (`dojo/lab`). It keeps a group for the next run and does not look at the
-seed as it does, so the lab is stopped after every try, and a try in the instance of an older one says nothing."""
+An answer holds for what was read alone. The report's first line names the bosses that were read and those that nobody
+met; a run without a readable boss pull says nothing, and one that says nothing leaves the answer to the PM.
+
+The runs with a person are dungeon-clear's lab's (`dojo/lab`). It keeps a group for the next run and does not look at
+the seed as it does, so the lab is stopped after every try, and a try in the instance of an older one says nothing."""
 
 from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import time
 import uuid
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import brc, brc_diag, gates, gear, ids, mysql, offline, presence, provision, raids, rest, sets, trace, world
@@ -38,8 +43,11 @@ DUNGEON = "Blackrock Caverns"
 LAB = Path(__file__).resolve().parents[2] / "lab"
 GUILD = "Dojo Acceptance"
 CONF = "modules/mod_leeroy.conf"
+FILLED = {"Leeroy.HumanGuid": "fixture-owner", "Leeroy.GuildId": "fixture-guild"}
 POLL_S, PROOF_WAIT_S, STOP_WAIT_S = 5, 60, 60
-LOGIN_TRIES = 5
+MINUTE_S = 60  # what one hazards_minute line sums up
+BOTS = brc_diag.PARTY - 1
+LOGIN_TRIES, LOGIN_WAIT_S = 5, 5
 
 
 @dataclass(frozen=True)
@@ -57,8 +65,8 @@ READINGS = {r.name: r for r in (
     Reading("corla-human", "dungeon-gate-lab", (61, 62, 63, 64, 65),
             "Corla with four bots and one character without a bot's AI", "brc/corla-human", 1500),
     Reading("like-live", LIKE_LIVE, (66, 67, 68),
-            "Full runs with live's settings, read for mana and rest alone: they say nothing about mod-leeroy, whose rules "
-            "act in its owner's group only"),
+            "Full runs with live's settings, read for mana and rest alone: they say nothing about mod-leeroy, whose "
+            "rules act in its owner's group only"),
     Reading("clash", LIKE_LIVE, (69, 70),
             "Full runs with mod-leeroy's owner in the group, read for clashes alone", "brc/full-human", 3300, True))}
 
@@ -72,8 +80,8 @@ EMPTY = "empty: no proof that mod-leeroy's rules were on for all four bots"
 CAME_TO = dict(kill="won", wipe="lost", reset="lost", lost="lost")
 
 # Registered before the first run (PM, 2026-12-30). mod-leeroy adds its strategy to each bot of its owner's group: one
-# line a bot is the proof that its rules were on. In a boss's pull each of ACTS is a place to read: a rule gave way, came
-# back or did something of its own; and a minute in which its danger zones moved somebody or cut a cast (MOVED).
+# line a bot is the proof that its rules were on. In a boss's pull each of ACTS is a place to read: a rule gave way,
+# came back or did something of its own; and a minute in which its danger zones moved somebody or cut a cast (MOVED).
 PROOF = re.compile(r"\bhazard_avoid_on guid=(\d+)(?!\S)")
 ACTS = re.compile(r"\b(hazard_avoid_off|hazard_avoid_readded|hazard_exit_yield|group_rez_\w+|level_follow_\w+)\b"
                   r"(?:.*?\bguid=(\d+))?")
@@ -82,30 +90,145 @@ RULES = re.compile(r"\b(brc_\w+) (?:.*? )?instance=(\d+)(?!\S)")  # the dungeon'
 PROVISIONED = re.compile(r"\bTESTRUN \S+ provisioned (\S+) \(")
 ATTACHED = re.compile(r"\bLAB \S+ puppet (\S+) attached\b")
 STAGED = re.compile(r"\bLAB \S+ staged .*\b(\d+) hidden\b")
+STARTED = re.compile(r"\bLAB \S+ start ")
+REQUEUED = re.compile(r"\bLAB \S+ re-queued\b")
 QUEUED = re.compile(r"Lab batch (\S+): 1 run\(s\) of 1 scenario")
+# What the lab says in a fresh world until its driver is in it (DcTestDriver.cpp): these three pass by themselves. The
+# one about a driver that can't be made ends with the same words and stays, so the whole answer has to match. The dash
+# between the words arrives garbled.
+LOGGING_IN = re.compile(r"(?:created the test driver character '[^']+' \S+ it is logging in|test driver '[^']+' "
+                        r"(?:is logging in|was just created and is still being written to the database)) \S+ "
+                        r"retry in a few seconds")
+MINUTE, COUNTS = re.compile(r"\bhazards_minute\b"), re.compile(r"\bdojo_brc_mech\b")
+TOLD = re.compile(r"\bdojo_brc_(state|end|death)\b")  # what the pulls are read from
+STAGE = "brc-corla"  # Corla's later start, by dungeon-clear's token
+ZEALOTS = 2  # that kneel in her room on normal
 
 
 # Reading a run's lines
 
 
-def corla(lines, server=()) -> dict:
+@dataclass
+class Pull:
+    """A boss pull by its own lines. `torn`: why a line of it can't be read."""
+    boss: str
+    number: int
+    states: list = field(default_factory=list)
+    ends: list = field(default_factory=list)
+    deaths: list = field(default_factory=list)
+    torn: list = field(default_factory=list)
+
+    def add(self, kind: str, line: str) -> None:
+        try:
+            read = (brc_diag.states([line], self.boss, self.number) if kind == "state" else
+                    [end for end in brc_diag._ends([line],
+                                                   self.boss) if end["pull"] == self.number] if kind == "end" else
+                    list(filter(None, [brc_diag.first_death([line], self.boss, self.number)])))
+        except gates.Malformed as error:  # its message names fields alone
+            read, why = [], str(error)
+        else:
+            why = f"dojo_brc_{kind}: no boss or pull"
+        if not read:
+            self.torn.append(why)
+        dict(state=self.states, end=self.ends, death=self.deaths)[kind].extend(read or [None])
+
+    @property
+    def end(self) -> dict | None:
+        """How it ended, where one line tells and can be read."""
+        return self.ends[0] if len(self.ends) == 1 else None
+
+    @property
+    def readings(self) -> list[dict]:
+        return [s for s in self.states if s]
+
+
+def pulls(lines) -> list[Pull]:
+    """The boss pulls that a run's lines tell of, each line read by itself. One without a boss or a number that can be
+    read belongs to the pull it stands in, else to the next one, and after the last to that one."""
+    found, now, waiting = {}, None, []
+    for line in lines:
+        if not (m := TOLD.search(line)):
+            continue
+        boss, number = re.search(r"\bboss=(\w+)(?!\S)", line), re.search(r"\bpull=([1-9]\d*)(?!\S)", line)
+        key = (boss[1], int(number[1])) if boss and number and boss[1] in brc.BOSSES else now
+        waiting.append((m[1], line))
+        if key is None:
+            continue
+        for told in waiting:
+            found.setdefault(key, Pull(*key)).add(*told)
+        now, waiting = None if m[1] == "end" else key, []
+    if waiting and not found:
+        raise gates.Malformed(f"dojo_brc_{waiting[0][0]}: no boss or pull")
+    for told in waiting:
+        [*found.values()][-1].add(*told)
+    return [*found.values()]
+
+
+def corla(lines, server) -> dict:
     """How a try at Corla ended by her first pull's end line, and what became of her zealots. `came_to` is None where
-    nobody can tell."""
+    nobody can tell, and for a win that a person has to `look` at first, as the diagnosis asks one; a loss needs none
+    (PM, 2026-12-31). A loss with one of the diagnosis' named mobs in the pull is "disturbed" by its own function; where
+    nobody can tell whether one was (`doubt`), it stays a loss. `server` holds the lines of the run's whole span."""
     first = brc_diag._fights(lines)[0]
-    pull = first if first["pull"] == 1 else dict(result=None, ms=None)
+    ended = first if first["pull"] == 1 else dict(result=None, ms=None)
     try:
-        counts = brc_diag._counters(lines, "dojo_brc_mech", ("zealots_evolved", "zealot_unbeamed_s_max"), "corla", 1)
+        counts = brc_diag._counters(lines, "dojo_brc_mech", ("zealots_evolved", "zealot_unbeamed_s_max", "beam_plans"),
+                                    "corla", 1)
     except gates.Malformed:
         counts = {}
-    return dict(came_to=CAME_TO.get(pull["result"]), result=pull["result"], ms=pull["ms"], look=[], named=[], doubt=None,
-                evolved=counts.get("zealots_evolved"), unbeamed_s=counts.get("zealot_unbeamed_s_max"))
+    found = dict(came_to=CAME_TO.get(ended["result"]), result=ended["result"], ms=ended["ms"], look=[], named=[],
+                 doubt=None,
+                 evolved=counts.get("zealots_evolved"), unbeamed_s=counts.get("zealot_unbeamed_s_max"))
+    if found["came_to"] is None:
+        return found
+    pull = next(p for p in pulls(lines) if (p.boss, p.number) == ("corla", 1))
+    trash, wrong = brc_diag.trash_lines(server, lines, "corla", 1)
+    try:
+        deaths = brc_diag._pull_lines(lines, "dojo_brc_death", "corla", 1)
+    except gates.Malformed:
+        deaths = []
+    found["named"], found["doubt"] = brc_diag.disturbance(brc_diag.NAMED[STAGE], trash, wrong, pull.readings, deaths)
+    if found["came_to"] == "lost":
+        found["came_to"] = "disturbed" if found["named"] else "lost"
+        return found
+    if {f.get("from") for line in lines for f in _fields(line, "dojo_brc_stage")} != {STAGE}:
+        found["look"].append("no stage line of her later start")
+    alive = pull.end["alive"] if pull.end else None
+    if not alive:
+        found["look"].append("nobody read who was alive" if alive is None else "nobody was left alive")
+    times = [0, *(s["ms"] for s in pull.readings), ended["ms"]]
+    if (gap := max(b - a for a, b in zip(times, times[1:]))) > brc_diag.GAP_MS:
+        found["look"].append(f"no state line for {gap / 1000:.0f} s of the pull")
+    if pull.torn:
+        found["look"].append(f"an unreadable line ({pull.torn[0]})")
+    seen = [f.get("zealots", "none") for line in lines for f in _fields(line, "dojo_brc_state") if f.get("pull") == "1"]
+    if (most := max((0 if told == "none" else told.count(";") + 1 for told in seen), default=0)) < ZEALOTS:
+        found["look"].append(f"no line shows more than {most} of her {ZEALOTS} zealots")
+    if counts.get("beam_plans") is None:
+        found["look"].append("no count of the bots' plans for her beams")
+    else:
+        found["look"] += brc_diag.missing_mechanics(lines, "corla", dict(ended, pull=1))
+    if found["look"]:
+        found["came_to"] = None
+    return found
 
 
-def corla_answer(results, disturbed=0) -> str | None:
-    """What the tries say of the release, or None while the open and the missing ones could still change it."""
+def _fields(line: str, tag: str) -> list[dict]:
+    try:
+        return gates.raw([line], tag)
+    except gates.Malformed:
+        return []
+
+
+def corla_answer(results, disturbed: int = 0) -> str | None:
+    """What the tries say of the release, or None while the open and the missing ones could still change it. `disturbed`
+    counts the tries with a named mob in her pull, won or lost: a loss among them counts neither way, and two of them
+    are the PM's, as in the diagnosis."""
     lost = results.count("lost")
-    left = len(READINGS["corla-human"].seeds) - lost - results.count("won")
-    return WAITS if lost >= LOSSES else GOES_ON if lost + left < LOSSES else None
+    left = len(READINGS["corla-human"].seeds) - sum(came_to is not None for came_to in results)
+    if lost >= LOSSES:
+        return WAITS
+    return TO_PM if disturbed >= brc_diag.MAX_DISTURBED else GOES_ON if lost + left < LOSSES else None
 
 
 def _healer(reading: dict) -> float | None:
@@ -113,22 +236,38 @@ def _healer(reading: dict) -> float | None:
 
 
 def mana(lines, low: int) -> list[dict]:
-    """The healer's mana in each boss pull with an end line: as it began and the lowest before the first death. `short`:
-    a loss before whose first death it had fallen below `low` %; None where no line tells."""
-    found = []
-    for boss in brc.BOSSES:
-        for end in brc_diag._ends(lines, boss):
-            died = brc_diag.first_death(lines, boss, end["pull"])
-            until = end["ms"] if died is None or died["ms"] is None else died["ms"]
-            told = [(s["at"], left) for s in brc_diag.states(lines, boss, end["pull"])
-                    if s["ms"] <= until and (left := _healer(s)) is not None]
-            engage = next((left for at, left in told if at == "engage"), None)
-            lowest = min((left for _, left in told), default=None)
-            lost = CAME_TO.get(end["result"]) == "lost"
-            short = lost and (None if lowest is None else lowest < low)
-            found.append(dict(boss=boss, pull=end["pull"], result=end["result"], ms=end["ms"], engage=engage, lowest=lowest,
-                              short=short, unread=None))
-    return found
+    """The healer's mana in each boss pull, as it began and the lowest before the first death. `short`: a loss before
+    whose first death it had fallen below `low` %, which one line shows whatever else is lost. None, with why in
+    `unread`, where nobody can tell: a line of the pull can't be read, nobody knows how it ended or when the first of
+    them died, or no line in the diagnosis' 15 s before that shows the mana. A pull reads by its own lines alone."""
+    return [_mana(pull, low) for pull in pulls(lines)]
+
+
+def _mana(pull: Pull, low: int) -> dict:
+    result, ms = (pull.end["result"], pull.end["ms"]) if pull.end else (None, None)
+    if pull.deaths:
+        until = pull.deaths[0] and pull.deaths[0]["ms"]
+    else:
+        until = None if result == "wipe" else ms  # nobody died before the end, but a wipe has a first death
+    told = [(s["ms"], s["at"], left) for s in pull.readings
+            if (until is None or s["ms"] <= until) and (left := _healer(s)) is not None]
+    engage = next((left for _, at, left in told if at == "engage"), None)
+    lowest = min((left for _, _, left in told), default=None)
+    short, unread = False, None
+    if CAME_TO.get(result) != "won":
+        if CAME_TO.get(result) is None:
+            unread = "no end line tells how it ended"
+        elif until is None:
+            unread = "no line tells when the first of them died"
+        elif lowest is not None and lowest < low:
+            short = True
+        elif pull.torn:
+            unread = f"an unreadable line ({pull.torn[0]})"
+        elif not told or until - told[-1][0] > brc_diag.GAP_MS:
+            unread = "no line shows the healer's mana shortly before " + ("the first death" if pull.deaths
+                                                                          else "the end")
+    return dict(boss=pull.boss, pull=pull.number, result=result, ms=ms, engage=engage, lowest=lowest,
+                short=None if unread else short, unread=unread)
 
 
 def _step(marks, column: int, at: int) -> int:
@@ -136,40 +275,96 @@ def _step(marks, column: int, at: int) -> int:
     return next((n for n, mark in enumerate(marks) if mark[column] > at), len(marks))
 
 
+def _when(marks, step: int) -> tuple[float, float]:
+    """The seconds between which a line of that step was written, a second wider each way: the polls are rounded."""
+    return (marks[step - 1][0] - 1 if step else 0), (marks[step][0] + 1 if step < len(marks) else math.inf)
+
+
 def clashes(server: bytes, bots: bytes, marks, instance: int, members: set[int], span=(0, None)) -> dict:
-    """What a run's logs hold of mod-leeroy's rules: the bots without a line of proof, and each place in a boss's pull
-    where they acted. Neither log has times, so `marks` holds both logs' sizes at each poll ([seconds, Server.log,
-    Playerbots.log]), and `beside` counts the dungeon's own rules within a poll of it. `span` is the run's own part of
-    Server.log: the next group is often the same characters, and one run's proof is none for another."""
+    """What a run's logs hold of mod-leeroy's rules: the bots without a line of proof; each boss pull, with the bots
+    whose last word before it was not that their rules were on (`off`: such a pull is no reading); and each place where
+    they acted in a pull. Neither log has times, so `marks` holds both logs' sizes at each poll ([seconds, Server.log,
+    Playerbots.log]). mod-leeroy writes its minute line after the minute that it sums up, so one belongs to every pull
+    that may have been open in the 60 s before it (PM, 2026-12-31), and `outside` says that it may also cover time
+    outside the pull. `beside` counts the dungeon's own rules: of that whole minute, or within a poll of any other line.
+    `span` is the run's own part of Server.log: the next group is often the same characters, and one run's proof is none
+    for another."""
     rules, at = [], 0
     for line in bots.splitlines(keepends=True):
         text = line.decode("utf-8", errors="replace")
         if (m := RULES.search(text)) and int(m.group(2)) == instance:
             rules.append((_step(marks, 2, at), m.group(1)))
         at += len(line)
-    on, found, pull, at = set(), [], None, span[0]
+    on, last, fought, now, acts, minutes, at = set(), set(), {}, None, [], [], span[0]
     for line in server[slice(*span)].splitlines(keepends=True):
         text, step = line.decode("utf-8", errors="replace"), _step(marks, 1, at)
         at += len(line)
         if m := PROOF.search(text):
             on.add(int(m.group(1)))
+            last.add(int(m.group(1)))
         elif m := re.search(rf"\bdojo_brc_(state|end|beam) instance={instance} pull=(\d+)(?: boss=(\w+))?", text):
             if m.group(1) == "beam":
                 rules.append((step, "dojo_brc_beam"))
-            else:
-                pull = (m.group(3), int(m.group(2))) if m.group(1) == "state" else None
-        elif pull and ((m := ACTS.search(text)) or "hazards_minute" in text and MOVED.search(text)):
-            found.append(dict(boss=pull[0], pull=pull[1], step=step, line=m.group(1) if m else "hazards_minute", outside=False,
-                              guid=int(m.group(2)) if m and m.group(2) else None, text=text.strip()))
-    for one in found:
-        step = one.pop("step")
-        one["beside"] = dict(Counter(name for n, name in rules if abs(n - step) <= 1))
-    return dict(unproven=sorted(members - on), pulls=[], found=found)
+                continue
+            key = (m.group(3), int(m.group(2)))
+            if m.group(1) == "state" and key not in fought and m.group(3) in brc.BOSSES:
+                if now:
+                    fought[now].update(end=step)  # its end line is lost
+                fought[key] = dict(boss=key[0], pull=key[1], off=sorted(members - last), begin=step, end=None)
+            now = key if m.group(1) == "state" and key in fought else None
+            if m.group(1) == "end" and key in fought:
+                fought[key]["end"] = step
+        elif m := ACTS.search(text):
+            guid = int(m.group(2)) if m.group(2) else None
+            if m.group(1) == "hazard_avoid_off":
+                last.discard(guid)
+            elif m.group(1) == "hazard_avoid_readded":
+                last.add(guid)
+            if now:
+                acts.append((step, dict(boss=now[0], pull=now[1], line=m.group(1), guid=guid, outside=False,
+                                        text=text.strip())))
+        elif "hazards_minute" in text and MOVED.search(text):
+            minutes.append((step, text.strip()))
+    found = []
+    for step, one in acts:
+        found.append(dict(one, beside=dict(Counter(name for n, name in rules if abs(n - step) <= 1))))
+    for step, text in minutes:
+        since, until = _when(marks, step)
+        since -= MINUTE_S
+        beside = dict(Counter(name for n, name in rules if _when(marks, n)[0] < until and _when(marks, n)[1] > since))
+        for pull in fought.values():
+            begin, end = _when(marks, pull["begin"]), (math.inf,
+                                                       math.inf) if pull["end"] is None else _when(marks, pull["end"])
+            if begin[0] < until and end[1] > since:
+                found.append(dict(boss=pull["boss"], pull=pull["pull"], line="hazards_minute", guid=None,
+                                  outside=not (begin[1] <= since and end[0] >= until), text=text, beside=beside))
+    return dict(unproven=sorted(members - on),
+                pulls=[{k: p[k] for k in ("boss", "pull", "off")} for p in fought.values()],
+                found=found)
 
 
 def bosses(reading: Reading, tries: list[dict]) -> dict:
     """The bosses the tries read, those they met without a reading and those nobody met."""
-    return dict(read=[], unread=[], never=[])
+    def reads(t, pull):
+        return t["proven"] and not pull["off"] if reading.owner else pull["short"] is not None
+    met = {boss: [reads(t, p) for t in tries for p in t["pulls"] if p["boss"] == boss] for boss in brc.BOSSES}
+    return dict(read=[b for b in met if any(met[b])], unread=[b for b in met if met[b] and not any(met[b])],
+                never=[b for b in met if not met[b]])
+
+
+def lab_log(lines) -> dict:
+    """What dungeon-clear's log says of a lab run: who was made for it, who leads it without a bot's AI, how many
+    creatures the lab hid, and how it lost a first party, after which it plays the run again with a second one."""
+    def first(pattern):
+        return next((m.group(1) for line in lines if (m := pattern.search(line))), None)
+    hidden, lost = first(STAGED), next((n for n, line in enumerate(lines) if REQUEUED.search(line)), None)
+    names = [m.group(1) for line in lines if (m := PROVISIONED.search(line))]
+    again = "more than one party was made for it" if len(names) > brc_diag.PARTY else None
+    if lost is not None:
+        ran = any(STARTED.search(line) for line in lines[:lost])
+        again = (("its first party went away in the run" if ran else "its first party never stood in the dungeon")
+                 + ", and a second one played it")
+    return dict(names=names, hidden=None if hidden is None else int(hidden), attached=first(ATTACHED), again=again)
 
 
 # The checks before the first boot
@@ -197,7 +392,8 @@ def table(layout, reading: Reading) -> sets.Sets:
         return replace(sets.BRC, overlay=reading.overlay)
     live = settings(layout)
     try:
-        asked = dict(restManaPct=int(live["DungeonClear.RestManaPct"]), restHealthPct=int(live["DungeonClear.RestHealthPct"]),
+        asked = dict(restManaPct=int(live["DungeonClear.RestManaPct"]),
+                     restHealthPct=int(live["DungeonClear.RestHealthPct"]),
                      smartRest=live["DungeonClear.SmartRest"].lower() in sets.SWITCH_ON)
     except ValueError:
         raise LayoutError("the realm's rest settings are no numbers; provision it again") from None
@@ -209,13 +405,15 @@ def check(layout, reading: Reading) -> sets.Checked:
     if redirected := [name for name in os.environ if name in sets.LEDGERS or name.startswith("DC_LAB")]:
         raise LayoutError(f"{', '.join(redirected)} would send dungeon-clear's records elsewhere; unset it")
     if (overlay := getattr(layout, "rules_overlay", None)) != reading.overlay:
-        raise LayoutError(f"{reading.name} runs under the {reading.overlay} overlay; the layout names {overlay or 'none'}")
+        raise LayoutError(f"{reading.name} runs under the {reading.overlay} overlay; the layout names "
+                          f"{overlay or 'none'}")
     if why := trace.refusal(layout):
         raise LayoutError(why)
     path = layout.configs / CONF
     on = (read_conf(path) if path.is_file() else {}).get("Leeroy.Enable", "1").lower() in sets.SWITCH_ON
     if on != (reading.overlay == LIKE_LIVE):
-        raise LayoutError(f"{CONF} leaves mod-leeroy {'on' if on else 'off'}, and {reading.overlay} doesn't; provision again")
+        raise LayoutError(f"{CONF} leaves mod-leeroy {'on' if on
+                                                      else 'off'}, and {reading.overlay} doesn't; provision again")
     if world.running(layout):
         raise world.WorldError("the readings require a stopped dedicated dojo realm")
     if missing := [slug for slug in sets.BRC.slugs if not sets.sql_path(layout, slug).is_file()]:
@@ -227,18 +425,41 @@ def check(layout, reading: Reading) -> sets.Checked:
         raise LayoutError(str(error)) from None
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    if on:
+        identity = provision.fixture_identity(layout)
+        provision.refuse_live_identity(layout, identity)
+        filled = read_conf(path)
+        if any(filled.get(key) != identity[marker] for key, marker in FILLED.items()):
+            raise LayoutError(f"{CONF} doesn't name the synthetic guild's own human and guild; provision again")
     source = raids.provenance(layout)
+    _refuse_early(layout, source)
     if gaps := sets.missing_rows(layout, ids.by_source(paths, layers=layers)):
         raise LayoutError("the dojo world lacks rows of the BRC --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
     return sets.Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), sets._cap(layout))
 
 
+def _refuse_early(layout, source) -> None:
+    """The readings come after the sets (PM, 2026-12-31): a run of theirs on this build in which every seed of A and B
+    was played and none of those is void. Whether it passed is not asked here."""
+    asked = {(spec.name, seed) for spec in sets.BRC.specs if spec.name in ("A", "B") for seed in spec.seeds()}
+    for folder in sorted((Path(layout.data) / "runs").glob("*-brc-sets-*")):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, sets.VoidsUnread):  # shows no finished run
+            state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+            held = sets.voids(folder)
+            if (state["kind"] == "dojo-brc-sets" and sets._same_build(state["source"], source)
+                    and asked <= {(r["set"], r["seed"]) for r in state["runs"] if r["plan"] not in held}):
+                return
+    raise LayoutError("the readings come after the sets, and no run of them on this build has played every seed of A "
+                      "and B")
+
+
 def guids(layout, names) -> dict[str, int]:
     """The characters' numbers by name (SELECT only, on the dojo's own schema)."""
     client = mysql.Client(layout, layout.server.root_cnf)
     listed = ", ".join(mysql.sql_literal(name) for name in names)
-    return {name: int(guid) for name, guid in client.query(f"SELECT name, guid FROM characters WHERE name IN ({listed});",
+    return {name: int(guid) for name,
+            guid in client.query(f"SELECT name, guid FROM characters WHERE name IN ({listed});",
                                                            layout.schemas["characters"])}
 
 
@@ -246,7 +467,8 @@ def _refuse_played(layout, reading: Reading, source) -> None:
     for folder in sorted((Path(layout.data) / "runs").glob("*-brc-live-*")):
         try:
             state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
-            played = state["reading"] == reading.name and sets._same_build(state["source"], source) and state["runs"]
+            played = (state["reading"] == reading.name and sets._same_build(state["source"], source)
+                      and (state["runs"] or state["inflight"]))
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise LayoutError(f"{folder.name} can't be read ({type(error).__name__}), so nobody knows which seeds this "
                               "build has played") from error
@@ -255,7 +477,34 @@ def _refuse_played(layout, reading: Reading, source) -> None:
                               "--reason")
 
 
-def _resumed(out: Path, reading: Reading, checked: sets.Checked, live: dict, low: int | None, reason: str | None) -> dict:
+def _in_dungeon(entry: dict) -> bool:
+    """Only a try whose group was in the dungeon has spent its seed."""
+    return bool(entry.get("run") or entry.get("person"))
+
+
+def _tries_of(state: dict) -> list[dict]:
+    """The runs, and the one that the last call ended under: its seed is spent too, and the report shows it."""
+    cut = state["inflight"]
+    return [*state["runs"], *([dict(cut, cut=cut.get("cut") or True)] if cut and _in_dungeon(cut) else [])]
+
+
+def _from_logs(layout, reading: Reading, out: Path, entry: dict) -> None:
+    """What a killed runner had no time to write of its last try: whether the group got into the dungeon."""
+    lines = sets._lines(out / entry["session"] / "DungeonClear.log")
+    if reading.scenario is None:
+        run, _ = sets.plan_events([out / entry["session"] / "DungeonClear.log"], entry["plan"])
+        if run:
+            entry["run"] = run
+        return
+    begin = next((n for n, line in enumerate(lines) if f"LAB BATCH {entry['plan']} queued" in line), len(lines))
+    told = lab_log(lines[begin:])
+    if told["attached"]:
+        entry.update(person=told["attached"], names=told["names"], hidden=told["hidden"], again=told["again"])
+        entry["guids"] = entry.get("guids") or guids(layout, told["names"])
+
+
+def _resumed(layout, out: Path, reading: Reading, checked: sets.Checked, live: dict, low: int | None,
+             reason: str | None) -> dict:
     try:
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -268,9 +517,10 @@ def _resumed(out: Path, reading: Reading, checked: sets.Checked, live: dict, low
         raise LayoutError("a reading goes on only with --reason \"...\": why the last call ended, in a person's words")
     if sets._unexplained(out, state):
         sets._explain(out, state, reason)
-    if cut := state["inflight"]:  # only a try whose group was in the dungeon has spent its seed
-        spent = cut.get("run") or cut.get("person")
-        state["runs" if spent else "faults"].append(dict(cut, cut=True))
+    sets._recover_logs(layout, out, state)  # before the next world writes over them
+    if cut := state["inflight"]:
+        _from_logs(layout, reading, out, cut)
+        state["runs" if _in_dungeon(cut) else "faults"].append(dict(cut, cut=cut.get("cut") or True))
         state["inflight"] = None
     state["resumed"].append(dict(at=time.strftime("%Y-%m-%d %H:%M"), reason=reason))
     return state
@@ -310,7 +560,8 @@ class Player:
     finds it there by its plan, which is the lab's batch in a run with a person."""
 
     def __init__(self, layout, reading: Reading, out: Path, state: dict, sessions: sets.Sessions, log):
-        self.layout, self.reading, self.out, self.state, self.sessions, self.log = layout, reading, out, state, sessions, log
+        self.layout, self.reading, self.out, self.state = layout, reading, out, state
+        self.sessions, self.log = sessions, log
 
     def save(self) -> None:
         sets._save(self.out, self.state)
@@ -357,26 +608,47 @@ class Player:
             sets._drain(self.layout, entry["plan"])
         return entry
 
-    def lab(self, seed: int) -> dict:
-        logs = {name: Path(self.layout.logs) / f"{name}.log" for name in ("DungeonClear", "Server", "Playerbots")}
-        begun, dc_from, server_from = time.monotonic(), _size(logs["DungeonClear"]), _size(logs["Server"])
-        reply = self.ask(f".dc lab run {self.reading.scenario} seed={seed}")
+    def queue(self, seed: int) -> str:
+        """The lab's batch for the seed. In a fresh world the first command only logs the lab's driver in."""
+        for left in reversed(range(LOGIN_TRIES)):
+            reply = self.ask(f".dc lab run {self.reading.scenario} seed={seed}")
+            if left == 0 or LOGGING_IN.fullmatch(reply) is None:
+                break
+            time.sleep(LOGIN_WAIT_S)
         if (queued := QUEUED.search(reply)) is None:
             raise world.WorldError(f"{self.reading.name} seed {seed}: the lab started nothing: {reply}")
-        entry = self.start(seed, queued.group(1), names=[], person=None, hidden=None, marks=[], manual=False,
+        return queued.group(1)
+
+    def lab(self, seed: int) -> dict:
+        logs = {name: Path(self.layout.logs) / f"{name}.log" for name in ("DungeonClear", "Server", "Playerbots")}
+        dc_from, server_from = _size(logs["DungeonClear"]), _size(logs["Server"])
+        batch, begun = self.queue(seed), time.monotonic()
+        entry = self.start(seed, batch, names=[], person=None, hidden=None, again=None, marks=[], manual=False,
                            span=[server_from, None])  # the run's own part of Server.log
         self.log(f"{self.reading.name} seed {seed}: batch {entry['plan']}")
+
+        def poll():
+            time.sleep(POLL_S)
+            entry["marks"].append([round(time.monotonic() - begun), _size(logs["Server"]), _size(logs["Playerbots"])])
+            entry["gone"] = not world.running(self.layout)
+
+        def until(told, seconds):
+            """Polls until a line of the server's from now on, or of the run's, matches."""
+            begin = _size(logs["Server"]) if told is MINUTE else server_from
+            for _ in range(seconds // POLL_S):
+                if entry["gone"] or any(told.search(line) for line in _tail(logs["Server"], begin)):
+                    break
+                poll()
+
         with contextlib.ExitStack() as after:
             while True:
-                time.sleep(POLL_S)
-                entry["marks"].append([round(time.monotonic() - begun), _size(logs["Server"]), _size(logs["Playerbots"])])
-                entry["gone"], entry["record"] = not world.running(self.layout), self.record(entry["plan"])
-                dc = _tail(logs["DungeonClear"], dc_from)
-                entry["names"] = [m.group(1) for line in dc if (m := PROVISIONED.search(line))]
-                entry["hidden"] = next((int(m.group(1)) for line in dc if (m := STAGED.search(line))), None)
-                attached = next((m.group(1) for line in dc if (m := ATTACHED.search(line))), None)
-                if attached and entry["person"] is None:
-                    entry["person"], entry["guids"] = attached, guids(self.layout, entry["names"])
+                poll()
+                entry["record"] = self.record(entry["plan"])
+                told = lab_log(_tail(logs["DungeonClear"], dc_from))
+                entry.update({name: told[name] for name in ("names", "hidden", "again")})
+                if told["attached"] and entry["person"] is None:
+                    entry["person"] = told["attached"]  # from here on the seed is spent
+                    entry["guids"] = guids(self.layout, entry["names"])
                     if self.reading.owner and not entry["gone"]:
                         after.enter_context(self.owned(entry))
                 self.save()
@@ -388,6 +660,8 @@ class Player:
                 if "unowned_at" in entry and time.monotonic() >= entry["unowned_at"] and not self.proven(entry, logs):
                     entry["manual"] = True  # an hour of it would say nothing
                     break
+            if self.reading.owner and self.proven(entry, logs):
+                until(MINUTE, MINUTE_S + POLL_S)  # the line of the run's last minute comes up to a minute later
             if not entry["gone"]:
                 self.log(self.ask(".dc lab stop"))
                 for _ in range(STOP_WAIT_S // POLL_S if entry["record"] is None else 0):
@@ -395,8 +669,12 @@ class Player:
                         entry["record"] = record
                         break
                     time.sleep(POLL_S)
+                if not self.reading.owner:  # the observer counts up her fight as the last member leaves the instance
+                    until(COUNTS, STOP_WAIT_S)
+            if not entry["gone"]:
                 entry["gear"], entry["gear_fault"] = self.dressed(entry)
                 entry["span"][1] = _size(logs["Server"])
+                entry["marks"].append([round(time.monotonic() - begun), entry["span"][1], _size(logs["Playerbots"])])
         entry.pop("unowned_at", None)
         self.done(entry)
         return entry
@@ -420,7 +698,7 @@ class Player:
     def proven(self, entry: dict, logs: dict) -> bool:
         told = {int(m.group(1)) for line in _tail(logs["Server"], entry["span"][0])
                 if (m := PROOF.search(line))}
-        return self.members(entry) <= told
+        return _all_told(self.members(entry), told)
 
     @staticmethod
     def members(entry: dict) -> set[int]:
@@ -431,13 +709,20 @@ class Player:
         """The person as mod-leeroy's owner and the four bots in the synthetic guild, for this try alone. The dojo's own
         config gets back what it held, byte for byte."""
         path = self.layout.configs / CONF
+        if (owner := entry["guids"].get(entry["person"])) is None:
+            raise world.WorldError("the database has no number for the character without a bot's AI")
+        try:
+            provision.refuse_live_identity(self.layout, {"fixture-owner": str(owner),
+                                                         "fixture-guild": read_conf(path)["Leeroy.GuildId"]})
+        except LayoutError as error:
+            raise LayoutError(f"the lab's character can't be mod-leeroy's owner here: {error}") from None
         before, bots = path.read_bytes(), [name for name in entry["names"] if name != entry["person"]]
         self.state["guests"] = bots
         self.save()
         try:
             for name in bots:
                 self.ask(f'guild invite {name} "{GUILD}"')
-            offline._set(self.layout, CONF, {"Leeroy.HumanGuid": str(entry["guids"][entry["person"]])})
+            offline._set(self.layout, CONF, {"Leeroy.HumanGuid": str(owner)})
             self.ask(".reload config")
             entry["unowned_at"] = time.monotonic() + PROOF_WAIT_S
             yield
@@ -457,7 +742,8 @@ class Player:
 
 def _left(reading: Reading, out: Path, state: dict) -> list[int]:
     held = sets.voids(out)
-    return [seed for seed in reading.seeds if seed not in {r["seed"] for r in state["runs"] if r["plan"] not in held}]
+    return [seed for seed in reading.seeds
+            if seed not in {r["seed"] for r in _tries_of(state) if r["plan"] not in held}]
 
 
 def run(layout, name: str, resume=None, reason: str | None = None, log=print) -> dict:
@@ -467,7 +753,7 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
     low = low_mana(layout) if live else None
     if resume:
         out = Path(resume)
-        state = _resumed(out, reading, checked, live, low, reason)
+        state = _resumed(layout, out, reading, checked, live, low, reason)
     else:
         if reason:
             raise LayoutError("--reason says why a reading goes on, and this one begins")
@@ -499,11 +785,15 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
                 entry = player.play(seed)
                 if entry["gone"] or not world.running(layout):
                     sessions.by_itself(dict(where(), when=f"under {name} seed {seed}", plan=entry["plan"]), True)
-                elif why := presence.owner_offline(layout, log, label=LABEL):
+                elif why := (_disturbed(reading, out, state, (entry["session"], Path(layout.logs)))
+                             or presence.owner_offline(layout, log, label=LABEL)):
                     ended["paused"] = why
                     break
-        except (world.WorldError, sets.VoidsUnread, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
+        except (world.WorldError, sets.VoidsUnread, RaError, OSError, ValueError, LayoutError,
+                mysql.MysqlError) as error:
             ended["error"] = world.ra_error_text(error)
+            if state["inflight"]:
+                state["inflight"]["cut"] = ended["error"]
         finally:
             try:
                 if sessions.up and not world.running(layout):
@@ -520,51 +810,110 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
 # The report
 
 
-def _try(reading: Reading, out: Path, state: dict, entry: dict, older: set) -> dict:
-    folder, record = out / entry["session"], entry.get("record") or {}
+def _all_told(members: set[int], told: set[int]) -> bool:
+    """Whether each of the four bots has its line. A bot without a number has none."""
+    return len(members) == BOTS and members <= told
+
+
+def _instance(reading: Reading, entry: dict, folder: Path, server: list[str]) -> int | None:
+    """The run's instance by its record. Without one, a plan's is in dungeon-clear's log, and a lab run's is the one
+    that the observer's lines in its span name, if it is one alone: the lab's log never names it."""
+    found = (entry.get("record") or {}).get("instance" if reading.scenario else "instanceId")
+    if found is not None:
+        return found
+    if reading.scenario is None:
+        return brc_diag.running_instance(sets._lines(folder / "DungeonClear.log"), entry.get("run") or "")
+    named = {int(m.group(1)) for line in server if (m := re.search(r"\bdojo_brc_\w+ instance=(\d+)(?!\S)", line))}
+    return named.pop() if len(named) == 1 else None
+
+
+def _try(reading: Reading, folder: Path, state: dict, entry: dict, older: set) -> dict:
+    record, cut, span = entry.get("record") or {}, entry.get("cut"), entry.get("span", (0, None))
+    server, bots = ((folder / log).read_bytes() if (folder / log).is_file() else b""
+                    for log in ("Server.log", "Playerbots.log"))
+    lines = server[slice(*span)].decode("utf-8", errors="replace").splitlines()
     found = dict(seed=entry["seed"], plan=entry["plan"], session=entry["session"], gear=entry.get("gear"), came_to=None,
-                 instance=record.get("instance" if reading.scenario else "instanceId"), end=record.get("end", record.get("result")))
-    why = ["the server went down or hung under it"] * bool(entry.get("gone")) + ["cut off"] * bool(entry.get("cut"))
+                 instance=_instance(reading, entry, folder, lines), end=record.get("end", record.get("result")))
+    why = ["the server went down or hung under it"] * bool(entry.get("gone"))
+    why += [f"cut off: {cut}" if isinstance(cut, str) else "cut off"] * bool(cut)
     if reading.scenario:
         why += ["no character without a bot's AI was in the group"] * (entry.get("person") is None)
-        why += [f"the lab hid {entry['hidden']} creatures"] * bool(entry.get("hidden"))
+        why += [entry["again"]] if entry.get("again") else []
+        why += ["no line says whether the lab hid anybody"] * (entry.get("hidden") is None)
+        why += [f"the lab hid {entry['hidden']} creature(s)"] * bool(entry.get("hidden"))
         why += list(filter(None, [entry.get("gear_fault")]))
         why += ["it was in an older try's instance"] * ((entry["session"], found["instance"]) in older)
-        older.add((entry["session"], found["instance"]))
+        older.update([(entry["session"], found["instance"])] * (found["instance"] is not None))
     why += ["stopped at the runner's own limit"] * bool(entry.get("manual"))
     why += ["it left no record"] * (not record and not why)
-    server, bots = ((folder / log).read_bytes() if (folder / log).is_file() else b"" for log in ("Server.log", "Playerbots.log"))
-    span = entry.get("span", (0, None))
-    lines = brc_diag.own_lines(server[slice(*span)].decode("utf-8", errors="replace").splitlines(), found["instance"])
+    mine = brc_diag.own_lines(lines, found["instance"])
     try:
         if reading.owner:
-            found.update(clashes(server, bots, entry.get("marks", []), found["instance"] or 0, Player.members(entry), span))
-            found["proven"] = bool(entry.get("guids")) and not found["unproven"]
+            members = Player.members(entry)
+            found.update(clashes(server, bots, entry.get("marks", []), found["instance"] or 0, members, span))
+            found["told"] = len(members) - len(found["unproven"])
+            found["proven"] = _all_told(members, members - set(found["unproven"]))
+            nothing = found["proven"] and all(pull["off"] for pull in found["pulls"])
         elif reading.scenario:
-            read = corla(lines)
-            why += ["her first pull has no end line that can be read"] * (read["came_to"] is None and not why)
-            found.update(read, came_to=None if why else read["came_to"])
+            fight = corla(mine, lines)
+            found.update(fight, came_to=None if why else fight["came_to"], disturbed=bool(fight["named"]) and not why)
+            why += ["a win for a person to look at: " + ", ".join(fight["look"])] * bool(fight["look"])
+            why += ["no end line tells how her first pull ended"] * (fight["result"] not in CAME_TO and not why)
+            nothing = False
         else:
-            found["pulls"] = mana(lines, state["low_mana"])
+            found["pulls"] = mana(mine, state["low_mana"])
+            nothing = all(pull["short"] is None for pull in found["pulls"])
+        why += ["no boss pull that can be read"] * (nothing and not why)
     except gates.Malformed as error:  # its message names fields alone
         why.append(f"an unreadable line ({error})")
-        found.update(dict(proven=False, found=[], unproven=[]) if reading.owner else {} if reading.scenario else dict(pulls=[]))
+        found.update(dict(pulls=[]) if reading.scenario is None else dict(disturbed=False))
     return dict(found, why="; ".join(why) or None)
 
 
+def _tries(reading: Reading, out: Path, state: dict, live: tuple[str, Path] | None = None) -> list[dict]:
+    """The tries that no hold of the machine's guard covers. `live`: the session that still plays, and where its logs
+    are."""
+    held, older = sets.voids(out), set()
+    return [_try(reading, live[1] if live and live[0] == entry["session"] else out / entry["session"], state, entry,
+                 older)
+            for entry in _tries_of(state) if entry["plan"] not in held]
+
+
+def _disturbed(reading: Reading, out: Path, state: dict, live: tuple[str, Path]) -> str | None:
+    """The call stops at the second disturbed try, as the diagnosis does; one that goes on by hand stops at the next."""
+    if reading.name != "corla-human":
+        return None
+    tries = _tries(reading, out, state, live)
+    return TO_PM if tries and tries[-1]["disturbed"] and _count(tries) >= brc_diag.MAX_DISTURBED else None
+
+
+def _count(tries: list[dict]) -> int:
+    return sum(t["disturbed"] for t in tries)
+
+
+def _names(slugs) -> str:
+    said = [part.label for slug in slugs for part in brc_diag.PARTS if part.name == slug]
+    return " and ".join(filter(None, [", ".join(said[:-1]), *said[-1:]]))
+
+
 def _answer(reading: Reading, tries: list[dict], left: list[int]) -> str | None:
+    """An answer holds for the bosses that were read alone. While a seed is left or a run says nothing there is none,
+    but for a loss through mana and a place to read: one is enough."""
     if reading.name == "corla-human":
-        return corla_answer([t["came_to"] for t in tries])
+        return corla_answer([t["came_to"] for t in tries], _count(tries))
+    read = bosses(reading, tries)["read"]
     if reading.owner:
         if places := sum(len(t["found"]) for t in tries):
             return f"{places} {CLASH}"
-        return None if left else EMPTY if not all(t["proven"] for t in tries) else None if any(t["why"] for t in tries) else NO_CLASH
-    pulls = [(p["short"], f"seed {t['seed']} {p['boss']} pull {p['pull']}") for t in tries for p in t["pulls"]]
-    unread = ", ".join(name for short, name in pulls if short is None)
+        if not left and not all(t["proven"] for t in tries):
+            return EMPTY
+        return None if left or not read or any(t["why"] for t in tries) else f"{NO_CLASH} at {_names(read)}"
+    told = [(p["short"], f"seed {t['seed']} {p['boss']} pull {p['pull']}") for t in tries for p in t["pulls"]]
+    unread = ", ".join(name for short, name in told if short is None)
     beside = f" (not known for {unread})" if unread else ""
-    if short := ", ".join(name for short, name in pulls if short):
+    if short := ", ".join(name for short, name in told if short):
         return f"{SHORT_OF_MANA}: {short}, so live gets the judged rest settings at the release{beside}"
-    return None if left or any(t["why"] for t in tries) else MANA_HELD + beside
+    return None if left or not read or any(t["why"] for t in tries) else f"{MANA_HELD} at {_names(read)}{beside}"
 
 
 def write(out) -> dict:
@@ -573,12 +922,15 @@ def write(out) -> dict:
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     if state.get("kind") != KIND:
         raise LayoutError(f"{out.name} holds no reading")
-    reading, held, older = READINGS[state["reading"]], sets.voids(out), set()
-    tries = [_try(reading, out, state, entry, older) for entry in state["runs"] if entry["plan"] not in held]
-    left = _left(reading, out, state)
-    report = dict(kind=KIND, format=1, notice=NOTICE, reading=reading.name, about=reading.about, dungeon=DUNGEON, out=str(out),
-                  source=state["source"], overlay=state["overlay"], live=state["live"], low_mana=state["low_mana"], tries=tries, left=left,
-                  answer=_answer(reading, tries, left), held=[v["seed"] for v in held.values()], resumed=state["resumed"],
+    reading, held = READINGS[state["reading"]], sets.voids(out)
+    tries, left = _tries(reading, out, state), _left(reading, out, state)
+    report = dict(kind=KIND, format=1, notice=NOTICE, reading=reading.name, about=reading.about, dungeon=DUNGEON,
+                  out=str(out),
+                  source=state["source"], overlay=state["overlay"], live=state["live"], low_mana=state["low_mana"],
+                  tries=tries, left=left,
+                  answer=_answer(reading, tries, left),
+                  bosses=bosses(reading, tries) if reading.overlay == LIKE_LIVE else None,
+                  held=[v["seed"] for v in held.values()], resumed=state["resumed"],
                   guests=state["guests"], world_ended=state.get("world_ended", []), paused=None)
     report.update(state.get("ended", {}))
     (out / "live-report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
@@ -592,30 +944,57 @@ def _say(value, unit="") -> str:
 
 def _try_text(t: dict) -> list[str]:
     out = [f"{DUNGEON} seed {t['seed']} ({t['plan']}, {t['session']}, instance {_say(t['instance'])}): "
-           + (t["came_to"] or f"ended by {t['end'] or 'nothing known'}") + (f"; says nothing: {t['why']}" if t["why"] else "")]
+           + (t["came_to"] or f"ended by {t['end'] or 'nothing known'}") + (f"; says nothing: {t['why']}" if t["why"]
+                                                                            else "")]
     if "evolved" in t:
-        out.append(f"  Corla's first pull {_say(t['ms'] and t['ms'] / 1000, ' s')}, zealots evolved {_say(t['evolved'])}, "
-                   f"longest without a beam held {_say(t['unbeamed_s'], ' s')}")
-    out += [f"  {p['boss']} pull {p['pull']}: {p['result']} in {p['ms'] / 1000:.0f} s, healer's mana {_say(p['engage'], ' %')} as "
-            f"it began, lowest before the first death {_say(p['lowest'], ' %')}"
-            + (f", {SHORT_OF_MANA}" if p["short"] else "") for p in t.get("pulls", [])]
-    if "proven" in t:
-        out.append("  mod-leeroy's rules were on for all four bots" if t["proven"] else
-                   f"  no proof that mod-leeroy's rules were on (without a line: {len(t['unproven'])} bots)")
-        out += [f"  {f['boss']} pull {f['pull']}: {f['text']} | beside it: "
-                + (", ".join(f"{k} {v}" for k, v in f["beside"].items()) or "none of the dungeon's own rules") for f in t["found"]]
+        out.append(f"  Corla's first pull: {t['result']
+                                            or 'not known'} in {_say(t['ms'] and t['ms'] / 1000, ' s')}, zealots "
+                   f"evolved {_say(t['evolved'])}, longest without a beam held {_say(t['unbeamed_s'], ' s')}")
+        if t["named"]:
+            out.append("  in the fight with her, which disturbs a try: "
+                       + ", ".join(f"{m['entry']} (spawn {m['spawn']})" for m in t["named"]))
+        if t["doubt"]:
+            out.append(f"  nobody can tell whether another mob disturbed it: {t['doubt']}")
+    if "proven" not in t:
+        out += [_mana_text(p) for p in t.get("pulls", [])]
+        return out
+    out.append("  mod-leeroy's rules were on for all four bots" if t["proven"] else
+               f"  no proof that mod-leeroy's rules were on for all four bots ({t['told']} have their line)")
+    out += [f"  {p['boss']} pull {p['pull']} is no reading: {len(p['off'])} bot(s) without the rules as it began"
+            for p in t["pulls"] if p["off"] and t["proven"]]
+    out += [f"  {f['boss']} pull {f['pull']}: {f['text']}"
+            + (" | this minute also covers time outside the pull" if f["outside"] else "") + " | beside it: "
+            + (", ".join(f"{k} {v}" for k,
+                         v in f["beside"].items()) or "none of the dungeon's own rules") for f in t["found"]]
     return out
 
 
+def _mana_text(p: dict) -> str:
+    length = "" if p["ms"] is None else f" in {p['ms'] / 1000:.0f} s"
+    return (f"  {p['boss']} pull {p['pull']}: {p['result'] or 'no end known'}{length}, healer's mana "
+            f"{_say(p['engage'], ' %')} as it began, lowest before the first death {_say(p['lowest'], ' %')}"
+            + (f", {SHORT_OF_MANA}" if p["short"] else "") + (f"; not known: {p['unread']}" if p["unread"] else ""))
+
+
+def _covers(found: dict) -> str:
+    """Which bosses an answer holds for, for the report's first line."""
+    return "; ".join([f"Read at {_names(found['read']) or 'no boss'}",
+                      *([f"met but not readable: {_names(found['unread'])}"] if found["unread"] else []),
+                      *([f"never met, for the PM: {_names(found['never'])}"] if found["never"] else [])])
+
+
 def text(report: dict) -> str:
-    out = [f"{report['reading']}: {report['about']}. {report['answer'] or 'No answer yet'}.", report["notice"], report["out"]]
+    answer = report["answer"] or ("No answer yet" if report["left"] else "No answer, for the PM")
+    out = [f"{report['reading']}: {report['about']}. {answer}."
+           + (f" {_covers(report['bosses'])}." if report["bosses"] else ""), report["notice"], report["out"]]
     if report["live"]:
         out.append("Like live meant, that day: " + "; ".join(f"{k} = {v}" for k, v in report["live"].items()))
         out.append(f"A healer's mana is low below {LOW_MANA} = {report['low_mana']} %, by the realm's own config")
     out += [f"Stopped: {report[k]}" for k in ("error", "paused", "shutdown_error") if report.get(k)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
     if report["guests"]:
-        out.append(f"{', '.join(report['guests'])} are still in the guild; the next world of this reading takes them out")
+        out.append(f"{', '.join(report['guests'])} are still in the guild; the next world of this reading takes them "
+                   "out")
     if report["held"]:
         out.append(f"Held by the machine's guard, so played again: {brc_diag._seeds(report['held'])}")
     if report["left"]:

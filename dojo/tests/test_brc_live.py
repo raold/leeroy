@@ -8,13 +8,14 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_brc_diag as diag
-from leeroy_dojo.realm import brc, brc_live, brc_rounds, cli, sets
+from leeroy_dojo.realm import brc, brc_live, brc_rounds, cli, mysql, sets
 from leeroy_dojo.realm.layout import LayoutError
 from test_brc_diag import joined, made, party, pull_lines, state_line
 
@@ -204,7 +205,8 @@ class ManaTest(unittest.TestCase):
                 found = self.read(until=until)
                 self.assertEqual(found["short"], short)
                 self.assertEqual(bool(found["unread"]), short is None)
-        without = [line for line in self.pull() if "dojo_brc_death" not in line]  # a wipe has a first death somewhere
+        # a wipe has a first death somewhere, also where the mana can be read to the end
+        without = [line for line in self.pull(late=50) if "dojo_brc_death" not in line]
         self.assertIsNone(brc_live.mana(without, 15)[0]["short"])
         self.assertIsNone(self.read(result="unknown")["short"])
 
@@ -292,6 +294,37 @@ class CoverageTest(unittest.TestCase):
         self.assertIsNone(brc_live._answer(reading, [run, dict(run, pulls=[], why="no boss pull that can be read")],
                                            []))
         self.assertIsNone(brc_live._answer(reading, [dict(run, pulls=[dict(on, off=[1002])])], []))
+
+
+class NoRecordTest(unittest.TestCase):
+    """A try that was cut off has no record to name its instance, and its lines still count."""
+
+    def read(self, name, server, dc=(), **entry):
+        with tempfile.TemporaryDirectory() as folder:
+            for log, lines in (("Server.log", server), ("DungeonClear.log", dc)):
+                (Path(folder) / log).write_bytes("".join(f"{line}\n" for line in lines).encode())
+            older = set()
+            base = dict(seed=1, plan="p", session="s1", cut=True, person="Cc", hidden=0, names=[])
+            return [brc_live._try(brc_live.READINGS[name], Path(folder), dict(low_mana=15), dict(base, **entry), older)
+                    for _ in range(2)]
+
+    def test_a_plan_s_is_in_dungeon_clear_s_log(self):
+        server = [state_line("romogg", 0, "engage", 9, m=healer(3)), pull_lines("romogg", 9, "reset")[-1],
+                  state_line("corla", 0, "engage", 8, m=healer(2)), pull_lines("corla", 8, "reset")[-1]]
+        dc = ["TESTRUN tr-1 running: instance 8 (x)", "TESTRUN tr-2 running: instance 9 (x)"]
+        found = self.read("like-live", server, dc, run="tr-2")[0]
+        self.assertEqual((found["instance"], found["why"]), (9, "cut off"))
+        self.assertEqual([(p["boss"], p["short"]) for p in found["pulls"]], [("romogg", True)])
+
+    def test_a_lab_run_s_is_the_one_that_its_own_lines_name(self):
+        first, second = self.read("corla-human", her_pull(9, "wipe"))
+        self.assertEqual((first["instance"], first["result"], first["came_to"], first["why"]),
+                         (9, "wipe", None, "cut off"))
+        self.assertIn("older", second["why"])
+        for name, lines in (("two of them", [*her_pull(8), *her_pull(9)]), ("none", [])):
+            with self.subTest(name):
+                self.assertEqual([(t["instance"], t["why"]) for t in self.read("corla-human", lines)],
+                                 [(None, "cut off")] * 2)
 
 
 class ClashTest(unittest.TestCase):
@@ -404,7 +437,7 @@ class Lab:
         self.party = self.instance = None
         self.proof = range(100)  # the seeds in whose runs mod-leeroy's rules come on
         self.replies, self.logs, self.mech, self.late = [], {}, {}, ()
-        self.counts, self.leaving = 1, None
+        self.counts, self.leaving, self.aware = 1, None, AWARE
 
     def command(self, text):
         self.sent.append(text)
@@ -427,7 +460,7 @@ class Lab:
         if text == ".reload config" and self.party and self.party["seed"] in self.proof:
             conf = (self.test.layout.configs / "modules/mod_leeroy.conf").read_text(encoding="utf-8")
             if "Leeroy.HumanGuid = 1003" in conf:
-                self.test.log("Server.log", *AWARE)
+                self.test.log("Server.log", *self.aware)
         return ""
 
     def record(self, end):
@@ -578,8 +611,7 @@ class SessionTest(Base):
     def test_a_reading_comes_after_a_finished_run_of_the_sets_of_its_own_build(self):
         """PM, 2026-12-31 (M3): A and B, every seed of theirs. S5 is no part of it."""
         shutil.rmtree(self.sets_ran())
-        for name in brc_live.READINGS:
-            self.refused("sets", name)
+        self.refused("sets")
         for name, how in (("a seed of B is left", dict(without=[("B", 27)])),
                           ("another build's", dict(source=dict(source="old"))),
                           ("another tool's", dict(kind="dojo-brc-stim"))):
@@ -594,6 +626,9 @@ class SessionTest(Base):
         (out / "guard-void.json").unlink()
         self.sets_ran(("S5", 16))
         self.assertEqual(len(self.play()["tries"]), 5)
+        shutil.rmtree(out)
+        for name in ("like-live", "clash"):
+            self.refused("sets", name)
 
     def test_the_config_must_name_the_synthetic_guild_s_human_and_guild(self):
         """Review of #881, M6: a runner killed in a clash run leaves its character there."""
@@ -683,7 +718,7 @@ class SessionTest(Base):
         tries = self.play()["tries"]
         self.assertEqual([t["came_to"] for t in tries], [None, None, "won", "won", "won"])
         self.assertRegex(tries[0]["why"], "went away in the run.* second")
-        self.assertRegex(tries[1]["why"], "setup failed.* second")
+        self.assertRegex(tries[1]["why"], "never stood in the dungeon.* second")
 
     def test_a_win_with_no_bot_on_her_beams_waits_for_a_person(self):
         self.lab.mech = {seed: dict(beam_plans=0) for seed in range(61, 66)}
@@ -815,6 +850,12 @@ class SessionTest(Base):
         self.assertEqual(([t["seed"] for t in report["tries"]], report["left"]), ([66], [67, 68]))
         self.assertRegex(report["tries"][0]["why"], "cut off.*rest")
         self.refused(Path(report["out"]).name, "like-live")
+
+    def test_a_group_in_the_dungeon_has_spent_its_seed_also_where_the_database_didn_t_answer(self):
+        with patch.object(brc_live, "guids", side_effect=mysql.MysqlError("no answer")):
+            report = self.play()
+        self.assertEqual(([(t["seed"], t["why"]) for t in report["tries"]], report["left"]),
+                         ([(61, "cut off: no answer")], [62, 63, 64, 65]))
 
     def test_ctrl_c_stops_the_world_puts_the_config_back_and_writes_the_report(self):
         def poll():
@@ -957,6 +998,14 @@ class SessionTest(Base):
                          [[("corla", "hazards_minute", True)]] * 2)
         self.assertEqual(report["answer"], f"2 {brc_live.CLASH}")
         self.assertIn("also covers time outside the pull", brc_live.text(report))
+
+    def test_a_run_whose_rules_were_off_again_at_its_only_boss_says_nothing(self):
+        self.lab.aware = [*AWARE, "hazard_avoid_off guid=1002 reason=fenced"]
+        report = self.play("clash")
+        self.assertEqual((report["answer"], [t["why"] for t in report["tries"]]),
+                         (None, ["no boss pull that can be read"] * 2))
+        self.assertIn("corla pull 1 is no reading: 1 bot(s) without the rules as it began", brc_live.text(report))
+        self.assertIn("Read at no boss; met but not readable: Corla; never met", brc_live.text(report))
 
     def test_the_proof_needs_all_four_bots_and_a_run_without_it_is_stopped_after_a_minute(self):
         """Review of #881, I4 and M4: one bot's line was enough where the database knew one bot alone."""
