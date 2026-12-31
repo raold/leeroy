@@ -330,6 +330,12 @@ class SessionTest(Played):
         self.assertIn("guard-void.json", report["error"])
         self.assertEqual(brc_control.not_shown(report), list(TOKENS))
 
+    def test_a_guard_s_file_that_cannot_be_read_later_leaves_every_control_run_to_play(self):
+        report = self.play()
+        self.write(report, sets.VOID_FILE, "{")
+        again = brc_control.reread(report["out"])
+        self.assertEqual((self.shown(again), again["left"], again["finished"]), (dict.fromkeys(TOKENS), list(TOKENS), False))
+
     def test_a_world_that_goes_down_ends_the_call_and_the_rest_needs_a_reason(self):
         self.realm.plays["brc-corla", 91] = "crash"
         report = self.play()
@@ -394,6 +400,30 @@ class SessionTest(Played):
                 if text is not None:
                     (folder / "state.json").write_text(text, encoding="utf-8")
                 self.refused(f"{folder.name} can't be read")
+
+    def test_a_folder_of_control_runs_is_known_by_what_it_holds_and_not_by_its_name(self):
+        """Review M4 on #897, as the rounds know theirs."""
+        runs = self.root / "data/runs"
+        out = Path(self.play()["out"])
+        moved = out.rename(runs / "20261231_000000-old")
+        self.refused(f"{moved.name}: go on there")
+        moved.rename(self.root / "elsewhere")
+        for name, file, text in (("20261231_000001-old", "state.json", '{"kind": "dojo-brc-control", "source": {'),
+                                 ("20261231_000001-old", "control-report.json", "{}")):
+            with self.subTest(file):
+                folder = runs / name
+                folder.mkdir()
+                (folder / file).write_text(text, encoding="utf-8")
+                self.refused(f"{folder.name} can't be read")
+                (folder / file).unlink()
+                folder.rmdir()
+        (runs / "notes.txt").write_text("dojo-brc-control", encoding="utf-8")
+        for n, (name, text) in enumerate((("brc-control-aaaaaaaa", '{"kind": "dojo-brc-rounds", "source": null}'), ("old", "{"),
+                                          ("old", '{"kind": null}'), ("old", "[]"), ("old", '{"kind": "dojo-brc-stim"}'))):
+            folder = runs / f"20261231_00001{n}-{name}"  # another tool's, or nobody's
+            folder.mkdir()
+            (folder / "state.json").write_text(text, encoding="utf-8")
+        self.assertEqual(self.shown(self.play()), ALL_SHOWN)
 
     # The folder
 
@@ -573,6 +603,17 @@ class ShownByTest(Played):
                 (out / "state.json").write_text(json.dumps(state | changed), encoding="utf-8")
                 with self.assertRaisesRegex(LayoutError, why):
                     self.read(out)
+
+    def test_a_run_of_a_round_that_its_plan_does_not_know_can_not_be_read(self):
+        out = Path(self.rounds()["out"])
+        state = self.state_of(dict(out=out))
+        state["runs"][0]["set"] = "nope"
+        self.write(dict(out=out), "state.json", state)
+        try:
+            said = f"it was read: {self.read(out)}"
+        except (LayoutError, StopIteration) as error:
+            said = f"{type(error).__name__}: {error}"
+        self.assertRegex(said, f"^LayoutError: --shown-by {out.name}: it can't be read")
 
     # The sets judged again
 

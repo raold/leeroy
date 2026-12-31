@@ -1024,7 +1024,7 @@ class SetsTest(unittest.TestCase):
         patch.object(sets.world, "stop", side_effect=stop).start()
         patch.object(sets.world, "ra_credentials", return_value=("DOJOADMIN", "PW")).start()
         patch.object(sets.world, "pid", return_value=4242).start()
-        patch.object(sets.world.mysql, "pid_alive", side_effect=lambda pid: self.running and pid == 4242).start()
+        patch.object(sets.world.mysql, "pid_alive", side_effect=lambda pid, image="": self.running and pid == 4242).start()
         self.dc.slow = {1: int(20 * 60 / sets.POLL_S)}
         report = self.run_sets()
         self.assertTrue(report["ok"], report)

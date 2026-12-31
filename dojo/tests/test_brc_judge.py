@@ -464,6 +464,7 @@ class ChecklistTest(unittest.TestCase):
 
     LACKS = "no whole dojo_brc_romogg line of this build has run_bots and stuck_bots above 0"
     IN_NO_WORLD = "shown only by the native unit tests (BrcFlicker...), in no world"
+    ACCEPTED = "accepted as an exception (PM, 2026-12-31)"  # why it passes all the same
 
     def c5(self, line, where="set_80", mech=None):
         """C5 on a build in which this line of Rom'ogg's is the only one, and stands there."""
@@ -479,6 +480,7 @@ class ChecklistTest(unittest.TestCase):
     def test_c5_needs_go_and_stuck_told_apart_once_in_the_build(self):
         bare = gates(set_80=[run(level=80, mech=SHOWN) for _ in range(5)])["C5"]
         self.assertEqual((bare.verdict, self.LACKS in bare.detail), ("no data", True), bare.detail)
+        self.assertNotIn(self.ACCEPTED, bare.detail)
         for where in ("set_82", "set_80", "stimuli", "named"):
             with self.subTest(where=where):
                 got = self.c5(ROMOGG, where)
@@ -523,6 +525,7 @@ class ChecklistTest(unittest.TestCase):
                     self.assertEqual(self.IN_NO_WORLD in got.detail, said, got.detail)
                     want = "pass" if where != "set_82" else {"na": "no data", 4: "fail"}.get(flicker, "pass")
                     self.assertEqual(got.verdict, want, got.detail)  # the words alone change no verdict
+                    self.assertEqual(self.ACCEPTED in got.detail, said and want == "pass", got.detail)
 
     def test_a_plan_counter_two_instances_shared_never_reads_as_zero(self):
         got = gates(set_82=mixed({"mech": {"tank_released": "na"}}, 1))["C2"]

@@ -160,7 +160,7 @@ def port_listening(port: int, host: str = "127.0.0.1") -> bool:
         return s.connect_ex((host, port)) == 0
 
 
-def pid_alive(pid: int) -> bool:
+def pid_alive(pid: int, image: str = "") -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
