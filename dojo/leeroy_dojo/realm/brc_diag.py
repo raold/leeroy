@@ -91,7 +91,7 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 OPENED = re.compile(r"\[DC\] steep pass map=645 polys=(\d+) opened")
 NOT_OPENED = re.compile(r"\[DC\] steep pass map=645(?:: | expected=)")  # its four ways to fail
 REBUILT = re.compile(r"path rebuilt -> Karsh Steelbender\b.*\bcomplete=(true|false)")
-NOT_WALKED = re.compile(r"\bdojo_brc_follow .*\bresult=(teleported|late|died)(?!\S)")
+NOT_WALKED = re.compile(r"brc_follow .*\bresult=(teleported|late|died)(?!\S)")
 FOLLOW_STATUS = re.compile(r"dojo brcfollow: state=(\w+) failure=(\w+)")
 
 END = dict(pull="count1", boss="boss", result=("kill", "wipe", "reset", "lost", "unknown"), ms="count",
@@ -419,6 +419,12 @@ def own_lines(lines, *instances: int | None) -> list[str]:
     return [line for line in lines if mine.search(line)] if named else []
 
 
+def span(server, mine) -> list[str]:
+    """What stands between the run's first line and its last. One party plays at a time, so it is the run's own, whatever
+    instance a line names."""
+    return server[server.index(mine[0]):len(server) - server[::-1].index(mine[-1])] if mine else []
+
+
 def running_instance(dc_lines, run: str) -> int | None:
     """The instance dungeon-clear's log names for a run, once its party stands in it."""
     named = re.compile(rf"TESTRUN {re.escape(run)} running: instance (\d+) ")
@@ -434,10 +440,12 @@ def _pull_lines(lines, tag: str, boss: str, pull: int) -> list[dict]:
 
 
 def _of_his_pulls(lines, boss: str) -> list[str]:
-    """The lines that tell of a fight with him, whether or not they can be read. A full run names no boss."""
+    """The lines that tell of a fight with him, whether or not they can be read, glued to other text too.
+
+    A full run names no boss."""
     if not boss:
         return []
-    his = re.compile(rf"\bdojo_brc_\w+ .*\bboss={boss}(?!\S)|\b(?:{'|'.join(OWN_LINES[boss])}) ")
+    his = re.compile(rf"brc_\w+ .*\bboss={boss}(?!\S)|(?:{'|'.join(OWN_LINES[boss])}) ")
     return [line for line in lines if his.search(line)]
 
 
@@ -484,11 +492,10 @@ def _living(text: str) -> dict[int, int] | None:
 
 
 def trash_lines(server, mine, boss: str, pull: int) -> tuple[list[dict], str | None]:
-    """The pull's trash lines, and what is wrong with the first one that can't be read though it may be the pull's. One
-    party plays at a time, so what stands between the run's first line and its last is the run's own, whatever instance
-    it names. A line of a later pull changes nothing."""
+    """The pull's trash lines, and what is wrong with the first one in the run's span that can't be read though it may be
+    the pull's. A line of a later pull changes nothing."""
     read, wrong, own = [], None, set(mine)
-    for line in server[server.index(mine[0]):len(server) - server[::-1].index(mine[-1])] if mine else []:
+    for line in span(server, mine):
         if not TORN.search(line):
             continue
         try:
@@ -609,7 +616,7 @@ def _fights(lines) -> list[dict]:
         if "dojo_brc_end" in line:
             lost |= pull is None
             try:
-                [end] = _ends([line], "corla")
+                [end] = _ends([line], "corla") or [None]  # none where its name is glued to other text
             except gates.Malformed:
                 end = None
             ends[pull] = None if pull in ends else end
@@ -862,7 +869,7 @@ def _walked(lines: list[str]) -> tuple[bool | None, str]:
     ended = [f for f in read if f["result"] != "walking"]
     failed = next((f for f in ended if f["result"] != "pass"), None)
     if failed is None and (words := next((m.group(1) for line in lines if (m := NOT_WALKED.search(line))), None)):
-        return False, f"{words}; {garbled}"
+        return False, f"{words}; {garbled or 'a line glued to other text'}"
     if garbled and failed is None:
         return None, garbled
     if not ended:
@@ -1371,6 +1378,7 @@ def _read(out: Path, state: dict, rulings: dict, live: tuple[str, Path] | None =
             found.checks.append(check)
             continue
         t = game.read_try(part, entry, log["server"], log["dc"], errors)
+        t.shown["launched"] = i + 1  # its place among the folder's runs, as they were launched
         if void:
             found.held[entry["plan"]] = t
             continue

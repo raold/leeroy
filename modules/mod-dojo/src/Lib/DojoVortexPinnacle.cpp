@@ -151,7 +151,8 @@ std::string FormatMech(uint32_t instance, Mech const& mech)
 std::string FormatWipeStim(WipeStim const& w)
 {
     bool const asaad = w.boss == Boss::Asaad;
-    return Stim("wipe") + " boss=" + BossName(w.boss) + " into_ms=" + N(w.intoMs) +
+    return Stim("wipe") + " boss=" + BossName(w.boss) +
+           " by=" + (!w.by ? "na" : *w.by == WipeBy::Blow ? "blow" : "boss") + " into_ms=" + N(w.intoMs) +
            " in_supremacy=" + (asaad ? Bit(w.inSupremacy) : std::string("na")) +
            " supremacy_hits=" + (asaad ? N(w.supremacyHits) : std::string("na")) + " back_ms=" + OrNa(w.backMs) +
            " back_dist=" + OrNa(w.backDist) + " attackable=" + Bit(w.attackable) + " forced=" + Bit(w.forced) +

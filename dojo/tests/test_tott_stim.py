@@ -6,6 +6,7 @@ their lines."""
 import json
 import re
 import shutil
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -135,14 +136,32 @@ def held(sql, *args, **kwargs):
     return [[str(len(listed.group(1).split(",")) if listed else 0)]]
 
 
-def stage_world(layout, slugs):
+def damage_rows(spells):
+    """A spell_dbc row for each spell, with school damage as its first effect."""
+    return "".join(f"INSERT INTO `spell_dbc` (`ID`, `Effect_1`) VALUES ({spell}, 2);\n" for spell in spells)
+
+
+def spell_dbc(rows) -> bytes:
+    """A made-up Spell.dbc of 3.3.5a's shape: {spell: {a field's number: its value}}."""
+    out = [struct.pack("<4s4I", b"WDBC", len(rows), 234, 936, 1)]
+    for spell, fields in rows.items():
+        out.append(struct.pack("<234I", *(({0: spell} | fields).get(n, 0) for n in range(234))))
+    return b"".join(out) + b"\0"
+
+
+def stage_world(layout, slugs, hits=()):
     """A dungeon's world content as its stimuli need it loaded: one --sql-out file a slug, each with one creature row,
-    in the dojo's sql folder, and a dojo world (the patched mysql.Client) that holds every row they name."""
+    and the `hits` spells in the last, in the dojo's sql folder, a dojo world (the patched mysql.Client) that holds
+    every row they name, and its Spell.dbc, with one harmless spell."""
+    layout.assets = str(Path(layout.data) / "assets")
+    dbc = Path(layout.assets) / "dbc"
+    dbc.mkdir(parents=True, exist_ok=True)
+    (dbc / "Spell.dbc").write_bytes(spell_dbc({17: {}}))
     folder = Path(layout.data) / "sql"
     folder.mkdir(parents=True, exist_ok=True)
     for n, slug in enumerate(slugs, 1):
-        (folder / f"{slug}.sql").write_text(f"INSERT INTO `creature` (`guid`, `id`) VALUES ({9000 + n}, 1);\n",
-                                            encoding="utf-8")
+        (folder / f"{slug}.sql").write_text(f"INSERT INTO `creature` (`guid`, `id`) VALUES ({9000 + n}, 1);\n"
+                                            + (damage_rows(hits) if n == len(slugs) else ""), encoding="utf-8")
     layout.schemas = dict(world="dojo_world")
     mysql.Client.return_value.query.side_effect = held
 
@@ -220,7 +239,7 @@ class RunTest(unittest.TestCase):
         for p in patches.values():
             p.start()
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"))
+        stage_world(self.layout, ("throne-of-the-tides", "throne-of-the-tides-creatures"), tott_stim.DUNGEON.hits)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")

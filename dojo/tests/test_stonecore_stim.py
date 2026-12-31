@@ -507,7 +507,7 @@ class StonecoreRunTest(unittest.TestCase):
     def setUp(self):
         test_tjs_stim.RunTest.setUp(self)  # the receive loop and the near teleport in its core, mod-leeroy off
         write_core(Path(self.layout.roots["core"]))  # SUMMON_SKIP and BOSS_RESET beside them
-        stage_world(self.layout, stonecore_stim.SLUGS)
+        stage_world(self.layout, stonecore_stim.SLUGS, stonecore_stim.DUNGEON.hits)
         self.native = ScNative()
         for p in (patch.object(stim.fggame, "now", return_value=None),
                   patch.object(stim.fggame, "script_path", return_value=Path("fg_game.py"))):
