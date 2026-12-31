@@ -1,6 +1,6 @@
-"""What `ac-release-native.py` refuses before a judged dungeon goes live: the judge's result (section 2 of the design,
-2026-12-30) and patch numbers below an installed one (section 4). Made-up reports, and a scratch repository whose judge is
-this checkout's own dojo/, since the script asks the judge's commit and never its own copy."""
+"""What `ac-release-native.py` refuses before a judged dungeon goes live: the judge's result, Strand of the Ancients'
+own test and patch numbers below an installed one. Made-up reports, and a scratch repository whose judge is this
+checkout's own dojo/, since the script asks the judge's commit and never its own copy."""
 from __future__ import annotations
 
 import contextlib
@@ -60,7 +60,7 @@ class ReportCase(unittest.TestCase):
         for key, value in (("user.name", "Release test"), ("user.email", "release@example.invalid"),
                            ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
             git(repo, "config", key, value)
-        cls.before, cls.build, cls.judge, cls.later = (cls.commit(name) for name in ("before", "build", "judge", "later"))
+        cls.before, cls.build, cls.judge, cls.later = map(cls.commit, ("before", "build", "judge", "later"))
         git(repo, "update-ref", "refs/remotes/origin/main", cls.judge)
 
     @classmethod
@@ -78,18 +78,19 @@ class ReportCase(unittest.TestCase):
         self.source = dict(revisions=dict(source=self.build, core="1" * 40, playerbots="2" * 40, dungeonclear="3" * 40),
                            worldserver_sha256="4" * 64, layout_sha256="5" * 64, configs={}, judge=self.judge,
                            rows_sha256="6" * 64)
-        self.report = dict(kind="dojo-brc-sets", format=1, ok=True, source=self.source, sql={"a.sql": "7" * 64}, left={},
-                           paused=None, void_error=None, voids=[], judged_by=self.judge, merges=[],
+        self.report = dict(kind="dojo-brc-sets", format=1, ok=True, source=self.source, sql={"a.sql": "7" * 64},
+                           left={}, paused=None, void_error=None, voids=[], judged_by=self.judge, merges=[],
                            rows_unknown=[], rows={"creature": "1"}, stimuli_report=STIM,
-                           gates=[dict(name="G1", verdict="pass", detail="1 boots"), dict(name="G4", verdict="report", detail="")])
+                           gates=[dict(name="G1", verdict="pass", detail="1 boots"),
+                                  dict(name="G4", verdict="report", detail="")])
         self.approvals = []
         self.stim(STIM)
 
     def stim(self, folder, lines=LINES, **more):
         (self.runs / folder).mkdir(parents=True)
         cases = [dict(name=name, observation=dict(lines=said)) for name, said in lines.items()]
-        (self.runs / folder / "report.json").write_text(json.dumps(
-            dict(dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, stimuli=cases), **more)), encoding="utf-8")
+        said = dict(dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, stimuli=cases), **more)
+        (self.runs / folder / "report.json").write_text(json.dumps(said), encoding="utf-8")
         date(self.runs / folder / "report.json")
 
     def hold(self, folder, *plans, text=None):
@@ -134,7 +135,8 @@ class ReportTest(ReportCase):
                 self.refused(rf"\b{name}\b")
 
     def test_a_field_that_is_missing_refuses_as_one_that_is_wrong(self):
-        """A report from before a field says nothing about it (four, 2026-12-30). `world_ended` is there only if one did."""
+        """A report from before a field says nothing about it (four, 2026-12-30). `world_ended` is there only if one
+        did."""
         for name in ("ok", "left", "paused", "void_error", "voids", "judged_by", "merges", "rows_unknown",
                      "stimuli_report", "gates", "source"):
             with self.subTest(name=name):
@@ -165,6 +167,9 @@ class ReportTest(ReportCase):
                 self.refused("judge")
         self.setUp()
         self.source["judge"] = self.report["judged_by"] = self.build  # the build judged itself
+        self.refused("stimuli_report")  # its stimuli ran under another commit's judge, so they are none of its own
+        shutil.rmtree(self.runs / STIM)
+        self.stim(STIM)
         self.assertEqual(self.check(), [])
 
     # What the machine's guard held, and worlds that ended
@@ -333,9 +338,11 @@ class StrandTest(unittest.TestCase):
         for hour, report in enumerate(reports):
             folder = self.runs / f"20261220_{hour:02d}0000-sota-{hour:08x}"
             folder.mkdir()
-            (folder / "report.json").write_text(report if isinstance(report, str) else json.dumps(dict(dict(
-                kind="dojo-sota-acceptance", format=1, ok=True, stopped=True,
-                source=dict(revisions=dict(source="a" * 40), worldserver_sha256="b" * 64)), **report)), encoding="utf-8")
+            if not isinstance(report, str):
+                report = json.dumps(dict(dict(
+                    kind="dojo-sota-acceptance", format=1, ok=True, stopped=True,
+                    source=dict(revisions=dict(source="a" * 40), worldserver_sha256="b" * 64)), **report))
+            (folder / "report.json").write_text(report, encoding="utf-8")
         return release.check_strand(self.runs)
 
     def test_the_four_registered_runs_of_one_build_go_on(self):
@@ -375,8 +382,9 @@ class NumberTest(unittest.TestCase):
         return [f"{n:04d}-A-patch.patch" for n in numbers]
 
     def check(self, series, missing, live=None):
-        return release.check_numbers("mod-playerbots", self.series(*series), self.series(*missing),
-                                     self.series(*(live if live is not None else [n for n in series if n not in missing])))
+        if live is None:
+            live = [number for number in series if number not in missing]
+        return release.check_numbers("mod-playerbots", self.series(*series), self.series(*missing), self.series(*live))
 
     def test_later_numbers_go_in_with_or_without_a_gap(self):
         self.assertEqual(self.check((90, 91, 92, 94, 118), (92, 94, 118)), [])
@@ -398,39 +406,36 @@ class NumberTest(unittest.TestCase):
 
 
 class CommandTest(ReportCase):
+    def argv(self):
+        report = self.runs / SETS / "report.json"
+        return ["report", "--repo", str(self.repo), "--run", str(report.parent), "--sha", sha(report),
+                "--build", self.build, "--approvals", str(self.data / "approvals.txt")]
+
     def test_it_prints_each_reason_and_exits_1(self):
         self.report["ok"] = False
         with self.assertRaises(release.Refused):
             self.check()
-        path = self.runs / SETS / "report.json"
-        argv = ["report", "--repo", str(self.repo), "--run", str(self.runs / SETS), "--sha", sha(path), "--build", self.build,
-                "--approvals", str(self.data / "approvals.txt")]
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(release.main(argv), 1)
+            self.assertEqual(release.main(self.argv()), 1)
         self.assertRegex(out.getvalue() + err.getvalue(), r"REFUSED.*\bok\b")
 
     def test_it_writes_nothing_into_the_run_s_folders(self):
         def held():
-            return {path: (sha(path), path.stat().st_mtime_ns) for path in sorted(self.runs.rglob("*")) if path.is_file()}
+            return {path: (sha(path), path.stat().st_mtime_ns) for path in self.runs.rglob("*") if path.is_file()}
         self.check()
         before = held()
-        argv = ["report", "--repo", str(self.repo), "--run", str(self.runs / SETS), "--sha", sha(self.runs / SETS / "report.json"),
-                "--build", self.build, "--approvals", str(self.data / "approvals.txt")]
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(release.main(argv), 0)
+            self.assertEqual(release.main(self.argv()), 0)
         self.assertEqual(held(), before)
 
     def test_it_prints_every_line_it_used_and_the_file_s_hash(self):
         self.report["merges"] = [MERGE]
         self.approvals = [f"merges 901 {'d' * 40} it only adds a line nobody judges"]
         self.check()
-        signed = self.data / "approvals.txt"
-        argv = ["report", "--repo", str(self.repo), "--run", str(self.runs / SETS), "--sha", sha(self.runs / SETS / "report.json"),
-                "--build", self.build, "--approvals", str(signed)]
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(release.main(argv), 0)
+            self.assertEqual(release.main(self.argv()), 0)
         self.assertIn(self.approvals[0], out.getvalue())
-        self.assertIn(sha(signed), out.getvalue())
+        self.assertIn(sha(self.data / "approvals.txt"), out.getvalue())
 
 
 if __name__ == "__main__":
