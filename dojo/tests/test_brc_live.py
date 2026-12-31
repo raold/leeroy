@@ -521,6 +521,8 @@ class ClashTest(unittest.TestCase):
                      "hazard_exit_yield guid=1002 zones=2", "mod-leeroy: hazard filter installed",
                      "living_poison_minute map=533 instance=3 window_ms=60000 hit_events=0 bot_samples=1 "
                      "hazard_samples=0 all_hit_events=0 offline_members=0", "level_follow_journal_unreadable",
+                     "group_rez_blocked reason=hazard dead=1 casters=1",
+                     "group_rez_blocked reason=hazard dead=1 casters=1 fence=strings",
                      "the level", "a group"):
             with self.subTest(line=line):
                 [pull] = self.timed(*self.fought("corla", 100, 200), (50, line))["pulls"]
@@ -675,7 +677,7 @@ class SessionTest(Base):
         folder = self.root / "data/runs" / name
         folder.mkdir(exist_ok=True)
         (folder / "state.json").write_text(json.dumps(dict(dict(
-            kind="dojo-brc-sets", source=source or dict(self.source, rows_sha256="other"), sessions=[],
+            kind="dojo-brc-sets", source=source or dict(self.source, rows_sha256=sets.basis.digest(self.rows)), sessions=[],
             runs=[r for r in runs if (r["set"], r["seed"]) not in without]), **state)), encoding="utf-8")
         return folder
 
@@ -769,6 +771,21 @@ class SessionTest(Base):
         self.assertEqual(brc_live.text(self.play()).splitlines()[1],
                          f"After the sets of this build: {out.name} not judged; 20231115_000000-brc-sets-0002 not "
                          "judged")
+
+    def test_the_report_s_head_says_where_the_sets_ran_on_other_rows_or_another_binary(self):
+        """PM, 2026-12-31: beside the verdict, and it refuses nothing."""
+        self.source["worldserver_sha256"] = "a"
+        same = dict(self.source, rows_sha256=sets.basis.digest(self.rows))
+        for change, said in (({}, ""), (dict(rows_sha256="x"), ", on other rows"), (dict(rows_sha256=None), ", on rows "
+                             "nobody knows"), (dict(worldserver_sha256="b"), ", on another binary"),
+                             (dict(rows_sha256="x", worldserver_sha256="b"), ", on another binary, on other rows"),
+                             (dict(configs="x", layout_sha256="x", judge="x"), "")):
+            with self.subTest(change=change):
+                out = self.sets_ran(source=dict(same, **change))
+                self.lab.plays = {61: "refused"}
+                self.assertEqual(brc_live.text(self.play()).splitlines()[1],
+                                 f"After the sets of this build: {out.name} not judged{said}")
+                shutil.rmtree(self.mine()[0])
 
     def test_going_on_names_the_sets_as_they_stand_then(self):
         out = self.sets_ran()
