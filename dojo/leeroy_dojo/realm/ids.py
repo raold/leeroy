@@ -35,6 +35,9 @@ ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table
 # on a player it names no spell.
 DAMAGE_EFFECTS = frozenset((2, 9, 17, 31, 58, 62, 121))  # school, health leech, power burn, the four of weapons
 DAMAGE_AURAS = frozenset((3, 43, 53, 89, 162))  # periodic, on a proc, leech, periodic by percent, power burn
+# The effects that apply their aura, by the core's SpellEffectInfo::IsAura: a plain one, a persistent area's, and the
+# area auras of a party, a raid, a pet, friends, enemies and an owner. Under any other the aura's column is a leftover.
+AURA_EFFECTS = frozenset((6, 27, 35, 65, 119, 128, 129, 143))
 SPELL_COLUMNS = {name.lower(): name for i in (1, 2, 3) for name in ("ID", f"Effect_{i}", f"EffectAura_{i}")}
 # The original game's Spell.dbc: a header, 234 fields of 4 bytes a spell, then the strings. The fields read here are its
 # SpellEntry's Id, Effect[3] and EffectApplyAuraName[3] (the core's DBCStructure.h).
@@ -200,7 +203,8 @@ def _original_spells(path, spells) -> dict[int, dict[str, int]]:
 
 def _does_damage(row) -> bool:
     return any(row.get(f"Effect_{i}") in DAMAGE_EFFECTS
-               or row.get(f"Effect_{i}") and row.get(f"EffectAura_{i}") in DAMAGE_AURAS for i in (1, 2, 3))
+               or row.get(f"Effect_{i}") in AURA_EFFECTS and row.get(f"EffectAura_{i}") in DAMAGE_AURAS
+               for i in (1, 2, 3))
 
 
 def hit_spells(paths, layers, spells, original) -> tuple[dict[int, str], dict[int, str]]:
