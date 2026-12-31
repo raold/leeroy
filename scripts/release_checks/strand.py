@@ -249,7 +249,7 @@ def _traces(files: Files, folder: Path, report: dict | None, finished) -> tuple[
     broke += [f"finished {', '.join(more['finished'])}"] * bool(more["finished"])
     broke += [f"nobody can judge {name}" for name in more["unjudged"]] + [f"{name} had begun" for name in more["begun"]]
     broke += [f"the last line of {name} is cut" for name in cut]
-    if report is None and PARTS["ab_baseline"] in more["finished"]:
+    if PARTS["ab_baseline"] in more["finished"]:
         broke.append(NO_COST)  # its runner judges that at the end
     return lost, broke, len(lines)
 
@@ -302,8 +302,8 @@ def _killed(files: Files, kept: Kept, logs: Path, finished) -> Run:
 
 def _before_any_world(files: Files, kept: Kept, logs: Path) -> bool:
     """Whether the runner ended before it had written `source.json`, which it does before its first world."""
-    return (kept.source is None and {path.name for path in kept.folder.iterdir()} <= {"source.json.tmp"}
-            and not worlds.of(files, kept.folder, logs))
+    return {path.name for path in kept.folder.iterdir()} <= {"source.json.tmp"} and not worlds.of(
+        files, kept.folder, logs)
 
 
 def _plumbing(run: Run, proof: Path, _data: bytes) -> str | None:

@@ -252,6 +252,17 @@ class TraceTest(T.StrandCase):
             played=4, ok=False, error=HANG, seen={f"sa-normal-{n}": no_relic for n in (1, 2, 3)})))
         self.assertEqual(said.count("no relic capture"), 1, said)
 
+    def test_the_cost_that_nobody_judged_is_said_once(self):
+        """Its report lacks the last case, whose trace is whole."""
+        def last(realm):
+            now = records._case("ab-normal", 15, "ab", "normal", None)["observation"]
+            (T.folder(realm, 4) / "ab-normal.jsonl").write_text(json.dumps(now) + "\n", encoding="utf-8")
+        self.goes_on(*T.WHOLE, (FULL, dict(played=6, worlds=[ENDED] * 7, ok=False, error=HANG)), change=last,
+                     signed=[T.plumbing(4)])
+        [why] = self.used.values()
+        self.assertIn("finished ab-normal", why)
+        self.assertEqual(why.count("nobody can judge its cost"), 1, why)
+
     def test_a_whole_line_that_can_t_be_read_refuses_wherever_it_stands(self):
         """A killed runner leaves the last one cut, and nothing else."""
         good = json.dumps(dict(records._case("sa-normal-3", 15, "sa", "normal", None)["observation"]))
@@ -262,6 +273,18 @@ class TraceTest(T.StrandCase):
                         self.refused("20261220_040000-sota-0+4/sa-normal-3.jsonl: its line [12] can't be read whole",
                                      *T.WHOLE, run, change=written(text), signed=[line])
         self.goes_on(*T.WHOLE, run, change=written(good), signed=[line])  # only its newline is missing
+
+    def test_a_last_line_that_lacks_only_its_newline_is_read(self):
+        """What was lost stands in it alone."""
+        def change(realm):
+            third("running", 1, lost=False)(realm)
+            path = T.folder(realm, 4) / "sa-normal-3.jsonl"
+            sound = path.read_text(encoding="utf-8")
+            third("done")(realm)
+            path.write_text(sound + path.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+        for kind, run, line in self.broken():
+            with self.subTest(kind):
+                self.refused(f"sa-normal-3: {QUIET}", *T.WHOLE, run, change=change, signed=[line])
 
     def test_a_trace_that_the_judge_can_t_judge_refuses(self):
         whole = records._case("sa-normal-3", 15, "sa", "normal", None)["observation"]

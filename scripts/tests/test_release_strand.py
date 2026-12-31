@@ -361,6 +361,7 @@ class PlumbingTest(StrandCase):
     def test_an_error_that_nobody_thought_of_can_be_signed_and_is_shown_whole(self):
         """The list will lack some words one day. Whoever signs reads what the runner wrote (PM, 2026-12-31)."""
         for error in ("[WinError 5] Access is denied: 'F:\\\\x y\\\\layout.json'", "the clock timed out", "x" * 3000,
+                      "not enough RAM for its world",
                       "the first line; and\n  a second: 50 %s {} \u00fc"):
             with self.subTest(error=error[:40]):
                 run, name = (FULL, dict(played=0, worlds=[], ok=False, error=error)), "20261220_040000-sota-00000004"
@@ -368,6 +369,7 @@ class PlumbingTest(StrandCase):
                 self.assertEqual(len(reasons), 1, reasons)
                 self.assertTrue(reasons[0].startswith(f"strand: no signed line for {name} "), reasons[0][:200])
                 self.assertIn(f"(error: {error}; ", reasons[0])
+                self.assertNotIn("the case that it broke off in", reasons[0])
                 self.goes_on(*WHOLE, run, signed=[plumbing(4, note())])
                 [(line, why)] = self.used.items()
                 self.assertIn(name, line)
@@ -500,6 +502,8 @@ class CrashTest(StrandCase):
                 flags, more = run if isinstance(run, tuple) else (run, {})
                 self.refused(f"20261220_000000.*{outputs} outputs of its worlds.*{cases} cases",
                              (flags, dict(more, worlds=[ENDED] * outputs)), *WHOLE, signed=[plumbing(0, note())])
+        self.refused("20261220_000000.*1 outputs of its worlds.*2 cases", broke(worlds=[ENDED]), *WHOLE,
+                     signed=[plumbing(0)], change=lambda realm: (folder(realm, 0) / "sa-normal-2.jsonl").unlink())
 
     def test_a_world_that_never_came_up_is_no_output_of_a_case(self):
         self.refused("20261220_000000.*6 outputs of its worlds.*7 cases", (FULL, dict(worlds=[ENDED] * 6)), *WHOLE,
@@ -523,6 +527,8 @@ class CrashTest(StrandCase):
                 self.refused(r"crash: no signed line for worldserver-20261220_003000.out .*never came up", broke(),
                              *WHOLE, signed=[plumbing(0)], change=change)
                 self.goes_on(broke(), *WHOLE, signed=[plumbing(0), cause], change=change)
+                self.goes_on(broke(worlds=[ENDED] * 2), *WHOLE, signed=[plumbing(0), cause], change=change)
+                self.assertNotIn("has no trace", "\n".join(self.used.values()))  # it never had one to leave
         started = broke(error="worldserver exited during start; see x and y")
         self.refused("20261220_000000.*the output of its world that never came up isn't there", started, *WHOLE,
                      signed=[plumbing(0)])
@@ -598,6 +604,13 @@ class KilledTest(StrandCase):
                 [need] = [need for key, need in self.needs.items() if key[0] == "strand"]
                 self.assertEqual("nobody can judge its cost" in need.why, said, need.why)
 
+    def test_a_source_that_doesn_t_say_what_it_is_refuses(self):
+        def nameless(realm):
+            path = folder(realm, 4) / "source.json"
+            path.write_text(json.dumps(dict(source=SOURCE)), encoding="utf-8")
+        self.refused("20261220_040000-sota-0+4 can't be read: .*doesn't say what it is", *WHOLE, self.killed(),
+                     change=nameless, signed=[self.line(4)])
+
     def test_a_crash_in_it_needs_its_line_too_and_all_four_after_it(self):
         """A power cut ends a world without its last words."""
         run = self.killed(worlds=[ENDED, ENDED, CRASHED])
@@ -660,6 +673,11 @@ class KilledTest(StrandCase):
             alone = records.Realm(self.root / f"alone-{home is None}")
             run = alone.strand(6, FULL, killed=True, played=2)
             self.assertRegex(reasons(alone, home)[0], f"{run.name}.*{words}")
+        two = records.Realm(self.root / "two")
+        for hour, realm in ((4, two), (5, there)):
+            two.strand(hour, PROBE, preflight=dict(ok=True, layout=str(realm.layout)))
+        run = two.strand(6, FULL, killed=True, played=2)
+        self.assertRegex(reasons(two, self.realm.logs)[0], f"{run.name}.*nobody knows its realm")
 
 
 class SelfTest(StrandCase):
