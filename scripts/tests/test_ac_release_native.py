@@ -59,7 +59,8 @@ def strand(runs, *reports, source=None):
         (folder / "report.json").write_text(report, encoding="utf-8")
 
 
-STRAND_SOURCE = dict(revisions=dict(source="a" * 40), worldserver_sha256="b" * 64)
+STRAND_SOURCE = dict(revisions=dict(source="a" * 40, core="1" * 40, playerbots="2" * 40, dungeonclear="3" * 40),
+                     worldserver_sha256="b" * 64, layout_sha256="c" * 64, configs={})
 PROBE = dict(size=7, matches=0, negative=False, ab_baseline=False, probe=True, switch_off=False, led=False)
 SMALL = dict(size=7, matches=1, negative=True, ab_baseline=False, probe=False, switch_off=True, led=True)
 FULL = dict(SMALL, size=15, matches=3, ab_baseline=True)
@@ -103,7 +104,8 @@ class ReportCase(unittest.TestCase):
         self.approvals = []
         self.stim(STIM)
         self.strand = self.data / "strand"
-        strand(self.strand, PROBE, SMALL, FULL, FULL, source=dict(STRAND_SOURCE, revisions=dict(source=self.build)))
+        strand(self.strand, PROBE, SMALL, FULL, FULL, source=dict(STRAND_SOURCE, revisions=dict(
+            STRAND_SOURCE["revisions"], source=self.build)))
 
     def stim(self, folder, lines=LINES, **more):
         (self.runs / folder).mkdir(parents=True)
@@ -350,28 +352,47 @@ class ApprovalTest(ReportCase):
 
 class StrandTest(unittest.TestCase):
     """Strand of the Ancients goes live on its own registered test (sota-dojo-gate.md, D2): the probe, the 7v7 and the
-    last two full runs of one build, each passed."""
+    last two full runs of one build, each passed. What ended on an error is read by a person (PM, 2026-12-30)."""
+    WHOLE = (PROBE, SMALL, FULL, FULL)
+    BROKE = dict(FULL, ok=False, error="RA closed the connection")
+    OTHER = dict(revisions=dict(STRAND_SOURCE["revisions"], source="c" * 40), worldserver_sha256="b" * 64)
+    SETTINGS = dict(STRAND_SOURCE, configs={"modules/playerbots.conf": "e" * 64})  # the same commits, another conf
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-strand-")
         self.addCleanup(temporary.cleanup)
-        self.runs = Path(temporary.name)
+        self.root = Path(temporary.name)
+        self.runs, self.logs, self.approvals = self.root / "runs", self.root / "logs", self.root / "approvals.txt"
+        self.logs.mkdir()
 
-    def strand(self, *reports):
-        for path in self.runs.iterdir():
-            shutil.rmtree(path)
+    def strand(self, *reports, signed=()):
+        """Every reason against these runs, with these lines signed."""
+        shutil.rmtree(self.runs, ignore_errors=True)
         strand(self.runs, *reports)
-        return release.check_strand(None, self.runs, "a" * 40)[0]
+        self.approvals.write_text("\n".join(signed), encoding="utf-8")
+        try:
+            bad, needs = release.check_strand(None, self.runs, "a" * 40)
+        except Exception as error:  # noqa: BLE001 - a report that stops the check has no reason for the reader
+            self.fail(f"the check stopped: {error!r}")
+        return bad + release._signed(needs, self.approvals)[1]
+
+    def world(self, at, end="Halting process..."):
+        """The output of a world that started at this time, as the dojo's realm names it."""
+        path = self.logs / f"worldserver-20261220_{at}.out"
+        path.write_text(f"World initialized\n{end}\nAll connections closed.\n", encoding="utf-8")
+        return path
+
+    def sign(self, hour, proof):
+        return f"strand 20261220_{hour:02d}0000-sota-{hour:08x} {proof} {sha(proof)}"
 
     def test_the_four_registered_runs_of_one_build_go_on(self):
-        self.assertEqual(self.strand(PROBE, SMALL, FULL, FULL), [])
+        self.assertEqual(self.strand(*self.WHOLE), [])
 
     def test_each_of_them_is_needed(self):
         self.assertTrue(self.strand())
-        whole = [PROBE, SMALL, FULL, FULL]
         for left_out in range(4):
             with self.subTest(left_out=left_out):
-                self.assertTrue(self.strand(*whole[:left_out], *whole[left_out + 1:]))
+                self.assertTrue(self.strand(*self.WHOLE[:left_out], *self.WHOLE[left_out + 1:]))
         self.assertTrue(self.strand(PROBE, SMALL, FULL, dict(FULL, matches=1)))
 
     def test_a_failed_full_run_starts_the_pair_again(self):
@@ -381,19 +402,129 @@ class StrandTest(unittest.TestCase):
             with self.subTest(full=[run.get("ok", True) for run in full]):
                 self.assertEqual(self.strand(PROBE, SMALL, *full) == [], goes_on)
 
-    def test_a_run_that_broke_off_is_none(self):
-        """A setup or plumbing fault is not a run (the same plan)."""
-        broke = dict(FULL, ok=False, error="the world did not come up")
-        self.assertEqual(self.strand(PROBE, SMALL, FULL, broke, FULL), [])
-        self.assertTrue(self.strand(PROBE, SMALL, FULL, broke))
+    def test_the_build_s_last_probe_and_last_7v7_decide(self):
+        """A pass followed by a fail is a fail (PM, 2026-12-30)."""
+        for run in (PROBE, SMALL):
+            lost = dict(run, ok=False)
+            with self.subTest(probe=run["probe"]):
+                self.assertRegex(" ".join(self.strand(*self.WHOLE, lost)), "20261220_040000-sota-\\w+ did not pass")
+                self.assertTrue(self.strand(*(lost if r is run else r for r in self.WHOLE)))
+                self.assertEqual(self.strand(*self.WHOLE, lost, run), [])
+                self.assertEqual(self.strand(lost, *self.WHOLE), [])
+                self.assertEqual(self.strand(*self.WHOLE, dict(lost, source=self.OTHER)), [])  # another build's
 
-    def test_another_build_s_run_or_one_nobody_can_read_is_no_pass(self):
-        other = dict(FULL, source=dict(revisions=dict(source="c" * 40), worldserver_sha256="b" * 64))
+    def test_a_shorter_run_later_takes_the_pass_away_and_never_gives_it(self):
+        for run in (dict(SMALL, led=False), dict(SMALL, probe=True, negative=False), dict(FULL, matches=1),
+                    dict(FULL, ab_baseline=False)):
+            with self.subTest(run=run):
+                self.assertEqual(self.strand(*self.WHOLE, run), [])
+                self.assertTrue(self.strand(*self.WHOLE, dict(run, ok=False)))
+        self.assertTrue(self.strand(PROBE, dict(SMALL, led=False), FULL, FULL))
+
+    def test_a_run_of_the_build_that_ended_on_an_error_needs_a_signed_line(self):
+        """A setup or plumbing fault is not a run (the same plan), but only a person can say that it was one."""
+        proof = self.world("033000")
+        for more in (dict(error="RA closed the connection"), dict(error=""), dict(shutdown_error="still running"),
+                     dict(stopped=False)):
+            broke = dict(FULL, ok=False, **more)
+            with self.subTest(**more):
+                runs = (PROBE, SMALL, FULL, broke, FULL)
+                self.assertRegex(" ".join(self.strand(*runs)), "strand: no signed line for 20261220_030000-sota-0")
+                self.assertEqual(self.strand(*runs, signed=[self.sign(3, proof)]), [])
+                self.assertTrue(self.strand(PROBE, SMALL, FULL, broke, signed=[self.sign(3, proof)]))  # it is none
+                self.assertTrue(self.strand(*runs, dict(broke), signed=[self.sign(3, proof)]))  # each its own
+                self.assertTrue(self.strand(*self.WHOLE, dict(broke, source=self.SETTINGS)))
+                self.assertEqual(self.strand(*self.WHOLE, dict(broke, source=self.OTHER)), [])
+
+    def test_a_signed_line_names_a_run_that_ended_on_an_error_and_its_proof(self):
+        proof = self.world("033000")
+        runs = (PROBE, SMALL, FULL, self.BROKE, FULL)
+        good = self.sign(3, proof)
+        for line in (self.sign(2, proof), good + " more", good.rsplit(" ", 1)[0], good[:-1] + "0", good + "0",
+                     good.replace("strand ", "rows_unknown ")):
+            with self.subTest(line=line):
+                self.assertRegex(" ".join(self.strand(*runs, signed=[line])), "approvals")
+        self.assertRegex(" ".join(self.strand(*runs, signed=[good, good])), "approvals: twice")
+        self.assertRegex(" ".join(self.strand(*self.WHOLE, signed=[good])), "approvals")
+
+    def test_a_crash_is_never_plumbing(self):
+        """The report doesn't say whether the world crashed. Its output does: the core's last word comes only at an
+        orderly end. So the proof is the output of the last world that the run started."""
+        runs = (PROBE, SMALL, FULL, self.BROKE, FULL)
+        for at, end, goes_on in (("033000", "Halting process...", True), ("033000", "a crash's last line", False),
+                                 ("033000", "said: Halting process...", False), ("025959", "Halting process...", False),
+                                 ("040000", "Halting process...", False)):
+            with self.subTest(at=at, end=end):
+                proof = self.world(at, end)
+                self.assertEqual(self.strand(*runs, signed=[self.sign(3, proof)]) == [], goes_on)
+                proof.unlink()
+        first, _ = self.world("031000"), self.world("033000", "a crash's last line")
+        self.assertTrue(self.strand(*runs, signed=[self.sign(3, first)]))  # an earlier world's
+        note = self.root / "note.txt"
+        note.write_text("Halting process...\n", encoding="utf-8")
+        self.assertTrue(self.strand(*runs, signed=[self.sign(3, note)]))
+        last = self.world("063000")
+        self.assertTrue(self.strand(*runs, self.BROKE, signed=[self.sign(3, last), self.sign(5, last)]))
+        self.assertEqual(self.strand(*self.WHOLE, self.BROKE, signed=[self.sign(4, last)]), [])
+
+    def test_a_boot_that_was_refused_had_no_world_to_crash(self):
+        """The owner came online, say. Any proof will do then, but a line it needs."""
+        note = self.root / "note.txt"
+        note.write_text("the runner's own output\n", encoding="utf-8")
+        for error, goes_on in (("the live realm stops SotA acceptance before a boot: online", True),
+                               ("fg_game: busy at the 14400 s cap", True), ("preflight did not pass: ports", True),
+                               ("worldserver exited during start; see x", False), ("a fg_game: busy", False)):
+            broke = dict(FULL, ok=False, error=error)
+            with self.subTest(error=error):
+                self.assertTrue(self.strand(*self.WHOLE, broke))
+                self.assertEqual(self.strand(*self.WHOLE, broke, signed=[self.sign(4, note)]) == [], goes_on)
+                self.assertTrue(self.strand(*self.WHOLE, dict(broke, stopped=False), signed=[self.sign(4, note)]))
+                self.assertTrue(self.strand(*self.WHOLE, dict(broke, shutdown_error="x"), signed=[self.sign(4, note)]))
+
+    def test_the_words_of_a_refused_boot_are_the_runner_s(self):
+        realm = ROOT / "dojo" / "leeroy_dojo" / "realm"
+        text = "".join((realm / name).read_text(encoding="utf-8") for name in ("sota.py", "world.py", "fggame.py"))
+        words = getattr(release, "NO_BOOT", ())
+        self.assertEqual(len(words), 3)
+        for said in words:
+            self.assertRegex(text, rf'f?"{said}')
+
+    def test_a_run_that_broke_off_after_the_bots_failed_is_a_failed_run(self):
+        """A signed line calls the error plumbing, not the match that was lost before it."""
+        proof = self.world("033000")
+        lost = dict(self.BROKE, cases=[dict(name="sa-normal-1", behavior_problems=["no demolisher destroyed"])])
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, lost, FULL, signed=[self.sign(3, proof)]))
+        self.assertEqual(self.strand(PROBE, SMALL, FULL, lost, FULL, FULL, signed=[self.sign(3, proof)]), [])
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, lost, FULL, FULL))
+
+    def test_another_build_s_run_is_no_pass(self):
+        other = dict(FULL, source=self.OTHER)
         self.assertTrue(self.strand(PROBE, SMALL, FULL, other))
         # A new build's first full run after the old one's last is no pair.
         self.assertTrue(self.strand(other, PROBE, SMALL, FULL))
-        self.assertEqual(self.strand(other, PROBE, SMALL, FULL, FULL), [])
-        self.assertTrue(self.strand(PROBE, SMALL, FULL, FULL, "{"))
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, other, FULL))
+        self.assertEqual(self.strand(other, *self.WHOLE), [])
+
+    def test_a_pass_under_other_settings_is_none_of_the_build_s(self):
+        for n, run in enumerate(self.WHOLE):
+            with self.subTest(n=n):
+                runs = [dict(r, source=self.SETTINGS) if i == n else r for i, r in enumerate(self.WHOLE)]
+                self.assertTrue(self.strand(*runs))
+
+    def test_a_run_nobody_can_read_refuses_and_is_named(self):
+        whole = dict(FULL, kind="dojo-sota-acceptance", ok=True, stopped=True, cases=[], source=STRAND_SOURCE)
+        damaged = ["{", "[]", "null", "{}"]
+        damaged += [json.dumps({k: v for k, v in whole.items() if k != gone}) for gone in whole]
+        damaged += [json.dumps(dict(whole, **more)) for more in (
+            dict(kind="dojo-brc-sets"), dict(source={}), dict(source=dict(revisions={})), dict(cases=None),
+            dict(cases=[{}]), dict(cases=["x"]))]
+        for text in damaged:
+            with self.subTest(text=text[:200]):
+                self.assertRegex(" ".join(self.strand(*self.WHOLE, text)), "20261220_040000-sota-0+4 can't be read")
+        both = " ".join(self.strand("{", *self.WHOLE, "{"))
+        self.assertRegex(both, "20261220_000000.*20261220_050000")
+        (self.runs / "20261220_050000-sota-00000005" / "report.json").unlink()
+        self.assertTrue(release.check_strand(None, self.runs, "a" * 40)[0])
 
 
 class NumberTest(unittest.TestCase):
