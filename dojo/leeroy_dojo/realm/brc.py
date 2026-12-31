@@ -107,17 +107,19 @@ COUNTED = {"corla": ("zealots_evolved", "mind_controlled", "dark_command_interru
 PLAN_COUNTERS = ("flicker_max_10s", "tank_released", "beam_plans", "karsh_plans")
 SHARED = "a second instance was open, so its plan counters cannot tell how far it got"
 # The lines of one boss's pulls that don't name him: Gravity Strike (76561) is Corla's, and so are the Dark Commands in
-# the mech line, which have a number, 0 too, only once she is killed. A log from before 2026-12-25 lacks them. A stage
-# line names the boss that a start behind the entrance leads to.
+# the mech line, which have a number, 0 too, only once she is killed. A log from before 2026-12-25 lacks them. The roar
+# line is written in Beauty's pull alone. A stage line names the boss that a start behind the entrance leads to.
 OWN_LINES = {boss: rf"dojo_brc_(?:{boss}|stage .*\bfrom=brc-{boss})" for boss in BOSSES} | {
     "corla": r"dojo_brc_(?:beam|unbeamed|stage .*\bfrom=brc-corla|flat .*\bspell=76561|"
-             r"mech .*\bdark_command_casts=(?!na(?:\s|$))\S*)"}
+             r"mech .*\bdark_command_casts=(?!na(?:\s|$))\S*)",
+    "beauty": r"dojo_brc_(?:beauty|roar|stage .*\bfrom=brc-beauty)"}
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"brc_encounter": "boss event ms", "dojo_brc_fight": "boss pull result ms", "dojo_brc_end": "boss result ms",
          "dojo_brc_state": "boss trash m", "dojo_brc_death": "boss killer taken5 heal5",
          "dojo_brc_trash": "boss event entry spawn", "dojo_brc_beam": "post stacks left_ms",
          "dojo_brc_flat": "spell amount", "dojo_brc_stage": "from", "dojo_brc_romogg": "result ms",
-         "dojo_brc_unbeamed": "pull", "dojo_brc_karsh": "pull", "dojo_brc_beauty": "pull", "dojo_brc_obsidius": "pull"}
+         "dojo_brc_unbeamed": "pull", "dojo_brc_karsh": "pull", "dojo_brc_beauty": "pull", "dojo_brc_obsidius": "pull",
+         "dojo_brc_roar": "instance pull ms tank heal"}
 # The bosses' entries, and beside them the mobs that cannot be fought without their boss: Corla's kneeling zealots and
 # Karsh's Bound Flames. Beauty's puppies can, evolved zealots patrol the caverns, and a pulled shadow may not wake
 # Obsidius (NO_PROOF in tests/test_judge_traces.py): none of them proves its boss.

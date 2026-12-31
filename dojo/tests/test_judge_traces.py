@@ -103,6 +103,7 @@ class BlackrockTest(TraceCase):
            "dojo_brc_stage": ("karsh", "dojo_brc_stage instance=7 from=brc-karsh"),
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
+           "dojo_brc_roar": ("beauty", "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0"),
            "dojo_brc_obsidius": ("obsidius", "dojo_brc_obsidius instance=7 pull=1 twitchy_t=0")}
     ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
@@ -199,6 +200,20 @@ class ThroneTest(TraceCase):
            "tott_surge_renewed": (("tott_surge_renewed player=4103", (C2, C3)),),
            "dojo_tott_surge": (("dojo_tott_surge pull=1 lacking=1 player=4103 spirit=0 died_ms=na raised_ms=na "
                                 "renewed_ms=na blow_ms=420", (C2, C3)), ("dojo_tott_surge pull=1 lacki", (C2, C3))),
+           # What the watch writes of Ozumat's fight alone, and of the hall as Ghur'sha's pull begins. No judge reads
+           # what they say, but that one stands there puts the run at him.
+           "dojo_tott_hurt": (("dojo_tott_hurt instance=7 pull=1 phase=2 player=4101 from=44841 spell=0 hits=3 "
+                               "damage=15200 hit_max=6100", (C2, C3)),),
+           "dojo_tott_dealt": (("dojo_tott_dealt instance=7 pull=1 phase=2 player=4103 to=44752 hits=41 damage=92400 "
+                                "hit_max=6200", (C2, C3)),),
+           "dojo_tott_pace": (("dojo_tott_pace instance=7 pull=1 player=4103 s=85 moving=31 idle=22", (C2, C3)),),
+           "dojo_tott_death": (("dojo_tott_death instance=7 pull=1 phase=2 player=4101 ms=139500", (C2, C3)),),
+           "dojo_tott_sapper": (("dojo_tott_sapper instance=7 pull=1 sapper=2 event=died pct=0.00 ms=130000",
+                                 (C2, C3)),),
+           "dojo_tott_beast": (("dojo_tott_beast instance=7 pull=1 beast=1 event=comes after=na alive=2 ms=110000",
+                                (C2, C3)),),
+           "dojo_tott_puddle": (("dojo_tott_puddle instance=7 pull=1 player=4101 s=3", (C2, C3)),),
+           "dojo_tott_hall": (("dojo_tott_hall instance=7 pull=1 alive=0 dead=10 absent=0 living=", (C2,)),),
            # A spawned mob's or boss's fight with the party. The wing with the sentries and the corruptions, Ghur'sha
            # and Erunak lie behind Ulthok; Naz'jar and what else fights before the defense system tell nothing.
            "dojo_tott_trash": tuple(
@@ -405,32 +420,35 @@ class EntryTest(EarlyRuns, unittest.TestCase):
     NO_MOB = {
         "a boss's name, which the judges read as such": "boss",
         "a player or a member, by guid or number": "bot ctarget enslaved forced guid member party player victim",
-        "a guid or a spawn beside the entry, or in a line that is a trace itself": "add spawn zealot",
+        "a guid or a spawn beside the entry, or in a line that is a trace itself": "add living spawn zealot",
+        "a mob's entry in two lines of Ozumat's fight, which are a trace of it themselves, and a word or a number in "
+        "every other": "from to",
         "a member's own creatures, or the pool's as the instance opens, which nobody met": "by entries",
         "a spell, an item or money": "blow cast casting copper credit cut_by items spell",
         "a word":
-            "by_role case clock end end_cause ended ending engine evade event floor_band from hazard intro island "
-            "kick mode move name path plan raz reason result role spot state step to unit variant why",
+            "by_role case clock end end_cause ended ending engine evade event floor_band hazard intro island "
+            "kick mode move name path plan raz reason result role spot state step unit variant why",
         "a yes or no":
-            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half held hostile in_danger "
-            "in_reach killed live los on past post range rooted sel shield spirit summon",
+            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half heal held hostile in_danger "
+            "in_reach killed live los on past post range rooted sel shield spirit summon tank",
         "a time":
             "after after_ms at at_ms back_ms blow_ms channel_end_ms died_ms end_ms first_d_ms first_h_ms first_t_ms "
-            "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms since_shield_ms "
+            "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms s since_shield_ms "
             "to_ms up_ms",
         "a place or a distance": "box camp_yd danger_yd dist home_yd moved x xy y yd yd_at_free",
         "a health, a power, damage or a share":
-            "blow_dmg boss_pct dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hp hp_pct low_hp max max_hp min_pct "
-            "nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total",
+            "blow_dmg boss_pct damage dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hit_max hp hp_pct low_hp max "
+            "max_hp min_pct nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total",
         "a count, a number or an amount":
-            "adds_alive amount anchor breath_tank_raw carrying chain chain_bots chains chains_killed chains_up "
-            "changed charge_d charge_h charge_t cleave_nontank dead dead_kills deaths dps_alive dps_hit free_out "
-            "gained gained5 heal_breaks heal_hit heatwave_hits heatwave_nontank helpers helpers_fighting hits "
-            "instance killed_d killed_h killed_t lacking level lib_elites_killed limit looks lost melee_far needed "
-            "no_los of on_chain paying_kills pool progress pull pups_at_engage pups_joined ranged_on_chain "
-            "reheat_stacks roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit shadow_melee "
-            "shadows_engage shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned splash_hits stacks stuck_bots "
-            "tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t wave wave_alive"}
+            "absent adds_alive amount anchor beast breath_tank_raw carrying chain chain_bots chains chains_killed "
+            "chains_up changed charge_d charge_h charge_t cleave_nontank dead dead_kills deaths dps_alive dps_hit "
+            "free_out gained gained5 heal_breaks heal_hit heatwave_hits heatwave_nontank helpers helpers_fighting hits "
+            "idle instance killed_d killed_h killed_t lacking level lib_elites_killed limit looks lost melee_far "
+            "moving needed no_los of on_chain paying_kills phase pool progress pull pups_at_engage pups_joined "
+            "ranged_on_chain reheat_stacks roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit "
+            "sapper shadow_melee shadows_engage shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned "
+            "splash_hits stacks stuck_bots tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t "
+            "wave wave_alive"}
     # No proof of his pull: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't,
     # or whose lines tell of him without its entry.
     HIS_SPELL = "only his fight summons it, and the lines of its hits tell of him by their spell"

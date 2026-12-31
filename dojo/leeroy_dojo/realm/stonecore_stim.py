@@ -68,7 +68,8 @@ DUNGEON = Dungeon(key="sc", label="Stonecore", sessions=(FIRST_BOOT, SECOND_BOOT
                   scope="S1-S4 and S6-S8: G8, G9, G11, C2b, C5b and C7; S9's line and S8's evades are printed after "
                         "the gates, for no gate reads them yet; G10 comes from S5's clear at level 83 in the sets",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, deadlines=DEADLINES,
-                  slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True)
+                  slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True,
+                  hits=tuple(sorted(stonecore.HIT_SPELLS)))
 
 # What no gate reads yet: its name, its stimulus, the one field shown (or None: the line), and what it should say.
 READINGS = (("S9", "azil-evade", None, "evades=1 fixture_alive=1"), ("S8", "azil-wipe", "evades", "evades=0"))

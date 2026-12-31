@@ -17,6 +17,7 @@
 #include "DojoTottDiag.h"
 #include "DojoTottObserver.h"
 #include "DojoTottStimulus.h"
+#include "DojoTottWatch.h"
 #include "DojoTjsObserver.h"
 #include "DojoTjsStimulus.h"
 #include "DojoStonecoreObserver.h"
@@ -2070,6 +2071,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_brc_follow();
     AddSC_dojo_fell();
     AddSC_dojo_patrol_rez();
+    AddSC_dojo_tott_watch();  // first: its lines come before the observer's mech line, which ends a run's
     AddSC_dojo_tott();
     AddSC_dojo_tott_stimulus();
     AddSC_dojo_tott_diag();
