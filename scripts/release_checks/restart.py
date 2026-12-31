@@ -19,10 +19,11 @@ UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def _build(source: dict, text: str) -> str | None:
-    """What the evidence lacks to name the judged build: its binary, or every commit of it."""
+    """What the evidence lacks to name the judged build: its binary, or every commit of it. Whether the sets name them
+    all is their own check's to say."""
     named = set(re.findall(r"\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b", text))
     revisions = source.get("revisions") or {}
-    if source.get("worldserver_sha256") in named or revisions and set(revisions.values()) <= named:
+    if source.get("worldserver_sha256") in named or set(revisions.values()) <= named:
         return None
     return "the build it ran on: its worldserver's sha256, or each of its commits"
 
