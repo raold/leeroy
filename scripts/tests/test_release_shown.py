@@ -9,14 +9,15 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 import release_records as records
-from release_records import CRASHED, ENDED, JudgedCase, SETS, UP, sha
+from release_records import CRASHED, ENDED, git, JudgedCase, OLDER, PULLS, SETS, STIM, UP, sha
 import test_brc_control as played  # the dojo's own control runs and rounds, on a made-up realm
 import test_release_sets as of_sets
-from leeroy_dojo.realm import brc_control
+from leeroy_dojo.realm import brc_control, sets
 
 OTHER = "20231114_160000-brc-control-dddddddd"
 
@@ -174,6 +175,73 @@ class ShownTest(JudgedCase):
     def test_worlds_that_nobody_can_read_refuse(self):
         self.change(self.rounds / "state.json", lambda state: state["sessions"][0].pop("started_at"))
         self.refused(f"{self.rounds.name}: its worlds can't be read")
+
+    # The sets' own stimuli: the judge lists them too as soon as a line of theirs shows a counter
+
+    RISEN = dict(skull_hits=4, zealots_evolved=2, mind_controlled=1, stall_samples=110)
+
+    def own(self, folder=STIM, **shows):
+        """These counters rise in one instance of the stimuli. Returns what the judge writes of them by itself."""
+        line = records.good.mech_line({**dict.fromkeys(brc_control.COUNTERS, 0), **shows})
+        pulls = dict(PULLS, wipe=dict(PULLS["wipe"], shows=[line.replace("_mech ", "_mech instance=1 ")]))
+        shutil.rmtree(self.runs / folder, ignore_errors=True)
+        self.stim(folder, instances=pulls)
+        layout = SimpleNamespace(data=self.data / "data")
+        return json.loads(json.dumps(sets._stimuli_show(layout, sets.BRC, folder, self.source)[1]))
+
+    def test_what_the_sets_own_stimuli_showed_goes_on_alone_and_beside_a_named_run(self):
+        """They are no run that a person named, and are asked already as the ones that decide (PM, 2026-12-31)."""
+        for named, shows in (((), self.RISEN), ((self.control,), dict(mind_controlled=1))):
+            with self.subTest(named=len(named)):
+                self.setUp()
+                self.show(*(self.runs / folder.name for folder in named))
+                self.report["shown_by"].append(self.own(**shows))
+                said = self.goes_on()
+                self.assertRegex(said, f"shown by {STIM} .*mind_controlled 1 .stimulus wipe, dojo_brc_mech")
+                self.assertNotIn(f"shown_by {STIM}/", said)
+
+    def test_the_judge_has_to_write_the_same_of_them_again(self):
+        def count(own):
+            own["counters"]["skull_hits"]["value"] = 5
+
+        def line(own):
+            own["counters"]["skull_hits"]["line"] += " "
+        for how in (count, line, lambda own: self.report["shown_by"].remove(own),
+                    lambda own: self.report["shown_by"].append(own), lambda own: self.report["shown_by"].reverse(),
+                    lambda own: self.report.pop("shown_by")):
+            with self.subTest(how=how.__name__):
+                self.setUp()
+                self.show(self.control)
+                self.report["shown_by"].append(own := self.own(**self.RISEN))
+                how(own)
+                self.refused("judge, again: .*don't show what the report says")
+
+    def test_other_stimuli_of_the_build_show_the_judge_nothing(self):
+        self.show()
+        self.report["shown_by"] += [self.own(OLDER, **self.RISEN), self.own(**self.RISEN)]
+        self.refused(f"judge, again: .*--shown-by {OLDER}")
+
+    def test_a_dungeon_whose_judge_takes_no_named_run_goes_on_with_them(self):
+        code = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
+        kept = code.read_text(encoding="utf-8")
+        try:
+            self.assertEqual(kept.count("shown_by=_brc_shown,"), 1)
+            other = self.commit(kept.replace("shown_by=_brc_shown,", ""), "dojo/leeroy_dojo/realm/sets.py",
+                                title="a table without --shown-by")
+            git(self.repo, "update-ref", "refs/remotes/origin/main", other)
+            self.judged_by(other)
+            self.report["shown_by"] = [self.own(**self.RISEN)]
+            self.goes_on()
+        finally:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
+            code.write_text(kept, encoding="utf-8")
+
+    def test_a_resume_leaves_them_alone_and_the_named_runs_are_still_asked_for(self):
+        self.report.update(ok=False, shown_by=[self.own(mind_controlled=1)])
+        for gate in self.report["gates"]:
+            if gate["name"] == "G7":
+                gate["verdict"] = "no data"
+        self.assertRegex(self.refused("gates: G7 no data"), "after every `--resume` comes `realm sets --judge ")
 
     def test_a_report_from_behind_a_resume_says_what_has_to_follow(self):
         """`--resume` writes one without `shown_by`, so the gate has no data again."""
