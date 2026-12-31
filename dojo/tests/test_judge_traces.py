@@ -383,7 +383,9 @@ class VortexPinnacleTest(MaskCase):
              **dict.fromkeys(("dojo_vp_hit", "dojo_vp_gold"), ENTRY),
              "dojo_vp_open": CREATED, "dojo_vp_xp": "at the end of every run, wherever that was; only G10 reads it",
              "dojo_vp_mech": "the mask's own line: a kill's readings need it whole", "dojo_vp_stim": STIMULUS,
-             "dojo_vp_step": STIMULUS}
+             "dojo_vp_step": STIMULUS,
+             **dict.fromkeys(("vp_body_changed", "vp_deadline", "vp_hulls_missing", "vp_left_instance",
+                              "vp_script_missing", "vp_script_unresolved", "vp_spawns_missing"), STOPPED)}
 
     def test_the_mask_decides_and_every_line_is_sorted(self):
         self.sorted_out(names("vp", vortex_pinnacle), {}, self.QUIET, named("vp"))
@@ -476,9 +478,10 @@ class EntryTest(EarlyRuns, unittest.TestCase):
         "every other": "from to",
         "a member's own creatures, or the pool's as the instance opens, which nobody met": "by entries",
         "a spell, an item or money": "blow cast casting copper credit cut_by items spell",
+        "an area trigger": "trigger",
         "a word":
-            "by_role case clock end end_cause ended ending engine evade event floor_band hazard intro island "
-            "kick mode move name path plan raz reason result role spot state step unit variant why",
+            "by_role case clock code end end_cause ended ending engine evade event floor_band hazard intro island "
+            "kick mode move name path plan raz reason result role spot state step token unit variant verdict via why",
         "a yes or no":
             "alive burst_on_chain charmed cut died died_in_cast early engaged feared half heal held hostile in_danger "
             "in_reach killed live los on past post range rooted sel shield spirit summon tank",
@@ -731,7 +734,7 @@ class TornTest(EarlyRuns, unittest.TestCase):
                **{name: "of the way between the islands, which tells of no boss and leaves no run out" for name in (
                    "dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch", "vp_catch_noisland",
                    "vp_relocate", "vp_save")},
-               **{name: why for name, why in VortexPinnacleTest.QUIET.items() if why == STIMULUS}},
+               **{name: why for name, why in VortexPinnacleTest.QUIET.items() if why in (STIMULUS, STOPPED)}},
         "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
                 "dojo_tjs_xp": XP + ", once a story was told",
                 **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
