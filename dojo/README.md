@@ -370,7 +370,8 @@ because `toggle` flips it) and resets it, then sends `dojo sota start <token> <s
 status every 0.5 s until `done` or `cleanup_failed`, runs `pmon stack` and stops the world. Every poll loop is capped
 by count as well as time (its seconds / interval + 20 polls); the trial is aborted at either cap. `<case>.jsonl` keeps
 the first poll, every tenth, each change of state and the last. Each case keeps that world's `Server.log`,
-`Playerbots.log` and `pmon_total.json`. `report.json` goes to `data/runs/<stamp>-sota-<hex>/`.
+`Playerbots.log` and `pmon_total.json`. `report.json` goes to `data/runs/<stamp>-sota-<hex>/` at the end; `source.json`
+is there from the start and names the build, also for a run that is killed.
 
 `realm/sota.py` judges each observation. A plumbing problem means the observation breaks the contract or cannot be
 judged: the token, a type, the fixtures, a native failure, a single gap above 1000 ms between the observer's
