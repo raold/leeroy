@@ -1132,6 +1132,8 @@ class CutOffTest(SessionTest):
         def interrupted(*args):
             plans.append(args)
             if len(plans) > 1:  # the read-back's was the first
+                [state] = (self.root / "data/runs").glob("*/state.json")
+                self.on_disk = json.loads(state.read_text(encoding="utf-8"))["runs"][-1]
                 raise KeyboardInterrupt
             return drain(*args)
         with patch.object(sets, "_drain", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
@@ -1158,6 +1160,8 @@ class CutOffTest(SessionTest):
                         report = self.stops_in_the_wait_for_its_end(how)
                     self.assertEqual(self.cases(report), [("R1", "no data")])
                     self.assertIn(why, report["attempts"][0]["detail"])
+                    if how == "Ctrl+C":  # a killed runner saves nothing any more
+                        self.assertIn(why, self.on_disk["fault"][0])
                     self.clock.on_sleep, self.realm.said = self.realm.tick, None
                     with self.assertRaisesRegex(LayoutError, f"R1: a person looks at it first.*{why}.*--go-on"):
                         self.scenarios(only=("R1",))

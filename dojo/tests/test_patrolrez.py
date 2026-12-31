@@ -551,6 +551,7 @@ class CutShortTest(unittest.TestCase):
             "[dungeon-clear] Tanka shifting to dire bear form before the pull", "[DC] steep pass map=645 polys=7 opened",
             "[DC:Tanka] advanced-pull: at camp (5.0yd) -> engaging, party released",
             "[DC:Tanka] sealed encounter: holding the boss engage", "TESTPLAN tp-1 aborting: 5 of 5",
+            "[DC:Tanka] the puller died mid-pull (phase 2, stage 1, camp set) -> pull FSM reset; the party stops",
             "[DC:Tanka] regroup: verdict=hardtether why=hard-tether (46.2yd > tether 40.0, healer=0)",
             "[DC:Tanka] REMOTE AGGRO: Sadist (entry 39980) opened combat from 112.4yd, it is 0.0yd from its spawn, so")]
         others.append(contact(30000, "Magea").replace("Rom'ogg Bonecrusher [OBJECTIVE] (entry 39665)", "Sadist (entry 39980)"))
@@ -964,6 +965,8 @@ class LinesThatAgreeTest(unittest.TestCase):
         dies = Case(more=lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 70 else {})
         self.passes(self.r1(dies, contact(69000), joined(71000, "Tanka", of="Tanka")))
         self.asks(self.r1(dies, contact(69000)[:70], joined(71000, "Tanka", of="Tanka")), "dungeon-clear's log")
+        since = dc(65000, "[DC:Tanka] waiting")  # a piece without its time may be as old as the line before it
+        self.asks(self.r1(dies, since, contact(69000)[24:], joined(71000, "Tanka", of="Tanka")), "dungeon-clear's log")
 
     def test_the_next_pull_behind_a_cut_line(self):
         """R4's point 6. The wait is over at second 99."""
@@ -980,6 +983,16 @@ class LinesThatAgreeTest(unittest.TestCase):
                 self.passes(self.r4(fight, regrouped(39500), *whole))
                 self.asks(self.r4(fight, regrouped(39500), *lines), "dungeon-clear's log")
         self.fails(self.r4(case(pull=999, seconds=410), regrouped(39500), contact(401000)), "point 6: the pull came")
+        waits = contact(60000)[:70]  # one that was cut in the wait is not the pull after it
+        self.fails(self.r4(case(pull=999, seconds=410), regrouped(39500), waits, contact(200000, "Magea")),
+                   "point 6: not the tank's own pull", ask=True)
+        holds = case(pull=999, seconds=410)
+        holds.lines = [boss(200000, PRIEST, case="R4") if line == boss(200000, case="R4") else line
+                       for line in holds.lines]
+        self.fails(self.r4(holds, regrouped(39500), waits), "point 6: not the tank's own pull", ask=True)
+        dies = case(lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 97 else {}, pull=999, seconds=410)
+        piece = dc(95000, "[DC:Tanka] waiting"), contact(105000)[24:]  # the pull it may hide comes after the wait
+        self.fails(self.r4(dies, regrouped(39500), *piece, contact(110000)), "point 6: 1 dead", ask=True)
 
     def test_whom_he_held_behind_a_reading_of_his_that_is_not_there(self):
         """He held the tank after 80 s; dungeon-clear's log has no contact at all."""
@@ -994,6 +1007,31 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.asks(self.r1(twice), "twice")
         self.fails(self.r1(lost(Case(victim=lambda s: PRIEST if s == 81 else 0), None, (79,), " node=")),
                    "contact with him after 81.0 s", ask=True)
+
+    def test_who_dies_behind_a_reading_of_his_that_is_not_there(self):
+        """He may have been pulled in it, when nobody was dead yet; in R4 not before the wait's end at second 99."""
+        def dead_from(second):
+            return lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= second else {}
+
+        def pulled():
+            return Case(victim=lambda s: TANK if s == 80 else 0, more=dead_from(79))
+        self.fails(self.r1(pulled()), "contact with him after 80.0 s: 1 dead")
+        self.asks(self.r1(lost(pulled(), None, (78, 79))), "nobody can say")
+        waits = lost(RegroupTest().case(dead_from(99), pull=101), None, (99, 100))
+        self.fails(self.r4(waits, regrouped(39500)), "point 6: 1 dead")
+
+    def test_whom_he_held_before_the_first_contact_line(self):
+        """That line says whose the contact was only within a second of his reading."""
+        for second, line, wanted in ((62, 80, "fail"), (78, 80, "fail"), (79, 80, "pass"), (81, 80, "pass")):
+            with self.subTest(second=second, line=line):
+                got = self.r1(Case(victim=lambda s: PRIEST if s == second else 0), contact(line * 1000))
+                self.assertEqual((got.verdict, got.ask), (wanted, False), got.detail)
+                if wanted == "fail":
+                    self.assertIn(f"contact with him after {second}.0 s: not the tank's own pull", got.detail)
+                cut = self.r1(Case(victim=lambda s: PRIEST if s == second else 0), contact(line * 1000)[:70])
+                self.said(("fail" if wanted == "fail" else "no data", True), cut)
+        his = Case(up=79, victim=lambda s: TANK if s == 79 else 0)  # the earlier of the two says when
+        self.fails(self.r1(his, contact(80000)), "contact with him after 79.0 s, before all stood alive outside")
 
     def test_his_reading_that_is_there_twice(self):
         """PM: only if both name the same wrong member is it a fail."""
@@ -1053,6 +1091,8 @@ class LinesThatAgreeTest(unittest.TestCase):
         whole = RegroupTest().case(skip=(40, 41, 42))
         self.asks(self.r4(whole, *good), "raised tank")
         self.fails(self.r4(lost(up(43), MAGE, (42,)), *good), "point 3")
+        for second in (20, 39, 43, 60):  # before the regroup, or once it is too late
+            self.fails(self.r4(lost(up(44), TANK, (second,)), *good), "point 3")
         self.passes(self.r4(lost(up(40), TANK, (41,)), *good))
 
     def test_the_four_minutes_are_over_at_the_last_second_or_where_the_module_says_so(self):
@@ -1090,6 +1130,25 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.fails(self.r1(lost(Case(up=None), PRIEST, (100,))), "not alive outside within 240 s")
         self.fails(self.r1(lost(Case(up=None, seconds=100, end=("done", "party_gone")), TANK, (99, 100)),
                            result=GAVE_UP[1][0], failReason=GAVE_UP[1][1]), "gave up")
+        inside = Case(more=lambda p, s: dict(at=BODY) if p == MAGE and s < 100 else {})  # a line that is missing later
+        self.fails(self.r1(lost(inside, PRIEST, (150,)), contact(80000)), "before all stood alive outside")
+        for name in ("R1", "R4"):  # dungeon-clear gave up; he walks on, and the module sees a little later who has gone
+            left = Case(name, up=None, seconds=100, end=None)
+            left.lines += [boss(101000, case=name), boss(102000, case=name),
+                           step("done", 103000, "party_gone", case=name)]
+            self.fails(judge(name, left.lines, (), record(result=GAVE_UP[1][0], failReason=GAVE_UP[1][1])), "gave up")
+
+    def test_the_module_s_own_pace_leaves_no_reading_out(self):
+        """The next one comes 1000 ms later, or at the world's next look after that."""
+        for gap in (1000, 1050, 1250):
+            def paced(case):
+                case.lines = [re.sub(r" ms=(\d+) (?=player=|alive=)", lambda m: f" ms={int(m[1]) * gap // 1000} ", line)
+                              for line in case.lines] + [step("done", 240000)]
+                return case
+            with self.subTest(gap):
+                self.fails(self.r1(paced(Case(up=None, seconds=240000 // gap, end=None))), "not alive outside")
+                pulls = Case(seconds=240000 // gap, end=None, victim=lambda s: TANK if s == 80 else 0)
+                self.passes(self.r1(paced(pulls)))
 
     def test_in_r4_a_raise_may_hide_behind_the_tank_s_missing_lines(self):
         good = Case("R4", up=608, seconds=610)
@@ -1109,6 +1168,9 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.passes(self.r1(lost(Case(), MAGE, (80,)), pull))
         self.passes(self.r1(Case(skip=(80,)), pull))
         self.fails(self.r1(Case(more=dies, skip=(81,)), pull), "1 dead")
+        self.fails(self.r1(Case(), contact(-1000)), "1 dead")  # logged a second before the first reading
+        never = lost(Case(), TANK, range(3))  # nobody has seen it when the pull comes
+        self.asks(self.r1(never, contact(2000)), f"whether player {TANK} was alive")
 
     def test_one_reading_inside_as_the_last_line_may_be_the_teleport_s(self):
         def inside(seconds, end=None, last=100):
@@ -1146,7 +1208,7 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.asks(self.cut_off("R1", lost(Case(up=None), KNIGHT, range(241))), "4 players")
 
     def test_a_member_s_reading_that_is_there_twice_does_not_count(self):
-        """An odd line beside the right one, before it or behind it."""
+        """One or two odd lines beside the right one, before it or behind it."""
         good, regroup = dict(at=ENTRANCE), (regrouped(39500), contact(200000))
         body, r4 = dict(at=BODY, alive=0, hp=0.0, mana=0.0), RegroupTest().case
         used = JudgeTest.HELD, dc(90000, JudgeTest.HELD[20:]).replace("held reason=disc", "used")
@@ -1159,13 +1221,13 @@ class LinesThatAgreeTest(unittest.TestCase):
                 ("point 4", r4, MAGE, 70, good | dict(fighting=1), lambda c: self.r4(c, *regroup)),
                 ("where it was used", outside, SHAMAN, 90, body, lambda c: judge("H", c.lines, used, record())),
                 ("dead at the pull", Case, MAGE, 80, dict(alive=0, hp=0.0), lambda c: self.r1(c, contact(80000)))):
-            for behind in (0, 1):
-                with self.subTest(name, behind=behind):
+            for behind, times in ((0, 1), (1, 1), (0, 2), (1, 2)):
+                with self.subTest(name, behind=behind, times=times):
                     self.passes(get(case()))
                     made = case()
                     at = next(i for i, line in enumerate(made.lines) if f" ms={s * 1000} player={player} " in line)
                     of = re.search(r"case=(\w+)", made.lines[at])[1]
-                    made.lines.insert(at + behind, member(player, s * 1000, case=of, **odd))
+                    made.lines[at + behind:at + behind] = [member(player, s * 1000, case=of, **odd)] * times
                     self.asks(get(made), f"player {player}: ")
 
     def test_two_regroup_lines(self):

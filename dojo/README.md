@@ -2011,7 +2011,7 @@ step.
   guard's own record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read
   why. Without a record the log names the party, and the blow's line says which member died. A holy priest in Spirit of
   Redemption (`spirit=1`) is not alive. A fail rests on whole lines that agree: where a line that was cut, is missing
-  or is there twice could have said otherwise, or the log and the record contradict each other, a person looks.
+  or is there twice could have said otherwise, or the log shows two regroups and the record one, a person looks.
 - A run whose blow fell holds `dojo_killat` lines, so no dungeon's judge reads it. One that failed before it, and the run
   that reads the limit back, hold none; a set reads its own folder alone.
 

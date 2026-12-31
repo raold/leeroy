@@ -15,7 +15,7 @@ A line that was cut short, holds two or is there twice says nothing, and hides s
 is no data that a person looks at, and a whole line beside it still shows what it shows.
 A fail is final for the build, so it rests on whole lines that agree. Where a line that can't be read, or that isn't
 there, could have said otherwise, a person looks: who first fought him behind a cut line, all five outside in a reading
-that lacks somebody, two lines or a log and a record that contradict each other.
+that lacks somebody, two lines of one reading, two regroups in the log and one in the record.
 With nothing broken, these are no data, never a pass and never a fail: a run without a record, an attempt whose runner
 never judged it (`cut`), a case that was not set up, more than GAP_MS without a line of any member or of him before the
 party's own pull (or for ALIVE_MS, without one), and a Rom'ogg who is dead or, until the party is out of his way, stands
@@ -266,11 +266,10 @@ class Story:
         self.log = self._logged(dc_lines)
 
     def _slots(self) -> list[tuple[int, dict[int, Row]]]:
-        """The readings by their time, with an empty one for each that isn't there, up to the watch's end or his last
-        line."""
+        """The readings by their time, with an empty one for each that isn't there, up to the end of a whole watch."""
         times, found = sorted(self.readings), []
-        over = self.last["unix_ms"] - self.begun if self.dated and self._over() else 0
-        for at, then in zip(times, [*times[1:], max([over, *self.boss])]):
+        over = self.last["unix_ms"] - self.begun if self._over() else 0
+        for at, then in zip(times, [*times[1:], over]):
             found.append((at, self.readings[at]))
             found += [(missing, {}) for missing in range(at + LINE_MS, then - LINE_MS + 1, LINE_MS)]
         return found
