@@ -13,7 +13,8 @@ import time
 
 from .approvals import Refused, _once
 
-SETTINGS = dict(root=str, client=str, mysql=str, owner=int)
+SETTINGS = dict(root=str, client=str, mysql=str, bash=str, owner=int, open=list, rows=dict, health=list)
+ROWS = dict(installer=str, map=str, creatures=str, map_id=int)
 BINARIES = Path("build", "bin", "RelWithDebInfo")
 SOAP = Path(__file__).resolve().parents[1] / "ac-soap.py"
 # One "pid, name, path" line for each program, then "end", so that a list that was cut off never reads as a whole one.
@@ -28,12 +29,20 @@ sys.path.insert(0, sys.argv[1])
 from leeroy_mind.gputrain.__main__ import mind_link
 print(json.dumps(mind_link(Path(sys.argv[2]))("status", {}, timeout=10)["gpu"]["holders"]))
 """
+# ac-server.sh's own words for each of the three, and behind a server's what else runs under its name.
+SERVERS = dict(auth=r"authserver\.exe +(?:stopped|running \(pid (\d+)\))(?:[; ].*)?",
+               world=r"worldserver\.exe +(?:stopped|running \(pid (\d+)\))(?:[; ].*)?",
+               mind=r"mind (?:stopped|pid (\d+) \(running\))")
 SQL_TRAPS = re.compile(r";|\binto\b|\bfor\s+update\b", re.IGNORECASE)
 
 
 class Machine:
-    def __init__(self, root: Path, client: str, mysql: str, owner: int, run=subprocess.run):
-        self.root, self.client, self.mysql, self.owner = Path(root), client, mysql, owner
+    """`open`, `rows` and `health`: the tools that open the dungeon's items, its rows' installer, and the health lines
+    that live has anyway."""
+    def __init__(self, root: Path, client: str, mysql: str, bash: str, owner: int, open: list, rows: dict, health: list,
+                 run=subprocess.run):
+        self.root, self.client, self.mysql, self.bash, self.owner = Path(root), client, mysql, bash, owner
+        self.open, self.rows, self.health = open, rows, health
         self.data, self.binaries = self.root / "mind-data", self.root / BINARIES
         self.worldserver, self._run = str(self.binaries / "worldserver.exe"), run
 
@@ -82,11 +91,24 @@ class Machine:
             raise ValueError("the path of a worldserver.exe is hidden")
         if ntpath.normcase(self.worldserver) not in map(ntpath.normcase, worlds):
             return None
-        said = re.search(r"(?m)^Connected players: (\d+)", self._ask("server info", sys.executable, "-I", SOAP,
-                                                                     "server info"))
+        said = re.search(r"(?m)^Connected players: (\d+)", self.say("server info"))
         if said is None:
             raise ValueError("server info names no players")
         return int(said[1])
+
+    def say(self, command: str) -> str:
+        """The world's answer to a console command."""
+        return self._ask(command, sys.executable, "-I", SOAP, command)
+
+    def servers(self) -> dict[str, int | None]:
+        """The process ids of live's own two servers and its mind, or None for one that is stopped."""
+        said = self._ask("ac-server.sh", self.bash, self.root / "scripts" / "ac-server.sh", "status")
+        found = {}
+        for name, words in SERVERS.items():
+            if len(pids := re.findall(rf"(?m)^ *{words}\r?$", said)) != 1:
+                raise ValueError(f"ac-server.sh says nothing clear of {name}")
+            found[name] = int(pids[0]) if pids[0] else None
+        return found
 
     def holders(self) -> list[str]:
         """Who holds a lease on the live model, by the running mind's own word."""
@@ -98,9 +120,21 @@ class Machine:
         return found
 
 
+def _formed(said, form: dict[str, type]) -> bool:
+    return isinstance(said, dict) and said.keys() == form.keys() and all(
+        type(said[name]) is kind and (said[name] or kind is list) for name, kind in form.items())
+
+
+def _pattern(said) -> bool:
+    try:
+        return bool(said) and re.compile(said).search("") is None  # one that fits an empty line would excuse any
+    except (re.error, TypeError):
+        return False
+
+
 def read(path: Path, run=subprocess.run) -> Machine:
     said = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_once)
-    if not isinstance(said, dict) or said.keys() != SETTINGS.keys() or not all(
-            type(said[name]) is kind and said[name] for name, kind in SETTINGS.items()):
-        raise Refused([f"{Path(path).name}: it names {', '.join(SETTINGS)}, each once, and nothing else"])
+    if not _formed(said, SETTINGS) or not _formed(said["rows"], ROWS) or not all(map(_pattern, said["health"])):
+        raise Refused([f"{Path(path).name}: it names {', '.join(SETTINGS)}, each once, and nothing else; rows names "
+                       f"{', '.join(ROWS)}; health holds patterns"])
     return Machine(**said, run=run)
