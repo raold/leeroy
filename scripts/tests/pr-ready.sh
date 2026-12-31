@@ -48,7 +48,9 @@ reset() {
     SECURITY="" SEC_ANY=null SEC_OPEN=null                 # the state's security review; SEC_OPEN: empty leaves it out
     HEAD="" THREAD_SHA=$STATE_SHA                          # HEAD: empty is the last commit
     STATE2="" STATE2_SHA=$STATE_SHA STATE2_AT=09:30        # a second, older state comment
-    RECEIPT="" RECEIPT_AT=09:59 FINDING="" FINDING_AT=09:58 # a clean receipt, a finding posted as a plain comment
+    RECEIPT="" RECEIPT_AT=09:59:59                         # a clean receipt; Codex updates its state a second later
+    FINDING="" FINDING_AT=09:58                            # a finding posted as a plain comment
+    THREAD_BY=code                                         # whose thread CODEX_THREAD is: code, security or nobody's
 }
 
 # A head commit covered by a claude-local receipt only, so that nothing but Codex's state decides.
@@ -137,7 +139,7 @@ JSON
     # Codex edits one state comment for the pull request's whole life: created early, updated at 10:00.
     [ -n "$STATE" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T10:00:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE_SHA\\\",\\\"has_any_findings\\\":$STATE_FINDINGS,\\\"has_unresolved_findings\\\":$STATE_FINDINGS,\\\"status\\\":\\\"$STATE\\\"}$security} -->\"}")
     [ -n "$STATE2" ] && ic+=("{\"user\":{\"login\":\"$STATE_USER\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T08:00:00Z\",\"updated_at\":\"2026-11-25T$STATE2_AT:00Z\",\"body\":\"<!-- codex-review-state:v1 {\\\"code_review\\\":{\\\"commit_sha\\\":\\\"$STATE2_SHA\\\",\\\"has_unresolved_findings\\\":false,\\\"status\\\":\\\"$STATE2\\\"}} -->\"}")
-    [ -n "$RECEIPT" ] && ic+=("{\"user\":{\"login\":\"$bot\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T$RECEIPT_AT:00Z\",\"body\":\"<!-- codex-review-receipt:v1 --> Codex Review: Didn't find any major issues. **Reviewed commit:** \`${RECEIPT:0:10}\`\"}")
+    [ -n "$RECEIPT" ] && ic+=("{\"user\":{\"login\":\"$bot\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T${RECEIPT_AT}Z\",\"body\":\"<!-- codex-review-receipt:v1 --> Codex Review: Didn't find any major issues. **Reviewed commit:** \`${RECEIPT:0:10}\`\"}")
     [ -n "$FINDING" ] && ic+=("{\"user\":{\"login\":\"$bot\",\"type\":\"Bot\"},\"created_at\":\"2026-11-25T$FINDING_AT:00Z\",\"body\":\"<!-- codex-code-review-finding:v1 --> https://github.com/raold/leeroy/blob/$FINDING/scripts/x.sh#L1-L2 **P2** Quote it\"}")
     [ -n "$REQUESTED" ] && ic+=("{\"user\":{\"login\":\"someone\"},\"author_association\":\"$REQUEST_ASSOC\",\"created_at\":\"2026-11-25T$REQUESTED:00Z\",\"updated_at\":\"2026-11-25T$REQUESTED:00Z\",\"body\":\"@codex review\"}")
     local IFS=,
@@ -166,7 +168,9 @@ JSON
         echo '[[]]' >"$fix/rcomments.json"
     fi
     local codex_thread=""
-    [ -n "$CODEX_THREAD" ] && codex_thread=",{\"isResolved\":$CODEX_THREAD,\"comments\":{\"nodes\":[{\"author\":{\"login\":\"chatgpt-codex-connector\",\"__typename\":\"Bot\"},\"originalCommit\":{\"oid\":\"$THREAD_SHA\"}}]}}"
+    local mark="\\n\\n<!-- codex-$THREAD_BY-review-finding:v1 -->"
+    [ "$THREAD_BY" != nobody ] || mark=""
+    [ -n "$CODEX_THREAD" ] && codex_thread=",{\"isResolved\":$CODEX_THREAD,\"comments\":{\"nodes\":[{\"author\":{\"login\":\"chatgpt-codex-connector\",\"__typename\":\"Bot\"},\"originalCommit\":{\"oid\":\"$THREAD_SHA\"},\"body\":\"**P2** Quote it$mark\"}]}}"
     cat >"$fix/threads.json" <<JSON
 {"data":{"repository":{"object":$SUITES,"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"isResolved":true},{"isResolved":$THREAD}$codex_thread]}}}}}
 JSON
@@ -356,6 +360,13 @@ reset; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"status\":null
 receipt_only; TOP_MERGE=true STATE=completed STATE_FINDINGS=false; run "finished on the commit under a merge of main passes" 0 "codex: finished clean on bbbbbbb"
 receipt_only; RECEIPT=$old; run "a receipt for an older commit only blocks" 1 "Codex hasn't started or hasn't finished; wait"
 receipt_only; STATE=completed STATE_FINDINGS=false REQUESTED=10:00; run "a request in the same second as the state blocks" 1 "requested at 2026-11-25T10:00:00Z and has not started"
+receipt_only; REQUESTED=09:00 RECEIPT=$new; run "a request that a receipt answered does not block" 0 "codex: no state for bbbbbbb, only its review"
+receipt_only; REQUESTED=09:00 RECEIPT=$old; run "a receipt for an older commit answers no request" 1 "requested at 2026-11-25T09:00:00Z and has not started"
+receipt_only; REQUESTED=10:30 RECEIPT=$new; run "nor does one that is older than the request" 1 "requested at 2026-11-25T10:30:00Z and has not started"
+receipt_only; REQUESTED=10:00 RECEIPT=$new RECEIPT_AT=10:00:00; run "nor one of the same second" 1 "requested at 2026-11-25T10:00:00Z and has not started"
+receipt_only; REQUESTED=09:00 ISSUE_BODY='"<!-- codex-review-receipt:v1 --> Codex Review: 2 issues. **Reviewed commit:** `bbbbbbbbbb`"'; run "nor one that is not clean" 1 "requested at 2026-11-25T09:00:00Z and has not started"
+receipt_only; STATE=completed STATE_FINDINGS=false STATE_SHA=$old REQUESTED=10:30 RECEIPT=$new RECEIPT_AT=10:40:00; run "a receipt answers a request that is newer than the state" 0 "codex: no state for bbbbbbb, only its review"
+receipt_only; STATE=running REQUESTED=09:00 RECEIPT=$new; run "a receipt does not end a running review" 1 "Codex is still reviewing bbbbbbb"
 receipt_only; ISSUE_BODY='"<!-- codex-review-state:v1 {\"code_review\":{\"commit_sha\":null,\"status\":\"running\"}} -->"'; run "running without a commit blocks" 1 "Codex is still reviewing an unnamed commit"
 receipt_only; STATE=completed STATE_FINDINGS=false STATE2=running; run "an older state comment still running blocks" 1 "Codex is still reviewing bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=false STATE2=paused; run "an older state comment that cannot be read blocks" 1 "Codex's state cannot be read: unknown status paused"
@@ -365,9 +376,20 @@ receipt_only; STATE=completed STATE_FINDINGS=false STATE2=completed STATE2_SHA=$
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true THREAD_SHA=$old; run "findings with only older threads resolved block" 1 "Codex reports findings, and neither a thread of its own nor a clean receipt settles them on bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true THREAD_SHA=$old RECEIPT=$new; run "a clean receipt for the commit settles the pull request's findings" 0 "codex: finished on bbbbbbb with a clean receipt, the findings are on other commits"
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true THREAD_SHA=$old RECEIPT=$old; run "a clean receipt for an older commit settles nothing" 1 "Codex reports findings"
+# A second review of the same commit may find what the first did not: its state is minutes newer than that receipt.
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=09:00:00; run "findings of a later review of the commit block" 1 "Codex reports findings, and neither a thread of its own nor a clean receipt settles them on bbbbbbb"
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=09:00:00; run "also with a skip" 1 "Codex reports findings" --codex-skip stuck
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=09:59:30; run "a receipt half a minute before the state belongs to it" 0 "with a clean receipt"
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=09:59:29; run "one before that does not" 1 "Codex reports findings"
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=10:20:00; run "a receipt after the findings settles them" 0 "with a clean receipt"
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=soon; run "a receipt without a time settles nothing" 1 "Codex reports findings"
+receipt_only; STATE=completed STATE_FINDINGS=true RECEIPT=$new RECEIPT_AT=09:00:00 CODEX_THREAD=true; run "a resolved thread settles the later findings" 0 "codex: finished with findings on bbbbbbb, 0 of its 1 thread(s) open"
+receipt_only; STATE=completed STATE_FINDINGS=true STATE_SHA=$old RECEIPT=$new RECEIPT_AT=09:00:00; run "nor does an earlier receipt for a later commit" 1 "Codex reports findings, and neither a thread of its own nor a clean receipt settles them on aaaaaaa" --codex-skip silent
+receipt_only; STATE=completed RECEIPT=$new RECEIPT_AT=09:00:00; run "nor does it stand in for unstated findings" 1 "without saying whether it has findings"
+receipt_only; STATE=completed RECEIPT=$new STATE2=completed STATE2_AT=10:30; run "only the state without a word needs the receipt" 0 "codex: finished on bbbbbbb with a clean receipt"
 receipt_only; TOP_MERGE=true STATE=completed STATE_FINDINGS=true STATE_SHA=$top CODEX_THREAD=true; run "a resolved thread under a merge of main counts" 0 "0 of its 1 thread(s) open"
 receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true FINDING=$new; run "a finding posted as a comment blocks" 1 "Codex posted a finding on bbbbbbb as a comment, with no clean receipt after it"
-receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$new RECEIPT=$new RECEIPT_AT=09:57; run "a receipt before the posted finding does not settle it" 1 "Codex posted a finding on bbbbbbb"
+receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$new RECEIPT=$new RECEIPT_AT=09:57:00; run "a receipt before the posted finding does not settle it" 1 "Codex posted a finding on bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=true FINDING=$new RECEIPT=$new; run "a clean receipt after the posted finding settles it" 0 "with a clean receipt"
 receipt_only; STATE=completed STATE_FINDINGS=false FINDING=$old; run "a finding posted on an older commit is settled by a clean finish on a later one" 0 "codex: finished clean on bbbbbbb"
 receipt_only; STATE=completed STATE_FINDINGS=false ISSUE_BODY='"<!-- codex-code-review-finding:v1 --> no link"'; run "a posted finding without its commit blocks" 1 "Codex posted a finding on an unnamed commit"
@@ -378,7 +400,7 @@ receipt_only; STATE=completed RECEIPT=$old; run "a receipt for an older commit d
 # The head the checks belong to is the head the reviews are held against.
 reset; HEAD=$top; run "a head that moved while reading blocks" 1 "the head is ccccccc but the commits end at bbbbbbb"
 query=$(cat "$fix/query")
-for field in hasNextPage isResolved login __typename originalCommit oid main:scripts/ci/suites.py text; do
+for field in hasNextPage isResolved login __typename originalCommit oid body main:scripts/ci/suites.py text; do
     if [[ $query =~ (^|[^A-Za-z_])$field([^A-Za-z_]|$) ]]; then
         pass=$((pass + 1)); echo "ok   the thread query asks for $field"
     else
@@ -447,9 +469,15 @@ receipt_only; ISSUE_BODY="\"$state$security,$any},$code,$none}} -->\""; run "the
 receipt_only; ISSUE_BODY="\"$state$code,$none},$security,$any}} -->\\n$none\""; run "nor does what stands behind the state" 1 "Codex's security review has findings on bbbbbbb"
 receipt_only; ISSUE_BODY="\"$state$code,$any},$security,$none}} -->\""; run "the security review does not settle the code review's findings" 1 "Codex reports findings" --codex-skip stuck
 secure; SEC_OPEN=true STATE_SHA=$old STATE2=completed STATE2_AT=10:30; run "a later clean finish does not settle a security finding" 1 "Codex's security review has findings on aaaaaaa"
-secure; SEC_OPEN=true CODEX_THREAD=true THREAD_SHA=$old; run "a resolved thread on an older commit does not either" 1 "Codex's security review has findings on bbbbbbb"
-secure; SEC_OPEN=true CODEX_THREAD=false; run "an open thread keeps a security finding open" 1 "Codex's security findings on bbbbbbb have 1 open thread(s)"
-secure; SEC_OPEN=true CODEX_THREAD=true; run "a resolved thread settles a security finding" 0 "codex: finished with security findings on bbbbbbb, 0 of its 1 thread(s) open"
+secure; SEC_OPEN=true CODEX_THREAD=true THREAD_BY=security THREAD_SHA=$old; run "a resolved thread on an older commit does not either" 1 "Codex's security review has findings on bbbbbbb"
+secure; SEC_OPEN=true CODEX_THREAD=false THREAD_BY=security; run "an open thread keeps a security finding open" 1 "Codex's security findings on bbbbbbb have 1 open thread(s)"
+secure; SEC_OPEN=true CODEX_THREAD=true THREAD_BY=security; run "a resolved thread settles a security finding" 0 "codex: finished with security findings on bbbbbbb, 0 of its 1 thread(s) open"
+for name in code nobody; do
+    secure; SEC_OPEN=true CODEX_THREAD=true THREAD_BY=$name; run "a resolved thread of $name's settles no security finding" 1 "Codex's security review has findings on bbbbbbb, and no resolved thread of its own settles them"
+done
+secure; SEC_OPEN=true CODEX_THREAD=false; run "an open thread of the code review is none of the security review's" 1 "Codex's security review has findings on bbbbbbb, and no resolved thread of its own settles them"
+receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true THREAD_BY=security; run "nor does a resolved security thread settle the code review's findings" 1 "Codex reports findings, and neither a thread of its own nor a clean receipt settles them on bbbbbbb"
+receipt_only; STATE=completed STATE_FINDINGS=true CODEX_THREAD=true THREAD_BY=nobody; run "a thread without a marker is the code review's" 0 "codex: finished with findings on bbbbbbb, 0 of its 1 thread(s) open"
 secure; SEC_OPEN=false; run "security findings Codex calls resolved pass" 0 "codex: finished clean on bbbbbbb"
 
 # --codex-skip lifts a state that is missing, unanswered, failed or unreadable, never one that is running, and never

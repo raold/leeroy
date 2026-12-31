@@ -720,6 +720,22 @@ int main()
         late.For(2, 4999);
         check(reads && late.For(1, 5001).Of(1).duty == BrcRules::BeamDuty::Relief,
               "a clock read a moment earlier ends nobody's fight");
+        // Patch 0124. Another map's thread may end a fight that its own still reads, after a tick that stood still
+        // for seconds. What was handed out stays: the entry keeps its place, and only its own thread empties it.
+        BrcRules::BeamFights two;
+        BrcRules::BeamTurns const* const first = &two.For(1, 100);
+        two.For(2, 6000);
+        bool const over = !two.Current(1, 6000);
+        bool const stays = &two.For(1, 6001) == first;
+        check(over && stays, "a fight that is over keeps its place");
+        two.For(1, 6001).Update({ line }, one, 6001);
+        BrcRules::BeamTurns const* const read = two.Current(1, 6002);
+        two.For(2, 12100);
+        check(stays && read && read->Of(1).duty == BrcRules::BeamDuty::Relief,
+              "a fight that another's thread ended can be read");
+        check(!two.Current(1, 12100) && !two.Current(1, 12100 + (1u << 31)), "it is over all the same, and stays so");
+        check(two.For(1, 12101).Of(1).duty == BrcRules::BeamDuty::None && two.Current(1, 12102) == read,
+              "and the next pull starts from no holders");
     }
 
     // Something keeps the relief from its spot, 23 yd away. For 13 s it only walks; then it casts again where it
