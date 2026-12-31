@@ -1820,7 +1820,8 @@ class HitCountTest(unittest.TestCase):
         wet = [self.hit(115167, ms=12000 + 1000 * n) for n in range(3)]
         for hits, mech, said in ((wet, dict(waters_hits=2, waters_hits_wading=3), "waters_hits=2 beside 3"),
                                  (wet, dict(waters_hits=3, waters_hits_wading=0), "waters_hits_wading=0 beside 3"),
-                                 ([self.hit(115167, "unknown")], {}, "waters_hits_unknown=0 beside 1")):
+                                 ([self.hit(115167, "unknown")], {}, "waters_hits_unknown=0 beside 1"),
+                                 ([self.hit(115167, "lower")], dict(waters_hits=0), "waters_hits=0 beside 1")):
             with self.subTest(mech=mech):
                 gate = self.bar("C6", hits, mech=mech)
                 self.assertEqual(gate.verdict, "no data", gate.detail)
@@ -1834,7 +1835,7 @@ class HitCountTest(unittest.TestCase):
         volley = [self.hit(106105, victim=v, ms=13000) for v in range(1, tjs.HYDRO_MEMBERS + 2)]
         fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
         slow = [self.hit(107110, victim=13, ms=60000 + 1500 * n) for n in range(3)]
-        for name, hits in dict(wash=wash, volley=volley, fire=fire, slow=slow).items():
+        for name, hits in dict(wash=wash, volley=volley, fire=fire, slow=slow, mixed=fire[::2] + fire[1::2]).items():
             with self.subTest(name=name):
                 gate = self.bar("G7", hits, runs=3)
                 self.assertEqual(gate.verdict, "fail", gate.detail)
@@ -1863,9 +1864,12 @@ class HitCountTest(unittest.TestCase):
         two = [self.hit(107110, victim=11 + n % 2, ms=60000 + 1000 * n) for n in range(6)]
         volleys = [self.hit(106267, victim=v, ms=13000 + v) for v in range(1, 6)]
         again = [self.hit(106105, victim=12, ms=ms) for ms in (13000, 13200)]  # may be one volley, so one pair of it
+        twice = [self.hit(spell, victim=v, ms=13000)
+                 for spell, v in ((106267, 1), (106105, 1), (106105, 2), (106104, 3))]
         for name, hits, mech in (("wash", wash, dict(wash_hits_max=2)), ("apart", apart, {}), ("two", two, {}),
                                  ("volleys", volleys, dict(hydro_pairs=5, hydro_members_max=3)),
-                                 ("again", again, dict(hydro_pairs=2))):
+                                 ("again", again, dict(hydro_pairs=2)),
+                                 ("twice", twice, dict(hydro_pairs=4, hydro_members_max=3))):
             with self.subTest(name=name):
                 gate = self.bar("G7", hits, runs=10, mech=mech)
                 self.assertEqual(gate.verdict, "pass", gate.detail)
@@ -1880,11 +1884,34 @@ class HitCountTest(unittest.TestCase):
                 self.assertEqual(self.bar("G7", hits, runs=3, wipes=(boss,)).verdict, "pass")
         self.assertEqual(self.bar("C6", (self.hit(115167, "dry"),), wipes=("mari",)).verdict, "fail")
 
+    def test_an_unread_run_breaks_a_kill_s_bar_only_by_the_lines_of_its_one_whole_pull(self):
+        """A lost pull breaks no kill's bar, and beside a damaged encounter line nobody knows how many pulls there
+        were."""
+        wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(tjs.WASH_HITS + 1)]
+        fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
+        for boss, hits in (("mari", wash), ("liu", fire)):
+            for name in ("lost", "damaged"):
+                with self.subTest(boss=boss, name=name):
+                    a = set_a({i: dict(hits=(*HITS, *hits), mech=dict(waters="x")) for i in range(3)})
+                    for run in a[:3]:
+                        done = next(i for i, x in enumerate(run.lines) if f"tjs_encounter boss={boss} event=done" in x)
+                        self.assertEqual(tjs._Parsed.of(run, 1, True).done.keys() & {boss}, {boss})
+                        if name == "lost":
+                            run.lines[done] = run.lines[done].replace("event=done", "event=wipe")
+                        else:
+                            run.lines.append(run.lines[done].replace("event=done", "event=engage") + " reason=x")
+                    gate = judged(a=a)["G7"]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertNotIn("its hit lines alone break it", gate.detail)
+
     def test_a_count_that_breaks_the_bar_still_fails_beside_more_lines(self):
         wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(7)]
         self.assertEqual(self.bar("G7", wash, runs=3, mech=dict(wash_hits_max=5)).verdict, "fail")
         dry = [self.hit(115167, "dry", ms=12000 + 1000 * n) for n in range(3)]
         self.assertEqual(self.bar("C6", dry, mech=dict(waters_hits_dry=1)).verdict, "fail")
+        self.assertEqual(self.bar("C6", dry, mech=dict(waters_hits_unknown=1)).verdict, "fail")
+        one = [self.hit(106267, victim=12)]  # a pair more than its count, beside a volley on four by the count
+        self.assertEqual(self.bar("G7", one, runs=3, mech=dict(hydro_members_max=4, hydro_pairs=0)).verdict, "fail")
 
     def test_a_line_that_breaks_a_bar_counts_in_a_run_whose_mech_line_cannot_be_read(self):
         dry = self.bar("C6", (self.hit(115167, "dry"),), mech=dict(waters="x"))
@@ -1909,7 +1936,8 @@ class HitCountTest(unittest.TestCase):
 
     def test_a_dry_hit_in_set_b_is_named_beside_c6_and_changes_nothing(self):
         """C6 is set A's bar (PM, 2026-12-31)."""
-        for hits, mech in (((*HITS, self.hit(115167, "dry")), {}), (HITS, dict(waters_hits_dry=1))):
+        for hits, mech in (((*HITS, self.hit(115167, "dry")), {}), (HITS, dict(waters_hits_dry=1)),
+                           ((*HITS, self.hit(115167, "dry")), dict(waters="x"))):
             with self.subTest(mech=mech):
                 b = set_b()
                 b[1] = set_run("trial", level=85, hits=hits, mech=mech)

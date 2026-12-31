@@ -223,6 +223,15 @@ class DamagedPairTest(unittest.TestCase):
                     log = [*lines[:end], last, *lines[end + 1:]]
                     self.assertEqual(read([*log[:at], own, *log[at:]]), "pass" if on else "no data")
 
+    def test_an_event_between_two_pulls_tells_nothing_of_the_next(self):
+        lines, his = self.log("tjs")
+        first, second = (i for i in his if " event=engage " in lines[i])
+        self.assertTrue(first < next(i for i in his if " event=wipe " in lines[i]) < second)
+        for event in tjs.tjs.OWN_EVENTS:
+            own = re.sub(r" deaths=\d+", " deaths=5", lines[second].replace("event=engage", f"event={event}"))
+            with self.subTest(event=event):
+                self.assertEqual(self.agreed("tjs")([*lines[:second], own, *lines[second:]]), "pass")
+
     def test_the_judge_goes_on_and_g5_has_no_data(self):
         """The same pairs in one of set A's ten, for the fields that name a line's pull and boss."""
         for key in sorted(AGREE):

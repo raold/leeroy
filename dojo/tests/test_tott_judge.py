@@ -926,6 +926,7 @@ class SurgeTest(unittest.TestCase):
         self.excused(surge(lacking=2, spirit=1, player=4104, **NEVER_DIED), surge(lacking=2))
         self.excused(surge(lacking=2, spirit=1), surge(lacking=2, spirit=1, player=4104))
         self.fails(surge(lacking=2, spirit=1, player=4104), surge(lacking=2, **NEVER_DIED))
+        self.fails(surge(lacking=2), surge(lacking=2, player=4104), deaths=2)
         self.fails(surge(lacking=3, spirit=1, player=4105), surge(lacking=3), surge(lacking=3, player=4104))
         self.fails(surge(lacking=2, spirit=1))
 
