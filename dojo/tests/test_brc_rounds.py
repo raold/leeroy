@@ -444,7 +444,10 @@ class Played(Base):
 class SessionTest(Played):
     def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
         """Whatever plan is typed, and on a resume (PM, 2026-12-31)."""
-        out = {plan: self.play(plan=plan)["out"] for plan in brc_rounds.PLANS}
+        out, self.source = {}, dict(revisions="a", configs={})
+        for plan in brc_rounds.PLANS:
+            self.rows = dict(self.rows, spell_custom_attr=plan)  # r5-rows wants others than r5's
+            out[plan] = self.play(plan=plan)["out"]
         starts, sent, self.running = self.starts, len(self.realm.sent), True
         for refusal in running_worlds(self.layout):
             for plan, folder in out.items():
