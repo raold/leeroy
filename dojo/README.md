@@ -3240,6 +3240,24 @@ crashed, manual, fault and not-booted counts, and the boots; only `failed_setups
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
+### One full run
+
+`realm --layout <layout> full-run --dungeon <key> --seed <n>` plays one run of a dungeon of `realm sets`, from its
+entrance to its end, and writes down what happened (PM, 2026-12-31). It is for a person to read and never a gate: the
+report says so on its first line, and nothing reads its folder, `<data>/runs/<stamp>-<key>-full-<id>`.
+- It runs behind the sets' own checks, so on a stopped realm under `dungeon-gate` with the dungeon's rows loaded, at the
+  level and gear of its set A. It asks for no stimuli, refuses no party and forces no story.
+- Seeds start at 101 (`FIRST_SEED`). The lower ones belong to registered plans, and a new plan takes its seeds from
+  there too; a test compares it with every seed the code registers.
+- `report.txt`, also printed, and `report.json` say which bosses fell and when, who died and to whom, the time, why it
+  ended, what the group did last and where the tank stood. `steps` counts dungeon-clear's bosses and objectives
+  together. The session's native logs lie beside them.
+- The command ends with 0 when there is a result, won or lost. With 1 there is none, and the report says why; a record
+  that is there is shown all the same.
+- It plays one plan and never tries again by itself. After 60 minutes (`HARD_CAP_S`) it stops the run and reads what its
+  record holds by then. Ctrl+C stops the world and writes the report; a runner that is killed leaves its world running,
+  and `realm world-stop` ends it.
+
 ### The Blackrock Caverns diagnosis
 
 `realm --layout <layout> diag` plays a few tries at each Blackrock Caverns boss and writes down what happened. It is a

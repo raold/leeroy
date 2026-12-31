@@ -95,6 +95,13 @@ class FullRunTest(Fixture):
             "     Corborus: 12:34", "     Slabhide: 21:40", "     steps: 6 of 6", "     ended: success",
             "     last: En route to Slabhide.", "     tank: map 725, 1150.3 880.5 285.0", "     deaths: 0"])
 
+    def test_a_run_that_was_switched_off_or_stood_still_says_why(self):
+        self.dc.rested["tp-1"] = dict(LOST, result="disabled", failReason="", disableReason="no path to Slabhide",
+                                      stallAtEnd="stood 300 s")
+        report = self.play()
+        self.assertEqual((report["run"]["why"], report["run"]["stall"]), ("no path to Slabhide", "stood 300 s"))
+        self.assertIn("     ended: disabled, no path to Slabhide, stood 300 s", full_run.text(report).splitlines())
+
     def test_a_boss_the_roster_does_not_name_is_listed_too(self):
         self.dc.rested["tp-1"] = dict(LOST, bossTimeline=[*KILLS, dict(t=800, entry=5, name="Millhouse", via="mask")])
         self.assertEqual(self.play()["run"]["bosses"][-1], dict(name="Millhouse", at=800))
@@ -162,6 +169,12 @@ class FullRunTest(Fixture):
         self.assertEqual((report["ok"], report["manual"], report["run"]["result"]), (True, True, "wipe"))
         self.assertIn("     stopped by the runner after 60 minutes", full_run.text(report).splitlines())
 
+    def test_a_run_that_leaves_no_record_says_so(self):
+        self.dc.hang, self.dc.slow_stop = {101}, {"tp-1"}
+        report = self.play()
+        self.assertEqual((report["ok"], report["manual"], report["run"]), (False, True, None))
+        self.assertEqual(report["error"], "dungeon-clear wrote no record of the run")
+
     def test_a_group_in_other_gear_is_read_all_the_same_with_the_fault_beside_it(self):
         self.dc.blue = {101}
         report = self.play()
@@ -215,8 +228,21 @@ class FullRunTest(Fixture):
         self.assertFalse(self.running)
         [folder] = (self.root / "data/runs").iterdir()
         report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual((report["ok"], report["run"]), (False, None))
+        self.assertEqual((report["ok"], report["run"], report["error"]),
+                         (False, None, "dungeon-clear wrote no record of the run"))
         self.assertFalse(any("pending" in run for run in self.state_of(report)["runs"]))
+
+    def test_ctrl_c_before_the_launch_says_so_too(self):
+        def cut():
+            raise KeyboardInterrupt
+        self.dc.idle, self.dc.tick = {101: 1}, cut
+        with self.assertRaises(KeyboardInterrupt):
+            full_run.run(self.layout, self.table, 101, log=lambda _: None)
+        [folder] = (self.root / "data/runs").iterdir()
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual((report["ok"], report["error"]), (False, "cut off before a run launched"))
+        [fault] = self.state_of(report)["faults"]
+        self.assertEqual((fault["plan"], fault["why"]), ("tp-1", report["error"]))
 
     def held_at_end(self, doc):
         """The guard's file, written while the run is under way."""
