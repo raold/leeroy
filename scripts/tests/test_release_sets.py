@@ -1295,14 +1295,14 @@ class OtherRunTest(JudgedCase):
         self.goes_on()
 
 
-KILLED = "worldserver-20261220_182100.out"
+KILLED = "worldserver-20261220_184100.out"
 
 
 class DamagedTest(JudgedCase):
     """A file that is there and can't be read whole refuses with its name, whoever would have read it. Three times a
     caller had gone on without one (PM, 2026-12-31). So no list here says which files there are: a yes says what it
     rests on, and each of those is damaged."""
-    OTHERS = "20261220_080000-brc-stim-dddddddd"
+    OTHERS = "20261220_070000-brc-stim-dddddddd"
     CUTS = dict(cut=lambda data: data[:len(data) // 2], empty=lambda data: b"")
     GONE = dict(CUTS, gone=lambda data: None)
     WRONG = dict(CUTS, twice=lambda data: data.replace(b"{", b'{"by": 1, "by": 2, ', 1), null=lambda data: b"null",
