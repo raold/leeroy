@@ -658,6 +658,9 @@ CRASHED = dict(record=None, crashed=True, log=[])  # a crashed run as the runner
 
 def set_run(killed=None, duration=2400, deaths=0, level=84, record=True, manual=False, crashed=False, log=None,
             dc=DC_LINES, no_lines=None, **log_kw):
+    """Every run has the five members' XP lines at its end; the fewer bosses it killed, the fewer kills paid."""
+    paid = 6 + 25 * len(set(BOSSES) - set(log_kw.get("skip", ())))
+    log_kw.setdefault("xp", [xp_line(m, level=level, paying_kills=paid) for m in range(1, 6)])
     rec = record if record is not True else {
         **dc_way.ended("stonecore", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
         "dungeon": "stonecore"}

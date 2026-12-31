@@ -113,7 +113,7 @@ HANDOFFS = (("zealot_unbeamed_s_max", 15, "a zealot unbeamed for {} s"), ("zealo
             ("mind_controlled", 0, "{} charmed"))  # of the mech line: the most each reads where the hand-offs worked
 LATE_STACKS, LONG_FIGHT_MS = 70, 80000
 OWN_LINES = dict(  # of his pulls, without his name
-    romogg=("dojo_brc_romogg", "dojo_brc_chain", r"dojo_brc_skull\w*"), corla=("dojo_brc_beam",),
+    romogg=("dojo_brc_romogg", "dojo_brc_chain", r"dojo_brc_skull\w*"), corla=("dojo_brc_beam", "dojo_brc_unbeamed"),
     karsh=("dojo_brc_karsh",), beauty=("dojo_brc_beauty", "dojo_brc_roar"), obsidius=("dojo_brc_obsidius",))
 # Each boss's own line: its hits that could have been avoided, and what is only counted (the design's section 4).
 COUNTERS = {
@@ -1559,7 +1559,8 @@ def _state(out: Path, game: Diagnosis = DIAGNOSIS) -> dict:
 def _resumed(layout, out: Path, checked: sets.Checked, parts, reason: str | None, game: Diagnosis) -> dict:
     state = _state(out, game)
     if state.get("source") != checked.source:
-        raise LayoutError(f"the {game.noun} to resume is another build's; start a new one (--report still reads it)")
+        raise LayoutError(f"the {game.noun} to resume is another build's or another commit's, or its rows changed; "
+                          "start a new one (--report still reads it)")
     now = dict(sql=checked.sql, cap=checked.cap, overlay=layout.rules_overlay)
     if changed := [name for name, value in now.items() if state.get(name) != value]:
         raise LayoutError(f"the realm's {', '.join(changed)} changed since the run began; start a new one")
@@ -1614,7 +1615,8 @@ def _conclude(out: Path, state: dict, parts, rulings: dict, report: dict, game: 
 
 def _blank(state: dict, out: Path, game: Diagnosis) -> dict:
     return dict(**game.notice(), kind=game.kind, format=1, out=str(out), source=state["source"], sql=state["sql"],
-                overlay=state["overlay"], settings=state.get("settings", "not measured"), paused=None)
+                overlay=state["overlay"], rows=state.get("rows"), settings=state.get("settings", "not measured"),
+                paused=None)
 
 
 def reread(out, game: Diagnosis = DIAGNOSIS) -> dict:
@@ -1650,7 +1652,7 @@ def run(layout, only=None, resume=None, follow=None, follow_again=False, at_once
         state = _resumed(layout, out, checked, parts, reason, game)
     else:
         out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-{game.folder}-{uuid.uuid4().hex[:8]}"
-        state = dict(kind=game.kind, format=1, source=checked.source, sql=checked.sql, cap=checked.cap,
+        state = dict(kind=game.kind, format=1, source=checked.source, sql=checked.sql, cap=checked.cap, rows=checked.rows,
                      overlay=layout.rules_overlay, quality=gear.QUALITY, settings=dict(TABLE.rest), sessions=[],
                      runs=[], faults=[], inflight=None, **game.begin(checked))
         game.admit(layout, out, state, parts, reason, False)

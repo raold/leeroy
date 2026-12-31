@@ -370,7 +370,8 @@ because `toggle` flips it) and resets it, then sends `dojo sota start <token> <s
 status every 0.5 s until `done` or `cleanup_failed`, runs `pmon stack` and stops the world. Every poll loop is capped
 by count as well as time (its seconds / interval + 20 polls); the trial is aborted at either cap. `<case>.jsonl` keeps
 the first poll, every tenth, each change of state and the last. Each case keeps that world's `Server.log`,
-`Playerbots.log` and `pmon_total.json`. `report.json` goes to `data/runs/<stamp>-sota-<hex>/`.
+`Playerbots.log` and `pmon_total.json`. `report.json` goes to `data/runs/<stamp>-sota-<hex>/` at the end; `source.json`
+is there from the start and names the build, also for a run that is killed.
 
 `realm/sota.py` judges each observation. A plumbing problem means the observation breaks the contract or cannot be
 judged: the token, a type, the fixtures, a native failure, a single gap above 1000 ms between the observer's
@@ -1328,7 +1329,7 @@ reads `no data`, never a pass. Ratio bars count over the registered ten runs, so
 that never reached the boss counts against them, and every stimulus line is judged and must
 name its own stimulus (the xp stimulus runs at level 81). A known reporting asymmetry (PM ruling 2026-12-23, no change): C2
 ("5 stacks of 75846" in >= 8/10) counts a run that never reached Karsh as a failure, the stricter reading of a ratio
-bar, while C1 reads cleared runs only and C3 reads only the runs that engaged Obsidius, each at least nine of them
+bar, while C1 reads only the runs with five kills and C3 only those that engaged Obsidius, each at least nine of them
 (rule E below); a run whose lines are lost leaves C2 `no data` only if it could decide the bar. Round 1's C2
 `fail 0/10` was all unreached runs; C2 has to pass anyway. G1 reads the boot log, which must
 reach `WORLD: World Initialized`, and its error and warning lines. A
@@ -1354,8 +1355,9 @@ run out of a boss's bars needs both to say that the run ended before his kill (P
 judge's `LEAVES`): no line tells of a boss behind him, and the record can be read in full, is no success, names no kill
 of him or of one behind him, and names none of them whose pull no line shows. Else the run is unread there. So it is
 without a whole mech line, with a pull of his whose end no encounter line tells, for that run ended on him, or beside a
-record that tells of a kill without an entry, of a wipe or a death on a boss without his, or of more kills than it lists
-(PM, 2026-12-31). A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
+record that tells of a kill without an entry, of a wipe or a death on a boss without his, of more kills than it lists,
+or that lists more kills than the lines show (PM, 2026-12-31). A run that ended before the first boss has no
+encounter line. In Blackrock Caverns and the Throne every bar on a fight leaves it
 out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the whole run (G5, and
 the bars that want no encounter line) read it as it is, if the record and the log both say that it ended there (the
 PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no boss, it holds
@@ -1365,7 +1367,8 @@ before him don't count as such. Every line of it can be read in full, and it sti
 one of set A's ten is read so, and only if the lines of the other nine show the first boss and the end of each of his
 pulls; else such a run is unread. The Stonecore's C2 (one intro before the other) leaves out one run that ended before
 Slabhide's, the second boss's, on the same two proofs (`stonecore.py`, `before_slabhide`), and with one whole XP line
-for each of the five, all with the same `paying_kills`. `tests/test_dc_record.py`
+for each of the five, at set A's level and all with the same `paying_kills`: fewer than in every clear of the set
+(`fewer_paid`; PM, 2026-12-31). `tests/test_dc_record.py`
 has all these cases. A crashed run has no line at all (`runs.py`), so it leaves every one of these bars `no data`.
 Where the mask says that a boss was never killed, a bar over his kills has nothing to read in that run, unless another
 line tells of his death, of a boss behind him, or of him while no encounter line does: then his lines are lost, and the
@@ -1373,8 +1376,9 @@ run is unread. In the Vortex Pinnacle, as in Blackrock Caverns and the Throne, a
 is left out only beside nine others that show him and the end of each of his pulls. Rule D: G10 judges the members
 alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
-  and C9 read theirs. C1 leaves a run out as no clear only if its record and its lines agree on that: one without a
-  clear beside lines with five kills, or the other way round, leaves C1 `no data` (PM, 2026-12-31). C5 is `no data` unless 9 of set A's 10 fought
+  and C9 read theirs. C1 reads each run with five kills in its record and in its lines, one over the time limit too;
+  with five in only one of them, or an encounter line that can't be read, C1 is `no data`. Only a clear in time counts
+  toward its nine (PM, 2026-12-31). C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
 - C4 needs a member who held a post to have left a beam at 70 stacks in nine of set A's ten runs, and only such members
   are on the 20 s clock (`beam_left`, `beam_return_s_max`); the others are printed beside them (`beam_left_other`,
@@ -1384,8 +1388,8 @@ alive at every paid kill.
 - The count behind a bar that wants a 0 must be shown to count (rule H, registered 2026-12-24), or its pass is `no
   data`; a fail stays one. `skull_hits` and `zealots_evolved` (G7), `zealot_unbeamed_s_max` (G7's zealots and C4's 15 s)
   and `stall_samples` (C1) have to be above 0 once in the build: in a line of either set, or in a mech line among the
-  stimuli's. A cleared run needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave at 70
-  stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
+  stimuli's. A run with five kills needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave
+  at 70 stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
   Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
   `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that field.
 - G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
@@ -2865,7 +2869,11 @@ included, and the runner holds the realm between runs:
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
 - **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
-  - **Passes come from one report:** the newest stimulus run of the build, or the one the set run already has.
+  - **Passes come from one report:** the build's last stimulus run, or the one the set run already has. The last run
+    decides, whatever it ran on (PM, 2026-12-24): from another commit's Python (`judge`), on other rows of the world, or
+    on rows nobody knows, it gives no pass, no older run stands in for it, and all stimuli run again. This is asked
+    before every boot, on a resume too. A set run that has its report keeps it over a later run that is only unsound,
+    but never one on rows nobody knows.
   - **A newest run that isn't sound stands for nothing, and no older one stands in for it:** the guard held it, it ended
     with an `error`, `verdict_error`, `logs_error` or `shutdown_error`, it left no readable report, or its lines can't
     be judged. The same holds if the folders' names and their files' times disagree on which run was the last (the clock
@@ -2879,20 +2887,32 @@ included, and the runner holds the realm between runs:
   - **A failing line counts from every stimulus run of the build,** finished or not, older or newer than the one judged,
     also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
     neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
-    too, since each line is also judged by itself.
+    too, since each line is also judged by itself. A gate that the run's own judge failed counts in the same way (`its
+    own judge:`), so a later commit's Python that reads the lines more kindly clears nothing.
   - **For a failing line a build is its commits** (`revisions`, which `raids.provenance` takes from clean checkouts
     only). Building them again clears none, though the worldserver's hash may differ, and neither does another overlay,
     layout or config, or a corrected world row by itself. If a build itself was broken, the PM decides. For the passes
-    the whole `source` counts, the binary, the layout and the configs included. `attempts` marks a run of the same
-    commits under another binary or configuration with `other_config`.
+    the whole `source` counts, the binary, the layout and the configs included. A stimulus run under another binary or
+    configuration is passed over: its passes don't count, its failing lines do, and it asks for no new build. That holds
+    only on the same rows: as the last run, one on other rows or on rows nobody knows holds the sets, whatever else it
+    ran under (PM, 2026-12-31).
+  - **`attempts` lists every run of the build,** stimuli and sets, and `differs` names what a run had other than this
+    one: `judge`, `binary`, `rows`, `rows unknown`, `configs` or `layout` (with its overlay).
+  - **A run whose rows nobody knows** (from before 2026-12-25) stops the sets only while it is the last one. Its passes
+    never count and its failing lines always do, also when `--judge` reads a set run that has no rows itself or that
+    kept this run's report (PM, 2026-12-31). The log and the report name it in `rows_unknown`, and before the sets a
+    person writes for each what shows which rows it ran on.
   - Never move or rename a stimulus run's folder while its build is in use: its failing lines go with it, and nothing
     says so.
   - **A stimulus nobody could judge holds the sets too.** In a dungeon with `log_tags` that is one the log made void,
     one whose logs couldn't be read, or one of a run killed before they were. In a dungeon with `live_guards` it is one
     that the runner's own guard stopped without an answer, and in any dungeon all those of a run whose `progress.json`
     can't be read. The line it reported may be a failing one, and one that began and reported nothing may have left a
-    line in the log that nobody saw. A stimulus refused at its start holds nothing, and neither does a run the guard
-    held.
+    line in the log that nobody saw. In any dungeon an entry of a report that can't be read is one too, a stimulus or a
+    gate of the run's own judge: it may be a fail, and the fails beside it count all the same. So are stimuli or gates
+    that a finished report lacks, for a run always writes both; one killed before its report has no gates, nor has one
+    that ended with a `verdict_error`, and neither is held for that. A stimulus refused at its start holds nothing, and
+    neither does a run the guard held.
     - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
       stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
       with or without `log_tags`, and they hold nothing. A game is only what the check names: it says "busy" too when it
@@ -2952,8 +2972,9 @@ included, and the runner holds the realm between runs:
   - **Not seen:** a world that ends after the runner's last look at it or during its own shutdown (no run was in it), and
     one that ends while no runner is left to look.
 - **After each run** the live realm is asked again. The owner coming online stops the world and pauses the sets;
-  `--resume <run dir>` goes on with what is left, refused under another build, other `--sql-out` files or another
-  `MaxPlayerLevel`. `--only A`
+  `--resume <run dir>` goes on with what is left, refused under another build, another commit's Python, changed rows,
+  other `--sql-out` files or another `MaxPlayerLevel`. For the same build it keeps the last session's logs and asks why
+  a world ended first, and only then refuses for the Python or the rows, so no end stays unexplained. `--only A`
   (or B, S5; repeatable; a set the table lacks is refused) runs some sets now and leaves the rest for a resume.
 - **A partial run** (PM, 2026-12-22, for diagnostics such as BRC's round 0): `--seeds A=5 --seeds B=2` runs only the
   named sets, each its first N seeds, as one run. `state.json` and `report.json` both carry `partial` (the counts) for
@@ -2989,6 +3010,36 @@ kept before the judge runs, so one that raises can't lead to another. Every judg
 `attempts`, whatever the judge used: each stimulus folder with its gates' verdicts, its failure codes, its abort keys
 and its failing lines by gate (`failing`, which the command prints too), and every other set folder with its runs,
 faults, stop and gates, each with its voids. A folder that can't be read is named as such.
+Rows and a later commit's Python (PM, 2026-12-24; `basis.py`). A run's `source` names, beside its build and configs,
+the commit of the Python that runs it (`judge`) and one hash over the rows of the dojo world (`rows_sha256`; `rows` has
+each table's checksum), so a pass counts only on the same ones. The rows are read before every boot of the stimuli, the
+sets and the diagnosis; a run whose rows changed stops there and names the tables. No set starts on other rows than the
+build's last stimuli ran on: all stimuli run again, which helps only while none of them has a failing line ("The
+stimuli", above). Two tables are left out by name, since the server writes them itself
+(`SERVER_WRITES`): `version`, at every boot, and `updates`, the updater's list; what an update changed shows in the
+other tables. New updates that a build's first boot applies are changed rows too, so let that boot be the provisioning's
+(`schema-build`), not the stimuli's.
+The judges aren't in the binary, so a merged change to them needs no new build, and a native merge after the build holds
+up nothing. A judge's checkout is the build commit's tree with only `dojo/` from a commit of main:
+```bash
+git worktree add --detach <dir> <build commit> && cd <dir>
+git rm -rq dojo && git checkout <main commit> -- dojo && git commit -qm "Judge: <main commit>"
+```
+Name the main commit by all 40 digits. Run every command from that checkout's `dojo/`, not from its root, where a venv's
+editable install may bring another checkout's Python; the layout's `source` stays where it was built. The realm refuses
+it unless that commit is on `origin/main`'s own line as last fetched (a merge, not a commit inside its pull request) and
+follows the build's, `dojo/` is that commit's, everything else is the build's and nothing is uncommitted. All stimuli
+run again from it, and its sets start only on the rows that every stimulus run of the build had, as far as they are
+known; other rows take a new build, since only the Python may have changed. The report names both commits in its
+`source`, and `judged_by` is the commit that judged it, by `--judge` later too (there with `-dirty` after a checkout's
+own commit if it held changes). What the build's scripts and the layout give is read from the layout's `source`. What
+the Python expects of the binary's lines isn't checked. So the stimuli's and the sets' logs at their start, and their
+reports in `merges`, list each merge between the two commits that changed `modules/`, `patches/` or `scripts/dojo` (its
+number, commit and title, and in `sides` whether it changed `dojo/leeroy_dojo` as well, `both`, or not, `binary only`;
+`null` when the checkout cannot tell, or when the commit that judges is neither the build's nor main's own), and before
+such sets a person writes of each why the lines still mean the same. A merge that changed only a judge, a bar of it too
+(such as #857), is not among them: `judged_by` stands for all of those. So the release step also asks that `judged_by`
+is the report's `source.judge`, the commit that the sets ran from.
 `--judge` refuses an unfinished run, and one whose last session has not kept its logs or whose last record is not read
 yet (its runner still holds it, or died: `--resume` it), and leaves its report as it was. `state.json` is written whole
 or not at all (a temp file, then a rename, tried five times 1 s apart while Windows refuses it because another process
@@ -3125,11 +3176,11 @@ read is named.
 cut by something no hook could see, and the report says that rather than choosing.
 
 The folder is `<data>/runs/<stamp>-brc-diag-<id>`: `state.json`, each session's logs (Errors.log too, whole),
-`diag-report.txt` and `diag-report.json`. `diag --resume <dir>` goes on with it on the same build. Only three things
-run twice: a plan that never launched, a try the guard paused, and a follower check that read "no data", by
-`--follow-again`. Ctrl+C stops the world and writes the report. A runner that is killed leaves its world running:
-`realm world-stop` ends it, then `--resume` goes on. The command returns 0 when nothing asked for is left and nothing
-went wrong.
+`diag-report.txt` and `diag-report.json` (there `rows` has each table's checksum). `diag --resume <dir>` goes on with it
+on the same build and rows, from the same commit. Only three things run twice: a plan that never launched, a try the
+guard paused, and a follower check that read "no data", by `--follow-again`. Ctrl+C stops the world and writes the
+report. A runner that is killed leaves its world running: `realm world-stop` ends it, then `--resume` goes on. The
+command returns 0 when nothing asked for is left and nothing went wrong.
 
 ### The Blackrock Caverns rounds
 
@@ -3187,10 +3238,10 @@ that ended or hung under no try.
   name hides nothing, and one that looks like either and can't be read keeps every round from starting. One moved out of
   `<data>/runs` is not seen. The same commits under another configuration or binary need a `--reason` that names one of
   the things that changed, on a resume too; the refusal lists them. The report keeps it beside what differs by the
-  fingerprints, the older folder's name and how each of those tries read when the seeds were played again. The first
-  line then never says "yes" but "to the PM" (PM, 2026-12-30), or a changed setting would be a way to repeat lost tries.
-  Known: with another binary a resume's own reason passes for this one where it says "worldserver".
-  Seeds of a build of other commits are free.
+  fingerprints (a configuration file, the binary, the world's rows, the judge's commit), the older folder's name and how
+  each of those tries read when the seeds were played again. The first line then never says "yes" but "to the PM" (PM,
+  2026-12-30), or a changed setting would be a way to repeat lost tries. Known: with another binary a resume's own reason
+  passes for this one where it says "worldserver". Seeds of a build of other commits are free.
 - **The full run** is played as a set's run is. The sets' own judge reads it, with the boot log of its session, and the
   report says for each bar whether there was something to read, never what the bar says. The counts in those lines are of
   the one run taken as often as a set has runs. A setup that failed, gear that is wrong or that nobody can read, wrong

@@ -79,6 +79,8 @@ std::string VpStim(std::string const& kind, Json const& f)
     {
         WipeStim w;
         w.boss = BossOf(f);
+        if (!f.at("by").is_null())
+            w.by = f.at("by") == "blow" ? WipeBy::Blow : WipeBy::Boss;
         w.intoMs = Num(f, "into_ms");
         if (w.boss == Boss::Asaad)
         {
