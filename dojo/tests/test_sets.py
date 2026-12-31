@@ -1965,24 +1965,27 @@ class SetsTest(unittest.TestCase):
         self.assertEqual([c for c in self.calls if c[0] == "start"], [])
 
     def with_hits(self, **files):
-        """The runner over a table that counts 91001's hits, with these spell_dbc rows added to its files, one of them a
-        spell layer's; the world's own Spell.dbc holds neither."""
+        """The runner over a table that counts 91001's hits, with these spell_dbc rows added to its files: the slugs', a
+        map layer without a spell, as the Temple's is, and a spell layer. The world's own Spell.dbc holds none."""
         self.layout.assets = str(self.root / "assets")
         dbc = self.root / "assets/dbc/Spell.dbc"
         dbc.parent.mkdir(parents=True, exist_ok=True)
         dbc.write_bytes(spell_dbc({17: {}}))
-        for name in ("test-dungeon", "test-dungeon-creatures", "a-layer"):
-            (self.root / "data/sql" / f"{name}.sql").write_text(
-                (SQL if name != "a-layer" else "") + files.get(name.replace("-", "_"), damage_rows((91002,))),
-                encoding="utf-8")
-        self.table = dataclasses.replace(self.table, hits=(91001,), layers=("a-layer",))
+        for name, sql in (("test-dungeon", SQL + damage_rows((91002,))), ("test-dungeon-creatures", SQL),
+                          ("a-map", GEO_SQL), ("a-layer", damage_rows((91003,)))):
+            (self.root / "data/sql" / f"{name}.sql").write_text(sql + files.get(name.replace("-", "_"), ""),
+                                                                encoding="utf-8")
+        self.table = dataclasses.replace(self.table, hits=(91001,), layers=("a-map", "a-layer"))
 
     def test_a_spell_counted_as_a_hit_that_can_hit_nobody_is_refused_before_any_boot(self):
         """The bar over its hits would read none and pass: the Stonecore's judge once counted a missile (#777)."""
         only_triggers = "INSERT INTO `spell_dbc` (`ID`, `Effect_1`) VALUES (91001, 32);\n"
+        until_the_map = dict(test_dungeon=damage_rows((91001,)),
+                             a_map="UPDATE `spell_dbc` SET `Effect_1` = 32 WHERE `ID` = 91001;\n")
         for files, why in ((dict(test_dungeon_creatures=only_triggers),
                             r"91001 does no damage \(test-dungeon-creatures"),
                            (dict(a_layer=only_triggers), r"91001 does no damage \(a-layer"),
+                           (until_the_map, r"91001 does no damage \(a-map"),
                            (dict(), "91001 is neither in its --sql-out files nor in Spell.dbc")):
             with self.subTest(files=files):
                 self.with_hits(**files)
