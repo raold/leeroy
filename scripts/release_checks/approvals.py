@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import time
 from typing import Callable, NamedTuple
 
 WORDS = 3  # with a letter in them, of a reason, at least
@@ -16,6 +17,17 @@ FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, 
 # How many words of a line name its thing, behind the first.
 NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, restart_run=1, rows_unknown=1, merges=2, strand=2,
              crash=2, set_run=3)
+
+
+def again(does, tries: int = 5):
+    """A scanner or an indexer holds a file for a moment on Windows: what fails on that is tried again."""
+    for left in reversed(range(tries)):
+        try:
+            return does()
+        except OSError:
+            if not left:
+                raise
+            time.sleep(1)
 
 
 class Refused(RuntimeError):

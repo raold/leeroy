@@ -17,6 +17,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -50,6 +51,12 @@ INSIDE_S = 900
 NOTHING = "none needed: it changes nothing"
 SQL = "modules/mod-leeroy/data/sql/"
 RECOVERY = re.compile(r"Plan: stop services; snapshot .*/(pre-release-\d{8}-\d{6}-\d+)\.db;")
+
+
+def _line(*words) -> str:
+    """A command as a person types it in Git Bash."""
+    return shlex.join([word.as_posix() if isinstance(word, Path) else Path(word).as_posix() if word == sys.executable
+                       else str(word) for word in words])
 
 
 def _ended(code: int, said: str) -> str:
@@ -106,7 +113,23 @@ class Release:
             bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon)
 
     def judge(self) -> None:
+        self._held()
         self.notes.keep("judged", self._asked())
+
+    def _held(self) -> None:
+        """A run that was stopped may still hold the owner's edits. Another one would find a clean checkout, set nothing
+        aside, and say at its end that they are there."""
+        for record in sorted((self.machine.data / "snapshots").glob(f"*/edits-*/{edits.RECORD}")):
+            if edits.state(kept := record.parent) == "away":
+                raise Refused([f"{kept} holds the owner's edits, and they haven't come home",
+                               f"first take that release back: {self.command('back', kept.parent)}",
+                               "or, if it stands, bring only them home: " + _line(
+                                   sys.executable, SCRIPTS / "ac-release-edits.py", "back", "--root", self.root,
+                                   "--out", kept)])
+
+    def command(self, name: str, out: Path) -> str:
+        return _line(sys.executable, SCRIPTS / "ac-release-judged.py", name, *["--go"] * (name in ("go", "back")),
+                     "--settings", self.args.settings, "--out", out)
 
     def rehearse(self) -> None:
         judged = self.notes.kept("judged")
@@ -199,16 +222,29 @@ class Release:
         if down := [name for name, pid in self.machine.servers().items() if not pid]:
             raise Refused([f"{', '.join(down)} didn't start"])
 
-    def _edits(self) -> list[Path]:
-        """The folders that hold the owner's edits, one for each time they were set aside."""
-        return sorted(self.out.glob("edits-*"))
+    def _edits(self) -> dict[Path, str | None]:
+        """The folders that hold the owner's edits, one for each time they were set aside, and how each stands."""
+        found = sorted(self.out.glob("edits-*"), key=lambda folder: int(folder.name.removeprefix("edits-")))
+        return {folder: edits.state(folder) for folder in found}
 
     def aside(self) -> None:
-        edits.aside(self.root, self.out / f"edits-{len(self._edits()) + 1}")
+        """Into a new folder, but only once every earlier one has come home whole: the new copies are to hold all."""
+        found = self._edits()
+        if "away" in found.values():
+            if not edits._status(self.root):
+                return print("  they are set aside already, and nothing else is edited")
+            self.edits_back()
+        edits.aside(self.root, self.out / f"edits-{len(found) + 1}")
 
     def edits_back(self) -> None:
-        if folders := [folder for folder in self._edits() if (folder / edits.RECORD).exists()]:
-            edits.back(self.root, folders[-1])
+        """Home is said of the first set, which holds all that the owner had when the release began."""
+        found = {folder: how for folder, how in self._edits().items() if how}
+        for folder in [folder for folder, how in found.items() if how == "away"]:
+            edits.back(self.root, folder)
+        for first in list(found)[:1]:
+            newer = edits.changed(self.root, first)
+            print(f"  edited since they came home, so not as in {first.name}: {', '.join(newer)}" if newer else
+                  f"  every file of {first.name} is as it was set aside")
 
     def bring(self) -> None:
         imported.bring(self.root, self.out)
@@ -265,7 +301,7 @@ class Release:
         self._rows().put()
 
     def rows_back(self) -> None:
-        self._rows().take_out()
+        self._rows().take_out(self.machine.mysql_runs)
 
     def release(self) -> None:
         self.notes.keep("since", self.machine.now())

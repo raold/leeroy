@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Callable
 
 from .approvals import Refused
 
@@ -82,7 +83,7 @@ class Rows:
             if left := self._left(slug):
                 raise Refused([f"{slug}: it said nothing, but there is {left} statement{'s' * (left > 1)} left to run"])
 
-    def take_out(self) -> None:
+    def take_out(self, mysql_runs: Callable[[], bool]) -> None:
         if self._creatures_in():
             said = re.search(r"(?m)^  kept: (none|\[.*\])$", self._ask(self.creatures, "--rollback"))
             if said is None:

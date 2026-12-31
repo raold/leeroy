@@ -3,7 +3,8 @@
 
 `aside` copies each edited file, checks the copies, and only then lets git stash clear the checkout. `back` writes from
 the copies, never from the stash, since git may turn line ends round; the stash stays as a second copy. Both can be run
-again after a kill, and neither writes over anything that isn't in the copies."""
+again after a kill, and neither writes over anything that isn't in the copies. The folder itself says whether its
+copies came home whole: until then no other folder stands in for it."""
 from __future__ import annotations
 
 import argparse
@@ -52,6 +53,19 @@ def _keep(out: Path, record: dict) -> None:
     os.replace(pending, out / RECORD)
 
 
+def state(out: Path) -> str | None:
+    """`away`: the checkout may lack these edits. `home`: they came home whole once. None: nothing was cleared for them,
+    since the record is written before that."""
+    if not (out / RECORD).exists():
+        return None
+    return "home" if _read(out)["home"] else "away"
+
+
+def changed(root: Path, out: Path) -> list[str]:
+    """The files that aren't as they were set aside."""
+    return [row["path"] for row in _read(out)["files"] if _sha(root / row["path"]) != row["sha"]]
+
+
 def _unfit(root: Path, status: dict[str, str]) -> list[str]:
     """Edits that couldn't be brought back as they are, and those where the release itself will write."""
     bad = []
@@ -76,7 +90,7 @@ def aside(root: Path, out: Path) -> dict:
     if bad := _unfit(root, status):
         raise Refused(bad)
     out.mkdir(parents=True, exist_ok=True)
-    record = dict(version=1, head=release._commit(root, "HEAD"), stash=None, files=[])
+    record = dict(version=1, head=release._commit(root, "HEAD"), stash=None, home=False, files=[])
     for number, (path, state) in enumerate(sorted(status.items())):
         file, row = root / path, dict(path=path, state=state, sha=None, index=None)
         if file.is_file():
@@ -105,7 +119,7 @@ def _read(out: Path) -> dict:
     try:
         record = json.loads((out / RECORD).read_text(encoding="utf-8"))
         files = [(row["path"], row["state"], row["sha"], row["index"]) for row in record["files"]]
-        if record["version"] != 1 or not release.COMMIT.fullmatch(record["head"]) or not isinstance(files, list):
+        if record["version"] != 1 or not release.COMMIT.fullmatch(record["head"]) or type(record["home"]) is not bool:
             raise ValueError("not in its form")
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Refused([f"no edits that can be read in {out} ({type(error).__name__})"]) from error
@@ -130,8 +144,9 @@ def back(root: Path, out: Path) -> None:
          f"and stash {(record['stash'] or 'none')[:9]} too")
     status = _status(root)
     if bad := _others(root, record, status):
-        raise Refused(bad)
+        raise Refused([*bad, "nothing was written: with these moved out of the checkout, the same command goes on"])
     if status == wanted:
+        _keep(out, dict(record, home=True))
         print("already back: each file is identical to its copy")
         return
     for row in record["files"]:
@@ -149,6 +164,7 @@ def back(root: Path, out: Path) -> None:
     bad += [f"{row['path']} differs from its copy" for row in record["files"] if _sha(root / row["path"]) != row["sha"]]
     if bad:
         raise Refused(bad)
+    _keep(out, dict(record, home=True))
     print(f"back: {len(wanted)} edited files, each identical to its copy")
 
 

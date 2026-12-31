@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 from typing import Callable, NamedTuple
 
-from .approvals import Refused, _once
+from .approvals import again, Refused, _once
 
 HOW = ("begun", "done", "undone")
 FAILURES = (Refused, OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError)
@@ -55,7 +55,7 @@ class Notes:
             file.write(json.dumps(said, indent=1) + "\n")
             file.flush()
             os.fsync(file.fileno())  # before the step acts: a power cut must not lose it
-        os.replace(pending, self.path)
+        again(lambda: os.replace(pending, self.path))
 
     def steps(self) -> dict[str, str]:
         return self._read()["steps"]
@@ -88,8 +88,11 @@ def _known(steps: list[Step], notes: Notes) -> dict[str, str]:
 
 
 def state(steps: list[Step], notes: Notes) -> None:
-    """How each step stands. Printed at every end of a run."""
-    found = _known(steps, notes)
+    """How each step stands. Printed at every end of a run, so it raises nothing over the reason for that end."""
+    try:
+        found = _known(steps, notes)
+    except Refused as error:
+        return print(f"How it stands: {'; '.join(error.reasons)}")
     print("How it stands:")
     for step in steps:
         how = found.get(step.name, "not begun")
@@ -98,11 +101,19 @@ def state(steps: list[Step], notes: Notes) -> None:
 
 def back(steps: list[Step], notes: Notes) -> None:
     """Takes back every step that began, the newest first. The first one that fails ends it: what is below may rest
-    on it."""
+    on it. A note that can't be written doesn't: each part can be done again, and what is left keeps the servers down."""
     found = _known(steps, notes)
-    left = [step for step in steps if step.undo and found.get(step.name) in ("begun", "done")]
+    began = [step for step in steps if found.get(step.name) in ("begun", "done")]
+    left = [step for step in began if step.undo]
     if not left:
-        print("nothing to take back")
+        return print("nothing to take back")
+
+    def undone(step):
+        try:
+            notes.put(step.name, "undone")
+        except FAILURES as error:
+            print(f"  the notes can't say that {step.name} was taken back ({type(error).__name__})")
+    after = [step for step in began[began.index(left[0]):] if not step.undo]  # nothing of theirs is left either
     while left:
         print(f"Taking {left[-1].name} back: {left[-1].back}")
         try:
@@ -110,25 +121,28 @@ def back(steps: list[Step], notes: Notes) -> None:
         except FAILURES as error:
             raise Refused([*_why(f"taking {left[-1].name} back", error),
                            f"still in place: {', '.join(step.name for step in left)}"]) from error
-        notes.put(left.pop().name, "undone")
+        undone(left.pop())
+    for step in after:
+        undone(step)
 
 
 def go(steps: list[Step], notes: Notes) -> None:
     if _known(steps, notes):
         raise Refused([f"{notes.path.parent} holds the notes of another run"])
+    new = False  # whether the new server may run
     for number, step in enumerate(steps, 1):
         print(f"{number} of {len(steps)}, {step.name}: {step.does}\n  way back: {step.back}")
-        notes.put(step.name, "begun")
         try:
+            notes.put(step.name, "begun")
+            new = step.new_server
             step.do()
+            notes.put(step.name, "done")
         except FAILURES as error:
             why = _why(step.name, error)
-            if step.new_server and not isinstance(error, Dead):
-                raise Refused([*why, "the new server runs, so nothing was taken back: that is the PM's to "
-                                     "say"]) from error
+            if new and not isinstance(error, Dead):
+                raise Refused([*why, "nothing was taken back by itself: that is the PM's to say"]) from error
             try:
                 back(steps, notes)
             except Refused as more:
                 raise Refused(why + more.reasons) from error
             raise Refused([*why, "everything before it was taken back"]) from error
-        notes.put(step.name, "done")

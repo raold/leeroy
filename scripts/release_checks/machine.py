@@ -1,8 +1,9 @@
 """This machine, as the release asks it: the game's databases, its running programs, the realm and the mind. Everything
-here only reads, but for `script`, which runs one of live's own. Where things are stands in a settings file beside the
-approvals, which is in no repository."""
+here only reads, but for `script`, which runs one of live's own, and the restarts of the mind and the guild console.
+Where things are stands in a settings file beside the approvals, which is in no repository."""
 from __future__ import annotations
 
+import contextlib
 import json
 import ntpath
 import os
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from .approvals import Refused, _once
+from .approvals import again, Refused, _once
 
 SETTINGS = dict(root=str, client=str, mysql=str, bash=str, owner=int, open=list, rows=dict, health=list, patches=list)
 ROWS = dict(installer=str, map=str, creatures=str, map_id=int)
@@ -38,6 +39,8 @@ print(json.dumps(mind_link(Path(sys.argv[2]))("status", {}, timeout=10)["gpu"]["
 SERVERS = dict(auth=r"authserver\.exe +(?:stopped|running \(pid (\d+)\))(?:[; ].*)?",
                world=r"worldserver\.exe +(?:stopped|running \(pid (\d+)\))(?:[; ].*)?",
                mind=r"mind (?:stopped|pid (\d+) \(running\))")
+HIDDEN = "whose path cannot be read"  # its word for a program that may be live's or not
+LOOK_S = 0.2  # how often a script's file is looked at
 SQL_TRAPS = re.compile(r";|\binto\b|\bfor\s+update\b", re.IGNORECASE)
 
 
@@ -54,10 +57,12 @@ class Machine:
     def now(self) -> float:
         return time.time()
 
-    def _ask(self, what: str, *argv) -> str:
+    def _ask(self, what: str, *argv, **more) -> str:
         """What a command prints. What it says of an error may name an account, so it is left out."""
+        if "input" not in more:
+            more["stdin"] = subprocess.DEVNULL
         asked = self._run([str(arg) for arg in argv], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+                          errors="replace", timeout=120, **more)
         if asked.returncode:
             raise OSError(f"{what} ended with {asked.returncode}")
         return asked.stdout
@@ -107,7 +112,9 @@ class Machine:
 
     def servers(self) -> dict[str, int | None]:
         """The process ids of live's own two servers and its mind, or None for one that is stopped."""
-        said = self._ask("ac-server.sh", self.bash, self.root / "scripts" / "ac-server.sh", "status")
+        said = self._ask("ac-server.sh", self.bash, self.root / "scripts" / "ac-server.sh", "status", env=self._env())
+        if HIDDEN in said:  # it says "stopped" of such a one, and it may be live's own
+            raise ValueError(f"ac-server.sh names a server {HIDDEN}")
         found = {}
         for name, words in SERVERS.items():
             if len(pids := re.findall(rf"(?m)^ *{words}\r?$", said)) != 1:
@@ -116,19 +123,24 @@ class Machine:
         return found
 
     def script(self, name: str, *args, log: Path | None = None) -> tuple[int, str]:
-        """One of live's own scripts, however long it takes: how it ended and all that it said, each line of it shown
-        as it comes and kept in `log`."""
-        said = []
-        with subprocess.Popen([self.bash, str(self.root / "scripts" / name), *map(str, args)], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.root,
-                              env=self._env()) as running:
-            for raw in running.stdout:
-                said.append(line := raw.decode("utf-8", "replace").rstrip("\r\n"))
-                print(f"  | {line}", flush=True)
-                if log:
-                    with log.open("a", encoding="utf-8") as file:
-                        file.write(f"{line}\n")
-        return running.returncode, "\n".join(said)
+        """One of live's own scripts, however long it takes: how it ended and all that it said.
+
+        It writes into a file, `log` if it is to stay, and the file is shown as it grows. A pipe would stay open for as
+        long as a server runs that the script started, and a script whose pipe breaks dies at its next word, in its own
+        way back too. So nothing here comes back before the script has ended, and with a console of its own neither
+        Ctrl+C nor a closed window reaches it."""
+        with tempfile.TemporaryDirectory(prefix="leeroy-release-", ignore_cleanup_errors=True) as folder:
+            path = log or Path(folder) / "said.log"
+            with path.open("wb") as file:
+                running = subprocess.Popen(
+                    [self.bash, str(self.root / "scripts" / name), *map(str, args)], stdin=subprocess.DEVNULL,
+                    stdout=file, stderr=subprocess.STDOUT, cwd=self.root, env=self._env(), start_new_session=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            broken_off = _follow(running, path)
+            said = again(path.read_bytes).decode("utf-8", "replace")
+        if broken_off:
+            raise broken_off
+        return running.returncode, "\n".join(line.rstrip("\r") for line in said.removesuffix("\n").split("\n"))
 
     def _env(self, **more) -> dict[str, str]:
         return dict(os.environ, AC_ROOT=self.root.as_posix(), LEEROY_MIND_DATA=self.data.as_posix(), **more)
@@ -161,6 +173,29 @@ class Machine:
         if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
             raise ValueError("the mind names no holders")
         return found
+
+
+def _follow(running: subprocess.Popen, path: Path) -> KeyboardInterrupt | None:
+    """Shows each line that the file gets, until the process has ended. Showing is for the eye alone: what goes wrong
+    with it changes nothing, and who breaks it off gets their way behind the end."""
+    shown, ended, broken_off = 0, False, None
+    while not ended:
+        try:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                running.wait(LOOK_S)
+                ended = True
+            with path.open("rb") as file:
+                file.seek(shown)
+                more = file.read()
+            whole = more if ended else more[:more.rfind(b"\n") + 1]
+            for line in whole.decode("utf-8", "replace").splitlines():
+                print(f"  | {line}", flush=True)
+            shown += len(whole)
+        except KeyboardInterrupt as error:
+            broken_off = error
+        except (OSError, ValueError):
+            pass
+    return broken_off
 
 
 def _formed(said, form: dict[str, type]) -> bool:
