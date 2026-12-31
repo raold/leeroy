@@ -117,6 +117,9 @@ def _unjudged(layout, out: Path, run: dict, launched: bool) -> patrolrez.Result:
     from its session's logs: a contact they show broken is a fail, and nothing in them is a pass. The control and the
     read-back prove nothing without their end."""
     case, cut = run["set"], "cut off before its " + ("result" if launched else "run")
+    if "fault" in run:  # no measurement, whatever its logs show
+        why, ask = run["fault"]
+        return patrolrez.Result(case, "no data", f"{cut}; {why}", ask=ask)
     if not run.get("run") or case in (CONTROL, READ_BACK):
         return patrolrez.Result(case, "no data", cut)
     logs = []
@@ -192,6 +195,9 @@ def _state_of(folder: Path) -> dict:
         told(text(run.get("plan")), f"{where}.plan")
         told(run.get("session") in [s["name"] for s in state["sessions"]], f"{where}.session")
         told(where == "inflight" or text(run.get("run", ...), none=True), f"{where}.run")
+        fault = run.get("fault", ["none", False])
+        told(isinstance(fault, list) and len(fault) == 2 and text(fault[0]) and type(fault[1]) is bool,
+             f"{where}.fault")
         if "result" in run:
             result = run["result"]
             told(isinstance(result, dict) and result.get("verdict") in ("pass", "fail", "no data"),
@@ -416,6 +422,9 @@ def _run(layout, out: Path, state: dict, sessions, name: str, until,
         state["inflight"] = None
         state["runs"].append(entry)
     entry.pop("pending", None)
+    if fault:  # before the wait for its end, which may be cut off
+        entry["fault"] = [fault, ask]
+        sets._save(out, state)
     sessions.last_plan = entry["plan"]
     sets._drain(layout, entry["plan"])  # its party has left by then, and the case has written its last line
     return entry, record, fault, ask
