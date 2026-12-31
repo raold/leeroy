@@ -890,7 +890,7 @@ class WorldTest(JudgedCase):
         self.setUp()
         self.play(SETS, None, self.state)
         logs = {n: self.log(self.runs / SETS / f"s{n}") for n in (1, 2)}
-        third = dict(name="s3", started_at=(at + timedelta(hours=3)).timestamp(), booted=False, native_logs={})
+        third = dict(name="s3", started_at=(at + timedelta(hours=2)).timestamp(), booted=False, native_logs={})
         self.state["sessions"] = [*(dict(s, native_logs=logs[n]) for n, s in enumerate(ran, 1)), third]
         self.goes_on()
 
@@ -899,7 +899,7 @@ class WorldTest(JudgedCase):
         run = self.play(SETS, None, self.state)
         shutil.copytree(run / "s1", run / "s3", ignore=shutil.ignore_patterns("Server.log"))
         ran = json.loads((run / "state.json").read_text(encoding="utf-8"))["sessions"]
-        at = (began(SETS) + timedelta(hours=3)).timestamp()
+        at = (began(SETS) + timedelta(hours=2)).timestamp()
         self.state["sessions"] = [*ran, dict(dict(name="s3", started_at=at, native_logs={}), **more)]
         self.report["boots"] += "booted" not in more  # as the judge counts them
 
@@ -907,7 +907,7 @@ class WorldTest(JudgedCase):
         """Its runner was stopped before it wrote that down. What isn't there is no "no" (PM, 2026-12-31)."""
         line = f"crash {SETS}/s3 none the runner was stopped while the start was held"
         for of in ({}, dict(booted=None)):
-            for world in (None, "15:01"):
+            for world in (None, "14:01"):
                 with self.subTest(of=of, world=world):
                     self.setUp()
                     self.third(**of)

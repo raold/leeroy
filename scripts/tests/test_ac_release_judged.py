@@ -220,11 +220,12 @@ class GoTest(ReleaseCase):
         self.assertEqual(list(self.release.notes.steps()), ["report", "rehearsal", "gate"])
         self.run_("go", refuses="notes of another run")
 
-    def test_check_can_be_asked_while_sets_are_played(self):
-        """Their world shuts the gate, and a check starts nothing that it could disturb: it tells, and `go` refuses."""
+    def test_check_looks_at_the_gate_once_and_says_that_it_is_open(self):
         self.patch(self.judged.gate, "twice", mock.Mock(side_effect=self.refused_(["gate: shut"])))
         self.assertIn("the gate is open now, and `go` looks at it again", self.run_("check"))
-        self.release.notes.path.unlink()
+
+    def test_check_can_be_asked_while_sets_are_played(self):
+        """Their world shuts the gate, and a check starts nothing that it could disturb: it tells, and `go` refuses."""
         self.shut = ["machine: worldserver.exe runs, another world than live's", "client: wow.exe runs"]
         self.assertIn("the gate is shut now, and `go` would refuse: machine: worldserver.exe runs, another world than "
                       "live's; client: wow.exe runs", self.run_("check"))
