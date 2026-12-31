@@ -439,18 +439,6 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
-    def test_who_lacked_the_surge_excuses_no_kill_yet(self):
-        """`dojo_tott_surge` names each member surge_all=0 stands on. The PM's rule for one just raised (2026-12-25)
-        comes to the judge on its own; until then such a kill is a miss, and the line, whole or broken, changes
-        nothing."""
-        raised = ("dojo_tott_surge pull=2 lacking=1 player=4103 spirit=0 died_ms=31000 raised_ms=350 renewed_ms=150 "
-                  "blow_ms=420")
-        spirit = raised.replace("spirit=0", "spirit=1")
-        for line in (raised, spirit, "dojo_tott_surge pull=x player="):
-            with self.subTest(line=line):
-                self.assertEqual(verdict("G7", set_82=mixed({"mech": {"surge_all": 0}, "extra": (line,)}, 1)), "fail")
-                self.assertEqual(gates(mixed({"extra": (line,)}, 10)), gates(mixed({}, 10)))
-
     # Runs that ended before what C2 and C3 read, as the observer writes them. Tidal Surge's amounts are Ozumat's.
     BEFORE_DEFENSE = {"killed": 4, "skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
                       "mech": {"done_mask": 1, "defense_used": 0, "ulthok_summoned": 0,
@@ -830,6 +818,110 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual((g["C6"].verdict, g["C6"].detail), ("report", "76155=500,2000"))
         self.assertEqual(g["C7"].verdict, "report")
         self.assertIn("80.00", g["C7"].detail)
+
+
+def surge(**over):
+    """The observer's line for a member alive without Tidal Surge at the last reading: here one raised 350 ms before."""
+    fields = {"pull": 2, "lacking": 1, "player": 4103, "spirit": 0, "died_ms": 31000, "raised_ms": 350,
+              "renewed_ms": 150, "blow_ms": 420} | over
+    return "dojo_tott_surge " + " ".join(f"{k}={v}" for k, v in fields.items())
+
+
+NEVER_DIED = {"died_ms": "na", "raised_ms": "na", "renewed_ms": "na"}
+
+
+class SurgeTest(unittest.TestCase):
+    """The PM's rule for a kill with surge_all=0 (2026-12-25; what the bar reads then, 2026-12-31): a raised member has
+    no Tidal Surge until the script's next renewal, up to 500 ms later. A kill whose lines show that this alone was
+    missing is no miss: the bar has no data and a person reads the kill. In every other case it fails as before."""
+
+    def g7(self, *lines, count=1, mech=None, **over):
+        return gates(set_82=mixed({"mech": {"surge_all": 0, **(mech or {})}, "extra": lines, **over}, count))["G7"]
+
+    def excused(self, *lines, **kw):
+        gate = self.g7(*lines, **kw)
+        self.assertEqual(gate.verdict, "no data", gate.detail)
+        self.assertIn("; run 1: Tidal Surge missing only as after a raise or in Spirit of Redemption, for a person to "
+                      "read", gate.detail)
+        return gate
+
+    def fails(self, *lines, **kw):
+        gate = self.g7(*lines, **kw)
+        self.assertEqual(gate.verdict, "fail", gate.detail)
+        return gate
+
+    def test_a_member_raised_just_before_the_reading_leaves_the_bar_without_data(self):
+        gate = self.excused(surge())
+        self.assertIn("Tidal Surge on everyone 9/9, 1 unread", gate.detail)
+        self.excused(surge(), count=10)
+
+    def test_the_renewal_or_the_blow_comes_within_500_ms_and_750_ms_of_the_raise(self):
+        for over in (dict(raised_ms=250, renewed_ms=500, blow_ms="na"),
+                     dict(raised_ms=250, renewed_ms="na", blow_ms=500),
+                     dict(raised_ms=650, renewed_ms=900, blow_ms=100), dict(raised_ms=650, renewed_ms=100, blow_ms=900),
+                     dict(raised_ms=0, renewed_ms=0, blow_ms=0), dict(raised_ms=750, renewed_ms=0, blow_ms="na"),
+                     dict(died_ms=350, raised_ms=350)):
+            with self.subTest(**over):
+                self.excused(surge(**over))
+        for over in (dict(raised_ms=251, renewed_ms=500, blow_ms="na"),
+                     dict(raised_ms=251, renewed_ms="na", blow_ms=500),
+                     dict(raised_ms=0, renewed_ms=501, blow_ms="na"), dict(raised_ms=0, renewed_ms="na", blow_ms=501),
+                     dict(raised_ms=0, renewed_ms=501, blow_ms=501), dict(raised_ms=751, renewed_ms=0, blow_ms=0),
+                     dict(raised_ms=0, renewed_ms="na", blow_ms="na")):
+            with self.subTest(**over):
+                self.fails(surge(**over))
+
+    def test_the_member_died_in_the_pull_and_was_raised_before_the_reading(self):
+        for over in (NEVER_DIED, dict(died_ms="na"), dict(raised_ms="na"), dict(died_ms=349)):
+            with self.subTest(**over):
+                self.fails(surge(**over))
+
+    def test_exactly_one_living_member_lacked_it_and_every_line_is_there(self):
+        for lines in ((), (surge(lacking=2),), (surge(lacking=2), surge(lacking=2, player=4104)),
+                      (surge(), surge(player=4104)), (surge(lacking=2), surge(lacking=2)),
+                      (surge(lacking=2, spirit=1), surge(lacking=2)), (surge(lacking=1), surge(lacking=2, player=4104)),
+                      (surge(pull=1),), (surge(), surge(pull=1, player=4104)),
+                      (surge(lacking=2, player=4104), surge(pull=1, lacking=2))):
+            with self.subTest(lines=lines):
+                self.fails(*lines)
+
+    def test_a_line_that_cannot_be_read_excuses_nothing(self):
+        for bad in ("dojo_tott_surge pull=x player=", surge(spirit="x"), surge().replace(" blow_ms=420", ""),
+                    surge(raised_ms="-1"), surge(lacking=0), surge() + " spirit=0"):
+            with self.subTest(line=bad):
+                self.fails(bad)
+                self.fails(surge(), bad)
+
+    def test_the_kill_s_other_lines_have_to_be_whole(self):
+        for bad in ("dojo_tott_flat spell=76155 amount=x", "tott_enslave player=x hp=90.00",
+                    "dojo_tott_death pull=x phase=3"):
+            with self.subTest(line=bad):
+                self.fails(surge(), bad)
+        self.fails(surge(), neptulon="x")
+
+    def test_a_priest_in_spirit_of_redemption_is_excused_without_the_other_conditions(self):
+        spirit = surge(spirit=1, **NEVER_DIED, blow_ms="na")
+        self.excused(spirit)
+        self.excused(surge(lacking=2, spirit=1, player=4104, **NEVER_DIED), surge(lacking=2))
+        self.excused(surge(lacking=2, spirit=1), surge(lacking=2, spirit=1, player=4104))
+        self.fails(surge(lacking=2, spirit=1, player=4104), surge(lacking=2, **NEVER_DIED))
+        self.fails(surge(lacking=3, spirit=1, player=4105), surge(lacking=3), surge(lacking=3, player=4104))
+        self.fails(surge(lacking=2, spirit=1))
+
+    def test_the_rest_of_an_excused_kill_is_still_judged(self):
+        for mech in ({"neptulon_alive": 0}, {"sappers_killed": 2}, {"erunak_friendly": 0}):
+            with self.subTest(mech=mech):
+                self.fails(surge(), mech=mech)
+        runs = mixed({"mech": {"surge_all": 0}, "extra": (surge(),)}, 1)
+        runs[5] = run(mech={"surge_all": 0})
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
+
+    def test_only_g7_reads_it_and_only_at_a_kill_without_the_surge(self):
+        for line in (surge(), surge(spirit=1), "dojo_tott_surge pull=x player="):
+            with self.subTest(line=line):
+                self.assertEqual(gates(mixed({"extra": (line,)}, 10)), gates(mixed({}, 10)))
+        with_it, without = (gates(mixed({"mech": {"surge_all": 0}, "extra": extra}, 1)) for extra in ((surge(),), ()))
+        self.assertEqual({k for k in with_it if with_it[k] != without[k]}, {"G7"})
 
 
 class EnslaveTest(unittest.TestCase):
