@@ -55,7 +55,8 @@ DUNGEON = Dungeon(key="vp", label="Vortex Pinnacle", sessions=(FIRST_BOOT, SECON
                         "until the dungeon-clear route exists, so C4 has no data; G10 comes from S6's clear at level "
                         "83 in the sets",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, slugs=SLUGS,
-                  presence_gap_s=PRESENCE_GAP_S, live_guards=True, log_tags=LOG_TAGS, carry=True)
+                  presence_gap_s=PRESENCE_GAP_S, live_guards=True, log_tags=LOG_TAGS, carry=True,
+                  hits=tuple(sorted(vortex_pinnacle.HIT_SPELLS)))
 
 
 def run(layout, log=print):

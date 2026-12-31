@@ -178,7 +178,8 @@ class RunTest(unittest.TestCase):
     def setUp(self):
         test_tjs_stim.RunTest.setUp(self)  # the receive loop and the near teleport in its core, mod-leeroy off
         test_stonecore_stim.write_core(Path(self.layout.roots["core"]))  # BOSS_RESET beside them
-        stage_world(self.layout, ("vortex-pinnacle", "vortex-pinnacle-creatures"))
+        stage_world(self.layout, ("vortex-pinnacle", "vortex-pinnacle-creatures"),
+                    vortex_pinnacle_stim.DUNGEON.hits)
         self.native, self.logged = VpNative(), 0
         self.edit = lambda lines: lines
         for p in (patch.object(stim.fggame, "now", return_value=None),
