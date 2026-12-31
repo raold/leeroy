@@ -24,6 +24,7 @@ KIND = re.compile(r"dojo-([a-z]+)-sets")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MAIN = "refs/remotes/origin/main"
 GOOD_GATES = ("pass", "report")
+IMPORTED = ("mod-playerbots", "mod-dungeon-clear", "mod-individual-progression")  # the series that the release brings
 WORDS = 4  # of a reason, at least
 # What no report holds and the PM may allow all the same, each by its id. Any other id refuses, or a typo would look like
 # an approval (PM, 2026-12-30).
@@ -408,21 +409,68 @@ def check_numbers(module: str, series: list[str], missing: list[str], live: list
     return bad
 
 
+def _planned(journal: Path) -> dict[str, list[str]]:
+    """The patches that each module lacks, as the journal of ac-release-patches.py plans them."""
+    try:
+        said = json.loads(journal.read_text(encoding="utf-8"))
+        planned = {module["name"]: [patch["name"] for patch in module["patches"]] for module in said["modules"]}
+        if said["version"] != 1 or len(planned) != len(said["modules"]):
+            raise ValueError("another version, or a module twice")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Refused([f"journal: {journal.name} can't be read ({type(error).__name__}: {error})"]) from error
+    return planned
+
+
+def check_journal(repo: Path, journal: Path, build: str, live: str) -> dict[str, list[str]]:
+    """The patches that go into each module. Refused, with every reason, if one goes in below an installed one, or if
+    the plan has one for a module that the import doesn't bring. `live`: live's commit before the import."""
+    planned, bad = _planned(journal), []
+    for module in IMPORTED:
+        if module not in planned:
+            bad.append(f"{module}: not in the journal")
+            continue
+        series, had = (list(_series(repo, commit, module).values()) for commit in (build, live))
+        if not series or not had:
+            bad.append(f"{module}: no series in {(live if series else build)[:8]}")
+            continue
+        bad += check_numbers(module, series, planned[module], had)
+    bad += [f"{module}: {name} would go in, but the import doesn't bring this module"
+            for module, names in planned.items() if module not in IMPORTED for name in names]
+    if bad:
+        raise Refused(bad)
+    return {module: planned[module] for module in IMPORTED}
+
+
+def _report(args: argparse.Namespace) -> None:
+    used = check_report(args.repo, args.run, args.sha, args.strand, args.approvals, args.build)
+    print(f"approvals {_sha(Path(args.approvals))}")
+    for line, why in used.items():
+        print(f"  used: {line}" + (f"\n    for: {why}" if why else ""))
+
+
+def _numbers(args: argparse.Namespace) -> None:
+    for module, names in check_journal(Path(args.repo), Path(args.journal), args.build, args.live).items():
+        count = f"{len(names)} patch{'es go' if len(names) > 1 else ' goes'} in: {', '.join(names)}"
+        print(f"{module}: {count if names else 'nothing goes in'}")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    report = parser.add_subparsers(dest="command", required=True).add_parser("report", help="the sets' report")
-    for name in ("repo", "run", "sha", "strand", "build", "approvals"):
-        report.add_argument(f"--{name}", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, does, about, wanted in (
+            ("report", _report, "the sets' report", ("repo", "run", "sha", "strand", "build", "approvals")),
+            ("numbers", _numbers, "the planned patches", ("repo", "journal", "build", "live"))):
+        command = commands.add_parser(name, help=about)
+        command.set_defaults(does=does)
+        for argument in wanted:
+            command.add_argument(f"--{argument}", required=True)
     args = parser.parse_args(argv)
     try:
-        used = check_report(args.repo, args.run, args.sha, args.strand, args.approvals, args.build)
+        args.does(args)
     except (Refused, OSError, ValueError) as error:
         for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
             print(f"REFUSED: {reason}")
         return 1
-    print(f"approvals {_sha(Path(args.approvals))}")
-    for line, why in used.items():
-        print(f"  used: {line}" + (f"\n    for: {why}" if why else ""))
     return 0
 
 
