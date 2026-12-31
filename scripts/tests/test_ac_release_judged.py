@@ -248,7 +248,7 @@ class RehearsalTest(ReleaseCase):
         (self.out).mkdir(parents=True)
         self.write(self.out / "modules.json", json.dumps(dict(modules=[])))
         name = "modules/mod-leeroy/data/sql/db-world/items_a.sql"
-        build = self.publish({name: "INSERT 1;\n"}, parent=self.build)
+        build = self.publish({name: "INSERT 1;\r\n"}, parent=self.build)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.release._new_sql(dict(live=self.live, build=build)),
                              {"items_a.sql": hashlib.sha1(b"INSERT 1;\n").hexdigest().upper()})
@@ -500,7 +500,8 @@ class EndTest(unittest.TestCase):
                 ("unclear", 2, back + "FAIL: old services did not restart; follow the rollback line"),
                 ("unclear", 2, back), ("unclear", 0, "ok: all commits already applied; no release changes"),
                 ("unclear", 1, "ok: release complete"), ("unclear", 2, "ok: release complete"), ("unclear", 0, ""),
-                ("unclear", 0, "FAIL: post-release health")):
+                ("unclear", 0, "FAIL: post-release health"), ("unclear", 0, "health: ok: release complete"),
+                ("unclear", 2, "FAIL: owner online\n  no release changes; no rollback required")):
             with self.subTest(said=said, code=code):
                 self.assertEqual(ended(code, said), want)
 

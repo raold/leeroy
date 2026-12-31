@@ -212,7 +212,8 @@ class RestartTest(BesideCase):
                 self.lacks("restart", "the build it ran on")
 
     def test_it_says_that_each_of_the_four_cases_passed(self):
-        for old, new in (("R3 passed", "R3 failed"), ("R3 passed", "R3"), ("R3 passed", "not R3 passed"),
+        for old, new in (("R4 passed", "It passed"), ("R3 passed", "R3 failed"), ("R3 passed", "R3"),
+                         ("R3 passed", "not R3 passed"),
                          ("R4 passed", "R4 passed, but R2 failed"), ("R1 passed", "R1 passed\nR1 failed: a bot twice"),
                          ("R1 passed", "R1 passed\nR1 fai"), ("R1 passed", "R1\nR1 passed"),
                          ("R1 passed", "failed: a bot twice\nR1 passed")):

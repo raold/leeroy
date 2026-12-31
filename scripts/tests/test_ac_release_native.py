@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -14,6 +15,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from test_ac_release import BASH
 import release_records as records
 from release_records import FULL, JudgedCase, PROBE, ROOT, SETS, SMALL, STIM, git, init, sha
 
@@ -138,18 +140,45 @@ class JournalTest(unittest.TestCase):
                 self.refused("journal", text)
 
 
-class CommandTest(JudgedCase):
-    def test_the_release_s_self_test_runs_every_file_of_these(self):
-        """CI calls ac-release.sh, and the patches' tests by themselves."""
-        tests = ROOT / "scripts" / "tests"
-        text = (tests / "ac-release.sh").read_text(encoding="utf-8")
-        alone = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        files = {path.name for pattern in ("test_ac_release*.py", "test_release_*.py") for path in tests.glob(pattern)}
-        self.assertLessEqual({"test_release_sets.py", "test_ac_release_import.py"}, files)
-        self.assertEqual({name for name in files if not re.search(
-            rf'(?m)^(?:exec )?"\$python" "\$scripts/tests/{re.escape(name)}"$', text)}, {"test_ac_release_patches.py"})
-        self.assertIn("run: python3 scripts/tests/test_ac_release_patches.py\n", alone)
+class SelfTest(unittest.TestCase):
+    """CI calls tests/ac-release.sh, which runs these files, and the patches' tests by themselves."""
+    TESTS = ROOT / "scripts" / "tests"
 
+    def setUp(self):
+        self.files = {path.name for pattern in ("test_ac_release*.py", "test_release_*.py")
+                      for path in self.TESTS.glob(pattern)} - {"test_ac_release_patches.py"}
+
+    def ran(self, jobs, fails=""):
+        """How the script ended, the files that it ran and all it said, with a stub that only names each file."""
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "python"
+            stub.write_text('#!/bin/sh\necho "ran ${1##*/}"\ncase "$1" in */' + (fails or "none")
+                            + ') echo "why it failed"; exit 1;; esac\n', encoding="utf-8", newline="\n")
+            stub.chmod(0o755)
+            done = subprocess.run([BASH, (self.TESTS / "ac-release.sh").as_posix()], capture_output=True, text=True,
+                                  env={**os.environ, "AC_RELEASE_TEST_PYTHON": stub.as_posix(),
+                                       "AC_RELEASE_TEST_JOBS": str(jobs)})
+        return done.returncode, sorted(re.findall(r"(?m)^ran (\S+)$", done.stdout)), done.stdout
+
+    def test_it_runs_every_file_once(self):
+        self.assertLessEqual({"test_release_sets.py", "test_ac_release_import.py"}, self.files)
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.ran(jobs)[:2], (0, sorted(self.files)))
+        self.assertIn("run: python3 scripts/tests/test_ac_release_patches.py\n",
+                      (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+
+    def test_a_file_that_fails_fails_it_and_stops_no_other(self):
+        for jobs in (1, 4):
+            for name in ("test_ac_release.py", "test_release_shown.py", "test_ac_release_judged.py"):
+                with self.subTest(jobs=jobs, name=name):
+                    code, ran, said = self.ran(jobs, fails=name)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(ran, sorted(self.files))
+                    self.assertIn("why it failed", said)
+
+
+class CommandTest(JudgedCase):
     def test_a_yes_prints_everything_it_rests_on(self):
         """With the hash of each report, so that a person can look at what decided (I6)."""
         self.hold(SETS, "tp-1")
