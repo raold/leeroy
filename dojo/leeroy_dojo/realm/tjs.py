@@ -462,6 +462,7 @@ CORRUPTED_WATERS = 115167
 NOTHINGNESS = 106228  # on the mechanics line (nothingness_hits) and in S5's own line, so no hit line may name it
 HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
 HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
+COUNTED_HITS = tuple(sorted(set(HIT_SPELLS) - {0} | {NOTHINGNESS}))  # 0 is the Sha's melee
 # Gate rule H as A29 registered it before any set (PM, 2026-12-24): these rows pass with nobody hit, so a pass needs one
 # hit line of the row's own spells in either set. The observer writes it for a hit that it counted.
 HIT_ROWS = {label: dict(HIT_GROUPS)[name] for label, name in (

@@ -209,12 +209,12 @@ def _does_damage(row) -> bool:
 
 def hit_spells(paths, layers, spells, original) -> tuple[dict[int, str], dict[int, str]]:
     """The layer each of `spells` was read from, by its file's name, and why each that nobody can be hit by is so. The
-    files and then the spell layers, each with its UPDATEs, lie over the world's own Spell.dbc, `original`, as the core
+    files and then the layers, each with its UPDATEs, lie over the world's own Spell.dbc, `original`, as the core
     lays them: a column a row leaves out, or sets to NULL, keeps the original's value. One that only triggers the spell
     that hurts does no damage: nobody is ever hit by it."""
     first = _original_spells(original, spells)
     held, layer, why = dict(first), dict.fromkeys(first, SPELL_DBC), {}
-    for path, only in [(Path(p), None) for p in paths] + [(Path(p), {"spell_dbc"}) for p in layers]:
+    for path, only in [(Path(p), None) for p in paths] + [(Path(p), ID_TABLES) for p in layers]:
         for table, row in rows(path, only):
             if table != "spell_dbc":
                 continue

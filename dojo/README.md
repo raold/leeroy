@@ -1748,7 +1748,8 @@ refuses without its spell layer (`jade-serpent-spells.sql`, every `spell_dbc` ro
 DBC tables' positional rows are passed over) and when its creatures file holds other than the 10 Bottom volley triggers
 (npc 56542 on map 960) that Mari's stand counts on. Each dungeon's table also names the spells its judge or observer
 counts as hits (`Dungeon.hits`): one that does no damage of its own in the dojo world refuses the run, since a bar that
-counts it would read no hits and pass, and so does a table that names none (`()` says that nothing is counted). It is
+counts it would read no hits and pass, and so does a table that names none (`()` says that nothing is counted). The sets
+refuse the same before their first boot (`Sets.hits`), and so do the readings of `brc-live`. A spell is
 read from those files, their `UPDATE`s applied, laid over the world's own `Spell.dbc` (`<assets>/dbc/`) as the core lays
 them: a column a row leaves out keeps the original's value. A `Spell.dbc` that is missing or not a whole 3.3.5a one
 refuses the run too, and so does a spell read from it that has a row of the core's own in the world's `spell_dbc`. The
@@ -2844,7 +2845,8 @@ The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A
   `--judge` asks for the ids again, but only while `item_template` still has the run's checksum; else it refuses.
 - **The rows in the world.** The rows of 2026-12-24 have the same ids as those of 12-31, so no id tells them apart. The
   start therefore also asks for one of the eight `spell_custom_attr` rows that are new, and for the map's own two
-  (`map_dbc` and `instance_template` 725).
+  (`map_dbc` and `instance_template` 725). Blackrock Caverns' and the Throne's tables ask for one new row each in the
+  same way (76189 and 83561).
 - **G1's counts belong to files.** `stonecore.LOAD_COUNTS` holds the sizes, `stonecore.LOAD_FILES` the sha256 of each
   `--sql-out` file they were taken from. On other files neither a run nor a `--judge` starts, so rows staged anew can't
   be judged by old counts. When they are, take the hashes from the files in `<data>/sql` and the sizes from
