@@ -301,6 +301,19 @@ exit "${FAIL_CONSOLE:-0}"
         self.assertEqual(self.actions(), "")
         self.original()
 
+    def test_an_option_file_that_stays_open_to_others_is_refused_by_name(self):
+        stub = self.root / "stubs"
+        self.write(stub / "cygpath", '#!/usr/bin/env bash\nprintf "%s\\n" "${!#}"\n')  # Windows' way, on Linux too
+        for code in (5, 127):  # it fails, or is not there
+            self.write(stub / "icacls", f"#!/usr/bin/env bash\nexit {code}\n")
+            for tool in ("cygpath", "icacls"):
+                (stub / tool).chmod(0o755)
+            output = self.run_release(self.single, rc=1)
+            self.assertIn("icacls could not close", output)
+            self.assertIn("FAIL: owner offline status unavailable: no private option file", output)
+        self.assertEqual(self.actions(), "")
+        self.original()
+
     def test_branches_and_dirty_tree(self):
         self.git("checkout", "-q", "main")
         self.assertIn("found main", self.run_release(self.single, rc=1))
