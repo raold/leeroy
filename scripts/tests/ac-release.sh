@@ -7,4 +7,5 @@ if command -v cygpath >/dev/null 2>&1; then AC_RELEASE_TEST_BASH=$(cygpath -w "$
 export AC_RELEASE_TEST_BASH
 python="${AC_RELEASE_TEST_PYTHON:-python3}"
 "$python" "$scripts/tests/test_ac_release.py"
-exec "$python" "$scripts/tests/test_ac_release_native.py"
+"$python" "$scripts/tests/test_ac_release_native.py"
+exec "$python" "$scripts/tests/test_ac_release_import.py"
