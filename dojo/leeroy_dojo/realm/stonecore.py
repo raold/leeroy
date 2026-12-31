@@ -122,6 +122,12 @@ DROPS = {"corborus": 1, "slabhide": 1, "ozruk": 1, "azil": 2}
 DROPPED = (52325, 52506, 55822, 58256, 58268, 68197, 68198, 63043)
 GOLD_RANGE = (1673, 11712)  # C8: ToT's trash gold, which is BRC's (the PM's correction of 2026-12-23, before data)
 
+# G1's sizes of the rows staged on 2026-12-31, and the sha256 of each --sql-out file they were counted from, by its
+# name. On other files the sets neither start nor judge, so rows staged anew change both in one commit.
+LOAD_COUNTS = {"entries": 31, "guids": 292, "spells": 107}
+LOAD_FILES = {"stonecore.sql": "5d653a32543b3591731b7463fe7f56797372d61500e5976ab01c504134d4f3c3",
+              "stonecore-creatures.sql": "98eb800fc1cad2b068b84a875824b918514fc41e3ac2740c807287c420da337e"}
+
 # G9: StonecorePolicy::PlayerAuras(boss), and every creature the Stonecore's scripts name, Millhouse and the Gravity
 # Well among them (a caster of one of these is a Stonecore creature).
 PLAYER_AURAS = {"corborus": (82415, 80028), "slabhide": (), "ozruk": (78859,), "azil": (79345, 79351, 79354, 79332)}
@@ -137,6 +143,7 @@ GONE_MS = 10000
 # Slabhide's two rock walls, by guid, from the staged gameobject rows (C3's door lines)
 WALLS_EXPECTED = {5403003: 204381, 5403004: 204381}
 HOOK_LINE = re.compile(r"\bStonecore \S+ hook (\d+) (fired|done):")
+HOOK_WORD = re.compile(r"\bStonecore \S+ hook\b")  # one that isn't a whole HOOK_LINE is damaged
 
 ROLES = ("tank", "healer", "dps")
 HAZARDS = ("charge", "fissure", "shade", "well", "shard", "slam")
@@ -468,17 +475,21 @@ def _mech(lines) -> dict:
     return rows[0] | g.apart(g.raw(lines, MECH_TAG)[0], MECH_LATER)
 
 
+def _hook_lines(run: Run) -> tuple[list[tuple[str, str]], bool]:
+    """The hooks in dungeon-clear's lines, each with what it did, in order, and whether one more can't be read. A line
+    may stand behind another one."""
+    lines = run.dc_lines or ()
+    found = [hook for line in lines for hook in HOOK_LINE.findall(line)]
+    return found, len(found) != sum(len(HOOK_WORD.findall(line)) for line in lines)
+
+
 def stalls(run: Run) -> list[int] | None:
     """R11: the intro hooks dc fired and never reported done by the run's close (their last line a fired one); None
     when the runner collected no DungeonClear.log span."""
     if run.dc_lines is None:
         return None
-    last: dict[int, str] = {}
-    for line in run.dc_lines:
-        m = HOOK_LINE.search(line)
-        if m and int(m.group(1)) in HOOKS:
-            last[int(m.group(1))] = m.group(2)
-    return sorted(h for h, what in last.items() if what == "fired")
+    last = {int(number): what for number, what in _hook_lines(run)[0]}
+    return sorted(h for h, what in last.items() if h in HOOKS and what == "fired")
 
 
 @dataclass
@@ -628,9 +639,16 @@ class _Parsed:
     def before_slabhide(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
         Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that agrees with the other lines
-        and has every later count at 0 or na, the five members' XP lines, and no line but those of the way to her."""
-        if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
-            raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
+        and has every later count at 0 or na, the five members' XP lines, and no line but those of the way to her.
+        Nor may dungeon-clear's lines tell of hook 77, be missing for a reason or hold a hook that can't be read; a
+        runner that collects none gives no reason."""
+        if self.run.no_dc_lines:
+            raise Malformed(f"no part of DungeonClear.log: {self.run.no_dc_lines}")
+        hooks, damaged = _hook_lines(self.run)
+        if what := next((what for number, what in hooks if number == "77"), None):
+            raise Malformed(f"dungeon-clear's hook 77 {what}")
+        if damaged:
+            raise Malformed("a hook line of dungeon-clear's that can't be read")
         g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
         if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
             raise Malformed("not one opening line")
@@ -1331,8 +1349,9 @@ def _watch(runs: list[_Parsed], stimuli: dict) -> Gate:
     for p in runs:
         got = stalls(p.run)
         if got is None:
-            hooks.append(f"run {p.number}: no dc lines")
+            hooks.append(f"run {p.number}: no dc lines" + (f" ({p.run.no_dc_lines})" if p.run.no_dc_lines else ""))
         hooks += [f"run {p.number}: stall=hook{h}" for h in got or ()]
+        hooks += [f"run {p.number}: a hook line that can't be read"] * _hook_lines(p.run)[1]
     hook = "hooks 76 and 77: " + ("every fired hook done" if not hooks else "; ".join(hooks))
     restarts, _ = _stim(stimuli, "restart")
     first = next((r for r in restarts or () if r["point"] == "corborus"), None)

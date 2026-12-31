@@ -4,6 +4,7 @@ the first boss's own too (rule E, and the owner's decision of 2026-12-30), at mo
 both sources say so (PM, 2026-12-25) and every line of it can be read (PM, 2026-12-30)."""
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import test_stonecore_judge as sc_runs
 import test_tjs_judge as tjs_runs
 import test_tott_judge as tott_runs
 import test_vortex_pinnacle_judge as vp_runs
-from leeroy_dojo.realm import brc, stonecore, tjs, tott, vortex_pinnacle
+from leeroy_dojo.realm import brc, sets, stonecore, tjs, tott, vortex_pinnacle
 
 OBJECTIVE = dc_way.OBJECTIVE
 # What dungeon-clear says that a run does (DcStatusPublisher::BuildStatusPayload), but for a boss's fight.
@@ -662,6 +663,34 @@ class StonecoreIntroTest(unittest.TestCase):
             self.unread({**self.early(), "dc": (*sc_runs.DC_LINES[:2], line)}, "hook 77")
         self.assertEqual(self.judged({**self.early(), "dc": sc_runs.DC_LINES[:2]}).verdict, "pass")
         self.assertEqual(self.judged({**self.early(), "dc": None}).verdict, "pass", "not every runner collects it")
+
+    def test_a_missing_or_damaged_part_of_dungeon_clear_s_log_is_not_one_without_hook_77(self):
+        """Review of #735, I1. In this run that line alone says that Slabhide's intro was sent. A byte that is no text
+        is one mark by the time the log is read (sets._lines)."""
+        launch, end = "TESTPLAN tp-1 launched tr-1 stonecore (1/1)", "TESTPLAN END tp-1 result=ok runs=1/1"
+        fired, done, sent = sc_runs.DC_LINES[:3]
+        other = "TESTPLAN tp-2 launched tr-2 stonecore (1/1)"
+        unread = "a hook line of dungeon-clear's that can't be read"
+        for damage, log, why in (
+                ("none", (launch, fired, done, sent, end), "hook 77 fired"),
+                ("the END line is cut", (launch, fired, done, sent, end[:11]), "no END line"),
+                ("the launch line is lost", (fired, done, sent, end), "no launch line"),
+                ("no log", None, "no DungeonClear.log"),
+                ("cut before its colon", (launch, fired, done, sent.partition(": ")[0], end), unread),
+                ("cut behind its first word", (launch, fired, done, sent.partition(" 77")[0], end), unread),
+                ("a damaged number", (launch, fired, done, sent.replace("77", "7\ufffd"), end), unread),
+                ("behind hook 76's", (launch, fired, done + sent, end), "hook 77 fired"),
+                ("before the END line", (launch, fired, done, sent + end), "hook 77 fired"),
+                ("the next launch behind the END line", (launch, fired, done, sent, end + other), "hook 77 fired")):
+            with self.subTest(damage), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "DungeonClear.log"
+                if log is not None:
+                    path.write_text("".join(f"{line}\n" for line in log), encoding="utf-8")
+                runs = sc_runs.set_a(replace={3: self.early()})
+                runs[3].dc_lines, runs[3].no_dc_lines = sets.dc_spans(path, ("tp-1",))["tp-1"]
+                got = sc_runs.judged(a=runs)["C2"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertRegex(got.detail, f"run 4: Slabhide's intro never moved.*{why}")
 
 
 class EarlyCase:

@@ -58,6 +58,7 @@ class Run:
     dc_lines: tuple[str, ...] | None = None  # the run's DungeonClear.log span, for its hook lines (stonecore R11);
     #                                          None when the runner did not collect it
     bot_lines: tuple[str, ...] | None = None  # its Playerbots.log span, for vortex_pinnacle's watch report; likewise
+    no_dc_lines: str | None = None  # why it has no dc_lines, for the watch report (sets.dc_spans)
 
 
 @dataclass(frozen=True)
