@@ -1,5 +1,5 @@
 """What a release of the judged dungeon asks the installed mind before it stops it (scripts/release_checks/machine.py's
-OWED): his messages that a member still owes an answer. Invented lines only."""
+OWED): the owner's messages that a member still owes an answer. Invented lines only."""
 import json
 from pathlib import Path
 import subprocess
