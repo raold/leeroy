@@ -916,12 +916,27 @@ class SurgeTest(unittest.TestCase):
         runs[5] = run(mech={"surge_all": 0})
         self.assertEqual(verdict("G7", set_82=runs), "fail")
 
-    def test_only_g7_reads_it_and_only_at_a_kill_without_the_surge(self):
-        for line in (surge(), surge(spirit=1), "dojo_tott_surge pull=x player="):
+    def test_a_kill_with_the_surge_on_everyone_and_a_line_that_someone_lacked_it_is_unread(self):
+        """Both come from the same reading, so they have to agree (gate rule H; PM, 2026-12-31)."""
+        for line in (surge(), surge(spirit=1), surge(pull=1), "dojo_tott_surge pull=x player=", "dojo_tott_surge",
+                     "xdojo_tott_surge pull=2"):
             with self.subTest(line=line):
-                self.assertEqual(gates(mixed({"extra": (line,)}, 10)), gates(mixed({}, 10)))
-        with_it, without = (gates(mixed({"mech": {"surge_all": 0}, "extra": extra}, 1)) for extra in ((surge(),), ()))
-        self.assertEqual({k for k in with_it if with_it[k] != without[k]}, {"G7"})
+                gate = self.g7(line, mech={"surge_all": 1})
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("Tidal Surge on everyone 9/9, 1 unread; run 1: surge_all=1 beside a dojo_tott_surge line",
+                              gate.detail)
+        for mech in ({"neptulon_alive": 0}, {"sappers_killed": 2}):
+            with self.subTest(mech=mech):
+                self.fails(surge(), mech={"surge_all": 1, **mech})
+        runs = mixed({"extra": (surge(),)}, 1)
+        runs[5] = run(mech={"surge_all": 0})
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
+
+    def test_only_g7_reads_it(self):
+        for mech in ({}, {"surge_all": 0}):
+            with_it, without = (gates(mixed({"mech": mech, "extra": extra}, 1)) for extra in ((surge(),), ()))
+            with self.subTest(mech=mech):
+                self.assertEqual({k for k in with_it if with_it[k] != without[k]}, {"G7"})
 
 
 class EnslaveTest(unittest.TestCase):
