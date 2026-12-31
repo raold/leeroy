@@ -10,12 +10,16 @@ import re
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_brc_judge
 import test_sets
+import test_stonecore_judge
+import test_tjs_judge
 import test_tott_judge
-from leeroy_dojo.realm import brc, brc_stim, cli, gates, sets, tjs_stim, tott_stim
+import test_vortex_pinnacle_judge
+from leeroy_dojo.realm import brc, brc_stim, cli, gates, sets, stonecore, tjs, tjs_stim, tott_stim, vortex_pinnacle
 from leeroy_dojo.realm.layout import LayoutError
 
 GOOD = {name: lines for name, lines in test_brc_judge.STIMULI.items() if name != "xp"}  # S5 writes the xp lines
@@ -27,6 +31,32 @@ UNREAD = ("The report.json on disk is out of date; nobody could judge some stimu
           "runs: ")
 SOUND = "20261222_100000-brc-stim-sound"
 G9_FAIL = "dojo_brc_stim name=quickkill boss=corla auras_left=2"
+# Of the other judges with stimuli: each verdict that a line can fail, the clean line that is changed for it, and how.
+FAILING = {
+    "tjs": (tjs, test_tjs_judge.clean(), {
+        "G7-S7": ("s7", 0, "ultimate_ms=1200", "ultimate_ms=999999"), "G7-S5": ("figments", 0, "living=5", "living=1"),
+        "G8": ("wipe", 0, "phase3=1", "phase3=0"),
+        "G9": ("quickkill", 0, "auras_left= casters=", "auras_left=106653 casters=56448"),
+        "G11": ("entrance", 0, "arrived=1", "arrived=0"), "C1-S2": ("restart", 0, "twin_open=1", "twin_open=0"),
+        "C2-S2": ("restart", 0, "liu_ms=4000", "liu_ms=999999"), "C4-S5": ("figments", 1, "living=4", "living=1"),
+        "C8-S5": ("figments", 1, "touch_holders_max=1", "touch_holders_max=0"),
+        "C1-S4": ("lorewalker-wipe", 0, "scroll_backs=1", "scroll_backs=0")}),
+    "stonecore": (stonecore, test_stonecore_judge.clean(), {
+        "G8": ("wipe", 0, "back_ms=21000", "back_ms=40001"),
+        "G9": ("quickkill", 0, "auras_left= casters=", "auras_left=82415 casters=43438"),
+        "G11": ("restart", 0, "boss_dist=1.20", "boss_dist=5.01"),
+        "C2b": ("softlock", 0, "slab_moved_before=0", "slab_moved_before=1"),
+        "C5b": ("azil-wipe", 0, "followers_gone_ms=6000", "followers_gone_ms=10001"),
+        "C7": ("teleport", 0, "in_room=4", "in_room=0"), "C9-S8": ("azil-wipe", 0, "evades=0", "evades=1")}),
+    "vortex_pinnacle": (vortex_pinnacle, test_vortex_pinnacle_judge.clean(), {
+        "G8": ("wipe", 0, "back_ms=21000", "back_ms=999999"),
+        "G9": ("quickkill", 0, "auras_left=", f"auras_left={vortex_pinnacle.PLAYER_AURAS['ertan'][0][0]}"),
+        "G11": ("restart", 1, "dist=0.80", "dist=999.00"), "C3": ("gale", 0, "caught_ms=3000", "caught_ms=999999"),
+        "C4": ("reentry", 6, "on_c=5", "on_c=0"), "C9": ("followers", 1, "first_ports=0", "first_ports=1")}),
+}
+# S9 only proves that a count can rise. The Pinnacle's C2 fails on S10's own clean lines, each judged by itself, which
+# the table that brings its sets has to repair: such a line shows nothing beside a damaged one yet.
+NO_LINE = {"tjs": set(), "stonecore": {"C9-S9"}, "vortex_pinnacle": {"C2"}}
 
 
 def built(overlay="dungeon-gate", commit="c1", binary="b1"):
@@ -210,6 +240,23 @@ class StimFailsTest(Fixture):
                             ([*kills, "dojo_tott_stim name=quickkill boss="], [])):
             found = sets._failing_gates(sets.TABLES["tott"], [dict(name="quickkill", observation=dict(lines=lines))])
             self.assertEqual(list(found), want)
+
+    def test_a_failing_line_beside_a_damaged_one_is_found_in_every_judge_with_stimuli(self):
+        """#829's M3. Before their sets have a table too: the runner reads a judge's stimulus gates alone."""
+        for key, (judge, clean, failing) in FAILING.items():
+            table = SimpleNamespace(stim_gates=judge.stimulus_gates)
+            self.assertEqual(set(failing) | NO_LINE[key], set(judge.STIM_GATES), key)
+            for name, (stimulus, at, good, bad) in failing.items():
+                with self.subTest(judge=key, gate=name):
+                    lines = list(clean[stimulus])
+                    self.assertEqual(lines[at].count(good), 1)
+                    tag = lines[at].split(" ")[0]
+                    torn = f"{tag} name={stimulus} torn"
+                    lines[at] = lines[at].replace(good, bad)
+                    for said, want in ((lines, True), ([*lines, torn], True), ([torn, *lines], True),
+                                       ([*clean[stimulus], torn], False)):
+                        found = sets._failing_gates(table, [dict(name=stimulus, observation=dict(lines=said))])
+                        self.assertEqual(name.partition("-")[0] in found, want, (said, found))
 
     def test_a_stimulus_that_cannot_be_read_hides_no_failing_one_after_it(self):
         failing = dict(name="wipe", observation=dict(lines=G8_FAIL["wipe"]))
