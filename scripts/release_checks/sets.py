@@ -132,8 +132,10 @@ def _also_read(files: Files, data: Path, opened: list[str]) -> list[str]:
 
 def _boot_logs(files: Files, run: Path, state: dict, sessions: list[Session]) -> list[str]:
     """What stands against the boot logs that G1 reads: the state counted the lines of each, and the judge's own code
-    takes one that is gone for a boot without an error (PM, 2026-12-31)."""
-    bad = []
+    takes one that is gone for a boot without an error (PM, 2026-12-31). It leaves out a session that says it never
+    booted, so nobody read the errors of one that a run was begun in all the same."""
+    bad = [f"{run.name}: its state says that {of.name} never booted, and a run was begun in it: G1 never read that boot"
+           for of, kept in zip(sessions, state["sessions"]) if of.booted and not kept.get("booted", True)]
     for name, kept in ((of.name, kept) for of, kept in zip(sessions, state["sessions"]) if of.booted):
         for log, lines in (("Server", kept.get("boot_server_lines")), ("Errors", kept.get("boot_errors_lines"))):
             path = run / name / f"boot-{log}.log"
@@ -451,10 +453,12 @@ def _other_runs(files: Files, run: Path, kept: dict[str, Kept], key: str, build:
         why, bars = ["it can't be read: no report and state of one build"], ["unread"]
         try:
             sessions = _sessions(state) if state else []
-            if {commit_of(report), commit_of(state)} == {build}:
-                why, bars = _plain(report, folder) + _unlike(report, state), [
-                    gate["name"] for gate in report.get("gates") or []
+            lost = [gate["name"] for gate in (report or {}).get("gates") or []
                     if gate["verdict"] not in (*GOOD_GATES, "partial")]
+            if {commit_of(report), commit_of(state)} == {build}:
+                why, bars = _plain(report, folder) + _unlike(report, state), lost
+            else:
+                bars += lost  # whoever signs it has to see them
         except UNREAD as error:
             found.bad.append(f"{folder.name}: an entry of its report.json or its state.json can't be read "
                              f"({type(error).__name__}: {error})")
