@@ -132,8 +132,8 @@ class ClearsTest(unittest.TestCase):
 
     def test_a_crashed_run_without_a_record_is_evidence_not_missing_data(self):
         g = gates([run() for _ in range(9)] + [run(crashed=True, record=None)])
-        for name in ("G2", "G5", "C1"):
-            self.assertEqual(g[name].verdict, "pass", name)
+        for name, want in (("G2", "pass"), ("G5", "pass"), ("C1", "no data")):  # its lines here show five kills
+            self.assertEqual(g[name].verdict, want, name)
 
     def test_a_clear_is_five_kills_in_time_whatever_the_verdict_token(self):
         self.assertEqual(verdict("G2", set_82=[run(result="wipe", killed=5) for _ in range(10)]), "pass")
@@ -284,7 +284,7 @@ class ChecklistTest(unittest.TestCase):
         """PM, 2026-12-31 (review of #884, M4): a record without a clear beside lines with five kills, or the other way
         round, is unread. A breach in it still counts, where the record says that it was a clear."""
         cut = [x if "boss=karsh event=done" not in x else x[:-9] for x in lines()]
-        early = ended("obsidius")
+        early = ended("obsidius", raz_area2=1)
         for name, over in (("four kills", {"killed": 4}), ("over the limit", {"duration": brc.CLEAR_LIMIT_S + 1}),
                            ("a person's", {"manual": True}), ("a clear", {**early, "killed": 5}),
                            ("a damaged encounter line", {"log": cut}),
@@ -460,7 +460,7 @@ class LateFightTest(unittest.TestCase):
 
     def missed(self, boss):
         """A run that ended before the boss, or for C1 one that is no clear."""
-        return ended(boss) if boss else {"killed": 4}
+        return ended(boss or "obsidius")
 
     def test_nine_clean_runs_and_one_that_never_got_there_pass_and_eight_are_no_data(self):
         for name, boss, _ in self.BARS:
@@ -573,8 +573,8 @@ class LateFightTest(unittest.TestCase):
 
     def test_a_plan_counter_that_reads_na_never_says_how_far_a_run_got(self):
         """PM, 2026-12-25: na is a count that could not be read, since a second instance was open. The run is unread in
-        every bar that would leave it out as one that never got there. C1 leaves out a run that the record says did not
-        clear, which no plan counter could tell."""
+        every bar that would leave it out as one that never got there. C1 leaves out a run that was no clear, which no
+        plan counter could tell."""
         never = [(name, boss, self.missed(boss), bad) for name, boss, bad in self.BARS if boss]
         never += [(name, "none", {"mech": {"beam_left": 0, "beam_return_s_max": 0}}, {"beam_return_s_max": 21})
                   for name in ("C4",)]
@@ -589,7 +589,7 @@ class LateFightTest(unittest.TestCase):
                         self.assertIn("run 1: a second instance was open, so its plan counters cannot tell", got.detail)
                     self.assertEqual(verdict(name, set_82=mixed(shared, 1)[:9] + [run(mech=bad)]), "fail")
             with self.subTest(count=count, name="C1"):
-                self.assertEqual(verdict("C1", set_82=mixed({"killed": 4, "mech": {count: "na"}}, 1)), "pass")
+                self.assertEqual(verdict("C1", set_82=mixed(ended("obsidius", **{count: "na"}), 1)), "pass")
             with self.subTest(count=count, name="good runs"):  # it takes nothing from a run that got there
                 got = gates(set_82=mixed({"mech": {count: "na"}}, 10))
                 self.assertEqual({got[name].verdict for name in ("G7", "C1", "C2", "C3", "C4", "C9")}, {"pass"})
@@ -623,15 +623,15 @@ class LateFightTest(unittest.TestCase):
                 self.assertEqual(verdict("C4", set_82=late), "fail")
 
     def test_an_end_line_alone_names_a_kill_but_not_a_lost_pull_s(self):
-        """A run that ended at the boss has no kill to read, and its encounter lines tell of the pull. One whose end
-        line says kill, or whose encounter lines know nothing of the pull that ended, lost lines."""
+        """A run whose end line says kill, or whose encounter lines know nothing of the pull that ended or don't end it
+        themselves (review of #884, I1), lost lines."""
         end = "dojo_brc_end instance=7 pull=1 boss={} result={} ms=21500 boss_pct=0.00 alive=5 raz=1"
         engage = "brc_encounter boss={} event=engage ms=0 alive=5 deaths=0"
         for name, boss, _ in self.BARS:
             if boss and name != "C3":
                 for result, first, want in (("kill", (), "no data"), ("kill", (engage,), "no data"),
-                                            ("reset", (), "no data"), ("reset", (engage,), "pass")):
-                    if boss == "romogg" and result == "reset":
+                                            ("reset", (), "no data"), ("reset", (engage,), "no data")):
+                    if boss == "romogg" and (result, first) == ("reset", ()):
                         want = "pass"  # his encounter lines tell of a wipe
                     with self.subTest(name=name, boss=boss, result=result, engaged=bool(first)):
                         over = ended(boss) | {"extra": [x.format(boss, result) for x in (*first, end)]}

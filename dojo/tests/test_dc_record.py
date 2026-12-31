@@ -355,7 +355,8 @@ class EveryBossTest(unittest.TestCase):
                 with self.subTest(dungeon=dungeon, boss=boss, mech=name):
                     got = judged(boss, record=record(*way), spoil=lambda log, spoil=spoil: [
                         y for x in log for y in (spoil(x) if "_mech " in x else [x])])
-                    self.check("no data", got, bars)
+                    # The Vortex Pinnacle's G7 wants eight clean ones of ten; one without an encounter line is none.
+                    self.check("no data", got, [b for b in bars if (boss, b) != ("ertan", "G7")])
 
     def test_nor_is_one_that_ended_on_him(self):
         """Review of #884, I1: no line tells the end of his pull."""
@@ -364,7 +365,9 @@ class EveryBossTest(unittest.TestCase):
             with self.subTest(dungeon=dungeon, boss=boss):
                 got = judged(boss, record=record(*way), spoil=lambda log: [
                     *log[:-1], f"{tag}_encounter boss={boss} event=engage ms=0 alive=5 deaths=0", log[-1]])
-                self.check("no data", got, bars)
+                # Obsidius's wardens are counted at his engage, so these fixtures' 0 is a breach.
+                self.assertEqual(got["C3"].verdict, "fail") if boss == "obsidius" else None
+                self.check("no data", got, [b for b in bars if (boss, b) != ("obsidius", "C3")])
 
     def test_a_line_that_lost_its_name_behind_its_head_makes_it_unread(self):
         """Review of #884, I2: it did so for the first boss alone."""
@@ -701,8 +704,8 @@ class EarlyCase:
                      {"statusTimeline": ["x"]}, {"result": ""}, {"pullsElided": 3}, {"statusTimeline": []},
                      *({"bossTimeline": [{"t": 1, **OBJECTIVE, field: None}]} for field in ("entry", "via")),
                      {"bossTimeline": [{"t": 1, "entry": 0, "name": "objective"}]}, {"deaths": [{}]}, {"pulls": [{}]},
-                     {"wipeOnBoss": True}, {"wipeOnBoss": None}, {"deaths": [{**dc_way.DEATH, "onBoss": True}]},
-                     {"deaths": [{**dc_way.DEATH, "onBoss": None}]},
+                     *({"wipeOpponentEntry": 0, "wipeOnBoss": on} for on in (True, None)),
+                     *({"deaths": [{**dc_way.DEATH, "onBoss": on}]} for on in (True, None)),
                      {"bossTimeline": rec["bossTimeline"][1:], "bossesKilled": max(rec["bossesKilled"], 1)}):
             with self.subTest(over=over):
                 self.unread({**early, "record": rec | over})
@@ -883,7 +886,7 @@ class BlackrockEarlyTest(EarlyCase, unittest.TestCase):
         early = self.clean()[0]
         for name, before in (("C3", "obsidius"), ("C9", "corla"), ("G7", "obsidius")):
             lost = brc_runs.ended(before)
-            yield name, early, {**lost, "record": record("brc", lost["killed"], bossTimeline=[])}
+            yield name, early, {**lost, "record": record("brc", lost["killed"])}
 
     def test_a_plan_counter_that_reads_na_is_never_left_out(self):
         """PM, 2026-12-25: a second instance was open."""

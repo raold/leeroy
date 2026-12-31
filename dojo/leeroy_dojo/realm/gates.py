@@ -206,15 +206,32 @@ def killed(record) -> frozenset[int]:
 
 
 def named(record) -> frozenset[int]:
-    """The mobs that the record names, or Malformed if one of its lists can't be read."""
-    return frozenset(_mobs(record, True))
+    """The mobs that the record names, or Malformed if one of its lists can't be read or if it tells of somebody without
+    saying whom (review of #884, I3): a kill without an entry that is no objective's, a wipe or a death on a boss
+    without his, or more kills and objectives than it lists. dungeon-clear counts no more than its rows, and says of
+    every wipe and death whether it was on a boss."""
+    names = frozenset(_mobs(record, True))
+    ends = [(record["wipeOpponentEntry"], record.get("wipeOnBoss")),
+            *((row["opponentEntry"], row.get("onBoss")) for row in record["deaths"])]
+    if any(not entry and on_boss is not False for entry, on_boss in ends):
+        raise Malformed("its record tells of a wipe or a death on a boss, and not on whom")
+    if any(not row["entry"] and row.get("via") != "anchor" for row in record["bossTimeline"]):
+        raise Malformed("its record tells of a kill, and not whose")
+    if not whole(count := record.get("bossesKilled")) or count > len(record["bossTimeline"]):
+        raise Malformed("its record counts more kills than it lists")
+    return names
 
 
 def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -> str | None:
     """Why a run without the boss's kill isn't said to have ended before it by its lines and by dungeon-clear's record,
-    or None (PM, 2026-12-30). A line tells of a boss behind him, or the record can't be read or is a success, names his
-    kill or that of one behind him, or names one of them while no line shows a pull of his (`pulled`). Its bossesKilled
-    isn't read here, for it may count objectives."""
+    or None (PM, 2026-12-30). Its mech line, which says whom it killed, can't be read, a pull of his has no end in its
+    lines, or one tells of a boss behind him; or the record can't be read or is no failure, names his kill or that of
+    one behind him, or names one of them while no line shows a pull of his (`pulled`). Its bossesKilled says nothing of
+    him, for it may count objectives."""
+    if "mech" in p.bad:
+        return p.bad["mech"]
+    if boss in p.unended:
+        return f"no line tells the end of {boss}'s pull"
     if on := next((b for b in behind if b in p.done or b in pulled or b in p.told), None):
         return f"{boss} has no kill, but the run got to {on}"
     record = p.run.record
@@ -224,7 +241,7 @@ def unsaid(p, boss: str, behind: tuple[str, ...], met: dict[int, str], pulled) -
         names = named(record)
     except Malformed as why:
         return str(why)
-    if not isinstance(record.get("result"), str) or record["result"] == "success":
+    if not failed(record):
         return "its record is a success or has no result"
     kills = killed(record)
     for one in (boss, *behind):
@@ -628,13 +645,13 @@ TORN = "a line of its log can't be read"
 def torn(lines, dungeon: str, bosses: tuple[str, ...], holds: dict[str, str]) -> bool:
     """Whether a run has a line that may have told how far it got and can't be read. `holds` has the names of the lines
     that tell so, each with the fields that say it and the one right behind them, without which the line was cut there.
-    Such a line has other text glued to its front, inside its name or right behind it, lacks its head or one of these
-    fields, or has something in one that never stands there, as a boss that the dungeon doesn't know. A boss whose name
-    no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run out (PM,
-    2026-12-30)."""
+    Such a line has other text glued to its front, inside its name or right behind it, lacks its head, its name behind
+    it or one of these fields, or has something in one that never stands there, as a boss that the dungeon doesn't know.
+    A boss whose name no line of ours stands before had one. Nobody can say what it told, so no bar may leave its run
+    out (PM, 2026-12-30)."""
     can = {**CAN_HOLD, "boss": "|".join((*bosses, "none")), "from": rf"\d+|{dungeon}-(?:{'|'.join(bosses)})"}
     own = re.compile(rf"(?:dojo_)?(?:{'|'.join({name.removeprefix('dojo_') for name in holds})})(?!\w)")
-    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|"  # inside its name, where no field stands yet
+    cut = re.compile(rf"(?:dojo_|{_start(dungeon)})\w*$|{_start(dungeon)}\s|"  # inside its name, or without it
                      rf"{_start(dungeon)}[a-z0-9_]*[^a-z0-9_\s]")  # or where other text follows
     him = re.compile(rf"\bboss=(?:{'|'.join(bosses)})\b")
     ours = re.compile(rf"{_start(dungeon)}\w+ .*\bboss=")

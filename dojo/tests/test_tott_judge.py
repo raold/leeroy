@@ -919,15 +919,17 @@ class EnslaveTest(unittest.TestCase):
                 self.assertEqual(self.judged(good, window(ms=9000, hp=hp, why=why, seen=False)).verdict, "pass")
 
     def test_an_enslave_open_as_the_run_closed_is_listed_and_not_counted(self):
-        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave."""
+        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave. Such a
+        run ended on him, so it isn't left out of his bars either (PM, 2026-12-31)."""
         engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
         for seen in (True, False):
             with self.subTest(seen=seen):
                 closed = {**never("ghursha", "ozumat", enslave_ms_max=19000),
                           "extra": [engage, *window(), *window(end=False, seen=seen)]}
                 g = gates(mixed(closed, 1))["G7"]
-                self.assertEqual(g.verdict, "pass", g.detail)
+                self.assertEqual(g.verdict, "no data", g.detail)
                 self.assertIn("not counted: run 1 run closed", g.detail)
+                self.assertIn("run 1 may not be left out: no line tells the end of ghursha's pull", g.detail)
 
     def test_an_enslave_open_at_ghursha_s_end_lost_a_line_and_is_no_data(self):
         """Review of #774, I2: the script lets go of a member before it writes Ghur'sha's wipe or done line, so an

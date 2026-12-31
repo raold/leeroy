@@ -1601,7 +1601,10 @@ class FloorsTest(unittest.TestCase):
                     broken = dict(loot={"corborus": ""}) if name == "C8" else LateFightFloorTest.NO_WALLS
                     self.assertEqual(verdict_of(name, a=set_a(replace={4: lost(boss, mech), 9: broken})), "fail")
             # A whole mask that denies him is believed, but not against the lines of a boss behind him.
-            whole = {**lost(boss, {"done_mask": denies, **none}), "record": set_run(skip=(boss,)).record}
+            doors = () if boss == "slabhide" else None  # the walls are hers
+            log = [x for x in run_lines(mech={"done_mask": denies, **none}, doors=doors, hits=())
+                   if f"boss={boss}" not in x]
+            whole = {"log": log, "record": set_run(skip=(boss,)).record}
             gate = judged(a=set_a(replace={4: whole}))[name]
             self.assertEqual(gate.verdict, "pass" if boss == "azil" else "no data", gate.detail)
             if boss == "slabhide":

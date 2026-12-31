@@ -598,7 +598,7 @@ class _Parsed:
     def before_slabhide(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
         Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that agrees with the other lines
-        and has every later count at 0 or na, and no line but those of the way to her."""
+        and has every later count at 0 or na, the five members' XP lines, and no line but those of the way to her."""
         if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
             raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
         g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
@@ -612,6 +612,9 @@ class _Parsed:
             raise Malformed("no done mask to believe")
         if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        xp = _rows(self.run.lines, XP_TAG, XP)  # one for each member, with the run's count of paid kills
+        if sorted(r["member"] for r in xp) != sorted(XP_MEMBERS) or len({r["paying_kills"] for r in xp}) != 1:
+            raise Malformed("not one XP line for each of the five, with the same paying kills in all")
         g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
 
     def _mech(self):

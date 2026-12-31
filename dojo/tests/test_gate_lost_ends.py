@@ -1,7 +1,8 @@
 """G5 over runs that lost a pull's end line, by every dungeon's judge (review of #774): a wipe whose line was lost
 turned a failing set into a passing one. Such a pull is unknown: it counts for no pass that it could take away, and
 never hides a known fail. Each judge's own test runs, with lines taken out. Where a judge wants a run's lines to agree
-(gates.ends, gate rule H), such a pull takes the pass away even if it could not decide the bar."""
+(gates.ends, gate rule H), such a pull takes the pass away even if it could not decide the bar. So it does everywhere if
+the boss wasn't killed later: the run ended on him, and no bar leaves it out (PM, 2026-12-31)."""
 
 import dataclasses
 import itertools
@@ -102,20 +103,18 @@ class LostEndTest(unittest.TestCase):
                 self.assertEqual(judge(d.key, runs).verdict, "fail")
 
     def undecided(self, key, got, why):
-        """A pull without its end that could not decide the bar: a pass, but for the judges that want the lines to
-        agree."""
-        self.assertEqual(got.verdict, "no data" if key in AGREE else "pass", got.detail)
-        if key in AGREE:
-            self.assertIn(why, got.detail)
+        """A pull without its end, of a boss that the run never killed. It could not decide the bar."""
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertIn(why if key in AGREE else f"no line tells the end of {LINES[key][2]}'s pull", got.detail)
 
-    def test_a_lost_line_that_could_not_decide_costs_the_pass_only_where_the_lines_have_to_agree(self):
+    def test_a_lost_line_that_could_not_decide_costs_the_pass(self):
         for d in self.each():
             with self.subTest(dungeon=d.key):
                 wipe = f"{d.encounter} boss={d.last} event=wipe"
                 got = judge(d.key, self.wiped(d, d.last, 2, 1, wipe, **d.alive))
                 self.undecided(d.key, got, f"run 1: {d.last} wiped 0 times, 1 by the fight lines")
 
-    def test_a_run_stopped_in_the_middle_of_a_fight_costs_the_pass_only_where_the_lines_have_to_agree(self):
+    def test_a_run_stopped_in_the_middle_of_a_fight_costs_the_pass(self):
         """Its last pull never ended: the cap stopped it, and no line was lost (PM, 2026-12-25: strictly)."""
         for d in self.each():
             with self.subTest(dungeon=d.key):
