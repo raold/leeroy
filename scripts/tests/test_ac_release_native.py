@@ -38,6 +38,13 @@ def git(repo, *args):
     return done.stdout.strip()
 
 
+def init(repo):
+    git(repo.parent, "init", "-q", "-b", "main", str(repo))
+    for key, value in (("user.name", "Release test"), ("user.email", "release@example.invalid"),
+                       ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        git(repo, "config", key, value)
+
+
 def date(path):
     """A run's file as old as its folder's name says: the judge asks whether the last run by name was written last."""
     at = datetime.strptime(path.parent.name[:15], "%Y%m%d_%H%M%S").timestamp()
@@ -74,10 +81,10 @@ class ReportCase(unittest.TestCase):
         cls.repo = repo = Path(temporary.name) / "repo"
         shutil.copytree(ROOT / "dojo" / "leeroy_dojo", repo / "dojo" / "leeroy_dojo",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        git(repo.parent, "init", "-q", "-b", "main", str(repo))
-        for key, value in (("user.name", "Release test"), ("user.email", "release@example.invalid"),
-                           ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
-            git(repo, "config", key, value)
+        init(repo)
+        for module in ("mod-playerbots", "mod-dungeon-clear"):
+            (repo / "patches" / module).mkdir(parents=True)
+            (repo / "patches" / module / "0001-A.patch").write_text(module, encoding="utf-8")
         cls.before, cls.build, cls.judge, cls.later = map(cls.commit, ("before", "build", "judge", "later"))
         git(repo, "update-ref", "refs/remotes/origin/main", cls.judge)
 
@@ -145,6 +152,11 @@ class ReportTest(ReportCase):
     def test_strand_s_own_test_has_to_have_passed_too(self):
         shutil.rmtree(max(self.strand.iterdir()))
         self.refused("strand: 1 full run")
+
+    def test_strand_ran_with_the_patches_of_the_judged_build(self):
+        shutil.rmtree(self.strand)
+        strand(self.strand, PROBE, SMALL, FULL, FULL)  # on a commit that nobody knows
+        self.refused("strand: " + "a" * 8)
 
     def test_the_report_has_to_be_the_one_the_pm_read(self):
         self.refused("sha256", digest="0" * 64)
@@ -532,6 +544,104 @@ class StrandTest(unittest.TestCase):
         self.assertRegex(both, "20261220_000000.*20261220_050000")
         (self.runs / "20261220_050000-sota-00000005" / "report.json").unlink()
         self.assertTrue(release.check_strand(self.runs)[0])
+
+
+class SeriesTest(unittest.TestCase):
+    """T3 of Strand's gate: its build had the patches of the judged one, by content, or a person signs each that
+    differs (PM, 2026-12-30). The dojo's own series goes live with neither."""
+    PLAYERBOTS, CLEAR = "mod-playerbots", "mod-dungeon-clear"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-series-")
+        self.addCleanup(temporary.cleanup)
+        self.repo, self.approvals = Path(temporary.name) / "repo", Path(temporary.name) / "approvals.txt"
+        init(self.repo)
+        self.build = self.commit({f"{self.PLAYERBOTS}/0001-A.patch": "a", f"{self.PLAYERBOTS}/0002-B.patch": "b",
+                                  f"{self.PLAYERBOTS}/tests/check.py": "t", f"{self.CLEAR}/0001-C.patch": "c",
+                                  f"{self.CLEAR}/0002-F.patch": "f",
+                                  "dojo/mod-playerbots/0001-D.patch": "d"})
+
+    def commit(self, patches, main=True):
+        """A commit with these patches changed, None for one taken away; on main unless told otherwise."""
+        for name, text in patches.items():
+            path = self.repo / "patches" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.unlink() if text is None else path.write_text(text, encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "patches", "--allow-empty")
+        if main:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def blob(self, commit, name):
+        return git(self.repo, "rev-parse", f"{commit}:patches/{name}")
+
+    def reasons(self, strand, signed=(), build=None):
+        self.approvals.write_text("\n".join(signed), encoding="utf-8")
+        if not hasattr(release, "check_series"):
+            self.fail("nothing compares the series")
+        bad, needs = release.check_series(self.repo, strand, build or self.build)
+        return bad + release._signed(needs, self.approvals)[1]
+
+    def test_the_same_patches_go_on(self):
+        self.assertEqual(self.reasons(self.build), [])
+        later = self.commit({f"{self.PLAYERBOTS}/tests/check.py": "u", "dojo/mod-playerbots/0001-D.patch": "e",
+                             "dojo/mod-playerbots/0002-E.patch": "e"})
+        self.assertEqual(self.reasons(later), [])
+
+    def test_a_patch_under_another_number_is_the_same_one(self):
+        moved = self.commit({f"{self.PLAYERBOTS}/0002-B.patch": None, f"{self.PLAYERBOTS}/0007-B.patch": "b"})
+        self.assertEqual(self.reasons(moved), [])
+
+    def test_each_patch_that_only_one_of_them_had_needs_its_line(self):
+        for module, name, text in ((self.PLAYERBOTS, "0003-E.patch", "e"), (self.CLEAR, "0003-G.patch", "g"),
+                                   (self.CLEAR, "0002-F.patch", None)):
+            with self.subTest(module=module, name=name):
+                path = f"{module}/{name}"
+                other = self.commit({path: text})
+                line = f"{path} {self.blob(self.build if text is None else other, path)}"
+                for strand, build in ((other, self.build), (self.build, other)):
+                    self.assertRegex(" ".join(self.reasons(strand, build=build)), f"no signed line for {line}")
+                    signed = f"strand_patch {line} it only touches Blackrock's bosses"
+                    self.assertEqual(self.reasons(strand, [signed], build), [])
+                self.commit({path: None if text else "f"})
+
+    def test_a_patch_with_other_words_under_the_same_name_needs_both_lines(self):
+        path = f"{self.PLAYERBOTS}/0002-B.patch"
+        other = self.commit({path: "b, repaired"})
+        lines = [f"strand_patch {path} {self.blob(commit, path)} it repairs a line for Blackrock"
+                 for commit in (self.build, other)]
+        self.assertEqual(len(self.reasons(other)), 2)
+        self.assertEqual(len(self.reasons(other, lines[:1])), 1)
+        self.assertEqual(self.reasons(other, lines), [])
+
+    def test_a_line_for_a_patch_that_doesn_t_differ_or_without_a_reason_refuses(self):
+        path = f"{self.PLAYERBOTS}/0003-E.patch"
+        other = self.commit({path: "e"})
+        line = f"strand_patch {path} {self.blob(other, path)}"
+        same = f"{self.PLAYERBOTS}/0001-A.patch"
+        for signed in (line, f"{line} it is fine", f"{line[:-1]}x it only touches Blackrock's bosses",
+                       f"{line} it only touches Blackrock's bosses".replace("0003", "0004")):
+            with self.subTest(signed=signed):
+                self.assertRegex(" ".join(self.reasons(other, [signed])), "approvals")
+        self.assertRegex(" ".join(self.reasons(self.build, [
+            f"strand_patch {same} {self.blob(self.build, same)} it only touches Blackrock's bosses"])), "approvals")
+
+    def test_the_same_patches_in_another_order_refuse_whatever_is_signed(self):
+        turned = self.commit({f"{self.PLAYERBOTS}/0001-A.patch": "b", f"{self.PLAYERBOTS}/0002-B.patch": "a"})
+        self.assertRegex(" ".join(self.reasons(turned)), "mod-playerbots.*order")
+
+    def test_a_build_that_is_not_main_s_or_has_no_series_refuses(self):
+        """D4: Strand's build is made from main."""
+        aside = self.commit({}, main=False)
+        self.assertRegex(" ".join(self.reasons(aside)), "not on origin/main")
+        self.assertTrue(self.reasons("e" * 40))
+        for module in (self.PLAYERBOTS, self.CLEAR):
+            with self.subTest(module=module):
+                tree = [path.name for path in (self.repo / "patches" / module).glob("*.patch")]
+                gone = self.commit({f"{module}/{name}": None for name in tree})
+                self.assertRegex(" ".join(self.reasons(gone)), f"{module}.*no series")
+                self.assertRegex(" ".join(self.reasons(gone, build=gone)), f"{module}.*no series")
 
 
 class NumberTest(unittest.TestCase):
