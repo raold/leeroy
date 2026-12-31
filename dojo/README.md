@@ -3038,6 +3038,10 @@ names everything that is missing (PM, 2026-12-30):
 - a full run that is lost or has no usable result goes to the PM, wherever it was lost: Karsh and Obsidius have no round
   of their own, so without a clear nobody has seen them on this build.
 
+The readers skip a line that is glued to other text as if it had never been written, and one that was cut off may lack a
+count. So a try with such a line in its run waits for a person, won or lost, and a full run with one has no usable result.
+The diagnosis itself doesn't look for them.
+
 A fault 1 or a script's error leaves its try open. Once that is ruled the first line only names it, as it names a world
 that ended or hung under no try.
 
@@ -3054,9 +3058,10 @@ that ended or hung under no try.
   he was named after one: the tank's own first contact with him, nobody fighting yet, no pull of the tank's under way,
   mobs left in his room, the room not given up. If he came while others fought already, or into a pull, that is noted and
   proves nothing. The first line names each such seed for the PM; the answer about the sets doesn't change.
-- **An early stop** ends its boss alone; the others and the full run still play. It counts over all his rounds: a
-  disturbed reading and a disturbed fresh try of Rom'ogg's stop him, and once his readings stopped him no fresh seed is
-  spent.
+- **An early stop** ends its boss alone; the others and the full run still play. It counts over all his rounds, in the
+  order his tries were launched in: a disturbed reading and a disturbed fresh try of Rom'ogg's stop him, and once his
+  readings stopped him no fresh seed is spent. If `--only` played the fresh ones first, seed 41 comes before seed 1. The
+  report's `launched` has each try's place.
 - **Held by the guard.** Such a try is void and its seed runs again. The report lists it with what it read, a loss too.
 - **One call starts one world.** Whatever took it down, the guard included, the rounds go on only with
   `--resume <dir> --reason "<why the last call ended>"`. The report keeps every reason with its time.
@@ -3072,10 +3077,10 @@ that ended or hung under no try.
 - **The full run** is played as a set's run is. The sets' own judge reads it, with the boot log of its session, and the
   report says for each bar whether there was something to read, never what the bar says. The counts in those lines are of
   the one run taken as often as a set has runs. A setup that failed, gear that is wrong or that nobody can read, wrong
-  rest settings, a crash or a hang, a missing record, encounter lines that can't be read, or a record that counts other
-  bosses than the lines is "no usable result", whether the run was won or lost. The run doesn't start again by itself,
-  and no ruling changes it. A script's error in it, or anything else to look at, is named in the first line and doesn't
-  keep the sets from starting.
+  rest settings, a crash or a hang, a missing record, encounter lines that can't be read, a torn line, or a record that
+  counts other bosses than the lines is "no usable result", whether the run was won or lost. The run doesn't start again
+  by itself, and no ruling changes it. A script's error in it, or anything else to look at, is named in the first line
+  and doesn't keep the sets from starting.
 
 `--only <round>` plays only the rounds named. The answer needs all of them in one folder, so the rest is played by a
 resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and `rounds-report.json`; its

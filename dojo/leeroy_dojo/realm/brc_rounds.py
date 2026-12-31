@@ -16,7 +16,8 @@ stricter, or new, here:
                   two disturbed tries that stop her. dungeon-clear 0039's room pulls tell of it, in the run's record;
                   where the harness's own count says otherwise, a person reads a win
     a stop        an early stop (two disturbed tries, two harness faults in a row, the same fault 1 twice) ends its boss
-                  alone, over all his rounds, and he goes to the PM
+                  alone, over all his rounds in the order his tries were launched in, and he goes to the PM
+    a torn line   a try waits for a person, won or lost, and the full run has no usable result (PM, 2026-12-30)
     one world     a call starts one world at most. Whatever took it down, going on needs --resume and --reason
     a seed once   a round does not start while another folder of the same build, whatever its name, has played one of its
                   seeds from the same start, or can't be read. The same commits under another configuration or binary
@@ -53,6 +54,11 @@ MAY_START, IMPROVE_FIRST, QUESTION = "the sets may start", "improve first", "que
 WINS, LOSSES = "three wins", "three losses"
 NOT_FROM_RUN = ("G8", "G9", "G10", "C8")  # the bars that read the stimuli
 LABELS = {part.boss: part.label for part in brc_diag.PARTS}
+# The lines that hold a try open where one can't be read (gates.torn): the judge's, and those with counts that a try shows.
+# Beside the judge's fields each has the last one that is read of it, without which the line was cut.
+LINES = {**brc.LINES, **{name: f"{brc.LINES.get(name, '')} {last}" for name, last in dict(
+    dojo_brc_end="raz", dojo_brc_death="alive", dojo_brc_trash="reason", dojo_brc_beam="feared", dojo_brc_romogg="danger_yd",
+    dojo_brc_chain="cut_by", dojo_brc_beauty="runty_hit", dojo_brc_mech="karsh_plans").items()}}
 
 FOLDER = re.compile(r"-brc-(?:diag|rounds)-")  # a folder of either, by its name
 CHANGED = {"worldserver_sha256": "the worldserver", "layout_sha256": "the layout"}  # a configuration file by its name
@@ -86,7 +92,7 @@ NAMES = tuple(part.name for part in ROUNDS)
 
 
 def ended(part: Round, tries) -> str | None:
-    """Why no more seeds of the round run, or None."""
+    """Why no more seeds of the round run, or None. The tries come in the order they were launched in."""
     if part.boss and (why := early_stop(tries)):
         return why
     wins, losses = brc_diag.counts(tries)
@@ -108,15 +114,22 @@ def answer(part: Round, tries) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
+def _launched_so(tries) -> list[Try]:
+    """The tries in the order they were launched in: `--only` can play a later round first, and a seed whose first attempt
+    turned out to be void comes after the ones played since."""
+    return sorted(tries, key=lambda t: t.shown["launched"])
+
+
 def _stop(part: Round, tries: dict[str, list[Try]]) -> str | None:
-    """Why the round's boss stops, over all his rounds in the order they run (PM, 2026-12-30), or in one of them."""
+    """Why the round's boss stops, over all his rounds or in one of them, in the order his tries were launched in (PM,
+    2026-12-30)."""
     his = [tries[other.name] for other in ROUNDS if part.boss and other.boss == part.boss]
-    return next(filter(None, map(early_stop, [[t for mine in his for t in mine], *his])), None)
+    return next(filter(None, (early_stop(_launched_so(some)) for some in ([t for mine in his for t in mine], *his))), None)
 
 
 def _over(part: Round, tries: dict[str, list[Try]]) -> str | None:
     """`ended`, or that another round of his stopped him."""
-    return _stop(part, tries) or ended(part, tries[part.name])
+    return _stop(part, tries) or ended(part, _launched_so(tries[part.name]))
 
 
 # Reading a run
@@ -177,12 +190,15 @@ def _given_up(dc, run: str) -> dict | None:
 
 
 def read_try(part: Part, entry: dict, server, dc, errors) -> Try:
-    """The diagnosis' reading of a try, and Beauty's rule. A full run is only opened: `full_report` reads it."""
+    """The diagnosis' reading of a try, Beauty's rule, and that a line nobody can read leaves it to a person (PM,
+    2026-12-30): the readers skip one whose name they don't find. A full run is only opened: `full_report` reads it."""
     if not part.boss:
         found = brc_diag._open_run(part, entry, server, dc)[0]
         brc_diag._errors(found, errors)
         return found
     found = brc_diag.read_try(part, entry, server, dc, errors)
+    if gates.torn(brc_diag.span(server, brc_diag.own_lines(server, found.shown["instance"])), "brc", brc.BOSSES, LINES):
+        found.look.append(gates.TORN)
     if part.boss == "romogg":
         found.shown["given_up"] = _given_up(dc, entry["run"])
     if part.boss == "beauty":
@@ -297,6 +313,8 @@ def full_report(out: Path, state: dict, t: Try) -> dict:
         report["problem"] = f"its record can't be read ({parsed.bad['record']})"
     elif "encounter" in parsed.bad:  # whatever the record counts (PM, 2026-12-30)
         report["problem"] = f"its encounter lines can't be read ({parsed.bad['encounter']})"
+    elif parsed.torn:  # the readers skip a line whose name they don't find, so no count shows it
+        report["problem"] = gates.TORN
     elif len(parsed.done) != parsed.killed:
         report["problem"] = f"its record counts {parsed.killed} bosses dead, its lines {len(parsed.done)}"
     elif parsed.killed < len(brc.BOSSES):

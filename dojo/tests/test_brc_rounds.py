@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import test_brc_diag as diag
 import test_brc_judge as judged
-from leeroy_dojo.realm import brc, brc_diag, brc_rounds, cli, gear, rest, sets
+from leeroy_dojo.realm import brc, brc_diag, brc_rounds, cli, gates, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
 
@@ -298,8 +298,20 @@ class TornTest(unittest.TestCase):
                         self.assertEqual((t.counted, t.open), (None, True))
                         self.assertIn(self.WHY, t.look)
 
+    def test_no_whole_line_of_the_module_s_reads_as_damaged(self):
+        """The module's own tests hold its lines word for word. If it wrote one of the fields asked for here no longer, every
+        try would wait for a person."""
+        tests = Path(__file__).resolve().parents[2] / "modules/mod-dojo/tests"
+        lines = [json.loads(case)["line"] for name in ("brc_lines", "brc_diag_lines")
+                 for case in (tests / f"fixtures/{name}.jsonl").read_text(encoding="utf-8").splitlines()]
+        held = re.findall(r'"dojo_brc_[^"\n]*"(?:\s*"[^"\n]*")*', (tests / "TestBrc.cpp").read_text(encoding="utf-8"))
+        told = ["".join(re.findall(r'"([^"]*)"', text)) for text in held]
+        lines += [line for line in told if line.count("=") > 1 and not line.endswith((" ", "="))]  # not a line's start alone
+        self.assertEqual({name for name in brc_rounds.LINES if name.startswith("dojo_")} - {x.split()[0] for x in lines}, set())
+        self.assertEqual([line for line in lines if gates.torn([line], "brc", brc.BOSSES, brc_rounds.LINES)], [])
+
     def test_another_run_s_damaged_line_is_not_his(self):
-        torn = "0.0 yd" + diag.END
+        torn = "0.0 yd" + diag.made(diag.END, instance=76)
         for server in ([torn, *self.lines("romogg", "kill")], [*self.lines("romogg", "kill"), torn]):
             self.assertEqual(self.read("romogg", "kill", server).counted, "kill")
 
@@ -335,7 +347,8 @@ class Realm(diag.FakeRealm):
             self.test.log("Errors.log", *self.errors)
             self.test.log("Server.log", *(line.replace("dojo_brc_pool ", f"dojo_brc_pool instance={i} ") for line in judged.POOLS),
                           *judged.lines(mech=False, pools=(), wipes=(self.lost_at,) if self.lost_at and self.engaged else (),
-                                        skip=set(bosses) - set(dead)), *self.extra)
+                                        skip=set(bosses) - set(dead)),
+                          *(line.replace("instance=?", f"instance={i}") for line in self.extra))
             self.end(plan, result="wipe" if self.lost_at else "success", durationS=self.took,
                      bossesKilled=len(dead) if self.counted is None else self.counted)
 
@@ -1030,8 +1043,8 @@ class SessionTest(Base):
         """PM, 2026-12-30: whatever its record counts. The readers skip a line whose name they don't find, so nothing said
         that one was lost."""
         for line in ("stuckbrc_encounter boss=karsh event=wipe ms=1000 alive=0 deaths=5",
-                     "0.0 yddojo_brc_end instance=1 pull=1 boss=karsh result=wipe ms=1000 boss_pct=1.00 alive=0 raz=1",
-                     "brc_encoun", "dojo_brc_end instance=1 pull=1 boss=karsh res"):
+                     "0.0 yddojo_brc_end instance=? pull=1 boss=karsh result=wipe ms=1000 boss_pct=1.00 alive=0 raz=1",
+                     "brc_encoun", "dojo_brc_end instance=? pull=1 boss=karsh res"):
             for lost_at in (None, "karsh"):
                 with self.subTest(line=line, lost_at=lost_at):
                     self.setUp()
