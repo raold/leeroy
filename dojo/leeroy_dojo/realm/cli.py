@@ -445,6 +445,13 @@ def run(args: argparse.Namespace) -> int:
             for key in ("void_cap", "void_error"):
                 if report.get(key):
                     print(f"     {report[key]}")
+            for key in (*sets.RUN_ERRORS, "judge_error"):
+                if report.get(key):
+                    print(f"     {key}: {report[key]}")
+            if report.get("stopped") is False:
+                print("     its world was not seen down")
+            if why := report.get("taken_over", {}).get("unread"):
+                print(f"     how the run ended is not known ({why}); only --resume can say it")
             for line in sets.shown_text(report):
                 print(f"     {line}")
             for gate in report.get("gates", []):
