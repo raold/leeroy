@@ -225,14 +225,14 @@ def met_no_boss(run: Run, mobs, most: int) -> None:
 
 def no_more(p, dungeon: str, early: re.Pattern, mobs) -> None:
     """Malformed if any of the dungeon's own lines in the parsed run, glued to other text or not, is not one that a run
-    writes on its way to a boss, whole and with every field (`early`, whose group is the mob that the line names), if it
-    names one of `mobs`, or if one of them can't be read (PM, 2026-12-30)."""
+    writes on its way to a boss, alone in its log line, whole and with every field (`early`, whose group is the mob that
+    the line names), if it names one of `mobs`, or if one of them can't be read (PM, 2026-12-30)."""
     if p.torn:
         raise Malformed(TORN)
     tag = re.compile(rf"(?:dojo_|(?<![a-zA-Z])){dungeon}_\w|{_start(dungeon)}\w")
     for line in p.run.lines:
         if tag.search(line):
-            own = early.search(line)
+            own = early.fullmatch(line) if len(tag.findall(line)) == 1 else None
             if not own or (own[1] or "").isdigit() and int(own[1]) in mobs:
                 raise Malformed("a line of its log tells of more")
 
