@@ -28,7 +28,8 @@ kind are neither the sets' nor a stimulus's, so `realm sets` never takes the run
 
 The report's first line answers whether the sets may start. "Yes" needs every round played, Rom'ogg's 8 wins, three each
 for Corla and Beauty, no early stop, no try that waits for a person, no crash or hang under one, and a full run that
-cleared the dungeon (PM, 2026-12-30): Karsh and Obsidius have no round of their own on the new build."""
+cleared the dungeon as a set counts it (PM, 2026-12-30): Karsh and Obsidius have no round of their own on the new
+build."""
 
 from __future__ import annotations
 
@@ -256,6 +257,15 @@ def _other_faults(tries: dict[str, list[Try]]) -> list[str]:
     return found
 
 
+def _outside(state: dict) -> list[str]:
+    """How often a world ended by itself or hung under no try. A person has read why, or nothing could have gone on, so
+    it holds nothing. A try that one ended under tells of it itself, and what the guard took is no such end."""
+    under = {entry["session"] for entry in state["runs"] if entry.get("gone")}
+    ends = sum(end["session"] not in under and not end.get("reason", "").startswith("held by the guard")
+               for end in state.get("world_ended", []))
+    return [f"the world ended or hung {'once' if ends == 1 else f'{ends} times'} outside a try, see below"] * bool(ends)
+
+
 def full_report(out: Path, state: dict, t: Try) -> dict:
     """The full run, by the sets' own judge: for each bar whether it can be read. The judge gets the run as often as each
     set needs one, and the boot log of its session."""
@@ -286,13 +296,16 @@ def full_report(out: Path, state: dict, t: Try) -> dict:
         report["fights"] = brc._rows(run.lines, "dojo_brc_fight", brc.FIGHT)
     if "record" in parsed.bad:
         report["problem"] = f"its record can't be read ({parsed.bad['record']})"
-    elif "encounter" not in parsed.bad and len(parsed.done) != parsed.killed:
+    elif "encounter" in parsed.bad:  # whatever the record counts (PM, 2026-12-30)
+        report["problem"] = f"its encounter lines can't be read ({parsed.bad['encounter']})"
+    elif len(parsed.done) != parsed.killed:
         report["problem"] = f"its record counts {parsed.killed} bosses dead, its lines {len(parsed.done)}"
-    elif parsed.killed < len(brc.BOSSES) and "encounter" in parsed.bad:
-        report["problem"] = f"it was lost, and its lines don't say where ({parsed.bad['encounter']})"
     elif parsed.killed < len(brc.BOSSES):
         boss = next(boss for boss in brc.BOSSES if boss not in parsed.done)
         report.update(lost_at=boss, lost=f"{'at' if boss in parsed.engaged else 'on the way to'} {LABELS[boss]}")
+    elif not parsed.cleared():  # the runner lets a run go on for longer than a set's clear may take
+        report["problem"] = (f"all five died, but it took {parsed.duration} s, and a clear takes {brc.CLEAR_LIMIT_S} s "
+                             "at most")
     return report
 
 
@@ -374,7 +387,7 @@ def text(report: dict) -> str:
                 f"{before['what']}. What differs: {', '.join(before['changed'])}. Played again {before['at']}: {before['reason']}",
                 *(f"  seed {t['seed']}: {t['verdict']}" for t in before["tries"])]
     if report["faults_first"]:
-        out.append("Faults to fix before the sets run: " + "; ".join(report["faults_first"]))
+        out.append("Faults: " + "; ".join(report["faults_first"]))
     out += brc_diag._voids_text(report)
     for boss in report["rounds"]:
         said = "no verdict" if boss["round"] == "romogg-readings" else boss["answer"] or "no answer yet"
@@ -555,7 +568,7 @@ class Rounds(brc_diag.Diagnosis):
                  f"({before['folder']})" for before in state["played_before"]]
         faults = [f"{boss['label']} {why}" for boss in rounds for why in boss["faults"]]
         return dict(may_start="no" if because else TO_ASK if again else "yes", because=because + again,
-                    beside=_beside(full, rounds) + _other_faults(found.tries),
+                    beside=_beside(full, rounds) + _other_faults(found.tries) + _outside(state),
                     faults_first=faults + [f"the full run: {why}" for why in (full["faults"] if full else [])],
                     resumed=state["resumed"], played_before=state["played_before"], rounds=rounds, full=full)
 
