@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -204,7 +205,8 @@ def _whole():
         session = "s1" if spec.name == "A" else "s2"
         for seed, run in zip(spec.seeds(), played):
             number = len(ran) + 1
-            of = [f"{line} instance={number}" if line.startswith("dojo_") else line for line in run.lines]
+            of = [line if not line.startswith("dojo_") else re.sub("instance=[0-9]+", f"instance={number}", line)
+                  if "instance=" in line else f"{line} instance={number}" for line in run.lines]
             order = dict(dojo_brc_pool=0, dojo_brc_mech=2)  # an instance's span is from its pools to its mech line
             lines[session] += sorted(of, key=lambda line: order.get(line.split()[0], 1))
             ran.append(dict(set=spec.name, seed=seed, session=session, plan=f"tp-{spec.name}-{seed}",
