@@ -158,15 +158,30 @@ one member by name; "taunt" defaults to the tanks, "lust" to a shaman of the gro
   for him (`human_say`): in his group's channel for everyone, whispered for some or one, since the
   channel would bring them all. It raises the dead and puts all who hear it at his side. Then the
   order `follow` goes to the same members, after 3 s and once more after 4 s to those still down or
-  on another map; whoever carries it out is up and beside him, and only they are acknowledged.
+  on another map. Whoever carries it out is alive and on his map, no more: who was known to be dead
+  (a `death` since the last hello, or `dead` at the first look) is "back on their feet", the others
+  "follow" him, and nobody is said to stand at his side.
   - It is said only while he is known to be alive and out of combat: with him dead it would move
-    the bodies and raise nobody, in a fight it would pull the living to him. Alive: his `login`,
-    `death` and `resurrect` since the last hello; not known after a mind start until one of them
-    comes. Combat: a boss fight by its events, trash by asking native: a member's wave at him
+    the bodies and raise nobody, in a fight it would pull the living to him.
+  - Alive: his `death` and `resurrect` since the last hello. Native reports his life nowhere else
+    (inside an instance every refusal is `in_instance` before it is `human_dead`), and a `login` says
+    nothing of it: it counts as alive unless the last the mind stored of him, within the week a rez
+    is kept, is a death. After a mind start with him in game it is not known until one of the three
+    comes. What is left: he died while the mind was off, the bridge did not keep it, and he logs in
+    dead. Then the word is said and nobody gets up; only the living are acknowledged, as following.
+  - Combat: a boss fight by its events, trash by asking native: a member's wave at him
     (`string_do`) is refused with `combat`, or with `in_instance` when nobody fights, and is never
     carried out in there.
-  - Otherwise (or when the game confirms nobody up) nobody releases either, and she tells him in
-    her own words why, and to say `summon` once he is alive and out of combat.
+  - `human_say` does not know `Leeroy.RaidLead.Enable`, so the switch is asked (`probe`) right before
+    the word and before each whisper. "Off" or no answer: it is not said.
+  - A word the game refused was not said. One whose ack never came may have been: it is not said
+    again, both looks follow, and with nobody up she says that it isn't clear. When the bridge went
+    with the ack, the switch is asked again before a look; while it is away the look falls out, and
+    her answer waits for it as every answer she owes him.
+  - Whenever it was not said, or somebody is still down, nobody releases either, and she tells him in
+    her own words why, and to say `summon` once he is alive and out of combat. Her line is the
+    model's: without that word in it (small letters, as playerbots knows it), or when it never went
+    out, a fixed sentence with it follows.
   - Where he is: the map of his line. Not known (a spoken line before the mind has seen him) counts
     as inside. In the open world, on a battleground and in an arena the order releases as ever.
   - His typed "release and ..." is playerbots' own command as well, and it reads the line before the
@@ -189,7 +204,8 @@ failure inside the check gives the line to talk.
 
 `raidlead_set lead= source=`, `raidlead_cleared reason=`, `raidlead_native on=`,
 `raidlead_order action= count= done= outcome= error=`, `raidlead_lift why= count= done=`,
-`raidlead_summon reason= count= up=`, `raidlead_lift_dropped guid= reason=`, `raidlead_refused reason=`, `raidlead_unclear reason=`,
+`raidlead_summon outcome= count= up= raised=`, `raidlead_summon_word guid=`,
+`raidlead_lift_dropped guid= reason=`, `raidlead_refused reason=`, `raidlead_unclear reason=`,
 `raidlead_model_order action= who=`, `raidlead_model_failed error=`, `raidlead_claim_failed error=`,
 `raidlead_failed error=`, `raidlead_brief context=MAP:BOSS:DIFFICULTY lines= via=prepull|question
 outcome=said|cut|dropped|recent`, `raidlead_brief_unavailable error=`; native

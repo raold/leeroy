@@ -423,10 +423,39 @@ def test_with_nobody_up_it_stays_unclear_whether_the_word_got_through(app, lost)
     run(main())
 
 
-def test_one_whisper_that_got_through_counts_for_the_order(app):
+def test_a_bridge_that_went_and_came_back_is_asked_who_is_up(app):
+    """The ack is lost with its connection. The new one knows nothing of the switch, so it is asked first."""
     async def main():
         service = await party(app)
-        app.bridge.says.extend([AckTimeout(""), (True, "")])
+        await service.event(Death(0, 102, BLACKROCK, 0))
+        app.bridge.says.append(ConnectionLost(""))
+
+        async def back():
+            await service.connection(False)
+            await service.connection(True)
+            await service.event(Hello(0, "mod-leeroy", "1", 21, HUMAN, ("raidlead",)))
+        await order(app, service, during=back)
+        assert told(app) == [("party", "summon", "")] and orders(app) == [("follow", set(CAST))]
+        assert "back on their feet: Belra." in answer(app)
+    run(main())
+
+
+def test_a_bridge_that_stays_away_leaves_her_the_answer_for_later(app):
+    async def main():
+        service = await party(app)
+        app.bridge.says.append(ConnectionLost(""))
+        await order(app, service, during=lambda: service.connection(False))
+        assert told(app) == [("party", "summon", "")] and orders(app) == []
+        assert "isn't clear whether" in answer(app)
+    run(main())
+
+
+@pytest.mark.parametrize("came", [(AckTimeout(""), (True, "")), ((True, ""), AckTimeout("")),
+                                  ((True, ""), (False, "bad_target"))])
+def test_one_whisper_that_got_through_counts_for_the_order(app, came):
+    async def main():
+        service = await party(app)
+        app.bridge.says.extend(came)
         app.guild.ports.jobs.extend([lambda c: done(c, skip=[(g, "dead") for g in c.guids])] * 2)
         await order(app, service, "tanks, release")
         assert len(told(app)) == 2 and "was said, but" in answer(app)
@@ -470,12 +499,15 @@ def test_without_a_yes_from_the_switch_nobody_is_summoned(app, no):
     run(main())
 
 
-def test_a_switch_turned_off_between_two_whispers_ends_them(app):
+@pytest.mark.parametrize("switch,whispered", [
+    ([(True, ""), (False, "raidlead_off")], [("whisper", "summon", "Arkon")]),
+    ([(False, "raidlead_off"), (True, "")], []), ([AckTimeout(""), (True, "")], [])])
+def test_a_switch_that_is_not_on_ends_the_whispers(app, switch, whispered):
     async def main():
         service = await party(app)
-        app.bridge.switch.extend([(True, ""), (False, "raidlead_off")])
+        app.bridge.switch.extend(switch)
         await order(app, service, "tanks, release")
-        assert told(app) == [("whisper", "summon", "Arkon")] and orders(app) == []
+        assert told(app) == whispered and orders(app) == []
         assert "whisper `summon` to each of them" in answer(app)
     run(main())
 
@@ -511,6 +543,8 @@ def test_the_living_who_follow_were_not_brought_back(app):
         assert "alive and following Rowan: Arkon, Coros, Dunna, Ebbo." in text and "on their feet" not in text
         assert "Belra (they're dead)" in text and "type `summon` in party chat" in text
         assert "don't say that anybody stands at Rowan's side" in text
+        [(_, _, said, _)] = await she_said(app, "on our way, but Belra's still down")
+        assert said == 'type "summon" in party chat once you\'re alive and out of combat'
     run(main())
 
 

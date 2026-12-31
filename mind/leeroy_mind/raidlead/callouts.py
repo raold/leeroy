@@ -117,7 +117,7 @@ def ack(human: str, words: str, who: str, done: list[str], missed: list[tuple[st
         "was not done, and no promise beyond it.")
 
 
-SUMMONED = "the dead back on their feet at his side; they were summoned, so nobody has to run"
+SUMMONED = "the dead get up again by `summon`, and nobody releases"
 
 # Why playerbots' `summon` was not said for him, or did not help.
 NO_SUMMON = {
@@ -126,8 +126,12 @@ NO_SUMMON = {
     "life": "you can't tell from here whether {human} is alive",
     "fight": "{human}'s group is in a fight right now",
     "unseen": "you can't tell from here whether the group is out of combat",
+    "off": "the raid lead is switched off in the game, so you can't call them back yourself",
+    "silent": "the game gave no clear answer when you wanted to call them back yourself",
     "refused": "the game didn't take the word that brings them back",
-    "nobody": "the word that brings them back was said, but the game confirmed nobody up again",
+    "said": "the word that brings them back was said, but the game confirmed nobody up again",
+    "unsure": "it isn't clear whether the word that brings them back got through: the game confirmed "
+              "neither that nor anybody up again",
 }
 
 
@@ -138,6 +142,29 @@ def summon_word(human: str, who: str, why: str, how: str) -> str:
             f"{human} in one short line, in your own voice, to {how} once {human} is alive and out of "
             f"combat: that puts the dead back on their feet at {human}'s side. Keep the word `summon` "
             f"exactly as it is.")
+
+
+def summoned(human: str, who: str, raised: list[str], following: list[str], missed: list[tuple[str, str]],
+             how: str) -> str:
+    """His release order inside an instance, once the game confirmed who follows him: that proves a
+    member alive and on his map, not at his side. `how`: what he can do for who is still down."""
+    facts = [f"{human} ordered {who} to release and run back. Nobody releases: a released member never "
+             f"finds the way back into an instance, so the dead are called back where they lie."]
+    facts += [f"The game confirms as {what}: {', '.join(names)}." for what, names in (
+        ("back on their feet", raised), (f"alive and following {human}", following)) if names]
+    if missed:
+        facts.append("Not for " + "; ".join(f"{n} ({why})" for n, why in missed) + ".")
+    facts.append(f"Answer {human} in a few words, in your own voice: say only what is confirmed, and don't "
+                 f"say that anybody stands at {human}'s side, you can't see that.")
+    if how:
+        facts.append(f"For who is still down, tell {human} to {how} once {human} is alive and out of "
+                     f"combat, and keep the word `summon` exactly as it is.")
+    return " ".join(facts)
+
+
+def the_word(how: str) -> str:
+    """The fixed sentence when her own line lacks the word."""
+    return how.replace("`", '"') + " once you're alive and out of combat"
 
 
 def clarify(human: str) -> str:
