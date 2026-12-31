@@ -745,7 +745,8 @@ class _Parsed:
         """What the hit lines show on their own of the counts of the same hits: never more than a count that counts,
         for one call raises it and keeps the line (gate rule H; PM, 2026-12-31). A line that can't be read shows
         nothing, and hides no other. A line names no pull, so Mari's and Liu's kill fields are told only for a boss
-        pulled once. Hydrolance lines at one time are one volley's: its number is the script's count of them."""
+        pulled once. Hydrolance lines at one time are one volley's: its number is the script's count of them. Two of
+        one member at different times may be, so they show one pair."""
         hits = []
         for line in self.run.lines or ():
             try:

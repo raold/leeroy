@@ -1862,8 +1862,10 @@ class HitCountTest(unittest.TestCase):
         apart = [self.hit(107110, victim=13, ms=60000 + 1501 * n) for n in range(6)]
         two = [self.hit(107110, victim=11 + n % 2, ms=60000 + 1000 * n) for n in range(6)]
         volleys = [self.hit(106267, victim=v, ms=13000 + v) for v in range(1, 6)]
+        again = [self.hit(106105, victim=12, ms=ms) for ms in (13000, 13200)]  # may be one volley, so one pair of it
         for name, hits, mech in (("wash", wash, dict(wash_hits_max=2)), ("apart", apart, {}), ("two", two, {}),
-                                 ("volleys", volleys, dict(hydro_pairs=5, hydro_members_max=3))):
+                                 ("volleys", volleys, dict(hydro_pairs=5, hydro_members_max=3)),
+                                 ("again", again, dict(hydro_pairs=2))):
             with self.subTest(name=name):
                 gate = self.bar("G7", hits, runs=10, mech=mech)
                 self.assertEqual(gate.verdict, "pass", gate.detail)
