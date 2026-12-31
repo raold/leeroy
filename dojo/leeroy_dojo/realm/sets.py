@@ -1297,7 +1297,7 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
     """Why the run's stimuli give it no passes: they are not sound, or not the last ones on these rows and from this
     Python; one that has its report keeps it over a later run that is only unsound. A later commit's Python (basis.py)
     also needs a stimulus run of its own, and the rows that every one of the build had: only the Python may have
-    changed. Until the sets of the build have begun, the stimuli's own instances have to be there whole too (_lacks)."""
+    changed. Until these sets have begun, the stimuli's own instances have to be there whole too (_lacks)."""
     source, rows = state["source"], state.get("rows")
     later = source["judge"] != source["revisions"]["source"]
     for run in reversed(_stim_runs(layout, table, source)) if later else ():
@@ -1317,7 +1317,9 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
         return f"{error}; the {table.label} sets start once the stimuli have run again"
     if later and found is None:
         return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
-    if found and (lacks := _lacks(table, found)) and not _begun(layout, table, state):
+    if not found or state.get("runs") or state.get("voids"):  # none, or these sets have begun (gate rule F)
+        return None
+    if lacks := _lacks(table, found):
         old = "" if last[0]["instances"] else (" is from before the runner read what the stimuli's own instances wrote "
                                                "(its report has no `instances`), so it")
         return (f"the last stimulus run {found['stimuli_report']}{old} lacks lines that the judge needs: {lacks}; all "
@@ -1333,23 +1335,6 @@ def _lacks(table: Sets, found: dict) -> str:
     for gate in table.stim_gates(found["stimuli"]):
         said.setdefault(gate.name.partition("-")[0], {}).update(dict.fromkeys(gate.lacks))
     return ", ".join(f"{name} ({'; '.join(lacks)})" for name, lacks in said.items() if lacks)
-
-
-def _ran(state: dict) -> bool:
-    """Whether a run of these sets was launched, one that the guard held included."""
-    return bool(state.get("runs") or state.get("voids"))
-
-
-def _begun(layout, table: Sets, state: dict) -> bool:
-    """Whether the sets of this build are under way, these or those of another folder: gate rule F lets no stimulus run
-    after that, so a refusal would leave them no way out (PM, 2026-12-31). Another folder's --seeds run is none, since
-    it releases nothing, nor is one on another `source`, which has stimuli of its own, or one that can't be read."""
-    def other(its):
-        return dict(ran=its["kind"] == f"dojo-{table.key}-sets" and its["source"] == state["source"]
-                    and its.get("partial") is None and _ran(its))
-
-    return _ran(state) or any(_said(folder, "state.json", other).get("ran")
-                              for folder in (Path(layout.data) / "runs").glob(f"*-{table.key}-sets-*"))
 
 
 def _said(folder: Path, file: str, take, encoding="utf-8") -> dict | None:
