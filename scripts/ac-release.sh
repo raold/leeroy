@@ -31,7 +31,7 @@ native=0 dry=0 failed=0 changed=0 lock_owned=0 build_lock_owned=0 build_attempte
 snapshot_ready=0 binary_ready=0 completed=0 services_touched=0
 voice_changes=0 modules_applied=0 planned_changes=0 pending_patches=0 recovery_ready=0
 allow=() commits=() resolved=()
-pre=unavailable branch=unavailable cnf='' release_lock='' snapshot='' binary_backup=''
+pre=unavailable branch=unavailable release_lock='' snapshot='' binary_backup=''
 python="${AC_RELEASE_PYTHON:-$AC_ROOT/mind/.venv/Scripts/python.exe}"
 mysql="${AC_RELEASE_MYSQL:-$MYSQL_DIR/mysql.exe}"
 data="${LEEROY_MIND_DATA:-$AC_ROOT/mind-data}"
@@ -190,7 +190,7 @@ finish() {
     trap - EXIT
     set +e
     if ((rc != 0 && changed && !completed)); then rollback; rc=2; fi
-    [[ -z $cnf ]] || rm -f -- "$cnf"
+    ac_drop_cnf
     ((build_lock_owned == 0)) || rmdir -- "$build_lock"
     ((lock_owned == 0)) || rmdir -- "$release_lock"
     rollback_note
@@ -276,18 +276,9 @@ fi
 for raid in "${allow[@]}"; do printf 'note: explicit raid exception %s\n' "$raid"; done
 
 umask 077
-cnf=$(mktemp "${TMPDIR:-/tmp}/ac-release.XXXXXX.cnf")
-# Keep common.sh's credentials in a subprocess, never in the command line or output.
-if (
-    ac_db_creds CharacterDatabaseInfo
-    printf '[client]\n'
-    for key in host port user password; do
-        case "$key" in host) value=$DB_HOST;; port) value=$DB_PORT;; user) value=$DB_USER;; password) value=$DB_PASS;; esac
-        value=${value//\\/\\\\}; value=${value//\"/\\\"}
-        printf '%s="%s"\n' "$key" "$value"
-    done
-) > "$cnf" 2>/dev/null && online=$("$mysql" --defaults-extra-file="$(native_path "$cnf")" -N -B acore_characters \
+if ac_mysql_cnf CharacterDatabaseInfo 2>/dev/null && online=$("$mysql" --defaults-extra-file="$AC_CNF" -N -B acore_characters \
     -e 'SELECT online FROM characters WHERE guid = 1' 2>/dev/null) && [[ $online == 0 ]]; then ok 'owner offline'; else bad 'owner online or offline status unavailable'; fi
+ac_drop_cnf
 if data_op raids "$(native_path "$data/mind.db")" "${allow[@]}"; then ok 'no unexcepted open raids'; else bad 'open raids or raid state unavailable'; fi
 ((failed == 0)) || exit 1
 stamp="$(date -u +%Y%m%d-%H%M%S)-$$"
