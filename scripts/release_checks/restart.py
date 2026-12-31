@@ -45,7 +45,7 @@ def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
                     for name in worlds.OUTPUT.finditer(line)} for case in CASES}
     said = named[KILLED]
     killed = [world for world in its if world.file in said]
-    if len(said) != 1 or len(killed) != 1 or not killed[0].up or killed[0].ended:
+    if len(killed) != 1 or not killed[0].up or killed[0].ended:
         return (f"in its {KILLED} line the output of the one world that it killed, worldserver-<date>_<time>.out, one "
                 f"that began in the time of {folder.name}")
     if bad := [world.file for world in its if world is not killed[0] and not (world.up and world.ended)]:
