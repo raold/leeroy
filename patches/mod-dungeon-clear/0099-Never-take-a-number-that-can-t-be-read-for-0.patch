@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:00:18 -0500
+Subject: [PATCH] Never take a number that can't be read for 0
+
+"DungeonClear.PullSetback.Heroic = 35yd" was a setback of 0 in heroics,
+and nothing said so: a number's ".Heroic" and ".Raid" line was read with
+GetOption<float>(full, 0.0f, false), which gives the 0 for any value it
+can't read. Such a line is now ignored, so the row's own heroic or raid
+default decides, else the next line down. A plain line that can't be read
+keeps its default, as before. Both are now logged once per line, at start
+and at each reload.
+
+A ".Heroic" or ".Raid" line of a setting that is read without a bot, such
+as SteepPass or Enable, never counts. The log now says that instead of
+"it counts as off". Tests pin which settings these are, and how the heroic
+and raid values are stored and picked.
+---
+ .../Dungeon/DungeonClear/Settings/DcNumber.h  |  37 ++++
+ .../Settings/DcSettingsRegistry.h             |   6 +
+ t/TestSettingsRegistry.cpp                    | 182 ++++++++++++++++--
+ 3 files changed, 214 insertions(+), 11 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h b/src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
+new file mode 100644
+index 00000000..66070b4e
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _DUNGEON_CLEAR_DC_NUMBER_H
++#define _DUNGEON_CLEAR_DC_NUMBER_H
++
++#include <cmath>
++#include <optional>
++#include <string_view>
++
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "Define.h"
++#include "StringConvert.h"
++
++struct DcNumberRead
++{
++    std::optional<double> value;  // nullopt: no line, or one that doesn't count
++    bool unreadable;              // there is a line, but no number of the row's type
++};
++
++inline DcNumberRead DcReadNumber(DcType type, std::optional<std::string_view> raw)
++{
++    std::optional<double> value;
++    if (raw && type == DcType::UInt)
++        value = Acore::StringTo<uint32>(*raw);
++    else if (raw && type == DcType::Int)
++        value = Acore::StringTo<int32>(*raw);
++    else if (raw)
++        value = Acore::StringTo<float>(*raw);
++    if (value && std::isfinite(*value))
++        return { *value + 1.0, true };
++    return { 0.0, !raw };
++}
++
++#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+index d2161817..f6eb4782 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+@@ -912,4 +912,10 @@ inline DcSettingDef const* FindDcSetting(std::string_view key)
+     return nullptr;
+ }
+ 
++inline bool DcSameOnEveryMap(std::string_view key)
++{
++    DcSettingDef const* const d = FindDcSetting(key);
++    return d && d->playerFacing;
++}
++
+ #endif
+diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
+index 9be4846a..076ec1d3 100644
+--- a/t/TestSettingsRegistry.cpp
++++ b/t/TestSettingsRegistry.cpp
+@@ -8,11 +8,16 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <filesystem>
++#include <fstream>
+ #include <optional>
++#include <set>
++#include <sstream>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+ 
++#include "Ai/Dungeon/DungeonClear/Settings/DcNumber.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSwitch.h"
+ 
+@@ -41,6 +46,42 @@ namespace
+                 out.push_back(&d);
+         return out;
+     }
++
++    // The settings that the module's code reads by name: with a bot or its run, and without one.
++    struct Reads
++    {
++        std::set<std::string> with;
++        std::set<std::string> without;
++    };
++
++    Reads ReadsInTheCode()
++    {
++        Reads out;
++        std::filesystem::path const src = std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path() / "src";
++        for (auto const& file : std::filesystem::recursive_directory_iterator(src))
++        {
++            if (file.path().extension() != ".cpp" && file.path().extension() != ".h")
++                continue;
++            std::ifstream in(file.path(), std::ios::binary);
++            std::ostringstream text;
++            text << in.rdbuf();
++            std::string const code = SourceText::Words(text.str());
++            for (char const* call : { "DcSettings::GetBool(", "DcSettings::GetUInt(", "DcSettings::GetInt(",
++                                      "DcSettings::GetFloat(" })
++                for (std::size_t at = code.find(call); at != std::string::npos; at = code.find(call, at + 1))
++                {
++                    std::size_t const who = at + std::string_view(call).size();
++                    std::size_t const comma = code.find(',', who);
++                    std::size_t const open = code.find_first_not_of(' ', comma + 1);
++                    if (comma == std::string::npos || open == std::string::npos || code[open] != '"')
++                        continue;
++                    std::string const key = code.substr(open + 1, code.find('"', open + 1) - open - 1);
++                    bool const nobody = code.find("ObjectGuid::Empty", who) < comma;
++                    (nobody ? out.without : out.with).insert(key);
++                }
++        }
++        return out;
++    }
+ }
+ 
+ TEST(DcSettingsRegistryTest, SentinelMeansNoHeroicLayer)
+@@ -372,17 +413,85 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
+     }
+ }
+ 
++// A number's line, plain, heroic or raid. One that can't be read was the default or, heroic and raid, 0, and the log
++// never said so: "DungeonClear.PullSetback.Heroic = 35yd" was a setback of 0.
++TEST(DcNumberTest, ALineThatCantBeReadGivesNoValueAndIsReported)
++{
++    auto const none = [](DcType type, std::vector<char const*> const& lines)
++    {
++        for (char const* raw : lines)
++        {
++            DcNumberRead const read = DcReadNumber(type, raw);
++            EXPECT_FALSE(read.value.has_value()) << static_cast<int>(type) << " " << raw;
++            EXPECT_TRUE(read.unreadable) << static_cast<int>(type) << " " << raw;
++        }
++    };
++    none(DcType::Float, { "35yd", "3,5", "ture", "", "1 1", "nan", "inf" });
++    none(DcType::UInt, { "35yd", "3.5", "-5", "", "1 1", "99999999999" });
++    none(DcType::Int, { "2x", "1.5", "", "1 1", "99999999999" });
++}
++
++TEST(DcNumberTest, AReadableLineIsTakenAsWritten)
++{
++    struct Case
++    {
++        DcType type;
++        char const* raw;
++        double value;
++    };
++    // 0 and what lies outside the row's range too: somebody wrote it on purpose.
++    for (Case const& c : { Case{DcType::Float, "35", 35.0}, Case{DcType::Float, "2.5", 2.5},
++                           Case{DcType::Float, "0", 0.0}, Case{DcType::Float, "-1", -1.0},
++                           Case{DcType::UInt, "60", 60.0}, Case{DcType::UInt, "0", 0.0},
++                           Case{DcType::Int, "8", 8.0}, Case{DcType::Int, "-3", -3.0} })
++    {
++        DcNumberRead const read = DcReadNumber(c.type, c.raw);
++        EXPECT_EQ(read.value, std::optional<double>(c.value)) << c.raw;
++        EXPECT_FALSE(read.unreadable) << c.raw;
++    }
++}
++
++TEST(DcNumberTest, AMissingLineGivesNoValueAndNoReport)
++{
++    for (DcType const type : { DcType::Float, DcType::UInt, DcType::Int })
++    {
++        EXPECT_FALSE(DcReadNumber(type, std::nullopt).value.has_value()) << static_cast<int>(type);
++        EXPECT_FALSE(DcReadNumber(type, std::nullopt).unreadable) << static_cast<int>(type);
++    }
++}
++
++// Read without a bot, a setting knows no map, so its heroic or raid line never counts and the log has to say that
++// instead of "it counts as off". A setting that is newly read without a bot belongs in DcSameOnEveryMap.
++TEST(DcSettingsRegistryTest, WhatIsReadWithoutABotIsTheSameOnEveryMap)
++{
++    Reads const reads = ReadsInTheCode();
++    EXPECT_EQ(reads.without.count("SteepPass"), 1u);
++    EXPECT_EQ(reads.with.count("PullSetback"), 1u);
++    for (DcSettingDef const& d : kDcSettings)
++    {
++        bool const with = reads.with.count(d.key) != 0;
++        if (with || reads.without.count(d.key))
++        {
++            EXPECT_EQ(DcSameOnEveryMap(d.key), !with) << d.key;
++        }
++        if (!with && reads.without.count(d.key))
++        {
++            EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
++        }
++    }
++}
++
+ // The live side, word for word: the raw text is read, the rule above decides, and the log says so once a load.
+ TEST(DcSwitchWiringTest, TheConfIsReadThroughTheRule)
+ {
+     std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
+-    EXPECT_TRUE(SourceText::Has(settings, "case DcType::Bool: return SwitchValueUncached(d, full);"));
++    EXPECT_TRUE(SourceText::Has(settings, "if (d.type == DcType::Bool) return SwitchValueUncached(d, full);"));
+     EXPECT_TRUE(SourceText::Has(settings,
+                                 "static std::string const unset = \"\\n\"; "
+                                 "std::string raw = sConfigMgr->GetOption<std::string>(full, unset, false); "
+                                 "return raw == unset ? std::nullopt : std::optional<std::string>(std::move(raw));"));
+     EXPECT_TRUE(SourceText::Has(settings,
+-                                "DcSwitchRead const read = DcReadSwitch(d, SwitchLine(full)); if (read.unreadable) "
++                                "DcSwitchRead const read = DcReadSwitch(d, ConfLine(full)); if (read.unreadable) "
+                                 "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
+                                 "it {}. Use 1 or 0.\", full, "
+                                 "d.unreadableIsOff ? \"counts as off\" : \"keeps its default\");"));
+@@ -396,7 +505,7 @@ TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
+ {
+     std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
+     EXPECT_TRUE(SourceText::Has(settings,
+-                                "DcSwitchLayerRead const read = DcReadSwitchLayer(d, SwitchLine(full)); "
++                                "DcSwitchLayerRead const read = DcReadSwitchLayer(d, ConfLine(full)); "
+                                 "if (read.unreadable) "
+                                 "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
+                                 "{}. Use 1 or 0.\", full, "
+@@ -405,16 +514,67 @@ TEST(DcSwitchWiringTest, AHeroicOrRaidLineIsReadThroughTheRule)
+     std::string const heroic = SourceText::Between(settings, "bool ResolveHeroic(", "bool ResolveRaid(");
+     std::string const raid = SourceText::Between(settings, "bool ResolveRaid(", "void PopulateConfCache(");
+     EXPECT_TRUE(SourceText::Has(heroic,
+-                                "out = normalValue; std::string const full = FullKeyHeroic(d.key); "
+-                                "if (d.type == DcType::Bool) { "
+-                                "if (std::optional<bool> const on = SwitchLayerUncached(d, full)) { "
+-                                "out = *on ? 1.0 : 0.0; return true; } } else if ("));
++                                "out = normalValue; "
++                                "if (std::optional<double> const line = LayerUncached(d, FullKeyHeroic(d.key))) { "
++                                "out = *line; return true; }"));
+     EXPECT_TRUE(SourceText::Has(raid,
+-                                "out = normalValue; std::string const full = FullKeyRaid(d.key); "
+-                                "if (d.type == DcType::Bool) { "
+-                                "if (std::optional<bool> const on = SwitchLayerUncached(d, full)) { "
+-                                "out = *on ? 1.0 : 0.0; return true; } } else if ("));
++                                "out = normalValue; "
++                                "if (std::optional<double> const line = LayerUncached(d, FullKeyRaid(d.key))) { "
++                                "out = *line; return true; }"));
+     EXPECT_TRUE(SourceText::Has(heroic,
+                                 "if (DcHasHeroicDefault(d)) { out = d.heroicVal; return true; } return false;"));
+     EXPECT_TRUE(SourceText::Has(raid, "if (DcHasRaidDefault(d)) { out = d.raidVal; return true; } return false;"));
+ }
++
++// A number's line of any kind goes through its rule, and a heroic or raid line that never counts is only reported.
++TEST(DcNumberWiringTest, ANumberIsReadThroughTheRule)
++{
++    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "DcNumberRead const read = DcReadNumber(d.type, ConfLine(full)); if (read.unreadable) "
++                                "LOG_ERROR(\"server.loading\", \"{} has a value that can't be read as {}, so {}.\", "
++                                "full, d.type == DcType::Float ? \"a number\" : d.type == DcType::Int ? "
++                                "\"a whole number\" : \"a whole number from 0 up\", then); return read.value;"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "return NumberUncached(d, full, \"it keeps its default\").value_or(d.defVal);"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "if (DcSameOnEveryMap(d.key)) { if (ConfLine(full)) LOG_WARN(\"server.loading\", "
++                                "\"{} has no effect: this setting is the same on every map.\", full); "
++                                "return std::nullopt; } "
++                                "if (d.type != DcType::Bool) return NumberUncached(d, full, \"the line is ignored\"); "
++                                "if (std::optional<bool> const on = SwitchLayerUncached(d, full)) "
++                                "return *on ? 1.0 : 0.0; return std::nullopt;"));
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<uint32>(full"), 0);
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<int32>(full"), 0);
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<float>(full"), 0);
++}
++
++// The last step: each value and each "has this row such a layer" goes where it's read from, and a raid asks for its own
++// layer first, on every raid difficulty.
++TEST(DcLayerWiringTest, EachLayerIsStoredAndReadAsItself)
++{
++    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "double heroic = normal; "
++                                "bool const layered = ResolveHeroic(kDcSettings[i], normal, heroic); "
++                                "g_confCacheHeroic[i].store(heroic, std::memory_order_relaxed); "
++                                "g_heroicLayer[i].store(layered, std::memory_order_relaxed);"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "double raid = normal; "
++                                "bool const raidLayered = ResolveRaid(kDcSettings[i], normal, raid); "
++                                "g_confCacheRaid[i].store(raid, std::memory_order_relaxed); "
++                                "g_raidLayer[i].store(raidLayered, std::memory_order_relaxed);"));
++    EXPECT_TRUE(SourceText::Has(settings, "return g_heroicLayer[slot].load(std::memory_order_relaxed);"));
++    EXPECT_TRUE(SourceText::Has(settings, "return g_raidLayer[slot].load(std::memory_order_relaxed);"));
++    EXPECT_TRUE(SourceText::Has(settings, "return g_confCacheRaid[slot].load(std::memory_order_relaxed);"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "return heroic ? g_confCacheHeroic[slot].load(std::memory_order_relaxed) "
++                                ": g_confCache[slot].load(std::memory_order_relaxed);"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "bool const hasRaid = HasRaidLayer(d); bool const hasHeroic = HasHeroicLayer(d); "
++                                "if (hasRaid || hasHeroic) { Map* const map = RunMap(owner, mapCtx); "
++                                "if (map && map->IsDungeon()) { "
++                                "if (hasRaid && map->IsRaid()) return RaidConfValue(d); "
++                                "if (hasHeroic && map->IsHeroic()) return ConfValue(d, true); } } "
++                                "return ConfValue(d, false);"));
++}
