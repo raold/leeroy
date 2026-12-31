@@ -329,6 +329,15 @@ class SessionTest(Played):
         self.beside("TESTRUN tr-tp-1 running", "zealots", 91, lambda line: line.replace("instance 1", "instance 9"),
                     lambda line: line[:line.index(" with")], why=f"{dc}|name two instances")
 
+    def test_a_damaged_line_of_dungeon_clear_s_alone_shows_nothing(self):
+        """In the place of the whole one, or any other line that lost its beginning or its end."""
+        running = "TESTRUN tr-tp-1 running"
+        for n, damage in enumerate((lambda line: [line[:line.index(" with")]], lambda line: [line + "[DC:Ku] x"],
+                                    lambda line: [line, "ia] round-camp: with no time in front"], lambda line: [line, line[:20] + "[DC:Ku" + line[:20] + "x"])):
+            with self.case(n):
+                self.nothing("zealots", 91, lambda line: damage(line) if running in line else [line],
+                             "^a line of its world's DungeonClear.log can't be read$")
+
     def test_a_damaged_word_of_the_steep_pass_in_that_world_shows_nothing(self):
         for file, stamp in (("DungeonClear.log", "2099-01-01 00:00:00 "), ("Server.log", "")):
             for line in ("[", "[DC", "[DC]", "[DC] ", "[DC] s", "[DC] stee", "[DC] steeppass", "0.0[DC] steep pass", "[DC] st0.0",
@@ -594,20 +603,26 @@ class ShownByTest(Played):
         self.assertEqual(self.counters(said), dict(skull_hits=4))
 
     def test_a_damaged_line_beside_a_whole_one_gives_nothing_either_later_or_from_a_round(self):
-        def cut(tag):
-            return lambda line: [line, line[:-9]] if line.startswith(tag) else [line]
+        def cut(tag, damage=lambda line: line[:-9]):
+            return lambda line: [line, damage(line)] if line.startswith(tag) else [line]
+
+        def nameless(line):
+            return re.sub(r" instance=\d+", "", line)
         with self.case("control"):
             self.realm.says[97] = cut("dojo_brc_romogg")
             _, [said] = self.read(self.play()["out"])
             self.assertEqual(self.counters(said), {k: v for k, v in self.THREE.items() if k != "skull_hits"})
             self.assertRegex("; ".join(said["nothing"]), "^skull seed 97: .*a dojo_brc_romogg line can't be read")
-        for tag in ("dojo_brc_romogg", "dojo_brc_mech", "dojo_brc_end"):
-            with self.case("rounds", tag):
-                self.realm.says[1] = cut(tag)
+        for n, damaged in enumerate((("dojo_brc_romogg",), ("dojo_brc_mech",), ("dojo_brc_end",),
+                                     ("dojo_brc_romogg", nameless), ("dojo_brc_mech", nameless))):
+            with self.case("rounds", n):
+                self.realm.says[1] = cut(*damaged)
                 _, [said] = self.read(self.rounds(only="romogg-readings", skull_hits=9)["out"])
                 self.assertEqual([x for x in said["nothing"] if "can't be read" in x or "dojo_brc_mech: " in x], said["nothing"])
-                self.assertEqual(([x[:14] for x in said["nothing"]], said["counters"].get("skull_hits")),
-                                 (["romogg-reading"], None))
+                # one that names no instance may be of the run behind it as well, where it stands between the two
+                self.assertEqual([x.split(":")[0] for x in said["nothing"]],
+                                 [f"romogg-readings seed {seed}" for seed in ((1, 2) if n == 4 else (1,))])
+                self.assertNotIn("skull_hits", said["counters"])
         with self.case("a round's record"):
             out = Path(self.rounds(skull_hits=9)["out"])
             state = self.state_of(dict(out=out))
