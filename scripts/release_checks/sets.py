@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from . import judge, worlds
 from .approvals import Files, Found, Need, Needs, Refused
-from .judge import COMMIT, HASH, REVISIONS, git
+from .judge import COMMIT, HASH, REVISIONS, commit_of, git
 
 MAIN = "refs/remotes/origin/main"
 GOOD_GATES = ("pass", "report")
@@ -85,19 +85,10 @@ def ask(repo: Path, commit: str, run: Path, key: str) -> dict:
     return judge.ask(repo, commit, ASK, repo, run, key)
 
 
-def _commit_of(record: dict | None) -> str | None:
-    """The source commit that a run's record names, if it does, or if there is one."""
-    try:
-        commit = record["source"]["revisions"]["source"]
-    except (KeyError, TypeError):
-        return None
-    return commit if COMMIT.fullmatch(str(commit)) else None
-
-
 def _of_another(build: str, records: dict[str, dict]) -> bool:
     """Whether the records that can be read of a run each name another source commit. A run without one may be this
     build's."""
-    named = {_commit_of(records[name]) for name in OF_A_BUILD if name in records}
+    named = {commit_of(records[name]) for name in OF_A_BUILD if name in records}
     return bool(named) and None not in named and build not in named
 
 
@@ -421,7 +412,7 @@ def _other_runs(files: Files, run: Path, kept: dict[str, Kept], key: str, build:
         if its.another or folder.name == run.name or f"-{key}-sets-" not in folder.name:
             continue
         digest = "none" if report is None else files.sha(folder / "report.json")
-        if {_commit_of(report), _commit_of(state)} != {build}:
+        if {commit_of(report), commit_of(state)} != {build}:
             why, bars, sessions = ["it can't be read: no report and state of one build"], ["unread"], []
         else:
             try:

@@ -29,8 +29,8 @@ def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, 
         realm = worlds.logs(report)
     except sets.UNREAD:
         pass  # the sets' own check says so
-    return strand.check(files, runs, report.get("source"), realm, lambda folder: judge.ask(
-        repo, commit, strand.FINISHED, folder) if commit else dict(error="nobody knows the judge"))
+    return strand.check(files, runs, report.get("source"), realm, lambda *asked: judge.ask(
+        repo, commit, strand.FINISHED, *asked) if commit else dict(error="nobody knows the judge"))
 
 
 def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:
