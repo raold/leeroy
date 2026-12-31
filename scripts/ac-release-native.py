@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True  # it is started in the live checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_checks import approvals, sets  # noqa: E402
+from release_checks import approvals, judge, sets, strand, worlds  # noqa: E402
 from release_checks.approvals import Refused  # noqa: E402
 
 
@@ -21,9 +21,16 @@ class Yes(NamedTuple):
     rests: list[str]
 
 
-def _strand(*_) -> approvals.Found:
-    """Strand's own test. Its check comes with a pull request of its own, and until then nothing is released."""
-    return approvals.Found(["strand: its check isn't there"], {}, [])
+def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, build: str) -> approvals.Found:
+    """Strand's own test, in the folder that was named and in the sets' own."""
+    commit = realm = None
+    try:
+        commit, _ = sets.commits(repo, report, build)
+        realm = worlds.logs(report)
+    except sets.UNREAD:
+        pass  # the sets' own check says so
+    return strand.check(files, runs, report.get("source"), realm, lambda *asked: judge.ask(
+        repo, commit, strand.FINISHED, *asked) if commit else dict(error="nobody knows the judge"))
 
 
 def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:

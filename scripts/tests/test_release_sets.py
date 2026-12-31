@@ -1328,7 +1328,7 @@ class DamagedTest(JudgedCase):
                 records.dated(path, began(folder))
 
     def rests_on(self):
-        """Every file that a yes rests on."""
+        """Every file that a yes rests on, but for those of Strand's runs: its own tests damage them."""
         files, found = records.part("approvals").Files, []
 
         def unchanged(looked, asked=files.unchanged):
@@ -1336,7 +1336,9 @@ class DamagedTest(JudgedCase):
             asked(looked)
         with mock.patch.object(files, "unchanged", unchanged):
             self.goes_on()
-        return sorted(found)
+        strand = {path for run in self.runs.glob("*-sota-*") for path in run.iterdir()}
+        return sorted(path for path in found if path not in strand and not path.name.startswith(
+            tuple(f"worldserver-20261220_0{hour}" for hour in range(4))))
 
     def damaged(self, path, damage):
         """What the command says with this file damaged, or gone."""

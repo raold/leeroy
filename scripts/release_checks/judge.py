@@ -39,6 +39,15 @@ def answer(**said):  # with every file that the judge's code opened for it, ther
 '''
 
 
+def commit_of(record: dict | None) -> str | None:
+    """The source commit that a run's record names, if it does, or if there is one."""
+    try:
+        commit = record["source"]["revisions"]["source"]
+    except (KeyError, TypeError):
+        return None
+    return commit if COMMIT.fullmatch(str(commit)) else None
+
+
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 

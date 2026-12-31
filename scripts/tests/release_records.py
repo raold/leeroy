@@ -380,14 +380,10 @@ class JudgedCase(unittest.TestCase):
         change()
         return self.command(self.argv)
 
-    def command(self, argv, strand=True):
-        """`strand`: with a stand-in for Strand's check, which comes with a pull request of its own."""
-        asked = command()
-        if strand:
-            asked._strand = lambda *_: part("approvals").Found([], {}, [])
+    def command(self, argv):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
             try:
-                code = asked.main(argv)
+                code = command().main(argv)
             except SystemExit as error:
                 code = error.code
             except Exception as error:  # noqa: BLE001 - a stack trace is no reason
