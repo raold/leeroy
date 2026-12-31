@@ -474,8 +474,8 @@ def held(got: Result, why: str, since: int | None) -> Result:
     return Result(got.case, "fail" if before else "no data", detail, broke=got.broke)
 
 
-def judge(case: str, lines, dc_lines, record, *, world_gone: bool = False, ours: str | None = None,
-          since: int | None = None) -> Result:
+def judge(case: str, lines, dc_lines, record, *, run: str | None = None, cut: str | None = None,
+          world_gone: bool = False, ours: str | None = None, since: int | None = None) -> Result:
     """One case, from its world session's Server.log and DungeonClear.log and its run's record. ours: the runner's or
     the guard's own record that it stopped the world or held the attempt, and why; since: when that began. A world that
     is gone without one ended by itself, record or not."""

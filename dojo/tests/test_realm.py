@@ -5,6 +5,7 @@ connects anywhere but a loopback socket this test owns."""
 import copy
 import json
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -13,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from leeroy_dojo.realm import acceptance, checks, conf, layout, mysql, provision, srp6, world
+from leeroy_dojo.realm import acceptance, checks, conf, control, layout, mysql, provision, srp6, world
 from leeroy_dojo.realm.ra import RaClient, RaError, RaTimeout
 
 REPO = Path(__file__).resolve().parents[2]
@@ -817,6 +818,97 @@ class WorldTest(unittest.TestCase):
             self.assertFalse(world.dry_run_verdict(log, 1)[0])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class WorldSettingsTest(unittest.TestCase):
+    """What one world gets through its environment, where the core looks before its files (#828's review, C-1)."""
+    PAUSE = "DungeonClear.TestRun.PauseGraceS"
+
+    def setUp(self):
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        self.layout = synthetic.load()
+        self.layout.run_dir.mkdir(parents=True)
+        self.env, self.told_at_spawn = None, None
+        for target, name, stub in (
+                (world, "preflight", lambda _: {}), (world.trace, "refusal", lambda _: None),
+                (world.fggame, "watch", lambda *_: None), (world, "_require_mysql", lambda _: None),
+                (world, "_ports_free", lambda _: None), (world, "link_exe_configs", lambda *_, **__: None),
+                (world, "worldserver_args", lambda _: ["x"]), (mysql, "spawn_detached", self.spawn),
+                (mysql, "port_listening", lambda _: self.env is not None), (world, "ra", mock.MagicMock())):
+            patch = mock.patch.object(target, name, stub)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def spawn(self, args, cwd, stdout, env):
+        self.env, self.told_at_spawn = env, world.given(self.layout)
+        return 4242
+
+    def started(self, **settings):
+        world.start(self.layout, log=lambda _: None, **settings)
+        return {name for name in self.env if name.upper().startswith("AC_")} - {"AC_DISABLE_INTERACTIVE"}
+
+    def test_only_the_named_setting_is_added_to_a_clean_environment(self):
+        with mock.patch.dict(os.environ, {"AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S": "9", "AC_RATE_HEALTH": "9"}):
+            self.assertEqual(self.started(), set())
+            self.assertEqual(self.started(settings={self.PAUSE: 300}), {"AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S"})
+        self.assertEqual(self.env.get("AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S"), "300")
+
+    def test_no_other_setting_and_no_other_value_is_taken(self):
+        for settings in ({"DungeonClear.RestManaPct": 65}, {self.PAUSE: "300"}, {self.PAUSE: 0}, {self.PAUSE: True},
+                         {self.PAUSE: 300, "Rate.Health": 2}, {self.PAUSE.lower(): 300}):
+            with self.subTest(settings):
+                refusal = "it started"
+                try:
+                    self.started(settings=settings)
+                except world.WorldError as error:
+                    refusal = str(error)
+                self.assertRegex(refusal, "environment")
+                self.assertIsNone(self.env)
+
+    def test_what_a_world_was_given_is_written_down_before_it_runs(self):
+        self.started(settings={self.PAUSE: 300})
+        self.assertEqual((self.told_at_spawn, world.given(self.layout)), ({self.PAUSE: 300},) * 2)
+        self.started()  # the next one, which gets nothing
+        self.assertEqual((self.told_at_spawn, world.given(self.layout)), ({}, {}))
+
+    def test_a_note_that_cannot_be_read_is_never_nothing(self):
+        for text in ("{", "[]", "null"):
+            with self.subTest(text):
+                (self.layout.run_dir / world.GIVEN).write_text(text, encoding="utf-8")
+                refusal = "nothing"
+                try:
+                    world.given(self.layout)
+                except world.WorldError as error:
+                    refusal = str(error)
+                self.assertIn(world.GIVEN, refusal)
+
+    def test_the_names_are_the_ones_the_core_looks_for(self):
+        """IniKeyToEnvVarKey in the core's Config.cpp (020e207d), read by hand."""
+        def named(key):
+            out = ""
+            for i, char in enumerate(key):
+                if char in " .-":
+                    out += "_"
+                    continue
+                after = key[i + 1:i + 2]
+                border = after and ((not char.isupper() and after.isupper()) or char.isdigit() != after.isdigit())
+                out += char.upper() + "_" * bool(border)
+            return f"AC_{out}"
+        self.assertEqual(named("Playerbots.Rate2b"), "AC_PLAYERBOTS_RATE_2_B")
+        self.assertEqual(world.FROM_ENV, {self.PAUSE: named(self.PAUSE)})
+
+    def test_nothing_that_joins_a_running_world_takes_one_with_settings(self):
+        """The two that can: they measure stock behaviour, on the realm's own files."""
+        self.started(settings={self.PAUSE: 300})
+        for module in (acceptance, control):
+            with self.subTest(module.__name__), mock.patch.object(world, "running", return_value=True), \
+                    mock.patch.object(mysql, "verify_identity", return_value={}), \
+                    mock.patch.object(acceptance, "live_fingerprint", return_value={}), \
+                    mock.patch.object(acceptance, "fixture_guids", side_effect=AssertionError("it joined that world")):
+                with self.assertRaisesRegex(Exception, "") as caught:
+                    module.run(self.layout, dict(id="x", actors=[]), log=lambda _: None)
+                self.assertRegex(str(caught.exception), rf"{re.escape(self.PAUSE)} = 300")
 
 
 class SideEffectsTest(unittest.TestCase):
