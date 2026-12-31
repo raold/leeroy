@@ -483,6 +483,7 @@ class C9StimulusTest(unittest.TestCase):
                             ([azil_wipe(), azil_wipe(evades="na")], "no data"),
                             ([azil_wipe() + " evades=0"], "no data"), ([azil_wipe(**died)], "no data"),
                             ([azil_wipe(into_p2_ms=19999)], "no data"), ([], "no data"),
+                            ([azil_wipe(into_p2_ms=19999, evades=1)], "fail"),
                             ([step("azil-wipe", "azil-wipe", "timeout"), azil_wipe()], "no data"),
                             ([step("azil-wipe", "azil-wipe", "timeout"), azil_wipe(evades=1)], "fail")):
             with self.subTest(lines=lines):

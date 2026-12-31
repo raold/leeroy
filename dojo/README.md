@@ -2554,11 +2554,12 @@ other's entry (0 for a player), her threat list's size and Yu'lon's combat. Repo
 
 ### Stonecore gate: the stimuli
 
-`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S9 (G8, G9, G11, C2b, C5b and C7)
-through the same runner (`stonecore_stim.DUNGEON`), with the rules above: the OfflineAcceptance build, mod-leeroy off
-(its `instance_stonecore` is registered whatever `Leeroy.Enable` says), the human fixture Dojomaster with its GM mode
-off (the wipe check counts every player but game masters), and three playerbots from RNDBOTDOJO for S6 only. Each boot
-reads the live realm twice, 5 min apart, before it starts. Three boots:
+`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S9 (G8, G9, G11, C2b, C5b, C7
+and C9's two, C9-S9 and C9-S8) through the same runner (`stonecore_stim.DUNGEON`), with the rules above: the
+OfflineAcceptance build, mod-leeroy off (its `instance_stonecore` is registered whatever `Leeroy.Enable` says), the
+human fixture Dojomaster with its GM mode off (the wipe check counts every player but game masters), and three
+playerbots from RNDBOTDOJO for S6 only. Each boot reads the live realm twice, 5 min apart, before it starts. Three
+boots:
 
 - `first/`: `quickkill` for each boss (S3), `wipe` for `corborus` and `slabhide` (S1, S2), `azil-wipe` (S8),
   `softlock` (S7), `azil-evade` (S9), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after
@@ -2609,11 +2610,18 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
-`stonecore.stimulus_gates` judges the lines. No gate reads S9's line or S8's `evades` yet, so no value of theirs fails
-one, nor does a missing S9 line. Two things do: an `evades` written twice leaves S8's line unreadable and C5b without
-data, and S9's fixture dead on the way (`fixture_alive=0`) fails the stimulus as `fixture_died`.
-`sc-stim` prints both after the gates, as they were written, each beside what it
-should say: read them before any set starts. Reports go under `<data>/runs/*-sc-stim-*/`.
+`stonecore.stimulus_gates` judges the lines. Two of its verdicts are C9's, which takes both in as clauses:
+
+- `C9-S9` passes with at least one evade in every S9 line whose fixture lived (`fixture_alive=1`), and so shows that
+  C9's count can rise (rule H). Anything else is `no data`, never a fail, since S9 says nothing of Azil: no line, no
+  evade, `na`, a dead fixture, a step that timed out (she never came back). C9 has no data then, also when a set's run
+  counted an evade.
+- `C9-S8` fails on an evade at S8's wipe. `evades=0` passes only in the registered wipe, 20 s or more into her phase 2
+  with the fixture alive until then; `na` or no `evades` is `no data`. C5b reads a line without `evades` as before, but
+  one that has it twice can't be read by either.
+
+`sc-stim` still prints S9's line and S8's `evades` after the gates, as they were written, each beside what it should
+say: no gate reads the rest of S9's line, her return. Reports go under `<data>/runs/*-sc-stim-*/`.
 
 The mech line's `azil_followers_max` and `azil_wells_max` show that C5's count of Azil's summons can rise: the most of
 her summoned followers (42428) and Gravity Wells (42499) alive at one sample of her kill pull, from the list C5 reads
