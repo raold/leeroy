@@ -1,7 +1,7 @@
 // Patch 0120: a bot is never sent to a spot whose floor isn't there. MovementAction::SearchForBestPath and SayNoFloor
 // come from the applied module; the bot, the map, its floors, the core's path generator and the clock are game
-// boundaries. The generator answers as the core's does for a player: a way on the mesh is NORMAL, and where the mesh has
-// none a straight line to the height asked for is NORMAL too, with NOT_USING_PATH.
+// boundaries. The generator answers as the core's does for a player: a way on the mesh is NORMAL, and where the mesh
+// has none a straight line to the height asked for is NORMAL too, with NOT_USING_PATH.
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -222,8 +222,8 @@ Spot Floor(float height)
     return s;
 }
 
-// 2026-12-31, Rom'ogg, seed 36: the healer's camp slot had no floor. The core answered with the terrain 680yd below, and
-// she walked there in a straight line, before the fight and out of it.
+// 2026-12-31, Rom'ogg, seed 36: the healer's camp slot had no floor. The core answered with the terrain 680yd below,
+// and she walked there in a straight line, before the fight and out of it.
 void ASpotWithoutAFloorIsRefused()
 {
     spot = Spot();
@@ -260,8 +260,8 @@ void AWayOnTheMeshIsNeverRefused()
     check(lines.empty(), "nothing to say");
 }
 
-// Under the floor a bot has no polygon at its START. Its way back up is the straight line too, and seed 5's healer lived
-// by it.
+// Under the floor a bot has no polygon at its START. Its way back up is the straight line too, and seed 5's healer
+// lived by it.
 void TheWayBackUpStaysOpen()
 {
     spot = Floor(191.4f);

@@ -90,8 +90,8 @@ LEEROY_TEST(BrcPolicy_NobodyInTheBeamMeansTheZealot)
     CHECK(!BeamTarget(zealot, zealot, { { 0.0f, 80.0f } })); // no beam at all
 }
 
-// 2026-12-31: two members were under the floor when the chains took them. The floor was looked for from their own height,
-// so they were set down on the terrain 680 yards below Rom'ogg instead of beside him.
+// 2026-12-31: two members were under the floor when the chains took them. The floor was looked for from their own
+// height, so they were set down on the terrain 680 yards below Rom'ogg instead of beside him.
 LEEROY_TEST(BrcPolicy_TheChainsSetAPlayerDownOnRomoggsFloor)
 {
     Spot const romogg{ 192.0f, 904.0f, 191.4f };
