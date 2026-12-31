@@ -503,7 +503,8 @@ class LateFightTest(unittest.TestCase):
     OWN = {"corla": ("dojo_brc_beam instance=7 pull=1 member=12 post=0 stacks=71 left_ms=900 back_ms=-1 ended=over "
                      "died=0 feared=0", "dojo_brc_beam", "dojo_brc_flat spell=76561 amount=4000"),
            "karsh": ("dojo_brc_karsh instance=7 pull=1 heatwave_hits=2", "dojo_brc_karsh"),
-           "beauty": ("dojo_brc_beauty instance=7 pull=1 splash_hits=3", "dojo_brc_beauty"),
+           "beauty": ("dojo_brc_beauty instance=7 pull=1 splash_hits=3", "dojo_brc_beauty",
+                      "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0", "dojo_brc_roar"),
            "obsidius": ("dojo_brc_obsidius instance=7 pull=1 twitchy_t=0", "dojo_brc_obsidius")}
 
     def test_whatever_tells_of_obsidius_says_that_the_run_got_to_him(self):
@@ -533,6 +534,16 @@ class LateFightTest(unittest.TestCase):
                     with self.subTest(name=name, boss=boss, over=over):
                         got = gates(set_82=mixed(over, 1))[name]
                         self.assertEqual(got.verdict, "no data", got.detail)
+
+    def test_beauty_s_roar_says_that_the_run_got_past_karsh(self):
+        """Codex's P1 on #860: nine good runs, and one whose lines end at Karsh but for a roar, which only Beauty's open
+        pull has. It got past him, so his missing result is unread, and it isn't left out as one that ended before him.
+        The same with the line cut short, and with a member who was dead or not there."""
+        line = "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0"
+        for roar in (line, line.replace("heal=0", "heal=na"), line[:line.index(" ms")], "x hp=9" + line):
+            with self.subTest(line=roar):
+                got = gates(set_82=mixed(ended("karsh") | {"extra": [roar]}, 1))["G7"]
+                self.assertEqual(got.verdict, "no data", got.detail)
 
     def test_rom_ogg_s_own_line_names_his_kill_but_not_a_lost_pull_s(self):
         for result, want in (("kill", "no data"), ("wipe", "pass")):

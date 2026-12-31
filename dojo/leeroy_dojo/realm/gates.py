@@ -551,6 +551,7 @@ def dead(lines, dungeon: str, entries: dict[str, int], own=None, at_kill=None) -
 _MEMBER = r"\d+/[thd](?:/[^/;]+){5}/(?:none|boss|chain|trash|\d{5,})"
 CAN_HOLD = {**dict.fromkeys(("dead", "entry", "post", "pull", "spell", "src", "stacks", "to"), COUNT.pattern),
             **dict.fromkeys(("taken5", "trash"), r"none|\w.*\d.*"), "killer": r"none|env|player|\d+",
+            **dict.fromkeys(("tank", "heal"), "0|1|na"),
             "m": f"none|{_MEMBER}(?:;{_MEMBER})*",
             "event": "join|died|left|engage|wipe|done|beaten|bounds_end|breath_retry|hydro_rearm|burst_rearm",
             "result": "kill|wipe|reset|lost|unknown", "step": "sent|moved|attackable"}

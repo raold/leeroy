@@ -107,7 +107,8 @@ STAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ")  # a file appender'
 
 DUNGEON = Dungeon(key="tottdiag", label="ToT R8 capture", sessions=(((SESSION, None),),), session_names=(SESSION,),
                   gates=(), judge=lambda _: [], scope="diagnostic only: R8 while Ghur'sha holds a member; no gate",
-                  overlay=OVERLAY, deadline_s=DEADLINE_S, slugs=TOTT_STIM.slugs, trace=True)
+                  overlay=OVERLAY, deadline_s=DEADLINE_S, slugs=TOTT_STIM.slugs, trace=True,
+                  hits=TOTT_STIM.hits)
 
 
 def parse(kind: str, line: str) -> dict:
