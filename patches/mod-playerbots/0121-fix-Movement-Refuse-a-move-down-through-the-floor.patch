@@ -20,14 +20,17 @@ floor.
   without mesh, still comes down to a floor that has it.
 - An action that follows a leader (FollowsLeaderDown) still goes down to
   where the leader stands: a lift has no mesh.
+- A follower whose place in the formation is refused goes to the leader's
+  own place. The formation depends on the leader, so it would stay behind
+  for as long as the leader stands there.
 - The refusal is logged by 0120's line, as door=drop.
 ---
- src/Ai/Base/Actions/ChatShortcutActions.h |  3 +++
- src/Ai/Base/Actions/FollowActions.cpp     | 10 ++++++++--
- src/Ai/Base/Actions/FollowActions.h       |  6 ++++++
- src/Ai/Base/Actions/MovementActions.cpp   | 11 +++++++++++
- src/Ai/Base/Actions/MovementActions.h     |  3 +++
- 5 files changed, 31 insertions(+), 2 deletions(-)
+ src/Ai/Base/Actions/ChatShortcutActions.h |  3 ++
+ src/Ai/Base/Actions/FollowActions.cpp     | 20 ++++++++++--
+ src/Ai/Base/Actions/FollowActions.h       |  6 ++++
+ src/Ai/Base/Actions/MovementActions.cpp   | 37 +++++++++++++++++++++++
+ src/Ai/Base/Actions/MovementActions.h     |  3 ++
+ 5 files changed, 67 insertions(+), 2 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/ChatShortcutActions.h b/src/Ai/Base/Actions/ChatShortcutActions.h
 index 0f1b3b44..d0f8422a 100644
@@ -44,7 +47,7 @@ index 0f1b3b44..d0f8422a 100644
  
  class StayChatShortcutAction : public PositionsResetAction
 diff --git a/src/Ai/Base/Actions/FollowActions.cpp b/src/Ai/Base/Actions/FollowActions.cpp
-index 0e718e74..77a463c3 100644
+index 0e718e74..d17a4451 100644
 --- a/src/Ai/Base/Actions/FollowActions.cpp
 +++ b/src/Ai/Base/Actions/FollowActions.cpp
 @@ -232,8 +232,7 @@ bool FollowAction::Execute(Event /*event*/)
@@ -57,15 +60,25 @@ index 0e718e74..77a463c3 100644
      }
  
      // This section has been commented out because it was forcing the pet to
-@@ -249,6 +248,13 @@ bool FollowAction::Execute(Event /*event*/)
+@@ -249,6 +248,23 @@ bool FollowAction::Execute(Event /*event*/)
      return moved;
  }
  
-+// Stub: to its place in the formation, and nowhere else.
-+bool FollowAction::GoToPlace(WorldLocation const& place, Player* /*leader*/, MovementPriority priority)
++// To its place in the formation. Where that has no floor the bot goes to the leader's own place, or it would stay behind
++// for as long as the leader stands there.
++bool FollowAction::GoToPlace(WorldLocation const& place, Player* leader, MovementPriority priority)
 +{
-+    return MoveTo(place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ(), false, false,
-+                  false, true, priority, true);
++    if (MoveTo(place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ(), false, false, false,
++               true, priority, true))
++        return true;
++
++    if (!leader || leader->GetMapId() != bot->GetMapId() ||
++        bot->GetExactDist2d(leader) <= sPlayerbotAIConfig.FollowDistance ||
++        !GoesThroughFloor(place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()))
++        return false;
++
++    return MoveTo(leader->GetMapId(), leader->GetPositionX(), leader->GetPositionY(), leader->GetPositionZ(), false,
++                  false, false, false, priority, true);
 +}
 +
  bool FollowAction::isUseful()
@@ -89,7 +102,7 @@ index e9e48812..4c808c5b 100644
  
  #endif
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 779ad399..768d02b9 100644
+index 779ad399..a5dad728 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -6,6 +6,7 @@
@@ -111,14 +124,40 @@ index 779ad399..768d02b9 100644
  
      bool generatePath = !bot->IsFlying() && !bot->isSwimming();
      bool disableMoveSplinePath =
-@@ -1846,6 +1851,12 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1846,6 +1851,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  
-+// Stub: no move does.
-+bool MovementAction::GoesThroughFloor(float /*x*/, float /*y*/, float /*z*/)
++// Would the move take the bot down through the floor? Many callers work their spot out with the map's
++// CheckCollisionAndGetValidCoords. Over a gap in the floor it says "valid" too, with the height of the terrain under
++// the dungeon, so no comparison with the height asked for helps. This one starts from the bot: steeply down, to a spot
++// that has no mesh and isn't in water.
++bool MovementAction::GoesThroughFloor(float x, float y, float z)
 +{
-+    return false;
++    float const mostBelow = 3.0f;
++    float const down = bot->GetPositionZ() - z;
++    if (down <= mostBelow || down <= bot->GetExactDist2d(x, y))
++        return false;
++    if (bot->IsFlying() || bot->isSwimming() || bot->GetVehicle())
++        return false;
++
++    Player* leader = FollowsLeaderDown() ? botAI->GetMaster() : nullptr;
++    if (leader && leader->GetMapId() == bot->GetMapId() && leader->GetPositionZ() - z <= mostBelow)
++        return false;
++
++    Map* map = bot->GetMap();
++    if (!DisableMgr::IsPathfindingEnabled(map) ||
++        map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
++        return false;
++
++    // From the spot to itself: this asks for its mesh alone, wherever the bot is, in the air or over a gap.
++    PathGenerator spot(bot);
++    spot.CalculatePath(x, y, z, x, y, z, false);
++    if (!(spot.GetPathType() & PATHFIND_NOT_USING_PATH))
++        return false;
++
++    SayNoFloor("drop", x, y, z, bot->GetMapHeight(x, y, bot->GetPositionZ()));
++    return true;
 +}
 +
  // A move refused for want of a floor, once a minute for a bot.
