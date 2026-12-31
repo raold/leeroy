@@ -156,7 +156,7 @@ class ShownTest(JudgedCase):
 
     def test_a_world_of_theirs_without_its_output_or_its_log_refuses(self):
         self.outputs[self.rounds].unlink()
-        self.refused(f"{self.rounds.name}: s1: no output of its world is there")
+        self.refused(f"REFUSED: {self.rounds.name}: s1: no output of its world is there")  # and no line signs that
         self.setUp()
         with (self.rounds / "s1" / "Server.log").open("a", encoding="utf-8") as log:
             log.write("a line that its runner didn't keep\n")
@@ -166,7 +166,7 @@ class ShownTest(JudgedCase):
     def test_their_worlds_are_looked_for_in_their_own_realm(self):
         there, output = records.Realm(self.data / "elsewhere", "claude-brc-2"), self.outputs[self.rounds]
         shutil.move(output, there.logs / output.name)
-        self.refused(f"{self.rounds.name}: s1: no output of its world is there")
+        self.refused(f"REFUSED: {self.rounds.name}: s1: no output of its world is there")
         self.change(self.rounds / "rounds-report.json",
                     lambda said: said["preflight"].update(layout=str(there.layout)))
         self.goes_on()

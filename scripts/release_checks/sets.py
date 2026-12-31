@@ -346,10 +346,10 @@ def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool) -> 
     return worlds.kept(files, run, named | {name: files.sha(run / name) for name in there if name not in named})
 
 
-def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session],
-                 decides: bool) -> tuple[list[worlds.World], list[str], Needs]:
+def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], decides: bool,
+                 shown: bool = False) -> tuple[list[worlds.World], list[str], Needs]:
     """The worlds that these sets were played in, what stands against all the worlds of their time, and what those
-    need."""
+    need. A pass rests on a run that decides and on one that was shown to the judge."""
     starts = [f"{session.start:{worlds.STAMP}}" for session in sessions]
     found, own, bad, unseen = worlds.of(files, run, realm, starts), [], [], {}
     for session, until in zip(sessions, [*starts[1:], "9"]):
@@ -358,7 +358,7 @@ def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session],
         if session.booted is None:
             unseen[name] = Need(f"nobody knows whether {session.name} of {run.name} had a world, since its runner was "
                                 "stopped before it wrote that down", reason="what became of it")
-        elif session.booted and not mine and decides:
+        elif session.booted and not mine and (decides or shown):
             bad.append(why)
         elif session.booted and not mine:  # nothing rests on that run, and nobody can bring the output back
             unseen[name] = Need(f"{why}; {worlds.CAUSE}", reason="the cause")
@@ -460,7 +460,7 @@ def _shown(files: Files, shown: list[Kept], realm: Path, said: dict) -> Found:
         try:
             report = next((records[name] for name in OF_SHOWN if name in records), None)
             _, against, needs = _sets_worlds(files, folder, _realm(report, realm), _sessions(records["state.json"]),
-                                             decides=False)
+                                             decides=False, shown=True)
         except UNREAD as error:
             found.bad.append(f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})")
             continue
