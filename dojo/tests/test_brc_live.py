@@ -21,7 +21,7 @@ from test_brc_diag import made, party, pull_lines, state_line
 BOTS = {"Aa": 1001, "Bb": 1002, "Dd": 1004, "Ee": 1005}  # Cc, 1003, is the character without a bot's AI
 LIKE_LIVE = {"worldserver.conf": "MaxPlayerLevel = 90\nMapUpdate.Threads = 4\n",
              "modules/playerbots.conf": 'Playerbots.BotCheats = "food,taxi,raid"\nPlayerbots.AutoGearQualityLimit = 4\n'
-                                        "Playerbots.AutoGreaterBlessings = 1\n",
+                                        "Playerbots.AutoGreaterBlessings = 1\nPlayerbots.LowMana = 15\n",
              "modules/mod_dungeon_clear.conf": "DungeonClear.RestManaPct = 0\nDungeonClear.RestHealthPct = 0\n"
                                                "DungeonClear.SmartRest = 1\n",
              "modules/mod_leeroy.conf": "Leeroy.Enable = 1\nLeeroy.HumanGuid = 5000\nLeeroy.GuildId = 7\n"}
@@ -82,14 +82,14 @@ class CorlaTest(unittest.TestCase):
 
 
 class ManaTest(unittest.TestCase):
-    def read(self, result="wipe", engage=80, lowest=40, death=45000, alive=True, late=None):
+    def read(self, result="wipe", engage=80, lowest=40, death=45000, alive=True, late=None, low=15):
         m = mana(engage, lowest, alive)
         lines = [state_line("romogg", 0, "engage", m=m[0]), state_line("romogg", 5000, m=m[5000])]
         if late is not None:
             lines.append(state_line("romogg", 60000, m=mana(late, late)[0]))
         tail = pull_lines("romogg", 77, result)[-3:]
         lines += [made(diag.DEATH, instance=77, boss="romogg", at_ms=death), tail[-1]]
-        [found] = brc_live.mana(lines)
+        [found] = brc_live.mana(lines, low)
         return found
 
     def test_it_reads_the_healer_at_the_engage_and_the_lowest_before_the_first_death(self):
@@ -103,18 +103,44 @@ class ManaTest(unittest.TestCase):
             with self.subTest(engage=engage, lowest=lowest):
                 self.assertEqual(self.read(engage=engage, lowest=lowest)["short"], short)
                 self.assertFalse(self.read("kill", engage, lowest)["short"])
+        self.assertEqual([self.read(lowest=14, low=low)["short"] for low in (10, 20)], [False, True])
 
     def test_the_start_is_the_line_that_says_so_however_late_it_came(self):
         """At Rom'ogg it came 153 to 981 ms into the pull (the diagnosis of 2026-12-24)."""
         tail = pull_lines("romogg", 77, "wipe")[-1]
-        [found] = brc_live.mana([state_line("romogg", 981, "engage", m=mana(64.02, 0)[0]), tail])
+        [found] = brc_live.mana([state_line("romogg", 981, "engage", m=mana(64.02, 0)[0]), tail], 15)
         self.assertEqual((found["engage"], found["lowest"]), (64.02, 64.02))
-        [found] = brc_live.mana([state_line("romogg", 0, "tick", m=mana(64.02, 0)[0]), tail])
+        [found] = brc_live.mana([state_line("romogg", 0, "tick", m=mana(64.02, 0)[0]), tail], 15)
         self.assertEqual((found["engage"], found["lowest"]), (None, 64.02))
 
     def test_a_dead_healer_s_mana_is_no_reading_and_no_reading_is_not_enough_mana(self):
         found = self.read(alive=False)
         self.assertEqual((found["engage"], found["lowest"], found["short"]), (None, None, None))
+
+
+class ManaAnswerTest(unittest.TestCase):
+    """PM, 2026-12-30: one such pull is enough, and one that nobody can read is named and counts neither way."""
+
+    def answer(self, *shorts, left=(), why=None):
+        pulls = [dict(boss="corla", pull=n, short=short) for n, short in enumerate(shorts, 1)]
+        return brc_live._answer(brc_live.READINGS["like-live"], [dict(seed=66, why=why, pulls=pulls)], list(left))
+
+    def test_one_pull_is_enough_and_gives_live_the_judged_rest_settings(self):
+        for left in ((), (67, 68)):
+            said = self.answer(False, True, None, left=left)
+            self.assertIn(brc_live.SHORT_OF_MANA, said)
+            self.assertIn("seed 66 corla pull 2", said)
+            self.assertIn("live gets the judged rest settings", said)
+
+    def test_a_pull_nobody_can_read_is_named_and_counts_neither_way(self):
+        self.assertEqual(self.answer(False, False), brc_live.MANA_HELD)
+        said = self.answer(False, None)
+        self.assertTrue(said.startswith(brc_live.MANA_HELD), said)
+        self.assertIn("not known for seed 66 corla pull 2", said)
+
+    def test_there_is_no_answer_while_a_seed_is_left_or_a_run_says_nothing(self):
+        self.assertIsNone(self.answer(False, left=(68,)))
+        self.assertIsNone(self.answer(False, why="the server went down or hung under it"))
 
 
 class ClashTest(unittest.TestCase):
@@ -381,7 +407,8 @@ class SessionTest(Base):
         self.realm.plays.update({("brc", seed): "wipe" for seed in (66, 67, 68)})
         rest = dict(restManaPct=0, restHealthPct=0, smartRest=True)
         self.realm.rested = {f"tp-{n}": dict(settings=rest) for n in (1, 2, 3)}
-        with patch.object(self.realm, "tick", self.wiping):
+        low = {name: text.replace("LowMana = 15", "LowMana = 90") for name, text in LIKE_LIVE.items()}
+        with patch.object(self.realm, "tick", self.wiping), patch.dict(LIKE_LIVE, low):
             report = self.play("like-live")
         self.assertEqual(self.ran(), [("brc", 66), ("brc", 67), ("brc", 68)])
         text = brc_live.text(report)
@@ -392,6 +419,13 @@ class SessionTest(Base):
         self.assertEqual([p["boss"] for p in report["tries"][0]["pulls"]], ["romogg"])
         self.assertEqual(report["tries"][0]["pulls"][0]["engage"], 50)
         self.assertIn(brc_live.SHORT_OF_MANA, report["answer"])
+        self.assertIn("Playerbots.LowMana = 90", text)
+
+    def test_a_config_without_the_bots_threshold_is_refused(self):
+        for name in ("modules/playerbots.conf",):
+            for line in ("", "Playerbots.LowMana = low\n"):
+                with patch.dict(LIKE_LIVE, {name: LIKE_LIVE[name].replace("Playerbots.LowMana = 15\n", line)}):
+                    self.refused("Playerbots.LowMana", "like-live")
 
     def test_a_plan_that_never_launched_has_not_spent_its_seed(self):
         self.realm.refuse[("brc", 66)] = 1
