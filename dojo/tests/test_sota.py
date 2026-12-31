@@ -1238,13 +1238,52 @@ class RunCaseTest(unittest.TestCase):
                 _, client, _ = self.case(spec, pmon=value)
                 self.assertNotIn("playerbots pmon toggle", client.commands)
 
+    SOURCE = {"revisions": {"source": "a" * 40}, "worldserver_sha256": "b" * 64}
+
+    def run_cases(self, root, case):
+        """A 7v7 with its no-strand control in this folder, each of the two played by `case`: (report, world.stop)."""
+        (root / "build").mkdir()
+        (root / "build" / "dojo-configure.json").write_text(json.dumps({"offline_acceptance": True}))
+        layout = SimpleNamespace(roots={"build": str(root / "build")}, configs=root / "configs",
+                                 data=root / "data", server=SimpleNamespace(root_cnf=root / "root.cnf"))
+        running = iter([False, True, False])
+        with patch.object(sota.world, "running", side_effect=lambda _: next(running)), \
+                patch.object(sota.world, "preflight", return_value={"ok": True}), \
+                patch.object(sota.world, "stop") as stop, patch.object(sota.mysql, "verify_identity"), \
+                patch.object(sota.mysql, "Client"), \
+                patch.object(sota.raids, "provenance", return_value=self.SOURCE), \
+                patch.object(sota, "read_conf", return_value={"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0",
+                                                              SWITCH: "1"}), \
+                patch.object(sota.offline, "_fixture_accounts"), patch.object(sota, "_case", side_effect=case):
+            return sota.run(layout, size=7, matches=1, ab_baseline=False, switch_off=False, led=False,
+                            log=lambda *_: None), stop
+
+    def test_a_run_s_folder_names_its_build_before_any_world(self):
+        """report.json comes at the end only, so a killed run would leave nothing that says which build it was."""
+        with tempfile.TemporaryDirectory() as folder:
+            left = []
+
+            def case(layout, spec, size, out, log):
+                left.append({path.name: path.read_text(encoding="utf-8") for path in out.iterdir()})
+                return dict(spec, ok=True, problems=[])
+            report, _ = self.run_cases(Path(folder), case)
+            self.assertEqual([list(files) for files in left], [["source.json"]] * 2)
+            self.assertEqual(json.loads(left[0]["source.json"]), dict(kind="dojo-sota-source", source=self.SOURCE))
+            self.assertEqual(report["source"], self.SOURCE)
+
+    def test_no_match_is_played_without_that_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            played = []
+            with patch("os.replace", side_effect=OSError("disk full")):
+                try:
+                    self.run_cases(Path(folder), lambda layout, spec, *_: played.append(spec) or dict(spec, ok=True))
+                except OSError:
+                    pass
+            self.assertEqual(played, [])
+            self.assertEqual(list(Path(folder).glob("data/runs/*/*.json")), [])  # nor half a record
+
     def test_run_writes_its_report_and_stops_the_world_after_a_failure(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "build").mkdir()
-            (root / "build" / "dojo-configure.json").write_text(json.dumps({"offline_acceptance": True}))
-            layout = SimpleNamespace(roots={"build": str(root / "build")}, configs=root / "configs",
-                                     data=root / "data", server=SimpleNamespace(root_cnf=root / "root.cnf"))
             seen = []
 
             def case(layout, spec, size, out, log):
@@ -1252,17 +1291,7 @@ class RunCaseTest(unittest.TestCase):
                 if spec["mode"] == "negative":
                     raise WorldError("deadline")
                 return dict(spec, ok=True, problems=[])
-
-            running = iter([False, True, False])
-            with patch.object(sota.world, "running", side_effect=lambda _: next(running)), \
-                    patch.object(sota.world, "preflight", return_value={"ok": True}), \
-                    patch.object(sota.world, "stop") as stop, patch.object(sota.mysql, "verify_identity"), \
-                    patch.object(sota.mysql, "Client"), patch.object(sota.raids, "provenance", return_value={}), \
-                    patch.object(sota, "read_conf", return_value={"Leeroy.Enable": "0", "Playerbots.RandomBotJoinBG": "0",
-                                                                  SWITCH: "1"}), \
-                    patch.object(sota.offline, "_fixture_accounts"), patch.object(sota, "_case", side_effect=case):
-                report = sota.run(layout, size=7, matches=1, ab_baseline=False, switch_off=False, led=False,
-                                  log=lambda *_: None)
+            report, stop = self.run_cases(Path(folder), case)
             self.assertEqual(seen, ["sa-normal-1", "sa-negative"])
             self.assertEqual((report["error"], report["ok"], report["stopped"]), ("deadline", False, True))
             stop.assert_called_once()

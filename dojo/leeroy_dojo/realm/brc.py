@@ -60,7 +60,7 @@ assemble (`Run.no_lines`, see brc_runs) has no lines to read: every gate that re
 while its record still counts.
 
 A bar on a fight that a run may not reach reads the runs that reached it (rule E, the owner's decision of 2026-12-24):
-G7's bars over every kill, C1 (the cleared runs), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
+G7's bars over every kill, C1 (with five kills), C3 (those that engaged Obsidius), C4 (those with a post holder's leave
 at 70 stacks) and C9. It needs READ_82 of set A's runs and each of them has to meet the bar; with fewer it is no data. A
 breach fails it at any count, beside an unread run too. A run whose lines can't be read is unread, never one that didn't
 get there, and leaves such a bar no data. So is one whose lines don't show the boss while its record counts more kills
@@ -68,9 +68,10 @@ than they tell or names his, one that fought a boss behind him by its lines or i
 count tells of a boss, by his name or a mob's entry, though his encounter lines are lost, or the record names Obsidius,
 one with a beam line of a post holder's leave at 70 stacks that its count lacks, one whose plan counters read na
 (tests/test_judge_traces.py holds what tells of a boss), and one with any of these lines glued to other text or
-damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30). C1 leaves a run out by its record alone. An "n
-of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and counts for something only
-when READ_82 of them fought both Corla and Karsh with plans heard from both.
+damaged, for nobody can say what it told (gates.torn; PM, 2026-12-30). C1 reads each run with five kills in its record
+and in its lines, and one with five in only one of them is unread; a clear in time is still what counts toward its nine
+(PM, 2026-12-31). An "n of 10" bar is no data only if the unread runs could decide it. C5's bar reads every run, and
+counts for something only when READ_82 of them fought both Corla and Karsh with plans heard from both.
 
 A run that ended before Rom'ogg has no encounter line. Every bar on a fight leaves it out, Rom'ogg's own too (the
 owner's decision of 2026-12-30), and G5 reads it as a run that fought nobody, if both sources say so and every line of
@@ -163,6 +164,9 @@ MET = {entry: boss for boss, entry in ENTRIES.items()} | {
     50284: "corla", 50417: "karsh"}
 # What a run that ended before Rom'ogg never met: those, and the mobs behind him that prove no boss.
 BEHIND_ROMOGG = frozenset({*MET, 39987, 40008, 40011, 40013, 40015, 40817})
+# The bars that leave a run out of a boss's fight, and whose (g.both_say).
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6"), BOSSES), "G7": ("romogg", "corla", "karsh", "obsidius"),
+          "C3": ("obsidius",), "C4": ("corla",), "C5": ("corla", "karsh"), "C9": ("corla",)}
 ORDER = ("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10",
          "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9")
 
@@ -366,6 +370,13 @@ _problem, _every, _gate = g.problem, g.every, g.gate
 
 def _set_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of, fail_first: bool = False) -> Gate:
     return g.set_gate(name, runs, SET_82, kinds, parts_of, fail_first)
+
+
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    if p.lost(boss, False):
+        return g.TORN if p.torn else f"{boss}'s lines may be lost"
+    return g.unsaid(p, boss, BOSSES[BOSSES.index(boss) + 1:], MET, p.engaged | p.wiped)
 
 
 def _late_gate(name: str, runs: list[_Parsed], kinds: tuple[str, ...], parts_of) -> Gate:
@@ -574,14 +585,19 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str
     gates = {}
 
     def raz(rs, unread):
-        clears = [p for p in rs if p.cleared()]
-        near = [p for p in clears if m(p, "raz_stall_near") or (m(p, "raz_near_samples") or 0) >= RAZ_NEAR_S]
-        away = len(clears) - len(near)
+        # Read with five kills in its record and in its lines, in time or not; with five in only one of them it is
+        # unread (PM, 2026-12-31). Only a clear counts toward the nine.
+        five = {id(p): (p.killed == len(BOSSES), len(p.done) == len(BOSSES)) for p in rs}
+        whole = [p for p in rs if p.cleared() or all(five[id(p)])]
+        near = [p for p in whole if m(p, "raz_stall_near") or (m(p, "raz_near_samples") or 0) >= RAZ_NEAR_S]
+        away = len(whole) - len(near)
         ok, detail = _every(near, lambda p: m(p, "raz_stall_near") == 0, "no stall beside Raz", unread + away)
         if away:
             detail += f", {away} under {RAZ_NEAR_S} s beside him"
-        return [_reached(len(clears), "cleared in {}"),
-                _every(clears, lambda p: m(p, "raz_area2") == 1, "Raz in area 2 before Obsidius", unread),
+        odd = [f"run {number[id(p)]}" for p in rs if "encounter" in p.bad or len(set(five[id(p)])) > 1]
+        return [_reached(sum(1 for p in rs if p.cleared()), "cleared in {}"),
+                *([(None, f"the lines and the record of {', '.join(odd)} don't agree on five kills")] if odd else []),
+                _every(whole, lambda p: m(p, "raz_area2") == 1, "Raz in area 2 before Obsidius", unread),
                 g.stalls((ok, detail), most, both)]
     gates["C1"] = _late_gate("C1", runs, ("record", "mech"), raz)
 
@@ -711,7 +727,7 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
              "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
              "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
     gates.update(_checklist(a, most, a + b))
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)
 
 
 summary = g.summary

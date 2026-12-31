@@ -186,6 +186,25 @@ def bridge_refusal(layout: Layout, values: dict[str, str]) -> str | None:
     return None
 
 
+def live_reader(layout: Layout):
+    """Reads one key of the live install's own configs, for the like-live overlay alone: the keys of conf.LIVE_KEYS and
+    no others. A key that does not stand there exactly once is refused: the core takes the first of two lines and a
+    compiled-in default for none, and neither is known here."""
+    def read(name: str, key: str) -> str:
+        if key not in conf.LIVE_KEYS.get(name, ()):
+            raise LayoutError(f"{key} in {name} is not read from live")
+        configs = layout.production.get("configs")
+        path = Path(configs) / name if isinstance(configs, str) else None
+        if path is None or not path.is_file():
+            raise LayoutError(f"cannot read the live install's {name}, where the {conf.LIKE_LIVE} overlay takes {key}")
+        found = [m.group(4) for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if not line.lstrip().startswith("#") and (m := conf.KEY_LINE.match(line)) and m.group(2) == key]
+        if len(found) != 1:
+            raise LayoutError(f"the live install's {name} has {key} {len(found)} times, so live's value is not known")
+        return conf.unquote(found[0])
+    return read
+
+
 def stock_values(name: str, dist: Path) -> dict[str, str]:
     """The module's own values of the keys that every provision puts back (conf.EXTRA_FILES): these files are rendered
     from the realm's own copy, where a value would outlive the overlay or the run that wrote it."""
@@ -201,7 +220,7 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
     """Writes the instance's training configs from the dojo build's .dist files and checks each against the rules."""
     if "world" not in layout.ports or "ra" not in layout.ports:
         raise LayoutError("the layout needs ports.world and ports.ra")
-    rules = conf.load_rules(rules_path(layout), layout.rules_overlay)
+    rules = conf.load_rules(rules_path(layout), layout.rules_overlay, live_reader(layout))
     values = isolation_values(layout, manifest)
     dist_dir = layout.build_bin / "configs"
     written = []
@@ -269,7 +288,8 @@ def write_configs(layout: Layout, manifest: tuple[Path, str] | None = None, only
             target.write_text(text, encoding="utf-8")
             if norm(target) not in written:
                 written.append(norm(target))
-    for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay).items():
+    for name, entries in conf.overlay_extras(rules_path(layout), layout.rules_overlay,
+                                               live_reader(layout)).items():
         if only is not None and name not in only:
             continue
         if not (configure.is_file() and json.loads(configure.read_text(encoding="utf-8")).get("offline_acceptance")):

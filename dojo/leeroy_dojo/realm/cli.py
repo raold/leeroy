@@ -111,6 +111,16 @@ def add_parser(sub) -> None:
                         "played under another configuration, in a person's words; the report keeps it")
     folder.add_argument("--report", type=Path, help="write the report of the rounds in this directory again, with the "
                         "rulings in its rulings.json; starts nothing")
+    from .brc_live import READINGS
+    live = cmds.add_parser("brc-live", help="the registered readings between Blackrock Caverns' sets and its release: "
+                           "with a person in the group, and with live's settings; never a gate",
+                           epilog="Each reading has a realm overlay of its own, so one call plays one. Ctrl+C stops the "
+                           "world and writes the report.")
+    live.add_argument("reading", choices=tuple(READINGS))
+    folder = live.add_mutually_exclusive_group()
+    folder.add_argument("--resume", type=Path, help="go on with the reading in this directory; needs --reason")
+    live.add_argument("--reason", help="why this call goes on, in a person's words; the report keeps it")
+    folder.add_argument("--report", type=Path, help="write the report of this directory again; starts nothing")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
@@ -459,6 +469,12 @@ def run(args: argparse.Namespace) -> int:
             print(brc_rounds.text(report), end="")
             asked = set(args.only or brc_rounds.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
+        elif command == "brc-live":
+            from . import brc_live
+            report = (brc_live.write(args.report) if args.report else
+                      brc_live.run(layout, args.reading, resume=args.resume, reason=args.reason))
+            print(brc_live.text(report), end="")
+            return 1 if report["left"] or any(report.get(k) for k in ("error", "paused", "shutdown_error")) else 0
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))
