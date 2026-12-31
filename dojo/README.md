@@ -2872,9 +2872,11 @@ included, and the runner holds the realm between runs:
     one whose logs couldn't be read, or one of a run killed before they were. In a dungeon with `live_guards` it is one
     that the runner's own guard stopped without an answer, and in any dungeon all those of a run whose `progress.json`
     can't be read. The line it reported may be a failing one, and one that began and reported nothing may have left a
-    line in the log that nobody saw. In any dungeon a gate of the run's own judge that can't be read is one too: it may
-    be a fail, and the fails beside it count all the same. A stimulus refused at its start holds nothing, and neither
-    does a run the guard held.
+    line in the log that nobody saw. In any dungeon an entry of a report that can't be read is one too, a stimulus or a
+    gate of the run's own judge: it may be a fail, and the fails beside it count all the same. So are stimuli or gates
+    that a finished report lacks, for a run always writes both; one killed before its report has no gates, nor has one
+    that ended with a `verdict_error`, and neither is held for that. A stimulus refused at its start holds nothing, and
+    neither does a run the guard held.
     - The runner's own guard (`live_guards`: the Vortex Pinnacle and the Stonecore) counts as the machine's when it
       stops a stimulus for a game or because the owner came online: `attempts` lists that one's lines (`guarded_lines`),
       with or without `log_tags`, and they hold nothing. A game is only what the check names: it says "busy" too when it

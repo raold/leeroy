@@ -932,11 +932,14 @@ def _failing_gates(table: Sets, cases) -> dict[str, str]:
     return {gate: "; ".join(details) for gate, details in found.items()}
 
 
-def _own_gates(report: dict) -> tuple[dict[str, str], list[str]]:
+def _own_gates(report: dict, finished: bool) -> tuple[dict[str, str], list[str]]:
     """Each gate a run's own judge failed when it ran: it counts beside today's reading of the lines, so no later judge
     clears it (PM, 2026-12-24). And what of its gates can't be read: any of it may be a fail, so it is an unread line
-    (_unjudged_lines), and it hides none beside it (PM, 2026-12-31)."""
-    said, failed, unread = report.get("gates") or [], {}, []
+    (_unjudged_lines), and it hides none beside it (PM, 2026-12-31). A finished report always has the field; a run
+    killed before it has none, and one whose judge raised gave none."""
+    said, failed, unread = report.get("gates"), {}, []
+    if said is None:
+        return failed, ["its own judge's gates are missing"] if finished and "verdict_error" not in report else unread
     for gate in said if isinstance(said, list) else [said]:
         name, verdict = (gate.get("name"), gate.get("verdict")) if isinstance(gate, dict) else (None, None)
         if not isinstance(name, str) or verdict not in gates.VERDICTS:
@@ -986,7 +989,7 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             table.stim_gates(stimuli)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
-        failed_there, unread_gates = _own_gates(report)
+        failed_there, unread_gates = _own_gates(report, not unread)
         unread_lines, guarded_lines = _unjudged_lines(report)
         unread_lines += unread_gates
         if "unread" in report and (folder / "progress.json").exists():
@@ -1004,12 +1007,17 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
 def _unjudged_lines(report: dict) -> tuple[list[str], list[str]]:
     """What each stimulus nobody could judge reported (stim.unjudged): one that is void, or of a table with log_tags
     whose log was never read. One that reported nothing is among them, for its log may hold a line nobody saw; one
-    refused at its start never began. Those that a game or the owner disturbed come apart, second: the runner's own
-    guard stopped them (stim.guard_voids), so they hold nothing, like a run the machine's guard held."""
+    refused at its start never began. So is an entry that is no record at all, and a file without its stimuli, which
+    stim.run always writes (PM, 2026-12-31). Those that a game or the owner disturbed come apart, second: the runner's
+    own guard stopped them (stim.guard_voids), so they hold nothing, like a run the machine's guard held."""
     cases, unread, guarded = report.get("stimuli"), [], []
-    for case in cases if isinstance(cases, list) else ():
-        if not isinstance(case, dict) or case.get("refused") or not (
-                case.get("void") or case.get("log_lines", ()) is None):
+    if cases is None and "unread" not in report:
+        unread.append("its stimuli are missing")
+    for case in cases if isinstance(cases, list) else [cases] * (cases is not None):
+        if not isinstance(case, dict):
+            unread.append(f"a stimulus that can't be read: {str(case)[:80]}")
+            continue
+        if case.get("refused") or not (case.get("void") or case.get("log_lines", ()) is None):
             continue
         said = guarded if case.get("void") and case.get("by_guard") is True else unread
         try:

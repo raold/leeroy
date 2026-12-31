@@ -2173,11 +2173,11 @@ class SetsTest(unittest.TestCase):
                     dict(run="20261222_090000-brc-stim-own", reason="G9 passed in its log", by="PM")), encoding="utf-8")
                 self.assertEqual(self.run_sets()["left"], {})
 
-    def left_by(self, change, verdict_error=None, killed=False):
+    def left_by(self, change, killed=False):
         """A stimulus run before a sound one, whose files hold what `change` makes of them."""
         self.no_folders()
         self.dc = FakeDc(self)
-        self.stim_of("20261222_090000", "own", **({"verdict_error": verdict_error} if verdict_error else {}))
+        self.stim_of("20261222_090000", "own")
         path = self.root / "data/runs/20261222_090000-brc-stim-own/report.json"
         report = json.loads(path.read_text(encoding="utf-8"))
         change(report)
@@ -2205,9 +2205,10 @@ class SetsTest(unittest.TestCase):
 
     def test_a_run_that_has_no_gates_by_nature_holds_nothing_for_that(self):
         """One killed before its report, and one whose judge raised."""
-        for how in (dict(killed=True), dict(verdict_error="KeyError: 'x'")):
-            with self.subTest(how=how):
-                self.left_by(lambda r: r.pop("gates"), **how)
+        for killed in (True, False):
+            with self.subTest(killed=killed):
+                self.left_by(lambda r, raised=not killed: (r.pop("gates"), raised and r.update(verdict_error="x")),
+                             killed)
                 report = self.run_sets()
                 self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_100000-brc-stim-sound", {}))
                 self.assertNotIn("unread_lines", report["attempts"][0])
@@ -2566,7 +2567,7 @@ class SetsTest(unittest.TestCase):
         """The list is for the reader: nothing in it can stop a judgment. Gates that can't be read may hold a fail, so
         since 2026-12-31 a person clears them first."""
         for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
-                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), gates=3))),
+                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), stimuli=[], gates=3))),
                            ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=built("abc"), runs=[1])))):
             folder = self.root / f"data/runs/20261222_010000-brc-{name}"
             folder.mkdir()
