@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+from pathlib import Path
+import re
 import shutil
 import unittest
 from unittest import mock
@@ -11,31 +13,12 @@ from unittest import mock
 import release_records as records
 from release_records import (CLOSED, CRASHED, ENDED, HALTED, HALTING, JudgedCase, LINES, OLDER, SETS, STIM, WATCHED,
                              began, git, sha)
+import test_brc_control as played  # the dojo's own control runs and rounds, on a made-up realm
+from leeroy_dojo.realm import brc_control
 
 FAILS = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=0 forced=0"
 EARLIER, LATER = "20261220_110000-brc-sets-dddddddd", "20261220_200000-brc-sets-eeeeeeee"
 AFTER = "20261220_210000-brc-stim-99999999"
-# Added to the judge's sets.py: one that takes control runs, and whose G2 has no data without their line.
-SHOWN = '''
-
-def _shown(folders, source):
-    return ["a line"], [dict(folder=of.name, flickers=len(list(of.iterdir()))) for of in folders]
-
-
-def shown_text(report):
-    return [f"shown by {said['folder']}: flickers {said['flickers']}" for said in report["shown_by"]]
-
-
-object.__setattr__(TABLES["brc"], "shown_by", _shown)
-_judge = judge
-
-
-def judge(layout, table, out, state, load_ids, report, named=()):
-    said = _judge(layout, table, out, state, load_ids, report)
-    if list(named) != ["a line"]:
-        next(gate for gate in said["gates"] if gate["name"] == "G2")["verdict"] = "no data"
-    return said
-'''
 
 
 class ReportTest(JudgedCase):
@@ -169,33 +152,66 @@ class ReportTest(JudgedCase):
                 self.setUp()
                 self.refused(words, change=change)
 
-    def test_the_runs_that_showed_the_judge_a_counter_show_it_again(self):
-        """`realm sets --judge --shown-by`: control runs, in which a thing was made to happen (gate rule H)."""
-        path = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
-        kept, control = path.read_text(encoding="utf-8"), "20261220_170000-brc-control-eeeeeeee"
-        shown = dict(folder=control, flickers=1)
+    def shown_by(self):
+        """Sets in which no counter ever rose, and the two folders that show the judge that each of them counts: control
+        runs, in which a thing was made to happen, and one of the rounds (gate rule H). Blackrock is judged so."""
+        maker = played.ShownByTest()
+        maker.setUp()
         try:
-            judge = self.commit(kept + SHOWN, "dojo/leeroy_dojo/realm/sets.py", title="shown")
-            git(self.repo, "update-ref", "refs/remotes/origin/main", judge)
-            for said, words in ((shown, None), (None, "gates: G2 pass, .*again.* no data"),
-                                (dict(shown, flickers=2), "judge, again: .*don't show what the report says"),
-                                (dict(shown, folder="gone"), "judge, again: ")):
-                with self.subTest(said=said):
-                    self.setUp()
-                    self.judged_by(judge)
-                    self.approvals = [f"merges 901 {self.merged} it only adds a line"]
-                    self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
-                    (self.runs / control).mkdir()
-                    (self.runs / control / "state.json").write_text("{}", encoding="utf-8")
-                    if said:
-                        self.report["shown_by"] = [said]
-                    if words:
-                        self.refused(words)
-                    else:
-                        self.assertIn(f"shown by {control}: flickers 1", self.goes_on())
+            maker.source = {name: value for name, value in self.source.items() if name != "rows_sha256"}
+            maker.rows.update(records.ROWS)
+            folders = [Path(maker.play()["out"]), Path(maker.rounds(mind_controlled=1, flicker_max_10s=2)["out"])]
+            for folder in folders:
+                shutil.copytree(folder, self.runs / folder.name)
         finally:
-            git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
-            path.write_text(kept, encoding="utf-8")
+            maker.doCleanups()  # it stops every patch, so this case's own begins behind it
+        ran, lines = records._whole()
+        quiet = {session: [re.sub(f"({'|'.join(brc_control.COUNTERS)})=\\d+", r"\1=0", line) for line in of]
+                 for session, of in lines.items()}
+        whole = mock.patch.object(records, "_whole", lambda: (ran, quiet))
+        whole.start()
+        self.addCleanup(whole.stop)
+        folders = [self.runs / folder.name for folder in folders]
+        self.report["shown_by"] = json.loads(json.dumps(brc_control.shown_by(folders, self.source)[1]))
+        return folders
+
+    def test_control_runs_and_one_of_the_rounds_show_the_judge_its_counters_again(self):
+        """`realm sets --judge --shown-by`, twice."""
+        control, rounds = self.shown_by()
+        said = self.goes_on()
+        self.assertRegex(said, f"shown by {control.name} .*zealots_evolved 2 .*stall_samples 110 .*skull_hits 4 ")
+        self.assertRegex(said, f"shown by {rounds.name} .*mind_controlled 1 ")
+
+    def test_sets_that_need_what_other_runs_showed_go_on_with_all_of_it_alone(self):
+        def without(*kept):
+            return lambda folders: self.report.update(shown_by=[
+                of for of, folder in zip(self.report["shown_by"], folders) if folder.name.split("-")[2] in kept])
+
+        def gone(folders):
+            shutil.rmtree(folders[0])
+
+        def longer(folders):
+            with (folders[0] / "s1" / "Server.log").open("a", encoding="utf-8") as log:
+                log.write("a line that its runner didn't keep\n")
+
+        def another(folders):
+            state = json.loads((folders[1] / "state.json").read_text(encoding="utf-8"))
+            state["source"]["worldserver_sha256"] = "9" * 64
+            (folders[1] / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+        def more(folders):
+            self.report["shown_by"][0]["counters"]["skull_hits"]["value"] = 5
+        for change, words in ((lambda _: self.report.pop("shown_by"), "gates: G7 pass, .*again.* no data"),
+                              (without("control"), "gates: G7 pass, .*again.* no data"),
+                              (without("rounds"), "gates: G7 pass, .*again.* no data"),
+                              (gone, "judge, again: .*no readable state.json"),
+                              (longer, "judge, again: .*don't show what the report says"),
+                              (another, "judge, again: .*don't show what the report says"),
+                              (more, "judge, again: .*don't show what the report says")):
+            with self.subTest(words=words, change=getattr(change, "__name__", "")):
+                self.setUp()
+                change(self.shown_by())
+                self.refused(words)
 
     def test_the_rows_are_those_that_the_source_was_hashed_from(self):
         self.report["rows"] = self.state["rows"] = dict(records.ROWS, creature="2")
