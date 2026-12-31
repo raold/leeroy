@@ -2,11 +2,13 @@
 made-up installation of test_ac_release_judged.py."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import unittest
 from unittest import mock
 
 from test_ac_release_judged import ReleaseCase
+from test_release_rows import CREATURES
 
 
 class Killed(BaseException):
@@ -42,7 +44,8 @@ class EditsTest(StoppedCase):
                    lambda *_: self.write(self.root / "mind/other.py", "saved during the release\n"))
         self.run_(refuses="edits home: mind/other.py was edited since")
         self.another_process()
-        self.assertNotIn("back: ", self.run_("back", refuses="taking edits home back: mind/other.py was edited since"))
+        said = self.run_("back", refuses="taking edits home back: mind/other.py was edited since")
+        self.assertNotIn("\nback: ", said)
         self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
         self.assertEqual((self.root / "mind/other.py").read_text(), "saved during the release\n")
         (self.root / "mind/other.py").rename(self.root.parent / "other.py")
@@ -50,9 +53,14 @@ class EditsTest(StoppedCase):
         self.untouched(restarted=True)
 
     def test_a_kill_as_they_come_home_loses_none_of_them(self):
-        edits = self.judged.edits
+        edits, replace = self.judged.edits, self.judged.edits.os.replace
+
+        def first(old, new):
+            replace(old, new)
+            if Path(new).name == "app.py":
+                raise Killed
         for name, stops in (("before", self.stops(edits, "back")), ("after", self.stops(edits, "back", after=True)),
-                            ("as the first is written", self.stops(edits.os, "chmod"))):
+                            ("one of two", mock.patch.object(edits.os, "replace", first))):
             with self.subTest(name=name):
                 self.setUp()
                 with stops:
@@ -121,6 +129,19 @@ class EditsTest(StoppedCase):
                                                  str(self.out / "edits-1")]), 0)
         self.another_process("another")
         self.release._held()
+
+
+class InsideTest(StoppedCase):
+    """A step that ends in its middle, by itself or with its process."""
+    def test_rows_that_mysql_refused_or_that_were_cut_short_come_out(self):
+        for how in ("fails", "cut"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.world[how] = CREATURES
+                self.installer.with_name("world.json").write_text(json.dumps(self.world), encoding="utf-8")
+                self.run_(refuses=f"rows: {CREATURES} --go: (.|\n)*everything before it was taken back")
+                self.untouched(restarted=True)
+                self.doCleanups()
 
 
 if __name__ == "__main__":

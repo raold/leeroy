@@ -156,6 +156,11 @@ class ProgramsTest(MachineCase):
             self.machine.players()
 
 
+    def test_a_client_that_asks_mysql_is_seen(self):
+        for names, runs in ((("worldserver.exe", "MySQL.exe"), True), (("mysqld.exe",), False)):
+            self.answers = [(0, "".join(f"7\t{name}\t\n" for name in names) + "end\n")]
+            self.assertEqual(self.machine.mysql_runs(), runs)
+
     def test_a_command_goes_to_the_world_over_soap(self):
         self.answers = [(0, "Supported test dungeons:\n")]
         self.assertEqual(self.machine.say("dc test list"), "Supported test dungeons:\n")
@@ -225,7 +230,8 @@ class DoesTest(MachineCase):
 
     def test_a_program_that_a_script_leaves_running_doesn_t_hold_it(self):
         """ac-server.sh starts a server that gets everything the script has open, and that runs for weeks."""
-        self.says("subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], stdout=sys.stdout)",
+        self.says("subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], stdout=sys.stdout,",
+                  "                 cwd=os.path.dirname(sys.executable))",
                   "print('ok: release complete')")
         began = time.monotonic()
         with contextlib.redirect_stdout(io.StringIO()) as out:

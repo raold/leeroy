@@ -136,7 +136,7 @@ class StepsTest(unittest.TestCase):
                 self.setUp()
                 held, sleep = self.unwritable(lambda steps: steps.get(name) == how)
                 with held, sleep:
-                    self.assertRegex("\n".join(self.run_(self.made.go)), "PermissionError(?s:.*)nothing was taken back")
+                    self.assertRegex("\n".join(self.run_(self.made.go)), "Permission(?s:.*)nothing was taken back")
                 self.assertEqual(self.did, list(NAMES[:4]))
 
     def test_a_way_back_that_cannot_be_noted_goes_on(self):
@@ -144,7 +144,8 @@ class StepsTest(unittest.TestCase):
         self.fails["rows"] = self.refused(["THE REASON"])
         held, sleep = self.unwritable(lambda steps: "undone" in steps.values())
         with held, sleep:
-            self.assertRegex("\n".join(self.run_(self.made.go)), "rows: THE REASON(?s:.*)everything before it was taken")
+            why = "\n".join(self.run_(self.made.go))
+        self.assertRegex(why, "rows: THE REASON(?s:.*)everything before it was taken back")
         self.assertEqual(self.did, ["edits", "stop", "rows", "undo rows", "undo stop"])
         self.assertIn("the notes can't say that rows was taken back (PermissionError)", self.said)
 

@@ -79,6 +79,9 @@ class MadeUpMachine:
             log.write_text(done.stdout, encoding="utf-8")
         return done.returncode, done.stdout
 
+    def mysql_runs(self):
+        return False
+
     def restart_mind(self):
         self.case.write(self.root / "actions.log", self.case.actions() + "mind restart\n")
         return self.servers()["mind"]
@@ -96,7 +99,7 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         self.installer = self.root.parent / "install.py"
         self.write(self.installer, INSTALLER)
         self.world = dict(asked=[], sql={MAP: "the map\n", CREATURES: "its creatures\n"}, pending=None, conflicts=0,
-                          problems="", kept=[], online=False, fails="", half=False, lazy=False, mute=False)
+                          problems="", kept=[], online=False, fails="", cut="", live=False, lazy=False, mute=False)
         self.world.update({"in": [MAP], "old": [MAP]})
         self.installer.with_name("world.json").write_text(json.dumps(self.world), encoding="utf-8")
         self.client = self.root.parent / "game"

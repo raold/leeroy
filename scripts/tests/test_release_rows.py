@@ -13,7 +13,8 @@ import unittest
 import release_records as records
 
 MAP, CREATURES = "made-up-caverns", "made-up-caverns-creatures"
-# Says what the real one says, and keeps its world in a file beside it.
+# Says what the real one says, and keeps its world in a file beside it. As the real one it writes its note before it
+# asks MySQL, and leaves it there if MySQL refuses (`fails`) or if it ends before it has read its rows back (`cut`).
 INSTALLER = '''import json, sys
 from pathlib import Path
 file = Path(__file__).with_name("world.json")
@@ -27,11 +28,25 @@ if args == ["--status"]:
     rows = {"creature": {str(n): dict(owners=[slug]) for n, slug in enumerate(world["in"])}}
     print(json.dumps(dict(rows=rows, pending=world["pending"])) if not world["mute"] else "no ledger")
     leave()
+note = world["pending"]
+cut_short = f"the install of {note and note['slug']} was cut short; re-run `{note and note['slug']} --go` first"
+if args[0] == "--clear-pending":
+    print(f"pending: {note}")
+    if world["live"]:
+        print(f"refusing: the pending note's rows are live: creature [7]; {cut_short}", file=sys.stderr)
+        leave(1)
+    if "--go" in args and note:
+        world["pending"] = None
+        print("cleared")
+    leave()
 slug = args[0]
 if "--sql-out" in args:
     Path(args[args.index("--sql-out") + 1]).write_bytes(world["sql"][slug].encode())
     leave()
 if "--rollback" in args:
+    if note:
+        print(f"refusing: unsettled pending note: {cut_short}", file=sys.stderr)
+        leave(1)
     print(f"{slug}: would delete rows")
     print(f"  kept: {world['kept'] or 'none'}")
     if "--go" in args:
@@ -46,10 +61,17 @@ if "--go" not in args:
     print(f"problems: {world['problems'] or 'none'}")
     print(f"dry run: would back up creature, copy 0 files, then run {int(new)} statements in one transaction:")
     leave()
+if note and note["slug"] != slug:
+    print(f"refusing: problems: unsettled pending note for {note['slug']}", file=sys.stderr)
+    leave(1)
+world["pending"] = dict(slug=slug, ts="now", rows=dict(creature=["7"]))
 if world["fails"] == slug:
     print("mysql.exe failed: a deadlock", file=sys.stderr)
-    world["pending"] = dict(slug=slug, ts="now") if world["half"] else None
     leave(1)
+if world["cut"] == slug:
+    world["live"], world["cut"] = True, ""
+    leave(1)
+world["pending"], world["live"] = None, False
 if not world["lazy"]:
     world["in"] = sorted({*world["in"], slug})
     world["old"] = [old for old in world["old"] if old != slug]
@@ -61,11 +83,11 @@ class RowsTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.folder, self.said = Path(temporary.name), ""
+        self.folder, self.said, self.asking = Path(temporary.name), "", False
         self.refused = records.part("approvals").Refused
         (self.folder / "install.py").write_text(INSTALLER, encoding="utf-8")
         self.world = dict(asked=[], sql={MAP: "the map\n", CREATURES: "its creatures\n"}, pending=None, conflicts=0,
-                          problems="", kept=[], online=False, fails="", half=False, lazy=False, mute=False)
+                          problems="", kept=[], online=False, fails="", cut="", live=False, lazy=False, mute=False)
         self.world.update({"in": [MAP], "old": [MAP]})  # the map is live already, its script is new
         self.judged = {f"{slug}.sql": hashlib.sha256(sql.encode()).hexdigest()
                        for slug, sql in self.world["sql"].items()}
@@ -78,7 +100,7 @@ class RowsTest(unittest.TestCase):
         out, why = io.StringIO(), []
         try:
             with contextlib.redirect_stdout(out):
-                getattr(rows, what)()
+                rows.take_out(lambda: self.asking) if what == "take_out" else getattr(rows, what)()
         except self.refused as refused:
             why = refused.reasons
         self.world, self.said = json.loads(file.read_text(encoding="utf-8")), out.getvalue()
@@ -171,7 +193,7 @@ class RowsTest(unittest.TestCase):
     def test_a_way_back_that_cannot_be_whole_says_so(self):
         for change, why in ((dict(online=True), "the owner is online"),
                             (dict(kept=["creature 7 (2 live rows)"]), "creature 7"),
-                            (dict(pending=dict(slug=CREATURES, ts="now")), "isn't settled"),
+                            (dict(pending=dict(slug="another", ts="now")), "another.*isn't settled"),
                             (dict(mute=True), "ledger can't be read")):
             with self.subTest(change=change):
                 self.setUp()
@@ -179,6 +201,43 @@ class RowsTest(unittest.TestCase):
                 self.world.update(change)
                 self.assertRegex("\n".join(self.ask("take_out")), why)
                 self.assertIn(CREATURES, self.world["in"])
+
+    def test_a_note_of_rows_that_never_went_in_is_cleared_on_the_way_back(self):
+        """The installer leaves it when MySQL refuses, and it would block every way back."""
+        for slug in (MAP, CREATURES):
+            with self.subTest(slug=slug):
+                self.setUp()
+                self.world["fails"] = slug
+                self.assertRegex("\n".join(self.ask("put")), "a deadlock")
+                self.assertEqual(self.world["pending"]["slug"], slug)
+                self.assertEqual(self.ask("take_out"), [])
+                self.assertEqual(self.gone_in(), ["--clear-pending --go"])
+                self.assertEqual((self.world["in"], self.world["pending"]), ([MAP], None))
+                self.assertIn(f"the installer's note on {slug} is settled: no new row of it is live", self.said)
+
+    def test_a_note_of_rows_that_did_go_in_is_settled_and_they_come_out(self):
+        for slug, asked in ((MAP, [f"{MAP} --go"]), (CREATURES, [f"{CREATURES} --go", f"{CREATURES} --rollback --go"])):
+            with self.subTest(slug=slug):
+                self.setUp()
+                self.world["cut"] = slug
+                self.ask("put")
+                self.assertTrue(self.world["live"])
+                self.assertEqual(self.ask("take_out"), [])
+                self.assertEqual(self.gone_in(), asked)
+                self.assertEqual((self.world["in"], self.world["pending"]), ([MAP], None))
+
+    def test_a_note_isn_t_settled_while_mysql_may_still_put_its_rows_in(self):
+        """The installer was killed and its mysql.exe wasn't."""
+        self.world["fails"], self.asking = CREATURES, True
+        self.ask("put")
+        self.assertRegex("\n".join(self.ask("take_out")), "a mysql.exe still runs.*once it has ended")
+        self.assertEqual(self.gone_in(), [])
+        self.assertEqual(self.world["pending"]["slug"], CREATURES)
+
+    def test_characters_that_a_dead_server_left_online_are_named(self):
+        self.world.update({"in": [MAP, CREATURES], "online": True})
+        self.assertRegex("\n".join(self.ask("take_out")), "(?s)the owner is online.*a server that died leaves them "
+                                                          "marked as online until one has started again")
 
     def test_rows_that_another_dungeon_brought_or_nobody_has_may_stay(self):
         self.world["in"] = [MAP, CREATURES]
