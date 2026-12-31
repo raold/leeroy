@@ -4,8 +4,9 @@
 The judges aren't in the binary, so a build may be judged by a later main's Python without holding up any native merge:
 from a checkout of the build's own tree with only dojo/ taken from a main commit, while the layout's source stays where
 it was built. The checkout's commit names that main commit in a line of its message, "Judge: <commit>", and `judge`
-checks it. Its stimuli then run again from there, and its sets start only if the configs, the layout and the rows are
-the ones every stimulus run of the build ran on (sets.py).
+checks it. Its stimuli then run again from there, and its sets start only if the world's rows are the ones every
+stimulus run of the build ran on, as far as they are known (sets.py). Stimuli under other configs or another layout
+give no pass, but ask for no new build.
 """
 
 from __future__ import annotations

@@ -92,6 +92,7 @@ START_TRIES = 20  # a plan refused (a plan still draining, the driver not ready)
 START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
 ROWS_UNKNOWN = "rows unknown"  # of a run from before its `source` had a hash over them
+OTHER_ROWS = {"rows", ROWS_UNKNOWN}
 OTHER_CONFIG = {"binary", "configs", "layout"}  # of what a run of this build differs in: its passes are none here
 ANOTHER_RUN = "the run to resume was another dungeon's, another build's or another commit's; start a new one"
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
@@ -896,16 +897,16 @@ def _same_build(one, other) -> bool:
 def _differs(its, source) -> list[str]:
     """What a run of this build ran on that is not `source`'s: the commit of its Python (`judge`), the worldserver built
     again (`binary`), the world's rows, its configs, its layout (with its overlay). One from before 2026-12-25 names no
-    judge and no rows: its Python was the build's own, and its rows nobody knows."""
-    if not isinstance(its, dict) or not isinstance(source, dict) or its == source:
+    judge and no rows: its Python was the build's own, and its rows nobody knows, also where `source` has none."""
+    if not isinstance(its, dict) or not isinstance(source, dict):
         return []
 
     def judge(run):
         return run.get("judge") or run["revisions"].get("source")
-    rows = "rows" if its.get("rows_sha256") else ROWS_UNKNOWN
+    rows = its.get("rows_sha256")
     return [name for name, other in (("judge", judge(its) != judge(source)),
                                      ("binary", its.get("worldserver_sha256") != source.get("worldserver_sha256")),
-                                     (rows, its.get("rows_sha256") != source.get("rows_sha256")),
+                                     (("rows", rows != source.get("rows_sha256")) if rows else (ROWS_UNKNOWN, True)),
                                      ("configs", its.get("configs") != source.get("configs")),
                                      ("layout", its.get("layout_sha256") != source.get("layout_sha256"))) if other]
 
@@ -938,14 +939,21 @@ def _failing_gates(table: Sets, cases) -> dict[str, str]:
     return {gate: "; ".join(details) for gate, details in found.items()}
 
 
-def _failed_there(report: dict) -> dict[str, str]:
+def _own_gates(report: dict, finished: bool) -> tuple[dict[str, str], list[str]]:
     """Each gate a run's own judge failed when it ran: it counts beside today's reading of the lines, so no later judge
-    clears it (PM, 2026-12-24)."""
-    try:
-        return {g["name"].partition("-")[0]: f"its own judge: {g['detail']}" for g in report.get("gates") or []
-                if g["verdict"] == "fail"}
-    except (TypeError, KeyError, AttributeError):
-        return {}
+    clears it (PM, 2026-12-24). And what of its gates can't be read: any of it may be a fail, so it is an unread line
+    (_unjudged_lines), and it hides none beside it (PM, 2026-12-31). A finished report always has the field; a run
+    killed before it has none, and one whose judge raised gave none."""
+    said, failed, unread = report.get("gates"), {}, []
+    if said is None:
+        return failed, ["its own judge's gates are missing"] if finished and "verdict_error" not in report else unread
+    for gate in said if isinstance(said, list) else [said]:
+        name, verdict = (gate.get("name"), gate.get("verdict")) if isinstance(gate, dict) else (None, None)
+        if not isinstance(name, str) or verdict not in gates.VERDICTS:
+            unread.append(f"a gate of its own judge that can't be read: {str(gate)[:80]}")
+        elif verdict == "fail":
+            failed[name.partition("-")[0]] = f"its own judge: {gate.get('detail') or 'no detail'}"
+    return failed, unread
 
 
 def _stim_runs(layout, table: Sets, source) -> list[dict]:
@@ -955,8 +963,9 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
     don't count: the guard held it or may have (`void`), it ended on an error, it left no report, or its lines can't be
     judged. `failing` has each gate with a failing line in it, or that its own judge failed; a run killed before its
     report still has what it kept as it went (stim.save_progress). `unread_lines` and `guarded_lines` are those no judge
-    reads (_unjudged_lines), and `clearing` what a person said of the unread ones, None without any or if the machine's
-    guard held the run. What a run kept as it went counts as unread lines too if it is there but can't be read."""
+    reads (_unjudged_lines, _own_gates), and `clearing` what a person said of the unread ones, None without any or if
+    the machine's guard held the run. What a run kept as it went counts as unread lines too if it is there but can't be
+    read."""
     def named(report):
         if not report["kind"] or not report["source"]:
             raise KeyError("no build")  # unreadable, as if cut short
@@ -987,14 +996,16 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             table.stim_gates(stimuli)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
+        failed_there, unread_gates = _own_gates(report, not unread)
         unread_lines, guarded_lines = _unjudged_lines(report)
+        unread_lines += unread_gates
         if "unread" in report and (folder / "progress.json").exists():
             unread_lines = ["its progress.json can't be read, so nobody knows its build or what its stimuli reported"]
         its = report.get("source")
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
                           known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
                           judge=its.get("judge") or its["revisions"].get("source") if isinstance(its, dict) else None,
-                          failing=_failed_there(report) | _failing_gates(table, report.get("stimuli")),
+                          failing=failed_there | _failing_gates(table, report.get("stimuli")),
                           unread_lines=unread_lines, guarded_lines=guarded_lines,
                           clearing=_clearing(folder) if unread_lines and not held else None))
     return found
@@ -1003,12 +1014,17 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
 def _unjudged_lines(report: dict) -> tuple[list[str], list[str]]:
     """What each stimulus nobody could judge reported (stim.unjudged): one that is void, or of a table with log_tags
     whose log was never read. One that reported nothing is among them, for its log may hold a line nobody saw; one
-    refused at its start never began. Those that a game or the owner disturbed come apart, second: the runner's own
-    guard stopped them (stim.guard_voids), so they hold nothing, like a run the machine's guard held."""
+    refused at its start never began. So is an entry that is no record at all, and a file without its stimuli, which
+    stim.run always writes (PM, 2026-12-31). Those that a game or the owner disturbed come apart, second: the runner's
+    own guard stopped them (stim.guard_voids), so they hold nothing, like a run the machine's guard held."""
     cases, unread, guarded = report.get("stimuli"), [], []
-    for case in cases if isinstance(cases, list) else ():
-        if not isinstance(case, dict) or case.get("refused") or not (
-                case.get("void") or case.get("log_lines", ()) is None):
+    if cases is None and "unread" not in report:
+        unread.append("its stimuli are missing")
+    for case in cases if isinstance(cases, list) else [cases] * (cases is not None):
+        if not isinstance(case, dict):
+            unread.append(f"a stimulus that can't be read: {str(case)[:80]}")
+            continue
+        if case.get("refused") or not (case.get("void") or case.get("log_lines", ()) is None):
             continue
         said = guarded if case.get("void") and case.get("by_guard") is True else unread
         try:
@@ -1068,9 +1084,9 @@ def _no_pass(run: dict, rows) -> str:
 
 def _that_decide(layout, table: Sets, source) -> list[dict]:
     """The stimulus runs whose passes could count here, newest first: one under another configuration or binary is
-    passed over, unless its rows were others too."""
+    passed over, unless its rows were others too, or nobody knows them (PM, 2026-12-31)."""
     return [run for run in _stim_runs(layout, table, source)
-            if "rows" in run["differs"] or not OTHER_CONFIG.intersection(run["differs"])]
+            if OTHER_ROWS.intersection(run["differs"]) or not OTHER_CONFIG.intersection(run["differs"])]
 
 
 def rows_unknown(layout, table: Sets, source) -> list[str]:
@@ -1132,11 +1148,14 @@ def _written(folder: Path) -> float:
 
 
 def _stimuli(layout, table: Sets, state: dict) -> dict | None:
-    """The stim report the run is judged with: the one an earlier judgment kept, unless it is void, else the newest.
-    None is never kept, though a runner before 2026-12-24 kept its reason."""
+    """The stim report the run is judged with: the one an earlier judgment kept, unless it is void or its rows aren't
+    known to be the run's (PM, 2026-12-31), else the newest. None is never kept, though a runner before 2026-12-24 kept
+    its reason."""
     kept = state.get("judged_with")
     if kept and kept["stimuli_report"] != _no_stim(table) and (
-            not voids(Path(layout.data) / "runs" / kept["stimuli_report"])):
+            not voids(Path(layout.data) / "runs" / kept["stimuli_report"])) and not any(
+            OTHER_ROWS.intersection(run["differs"]) for run in _stim_runs(layout, table, state["source"])
+            if run["folder"] == kept["stimuli_report"]):
         return kept
     return stim_report(layout, table, state["source"], state.get("rows"))
 

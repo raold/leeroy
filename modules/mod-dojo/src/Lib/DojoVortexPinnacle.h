@@ -95,8 +95,9 @@ std::string FormatBack(Boss boss, uint32_t guid, uint64_t ms);
 // 10 s after an Altairus pull: how many of the four Air Currents hold 88244, and how many are not the engage's.
 std::string FormatCurrents(uint32_t pull, bool kill, uint32_t carrying, uint32_t changed);
 
-// How a pull ended, for a reader and not for the judge (the PM's rule for every dungeon's first set, after BRC's): a
-// reset is a wipe with a member still alive, a lost pull one the run closed on, an unknown one a wipe nobody sampled.
+// How a pull ended (the PM's rule for every dungeon's first set, after BRC's): a reset is a wipe with a member still
+// alive, a lost pull one the run closed on, an unknown one a wipe nobody sampled. In a set's run it is for a reader; in
+// a stimulus the judge wants one for every pull, and an unknown one counts as none.
 enum class Result : uint8_t
 {
     Kill,
@@ -227,9 +228,15 @@ std::string FormatMech(uint32_t instance, Mech const& mech);
 
 // S1-S3: the forced wipe, then the boss back at home and killed. The Supremacy is read at Asaad's wipe and printed na
 // at the others'; forced says the fixture had to start the pull after the return itself.
+enum class WipeBy : uint8_t
+{
+    Blow,  // the stimulus's own
+    Boss   // he was quicker
+};
 struct WipeStim
 {
     Boss boss = Boss::Ertan;
+    std::optional<WipeBy> by;  // na: he left before anybody died
     uint32_t intoMs = 0;
     bool inSupremacy = false;
     uint32_t supremacyHits = 0;

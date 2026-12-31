@@ -349,8 +349,9 @@ class Realm(diag.FakeRealm):
                           *judged.lines(mech=False, pools=(), wipes=(self.lost_at,) if self.lost_at and self.engaged else (),
                                         skip=set(bosses) - set(dead)),
                           *(line.replace("instance=?", f"instance={i}") for line in self.extra))
-            self.end(plan, result="wipe" if self.lost_at else "success", durationS=self.took,
-                     bossesKilled=len(dead) if self.counted is None else self.counted)
+            with patch.object(diag, "MECH", diag.MECH + " raz_near_samples=6 stall_samples=2"):  # both for C1
+                self.end(plan, result="wipe" if self.lost_at else "success", durationS=self.took,
+                         bossesKilled=len(dead) if self.counted is None else self.counted)
 
     def end(self, plan, **fields):
         p = self.plans[plan]
