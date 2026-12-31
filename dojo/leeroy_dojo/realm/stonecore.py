@@ -74,6 +74,9 @@ LABEL = "the Stonecore"
 BOSSES = ("corborus", "slabhide", "ozruk", "azil")  # the instance's encounter numbers 0-3 (Stonecore.h, DATA_*)
 ENCOUNTER_TAG = "sc_encounter"  # mod-leeroy's line (LeeroyStonecorePolicy.cpp EncounterLine, #713; PM, #733)
 
+# The bars that leave a run out of a boss's fight, and whose (g.both_say). C2 has a proof of its own.
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7", "C8"), BOSSES), "C3": ("slabhide",),
+          "C5": ("corborus", "slabhide", "azil"), "C9": ("azil",), "C10": ("azil",)}
 ORDER = tuple(f"G{i}" for i in range(1, 12)) + ("C1", "C2", "C2b", "C3", "C4", "C5", "C5b", "C6", "C7", "C8", "C9",
                                                 "C10", "W")
 STIM_GATES = ("G8", "G9", "G11", "C2b", "C5b", "C7")
@@ -97,6 +100,7 @@ XP_LEVEL = 83
 XP_NEEDED = 1738600  # level 83's XP
 XP_RANGE = (521580, 625896)  # 30-36% of it
 XP_MEMBERS = frozenset(range(1, 6))
+LEVEL_A = 84  # set A's level, on every XP line of its runs
 
 QUICK_KILL_MS = 5000  # G9
 BACK_MS = 40000  # G8 S1/S2 and C5b: summoned again, or back, within 40 s
@@ -165,7 +169,7 @@ FROM_SLABHIDE = frozenset((43214, 43159, 43242, 43357, 42188, 42189, 42333, 4235
 BEFORE_SLABHIDE = 5
 # What a run that ended before her intro may have written.
 EARLY_LINES = re.compile(
-    r"(?:^|\s)(?:dojo_sc_open instance=\d+|dojo_sc_mech instance=\d+ .*|"
+    r"(?:^|\s)(?:dojo_sc_open instance=\d+|dojo_sc_mech instance=\d+ .*\bazil_followers_max=na(?: .*)?|"
     r"sc_encounter boss=corborus event=\w+ ms=\d+ alive=\d+ deaths=\d+|"
     r"dojo_sc_fight boss=corborus pull=\d+ result=\w+ ms=\d+ tank_loss_pct_s=[\d.]+|"
     r"dojo_sc_loot boss=corborus items=[\d,]* credit=\d+|"
@@ -173,6 +177,7 @@ EARLY_LINES = re.compile(
     r"out_ms=\d+ move=\w+|"
     r"dojo_sc_intro intro=corborus step=\w+ ms=\d+ progress=\d+|"
     rf"dojo_sc_hit spell=81828 victim=\d+ role=(?:{'|'.join(ROLES)}) src=\d+ ms=\d+ pct=[\d.]+ dist=[\d.]+|"
+    r"dojo_sc_xp member=\d+ level=\d+ gained=\d+ gained5=\d+ dead_kills=\d+ paying_kills=\d+|"
     r"dojo_sc_door entry=\d+ guid=\d+ pull=0 state=open ms=na|dojo_sc_(?:gone|gold|m1) entry=(\d+) "
     r"(?:guid=\d+ ms=-?\d+|summon=[01] copper=\d+ items=[\d,]*|ms=\d+))\s*$")
 EARLY_COUNTS = ("done_mask", "millhouse_gone_10s", "last_group_party_kills")
@@ -594,7 +599,7 @@ class _Parsed:
     def before_slabhide(self):
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before
         Slabhide's intro: the opening line, Corborus's own intro and a whole mech line that agrees with the other lines
-        and has every later count at 0 or na, and no line but those of the way to her."""
+        and has every later count at 0 or na, the five members' XP lines, and no line but those of the way to her."""
         if hook := next((h for h in map(HOOK_LINE.search, self.run.dc_lines or ()) if h and h[1] == "77"), None):
             raise Malformed(f"dungeon-clear's hook 77 {hook[2]}")
         g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
@@ -608,7 +613,32 @@ class _Parsed:
             raise Malformed("no done mask to believe")
         if told := [k for k, v in self.mech.items() if v and k not in EARLY_COUNTS + KILL_FIELDS["corborus"]]:
             raise Malformed(f"its {told[0]} reads {self.mech[told[0]]}")
+        self.paid()
         g.no_more(self, "sc", EARLY_LINES, FROM_SLABHIDE)
+
+    def paid(self) -> int:
+        """How many kills paid XP in this run of set A, by the lines that the observer writes at the end of every run:
+        one for each member, at the set's level, all with the same count. Else Malformed."""
+        xp = _rows(self.run.lines or (), XP_TAG, XP)
+        if sorted(r["member"] for r in xp) != sorted(XP_MEMBERS) or len({r["paying_kills"] for r in xp}) != 1:
+            raise Malformed("not one XP line for each of the five, with the same paying kills in all")
+        if any(r["level"] != LEVEL_A for r in xp):
+            raise Malformed(f"an XP line at another level than {LEVEL_A}")
+        return xp[0]["paying_kills"]
+
+    def fewer_paid(self, clears: list) -> None:
+        """Malformed, with the reason, unless fewer kills paid in this run than in every clear of the set (PM,
+        2026-12-31): one that ended before Slabhide left most of them alive."""
+        if not clears:
+            raise Malformed("no clear in the set to compare its paying kills with")
+        mine = self.paid()
+        for p in clears:
+            try:
+                theirs = p.paid()
+            except Malformed as e:
+                raise Malformed(f"run {p.number}'s XP lines can't be compared: {e}") from None
+            if mine >= theirs:
+                raise Malformed(f"{mine} paying kills, run {p.number} has {theirs}")
 
     def _mech(self):
         mech = _mech(self.run.lines)
@@ -865,6 +895,11 @@ def _lost(runs: list[_Parsed], boss: str) -> list:
     return [(None, f"run {p.number}: {p.lost_kills()[boss]}") for p in runs if boss in p.lost_kills()]
 
 
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    return p.lost_kills().get(boss) or g.unsaid(p, boss, BOSSES[BOSSES.index(boss) + 1:], MET, p.engaged | p.wiped)
+
+
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int) -> list:
     lost = _lost(runs, boss)
     return [_reached(runs, boss), g.every(_killed(runs, boss), ok, label, unread + len(lost)), *lost]
@@ -1024,14 +1059,15 @@ def _millhouse(runs: list[_Parsed]) -> Gate:
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
     """C2. Slabhide is the second boss, so rule E leaves out a run that ended before her intro (PM, 2026-12-25), at most
-    one of set A's ten: both its log and dungeon-clear's record have to say so (before_slabhide). Any other run without
-    that intro is unread."""
+    one of set A's ten: both its log and dungeon-clear's record have to say so (before_slabhide), and fewer kills paid
+    in it than in every clear of the set (fewer_paid). Any other run without that intro is unread."""
     why, early = {}, []
     for p in runs:
         if "intro" in p.bad or p.order_ok() is not None:
             continue
         try:
             p.before_slabhide()
+            p.fewer_paid([other for other in runs if other.cleared()])
             early.append(p)
         except Malformed as e:
             why[id(p)] = str(e)
@@ -1287,4 +1323,4 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
         "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
         "W": _watch(a, stimuli),
     }
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

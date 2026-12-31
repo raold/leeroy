@@ -24,16 +24,19 @@ FIXTURES = MODULES / "mod-dojo" / "tests" / "fixtures"
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
+def strings(source, first):
+    """A native source's strings, and in place of the first part of the names that its Start("tag" writes the names."""
+    tags = re.findall(r'\bStart\("(\w+)"', source)
+    own = re.sub(rf'(\bStart\([^)]*\)\s*{{[^}}]*)"{first}"', r"\1", source) if tags else source
+    return LITERAL.findall(own) + [first + tag for tag in tags if own != source]
+
+
 def names(prefix, judge):
     """Every line name of a dungeon: in a string of the native sources, in a golden line, or a tag of its judge. One
     that a source puts together with Start("tag" is named whole, and any other such name shows as its first part."""
     def told(text):
         return re.findall(rf"(?<![\w-])(?:dojo_)?{prefix}_\w*", text)
-    texts, first = [], f"dojo_{prefix}_"
-    for source in (p.read_text(encoding="utf-8") for p in SOURCES):
-        tags = re.findall(r'\bStart\("(\w+)"', source)
-        for text in LITERAL.findall(source):
-            texts += [first + tag for tag in tags] if text == first and tags else [text]
+    texts = [text for p in SOURCES for text in strings(p.read_text(encoding="utf-8"), f"dojo_{prefix}_")]
     texts += [p.read_text(encoding="utf-8") for p in sorted(FIXTURES.glob(f"{prefix}*_lines.jsonl"))]
     tags = [text for text in LITERAL.findall(Path(judge.__file__).read_text(encoding="utf-8")) if told(text) == [text]]
     return {name for text in texts + tags for name in told(text)}
@@ -796,6 +799,14 @@ class TornTest(EarlyRuns, unittest.TestCase):
                 for line in re.findall(rf'"((?:dojo_)?{prefix}_[^"]*)"', path.read_text(encoding="utf-8")):
                     with self.subTest(golden=line[:60]):
                         self.assertFalse(self.torn(prefix, line))
+
+    def test_a_name_put_together_beside_start_is_seen(self):
+        """Third review of #857, R4: Start("tag" names its own lines alone."""
+        start = 'std::string Start(char const* tag) { return std::string("dojo_tott_") + tag; }\nStart("hurt")\n'
+        for more, bare in (("", False), ('x = std::string("dojo_tott_") + k;', True), ('x = "dojo_tott_" + k;', True)):
+            with self.subTest(more=more):
+                got = strings(start + more, "dojo_tott_")
+                self.assertEqual(("dojo_tott_hurt" in got, "dojo_tott_" in got), (True, bare), got)
 
     def test_no_line_of_the_native_sources_is_forgotten(self):
         """Review of #857, I1: each one is in its judge's table, or stands here with the reason why it can't tell how

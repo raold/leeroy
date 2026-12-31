@@ -461,6 +461,12 @@ MET = {entry: boss for boss, entry in ENTRIES.items()} | {
     56511: "mari", **dict.fromkeys((56915, 59051, 59726), "lorewalker"),
     **dict.fromkeys((56762, 56893), "liu"), 56792: "sha"}
 OWN_LINES = {"lorewalker": "tjs_scroll_back"}
+# The bosses behind each: Mari and Lorewalker die in either order. And the bars that leave a run out of a boss's fight,
+# and whose (g.both_say).
+BEHIND = {"mari": ("liu", "sha"), "lorewalker": ("liu", "sha"), "liu": ("sha",), "sha": ()}
+LEAVES = {**dict.fromkeys(("G4", "G5", "G6", "G7"), BOSSES), "G12": ("lorewalker",),
+          "C1": ("mari", "lorewalker", "sha"), "C2": ("liu",), "C3": ("mari", "lorewalker", "liu"), "C4": ("sha",),
+          "C5": ("mari", "liu"), "C6": ("mari",), "C8": ("sha",)}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 9))
 
 EVENTS = ("engage", "wipe", "done", "beaten", "bounds_end", "breath_retry", "hydro_rearm", "burst_rearm")
@@ -816,6 +822,13 @@ def _lost(p: _Parsed, boss: str) -> bool:
 
 def _lost_note(lost: list[_Parsed], boss: str) -> str:
     return "".join(f"; run {p.number}: {g.TORN if p.torn else f"{boss}'s encounter lines are lost"}" for p in lost)
+
+
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    if "mech" not in p.bad and _lost(p, boss):
+        return g.TORN if p.torn else f"{boss}'s encounter lines are lost"
+    return g.unsaid(p, boss, BEHIND[boss], MET, p.engaged | p.wiped)
 
 
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int, floor=lambda p: True):
@@ -1423,4 +1436,4 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
         "C7": _amounts(a),
         "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
     }
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)
