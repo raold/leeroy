@@ -1298,6 +1298,16 @@ int main()
           "0123: with every clear spot down there, the least bad one on its own floor");
     check(!step([](float, float) { return true; }) && moves == 0 && stays == 1,
           "0123: with nothing on its own floor it stays, and that is said");
+    // A second weak gale 12 yd beyond the first: the walk to the clear spot 10 yd out, at 45 degrees, crosses its edge.
+    Creature* beyond = Spawn(NPC_VP_HOWLING_GALE, 12.0f, 0.0f, 0.0f);
+    beyond->spawnId = VP_GALE_SPAWN_B;
+    instance.values[VP_GALE_SPAWN_B] = VortexPinnacleRules::GALE_WEAK;
+    VortexPinnacleRules::Point const across{3.0f + 7.0711f, 7.0711f, 0.0f};
+    check(step([=](float x, float y) { return std::hypot(x - across.x, y - across.y) > 1.0f; }) && moves == 1 &&
+              SamePoint(movedTo, across) && stays == 0,
+          "0123: the only spot on its own floor lies across the second gale: it goes there");
+    check(!step([](float, float) { return true; }) && moves == 0 && stays == 1,
+          "0123: with that one on a lower floor too it stays");
     lowerFloor = [](float, float) { return false; };
 
     Clear();

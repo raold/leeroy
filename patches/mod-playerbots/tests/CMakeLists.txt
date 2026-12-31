@@ -368,6 +368,14 @@ target_include_directories(no_floor_door_test PRIVATE "${CMAKE_CURRENT_BINARY_DI
 # Patch 0123: a step away keeps to the bot's floor, and a member on a lower floor is said.
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.h" "struct StepAway" StepAwayStruct)
 extract_method("${movement}" "bool MovementAction::KeepsTheFloor(" StepAwayKeeps)
+extract_method("${movement}" "bool MovementAction::MayMoveNow(" StepAwayMay)
+# Its declaration too, for the priority that a step has when its caller names none.
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.h" movement_header)
+string(REGEX MATCH "bool KeepsTheFloor\\([^;]*;" keeps_declared "${movement_header}")
+if(NOT keeps_declared)
+    message(FATAL_ERROR "MovementActions.h must declare KeepsTheFloor")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/StepAwayKeepsDeclared.inc" "${keeps_declared}\n")
 extract_method("${movement}" "bool MovementAction::NoStepLeft(" StepAwayNone)
 extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::NoteLowerFloor()" StepAwayLowerFloor)
 extract_method("${movement}" "bool MovementAction::Move(float angle, float distance" StepAwayMove)

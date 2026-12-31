@@ -1,46 +1,83 @@
-From 59514751eed017182c5b20c3e278730bac963825 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 31 Dec 2026 07:30:14 -0500
+Date: Thu, 31 Dec 2026 12:55:23 -0500
 Subject: [PATCH] fix(Movement): Keep a step away on the bot's own floor
 
-At Ozumat a hunter stepped back from an enemy and off the platform, 7yd down
-to a second floor. No way leads up from there. The core's collision check
-calls such a step valid, for both floors are in the mesh.
+A step away from an enemy or out of a ground effect goes in a straight line,
+and the core cuts it short at the edge of the mesh. Where the mesh reaches a
+little past a ledge or a balcony, the ground at that spot is a floor far below,
+and the step ends down there. If no way leads up again, the bot is out of the
+fight.
 
-- A step away from an enemy or out of a ground effect whose end lies more
-  than 3yd below the bot is taken only if a whole way over the mesh leads
-  there, no longer than twice the straight distance. Otherwise the next angle
-  is tried. With none left the bot stays, and a line says so once a minute
-  (move_no_floor door=step).
-- It is asked in MoveAway, MoveFromGroup, FleePosition, StepOutOfArea and in
-  the steps out of a hazard of Blackrock Caverns, The Stonecore, the Throne of
-  the Tides, the Temple of the Jade Serpent and The Vortex Pinnacle. Walks to
-  a place, follow, chase, travel and formations are as before, and so is a bot
-  in flight, in water, in a vehicle, on a lift or on a map without a mesh.
+- Such a step whose end lies more than 3yd below the bot is taken only if a
+  whole way over the mesh leads there, no longer than twice the straight
+  distance. Otherwise the next angle is tried. With none left the bot stays,
+  and a line says so once a minute (move_no_floor door=step). A bot that
+  MoveTo sends nowhere now, because it is on its way or can't move, isn't
+  asked, and neither is a spot whose height wasn't found.
+- It is asked in MoveAway, MoveFromGroup, FleePosition (disperse uses it too),
+  StepOutOfArea and in the steps out of a hazard of Blackrock Caverns, The
+  Stonecore, the Throne of the Tides with Magma Splash, the Temple of the Jade
+  Serpent and The Vortex Pinnacle. Walks to a place, follow, chase and travel
+  are as before, and so is a bot in flight, in water, in a vehicle, on a lift
+  or on a map without a mesh.
 - A member of a dungeon group who is on a lower floor than the leader without
-  a way up is logged once a minute (move_lower_floor).
+  a way up is logged once a minute (move_lower_floor), with the spot it was
+  last sent to and how long ago.
 ---
- src/Ai/Base/Actions/MovementActions.cpp       | 83 +++++++++++++++----
- src/Ai/Base/Actions/MovementActions.h         | 20 ++++-
+ src/Ai/Base/Actions/MovementActions.cpp       | 94 +++++++++++++++----
+ src/Ai/Base/Actions/MovementActions.h         | 25 ++++-
  src/Ai/Base/Value/LastMovementValue.h         |  1 +
  src/Ai/Dungeon/BRC/BRCActions.cpp             | 22 +++--
  src/Ai/Dungeon/BRC/BRCActions.h               |  5 +-
- src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 36 +++++---
+ src/Ai/Dungeon/STONECORE/STONECOREActions.cpp | 36 ++++---
  src/Ai/Dungeon/STONECORE/STONECOREActions.h   |  2 +-
  src/Ai/Dungeon/TJS/TJSActions.cpp             |  5 +-
- src/Ai/Dungeon/TOTT/TOTTActions.cpp           | 10 ++-
+ src/Ai/Dungeon/TOTT/TOTTActions.cpp           | 10 +-
  src/Ai/Dungeon/TOTT/TOTTActions.h             |  5 +-
- .../VORTEXPINNACLE/VORTEXPINNACLEActions.cpp  | 36 +++++---
+ .../VORTEXPINNACLE/VORTEXPINNACLEActions.cpp  | 36 ++++---
  .../VORTEXPINNACLE/VORTEXPINNACLEActions.h    |  4 +-
- src/Bot/PlayerbotAI.cpp                       | 39 +++++++++
+ src/Bot/PlayerbotAI.cpp                       | 39 ++++++++
  src/Bot/PlayerbotAI.h                         |  3 +
- 14 files changed, 208 insertions(+), 63 deletions(-)
+ 14 files changed, 219 insertions(+), 68 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efad03cdde1 100644
+index 2999c10a..5e76731f 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -1546,6 +1546,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+@@ -197,7 +197,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+     }
+ 
+     UpdateMovementState();
+-    if (!IsMovingAllowed())
++    if (!MayMoveNow(priority))
+     {
+         return false;
+     }
+@@ -205,10 +205,6 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+     {
+         return false;
+     }
+-    if (IsWaitingForLastMove(priority))
+-    {
+-        return false;
+-    }
+     if (GoesThroughFloor(x, y, z))
+     {
+         return false;
+@@ -948,6 +944,11 @@ bool MovementAction::IsMovingAllowed()
+     return botAI->CanMove();
+ }
+ 
++bool MovementAction::MayMoveNow(MovementPriority priority)
++{
++    return IsMovingAllowed() && !IsWaitingForLastMove(priority);
++}
++
+ bool MovementAction::Follow(Unit* target, float distance) { return Follow(target, distance, GetFollowAngle()); }
+ 
+ void MovementAction::UpdateMovementState()
+@@ -1546,6 +1547,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
      {
          return false;
      }
@@ -48,7 +85,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
      float init_angle = target->GetAngle(bot);
      for (float delta = 0; delta <= M_PI / 2; delta += M_PI / 8)
      {
-@@ -1563,7 +1564,9 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+@@ -1563,7 +1565,9 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
              dz = bot->GetPositionZ();
              exact = false;
          }
@@ -59,7 +96,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
                     backwards))
          {
              return true;
-@@ -1586,13 +1589,15 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+@@ -1586,13 +1590,15 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
              dz = bot->GetPositionZ();
              exact = false;
          }
@@ -77,7 +114,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  }
  
  // just calculates average position of group and runs away from that position
-@@ -1625,13 +1630,13 @@ bool MovementAction::MoveFromGroup(float distance)
+@@ -1625,13 +1631,13 @@ bool MovementAction::MoveFromGroup(float distance)
              y /= count;
              // x and y are now average position of the group members
              float angle = bot->GetAngle(x, y) + M_PI;
@@ -93,7 +130,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  {
      float x = bot->GetPositionX() + cos(angle) * distance;
      float y = bot->GetPositionY() + sin(angle) * distance;
-@@ -1644,6 +1649,10 @@ bool MovementAction::Move(float angle, float distance)
+@@ -1644,6 +1650,10 @@ bool MovementAction::Move(float angle, float distance)
                                                          bot->GetPositionZ(), x, y, z, false))
          return false;
  
@@ -104,7 +141,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
      return MoveTo(bot->GetMapId(), x, y, z);
  }
  
-@@ -1886,6 +1895,50 @@ bool MovementAction::GoesThroughFloor(float x, float y, float z)
+@@ -1886,6 +1896,50 @@ bool MovementAction::GoesThroughFloor(float x, float y, float z)
      return true;
  }
  
@@ -112,7 +149,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
 +// there. More than 3yd down it needs a whole way over the mesh from where the bot stands, no longer than twice the
 +// straight distance: stairs and ramps have one. A bot without a mesh under it, on a lift or on a map that has none, is
 +// not asked.
-+bool MovementAction::KeepsTheFloor(float x, float y, float z, StepAway& step)
++bool MovementAction::KeepsTheFloor(float x, float y, float z, StepAway& step, MovementPriority priority)
 +{
 +    float const mostBelow = 3.0f;
 +    float const mostDetour = 2.0f;
@@ -155,7 +192,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  // A move refused for want of a floor, once a minute for a bot and a door. `saidMs` is the door's own clock.
  void MovementAction::SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground)
  {
-@@ -2300,7 +2353,7 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
+@@ -2300,7 +2354,7 @@ bool AvoidAoeAction::AvoidUnitWithDamageAura()
      return false;
  }
  
@@ -164,7 +201,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  {
      Unit* currentTarget = AI_VALUE(Unit*, "current target");
      std::vector<CheckAngle> possibleAngles;
-@@ -2354,7 +2407,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
+@@ -2354,7 +2408,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
          {
              continue;
          }
@@ -173,7 +210,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
          {
              farestDis = pos.GetExactDist(fleePos);
              bestPos = fleePos;
-@@ -2367,7 +2420,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
+@@ -2367,7 +2421,7 @@ Position MovementAction::BestPositionForMeleeToFlee(Position pos, float radius)
      return Position();
  }
  
@@ -182,7 +219,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  {
      Unit* currentTarget = AI_VALUE(Unit*, "current target");
      std::vector<CheckAngle> possibleAngles;
-@@ -2422,7 +2475,7 @@ Position MovementAction::BestPositionForRangedToFlee(Position pos, float radius)
+@@ -2422,7 +2476,7 @@ Position MovementAction::BestPositionForRangedToFlee(Position pos, float radius)
              continue;
          }
  
@@ -191,7 +228,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
          {
              farestDis = pos.GetExactDist(fleePos);
              bestPos = fleePos;
-@@ -2442,14 +2495,15 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
+@@ -2442,14 +2496,15 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
      if (!infoList.empty() && infoList.back().timestamp + minInterval > getMSTime())
          return false;
  
@@ -209,7 +246,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
      }
      if (bestPos != Position())
      {
-@@ -2460,7 +2514,7 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
+@@ -2460,7 +2515,7 @@ bool MovementAction::FleePosition(Position pos, float radius, uint32 minInterval
              return true;
          }
      }
@@ -218,7 +255,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  }
  
  bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::vector<Position> const& otherAreas,
-@@ -2513,6 +2567,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
+@@ -2513,6 +2568,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
          return true;
      };
  
@@ -226,7 +263,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
      for (float offset : AREA_EXIT_ANGLES)
      {
          float x = centre.GetPositionX() + std::cos(base + offset) * exitDistance;
-@@ -2531,7 +2586,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
+@@ -2531,7 +2587,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
  
          // A wall can cut the spot short, so check it again where it ended up.
          spot.Relocate(x, y, z);
@@ -235,7 +272,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
              continue;
  
          if (MoveTo(bot->GetMapId(), x, y, z, false, false, true, false, MovementPriority::MOVEMENT_COMBAT))
-@@ -2540,7 +2595,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
+@@ -2540,7 +2596,7 @@ bool MovementAction::StepOutOfArea(Position const& centre, float radius, std::ve
              return true;
          }
      }
@@ -245,7 +282,7 @@ index 2999c10a95126f9160b9a7b0f5f62573d9e3705e..cf2ea7435dee452a71787ec407a70efa
  
  void MovementAction::RecordFlee(Position const& pos, float radius, float angle)
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index bdf1496d5629b98101f43e69a566dcb23f0d006b..29bde6b6d1582214226aba376a36c38a3cc055cc 100644
+index bdf1496d..c5809809 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
 @@ -24,6 +24,15 @@ struct Position;
@@ -264,7 +301,15 @@ index bdf1496d5629b98101f43e69a566dcb23f0d006b..29bde6b6d1582214226aba376a36c38a
  class MovementAction : public Action
  {
  public:
-@@ -59,15 +68,16 @@ protected:
+@@ -54,20 +63,24 @@ protected:
+     bool IsDuplicateMove(float x, float y, float z);
+     bool IsWaitingForLastMove(MovementPriority priority);
+     bool IsMovingAllowed();
++    // What MoveTo asks before it looks at the spot: the bot can move, and no earlier order that this one doesn't
++    // outrank is still under way.
++    bool MayMoveNow(MovementPriority priority);
+     bool Flee(Unit* target);
+     void ClearIdleState();
      void UpdateMovementState();
      bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
      bool MoveFromGroup(float distance);
@@ -284,19 +329,21 @@ index bdf1496d5629b98101f43e69a566dcb23f0d006b..29bde6b6d1582214226aba376a36c38a
      bool FleePosition(Position pos, float radius, uint32 minInterval = 1000);
      bool StepOutOfArea(Position const& centre, float radius, std::vector<Position> const& otherAreas = {},
                         uint32 minInterval = 1000);
-@@ -76,6 +86,10 @@ protected:
+@@ -76,6 +89,12 @@ protected:
      // The mark of an action that goes where the bot's leader stands: down to them too, onto a lift without the mesh.
      virtual bool FollowsLeaderDown() const { return false; }
      bool GoesThroughFloor(float x, float y, float z);
 +    // For a step away from an enemy or out of a ground effect, asked for each angle. What it refuses is kept in `step`.
-+    bool KeepsTheFloor(float x, float y, float z, StepAway& step);
++    // `priority` is that of the step's MoveTo.
++    bool KeepsTheFloor(float x, float y, float z, StepAway& step,
++                       MovementPriority priority = MovementPriority::MOVEMENT_COMBAT);
 +    // The end of such a try when nothing moved the bot: it says so if a floor was the reason. Always false.
 +    bool NoStepLeft(StepAway const& step);
  
  protected:
      struct CheckAngle
 diff --git a/src/Ai/Base/Value/LastMovementValue.h b/src/Ai/Base/Value/LastMovementValue.h
-index 371836b195788f2fa77d73efd0aaaf855b58ae85..2eb483ac21f68ddcc79f637e9634379544526375 100644
+index 371836b1..2eb483ac 100644
 --- a/src/Ai/Base/Value/LastMovementValue.h
 +++ b/src/Ai/Base/Value/LastMovementValue.h
 @@ -73,6 +73,7 @@ public:
@@ -308,7 +355,7 @@ index 371836b195788f2fa77d73efd0aaaf855b58ae85..2eb483ac21f68ddcc79f637e96343795
  
  class LastMovementValue : public ManualSetValue<LastMovement&>
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 02590cc7cf8bed1cccb007bc8436e69eebe2330f..7b2f93cfd903150aaa19674d0a7fbefbb5cb892a 100644
+index 02590cc7..7b2f93cf 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
 @@ -52,30 +52,31 @@ bool NearAHealer(Player* bot, float x, float y)
@@ -375,7 +422,7 @@ index 02590cc7cf8bed1cccb007bc8436e69eebe2330f..7b2f93cfd903150aaa19674d0a7fbefb
  
  bool BrcBeautySpreadAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.h b/src/Ai/Dungeon/BRC/BRCActions.h
-index 5d6c4b94b4e350ecff2aabece3608619940f476a..d150698f959472bb877b08a5a227fc2ead8b3c50 100644
+index 5d6c4b94..d150698f 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.h
 +++ b/src/Ai/Dungeon/BRC/BRCActions.h
 @@ -17,9 +17,10 @@ public:
@@ -392,7 +439,7 @@ index 5d6c4b94b4e350ecff2aabece3608619940f476a..d150698f959472bb877b08a5a227fc2e
  
  class BrcAttackChainsOfWoeAction : public AttackAction
 diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
-index 9e016a9168d8e70f45d19191e846fedba52f8156..62eb7589a4cd98cc4e230ae102f5abc525622c4b 100644
+index 9e016a91..62eb7589 100644
 --- a/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
 +++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.cpp
 @@ -53,6 +53,7 @@ bool ScLeaveHazardAction::Execute(Event /*event*/)
@@ -463,7 +510,7 @@ index 9e016a9168d8e70f45d19191e846fedba52f8156..62eb7589a4cd98cc4e230ae102f5abc5
          _loggedHazards.clear();
      uint64 const key = ScHazardKey(hazards, from.hazard);
 diff --git a/src/Ai/Dungeon/STONECORE/STONECOREActions.h b/src/Ai/Dungeon/STONECORE/STONECOREActions.h
-index 7fa06ea35c7df56b4a01d3720db46154bd8c9424..83da19ce892e7feb73936c1e691dbba4c3b09af4 100644
+index 7fa06ea3..83da19ce 100644
 --- a/src/Ai/Dungeon/STONECORE/STONECOREActions.h
 +++ b/src/Ai/Dungeon/STONECORE/STONECOREActions.h
 @@ -38,7 +38,7 @@ public:
@@ -476,7 +523,7 @@ index 7fa06ea35c7df56b4a01d3720db46154bd8c9424..83da19ce892e7feb73936c1e691dbba4
      std::unordered_set<uint64> _loggedHazards;
  };
 diff --git a/src/Ai/Dungeon/TJS/TJSActions.cpp b/src/Ai/Dungeon/TJS/TJSActions.cpp
-index 53d57f6aebc4b089fa26e5e3a33423255573b668..315f6d0ed3d8f53e7655136b7c782f1d3629f31b 100644
+index 53d57f6a..315f6d0e 100644
 --- a/src/Ai/Dungeon/TJS/TJSActions.cpp
 +++ b/src/Ai/Dungeon/TJS/TJSActions.cpp
 @@ -43,17 +43,18 @@ bool TjsLeaveHazardAction::Execute(Event /*event*/)
@@ -501,7 +548,7 @@ index 53d57f6aebc4b089fa26e5e3a33423255573b668..315f6d0ed3d8f53e7655136b7c782f1d
  
  // Hemmed in on every side (PM, 2026-12-22): among the ends of the walks toward the ring spots, the one farthest from
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.cpp b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
-index 105889c35a3aa4713f4005797c20298ed423cc13..aed0f230e95ff8e2046c04c49d803e7255e71757 100644
+index 105889c3..aed0f230 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 +++ b/src/Ai/Dungeon/TOTT/TOTTActions.cpp
 @@ -24,13 +24,14 @@ float const RANGED_MAX = 20.0f;
@@ -537,7 +584,7 @@ index 105889c35a3aa4713f4005797c20298ed423cc13..aed0f230e95ff8e2046c04c49d803e72
  
  bool TottLeaveMagmaSplashAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/TOTT/TOTTActions.h b/src/Ai/Dungeon/TOTT/TOTTActions.h
-index c271e2259f96781de836f485a691d0dcc6216ddb..a195e445dcadf1816b0a61fdc5aa004367b4f2e9 100644
+index c271e225..a195e445 100644
 --- a/src/Ai/Dungeon/TOTT/TOTTActions.h
 +++ b/src/Ai/Dungeon/TOTT/TOTTActions.h
 @@ -21,8 +21,9 @@ public:
@@ -553,7 +600,7 @@ index c271e2259f96781de836f485a691d0dcc6216ddb..a195e445dcadf1816b0a61fdc5aa0043
      bool MovePathed(Position const& to);
  };
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
-index 118fdbf304fcb4cbfb5d1b9c97fc12dc4e34eff5..ed4c65e01a33143a9cd4704faa93cf95fce1b289 100644
+index 118fdbf3..ed4c65e0 100644
 --- a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.cpp
 @@ -57,6 +57,7 @@ bool VpLeaveHazardAction::Execute(Event /*event*/)
@@ -624,7 +671,7 @@ index 118fdbf304fcb4cbfb5d1b9c97fc12dc4e34eff5..ed4c65e01a33143a9cd4704faa93cf95
          _loggedHazards.clear();
      uint64 const key = VpHazardKey(hazards, from.hazard);
 diff --git a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
-index b25123357d485b2792db980f2e635fe7c07bf0cc..05158a4c81f061e2f9aa4b232847f2d6cb094454 100644
+index b2512335..05158a4c 100644
 --- a/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
 +++ b/src/Ai/Dungeon/VORTEXPINNACLE/VORTEXPINNACLEActions.h
 @@ -39,8 +39,8 @@ public:
@@ -639,7 +686,7 @@ index b25123357d485b2792db980f2e635fe7c07bf0cc..05158a4c81f061e2f9aa4b232847f2d6
      std::unordered_set<uint64> _loggedHazards;
  };
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index a00a0876a5f9b5aad71e2e1aadff82ad61bc54cc..b536145504747e47f5e8fa4e95dbf01a85213be8 100644
+index a00a0876..b5361455 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -32,6 +32,7 @@
@@ -703,7 +750,7 @@ index a00a0876a5f9b5aad71e2e1aadff82ad61bc54cc..b536145504747e47f5e8fa4e95dbf01a
  {
      std::ostringstream out;
 diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
-index c7ecc6d9f894367307ff1e480d2694cc7d4d027b..c2a38ea027ab06426e464ccf58749e7a3c6bccfd 100644
+index c7ecc6d9..c2a38ea0 100644
 --- a/src/Bot/PlayerbotAI.h
 +++ b/src/Bot/PlayerbotAI.h
 @@ -435,6 +435,7 @@ public:

@@ -184,6 +184,13 @@ Creature* TottSplashingErunak(Player*) { return splashing; }
 struct Event
 {
 };
+// Patch 0123: the spots that lie on a floor below the bot's, and the tries that ended with such a spot and no step.
+struct StepAway
+{
+    bool refused = false;
+};
+bool (*lowerFloor)(Position const&) = [](Position const&) { return false; };
+int stays = 0;
 // The Magma Splash step, with the spots it walks to.
 class TottLeaveMagmaSplashAction
 {
@@ -193,10 +200,20 @@ public:
     std::vector<Position> walked;
 
 private:
-    bool MoveToSpot(Position const& to)
+    bool MoveToSpot(Position const& to, StepAway* away = nullptr)
     {
+        if (away && lowerFloor(to))
+        {
+            away->refused = true;
+            return false;
+        }
         walked.push_back(to);
         return true;
+    }
+    bool NoStepLeft(StepAway const& away)
+    {
+        stays += away.refused ? 1 : 0;
+        return false;
     }
     Player* bot;
 };
@@ -362,6 +379,20 @@ int main()
     Spawn(NPC_TOTT_WORLD_TRIGGER, Position(-9.0f, 3.0f, 50.0f), erunak);
     TottLeaveMagmaSplashAction hemmedIn(&splashed);
     check(!hemmedIn.Execute(Event()) && hemmedIn.walked.empty(), "M8/R4: every spot behind him held: it stays");
+    // Patch 0123: the ground round his room lies 3 to 8 yd lower. A spot down there is passed over for the next one.
+    world.clear();
+    erunak = Spawn(NPC_ERUNAK_STONESPEAKER, Position(0.0f, 0.0f, 50.0f));
+    splashing = erunak;
+    lowerFloor = [](Position const& to) { return std::fabs(to.y) < 1.0f; };
+    TottLeaveMagmaSplashAction atTheEdge(&splashed);
+    check(atTheEdge.Execute(Event()) && atTheEdge.walked.size() == 1 && std::fabs(atTheEdge.walked[0].y) > 1.0f &&
+              atTheEdge.walked[0].x < 0.0f && stays == 0,
+          "0123: straight behind him lies lower: it takes the next spot behind him");
+    lowerFloor = [](Position const&) { return true; };
+    TottLeaveMagmaSplashAction overThePit(&splashed);
+    check(!overThePit.Execute(Event()) && overThePit.walked.empty() && stays == 1,
+          "0123: with every spot behind him lower it stays in it, and that is said");
+    lowerFloor = [](Position const&) { return false; };
     splashing = nullptr;
 
     // M2/R4: Magma Splash counts the target's size, so its reach is the spell's radius, the bot's size and half a yard.

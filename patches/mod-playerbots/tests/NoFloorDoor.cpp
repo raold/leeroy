@@ -348,7 +348,8 @@ public:
 protected:
     virtual bool FollowsLeaderDown() const { return false; }
     bool GoesThroughFloor(float x, float y, float z);
-    bool KeepsTheFloor(float x, float y, float z, StepAway& step);
+#include "StepAwayKeepsDeclared.inc"
+    bool MayMoveNow(MovementPriority priority);
     bool NoStepLeft(StepAway const& step);
     PlayerbotAI* botAI;
     Player* bot;
@@ -416,6 +417,7 @@ public:
 #include "NoFloorDoorSearch.inc"
 #include "NoFloorDoorSay.inc"
 #include "NoFloorDoorThrough.inc"
+#include "StepAwayMay.inc"
 #include "StepAwayKeeps.inc"
 #include "StepAwayNone.inc"
 #include "NoFloorDoorMoveTo.inc"

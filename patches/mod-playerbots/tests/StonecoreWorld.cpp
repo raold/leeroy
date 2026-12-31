@@ -956,6 +956,18 @@ int main()
           "0123: with every clear spot down there, the least bad one on its own floor");
     check(!step([](float, float) { return true; }) && moves == 0 && stays == 1,
           "0123: with nothing on its own floor it stays, and that is said");
+    // N4's small wells round it again, so that every walk crosses one: the nearest clear spot is asked as well.
+    running.insert(DATA_SC_AZIL);
+    for (int turn = 0; turn < 8; ++turn)
+        Spawn(NPC_AZIL_GRAVITY_WELL, std::cos(turn * 0.7854f) * 2.0f, std::sin(turn * 0.7854f) * 2.0f, 0.0f)->scale =
+            0.03f;
+    check(step([](float, float) { return false; }) && moves == 1 && same(movedTo.x, 7.0f) && same(movedTo.y, 0.0f),
+          "0123: on one floor, the nearest clear spot across a well");
+    check(step([](float x, float y) { return std::hypot(x - 7.0f, y) < 1.0f; }) && moves == 1 &&
+              std::hypot(movedTo.x - 7.0f, movedTo.y) > 1.0f && stays == 0,
+          "0123: with that one on a lower floor, another");
+    check(!step([](float, float) { return true; }) && moves == 0 && stays == 1,
+          "0123: with all of them down there it crosses no well to get there, and stays");
     lowerFloor = [](float, float) { return false; };
     bot.tank = false;
     Clear();

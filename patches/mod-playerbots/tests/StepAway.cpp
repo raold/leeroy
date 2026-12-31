@@ -3,8 +3,10 @@
 // Caverns and the Throne of the Tides and the look for a member on a lower floor come from the applied module. The bot,
 // the map with its floors and its mesh, the core's path generator, MoveTo and the clock are game boundaries.
 //
-// 2026-12-31, Ozumat, seed 61: a hunter stepped back from an enemy off the platform, 7yd down to a second floor that no
-// way leads up from, and shot at nobody for the rest of the fight.
+// 2026-12-31, Ozumat, seed 61: a hunter came down from the platform to a second floor 7yd below, which no way leads up
+// from, and shot at nobody for the rest of the fight. It ran there, to an enemy still falling from high above; no step
+// away took it down, and this rule would not have stopped it. A step away does come down like that where the mesh
+// reaches a little past the edge of a floor: at ledges in Sunwell, Icecrown, the Black Temple and Ulduar.
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -35,6 +37,7 @@ void check(bool pass, char const* what)
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+#define INVALID_HEIGHT -100000.0f
 constexpr uint32 IN_MILLISECONDS = 1000;
 constexpr uint32 MAP_ID = 643;
 constexpr float UPPER = 230.0f;
@@ -54,7 +57,8 @@ enum PathType
 enum class MovementPriority
 {
     MOVEMENT_NORMAL,
-    MOVEMENT_COMBAT
+    MOVEMENT_COMBAT,
+    MOVEMENT_FORCED
 };
 namespace G3D
 {
@@ -95,8 +99,8 @@ struct Position
     bool operator!=(Position const& other) const { return x != other.x || y != other.y || z != other.z; }
 };
 
-// The room: the floor at each place, the places that the core's collision check calls invalid, and what the mesh knows
-// of the way between two places.
+// The room: the floor at each place, the places that the core's collision check calls invalid, where its ray stops at
+// the edge of the mesh, and what the mesh knows of the way between two places.
 struct Way
 {
     int type;
@@ -105,6 +109,7 @@ struct Way
 };
 std::function<float(float, float)> ground;
 std::function<bool(float, float)> invalid;
+std::function<void(float&, float&)> ray;
 std::function<Way(Position const&, Position const&)> wayTo;
 bool meshUnderBot = true;
 int waysAsked = 0;
@@ -121,6 +126,7 @@ struct Map : MeshedMap
     {
         if (invalid(x, y))
             return false;
+        ray(x, y);
         z = ground(x, y);
         return true;
     }
@@ -229,9 +235,35 @@ struct FleeInfo
 };
 struct LastMovement
 {
+    float lastMoveToX = 0.0f;
+    float lastMoveToY = 0.0f;
+    float lastMoveToZ = 0.0f;
+    uint32 msTime = 0;
     uint32 noFloorStepSaidMs = 0;
 };
 LastMovement lastMovement;
+struct AiObjectContext
+{
+    struct Value
+    {
+        LastMovement& Get() { return lastMovement; }
+    };
+    template <class T>
+    Value* GetValue(std::string const& name)
+    {
+        check(name == "last movement", "a value the test doesn't know");
+        return &value;
+    }
+    Value value;
+};
+// Why MoveTo sends the bot nowhere, whatever the spot: it can't move, or an earlier order is still under way.
+struct Busy
+{
+    bool held = false;
+    bool earlier = false;
+    MovementPriority priority = MovementPriority::MOVEMENT_NORMAL;  // the earlier order's
+};
+Busy busy;
 std::list<FleeInfo> fled;
 Unit* currentTarget = nullptr;
 template <class T>
@@ -282,10 +314,12 @@ struct Event
 class PlayerbotAI
 {
 public:
-    explicit PlayerbotAI(Player* owner) : bot(owner) {}
+    explicit PlayerbotAI(Player* owner) : aiObjectContext(&values), bot(owner) {}
     static bool IsMelee(Player const* player) { return player->melee; }
     static bool IsTank(Player const* player) { return player->tank; }
     void NoteLowerFloor();
+    AiObjectContext values;
+    AiObjectContext* aiObjectContext;
 
 private:
     Player* bot;
@@ -324,8 +358,10 @@ protected:
         bool strict;
     };
     bool MoveTo(uint32, float x, float y, float z, bool = false, bool = false, bool = false, bool exact = false,
-                MovementPriority = MovementPriority::MOVEMENT_NORMAL, bool = false, bool = false)
+                MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool = false, bool = false)
     {
+        if (!MayMoveNow(priority))
+            return false;
         steps.push_back({ x, y, z, exact });
         return true;
     }
@@ -333,7 +369,10 @@ protected:
     Position BestPositionForRangedToFlee(Position pos, float radius, StepAway& step);
     void RecordFlee(Position const& pos, float radius, float angle);
     bool CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList);
-    bool KeepsTheFloor(float x, float y, float z, StepAway& step);
+#include "StepAwayKeepsDeclared.inc"
+    bool MayMoveNow(MovementPriority priority);
+    bool IsMovingAllowed() { return !busy.held; }
+    bool IsWaitingForLastMove(MovementPriority priority) { return busy.earlier && priority <= busy.priority; }
     bool NoStepLeft(StepAway const& step);
     void SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground);
 
@@ -398,6 +437,7 @@ public:
 #include "StepAwayPrune.inc"
 #include "StepAwayRecord.inc"
 #include "StepAwayLast.inc"
+#include "StepAwayMay.inc"
 #include "StepAwayKeeps.inc"
 #include "StepAwayNone.inc"
 #include "StepAwayMove.inc"
@@ -431,6 +471,7 @@ struct Scene
         meshUnderBot = true;
         ground = [](float, float) { return UPPER; };
         invalid = [](float, float) { return false; };
+        ray = [](float&, float&) {};
         // The two floors of Ozumat's platform: each has the mesh, and nothing leads from one to the other.
         wayTo = [](Position const& from, Position const& to)
         {
@@ -442,6 +483,7 @@ struct Scene
         waysAsked = 0;
         now = 100000;
         lastMovement = LastMovement();
+        busy = Busy();
         fled.clear();
         said.clear();
         steps.clear();
@@ -454,6 +496,20 @@ struct Scene
         enemy.x = 3.0f;
         enemy.z = UPPER;
         currentTarget = &enemy;
+    }
+};
+// A bot in a group whose other member stands 3yd east of it.
+struct Pair : Scene
+{
+    Player friendly;
+    GroupReference second{ &friendly, nullptr };
+    GroupReference first{ &bot, &second };
+    Group group{ &first, { 11 } };
+    Pair()
+    {
+        friendly.x = 3.0f;
+        friendly.map = &map;
+        bot.group = &group;
     }
 };
 void AllLower()
@@ -492,6 +548,34 @@ void WithEveryAngleLowerTheBotStaysAndSaysSo()
     check(!flee.MoveAway(&s.enemy) && steps.empty() && said.size() == 2, "and again after it");
 }
 
+// The core's ray along the mesh stops at its edge, so a step over the edge only gets shorter. It comes down where the
+// mesh reaches a little past the floor: the ground at the edge of the mesh is then the one below.
+void TheRayStopsAtTheEdgeOfTheMesh()
+{
+    auto const edge = [](float& x, float& y)
+    {
+        if (x >= -2.0f)
+            return;
+        y *= -2.0f / x;
+        x = -2.0f;
+    };
+    Scene s;
+    ray = edge;
+    ground = [](float x, float) { return x < -2.05f ? LOWER : UPPER; };
+    MovementAction flee(&s.bot);
+    check(flee.MoveAway(&s.enemy) && steps.size() == 1, "one step");
+    check(std::fabs(steps[0].x + 2.0f) < 0.01f && std::fabs(steps[0].y) < 0.01f && steps[0].z == UPPER,
+          "straight away, as far as the floor goes");
+    check(waysAsked == 0 && said.empty(), "without a question");
+    Scene t;
+    ray = edge;
+    ground = [](float x, float) { return x < -1.95f ? LOWER : UPPER; };
+    MovementAction other(&t.bot);
+    check(other.MoveAway(&t.enemy) && steps.size() == 1, "one step here too");
+    check(steps[0].x > -1.95f && std::fabs(steps[0].y) > 4.0f && steps[0].z == UPPER, "along the edge, not down");
+    check(said.empty(), "and nothing to say");
+}
+
 // 4yd down: a ramp has a whole way there, of about the step's own length.
 void AStepDownNeedsAWholeWayOfAtMostTwiceItsLength()
 {
@@ -521,6 +605,34 @@ void AStepDownNeedsAWholeWayOfAtMostTwiceItsLength()
         };
         MovementAction flee(&s.bot);
         check(flee.MoveAway(&s.enemy) == at.goes && steps.empty() != at.goes, at.what);
+    }
+}
+
+void MoreThanThreeYardsDownIsAnotherFloor()
+{
+    Scene s;
+    ground = [](float, float) { return UPPER - 3.1f; };
+    MovementAction flee(&s.bot);
+    check(!flee.MoveAway(&s.enemy) && steps.empty() && said.size() == 1, "3.1yd down without a way: it stays");
+    Scene t;
+    ground = [](float, float) { return UPPER - 2.9f; };
+    MovementAction other(&t.bot);
+    check(other.MoveAway(&t.enemy) && steps.size() == 1 && waysAsked == 0, "2.9yd down it goes");
+}
+
+// The map knows no ground there, or it lies higher than the map looks. That is no lower floor, and MoveTo, which looks
+// 8yd up too, decides as it always did.
+void AHeightThatWasNotFoundIsNoLowerFloor()
+{
+    for (float missing : { INVALID_HEIGHT, -200000.0f })
+    {
+        Scene s;
+        invalid = [](float, float) { return true; };
+        ground = [=](float, float) { return missing; };
+        MovementAction flee(&s.bot);
+        check(flee.MoveAway(&s.enemy) && steps.size() == 1, "the step goes to MoveTo");
+        check(!steps[0].exact && steps[0].z == UPPER, "at the bot's own height, to be searched");
+        check(waysAsked == 0 && said.empty(), "without a question");
     }
 }
 
@@ -602,14 +714,7 @@ void ASpotWithoutACheckIsJudgedByItsGround()
 // One angle only: a member who would spread over the edge stays, and the line names who asked for it.
 void AStepAwayFromTheGroupKeepsTheFloor()
 {
-    Scene s;
-    Player friendly;
-    friendly.x = 3.0f;
-    friendly.map = &s.map;
-    GroupReference second{ &friendly, nullptr };
-    GroupReference first{ &s.bot, &second };
-    Group group{ &first, s.bot.guid };
-    s.bot.group = &group;
+    Pair s;
     MovementAction spread(&s.bot, "spread");
     check(spread.MoveFromGroup(8.0f) && steps.size() == 1 && std::fabs(steps[0].x + 5.0f) < 0.01f, "on the level");
     steps.clear();
@@ -685,7 +790,7 @@ void NobodyJumpsOutOfAGroundEffect()
     TottLeaveHazardAction leave(&s.bot, "tott leave hazard");
     for (int turn = 0; turn < 3; ++turn)
     {
-        check(!leave.Execute(Event()) && steps.empty(), "two spots beside it and nine angles: it stays in it");
+        check(!leave.Execute(Event()) && steps.empty(), "two spots beside it and seven angles: it stays in it");
         now += IN_MILLISECONDS;
     }
     check(said.size() == 1 && SaidStep(0, "tott leave hazard"), "one line for all of it");
@@ -728,6 +833,90 @@ void BlackrockTakesTheNextBearing()
     check(said.size() == 1 && SaidStep(0, "brc karsh lava"), "and says so");
 }
 
+// MoveTo sends a bot nowhere that is stunned or still on its way, whatever the spot. It doesn't stay for the floor
+// then, so it says nothing: a bot on its good way out would otherwise report "no step left" until it arrives.
+void ABotThatMoveToSendsNowhereSaysNothing()
+{
+    auto const silent = [](Busy const& state, char const* what)
+    {
+        auto const quiet = [&](bool went)
+        { check(!went && steps.empty() && fled.empty() && said.empty() && waysAsked == 0 && tilesAsked == 0, what); };
+        Position const fire(0.5f, 0.0f, UPPER);
+        Creature hazard;
+        hazard.x = 1.0f;
+        hazard.z = UPPER;
+        {
+            Scene s;
+            busy = state;
+            ground = [](float x, float y) { return x < -2.0f && std::fabs(y) < 1.0f ? LOWER : UPPER; };
+            quiet(MovementAction(&s.bot).MoveAway(&s.enemy));
+        }
+        {
+            Scene s;
+            busy = state;
+            AllLower();
+            quiet(MovementAction(&s.bot).MoveAway(&s.enemy));
+        }
+        {
+            Scene s;
+            busy = state;
+            AllLower();
+            quiet(MovementAction(&s.bot).FleePosition(fire, 8.0f));
+        }
+        {
+            Scene s;
+            busy = state;
+            AllLower();
+            quiet(MovementAction(&s.bot).StepOutOfArea(fire, 8.0f));
+        }
+        {
+            Pair s;
+            busy = state;
+            AllLower();
+            quiet(MovementAction(&s.bot).MoveFromGroup(8.0f));
+        }
+        {
+            Scene s;
+            busy = state;
+            AllLower();
+            quiet(BrcKarshLavaAction(&s.bot).Execute(Event()));
+        }
+        {
+            Scene s;
+            busy = state;
+            AllLower();
+            standsIn = &hazard;
+            besideHazards = { { -5.0f, 0.0f, UPPER }, { 0.0f, 5.0f, UPPER } };
+            quiet(TottLeaveHazardAction(&s.bot).Execute(Event()));
+        }
+    };
+    silent({ true, false, MovementPriority::MOVEMENT_NORMAL }, "a stunned bot");
+    silent({ false, true, MovementPriority::MOVEMENT_COMBAT }, "a bot on its way out");
+    silent({ false, true, MovementPriority::MOVEMENT_FORCED }, "a bot on a way that nothing outranks");
+}
+
+// A step of the fight takes a bot off an ordinary walk, so there it is asked and said. A spread is an ordinary move
+// itself and waits for the walk.
+void TheQuestionHasThePriorityOfItsStep()
+{
+    Busy const walking{ false, true, MovementPriority::MOVEMENT_NORMAL };
+    Scene s;
+    busy = walking;
+    AllLower();
+    MovementAction flee(&s.bot, "flee");
+    check(!flee.MoveAway(&s.enemy) && steps.empty() && said.size() == 1 && SaidStep(0, "flee"), "a step back");
+    Scene t;
+    busy = walking;
+    AllLower();
+    BrcKarshLavaAction lava(&t.bot, "brc karsh lava");
+    check(!lava.Execute(Event()) && steps.empty() && said.size() == 1, "a step out of the lava's reach");
+    Pair u;
+    busy = walking;
+    AllLower();
+    MovementAction spread(&u.bot, "spread");
+    check(!spread.MoveFromGroup(8.0f) && steps.empty() && said.empty(), "a spread");
+}
+
 // The hunter of seed 61, who stood 7yd below the group: the log shows such a member, once a minute.
 struct Below : Scene
 {
@@ -762,6 +951,31 @@ void AMemberOnALowerFloorIsSaid()
     now += 60 * IN_MILLISECONDS;
     s.ai.NoteLowerFloor();
     check(said.size() == 2, "again after it");
+}
+// Where it was last sent, and how long ago: for seed 61 that would have named the falling enemy's spot at once.
+void ItsLineSaysWhereItWasLastSent()
+{
+    Below s;
+    lastMovement.lastMoveToX = -168.2f;
+    lastMovement.lastMoveToY = 963.3f;
+    lastMovement.lastMoveToZ = 222.7f;
+    lastMovement.msTime = now - 2000;
+    s.ai.NoteLowerFloor();
+    std::string const last = " -168.2 963.3 222.7 2000";
+    check(said.size() == 1 && said[0].size() > last.size() &&
+              said[0].compare(said[0].size() - last.size(), std::string::npos, last) == 0,
+          "the last order's spot and its age");
+}
+void AMemberIsLookedForWithinFortyYards()
+{
+    Below s;
+    s.leader.x = 39.0f;
+    s.ai.NoteLowerFloor();
+    check(said.size() == 1, "39yd from the leader it is said");
+    Below t;
+    t.leader.z = LOWER + 3.1f;
+    t.ai.NoteLowerFloor();
+    check(said.size() == 1, "and 3.1yd below them");
 }
 void OnlyAMemberWithoutAWayUpIsSaid()
 {
@@ -846,6 +1060,9 @@ int main()
     for (void (*test)() : {
              &AStepBackTakesTheNextAngleOnItsOwnFloor,
              &WithEveryAngleLowerTheBotStaysAndSaysSo,
+             &TheRayStopsAtTheEdgeOfTheMesh,
+             &MoreThanThreeYardsDownIsAnotherFloor,
+             &AHeightThatWasNotFoundIsNoLowerFloor,
              &AStepDownNeedsAWholeWayOfAtMostTwiceItsLength,
              &ABotWithoutAMeshUnderItStepsAsItAlwaysDid,
              &AStepOnTheLevelAsksForNoWay,
@@ -856,7 +1073,11 @@ int main()
              &NobodyJumpsOutOfAGroundEffect,
              &TheThroneTakesTheNextSpot,
              &BlackrockTakesTheNextBearing,
+             &ABotThatMoveToSendsNowhereSaysNothing,
+             &TheQuestionHasThePriorityOfItsStep,
              &AMemberOnALowerFloorIsSaid,
+             &ItsLineSaysWhereItWasLastSent,
+             &AMemberIsLookedForWithinFortyYards,
              &OnlyAMemberWithoutAWayUpIsSaid,
          })
     {
