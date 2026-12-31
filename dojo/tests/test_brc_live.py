@@ -254,8 +254,11 @@ class ManaTest(unittest.TestCase):
                 [found] = brc_live.mana(around(held), 15)
                 self.assertEqual((found["short"], found["unread"]), (False, None))
         self.assertEqual(brc_live.mana([stray], 15), [])
-        [found] = brc_live.mana([stray[:stray.index(" role=")], *held], 15)  # cut, so nobody knows whose it was
-        self.assertIsNone(found["short"])
+        for name, odd in (("cut", stray[:stray.index(" role=")]), ("a boss without a pull", made(stray, boss="corla")),
+                          ("a pull without a boss", made(stray, pull=1))):
+            with self.subTest(name):  # nobody knows whose it was
+                [found] = brc_live.mana([odd, *held], 15)
+                self.assertIsNone(found["short"])
 
     def test_a_hole_in_the_mana_before_the_first_death_is_not_known(self):
         """PM, 2026-12-31 (M8), before any data: more than the diagnosis' 15 s without a reading, wherever it is."""
@@ -762,7 +765,7 @@ class SessionTest(Base):
                 shutil.rmtree(self.mine()[0])
         (out / "report.json").write_text("{", encoding="utf-8")
         self.sets_ran(name="20231115_000000-brc-sets-0002")
-        self.sets_ran(("A", 11), name="20231116_000000-brc-sets-0003")  # not whole
+        self.sets_ran(("B", 27), name="20231116_000000-brc-sets-0003")  # not whole
         self.assertEqual(brc_live.text(self.play()).splitlines()[1],
                          f"After the sets of this build: {out.name} not judged; 20231115_000000-brc-sets-0002 not "
                          "judged")
@@ -1160,7 +1163,7 @@ class SessionTest(Base):
         report = self.play("clash")
         self.assertEqual((report["answer"], [t["why"] for t in report["tries"]]),
                          (None, ["no boss pull that can be read"] * 2))
-        self.assertIn("corla pull 1 is no reading: a line of mod-leeroy's is cut", brc_live.text(report))
+        self.assertIn("corla pull 1 is no reading: a line of mod-leeroy's is cut: ", brc_live.text(report))
         self.assertIn("Read at no boss; met but not readable: Corla; never met", brc_live.text(report))
 
     def test_a_run_whose_rules_were_off_again_at_its_only_boss_says_nothing(self):

@@ -3549,10 +3549,13 @@ is one table in `brc_live.py`: `corla-human` (seeds 61 to 65, `dungeon-gate-lab`
 the sets: the runner refuses until a run of `realm sets` on the same build has
 played every seed of A and B. The report
 (`live-report.txt` and `.json` in `<data>/runs/<stamp>-brc-live-<reading>-<id>`)
-gives a reading's answer and never a gate's, and its first line names the bosses
-it was read at and those nobody met. A try without the person, with somebody
-hidden, in other gear, played by a second party or in an older try's instance says
-nothing, and neither does a run without a boss pull that can be read. A try that
+gives a reading's answer and never a gate's. Its first line names the bosses it was
+read at and those nobody met, its second the sets' runs on this build with their
+verdicts, which the runner also prints before the first seed. A try without the
+person, with somebody hidden, in other gear, played by a second party or in an older
+try's instance says nothing, and neither does a run without a boss pull that can be
+read. A pull with a cut line, with more than 15 s without the healer's mana before
+the first death, or missing in the numbers is named and counts neither way. A try that
 was cut off with its group in the dungeon has spent its seed and is shown. At Corla
 a win with something missing in its lines waits for a person, and a loss with a
 Flame Caller in the fight counts neither way. A clash run without a line of proof
