@@ -14,7 +14,7 @@ WORDS = 3  # with a letter in them, of a reason, at least
 # like an approval (PM, 2026-12-30).
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
 # How many words of a line name its thing, behind the first.
-NAMES = dict(guard=0, finding=1, rows_unknown=1, merges=2, strand=2, crash=2, set_run=3)
+NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, rows_unknown=1, merges=2, strand=2, crash=2, set_run=3)
 
 
 class Refused(RuntimeError):
@@ -23,12 +23,23 @@ class Refused(RuntimeError):
         self.reasons = reasons
 
 
+class Told(NamedTuple):
+    """What a signed report says. `says`: its own words, for whoever reads what the line allowed; `lacks`: what no
+    line can sign away; `asks`: what it leaves to the PM, whose reason then stands behind the hash."""
+    says: str
+    lacks: str | None = None
+    asks: str | None = None
+
+
 class Need(NamedTuple):
     """What an approval line may sign. `why`: what it is; `required`: refused without one; `proves`: the line names an
-    evidence file instead of a reason, and this says what the file and its content lack."""
+    evidence file instead of a reason, and this says what the file and its content lack; `tells`: the same for a file
+    whose own words count, the one of that name (`file`) in the folder that the line names."""
     why: str
     required: bool = True
     proves: Callable[[Path, bytes], str | None] | None = None
+    tells: Callable[[bytes], Told] | None = None
+    file: str = ""
 
 
 Needs = dict[tuple[str, ...], Need]
@@ -88,22 +99,30 @@ def _lines(data: bytes) -> tuple[list[str], list[str]]:
                    for n, line in enumerate(lines, 1) if (odd := [c for c in line if not " " <= c <= "~"])]
 
 
-def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tuple[str, ...], str | None]:
-    """What this line would sign, and what it lacks for that."""
+def _reasoned(said: list[str]) -> bool:
+    return sum(any(c.isalpha() for c in word) for word in said) >= WORDS
+
+
+def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tuple[str, ...], str | None, str]:
+    """What this line would sign, what it lacks for that, and what the report that it names says."""
     names = NAMES.get(what, 0)
     key = (what, *rest[:names])
     if (need := needs.get(key)) is None:
-        return key, "anything here that it fits"
+        return key, "anything here that it fits", ""
     said = rest[names:]
-    if need.proves is None:
-        words = sum(any(c.isalpha() for c in word) for word in said)
-        return key, None if words >= WORDS else f"a reason of at least {WORDS} words"
-    if len(said) != 2:
-        return key, "one evidence file and its sha256 behind the name"
-    proof = Path(said[0])
+    if need.proves is None and need.tells is None:
+        return key, None if _reasoned(said) else f"a reason of at least {WORDS} words", ""
+    if len(said) < 2 or len(said) > 2 and need.tells is None:
+        return key, f"one {'folder' if need.file else 'evidence file'} and its sha256 behind the name", ""
+    proof = Path(said[0]) / need.file
     if not proof.is_file() or not (data := files.read(proof)).strip() or files.sha(proof) != said[1]:
-        return key, f"its evidence {proof.name} with that hash and something in it"
-    return key, need.proves(proof, data)
+        return key, f"its evidence {proof.name} with that hash and something in it", ""
+    if need.tells is None:
+        return key, need.proves(proof, data), ""
+    told = need.tells(data)
+    if told.lacks is None and told.asks and not _reasoned(said[2:]):
+        return key, f"a reason of at least {WORDS} words behind the hash, since {told.asks}", ""
+    return key, told.lacks, told.says
 
 
 def signed(files: Files, needs: Needs, path: Path, build: str, report: str) -> tuple[dict[str, str], list[str]]:
@@ -117,12 +136,12 @@ def signed(files: Files, needs: Needs, path: Path, build: str, report: str) -> t
         if not line.strip() or line.startswith("#"):
             continue
         what, *rest = line.split()
-        key, lacks = _lacks(files, needs, what, rest)
+        key, lacks, says = _lacks(files, needs, what, rest)
         if lacks or key in met:
             bad.append(f"approvals: a line lacks {lacks}: {line}" if lacks else f"approvals: twice: {line}")
         else:
             met.add(key)
-            used[line] = needs[key].why
+            used[line] = f"{needs[key].why}: {says}" if says else needs[key].why
     bad += [f"{key[0]}: no signed line{' for ' * (len(key) > 1)}{' '.join(key[1:])} ({need.why})"
             for key, need in needs.items() if need.required and key not in met]
     return used, bad

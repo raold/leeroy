@@ -12,13 +12,14 @@ import sys
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_checks import approvals, numbers, sets, strand  # noqa: E402
+from release_checks import approvals, beside, numbers, sets, strand  # noqa: E402
 from release_checks.approvals import Refused  # noqa: E402
 
 
 class Yes(NamedTuple):
     used: dict[str, str]  # the approval lines, each with what it allows
     rests: list[str]
+    judged_rest: bool  # whether live gets the judged rest settings, by the reading of a full run's mana
 
 
 def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:
@@ -32,11 +33,13 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
         raise Refused(["report.json holds no report"])
     mine = sets.check(files, Path(repo), run, report, build, dungeon)
     test = strand.check(files, Path(runs).resolve(), report.get("source"))
-    used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs, signed, build, digest)
+    more = beside.needs(report["source"] if isinstance(report.get("source"), dict) else {})
+    used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs | more, signed, build, digest)
     if bad := mine.bad + test.bad + wrong:
         raise Refused(bad)
     files.unchanged()
-    return Yes(used, [*mine.rests, *test.rests, f"approvals {files.sha(signed)}"])
+    return Yes(used, [*mine.rests, *test.rests, f"approvals {files.sha(signed)}"],
+               any(beside.JUDGED_REST in why for why in used.values()))
 
 
 def _report(args: argparse.Namespace) -> None:
