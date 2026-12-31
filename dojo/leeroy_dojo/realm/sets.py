@@ -174,6 +174,7 @@ class Sets:
     judge: Callable  # (set A, set B, stimuli, boots, ids) -> [Gate]; with s5_runs S5 comes after B, and items last
     cleared: Callable  # (run) -> True for a clear, False or None otherwise: G10 reads S5's xp from a clear only
     stim_gates: Callable  # (stimuli) -> [Gate] from their lines alone: a fail counts until there is a new build
+    hits: tuple = ()  # each spell the judge or observer counts as a hit; nothing checks them yet
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number tells, one each
