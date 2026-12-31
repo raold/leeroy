@@ -645,7 +645,7 @@ class KilledTest(StrandCase):
             self.goes_on(*WHOLE, self.killed(played=0, worlds=[]), change=change)
             self.assertRegex(self.rests, "20261220_040000-sota-0+4.*before its first world")
             for run in (self.killed(played=1, worlds=[]), self.killed(played=0, worlds=[ENDED])):
-                self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, run, change=change,
+                self.refused("20261220_040000-sota-0+4 can't be read: .*it has neither", *WHOLE, run, change=change,
                              signed=[self.line(4, proof=note())])
         for text in ("", "{", '{"kind": "dojo-sota-sou', '{"source": 1, "source": 2}'):
             with self.subTest(text=text):
