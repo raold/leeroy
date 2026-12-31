@@ -3448,6 +3448,17 @@ file not at all or twice is refused. No other overlay may read live or set
 name, for dungeon-clear's lab, which can't name one. The lab's scenarios are in
 `dojo/lab`; a world finds them by `DC_LAB_DIR`, never in the module's checkout,
 since a file added there makes it dirty and no run starts on a dirty checkout.
+`realm --layout <layout> brc-live <reading>` plays one of Blackrock Caverns'
+three (PM, 2026-12-30), and which seeds, which overlay and what each is read for
+is one table in `brc_live.py`: `corla-human` (seeds 61 to 65, `dungeon-gate-lab`),
+`like-live` (66 to 68) and `clash` (69 and 70, both `like-live`). The report
+(`live-report.txt` and `.json` in `<data>/runs/<stamp>-brc-live-<reading>-<id>`)
+gives a reading's answer and never a gate's. A try without the person, with
+somebody hidden, in other gear, or in an older try's instance says nothing; a
+clash run without a line of proof for each of the four bots is empty, which is
+not the same as no clash. For `clash` the runner makes the lab's character
+mod-leeroy's owner and takes the four bots into the synthetic guild, and puts
+both back after each run; where the world went down first, the next one does.
 `brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
 in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
 overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but

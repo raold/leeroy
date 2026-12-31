@@ -1,6 +1,9 @@
 """`realm brc-live`: the readings between Blackrock Caverns' sets and its release. Its rules are tested on lines alone, its
 session on the diagnosis' fake realm (test_brc_diag) with a lab of its own. No server, database or model runs."""
 
+import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -11,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_brc_diag as diag
-from leeroy_dojo.realm import brc, brc_live, brc_rounds, sets
+from leeroy_dojo.realm import brc, brc_live, brc_rounds, cli, sets
 from leeroy_dojo.realm.layout import LayoutError
 from test_brc_diag import made, party, pull_lines, state_line
 
@@ -93,11 +96,21 @@ class ManaTest(unittest.TestCase):
         found = self.read(engage=80, lowest=40, late=3)
         self.assertEqual((found["boss"], found["engage"], found["lowest"], found["short"]), ("romogg", 80, 40, False))
 
-    def test_a_loss_is_one_through_mana_below_the_judged_start_or_nearly_empty(self):
-        for engage, lowest, short in ((64.9, 40, True), (65, 40, False), (80, 9.9, True), (80, 10, False)):
+    def test_a_loss_is_one_through_mana_where_it_fell_below_what_the_bots_call_low(self):
+        """A start below the judged 65 % is only shown: on 2026-12-24 a healer began at 64.02 %, never fell below 61.55 % and
+        lost."""
+        for engage, lowest, short in ((64.02, 61.55, False), (80, 14.9, True), (80, 15, False), (14, 14, True)):
             with self.subTest(engage=engage, lowest=lowest):
                 self.assertEqual(self.read(engage=engage, lowest=lowest)["short"], short)
                 self.assertFalse(self.read("kill", engage, lowest)["short"])
+
+    def test_the_start_is_the_line_that_says_so_however_late_it_came(self):
+        """At Rom'ogg it came 153 to 981 ms into the pull (the diagnosis of 2026-12-24)."""
+        tail = pull_lines("romogg", 77, "wipe")[-1]
+        [found] = brc_live.mana([state_line("romogg", 981, "engage", m=mana(64.02, 0)[0]), tail])
+        self.assertEqual((found["engage"], found["lowest"]), (64.02, 64.02))
+        [found] = brc_live.mana([state_line("romogg", 0, "tick", m=mana(64.02, 0)[0]), tail])
+        self.assertEqual((found["engage"], found["lowest"]), (None, 64.02))
 
     def test_a_dead_healer_s_mana_is_no_reading_and_no_reading_is_not_enough_mana(self):
         found = self.read(alive=False)
@@ -152,7 +165,7 @@ class Lab:
     def __init__(self, test):
         self.test, self.plays, self.batches, self.sent, self.env = test, {}, [], [], []
         self.party = self.instance = None
-        self.proof = True
+        self.proof = range(100)  # the seeds in whose runs mod-leeroy's rules come on
 
     def command(self, text):
         self.sent.append(text)
@@ -168,7 +181,7 @@ class Lab:
                 self.record("stopped")
             self.party = None
             return "Lab stopped: 0 queued run(s) dropped, 1 party(ies) stopping"
-        if text == ".reload config" and self.proof:
+        if text == ".reload config" and self.party and self.party["seed"] in self.proof:
             conf = (self.test.layout.configs / "modules/mod_leeroy.conf").read_text(encoding="utf-8")
             if "Leeroy.HumanGuid = 1003" in conf:
                 self.test.log("Server.log", *AWARE)
@@ -288,7 +301,7 @@ class SessionTest(Base):
     def test_a_try_without_the_person_or_in_an_older_instance_or_in_other_gear_says_nothing(self):
         self.lab.plays.update({61: "silent", 63: "same"})
         tries = {t["seed"]: t for t in self.play()["tries"]}
-        self.assertEqual([tries[seed]["came_to"] for seed in (61, 62, 63)], [None, "won", None])
+        self.assertEqual([tries[seed]["came_to"] for seed in (61, 62, 63)], [None, "won", None], tries)
         self.assertRegex(tries[61]["why"], "without a bot's AI")
         self.assertRegex(tries[63]["why"], "instance")
         self.dress(False)
@@ -319,6 +332,24 @@ class SessionTest(Base):
         report = self.play(resume=first["out"], reason="read the dump")
         self.assertEqual(([t["seed"] for t in report["tries"]], self.starts), ([61, 62, 63, 64, 65], 2))
         self.assertIsNone(report["tries"][1]["came_to"])
+
+    def test_ctrl_c_stops_the_world_puts_the_config_back_and_writes_the_report(self):
+        def poll():
+            self.lab.tick()
+            if self.lab.party and self.lab.party["polls"] == 3:
+                raise KeyboardInterrupt
+        self.clock.on_sleep = poll
+        with self.assertRaises(KeyboardInterrupt):
+            self.play("clash")
+        [out] = (self.root / "data/runs").iterdir()
+        self.assertFalse(self.running)
+        self.assertEqual((self.root / "configs/modules/mod_leeroy.conf").read_text(encoding="utf-8"),
+                         LIKE_LIVE["modules/mod_leeroy.conf"])
+        report = json.loads((out / "live-report.json").read_text(encoding="utf-8"))
+        self.assertEqual((report["left"], report["guests"]), ([69, 70], []))
+        self.clock.on_sleep = self.lab.tick
+        again = self.play("clash", resume=out, reason="stopped by hand")
+        self.assertEqual([(t["seed"], t["came_to"], t["why"]) for t in again["tries"]], [(69, None, "cut off"), (70, None, None)])
 
     def test_a_try_the_guard_held_runs_again(self):
         def poll():
@@ -382,9 +413,15 @@ class SessionTest(Base):
         self.assertEqual(report["answer"], brc_live.NO_CLASH)
 
     def test_without_the_proof_the_reading_is_empty_and_not_no_clash(self):
-        self.lab.proof = False
+        self.lab.proof = ()
         report = self.play("clash")
         self.assertEqual([t["proven"] for t in report["tries"]], [False, False])
+        self.assertEqual(report["answer"], brc_live.EMPTY)
+
+    def test_one_run_s_proof_is_none_for_the_next_with_the_same_characters(self):
+        self.lab.proof = (69,)
+        report = self.play("clash")
+        self.assertEqual([t["proven"] for t in report["tries"]], [True, False])
         self.assertEqual(report["answer"], brc_live.EMPTY)
 
     def test_a_world_that_goes_down_leaves_the_config_as_it_was_and_the_next_one_clears_the_guild(self):
@@ -413,6 +450,32 @@ class SessionTest(Base):
         self.assertIsNone(brc_rounds._launched(out))
         self.assertIn(brc_live.NOTICE, brc_live.text(json.loads((out / "live-report.json").read_text(encoding="utf-8"))))
         self.assertEqual(len(brc.BOSSES), 5)
+
+
+class CommandTest(unittest.TestCase):
+    def call(self, *argv, **report):
+        parser = argparse.ArgumentParser()
+        cli.add_parser(parser.add_subparsers(dest="command"))
+        with patch.object(cli, "load", return_value="layout"), contextlib.redirect_stdout(io.StringIO()) as printed, \
+                patch.object(brc_live, "run", return_value=dict(left=[]) | report) as run, \
+                patch.object(brc_live, "write", return_value=dict(left=[]) | report) as write, \
+                patch.object(brc_live, "text", return_value="told\n"):
+            code = cli.run(parser.parse_args(["realm", "--layout", "L", "brc-live", *argv]))
+        return run, write, code, printed.getvalue()
+
+    def test_it_plays_one_reading_and_reads_a_folder_again(self):
+        run, write, code, printed = self.call("clash", "--resume", "D", "--reason", "why")
+        run.assert_called_once_with("layout", "clash", resume=Path("D"), reason="why")
+        self.assertEqual((write.called, code, printed), (False, 0, "told\n"))
+        run, write, _, _ = self.call("clash", "--report", "D")
+        write.assert_called_once_with(Path("D"))
+        self.assertFalse(run.called)
+
+    def test_a_seed_left_or_an_error_is_exit_code_1_and_no_seed_can_be_typed(self):
+        self.assertEqual((self.call("clash", left=[70])[2], self.call("clash", error="x")[2]), (1, 1))
+        for argv in ((), ("karsh",), ("clash", "--seeds", "69")):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.call(*argv)
 
 
 if __name__ == "__main__":
