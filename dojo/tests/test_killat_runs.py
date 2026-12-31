@@ -165,6 +165,9 @@ class SetsRunnerTest(unittest.TestCase):
                     for at, i in killed if at == name]
             (self.out / name).mkdir(exist_ok=True)
             (self.out / name / "Server.log").write_text("\n".join(log) + "\n", encoding="utf-8")
+            plans = [f"TESTPLAN {line}" for r in [*runs, *voids] if r["session"] == name
+                     for line in (f"{r['plan']} launched tr-{r['seed']} x (1/1)", f"END {r['plan']} result=ok")]
+            (self.out / name / "DungeonClear.log").write_text("\n".join(plans) + "\n", encoding="utf-8")
         return dict(sessions=[dict(name=name) for name in sessions], runs=list(runs), voids=list(voids), **more)
 
     def paired(self, table, *args, **kw):
@@ -173,6 +176,7 @@ class SetsRunnerTest(unittest.TestCase):
     def struck(self, run, table, where):
         self.assertEqual((run.record, run.lines, run.no_lines, run.manual, run.crashed),
                          (None, [], where + KILLED, False, False))
+        self.assertEqual((run.dc_lines, run.no_dc_lines), (None, where + KILLED))
         self.assertIsNone(table.cleared(run))
 
     def test_a_struck_run_reaches_no_judge(self):
@@ -180,7 +184,7 @@ class SetsRunnerTest(unittest.TestCase):
             with self.subTest(name):
                 struck, other = self.paired(table, [attempt(7), attempt(8)], [("s1", 7)])
                 self.struck(struck, table, "instance 7: ")
-                self.assertEqual((other.record["compSeed"], len(other.lines)), (8, 2))
+                self.assertEqual((other.record["compSeed"], len(other.lines), len(other.dc_lines)), (8, 2, 2))
 
     def test_a_struck_run_that_ran_out_of_time_is_no_lost_run(self):
         """Codex on #808: a run past the hard cap is manual, and every judge calls that a run that did not clear."""
@@ -205,7 +209,7 @@ class SetsRunnerTest(unittest.TestCase):
                 for killed in ([], [("s1", 7)], [("s2", 9)]):  # none, another run's, another world's
                     with self.subTest(killed=killed):
                         found = self.paired(table, [attempt(7), attempt(8, record=False), attempt(6, "s2")], killed)
-                        self.assertEqual((found[1].crashed, found[1].no_lines), (True, None))
+                        self.assertEqual((found[1].crashed, found[1].no_lines, len(found[1].dc_lines)), (True, None, 2))
                         self.assertIs(table.cleared(found[1]), False)
 
     def test_struck_runs_never_stop_a_proof_early(self):

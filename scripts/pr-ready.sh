@@ -5,10 +5,10 @@
 # Codex decides too, whoever else reviewed: not ready before it has finished on the last non-merge commit or a
 # later merge of main, while a review of it is requested or running, or when it failed, cannot be read or does not
 # say whether it has findings. A finding it stated on any commit of the pull request needs a resolved thread or a
-# clean word of Codex's, on that commit or a later one; one of its security review needs a resolved thread or that
-# review's own word, never the code review's. Its markers and `claude-local reviewed <sha>` count at the
-# top of a comment only, not in a quote or a code block. --codex-skip goes on without Codex, prints the reason and
-# the state it skipped, and lifts neither a stated finding nor a running review: wait for that.
+# clean word of Codex's that isn't older, on that commit or a later one; one of its security review needs a resolved
+# thread of that review or its own word, never the code review's. Its markers and `claude-local reviewed <sha>` count
+# at the top of a comment only, not in a quote or a code block. --codex-skip goes on without Codex, prints the reason
+# and the state it skipped, and lifts neither a stated finding nor a running review: wait for that.
 # A required check that is SKIPPED is excused only when main's scripts/ci/suites.py names it as a suite, plan succeeded
 # in the newest ci run on this head, that run is complete, no attempt of it was cancelled, and the check is a job of its
 # newest attempt. Nothing is excused when the pull request changes ci's own files (workflows, actions, scripts/ci), or
@@ -105,7 +105,7 @@ query($owner:String!,$name:String!,$number:Int!){
     object(expression:"main:scripts/ci/suites.py"){ ... on Blob{ text } }
     pullRequest(number:$number){
       reviewThreads(first:100){ pageInfo{hasNextPage} nodes{
-        isResolved comments(first:1){ nodes{ author{ login __typename } originalCommit{ oid } } }
+        isResolved comments(first:1){ nodes{ author{ login __typename } originalCommit{ oid } body } }
       } }
     }
   }
@@ -114,6 +114,7 @@ query($owner:String!,$name:String!,$number:Int!){
 set +e
 PYTHONIOENCODING=utf-8 "$py" - "$tmp" "$json" "$bot" "$skip" <<'PY'
 import ast, json, re, sys
+from datetime import datetime
 
 tmp, as_json, bot, skip = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4]
 sys.stdout.reconfigure(newline="\n")
@@ -140,13 +141,15 @@ def is_codex(user):
 
 
 def codex_thread(t):
-    """The commit a review thread of Codex's was written on, or None when the thread is not Codex's."""
+    """(whether it is one of the security review's, its commit) of a thread of Codex's, or None for another's."""
     # GraphQL gives the App's login without the [bot] suffix, and its type as __typename.
     first = ((t.get("comments") or {}).get("nodes") or [{}])[0]
     author = first.get("author") or {}
     if not is_codex({"login": author.get("login"), "type": author.get("__typename")}):
         return None
-    return (first.get("originalCommit") or {}).get("oid") or "unknown"
+    # Every thread seen so far carries codex-code-review-finding, and one without a marker counts as the code review's.
+    return (bool(re.search(r"<!-- codex-security[\w-]*:", first.get("body") or "")),
+            (first.get("originalCommit") or {}).get("oid") or "unknown")
 
 
 def is_covered(sha, covered):
@@ -226,6 +229,16 @@ def receipt_commit(body):
     return m[1] if m and "find any major issues" in body else ""
 
 
+def same_finish(receipt, state):
+    """Whether a receipt of this time may speak for the findings of a state updated at that one. Codex posts it 1 to
+    5 s before it updates its state, and a review takes a minute or more: an older one is of an earlier review."""
+    try:
+        given, stated = (datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ") for at in (receipt, state))
+    except ValueError:
+        return False
+    return (stated - given).total_seconds() <= 30
+
+
 def codex_requested(comments):
     """When a maintainer last asked for a code review in a comment, or nothing."""
     return max((c.get("created_at") or "" for c in comments
@@ -235,7 +248,8 @@ def codex_requested(comments):
 def codex_findings(comments, judged, order, covered):
     """(what a finished review says of findings, why findings block the merge, whether it says nothing of them).
     A finding on any commit of the pull request blocks until it is settled on that commit or a later one: one stated
-    in a state comment by a resolved thread, any of the code review's by a clean receipt or a clean finish."""
+    in a state comment by a resolved thread of the same review, any of the code review's by a clean receipt or a clean
+    finish that isn't older."""
     receipts = [(receipt_commit(c["body"]), c.get("created_at") or "")
                 for c in codex_comments(comments, "codex-review-receipt")]
     last = order.index(covered[0])
@@ -250,6 +264,10 @@ def codex_findings(comments, judged, order, covered):
     def clean(sha):
         """When Codex last gave a clean receipt for this commit or a later one, or nothing."""
         return max((when for named, when in receipts if place(named) >= onward(sha)), default="")
+
+    def settled(sha, state):
+        """Whether that receipt is of the review this state comment tells of, or of a later one."""
+        return same_finish(clean(sha), state.get("updated_at") or "")
 
     def finished_clean(sha, when):
         """Codex finished without open findings on a later commit; most clean reviews leave a receipt, not all."""
@@ -273,39 +291,47 @@ def codex_findings(comments, judged, order, covered):
                 blocks.append(f"Codex posted a finding on {short(sha)} as a comment, with no clean receipt after it")
     # The flags cover the whole pull request, not only the commit the state names. The state is not updated when a
     # thread is resolved, so the threads decide.
-    own = [(codex_thread(t), t["isResolved"]) for t in threads["nodes"] if codex_thread(t)]
-    left = sum(1 for _, resolved in own if not resolved)
-    count = f"{left} of its {len(own)} thread(s) open"
+    def own_threads(of_security):
+        """The commits of this review's threads, how many of them are open, and both in words."""
+        own = [(codex_thread(t)[1], t["isResolved"]) for t in threads["nodes"]
+               if codex_thread(t) and codex_thread(t)[0] == of_security]
+        left = sum(1 for _, resolved in own if not resolved)
+        return [named for named, _ in own], left, f"{left} of its {len(own)} thread(s) open"
+
     for c, _, _ in judged:
         code, security = review_parts(c["body"])
         if states_finding(security):
             sha = stated_commit(security)
             on = short(sha)
+            own, left, count = own_threads(True)
             said = said or f"finished with security findings on {on}, {count}"
             if left:
                 blocks.append(f"Codex's security findings on {on} have {left} open thread(s)")
-            elif not any(place(named) >= onward(sha) for named, _ in own):
+            elif not any(place(named) >= onward(sha) for named in own):
                 blocks.append(f"Codex's security review has findings on {on}, and no resolved thread of its own "
                               "settles them")
         if not states_finding(code):
             continue
         sha = stated_commit(code)
         on = short(sha)
-        if clean(sha):
+        own, left, count = own_threads(False)
+        if settled(sha, c):
             said = said or f"finished on {on} with a clean receipt, the findings are on other commits"
         elif left:
             said = said or f"finished with findings on {on}, {count}"
             blocks.append(f"Codex's findings on {on} have {left} open thread(s)")
-        elif any(place(named) >= onward(sha) for named, _ in own):
+        elif any(place(named) >= onward(sha) for named in own):
             said = said or f"finished with findings on {on}, {count}"
         elif not finished_clean(sha, c.get("updated_at") or "9999"):
             said = said or f"finished on {on}, findings on the pull request, {count}"
             blocks.append("Codex reports findings, and neither a thread of its own nor a clean receipt settles them "
                           f"on {on}")
     blocks = list(dict.fromkeys(blocks))
-    if any(not isinstance(st.get("has_unresolved_findings"), bool) for _, st in here):
-        word = "with a clean receipt" if clean("") else "without a word on findings"
-        return said or f"finished on {at} {word}", blocks, not clean("")
+    unstated = [c for c, st in here if not isinstance(st.get("has_unresolved_findings"), bool)]
+    if unstated:
+        clear = all(settled("", c) for c in unstated)
+        word = "with a clean receipt" if clear else "without a word on findings"
+        return said or f"finished on {at} {word}", blocks, not clear
     if any(st.get("has_any_findings") for _, st in here):
         return said or f"finished on {at}, the pull request's findings are resolved", blocks, False
     return said or f"finished clean on {at}", blocks, False
@@ -331,8 +357,11 @@ def codex(comments, order, covered, reviewed):
     if running:
         return line, blocks, None
     asked = codex_requested(comments)
-    if asked and asked >= max((c.get("updated_at") or "" for c, _, _ in judged), default=""):
-        # Codex answers a request within seconds by setting its state to running.
+    answers = [c.get("updated_at") or "" for c, _, _ in judged]
+    answers += [c.get("created_at") or "" for c in codex_comments(comments, "codex-review-receipt")
+                if is_covered(receipt_commit(c["body"]), covered)]
+    if asked and asked >= max(answers, default=""):
+        # Codex answers a request within seconds by setting its state to running, or without one by its receipt.
         return (f"requested at {asked}, not started", blocks,
                 f"a Codex review was requested at {asked} and has not started")
     why = next(filter(None, map(security_review, texts)), None)

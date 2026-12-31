@@ -18,7 +18,8 @@ What a case comes to, over every folder of this build. A build is its commits, a
     cut off      an attempt that ended before its runner judged it is read from its session's logs (`_unjudged`): a fail
                  for what they show broken, else no data; where a log is missing or a line unread, for a person
 Both counts run over every session of this build, back to the last `--go-on`. The gate is passed once every one of CASES
-is; the report names those that did not run.
+is and at least one of BY_RAISE by a raise from outside; the report names those that did not run. Three regroups show
+nothing of dungeon-clear 0047, which raises from there, and the PM decides (PM, 2026-12-31).
 A run in the wrong gear, at other settings or with another run's record is no data that a person looks at first.
 A world that ended by itself or hung (`sets.Sessions`), or a run's end nobody knows, stops everything at once. Only the
 guard excuses an end, and only while the attempt had no record yet. After any stop for a person, and after a runner that
@@ -56,6 +57,7 @@ TABLE = replace(sets.BRC, label=NAME)
 SEED, LEVEL, ILVL = 1, 82, 245
 CONTROL = "control"
 CASES = (CONTROL, *patrolrez.CASES)
+BY_RAISE = ("R1", "R2", "R3")
 SPOTS = (falls.CONTROL_SPOT, falls.CONTROL_HIGH)
 READ_BACK = "read-back"
 SCENARIO_S = 300
@@ -147,7 +149,7 @@ def _attempts(layout, out: Path, state: dict) -> list[dict]:
             result = asdict(patrolrez.held(got, f"the guard held it: {void['void']}", _since(void)))
         found.append(dict(case=run["set"], plan=run["plan"], run=run.get("run"), session=run["session"],
                           verdict=result["verdict"], detail=result["detail"], ask=result["ask"],
-                          crashed=result["crashed"], held=bool(void), unread=result["ask"] and not judged))
+                          crashed=result["crashed"], raised=result["raised"], held=bool(void), unread=result["ask"] and not judged))
     return found
 
 
@@ -203,7 +205,7 @@ def _state_of(folder: Path) -> dict:
             told(isinstance(result, dict) and result.get("verdict") in ("pass", "fail", "no data"),
                  f"{where}.result.verdict")
             told(text(result.get("detail")), f"{where}.result.detail")
-            for field in ("ask", "crashed"):
+            for field in ("ask", "crashed", "raised"):
                 told(type(result.get(field)) is bool, f"{where}.result.{field}")
             told(isinstance(result.get("broke"), list) and all(
                 isinstance(b, list) and len(b) == 2 and type(b[0]) is int and text(b[1]) for b in result["broke"]),
@@ -293,6 +295,12 @@ def _verdicts(attempts) -> dict[str, dict]:
         if seen:
             found[case] = dict(verdict=next((v for v in ("fail", "pass") if v in seen), "no data"), attempts=len(seen))
     return found
+
+
+def _raised(attempts) -> list[str]:
+    """Which of BY_RAISE passed by a raise from outside."""
+    return [case for case in BY_RAISE if any(a["case"] == case and a["verdict"] == "pass" and a["raised"]
+                                             for a in attempts)]
 
 
 def _enough(case: str, attempts) -> str | None:
@@ -545,7 +553,7 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
         said = max((i for i, folder in enumerate(earlier) if folder["go_on"]), default=0)
     unsaid = [a for folder in earlier[said:] for a in folder["attempts"]]
     report = dict(out=str(out), source=checked.source, go_on=go_on, attempts=[], earlier=earlier, cases={},
-                  not_run=[], self_res_used=0, read_backs=[], paused=None, ok=False)
+                  not_run=[], raised=[], self_res_used=0, read_backs=[], paused=None, ok=False)
     sessions, stopped = Sessions(layout, out, state, NAME, log), None
     try:
         report["paused"] = _cases(layout, out, state, sessions, cases, before, unsaid, log)
@@ -580,12 +588,13 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
             report["attempts"] = [a for a in attempts if a["case"] != READ_BACK]
             report["cases"] = _verdicts(before + report["attempts"])
             report["not_run"] = [case for case in CASES if case not in report["cases"]]
+            report["raised"] = _raised(before + report["attempts"])
             report["self_res_used"] = _used(layout, [*(folder["folder"] for folder in earlier), out.name])
         except sets.VoidsUnread as error:
             report["void_error"] = str(error)
         state["stopped"] = stopped
         sets._save(out, state)
-        report["ok"] = (not any(key in report for key in ERRORS)
+        report["ok"] = (not any(key in report for key in ERRORS) and bool(report["raised"])
                         and all(report["cases"].get(case, {}).get("verdict") == "pass" for case in CASES))
         (out / "patrolrez-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         (out / "patrolrez-report.txt").write_text(text(report), encoding="utf-8")
@@ -599,6 +608,11 @@ def text(report: dict) -> str:
     lines = [f"Patrol scenarios: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})"]
     lines += [f"  {case}: {v['verdict']} after {v['attempts']} attempts" for case, v in report["cases"].items()]
     lines += [f"  {case}: not run" for case in report["not_run"]]
+    if report["raised"]:
+        lines.append(f"  a raise from outside in {', '.join(report['raised'])}")
+    elif all(report["cases"].get(case, {}).get("verdict") == "pass" for case in BY_RAISE):
+        lines.append(f"  no raise from outside in {', '.join(BY_RAISE[:-1])} and {BY_RAISE[-1]}, so nothing is known of "
+                     "dungeon-clear 0047: the PM decides")
     lines.append(f"  {report['self_res_used'] or 'no'} line{'s' * bool(report['self_res_used'])} of a used self-res in "
                  "this build")
     lines += ["  this session:", *rows(report["read_backs"]), *rows(report["attempts"])]

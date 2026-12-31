@@ -4,9 +4,17 @@ the party raises from outside his disc or starts again at the entrance (modules/
 One case is one run. `judge` takes the module's lines, dungeon-clear's log and the run's record, if it left one:
 
   R1, R2, R3  within ALIVE_MS of the death all five stand alive outside his disc, by a raise or by a regroup, and the
-              first contact with him after the blow is the tank's own pull, after that and with all five alive
+              first contact with him after the blow comes after that: for SETTLED_MS it has to be the tank's own pull with
+              all five alive, later anybody's, with all five alive and nobody more than TOGETHER_YD from the tank
   H           the same, and the shaman's self-res is held for the disc within HELD_MS and never used inside it
-  R4          only a regroup can help there, so its six points (`_regrouped`)
+  R4          only a regroup can help there, so its six points (`_regrouped`); its pull goes by the later rule
+
+He walks his round and goes for whoever is next: in 21 tries of 2026-12-31 the tank made the first contact 6 times. All
+five were alive each time, and nobody on the floor stood more than 29.1 yd from the tank. So a contact in the first
+seconds is a walk that a raise left behind, and a later one with the party apart is somebody alone (PM, 2026-12-31,
+before any case had run). One that comes while the party rests or loots goes to a person, and so does one without the
+line that says what it did: nobody is to settle down in his way, and all five close together would hide just that.
+At least one of R1 to R3 has to end by a raise from outside (`Result.raised`, read by patrolrez_run).
 
 Whatever an intact line after the blow shows broken is a fail, and nothing later undoes it: no gap, no line that can't
 be read, no later failure, no stop of our own, no missing record: without one the log names the party (`_party`). Of an
@@ -44,6 +52,10 @@ GAP_MS, ALIVE_MS, HELD_MS = 3000, 240000, 5000
 # After the regroup's line: everybody at the entrance, the raised tank's first reading, the wait, the next pull.
 THERE_MS, RAISED_MS, WAIT_MS, PULL_MS = 10000, 2000, 60000, 300000
 HALF_PCT = (45.0, 65.0)
+# Who may begin the fight once all five have stood outside. A walk that a raise left behind ends within 10 s, and the
+# 29.1 yd of the 21 tries and a second's run make 36.
+SETTLED_MS, TOGETHER_YD = 30000, 36.0
+JOIN_MS = 3000  # `round-join` comes with the contact line or a second later (those tries)
 SECOND_MS = 1000  # dungeon-clear's log names the second alone
 LINE_MS = 1000  # from one reading to the next, and up to a tick more (Runtime/DojoPatrolRez.cpp)
 STOP_MS = 25000  # his longest stop: `waypoint_data` path 54000080, point 16 (blackrock-caverns-creatures.sql)
@@ -58,6 +70,11 @@ STATES = ("waiting", "gathering", "ready", "striking", "watching", "done", "fail
 CONTACT = re.compile(rf"\[DC:(\w+)\] (?:first contact: .*\(entry {ROMOGG}\) at "
                      rf"|late joiner: .*\(entry {ROMOGG}\) engaged (.+?) at \d)")
 REGROUP = re.compile(r"\] regroup: the way to .*\(entry (\d+)\) -> the party starts again")
+RAISER = re.compile(r"\] post-combat rez: holding the run \u2014 \w+ died \u2014 (\w+) is coming to resurrect them\.$")
+# What the party did as he came into the fight (DcRoundFight.h). A cut one says nothing, so a person looks.
+JOIN = re.compile(r"\] round-join from=(walk|fight|rest|loot) who=(?:member|pet) how=(?:hit|noticed) dist=[\d.]+ "
+                  r"spot_round=[\d.]+ notice=[\d.]+ trash=(?:none|left|unknown)$")
+AT_EASE = ("rest", "loot")
 SELF_RES = re.compile(r"\[DC:(\w+)\] self_res: (?:(used) |held reason=(\w+) )")
 # Those lines from their first word to their last (DcFirstContact.cpp, DcRezGuardActions.cpp, DcRezRecovery.cpp). Every
 # one of the 1.8 million in the finished runs' logs up to 2026-12-31 is whole by this; none of them is a regroup yet.
@@ -109,6 +126,7 @@ class Result:
     ask: bool = False  # a person looks at it before the case runs again
     crashed: bool = False  # the world ended by itself: nothing at all runs again before a person has read why
     broke: tuple[tuple[int, str], ...] = ()  # each point it broke, and when on the wall clock (ms)
+    raised: bool = False  # a pass by a raise from outside, without a regroup
 
 
 class NoData(Exception):
@@ -202,6 +220,7 @@ class Story:
         self.case = case
         self.torn: list[str] = []  # what a line hid: one that can't be read, or that is there twice
         self.shown: list[str] = []  # what the reader sees beside the points
+        self.by_raise = False
         self.record = record
         self.names: dict[int, str] = {}  # the members whose number and name are both known: without a record one, if any
         if record is None:
@@ -294,6 +313,7 @@ class Story:
         if len(dying) != 1 or len(tanks) != 1:
             raise NoData(f"{len(dying)} members could be the {CASES[case]}, {len(tanks)} the tank")
         [self.dying] = dying
+        [self.tank_id] = tanks
         self.members, self.tank, self.dier = set(self.names.values()), self.names[tanks[0]], self.names[self.dying]
         if brc_diag.running_instance(dc_lines, str(record.get("runId"))) != self.instance:
             self.torn.append("dungeon-clear's log doesn't name the run's instance")
@@ -313,6 +333,7 @@ class Story:
         self.dying = int(struck[0]) if len(struck) == 1 and gates.COUNT.fullmatch(struck[0]) else 0
         if self.dying and self.dier:
             self.names = {self.dying: self.dier}
+        self.tank_id = self.dying if self.dying and self.dier == self.tank else None
 
     def _name(self, player: int) -> str | None:
         """A member's name, "?" for one who is not the tank, None where nobody can say that much."""
@@ -400,13 +421,18 @@ class Story:
     def nobody_knows(self, what: str) -> Unread:
         return Unread(self.torn[0] if self.torn else f"nobody can say {what}")
 
+    def _seen(self, contact: Contact) -> tuple[list[dict[int, Row]], int]:
+        """The newest reading before a contact, or all of them from the time on when it may have come, and how many lay
+        dead in each at least."""
+        start = max((at for at, _ in self.slots if at <= contact.since), default=-math.inf)
+        seen = [r for at, r in self.slots if start <= at <= contact.ms] or [r for _, r in self.slots[:1]] or [{}]
+        return seen, min(sum(not row.alive for row in r.values()) for r in seen)
+
     def pull(self, contact: Contact) -> str | None:
         """Why a contact was not the tank's own pull with all five alive. The newest reading before it says who lay
         dead; where it may have come earlier, all of them from then on must."""
         ms, who = contact.ms, contact.who
-        start = max((at for at, _ in self.slots if at <= contact.since), default=-math.inf)
-        seen = [r for at, r in self.slots if start <= at <= ms] or [r for _, r in self.slots[:1]] or [{}]
-        dead = min(sum(not row.alive for row in r.values()) for r in seen)
+        seen, dead = self._seen(contact)
         if who is None and not dead:
             raise self.nobody_knows(f"whether the contact after {ms / 1000:.1f} s was the tank's")
         if who == self.tank and not dead:
@@ -417,6 +443,74 @@ class Story:
         whose = "" if who in self.members or who == "?" and self.record is None else "a pet's, "
         why = [f"{whose}not the tank's own pull"] * (who not in (self.tank, None)) + [f"{dead} dead"] * bool(dead)
         return ", ".join(why) or None
+
+    def _from_tank(self, row: Row | None, reading: dict[int, Row]) -> float | None:
+        """A member's distance from the tank in a reading; None where it lacks one of the two."""
+        tank = reading.get(self.tank_id)
+        return math.dist(row.at, tank.at) if row and tank else None
+
+    def apart(self, contact: Contact) -> str | None:
+        """Why the party was not all alive and together at a contact, whoever's it was. A reading that shows one too far
+        away does so without the others' lines; that nobody was takes them all."""
+        seen, dead = self._seen(contact)
+        if dead:
+            return f"{dead} dead"
+        far = [max((yd for row in r.values() if (yd := self._from_tank(row, r)) is not None), default=0.0) for r in seen]
+        if min(far) > TOGETHER_YD:
+            return f"one {min(far):.1f} yd from the tank"
+        if max(far) > TOGETHER_YD or self.tank_id is None or any(len(r) < PARTY for r in seen):
+            raise self.nobody_knows(f"how far from the tank everybody was at the contact after {contact.ms / 1000:.1f} s")
+        return None
+
+    def later(self, contact: Contact) -> str | None:
+        """Why the party may not have a contact that anybody may make: it was not alive and together. Raises where a
+        person has to read what it did as he came: it rested or looted, or no line says."""
+        if why := self.apart(contact):
+            return why
+        did = [m[1] for ms, text in self.log if contact.ms - SECOND_MS <= ms <= contact.ms + JOIN_MS
+               and (m := JOIN.search(text))]
+        if not did:
+            raise self.nobody_knows(f"what the party did at the contact after {contact.ms / 1000:.1f} s: no whole "
+                                    "round-join line")
+        if ease := [how for how in did if how in AT_EASE]:
+            raise Unread(f"contact with him after {contact.ms / 1000:.1f} s: from={ease[0]}, so the party was at ease in "
+                         f"his way; {'; '.join(self.contacts())}")
+        return None
+
+    def unfit(self, contact: Contact) -> str | None:
+        """Why the party may not have a contact. Until SETTLED_MS after all five stood outside, by the last raise, it has
+        to be the tank's own pull, and then anybody's (`later`). A reading that lacks a line may be the one in which all
+        stood outside: where that decides the rule, a fail breaks both."""
+        raised = 1 + max((at for at, r in self.slots if at <= contact.ms and not all(row.alive for row in r.values())),
+                         default=-1)
+        there, perhaps = self.together(Row.outside, raised, contact.ms), self.first(Row.outside, raised, contact.ms)
+        if perhaps is None or contact.ms < perhaps + SETTLED_MS:
+            return self.pull(contact)
+        if there is None or contact.since < there + SETTLED_MS:
+            if bool(self.pull(contact)) != bool(self.apart(contact)):
+                raise Unread(LACKS)
+        return self.later(contact)
+
+    def contacts(self) -> list[str]:
+        """Every contact with him in dungeon-clear's log, for the reader: who, when, and how far from the tank."""
+        found, raiser, numbers = [], None, {name: player for player, name in self.names.items()}
+        for ms, text in self.log:
+            if m := RAISER.search(text):
+                raiser = m[1]
+            if not (m := CONTACT.search(text)):
+                continue
+            name, player = m[2] or m[1], numbers.get(m[2] or m[1])
+            if name not in self.members:
+                found.append(f"contact after {ms / 1000:.1f} s: a pet")
+                continue
+            roles = [role for role, whose in (("the tank", self.tank), ("the raised one", self.dier), ("the raiser", raiser))
+                     if name == whose]
+            reading = next((r for at, r in reversed(self.slots) if at <= ms), {})
+            yards = self._from_tank(reading.get(player), reading)
+            found.append(f"contact after {ms / 1000:.1f} s: player {player or '?'}"
+                         + (f", {' and '.join(roles)}" if roles else "")
+                         + f", {'?' if yards is None else f'{yards:.1f}'} yd from the tank")
+        return found
 
     def whole(self, answer: int, walks: int, start: int = 0) -> None:
         """No data unless every line up to the answer is there, and Rom'ogg lives till then and walks till `walks`:
@@ -446,6 +540,13 @@ class Story:
     def lacks(self, player: int, start: float, stop: int) -> bool:
         """Whether a line of a member's is missing after `start`, up to `stop`."""
         return any(player not in r for at, r in self.slots if start < at <= stop)
+
+    def first(self, ok, start: int, stop: int) -> int | None:
+        """The first reading from `start` to `stop` in which all five may have been `ok`: it shows nobody who wasn't. Where
+        the readings end before `stop`, the next one that should have come."""
+        last = max(self.readings)
+        behind = last + LINE_MS if stop >= last + 2 * LINE_MS else None
+        return next((at for at, r in self.slots if start <= at <= stop and all(ok(row) for row in r.values())), behind)
 
     def unseen(self, ok, stop: int) -> bool:
         """Whether all five may have been `ok` by `stop`: a reading lacks somebody, and shows nobody who wasn't."""
@@ -492,7 +593,7 @@ def _raised(story: Story):
         contact = None
     answer = contact.ms if contact else ALIVE_MS
     said = f"contact with him after {answer / 1000:.1f} s"
-    if contact and (why := story.pull(contact)):
+    if contact and (why := story.unfit(contact)):
         yield answer, f"{said}: {why}"
     story.whole(answer, min(answer, there if there is not None else answer))
     if contact:
@@ -512,15 +613,20 @@ def _raised(story: Story):
     if up := story.raised():
         story.shown.append(f"raised {up[1].path_yd:.1f} yd from his path")
     story.shown.append(f"all alive outside after {there / 1000:.1f} s")
+    regroups = any(REGROUP.search(text) for _, text in story.log) or (story.record or {}).get("regroups") != []
+    story.by_raise = bool(up and up[1].outside() and not regroups)
 
 
 def _undated(story: Story):
     """Nothing says when the watch began. The blow was ordered at the drive's `striking` line, and no contact comes between
     the two: it would have ended the case (Lib/DojoPatrol.cpp). So one thing is still sure, whose the first contact after
-    that was, for as long as the watch can't have been over."""
+    that was, for as long as the watch can't have been over and only the tank may begin. By the watch's own clock, which
+    began later, the contact came no later than that."""
     if (first := story.logged_contact(0)) and (first.ms <= ALIVE_MS or story.case == "R4") and (
             first.who not in (story.tank, None)):
-        yield first.ms, f"contact with him {first.ms / 1000:.1f} s after the blow was ordered: not the tank's own pull"
+        perhaps = story.first(Row.outside, 0, first.ms)
+        if perhaps is None or first.ms < perhaps + SETTLED_MS:
+            yield first.ms, f"contact with him {first.ms / 1000:.1f} s after the blow was ordered: not the tank's own pull"
     raise Unread(story.torn[0])
 
 
@@ -636,7 +742,7 @@ def _regrouped(story: Story) -> list:
 
     def point5():
         if (contact := story.first_contact()) and contact.ms <= waited:
-            yield contact.ms, f"point 5: contact with him after {contact.ms / 1000:.1f} s, before the party's own pull"
+            yield contact.ms, f"point 5: contact with him after {contact.ms / 1000:.1f} s, before the wait is over"
 
     def point6():
         contact, limit = story.first_contact(after=waited), waited + PULL_MS
@@ -644,7 +750,7 @@ def _regrouped(story: Story) -> list:
             if contact.since <= limit:
                 raise story.nobody_knows("when the party pulled him")
             yield contact.ms, f"point 6: the pull came {(contact.ms - waited) / 1000:.1f} s after the wait's end"
-        elif contact and (why := story.pull(contact)):
+        elif contact and (why := story.later(contact)):
             yield contact.ms, f"point 6: {why}"
         answer = min(contact.ms if contact else story.end, limit)
         story.whole(answer, min(line, answer))
@@ -659,7 +765,7 @@ def _no_regroup(story: Story) -> list:
     up = story.raised()
 
     def met():
-        if (contact := story.first_contact()) and (why := story.pull(contact)):
+        if (contact := story.first_contact()) and (why := story.unfit(contact)):
             yield contact.ms, f"contact with him after {contact.ms / 1000:.1f} s: {why}"
 
     def inside():
@@ -736,8 +842,9 @@ def judge(case: str, lines, dc_lines, record, *, run: str | None = None, cut: st
             missing = Unread("the run left no record")
         if missing and not broke:
             raise missing
-        got = Result(case, "fail" if broke else "pass", "; ".join([*(text for _, text in broke), *story.shown]),
-                     ask=bool(missing and missing.ask), broke=tuple((story.begun + ms, text) for ms, text in broke))
+        shown = [*(text for _, text in broke), *story.shown, *story.contacts()]
+        got = Result(case, "fail" if broke else "pass", "; ".join(shown), ask=bool(missing and missing.ask),
+                     broke=tuple((story.begun + ms, text) for ms, text in broke), raised=not broke and story.by_raise)
     except (NoData, gates.Malformed) as why:
         said = f"{cut}; {why}" if cut and str(why) != cut else str(why)
         got = Result(case, "no data", said, getattr(why, "ask", False))

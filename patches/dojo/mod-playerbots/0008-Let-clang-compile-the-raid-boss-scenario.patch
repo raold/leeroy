@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 13:56:29 -0500
+Subject: [PATCH] Let clang compile the raid boss scenario
+
+RaidBossScenario's constructor has the default argument Staging{}, and
+Staging gave its member enabled an initializer of its own. Within the
+class around it that initializer isn't usable yet, so clang and gcc
+refuse the header; MSVC takes it. Without the initializer the empty
+braces still make enabled false, and every other place that makes a
+Staging names both members or uses empty braces.
+---
+ src/Test/Scenarios/RaidBossScenario.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/Test/Scenarios/RaidBossScenario.h b/src/Test/Scenarios/RaidBossScenario.h
+index e0aafce5..e6a5caa0 100644
+--- a/src/Test/Scenarios/RaidBossScenario.h
++++ b/src/Test/Scenarios/RaidBossScenario.h
+@@ -34,7 +34,8 @@ public:
+     struct Staging
+     {
+         Position pos;
+-        bool enabled = false;
++        // No initializer: the constructor's default argument couldn't use it (clang, gcc). {} makes it false.
++        bool enabled;
+     };
+ 
+     RaidBossScenario(std::string name, uint32 bossEntry, uint32 mapId,

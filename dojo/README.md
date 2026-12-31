@@ -1748,7 +1748,8 @@ refuses without its spell layer (`jade-serpent-spells.sql`, every `spell_dbc` ro
 DBC tables' positional rows are passed over) and when its creatures file holds other than the 10 Bottom volley triggers
 (npc 56542 on map 960) that Mari's stand counts on. Each dungeon's table also names the spells its judge or observer
 counts as hits (`Dungeon.hits`): one that does no damage of its own in the dojo world refuses the run, since a bar that
-counts it would read no hits and pass, and so does a table that names none (`()` says that nothing is counted). It is
+counts it would read no hits and pass, and so does a table that names none (`()` says that nothing is counted). The sets
+refuse the same before their first boot (`Sets.hits`), and so do the readings of `brc-live`. A spell is
 read from those files, their `UPDATE`s applied, laid over the world's own `Spell.dbc` (`<assets>/dbc/`) as the core lays
 them: a column a row leaves out keeps the original's value. A `Spell.dbc` that is missing or not a whole 3.3.5a one
 refuses the run too, and so does a spell read from it that has a row of the core's own in the world's `spell_dbc`. The
@@ -1990,7 +1991,8 @@ step.
   what differs. A case without data runs again; twice in a row stops the session, over every session of the build since
   the last `--go-on`. A run in the wrong gear, at other settings or with another run's record is no data that a person
   looks at first. The report says "passed" only once the control and all five cases have passed on the build, and names
-  those that have not run.
+  those that have not run. At least one of `R1` to `R3` must have passed by a raise from outside: three regroups show
+  nothing of dungeon-clear 0047, and the report says so.
 - An attempt that ended before the command had judged it (Ctrl+C, an RA error, no END line, a killed runner) is read from
   its session's logs: a contact they show broken is a fail for good, and nothing in them is a pass. Where one of the two
   logs is missing, or a line that matters was cut short, a person looks at it first, and the refusal names it.
@@ -2012,8 +2014,15 @@ step.
   reader gives a run whose record names another limit than 60 no data (`runs.pair`), and in `realm diag` a try whose
   record doesn't say 60 is a harness fault.
 - `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. The first contact with
-  Rom'ogg after the blow must be the tank's own pull and no pet's, with all five alive and after all of them stood
-  outside his disc. Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
+  Rom'ogg after the blow must come after all five stood alive outside his disc. For 30 s after that it must be the tank's
+  own pull and no pet's, with all five alive: whoever else he meets then is still on a walk that the raise left behind.
+  Later anybody may begin it, a pet too, if all five are alive and nobody is more than 36 yd from the tank, in three
+  dimensions. He walks his round and goes for whoever is next: in 21 tries of 2026-12-31 the tank made the first contact
+  6 times, and nobody on the floor stood more than 29.1 yd from the tank. Such a contact goes to a person if the party
+  was resting or looting (`round-join from=rest`, `from=loot`) or no line says what it did. `R4`'s pull after the wait
+  goes by the same rule. The verdict lists every contact: which member, when, how far from the tank, and whether it was
+  the raised one or the raiser.
+- Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
   ours undoes it; of an attempt the machine's guard held, only what broke before the hold began counts. A run that ended
   before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the
   list doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the
@@ -2758,31 +2767,32 @@ time limit and per-spec dps, not the mechanics those gates isolate.
 | `patches/dojo/mod-playerbots/0002-*` | #2595, the framework | `self_test` (the harness alone, no bots), `bot_smoke` (one bot spawned, geared, teleported, torn down), `ready_check` (an all-specs level-60 raid's ready check: blessings, mana potions, weapon imbues, soulstones) |
 | `patches/dojo/mod-playerbots/0003-*` | #2596, stacked on it | `mc_<boss>` for the ten Molten Core bosses, each also `_bis66` and `_bis76`; `raid_boss` (a quick level-80 Lucifron); `patchwerk` (10-player) and `patchwerk_bis200`, `patchwerk_bis290` (25-player); `dps_dummy*` benches |
 | `patches/dojo/mod-playerbots/0004-*` | ours, a fix on 0002 | none of its own: `HarvestBenchStats` records a zero dps sample for every non-healer bot of an engaged `name*N` bench run that dealt no damage (upstream skipped it, which raised the per-spec average); healers are told by requested spec (`holy`, `resto`, `disc`), not by damage |
+| `patches/dojo/mod-playerbots/0008-*` | ours, a fix on 0003 | none of its own: `RaidBossScenario.h` compiles with clang too (a default argument used an initializer of the class it stands in, which only MSVC takes) |
 
 0002 and 0003 follow 0001 in the dojo series and never enter `patches/mod-playerbots`. They keep upstream's author, and stay byte-identical to the PR heads so drift can be tracked (our own fixes go in 0004 and later); 0002's one
 conflict with our series is the registration in `src/Script/Playerbots.cpp`, which now follows our
 `AddSC_RaidVehicleTraceScripts()` (production patch 0020). All harness code is in `src/Test` behind
 `PLAYERBOTS_INTEGRATION_TESTS`, so a dojo build without the switch below compiles none of it; but every dojo checkout
-must now carry 0002 to 0004 too (`configure.ps1 -ApplyPatches` adds them), as `patches.ps1` requires the whole series.
+must now carry 0002 to 0004 and 0008 too (`configure.ps1 -ApplyPatches` adds them), as `patches.ps1` requires the whole series.
 
 0002 and 0003 track PRs that are still open upstream. When upstream merges or reworks #2595 or #2596, or touches the
-registration block in `Playerbots.cpp`, drop 0002/0003 and re-check 0004 (merged: the harness arrives with the next upstream move) or
+registration block in `Playerbots.cpp`, drop 0002/0003 and re-check 0004 and 0008 (merged: the harness arrives with the next upstream move) or
 refresh them from the new PR heads. The nightly `patches` workflow then fails at its "Apply the dojo's patch series"
 step, and the `patch-drift` issue it opens (whose text names `patches/mod-playerbots`) comes from the dojo series, not
 from the production one: check which step failed before rebasing anything.
 
 ### The dungeon gates' sets
 
-`realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
+`realm --layout <layout> sets --dungeon brc|sc|tjs|tott` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. Blackrock Caverns' own A and B run on seeds 17-26 and 27-31 since its third
 round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. Throne of the
 Tides' set A runs on 17-26 for the same reason: seeds 1 to 3 ran before, and fixes came from those runs. Its B and S5
 never ran and keep their seeds. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`, `sets.TOTT`,
-`sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers, its stimuli
-report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp lines, or A and
-B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+`sets.TJS`, `sets.STONECORE`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its
+layers, its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5
+with xp lines or `s5_runs`, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
@@ -2827,6 +2837,36 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   ids, and the map layer's rows by themselves (`world_rows`: `map_dbc` 960, and `instance_template` 960 with its
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
+
+The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A (10 runs at level 84, ilvl 245, seeds
+1-10), B (5 at level 82, ilvl 232, seeds 11-15) and S5 (one at level 83, ilvl 245, seed 16). Its spans run from
+`dojo_sc_open` to `dojo_sc_mech`, its slugs are `stonecore` and `stonecore-creatures`, its stimuli come from a
+`realm sc-stim` report (`dojo-sc-stim`), and its clear is `stonecore.cleared`.
+
+- **Its name.** dungeon-clear calls the dungeon `stonecore` (`.dc test plan start stonecore ...`, the table's `token`);
+  everything of the dojo's says `sc`.
+- **S5 goes to the judge whole** (`s5_runs`), a clear or not: `stonecore.judge` takes its runs as a set of their own,
+  and its G10 reads them.
+- **The loot's items.** Before the first boot, each of the 19 ids in `stonecore.LOOT` must have its row in the dojo
+  world's `item_template`, or nothing starts, and the message names the ones without. The core skips the loot of an item
+  it doesn't know, so no kill would show C8 that one is missing. `state.json` keeps the ids (`items`), and every
+  judgment goes by them: no boot runs on other rows than the first (`rows`). If the list in the code has grown since,
+  `--judge` asks for the ids again, but only while `item_template` still has the run's checksum; else it refuses.
+- **The rows in the world.** The rows of 2026-12-24 have the same ids as those of 12-31, so no id tells them apart. The
+  start therefore also asks for one of the eight `spell_custom_attr` rows that are new, and for the map's own two
+  (`map_dbc` and `instance_template` 725). Blackrock Caverns' and the Throne's tables ask for one new row each in the
+  same way (76189 and 83561).
+- **G1's counts belong to files.** `stonecore.LOAD_COUNTS` holds the sizes, `stonecore.LOAD_FILES` the sha256 of each
+  `--sql-out` file they were taken from. On other files neither a run nor a `--judge` starts, so rows staged anew can't
+  be judged by old counts. When they are, take the hashes from the files in `<data>/sql` and the sizes from
+  `ids.load_ids` over them, both in one commit. A table whose `counted` is empty refuses to start and says so.
+
+Each run of every table also gets its own part of `DungeonClear.log` (`sets.dc_spans`), from its plan's launch line
+through its END line. The Stonecore's judge names from it an intro hook that fired and was never done (C1, C2 and the
+watch line W). A run without one has none, and W says why: `no launch line`, `no END line` (its world died) or
+`no DungeonClear.log`. Such a run, or one with a hook line that can't be read, is no proof for C2 that it ended before
+Slabhide. A run that counts for nothing, because the harness killed a member in it or it ran under another pause limit,
+hands its part to no judge.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I quality=epic seed=S`.
 Dungeon-clear seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp
