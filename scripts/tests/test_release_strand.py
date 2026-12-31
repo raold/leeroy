@@ -571,6 +571,28 @@ class KilledTest(StrandCase):
                 for run in (self.killed(played=1, worlds=[]), self.killed(played=0, worlds=[ENDED])):
                     self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, run, change=source(text),
                                  signed=[self.line(4, proof=note())])
+        self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, self.killed(played=0, worlds=[]),
+                     change=source('{"source": 1, "source": 2}'))
+
+    def test_its_worlds_are_looked_for_where_the_build_s_other_runs_beside_it_were(self):
+        """Without a report it names no realm. With none beside it, that is the sets' own."""
+        self.strand(*WHOLE)
+        checks, approvals = records.part("strand"), records.part("approvals")
+
+        def reasons(realm, home):
+            files = approvals.Files()
+            found = checks.check(files, [self.realm.runs, realm.runs], SOURCE, home, self.finished)
+            return "\n".join(found.bad), found.needs
+        there = records.Realm(self.root / "there")
+        there.strand(5, PROBE)
+        run = there.strand(6, FULL, killed=True, played=2, worlds=[ENDED, ENDED, CRASHED])
+        bad, needs = reasons(there, self.realm.logs)
+        self.assertRegex(bad, f"{run.name}: .*all four")
+        self.assertIn("crash", {key[0] for key in needs})
+        for home, words in ((self.realm.logs, "0 outputs of its worlds"), (None, "nobody knows its realm")):
+            alone = records.Realm(self.root / f"alone-{home is None}")
+            run = alone.strand(6, FULL, killed=True, played=2)
+            self.assertRegex(reasons(alone, home)[0], f"{run.name}.*{words}")
 
 
 class SelfTest(StrandCase):

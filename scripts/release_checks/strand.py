@@ -263,7 +263,7 @@ def _sign(run: Run) -> tuple[tuple[str, ...], Need]:
 
 def _decide(same: list[Run], judged: tuple[str, str, str]) -> tuple[list[str], dict[str, str]]:
     """Why these runs of the judged source commit are no pass, and what each run that decides is."""
-    counted = [run for run in same if not run.killed and (run.lost or run.passed and _build(run.source) == judged)]
+    counted = [run for run in same if run.lost or run.passed and _build(run.source) == judged]
     bad, decides, failed = [], {}, {}
     for what, kind, registered, count in (
             ("probe", lambda run: run.probe, lambda run: True, 1),
