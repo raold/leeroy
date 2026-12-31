@@ -12,7 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc_stim, stim, stonecore, stonecore_stim, tjs, tjs_stim, tott_diag, tott_stim
+from leeroy_dojo.realm import (brc_stim, stim, stonecore, stonecore_stim, tjs, tjs_stim, tott_diag, tott_stim,
+                               vortex_pinnacle, vortex_pinnacle_stim)
 from test_tott_stim import spell_dbc
 
 SRC = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src"
@@ -277,6 +278,16 @@ class StimHitsTest(unittest.TestCase):
 
     def test_the_stonecore_s_are_the_judge_s(self):
         self.assertEqual(set(stonecore_stim.DUNGEON.hits), set(stonecore.HIT_SPELLS))
+
+    def test_the_pinnacle_s_are_the_judge_s_and_the_observer_s(self):
+        header = (SRC / "Lib" / "DojoVortexPinnacleRun.h").read_text("utf-8")
+        values = dict(re.findall(r"\b(\w+) = (\d+)[,;]", header))
+        lib = (SRC / "Lib" / "DojoVortexPinnacleRun.cpp").read_text("utf-8")
+        rules = re.search(r"HitRules = \{(.*?)\};", lib, re.S).group(1)
+        observed = {int(values[name]) for name in re.findall(r"\{ (\w+), Boss::", rules)}
+        self.assertEqual(len(observed), 5)
+        self.assertEqual(set(vortex_pinnacle.HIT_SPELLS), observed)
+        self.assertEqual(set(vortex_pinnacle_stim.DUNGEON.hits or ()), observed)
 
     def test_the_temple_s_are_the_observer_s(self):
         """The judge's hit lines leave out Nothingness, which the observer only counts, for the mechanics line."""

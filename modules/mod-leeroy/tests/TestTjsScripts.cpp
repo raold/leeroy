@@ -1153,8 +1153,9 @@ LEEROY_TEST(TjsScripts_LorewalkerTellsWhichStory)
 LEEROY_TEST(DungeonScripts_HelpersStayOutOfCombat)
 {
     std::set<std::string> const helpers = {
-        "npc_azil_gravity_well", "npc_azil_seismic_shard", "npc_romogg_chains_of_woe", "npc_slabhide_lava_fissure",
-        "npc_slabhide_stalactite_trigger", "npc_wise_stalker",
+        "npc_asaad_unstable_grounding_field", "npc_azil_gravity_well", "npc_azil_seismic_shard",
+        "npc_ertan_ertans_vortex", "npc_lurking_tempest", "npc_romogg_chains_of_woe", "npc_slabhide_lava_fissure",
+        "npc_slabhide_stalactite_trigger", "npc_vp_howling_gale", "npc_wise_stalker",
     };
     std::set<std::string> quiet;
     std::regex const base(R"re(\bstruct (\w+)(?: final)? : public [^\n{]*\bNullCreatureAI\b)re");
