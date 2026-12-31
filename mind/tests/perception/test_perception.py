@@ -228,6 +228,14 @@ def test_location_contradiction():
     assert not location_contradiction("- Location: Somewhere, Northrend", maps)
 
 
+def test_the_jade_serpent_temple_lies_where_its_portal_is():
+    """The Temple of the Jade Serpent is entered by its portal in Dalaran (the portal room's
+    seventh niche): Northrend is a stale continent for it, Kalimdor a contradiction."""
+    maps = {"Temple of the Jade Serpent": "the Temple of the Jade Serpent"}
+    assert not location_contradiction("Location: Temple of the Jade Serpent, Northrend", maps)
+    assert location_contradiction("Location: Temple of the Jade Serpent, Kalimdor", maps)
+
+
 def test_the_ported_dungeons_lie_where_their_entrances_are():
     """Throne of the Tides is entered by its portal in Dalaran, Blackrock Caverns in Blackrock
     Mountain: a stale continent is Northrend for one and the Eastern Kingdoms for the other."""
@@ -243,6 +251,18 @@ def test_the_stonecore_lies_where_its_portal_is():
     maps = {"the Stonecore": "the Stonecore"}
     assert not location_contradiction("Location: the Stonecore, Northrend", maps)
     assert location_contradiction("Location: the Stonecore, Eastern Kingdoms", maps)
+
+
+def test_the_vortex_pinnacle_lies_where_its_portal_is():
+    """The Vortex Pinnacle's own entrance is in Uldum, which this game lacks: it is entered by its
+    portal in Dalaran (the portal room's niche 3), so a stale continent is Northrend."""
+    maps = {"the Vortex Pinnacle": "the Vortex Pinnacle"}
+    assert location_contradiction("Location: the Vortex Pinnacle, Eastern Kingdoms", maps)
+
+
+def test_the_vortex_pinnacle_in_northrend_is_no_contradiction():
+    maps = {"the Vortex Pinnacle": "the Vortex Pinnacle"}
+    assert not location_contradiction("Location: the Vortex Pinnacle, Northrend", maps)
 
 
 def test_zone_maps_take_the_bridges_pairs_over_the_minds_stale_map(db):

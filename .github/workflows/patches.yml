@@ -7,9 +7,9 @@ name: patches
 on:
   push:
     branches: [main]
-    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
+    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'scripts/tests/test_rank_switch.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
   pull_request:
-    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
+    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'scripts/tests/test_rank_switch.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -189,6 +189,9 @@ jobs:
           python3 leeroy/scripts/tests/test_pvp_brackets.py individual-progression \
             "$(find leeroy/patches/mod-individual-progression -name '*.patch' | wc -l)"
 
+      - name: The rank titles' switch, an unreadable value means off
+        run: python3 leeroy/scripts/tests/test_rank_switch.py individual-progression
+
       - name: Open or update the drift issue
         if: failure() && github.event_name == 'schedule'
         env:
@@ -253,7 +256,7 @@ jobs:
           else
             gh issue create --label patch-drift \
               --title "Upstream tip check: the patch series no longer applies to the newest upstream" \
-              --body "The nightly \`upstream-tip\` job (\`scripts/verify/run.sh --ci --only patches\` with no pinned base) failed: a series does not apply to its upstream tip, or the pin guard is missing after it: $RUN_URL
+              --body "The nightly \`upstream-tip\` job (\`scripts/verify/run.sh --ci --only patches\` with no pinned base) failed: a series does not apply to its upstream tip, the pin guard is missing after it, or a dungeon-clear test file is in no test target. The run names which: $RUN_URL
 
-          Rebase the local commits in the failing module (\`ac-update.sh\` stops on the same conflict), then run \`scripts/ac-snapshot.sh\` and commit. This check does not gate pull requests; it is acted on before the next \`ac-update.sh\` or core move."
+          For a test file, add it to \`dungeon_clear_tests\` in \`mod-dungeon-clear.cmake\`. Otherwise rebase the local commits in the failing module (\`ac-update.sh\` stops on the same conflict), then run \`scripts/ac-snapshot.sh\` and commit. This check does not gate pull requests; it is acted on before the next \`ac-update.sh\` or core move."
           fi

@@ -80,7 +80,9 @@ def test_thumbs_game_whisper_voice_discord_and_paged_history(rehearsal):
                 await submit(r,box.get_by_role('button',name='Thumbs down',exact=False),'/api/feedback')
                 await expect(box.get_by_role('button',name='Thumbs down',exact=False)).to_have_attribute('aria-pressed','true')
             await r.page.evaluate("async () => (await import('/static/js/comms/feedview.mjs')).openView('guild')")
-            await r.page.get_by_role('button',name='Load earlier',exact=True).click()
+            # Scrolled into view, it reads the page before by itself and goes once nothing older is left: a click, which
+            # scrolls first, would race that answer (js/feedhistory.test.mjs has the click and both orders).
+            await r.page.get_by_role('button',name='Load earlier',exact=True).scroll_into_view_if_needed()
             old=r.page.locator(f'[data-feedback="{ids["old"]}"]')
             await expect(old).to_be_visible()
             await submit(r,old.get_by_role('button',name='Thumbs down',exact=False),'/api/feedback')

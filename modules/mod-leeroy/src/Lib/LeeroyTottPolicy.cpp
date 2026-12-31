@@ -20,6 +20,31 @@ bool Free(Member const& member)
 {
     return member.alive && !member.charmed;
 }
+
+std::string_view NameOf(EnslaveEnd why)
+{
+    switch (why)
+    {
+        case EnslaveEnd::None: return "none";
+        case EnslaveEnd::Half: return "half";
+        case EnslaveEnd::Timer: return "timer";
+        case EnslaveEnd::Died: return "died";
+        case EnslaveEnd::Left: return "left";
+        case EnslaveEnd::CharmGone: return "charm_gone";
+        case EnslaveEnd::GhurshaDead: return "ghursha_dead";
+        case EnslaveEnd::Reset: return "reset";
+    }
+
+    return "none";
+}
+
+// 49.873 as "49.87".
+std::string Percent(float percent)
+{
+    long const hundredths = std::lround(percent * 100.0f);
+    std::string const rest = std::to_string(hundredths % 100);
+    return std::to_string(hundredths / 100) + (rest.size() < 2 ? ".0" : ".") + rest;
+}
 }
 
 std::string EncounterLine(std::string_view boss, std::string_view event, std::uint32_t ms, unsigned alive,
@@ -136,6 +161,35 @@ std::vector<std::size_t> EnslaveCandidates(std::vector<Member> const& members)
 bool EnslaveEnds(std::uint32_t elapsedMs, float healthPct)
 {
     return elapsedMs >= EnslaveMs || healthPct <= 50.0f;
+}
+
+EnslaveEnd EnslaveEndOf(std::uint32_t elapsedMs, Held const& member)
+{
+    if (!member.here)
+        return EnslaveEnd::Left;
+    if (!member.alive)
+        return EnslaveEnd::Died;
+    if (!member.charmed)
+        return EnslaveEnd::CharmGone;
+    if (!EnslaveEnds(elapsedMs, member.healthPct))
+        return EnslaveEnd::None;
+
+    return elapsedMs >= EnslaveMs ? EnslaveEnd::Timer : EnslaveEnd::Half;
+}
+
+std::string EnslaveLine(std::uint32_t player, float healthPct)
+{
+    return "tott_enslave player=" + std::to_string(player) + " hp=" + Percent(healthPct);
+}
+
+std::string EnslaveEndLine(std::uint32_t player, std::uint32_t ms, Held const& member, EnslaveEnd why)
+{
+    std::string line = "tott_enslave_end player=" + std::to_string(player);
+    line += " ms=" + std::to_string(ms);
+    line += " hp=" + (member.here ? Percent(member.healthPct) : std::string("-"));
+    line += " why=";
+    line += NameOf(why);
+    return line;
 }
 
 std::uint32_t AbsorbMagicHeal(std::uint32_t damage, std::uint32_t schoolMask)

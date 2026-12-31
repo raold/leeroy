@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import mysql
+from . import fggame, lent, mysql, trace
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
@@ -16,8 +16,21 @@ from .ra import RaClient, RaError, RaTimeout
 PREFLIGHT = "scripts/dojo/preflight.ps1"
 
 
+# R12 and the PM's Q4 ruling (2026-12-23): every boot holds on the foreground-game check, up to this cap, before it
+# starts anything; past it, or with no answer, the boot is refused.
+FG_GAME_CAP_S = 4 * 3600
+
+
 class WorldError(Exception):
     pass
+
+
+class StartExited(WorldError):
+    """The worldserver ended while it started."""
+
+
+class FgGameBusy(WorldError):
+    """The foreground-game check refused a boot: busy at its cap or no answer; the message names fg_game."""
 
 
 def child_env() -> dict[str, str]:
@@ -45,7 +58,9 @@ def preflight_failure(report: dict) -> str:
 
 
 def preflight(layout: Layout) -> dict:
-    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes."""
+    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes, or while a config is lent (`lent`)."""
+    if why := lent.refusal(layout):
+        raise WorldError(why)
     code, report = preflight_report(layout)
     if code != 0 or not report.get("ok"):
         raise WorldError(preflight_failure(report))
@@ -185,8 +200,23 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     clean_tmp(layout)
 
 
-def start(layout: Layout, timeout: float = 900, log=print) -> int:
+def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = False, fg_watch=None,
+          ready=None) -> int:
+    """Boot the realm's worldserver and wait for RA. A realm whose configs carry the playerbots engine trace (or name
+    its overlay) never boots unless the caller opts in with trace_ok: only the R8 capture's runner does. After
+    preflight and that refusal, the boot holds on the foreground-game check (fg_watch, a reader the tests stub; by
+    default fggame.watch on its configured script); a busy or unknown hold refuses it before anything runs. `ready`,
+    the caller's last check, runs after the hold and right before the boot; its error refuses the boot (the guarded
+    stimuli read the live realm there again, r1 M-4)."""
     preflight(layout)
+    if not trace_ok and (why := trace.refusal(layout)):
+        raise LayoutError(why)
+    log(f"fg_game: holding the world start until the check reads free (up to {FG_GAME_CAP_S} s)")
+    hold = fg_watch or (lambda cap_s: fggame.watch(cap_s, fggame.script_path()))
+    if why := hold(FG_GAME_CAP_S):
+        raise FgGameBusy(why)
+    if ready is not None:
+        ready()
     _require_mysql(layout)
     _ports_free(layout)
     link_exe_configs(layout, log=log)
@@ -205,7 +235,7 @@ def start(layout: Layout, timeout: float = 900, log=print) -> int:
                 pass
         if not mysql.pid_alive(p):
             clean_tmp(layout)
-            raise WorldError(f"worldserver exited during start; see {norm(stdout)} and {norm(layout.logs)}")
+            raise StartExited(f"worldserver exited during start; see {norm(stdout)} and {norm(layout.logs)}")
         time.sleep(2)
     raise WorldError(f"worldserver did not open RA within {timeout:.0f} s")
 

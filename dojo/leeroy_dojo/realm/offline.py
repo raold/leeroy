@@ -248,6 +248,13 @@ def retain_runtime_logs(layout, out, started_at):
             destination = out / name
             shutil.copyfile(path, destination)
             retained[name] = raids.fingerprint(destination)
+    ticks = layout.logs / "Ticks.log"
+    if ticks.is_file():
+        # Appended across worlds, each line with its time: keep this boot's. An empty copy says that no tick was slow.
+        since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(started_at))).encode()
+        with ticks.open("rb") as lines, (out / ticks.name).open("wb") as kept:
+            kept.writelines(line for line in lines if line[:len(since)] >= since)
+        retained[ticks.name] = raids.fingerprint(out / ticks.name)
     return retained
 
 
@@ -292,12 +299,13 @@ def _fixture_accounts(layout, log):
     # registers this one fixed account after startup, before ordinary pinning.
 
 
-def prepare_fixture(layout, log=print):
-    """Restore a proven synthetic checkpoint or prepare it through the native factory."""
+def prepare_fixture(layout, log=print, *, trace_ok=False):
+    """Restore a proven synthetic checkpoint or prepare it through the native factory. Its boot opts in to the engine
+    trace only for the R8 capture's own run (stim.run with its dungeon's trace)."""
     checkpoint = FixtureCheckpoint(layout)
     prepared = checkpoint.restore()
     if prepared is None:
-        world.start(layout, log=log)
+        world.start(layout, log=log, trace_ok=trace_ok)
         with world.ra(layout) as client:
             if "dojo offline: started" not in client.command("dojo offline prepare"):
                 raise world.WorldError("synthetic guild preparation refused")

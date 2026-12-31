@@ -386,6 +386,7 @@ def test_health_reuses_the_status_loops_reading_and_its_voice_lock_reading(data)
     async def go():
         async with served(make_app(data, mind=mind, voice=voice,
                                    monotonic=lambda: clock[0])) as app:
+            app.relay.connected = True  # a held reading is reused only while the link is up
             lists = mind.lists
             for _ in range(3):
                 h = (await http(app, "GET", "/api/health")).json()
@@ -395,6 +396,75 @@ def test_health_reuses_the_status_loops_reading_and_its_voice_lock_reading(data)
             clock[0] += 15.0
             await http(app, "GET", "/api/health")
             assert len(reads) == 2  # read again once it is VOICE_LOCK_S old
+    run(go())
+
+
+def test_a_voice_link_change_reads_the_voice_lock_again(data):
+    """#748 r1 M1: only the console's own controls dropped the lock reading. After a stop it did not run (a crash,
+    ac-voice.sh stop) health kept the old lock and pid for VOICE_LOCK_S under "voice service down". A link change
+    reads the lock again at the next health read."""
+    mind = running(data)
+    reads = []
+    voice = SimpleNamespace(missing=lambda: None, held=lambda: reads.append(1) or (500 if len(reads) == 1 else None))
+    clock = [0.0]
+    async def go():
+        async with served(make_app(data, mind=mind, voice=voice,
+                                   monotonic=lambda: clock[0])) as app:
+            h = (await http(app, "GET", "/api/health")).json()
+            assert h["voice"]["pid"] == 500 and h["voice"]["lock"] is True and len(reads) == 1
+            app._voice_event({"type": "link", "up": False})
+            h = (await http(app, "GET", "/api/health")).json()
+            assert len(reads) == 2  # at once, not VOICE_LOCK_S later
+            assert h["voice"]["pid"] is None and h["voice"]["lock"] is False
+    run(go())
+
+
+def test_a_held_lock_read_while_the_voice_link_is_down_is_read_again(data):
+    """#748 r1 M1's residual: the service closes its page socket well before it releases voice.lock, so a probe in
+    that stretch reads "held" with the link already down. That reading is not reused while the link stays down: the
+    next health read probes again, at once."""
+    mind = running(data)
+    reads = []
+    voice = SimpleNamespace(missing=lambda: None, held=lambda: reads.append(1) or (500 if len(reads) == 1 else None))
+    clock = [0.0]
+    async def go():
+        async with served(make_app(data, mind=mind, voice=voice,
+                                   monotonic=lambda: clock[0])) as app:
+            assert app.relay.connected is False
+            h = (await http(app, "GET", "/api/health")).json()
+            assert h["voice"]["pid"] == 500 and h["voice"]["lock"] is True and len(reads) == 1
+            h = (await http(app, "GET", "/api/health")).json()
+            assert len(reads) == 2  # the clock stood still: not the VOICE_LOCK_S expiry
+            assert h["voice"]["pid"] is None and h["voice"]["lock"] is False
+    run(go())
+
+
+def test_a_lock_probe_the_voice_link_drops_under_is_not_reused(data):
+    """#748 r2 Minor 1: a probe can be running in the health thread when the link drops. The loop clears the reading
+    (_voice_event), then the thread stores its pre-stop "held" over it. The next health read probes again."""
+    mind = running(data)
+    reads = []
+    clock = [0.0]
+    app_ = []
+
+    def held():
+        reads.append(1)
+        if len(reads) == 1:  # the link drops while this probe runs: what _voice_event does to the state
+            app_[0].relay.connected = False
+            app_[0]._voice_lock = None
+            return 500
+        return None
+    voice = SimpleNamespace(missing=lambda: None, held=held)
+    async def go():
+        async with served(make_app(data, mind=mind, voice=voice,
+                                   monotonic=lambda: clock[0])) as app:
+            app_.append(app)
+            app.relay.connected = True
+            h = (await http(app, "GET", "/api/health")).json()
+            assert h["voice"]["service"] is True and h["voice"]["lock"] is True and len(reads) == 1
+            h = (await http(app, "GET", "/api/health")).json()
+            assert len(reads) == 2
+            assert h["voice"]["service"] is False and h["voice"]["pid"] is None and h["voice"]["lock"] is False
     run(go())
 
 

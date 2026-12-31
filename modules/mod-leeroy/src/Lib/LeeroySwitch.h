@@ -20,5 +20,8 @@ struct SwitchValue
 
 // `raw` is the configured value as the config loader keeps it (trimmed, unquoted), nullopt when the key is unset.
 SwitchValue ReadSwitch(std::optional<std::string_view> raw, bool def);
+
+// A guard's state: an invalid value leaves it on (LeeroyConfigSwitch.h says which switches are guards).
+bool GuardStaysOn(SwitchValue const& value);
 }
 #endif

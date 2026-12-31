@@ -65,6 +65,9 @@ def test_words_fold_the_casts_typing():
     ('hey there beauty', ('hey', 'there', 'beauty'), True),  # BRC's Beauty: an everyday word too
     ('we wipe on slabhide again', ('on', 'slabhide', 'again'), False),  # the Stonecore's boss
     ('so we ran the stonecore', ('ran', 'the', 'stonecore'), False),
+    ('we wipe on altairus again', ('on', 'altairus', 'again'), False),  # the Vortex Pinnacle's boss
+    ('so we ran the vortex pinnacle', ('the', 'vortex', 'pinnacle'), False),
+    ('we wipe on wise mari again', ('on', 'wise', 'mari'), False),  # the Jade Serpent's boss
 ])
 def test_eligible_phrases(text, phrase, eligible):
     _, found_ = phrases.candidates(text, frozenset({('rabbi',)}) | phrases.game_names())

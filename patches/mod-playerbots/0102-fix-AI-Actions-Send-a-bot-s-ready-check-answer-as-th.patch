@@ -1,0 +1,37 @@
+From 8526770a55377590c5294c94e1cb1024fbfe278c Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 13:10:37 -0500
+Subject: [PATCH] fix(AI/Actions): Send a bot's ready check answer as the state
+ byte alone
+
+SendReadyConfirm built its MSG_RAID_READY_CHECK packet as the bot's GUID
+followed by uint8(1). WorldSession::HandleRaidReadyCheckOpcode takes a
+non-empty packet as an answer and reads one uint8 from it, as the client
+sends it. So the state it read, and sent on to the leader and assistants
+in MSG_RAID_READY_CHECK_CONFIRM, was the low byte of the bot's GUID: a
+bot whose GUID ends in a zero byte answered "not ready", and every other
+bot sent a state other than the client's own "ready".
+
+The packet now carries the state byte alone.
+---
+ src/Ai/Base/Actions/ReadyCheckAction.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/Ai/Base/Actions/ReadyCheckAction.cpp b/src/Ai/Base/Actions/ReadyCheckAction.cpp
+index bef6a2a7..50dab2a8 100644
+--- a/src/Ai/Base/Actions/ReadyCheckAction.cpp
++++ b/src/Ai/Base/Actions/ReadyCheckAction.cpp
+@@ -13,8 +13,8 @@
+ 
+ static void SendReadyConfirm(Player* bot)
+ {
+-    WorldPacket packet(MSG_RAID_READY_CHECK);
+-    packet << bot->GetGUID();
++    // An answer is the state byte alone, as the client sends it: HandleRaidReadyCheckOpcode reads one uint8.
++    WorldPacket packet(MSG_RAID_READY_CHECK, 1);
+     packet << uint8(1);
+     bot->GetSession()->HandleRaidReadyCheckOpcode(packet);
+ }
+-- 
+2.56.0.windows.2
+

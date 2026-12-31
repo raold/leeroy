@@ -4,10 +4,12 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from leeroy_dojo.realm import campaign, poison
 from leeroy_dojo.realm.layout import LayoutError
+
+REAL_START = poison.world.start  # before any test patches it: the trace refusal lives in world.start
 
 LOG = """\
 mod-leeroy: living_poison_minute map=533 instance=7 window_ms=60000 hit_events=0 bot_samples=900 hazard_samples=120
@@ -385,6 +387,28 @@ class RunTest(unittest.TestCase):
             report = poison.run(self.layout, case=case, log=lambda _: None)
         poison.uuid.uuid4 = real
         return report
+
+    def test_a_traced_realm_never_boots(self):
+        """I2: poison has no trace check of its own; world.start refuses for it, after preflight."""
+        (self.root / "configs/worldserver.conf").write_text('Logger.playerbots = "5,Playerbots"\n', encoding="utf-8")
+        (self.root / "configs/modules/playerbots.conf").write_text('Playerbots.LogInGroupOnly = "1"\n',
+                                                                   encoding="utf-8")
+        self.log_text = ""
+        spawn, mysql_up = MagicMock(), MagicMock()
+        with patch.object(poison.world, "start", REAL_START), patch.object(poison.world, "_require_mysql", mysql_up), \
+                patch.object(poison.world, "_ports_free"), patch.object(poison.world, "link_exe_configs"), \
+                patch.object(poison.world, "worldserver_args", return_value=[]), \
+                patch.object(poison.world, "child_env", return_value={}), \
+                patch.object(poison.world.mysql, "spawn_detached", spawn):
+            try:
+                result = poison.run(self.layout, case="cross", log=lambda _: None)
+            except (LayoutError, poison.world.WorldError) as error:
+                text = str(error)
+            else:
+                text = json.dumps(result, default=str)
+        self.assertIn("Logger.playerbots", text)
+        spawn.assert_not_called()
+        mysql_up.assert_not_called()
 
     def test_a_clean_run_passes_writes_its_receipt_and_restores_the_config(self):
         report = self.go()

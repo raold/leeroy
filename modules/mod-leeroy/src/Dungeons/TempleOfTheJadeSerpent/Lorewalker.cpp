@@ -654,11 +654,7 @@ struct npc_strife_peril : public ScriptedAI
 private:
     void TakeUpIntensity()
     {
-        if (fighting || me->HasAura(SPELL_INTENSITY))
-            return;
-
-        fighting = true;
-        DoCastSelf(SPELL_INTENSITY);
+        TjsPolicy::TakeUpIntensity(*this, SPELL_INTENSITY, fighting, me->HasAura(SPELL_INTENSITY));
     }
 
     InstanceScript* instance;

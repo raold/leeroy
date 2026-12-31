@@ -1,0 +1,31 @@
+{
+ "name": "The Vortex Pinnacle",
+ "map": 657,
+ "bosses": [
+  {"entry": 43878, "name": "Grand Vizier Ertan", "drops": 1, "items": [
+   {"id": 55830, "name": "Stratosphere Belt", "role": "caster", "look": 37289},
+   {"id": 55831, "name": "Headcover of Fog", "role": "tank", "look": 37135},
+   {"id": 55832, "name": "Fallen Snow Shoulderguards", "role": "caster", "look": 37373},
+   {"id": 55833, "name": "Red Sky Pendant", "role": "strength", "look": 37141},
+   {"id": 55834, "name": "Biting Wind", "role": "caster", "look": 37377}
+  ]},
+  {"entry": 43873, "name": "Altairus", "drops": 1, "items": [
+   {"id": 55835, "name": "Hail-Strung Belt", "role": "agility", "look": 37628},
+   {"id": 55838, "name": "Mantle of Bestilled Winds", "role": "caster", "look": 37368},
+   {"id": 55839, "name": "Skyshard Ring", "role": "strength", "look": 37195},
+   {"id": 55840, "name": "Amulet of Tender Breath", "role": "caster", "look": 37397},
+   {"id": 55841, "name": "Axe of the Eclipse", "role": "strength", "look": 37260}
+  ]},
+  {"entry": 43875, "name": "Asaad", "drops": 2, "items": [
+   {"id": 55842, "name": "Legguards of Winnowing Wind", "role": "strength", "look": 37263},
+   {"id": 55844, "name": "Gloves of Haze", "role": "agility", "look": 37261},
+   {"id": 55846, "name": "Lightningflash", "role": "agility", "look": 37692},
+   {"id": 55847, "name": "Billowing Cape", "role": "tank", "look": 37197},
+   {"id": 55848, "name": "Lunar Halo", "role": "caster", "look": 37182},
+   {"id": 55849, "name": "Leggings of Iridescent Clouds", "role": "caster", "look": 37189},
+   {"id": 55850, "name": "Shadow of Perfect Bliss", "role": "caster", "look": 37291},
+   {"id": 55851, "name": "Ring of Frozen Rain", "role": "caster", "look": 37232},
+   {"id": 55853, "name": "Thundercall", "role": "agility", "look": 44245}
+  ]}
+ ]
+}

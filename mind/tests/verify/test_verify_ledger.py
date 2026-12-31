@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -217,7 +218,7 @@ def test_every_db_signature_runs_on_the_current_schema(install):
 
 def patched_defaults(patches, key):
     """Track introduced getters through ordered additions/removals, not diff context."""
-    pattern = re.compile(r'GetOption<bool>\("' + re.escape(key) + r'",\s*(true|false)\)')
+    pattern = re.compile(r'(?:GetOption<bool>|SwitchOption)\("' + re.escape(key) + r'",\s*(true|false)\)')
     live = Counter()
     def move_path(previous, current):
         if previous and previous != current:
@@ -272,6 +273,11 @@ def test_playerbots_defaults_follow_replacements_and_keep_conflicting_getters():
     assert patched_defaults([initial, enabled, deleted], key) == set()
     with pytest.raises(AssertionError, match="removed before introduction"):
         patched_defaults([enabled], key)
+    # Playerbots patch 0117 reads our switches with SwitchOption. The default it is given still counts.
+    switch = lambda value: f'    enabled = SwitchOption("{key}", {value});'
+    for value in ("true", "false"):
+        moved = patch("src/Config.cpp", "-" + getter("true"), "+" + switch(value))
+        assert patched_defaults([initial, enabled, moved], key) == {value}
 
 
 def test_native_and_playerbots_defaults_are_the_compiled_ones():
@@ -287,7 +293,7 @@ def test_native_and_playerbots_defaults_are_the_compiled_ones():
             if s.source == "mind":
                 continue
             found = (patched_defaults(patches, s.key) if s.source == "playerbots" else
-                     set(re.findall(r'(?:GetOption<bool>|BoolSwitch)\("' + re.escape(s.key) + r'",\s*(true|false)\)',
+                     set(re.findall(r'(?:BoolSwitch|FeatureOn|GuardOn)\("' + re.escape(s.key) + r'",\s*(true|false)\b',
                                     text[s.source])))
             assert found == {"true" if s.default else "false"}, (f.id, s.key, found)
             checked += 1
@@ -300,7 +306,8 @@ def test_the_dist_sets_every_native_switch_to_its_compiled_default():
     if not src.is_dir() or not dist.is_file():
         pytest.skip("not a full checkout: modules/ is absent")
     text = "\n".join(p.read_text("utf-8", errors="replace") for p in sorted(src.rglob("*.cpp")))
-    compiled = dict(re.findall(r'(?:GetOption<bool>|BoolSwitch)\("(Leeroy\.[A-Za-z.]+)",\s*(true|false)\)', text))
+    compiled = dict(re.findall(r'(?:BoolSwitch|FeatureOn|GuardOn)\("(Leeroy\.[A-Za-z.]+)",\s*(true|false)\b', text))
+    assert len(compiled) == 41 and set(compiled.values()) == {"true"}
     written = dict(re.findall(r"^(Leeroy\.[A-Za-z.]+) = ([01])$", dist.read_text("utf-8"), re.MULTILINE))
     assert {"Leeroy.Telemetry.Enable", "Leeroy.Training.Enable"} <= set(compiled)
     assert {k: compiled[k] for k in ("Leeroy.CastGuard", "Leeroy.GuildAdd.FollowRoster")} ==         {"Leeroy.CastGuard": "true", "Leeroy.GuildAdd.FollowRoster": "true"}
@@ -609,6 +616,11 @@ def test_switches_from_the_module_files_and_mind_toml(install, tmp_path):
     result = run(install, fs)
     assert feature(result, "rez")["status"] == "switched_off"
     assert feature(result, "invites")["status"] == "seen_working"
+    # an unreadable value is off for a feature, as native reads it
+    conf(folder, "mod_leeroy.conf", "Leeroy.GroupRez.Enable = enabled\nLeeroy.Invites.Enable = 1\n")
+    item = feature(run(install, fs), "rez")
+    assert item["status"] == "switched_off"
+    assert (item["switches"][0]["state"], item["switches"][0]["configured"]) == ("off", "invalid")
     # a mind table its loader refuses is off; a plain false is off
     (data / "mind.toml").write_text("[talk]\ninvites = false\n", encoding="utf-8")
     assert feature(run(install, fs), "invites")["status"] == "switched_off"
@@ -616,6 +628,25 @@ def test_switches_from_the_module_files_and_mind_toml(install, tmp_path):
     item = feature(run(install, fs), "invites")
     assert item["status"] == "switched_off"
     assert item["switches"][0]["configured"] == "invalid"
+
+
+def test_an_unreadable_native_value_is_what_the_server_reads(install):
+    data, folder = install
+    keys = {("native", "Leeroy.KeepCast"): True, ("native", "Leeroy.GroupRez.Enable"): True,
+            ("playerbots", "Playerbots.SotaTactics"): True, ("playerbots", "Playerbots.AutoAvoidAoe"): True,
+            ("playerbots", "Playerbots.AutoTeleportForLevel"): False}
+    fs = [SimpleNamespace(switches=[SimpleNamespace(source=source, key=key, default=default)
+                                    for (source, key), default in keys.items()])]
+    conf(folder, "mod_leeroy.conf", "Leeroy.KeepCast = enabled\nLeeroy.GroupRez.Enable = enabled\n")
+    conf(folder, "playerbots.conf", "Playerbots.SotaTactics = enabled\nPlayerbots.AutoAvoidAoe = enabled\n"
+                                    "Playerbots.AutoTeleportForLevel = enabled\n")
+    states = L.switch_states(fs, data, folder, time.monotonic() + 10)
+    assert {key: state for (_, key), state in states.items()} == {
+        "Leeroy.KeepCast": ("on", "invalid"),                    # a guard
+        "Leeroy.GroupRez.Enable": ("off", "invalid"),
+        "Playerbots.SotaTactics": ("off", "invalid"),            # ours
+        "Playerbots.AutoAvoidAoe": ("on", "invalid"),            # stock's GetOption<bool> takes its default
+        "Playerbots.AutoTeleportForLevel": ("off", "invalid")}
 
 
 def test_db_evidence_times_codes_and_since(install, store, tmp_path):

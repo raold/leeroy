@@ -2,6 +2,7 @@
 #include "GroupRezJob.h"
 #include "GuildPorts.h"
 #include "HazardJob.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyGroupRezPolicy.h"
 #include "Realm/RealmPorts.h"
 #include "CombatManager.h"
@@ -11,6 +12,7 @@
 #include "Group.h"
 #include "Log.h"
 #include "Map.h"
+#include "MeshTile.h"
 #include "MotionMaster.h"
 #include "PathGenerator.h"
 #include "Player.h"
@@ -225,6 +227,24 @@ HazardPoint PointOf(WorldObject const* object)
     return {object->GetPositionX(), object->GetPositionY(), object->GetPositionZ()};
 }
 
+// May the rezzer walk this way to a body or a cast spot at x, y, z? The policy says why not.
+bool MayWalk(Player* caster, PathGenerator const& path, float x, float y, float z)
+{
+    LiquidData const liquid = caster->GetMap()->GetLiquidData(caster->GetPhaseMask(), x, y, z,
+        caster->GetCollisionHeight(), {});
+    GroupRezWay way;
+    way.none = path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT);
+    way.straight = path.GetPathType() & PATHFIND_NOT_USING_PATH;
+    way.mesh = MeshTile::IsAt(caster->GetMap(), x, y, z);
+    way.water = (liquid.Status & MAP_LIQUID_STATUS_IN_CONTACT)
+        && (liquid.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN));
+    way.from = caster->GetPositionZ();
+    way.to = z;
+    way.floor = caster->GetMapHeight(x, y, z);
+    way.end = path.GetPath().empty() ? z : path.GetPath().back().z;
+    return GroupRezMayWalk(way);
+}
+
 // Where a rezzer refused for a blast may cast from. The spot it already walks to (`aimed`) while it still holds
 // (HazardRezSpotHolds on this scan) and the body sees it; else, of the spots out of every lane band its scan marks
 // (HazardRezSpots, one a sector round the body), the first the navmesh reaches whose path ends within the spell's
@@ -245,7 +265,7 @@ std::optional<HazardPoint> CastSpot(Player* caster, Player* body, float castRang
     {
         PathGenerator path(caster);
         path.CalculatePath(spot.x, spot.y, spot.z, false);
-        if (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT))
+        if (!MayWalk(caster, path, spot.x, spot.y, spot.z))
             continue;
         G3D::Vector3 const& end = path.GetActualEndPosition();
         HazardPoint const landed{end.x, end.y, end.z};
@@ -278,7 +298,7 @@ bool Approach(Player* caster, Player* body, float castRange, std::optional<Hazar
         {
             PathGenerator path(caster);
             path.CalculatePath(body->GetPositionX(), body->GetPositionY(), body->GetPositionZ(), false);
-            if (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT))
+            if (!MayWalk(caster, path, body->GetPositionX(), body->GetPositionY(), body->GetPositionZ()))
                 return false;
             end = path.GetActualEndPosition();
             if (body->GetExactDist(end.x, end.y, end.z) > castRange)
@@ -353,7 +373,7 @@ struct Rezzer
 
 void ReloadGroupRez()
 {
-    enabled = sConfigMgr->GetOption<bool>("Leeroy.GroupRez.Enable", true);
+    enabled = FeatureOn("Leeroy.GroupRez.Enable", true);
     auto seconds = sConfigMgr->GetOption<std::uint32_t>("Leeroy.GroupRez.ReleaseSeconds",
         kGroupRezDefaultReleaseSeconds);
     releaseMs = std::min<std::uint32_t>(seconds, 600) * 1000ull;

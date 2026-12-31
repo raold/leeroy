@@ -47,6 +47,7 @@ SOURCES = {
     "FissureDamage": ("0094", "SPELL_ULTHOK_DARK_FISSURE"),
     "ErunakHeld": ("ErunakGhursha.cpp", "SPELL_ERUNAK_HELD"),
     "Enslave": ("ErunakGhursha.cpp", "SPELL_ENSLAVE"),
+    "AbsorbMagic": ("ErunakGhursha.cpp", "SPELL_ABSORB_MAGIC"),
     "AbsorbMagicHeal": ("ErunakGhursha.cpp", "SPELL_ABSORB_MAGIC_HEAL"),
     "UnrelentingAgony": ("ErunakGhursha.cpp", "SPELL_UNRELENTING_AGONY"),
     "TidalSurge": ("Ozumat.cpp", "SPELL_TIDAL_SURGE_2"),
@@ -141,6 +142,29 @@ class TottIdsTest(unittest.TestCase):
         line = formats[0].replace("{}", "1766")
         self.assertEqual(tott._rows([line], "tott_agony_interrupted", tott.AGONY), [{"spell": 1766}])
 
+    def test_the_script_s_enslave_lines_are_the_ones_the_judge_reads(self):
+        """G7 counts a break by these two lines, so every form mod-leeroy's own tests pin (TestTottPolicy.cpp) must read
+        back here, and the reasons must be the judge's, all of them."""
+        leeroy = REPO / "modules" / "mod-leeroy"
+        pinned = re.findall(r'"(tott_enslave(?:_end)? player=[^"]*)"',
+                            (leeroy / "tests" / "TestTottPolicy.cpp").read_text(encoding="utf-8"))
+        starts = [line for line in pinned if line.startswith("tott_enslave ")]
+        ends = [line for line in pinned if line.startswith("tott_enslave_end ")]
+        self.assertTrue(starts and ends)
+        for line in starts:
+            with self.subTest(line=line):
+                row, = tott._rows([line], "tott_enslave", tott.ENSLAVE)
+                self.assertEqual(f"tott_enslave player={row['player']} hp={row['hp']:.2f}", line)
+        for line in ends:
+            with self.subTest(line=line):
+                row = tott.enslave_end(line)
+                health = "-" if row["hp"] is None else f"{row['hp']:.2f}"
+                self.assertEqual(f"tott_enslave_end player={row['player']} ms={row['ms']} hp={health} why={row['why']}",
+                                 line)
+        policy = (leeroy / "src" / "Lib" / "LeeroyTottPolicy.cpp").read_text(encoding="utf-8")
+        names = re.findall(r'case EnslaveEnd::\w+: return "(\w+)";', policy)
+        self.assertEqual(sorted(set(names) - {"none"}), sorted(tott.ENSLAVE_WHY))
+
     def test_the_elevator_s_top_floor_is_r13_s(self):
         """S6 counts a member up by R13's own floor gap, so a member the strategy still sends up is not counted as
         arrived, and one it would leave is not counted as below."""
@@ -171,6 +195,12 @@ class TottIdsTest(unittest.TestCase):
         for data, (table, entry) in READ_BY_DATA.items():
             with self.subTest(data=data):
                 self.assertIn((SOURCES[entry][1], SOURCES[data][1]), registered(table))
+
+    def test_each_boss_is_registered_under_its_encounter_number(self):
+        """The end line's boss health is read by it."""
+        for boss, data in zip(("Nazjar", "Ulthok", "Ghursha", "Ozumat"), BOSS_DATA):
+            with self.subTest(boss=boss):
+                self.assertIn((SOURCES[boss][1], data), registered("creatureData"))
 
     def test_the_instance_s_encounter_names_are_the_judge_s(self):
         found = re.search(r"BossNames = \{([^}]*)\};", INSTANCE.read_text(encoding="utf-8"))

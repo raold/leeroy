@@ -6,6 +6,7 @@
 #include "DojoTjsStim.h"
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -116,9 +117,40 @@ DOJO_TEST(TjsStimS1ReadsLiuSReturnLongNeverShort)
     static_assert(LiuBackWaitMs > 60000, "a return later than G8's 60 s reads past the bar, never under it");
     CHECK(!LiuBackWaitOver(10000, 10000 + LiuBackWaitMs - 1));
     CHECK(LiuBackWaitOver(10000, 10000 + LiuBackWaitMs));
-    CHECK_EQ(std::string(WipeFailure(false, false)), std::string("phase3_not_reached"));
-    CHECK_EQ(std::string(WipeFailure(true, false)), std::string("no_wipe"));
-    CHECK(WipeFailure(true, true).empty());
+}
+
+DOJO_TEST(TjsStimS1AFightThatNeverEndsIsAReadingNotAFailure)
+{
+    // A23: only a phase 3 never reached is no data. A Liu who never leaves her fight is S1's reading, the whole wait.
+    CHECK_EQ(std::string(WipeFailure(false)), std::string("phase3_not_reached"));
+    CHECK_EQ(std::string(WipeFailure(true)), std::string(""));
+}
+
+DOJO_TEST(TjsStimS1LiuIsBackOnlyHomeAndFreeOfBothFlags)
+{
+    LiuHome home;
+    home.alive = home.notStarted = true;
+    home.homeYards = LiuHomeYards;
+    static_assert(LiuHomeYards == 4.0f, "home within 4 yd");
+    CHECK(LiuIsBack(home));
+    LiuHome one = home;
+    one.alive = false;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.evading = true;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.notSelectable = true;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.nonAttackable = true;  // A23: she can be selected and still not be attacked
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.homeYards = 4.01f;
+    CHECK(!LiuIsBack(one));
+    one = home;
+    one.notStarted = false;
+    CHECK(!LiuIsBack(one));
 }
 
 DOJO_TEST(TjsStimS3NamesEachBossSMomentNeverSeen)
@@ -128,6 +160,29 @@ DOJO_TEST(TjsStimS3NamesEachBossSMomentNeverSeen)
     CHECK_EQ(std::string(MomentFailure(Boss::Liu)), std::string("yulon_not_summoned"));
     CHECK_EQ(std::string(MomentFailure(Boss::Sha)), std::string("bounds_not_seen"));
     static_assert(QuickKillLimitMs == 5000, "G9's registered 5 s");
+}
+
+DOJO_TEST(TjsStimS3MariSFixtureTakesTheNearestPool)
+{
+    std::vector<Pool> const pools = { Pool{ Spot{ 10.0f, 0.0f, 0.0f }, 5.0f }, Pool{ Spot{ 0.0f, 6.0f, 0.0f }, 5.0f },
+                                      Pool{ Spot{ -8.0f, 0.0f, 0.0f }, 5.0f } };
+    CHECK(NearestPool(Point{}, pools) == std::optional<std::size_t>(1));
+    CHECK(NearestPool(Point{ 9.0f, 0.0f, 0.0f }, pools) == std::optional<std::size_t>(0));
+    // Across the ground: her pool lies yards under the landing, which makes no pool farther than another.
+    std::vector<Pool> const deep = { Pool{ Spot{ 7.0f, 0.0f, 0.0f }, 5.0f }, Pool{ Spot{ 6.0f, 0.0f, -9.0f }, 5.0f } };
+    CHECK(NearestPool(Point{}, deep) == std::optional<std::size_t>(1));
+    CHECK(!NearestPool(Point{}, {}));
+}
+
+DOJO_TEST(TjsStimS3WaitsForThePoolSAuraWithinTheKillSWindow)
+{
+    // A26: in a pool with its aura on, or still waiting: nothing to say. Past G9's 5 s: which of the two never came.
+    CHECK_EQ(std::string(PoolFailure(true, true, 0)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(true, true, QuickKillLimitMs)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(false, false, QuickKillLimitMs - 1)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(true, false, QuickKillLimitMs - 1)), std::string(""));
+    CHECK_EQ(std::string(PoolFailure(false, false, QuickKillLimitMs)), std::string("residue_pool_missing"));
+    CHECK_EQ(std::string(PoolFailure(true, false, QuickKillLimitMs)), std::string("aura_not_landed"));
 }
 
 DOJO_TEST(TjsStimS4WaitsPastTheScrollSDecay)
@@ -170,6 +225,55 @@ DOJO_TEST(TjsStimS7ReadsTheTriggersLong)
     CHECK(S7Failure(S7Part::B, true, false).empty());
 }
 
+DOJO_TEST(TjsStimS7ReadsIntensityASecondAfterTheFirstBlow)
+{
+    static_assert(IntensityReadMs == 1000, "PM 2026-12-24: one second after the first landed blow");
+    CHECK(!IntensityDue(std::nullopt, 60000));  // no blow has landed: nothing to read
+    CHECK(!IntensityDue(std::optional<uint64_t>(5000), 5999));
+    CHECK(IntensityDue(std::optional<uint64_t>(5000), 6000));
+}
+
+// PM 2026-12-24, gate rule B: blows landed on him in his fight and Intensity never came, so the line is written.
+DOJO_TEST(TjsStimS7WritesItsLineWhenIntensityNeverCame)
+{
+    IntensityWatch watch;
+    watch.Sample(false, false);  // before the first blow he is in no fight, and has left none
+    watch.Blow(false, true, 1000);
+    watch.Blow(true, true, 2000);
+    watch.Sample(false, true);
+    watch.Blow(true, true, 3000);
+    watch.Sample(false, true);
+    CHECK_EQ(watch.blows, 2u);
+    CHECK_EQ(watch.SinceFirstMs(12500).value_or(0), 10500u);
+    CHECK_EQ(std::string(watch.StallFailure()), std::string());
+}
+
+DOJO_TEST(TjsStimS7NamesAStallItDidNotRead)
+{
+    IntensityWatch none;
+    none.Sample(false, true);
+    none.Blow(false, true, 1000);  // a miss
+    none.Blow(true, false, 2000);  // a blow on a foe who is in no fight
+    CHECK_EQ(none.blows, 0u);
+    CHECK(!none.SinceFirstMs(12000));
+    CHECK_EQ(std::string(none.StallFailure()), std::string("no_blow_landed"));
+
+    // He left once and was hit again: that isn't one fight, whatever he does later.
+    IntensityWatch left;
+    left.Blow(true, true, 1000);
+    left.Sample(false, false);
+    left.Blow(true, true, 2000);
+    left.Sample(false, true);
+    CHECK_EQ(std::string(left.StallFailure()), std::string("strife_left"));
+
+    // Seen once is seen, also before the first blow: his partner's fight can start it.
+    IntensityWatch early;
+    early.Sample(true, false);
+    early.Blow(true, true, 1000);
+    early.Sample(false, true);
+    CHECK_EQ(std::string(early.StallFailure()), std::string("stacks_stalled"));
+}
+
 DOJO_TEST(TjsStimS2CountsTheCourtyard)
 {
     static_assert(CourtyardPrepKills == 9 && CourtyardKills == 17, "9 of the courtyard's 17 before the restart");
@@ -203,6 +307,336 @@ DOJO_TEST(TjsStimS5KillsBeforeTheSecondBoundsAndCountsTouchHolders)
     CHECK_EQ(touch.HoldersMax(), 2u);
 }
 
+// S5 reads the second Bounds' figments. They are made in its cast's call, so they are seen before its aura is.
+namespace
+{
+// The Sha's side of S5's first Bounds, 50 ms a tick: five figments, their kills carried out at once.
+struct FirstBounds
+{
+    BoundsEnd end;
+    uint64_t now = 20000;
+    uint32_t alive = 5, made = 5;
+    bool up = true;
+    bool endsWithin = false;      // his script ends the Bounds within the last figment's death
+    BoundsSeen heard;             // what the next tick hears
+    std::vector<uint64_t> kills;  // from the aura on: all but one, then the last
+
+    void Tick()
+    {
+        BoundsSeen seen = heard;
+        heard = BoundsSeen();
+        seen.auraUp = up;
+        seen.figmentsAlive = alive;
+        seen.figmentsMade = made;
+        BoundsEnd::Step const step = end.Next(now, seen);
+        if (step != BoundsEnd::Step::None)
+        {
+            kills.push_back(now - 20000);
+            alive = step == BoundsEnd::Step::KillAllButOne ? 1 : 0;
+        }
+        if (step == BoundsEnd::Step::KillLast)
+        {
+            up = up && !endsWithin;
+            BoundsSeen after;
+            after.auraUp = up;
+            after.figmentsMade = made;
+            CHECK(end.Next(now, after) == BoundsEnd::Step::None);
+        }
+        now += 50;
+    }
+    void Run(uint64_t ms)
+    {
+        for (uint64_t const until = now + ms; now < until;)
+            Tick();
+    }
+    void Hear(bool BoundsSeen::* what)
+    {
+        heard.*what = true;
+        Tick();
+    }
+};
+}  // namespace
+
+DOJO_TEST(TjsStimS5ReadsABoundsEndedByItsFigments)
+{
+    FirstBounds good;
+    good.Hear(&BoundsSeen::fought);  // a blow from before it counts for nothing
+    good.Run(3000);                  // the last one dies in the tick at 3000
+    CHECK(good.kills == (std::vector<uint64_t>{ 2000, 3000 }));
+    CHECK(!good.end.Settled());
+    good.up = false;
+    good.Run(1500);
+    CHECK(good.end.Held());
+    CHECK(good.end.BackMs() == std::optional<uint32_t>(50));
+    CHECK(!good.end.Settled());  // he is back, but he doesn't fight yet
+    good.Hear(&BoundsSeen::fought);
+    CHECK(good.end.Settled());
+    CHECK(good.end.FightsMs() == std::optional<uint32_t>(1500));
+    CHECK(good.end.Reason() == std::optional<BoundsReason>(BoundsReason::Figments));
+    good.up = true;  // the next Bounds changes nothing, nor does his next evade
+    good.Run(5000);
+    good.Hear(&BoundsSeen::evaded);
+    CHECK_EQ(good.kills.size(), std::size_t(2));
+    CHECK(good.end.Settled() && good.end.BackMs() == std::optional<uint32_t>(50));
+    CHECK(good.end.Reason() == std::optional<BoundsReason>(BoundsReason::Figments));
+}
+
+// His return is read within the tick of the last kill, so a slow tick after it is not his.
+DOJO_TEST(TjsStimS5ReadsHisReturnInTheTickOfTheKill)
+{
+    FirstBounds slow;
+    slow.endsWithin = true;
+    slow.Run(3050);
+    CHECK(slow.end.BackMs() == std::optional<uint32_t>(0));
+    slow.now += 1100;
+    slow.Hear(&BoundsSeen::fought);
+    CHECK(slow.end.Settled() && slow.end.Held() && slow.end.BackMs() == std::optional<uint32_t>(0));
+    CHECK(slow.end.FightsMs() == std::optional<uint32_t>(1150));
+    CHECK(slow.end.Reason() == std::optional<BoundsReason>(BoundsReason::Figments));
+}
+
+// Each is his fault, so each has its line.
+DOJO_TEST(TjsStimS5WritesABoundsThatEndsWrongly)
+{
+    FirstBounds stuck;  // its figments are dead, and it holds on
+    stuck.Run(13000);
+    CHECK(!stuck.end.Settled());
+    stuck.Run(100);
+    CHECK(stuck.end.Settled() && stuck.end.Held());
+    CHECK(stuck.end.BackMs() == std::optional<uint32_t>(10000));
+    CHECK(!stuck.end.FightsMs() && !stuck.end.Reason());  // it hasn't ended
+
+    // It ends before a tick saw it up, with all five alive, or with the last one.
+    for (uint64_t const ms : { 0, 1000, 2500 })
+    {
+        FirstBounds loose;
+        loose.Run(ms);
+        loose.up = false;
+        loose.Tick();
+        CHECK_MSG(loose.end.Settled() && !loose.end.Held(), std::to_string(ms));
+        CHECK_MSG(!loose.end.BackMs() && !loose.end.FightsMs(), std::to_string(ms));
+        CHECK_MSG(loose.end.Reason() == std::optional<BoundsReason>(BoundsReason::Early), std::to_string(ms));
+    }
+
+    FirstBounds idle;  // he comes back and does nothing
+    idle.Run(3050);
+    idle.up = false;
+    idle.Run(10000);
+    CHECK(!idle.end.Settled());
+    idle.Run(100);
+    CHECK(idle.end.Settled() && idle.end.Held());
+    CHECK(idle.end.BackMs() == std::optional<uint32_t>(50));
+    CHECK(!idle.end.FightsMs());  // the wait itself would pass the bar
+    CHECK(idle.end.Reason() == std::optional<BoundsReason>(BoundsReason::Figments));
+
+    for (uint64_t const ms : { 0, 100 })  // it makes no figment at all: nobody else's hand killed one
+    {
+        FirstBounds none;
+        none.alive = none.made = 0;
+        none.Run(ms);
+        none.up = false;
+        none.Run(10200);
+        CHECK_MSG(none.end.Settled() && !none.end.Gone(), std::to_string(ms));
+    }
+}
+
+// The Bounds end for another reason than its figments: a reading that only looks at the times could pass.
+DOJO_TEST(TjsStimS5NamesAnotherEndThanItsFigments)
+{
+    for (uint64_t const ms : { 0, 500, 2500 })
+        for (uint32_t const left : { 0u, 5u })  // his evade takes the aura and the figments, now or an update later
+        {
+            FirstBounds reset;
+            reset.Run(ms);
+            reset.up = false;
+            reset.alive = left;
+            reset.Hear(&BoundsSeen::evaded);
+            CHECK_MSG(reset.end.Settled() && !reset.end.Held(), std::to_string(ms));
+            CHECK_MSG(reset.end.Reason() == std::optional<BoundsReason>(BoundsReason::Reset), std::to_string(ms));
+            CHECK_MSG(!reset.end.BackMs() && !reset.end.FightsMs(), std::to_string(ms));
+        }
+
+    for (uint64_t const ms : { 0, 700 })  // at the last death, or a little later, he resets, and is pulled again
+    {
+        FirstBounds late;
+        late.endsWithin = true;
+        late.Run(3050 + ms);
+        late.heard.fought = true;
+        late.Hear(&BoundsSeen::evaded);
+        CHECK_MSG(late.end.Settled() && late.end.Held(), std::to_string(ms));
+        CHECK_MSG(late.end.Reason() == std::optional<BoundsReason>(BoundsReason::Reset), std::to_string(ms));
+        CHECK_MSG(late.end.BackMs() == std::optional<uint32_t>(0) && !late.end.FightsMs(), std::to_string(ms));
+    }
+
+    for (uint64_t const ms : { 2500, 3050, 4000 })  // the aura runs out by itself
+    {
+        FirstBounds over;
+        over.Run(ms);
+        over.up = false;
+        over.Hear(&BoundsSeen::expired);
+        CHECK_MSG(over.end.Settled() && over.end.Held() == (ms > 3000), std::to_string(ms));
+        CHECK_MSG(over.end.Reason() == std::optional<BoundsReason>(BoundsReason::Expired), std::to_string(ms));
+        CHECK_MSG(over.end.BackMs() == (ms > 3000 ? std::optional<uint32_t>(ms - 3000) : std::nullopt),
+                  std::to_string(ms));
+    }
+
+    CHECK(ReasonName(BoundsReason::Figments) == "figments" && ReasonName(BoundsReason::Expired) == "expired");
+    CHECK(ReasonName(BoundsReason::Reset) == "reset" && ReasonName(BoundsReason::Early) == "early");
+    CHECK(ReasonName(std::nullopt) == "na");
+}
+
+// A member's death ends it without data, unless he was at fault by then.
+DOJO_TEST(TjsStimS5KeepsAFaultFromBeforeADeath)
+{
+    for (uint64_t const ms : { 1000, 3050, 4000 })  // all alive, the last one just dead, a second later
+    {
+        FirstBounds good;
+        good.Run(ms);
+        good.Hear(&BoundsSeen::lost);
+        CHECK_MSG(!good.end.Settled(), std::to_string(ms));
+    }
+
+    for (uint64_t const ms : { 0, 1000, 3050 })  // a wipe: he evades because they are dead
+        for (uint32_t const left : { 0u, 5u })
+        {
+            FirstBounds wipe;
+            wipe.Run(ms);
+            wipe.up = false;
+            wipe.alive = left;
+            wipe.heard.lost = true;
+            wipe.Hear(&BoundsSeen::evaded);
+            CHECK_MSG(!wipe.end.Settled(), std::to_string(ms));
+        }
+
+    FirstBounds stuck;
+    stuck.Run(4050);
+    stuck.heard.evaded = true;
+    stuck.Hear(&BoundsSeen::lost);
+    CHECK(stuck.end.Settled() && stuck.end.BackMs() == std::optional<uint32_t>(1050));
+
+    for (uint64_t const ms : { 1000, 1050 })  // back in time, or not, and nothing from him yet
+    {
+        FirstBounds back;
+        back.Run(3000 + ms);
+        back.up = false;
+        back.Tick();
+        back.Hear(&BoundsSeen::lost);
+        CHECK_MSG(back.end.Settled() == (ms > 1000), std::to_string(ms));
+    }
+}
+
+DOJO_TEST(TjsStimS5KnowsFigmentsKilledByAnotherHand)
+{
+    for (uint64_t const ms : { 0, 1000 })  // the party killed them, and he came back as he should: nothing against him
+    {
+        FirstBounds ended;
+        ended.Run(ms);
+        ended.alive = 0;
+        ended.up = false;
+        ended.Tick();
+        CHECK_MSG(ended.end.Gone() && !ended.end.Settled(), std::to_string(ms));
+    }
+
+    for (uint64_t const ms : { 50, 1000, 1050 })  // his return is seen later: within a second he did as he should
+    {
+        FirstBounds late;
+        late.Run(1000);
+        late.alive = 0;
+        late.Run(ms);
+        late.up = false;
+        late.Tick();
+        CHECK_MSG(late.end.Gone() == (ms <= 1000), std::to_string(ms));
+        CHECK_MSG(late.end.BackMs().has_value() == (ms > 1000), std::to_string(ms));
+    }
+
+    FirstBounds stuck;  // they are dead, but it holds on: that is read
+    stuck.Run(2500);
+    stuck.alive = 0;
+    stuck.Run(10100);
+    CHECK(stuck.end.Settled() && !stuck.end.Gone());
+    CHECK(stuck.end.BackMs() == std::optional<uint32_t>(10000));
+    CHECK_EQ(stuck.kills.size(), std::size_t(1));  // no last one left to kill
+}
+
+DOJO_TEST(TjsStimS5SortsFigmentsByTheirBounds)
+{
+    BoundsFigments sorted;
+    CHECK_EQ(sorted.Count(), 0u);
+    sorted.Cast(5);
+    for (uint64_t guid = 1; guid <= 5; ++guid)
+        sorted.Figment(guid);
+    CHECK_EQ(sorted.Count(), 0u);  // cast, its aura not up yet
+    sorted.Up();
+    CHECK_EQ(sorted.Count(), 1u);
+    CHECK_EQ(sorted.Living(), 5u);
+    CHECK_EQ(sorted.Made(), 5u);
+
+    sorted.Cast(4);
+    for (uint64_t guid : { 4, 5, 11, 12, 13, 14, 11, 12 })  // two of the first still live; each is seen every update
+        sorted.Figment(guid);
+    sorted.Up();
+    for (uint64_t guid : { 5, 13, 14 })
+        sorted.Figment(guid);
+    CHECK_EQ(sorted.Count(), 2u);
+    CHECK_EQ(sorted.Living(), 4u);
+    CHECK_EQ(sorted.Made(), 4u);
+
+    BoundsFigments cancelled;
+    cancelled.Cast(5);
+    for (uint64_t guid = 1; guid <= 5; ++guid)
+        cancelled.Figment(guid);
+    cancelled.Cast(5);  // the first one's aura never came: no Bounds
+    for (uint64_t guid = 6; guid <= 9; ++guid)
+        cancelled.Figment(guid);
+    cancelled.Up();
+    CHECK_EQ(cancelled.Count(), 1u);
+    CHECK_EQ(cancelled.Made(), 4u);
+}
+
+DOJO_TEST(TjsStimS5StartsOnlyWithTheWholePartyInHisRoom)
+{
+    // A scene: his door at the origin, his home 50 yd south of it, the room in between and about him.
+    Point const door{};
+    Point const home{ 0.0f, -50.0f, 0.0f };
+    static_assert(ShaLeashYards == 53.0f && DoorInsideYards == 2.0f, "his leash; clear of the doorway");
+    CHECK(InsideRoom(Point{ 0.0f, -2.0f, 0.0f }, door, home));
+    CHECK(!InsideRoom(Point{ 0.0f, -1.9f, 0.0f }, door, home));  // in the doorway
+    CHECK(!InsideRoom(Point{ 0.0f, 3.0f, 0.0f }, door, home));   // outside it
+    CHECK(InsideRoom(Point{ 20.0f, -30.0f, 0.0f }, door, home));
+    CHECK(InsideRoom(Point{ 0.0f, -100.0f, 0.0f }, door, home));
+    CHECK(!InsideRoom(Point{ 0.0f, -103.5f, 0.0f }, door, home));  // past the door's plane, but beyond his leash
+    CHECK(!InsideRoom(Point{ 0.0f, -50.0f, 60.0f }, door, home));  // on another floor
+    CHECK_EQ(std::string(RoomFailure(0, true)), std::string(""));
+    CHECK_EQ(std::string(RoomFailure(1, true)), std::string("party_outside_room"));
+    CHECK_EQ(std::string(RoomFailure(1, false)), std::string("party_outside_room"));
+    CHECK_EQ(std::string(RoomFailure(0, false)), std::string("sha_door_open"));
+}
+
+DOJO_TEST(TjsStimS6PutsThePartyThirtyYardsOfPathBack)
+{
+    // Round a corner: 20 yd east, then north. 30 yd of path is 10 yd up the second leg, 22.36 yd as the crow flies.
+    std::vector<Point> const corner = { Point{}, Point{ 20.0f, 0.0f, 0.0f }, Point{ 20.0f, 40.0f, 0.0f } };
+    std::optional<PathSpot> const spot = AlongPath(corner, 30.0f);
+    CHECK(spot.has_value());
+    if (spot)
+    {
+        CHECK(Near(spot->at.x, 20.0f) && Near(spot->at.y, 10.0f) && Near(spot->at.z, 0.0f));
+        CHECK(Near(spot->walked, 30.0f));
+        CHECK(Near(spot->straight, 22.36f));
+    }
+    std::optional<PathSpot> const corner20 = AlongPath(corner, 20.0f);  // exactly a path's own point
+    CHECK(corner20 && Near(corner20->at.x, 20.0f) && Near(corner20->at.y, 0.0f) && Near(corner20->walked, 20.0f));
+    // Shorter than asked: its end, with the yards there are.
+    std::optional<PathSpot> const end = AlongPath({ Point{}, Point{ 3.0f, 4.0f, 0.0f } }, 30.0f);
+    CHECK(end && Near(end->at.x, 3.0f) && Near(end->at.y, 4.0f) && Near(end->walked, 5.0f) &&
+          Near(end->straight, 5.0f));
+    // A point repeated on the path is no leg.
+    std::optional<PathSpot> const twice = AlongPath({ Point{}, Point{}, Point{ 0.0f, 10.0f, 0.0f } }, 4.0f);
+    CHECK(twice && Near(twice->at.y, 4.0f) && Near(twice->walked, 4.0f));
+    CHECK(!AlongPath({ Point{} }, 30.0f));
+    CHECK(!AlongPath({}, 30.0f));
+}
+
 DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
 {
     static_assert(EntranceTrigger == 7854 && ExitTrigger == 7687, "retail's entrance on niche 7, its exit inside");
@@ -212,10 +646,10 @@ DOJO_TEST(TjsStimS6UsesTheRegisteredPoints)
     CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 1.5f, 1.5f, 1.0f }));
     CHECK(StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.0f, 1.0f, 1.0f }));  // 1 yd is within 1 yd
     CHECK(!StayedPut(Point{ 1.0f, 1.0f, 1.0f }, Point{ 2.5f, 1.0f, 1.0f }));
-    CHECK_EQ(std::string(EntranceFailure(false, 4, true)), std::string("trigger_missing"));
-    CHECK_EQ(std::string(EntranceFailure(true, 0, true)), std::string("no_party"));
-    CHECK_EQ(std::string(EntranceFailure(true, 4, false)), std::string("fixture_not_teleported"));
-    CHECK(EntranceFailure(true, 4, true).empty());
+    CHECK_EQ(std::string(EntranceFailure(false, 4)), std::string("trigger_missing"));
+    CHECK_EQ(std::string(EntranceFailure(true, 0)), std::string("no_party"));
+    // A portal that moves nobody is G11's reading (arrived=0), never no data (tjs gate audit).
+    CHECK_EQ(std::string(EntranceFailure(true, 4)), std::string(""));
 }
 
 DOJO_TEST(TjsStimMariStandsOnEveryVolleysKeepOut)

@@ -792,6 +792,7 @@ class ConsoleApp:
 
     def _voice_event(self, msg: dict) -> None:
         if msg.get("type") == "link":
+            self._voice_lock = None  # a stop or start the console did not run: the next health read probes the lock
             self._publish_status()
             if not msg.get("up"):
                 self.broadcast("voice", {"type": "down"})
@@ -897,14 +898,17 @@ class ConsoleApp:
         if self.controls.busy is not None:
             voice["detail"] = "not read while a start, restart or stop runs"
         elif self.voice is not None and self.voice.missing() is None:
-            now = self._monotonic()
-            if self._voice_lock is None or now - self._voice_lock[1] >= VOICE_LOCK_S:
+            # One read of the cached reading: the loop clears it on a link change. A "held" reading is not reused
+            # while the link is down (the service closes its socket before it releases the lock, and a probe can be
+            # out when the link drops), so a service on its way out is probed again at each read.
+            now, read = self._monotonic(), self._voice_lock
+            if read is None or now - read[1] >= VOICE_LOCK_S or (read[0] is not None and not voice["service"]):
                 try:
-                    self._voice_lock = (self.voice.held(), now)
+                    read = self._voice_lock = (self.voice.held(), now)
                 except Exception as e:
                     voice["detail"] = f"lock not read ({type(e).__name__})"
-            if self._voice_lock is not None and not voice["detail"]:
-                pid = self._voice_lock[0]
+            if read is not None and not voice["detail"]:
+                pid = read[0]
                 voice["pid"] = pid or None
                 voice["lock"] = pid is not None
         else:

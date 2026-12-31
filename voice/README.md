@@ -85,7 +85,8 @@ does not pin the chat models in VRAM.
 
 ## License
 
-GPL-3.0-or-later (`LICENSE`), unlike the rest of this repository, which is GPL-2.0. This
+GPL-3.0-or-later (`LICENSE`), unlike most of this repository, which is GPL-2.0 (the mind is
+GPL-2.0-or-later and the selfie worker GPL-3.0-or-later). This
 program imports pedalboard and loads espeak-ng, both GPL-3.0, so it is GPL-3.0 as well. It is a
 separate program from the mind, which talks to it over a local TCP socket.
 

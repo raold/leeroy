@@ -1,12 +1,13 @@
 """The Temple of the Jade Serpent gate's judge (realm/tjs.py), its stimulus part: S1-S7's lines judged against the
-pre-registered bars (jade-serpent-plan.md "Pre-registered dojo gate": G7's S7 clause, G8, G9, G11, C1's restart
-clause, C2 at the restart, C4 and C8 at S5) and the Scroll's return (#696 review r1 C1, as amended by its re-review r2
-N2). No data is never a pass (R1)."""
+pre-registered bars (jade-serpent-plan.md "Pre-registered dojo gate": G7's S7 and S5 clauses, G8, G9, G11, C1's
+restart clause, C2 at the restart, C4 and C8 at S5) and the Scroll's return (#696 review r1 C1, as amended by its
+re-review r2 N2). No data is never a pass (R1)."""
 
 import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates, tjs
 
 TJS_SOURCES = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
@@ -39,7 +40,8 @@ def lorewalker(case, **over):
 
 
 def s7(part, **over):
-    base = ({"s7_part": "a", "stack10_ms": 21000, "ultimate_ms": 1200, "intensity_after": 0, "ultimate_casts": 1}
+    base = ({"s7_part": "a", "stack10_ms": 21000, "ultimate_ms": 1200, "intensity_after": 0, "ultimate_casts": 1,
+             "ultimate_aura": 1, "intensity_on": 1, "blows_landed": 22, "since_blow_ms": 21400}
             if part == "a" else {"s7_part": "b", "release_heals": 1, "figment_dead_ms": 600})
     return line("s7", **(base | over))
 
@@ -53,6 +55,11 @@ def figments(**over):
                                 "touch_applications": 3, "touch_holders_max": 1} | over))
 
 
+def bounds(**over):
+    return line("bounds", **({"living": 5, "figments_made": 5, "held": 1, "back_ms": 50, "fights_ms": 1450,
+                              "reason": "figments"} | over))
+
+
 def entrance(**over):
     return line("entrance", **({"arrived": 1, "arrival_dist": "0.40", "bots": 4, "bots_ms_max": 12000,
                                 "exit_dist": "0.20", "refused79": 1} | over))
@@ -61,7 +68,7 @@ def entrance(**over):
 def clean():
     return {"wipe": [wipe()], "quickkill": [quickkill(b) for b in tjs.BOSSES],
             "lorewalker-wipe": [lorewalker(c) for c in tjs.CASES], "s7": [s7("a"), s7("b")],
-            "restart-prep": [], "restart": [restart()], "figments": [figments()], "entrance": [entrance()]}
+            "restart-prep": [], "restart": [restart()], "figments": [bounds(), figments()], "entrance": [entrance()]}
 
 
 def verdicts(stimuli):
@@ -72,7 +79,7 @@ class StimulusGatesTest(unittest.TestCase):
     def test_clean_lines_pass_every_stimulus_gate_in_order(self):
         self.assertEqual([(g.name, g.verdict) for g in tjs.stimulus_gates(clean())],
                          [(name, "pass") for name in tjs.STIM_GATES])
-        self.assertEqual(tjs.STIM_GATES, ("G7-S7", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5",
+        self.assertEqual(tjs.STIM_GATES, ("G7-S7", "G7-S5", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5",
                                           "C1-S4"))
 
     def test_no_lines_at_all_is_no_data_never_a_pass(self):
@@ -108,6 +115,44 @@ class S7Test(unittest.TestCase):
     def test_one_cast_while_its_aura_holds(self):
         self.check("a", "fail", ultimate_casts=2)
         self.check("a", "fail", ultimate_casts=0)
+
+    def test_ultimate_power_s_aura_must_have_been_on_him(self):
+        """A23: a cast whose aura never landed used to read as one clean cast."""
+        self.check("a", "fail", ultimate_aura=0)
+
+    def test_intensity_a_second_after_the_first_blow_is_printed_never_judged(self):
+        for on, word in ((1, "on"), (0, "off"), ("na", "not read")):
+            with self.subTest(on=on):
+                gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [s7("a", intensity_on=on), s7("b")]})
+                         if g.name == "G7-S7")
+                self.assertEqual(gate.verdict, "pass")
+                self.assertIn(f"Intensity {word} 1 s after the first blow", gate.detail)
+
+    def test_a_part_a_line_without_its_new_readings_is_no_data(self):
+        old = line("s7", s7_part="a", stack10_ms=21000, ultimate_ms=1200, intensity_after=0, ultimate_casts=1)
+        self.assertEqual(verdicts(clean() | {"s7": [old, s7("b")]})["G7-S7"], "no data")
+        older = line("s7", s7_part="a", stack10_ms=21000, ultimate_ms=1200, intensity_after=0, ultimate_casts=1,
+                     ultimate_aura=1, intensity_on=1)
+        self.assertEqual(verdicts(clean() | {"s7": [older, s7("b")]})["G7-S7"], "no data")
+
+    def test_intensity_never_on_him_fails_and_names_the_blows(self):
+        """PM 2026-12-24, gate rule B: the runtime writes this line only for blows that landed in his fight."""
+        stalled = s7("a", stack10_ms=10900, ultimate_ms=4294967295, ultimate_casts=0, ultimate_aura=0, intensity_on=0,
+                     blows_landed=9, since_blow_ms=9800)
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [stalled, s7("b")]}) if g.name == "G7-S7")
+        self.assertEqual(gate.verdict, "fail")
+        self.assertIn("Intensity off 1 s after the first blow, 9 blows landed in 9800 ms", gate.detail)
+
+    def test_a_stimulus_without_a_line_names_how_it_ended(self):
+        """PM 2026-12-24: a repeated no data can't hide what is wrong."""
+        ended = {"figments": "sha_door_open", "s7-a": "no_blow_landed", "quickkill-liu": "aura_not_landed"}
+        lines = clean() | {"figments": [], "s7": [s7("b")]}
+        gates = {gate.name: gate for gate in tjs.stimulus_gates(lines, ended)}
+        for name, words in (("C4-S5", "figments ended sha_door_open"), ("C8-S5", "figments ended sha_door_open"),
+                            ("G7-S7", "s7-a ended no_blow_landed")):
+            self.assertEqual(gates[name].verdict, "no data", name)
+            self.assertIn(words, gates[name].detail)
+        self.assertEqual({n: gate.verdict for n, gate in gates.items()}, verdicts(lines))
 
     def test_one_heal_and_the_figment_dead_within_2_s(self):
         self.check("b", "pass", figment_dead_ms=2000)
@@ -211,6 +256,15 @@ class G9Test(unittest.TestCase):
         kills = [quickkill(b, auras_left=999999, casters=56792) if b == "sha" else quickkill(b) for b in tjs.BOSSES]
         self.assertEqual(self.g9(*kills), "fail")
 
+    def test_a_boss_without_a_named_aura_is_said_to_check_nothing(self):
+        """Gate audit: Lorewalker has no PlayerAuras, so his kill reads only what temple creatures cast."""
+        self.assertEqual([b for b in tjs.BOSSES if not tjs.PLAYER_AURAS[b]], ["lorewalker"])
+        for kills in ([quickkill(b) for b in tjs.BOSSES], [quickkill("mari")],
+                      [quickkill(b, auras_left=106653, casters=0) if b == "mari" else quickkill(b)
+                       for b in tjs.BOSSES]):
+            gate, = (g for g in tjs.stimulus_gates(clean() | {"quickkill": kills}) if g.name == "G9")
+            self.assertIn("lorewalker: no aura of his own to check", gate.detail)
+
     def test_a_done_buff_and_a_non_tjs_caster_pass(self):
         kills = [quickkill(b, auras_left="122714,121483,118714,8076", casters="0,56448,0,2630")
                  if b == "mari" else quickkill(b) for b in tjs.BOSSES]
@@ -289,6 +343,41 @@ class RestartAndS5Test(unittest.TestCase):
         self.assertEqual(verdicts(clean() | {"restart": [restart(liu_ms=10000)]})["C2-S2"], "pass")
         self.assertEqual(verdicts(clean() | {"restart": [restart(liu_ms=10001)]})["C2-S2"], "fail")
 
+    def test_g7_s5_a_bounds_ends_by_its_figments_and_he_fights_again(self):
+        """A30: one figment for each living member; it holds while one lives, ends by the last one's death and within
+        1 s of it, and he fights within 10 s. Each bar fails alone."""
+        for want, over in (("pass", {"back_ms": 1000, "fights_ms": 10000}), ("pass", {"back_ms": 0}),
+                           ("pass", {"living": 4, "figments_made": 4}),
+                           ("fail", {"held": 0}), ("fail", {"back_ms": 1001}), ("fail", {"back_ms": "na"}),
+                           ("fail", {"fights_ms": 10001}), ("fail", {"fights_ms": "na"}),
+                           ("fail", {"figments_made": 1}), ("fail", {"figments_made": 6}),
+                           ("fail", {"reason": "expired"}), ("fail", {"reason": "reset"}),
+                           ("fail", {"reason": "early"}), ("fail", {"reason": "na"}),
+                           ("fail", {"back_ms": 10000, "fights_ms": "na", "reason": "na"}),
+                           ("fail", {"held": 0, "back_ms": "na", "fights_ms": "na", "reason": "early"}),
+                           ("no data", {"reason": "expiry"})):
+            with self.subTest(over):
+                got = verdicts(clean() | {"figments": [bounds(**over), figments()]})
+                self.assertEqual(got["G7-S5"], want)
+                if want != "no data":
+                    self.assertEqual((got["C4-S5"], got["C8-S5"]), ("pass", "pass"))
+
+    def test_g7_s5_names_why_the_bounds_ended(self):
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [bounds(reason="reset"), figments()]})
+                 if g.name == "G7-S5")
+        self.assertIn("reason reset", gate.detail)
+
+    def test_g7_s5_counts_every_bounds_and_needs_one(self):
+        """The first Bounds has its line whatever becomes of S5 after it, and an S5 without one gives no data."""
+        got = verdicts(clean() | {"figments": [bounds(), figments(), bounds(back_ms=30000)]})
+        self.assertEqual(got["G7-S5"], "fail")
+        got = verdicts(clean() | {"figments": [bounds()]})
+        self.assertEqual((got["G7-S5"], got["C4-S5"], got["C8-S5"]), ("pass", "no data", "no data"))
+        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [figments()]}, {"figments": "party_lost"})
+                 if g.name == "G7-S5")
+        self.assertEqual(gate.verdict, "no data")
+        self.assertIn("figments ended party_lost", gate.detail)
+
     def test_c4_s5_one_figment_per_living_member(self):
         self.assertEqual(verdicts(clean() | {"figments": [figments(figments_made=5)]})["C4-S5"], "fail")
         self.assertEqual(verdicts(clean() | {"figments": [figments(living=4, figments_made=3)]})["C4-S5"], "fail")
@@ -338,8 +427,8 @@ class ScrollBackTest(unittest.TestCase):
 
 class LinesTest(unittest.TestCase):
     def test_each_stimulus_s_fields_by_case_and_part(self):
-        self.assertEqual(set(tjs.STIM), {"wipe", "quickkill", "lorewalker-wipe", "s7", "restart", "figments",
-                                         "entrance"})
+        self.assertEqual(set(tjs.STIM), {"wipe", "quickkill", "lorewalker-wipe", "s7", "restart", "bounds",
+                                         "figments", "entrance"})
         decay, = gates.raw([lorewalker("scroll-decay")], tjs.STIM_TAG)
         self.assertEqual(set(tjs.stim_schema("lorewalker-wipe", decay)) | {"name"}, set(decay))
         plain, = gates.raw([lorewalker("suns2")], tjs.STIM_TAG)
@@ -365,8 +454,9 @@ TRIAL_MECH = dict(variant="trial", suns_dead=0, zao_corrupted=0, intensity_max_5
                   lore_holder=59726, first_loot_empty=1)
 REST_MECH = dict(essence_pct="68.50", yulon_pct="28.00", jade_fire_puddles=4, jade_fire_streak_s_max=1,
                  bounds_casts=2, bounds_by_figments=2, bounds_expired=0, gathering_doubt_seen=3, release_heals=0,
-                 touch_dispels=2, door_mari_wrong=0, twin_opened=1, twin_after_ms=1000, exits_opened=1,
-                 exits_after_ms=1000, doors_early=0, door_sha_wrong=0, kill17_ms=900000, liu_summoned=1,
+                 touch_dispels=2, door_mari_wrong=0, door_mari_samples=150, twin_opened=1, twin_after_ms=1000,
+                 exits_opened=1, exits_after_ms=1000, doors_early=0, door_sha_wrong=0, door_sha_samples=150,
+                 kill17_ms=900000, liu_summoned=1,
                  liu_after_ms=2000, mari_loot=1, mari_credit=1, liu_loot=1, liu_credit=1, lore_credit=1, lore_loot=1,
                  figments_expected=8, figments_made=8, figments_wrong=0, water4_to_burst_ms=5000,
                  burst_end_to_bubble_gone_ms=1000, bubble_stuck_pulls=0, bubble_gone_seen=1, lethal_to_breath_ms=4000,
@@ -432,7 +522,8 @@ def enc(boss, event, ms=0, alive=5, deaths=0, reason=None):
 
 
 def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(),
-              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0):
+              encounter=True, bounds=None, liu_notes=(), xp=None, hits=HITS, extra=(), forced=None, rearms=0, bursts=0,
+              wipe_bursts=0):
     """forced: the open line's force (A21, Q2), the told variant unless given; False leaves the open line out."""
     kill = {**KILL_MS, **(kill_ms or {})}
     fields = mech_of(variant, mech) if mech is not False else None
@@ -442,7 +533,10 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
     for boss in wipes:
         tag = variant if boss == "lorewalker" else "none"
         if encounter:
-            out += [enc(boss, "engage"), enc(boss, "wipe", 40000, 0, 5)]
+            out.append(enc(boss, "engage"))
+            if boss == "mari":
+                out += [enc("mari", "burst_rearm", 30000 + 1000 * n) for n in range(wipe_bursts)]
+            out.append(enc(boss, "wipe", 40000, 0, 5))
         out.append(f"dojo_tjs_fight boss={boss} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00 variant={tag}")
     for boss in tjs.BOSSES:
         if boss in skip:
@@ -462,23 +556,26 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
             out.append(enc(boss, "beaten", kill[boss] - 4000))
             if boss == "mari":
                 out += [enc("mari", "hydro_rearm", 20000 + 1000 * n) for n in range(rearms)]
+                out += [enc("mari", "burst_rearm", 60000 + 5000 * n) for n in range(bursts)]
             if boss == "liu":
                 out += [enc("liu", "breath_retry", kill[boss] - 1000, reason=r) for r in liu_notes]
             out.append(enc(boss, "done", kill[boss], 5 - d, d))
         out.append(f"dojo_tjs_fight boss={boss} pull=2 result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f} "
                    f"variant={tag}")
     out += [xp_line(m, variant) for m in range(1, 6)] if xp is None else list(xp)
-    out += list(hits)
+    # Nobody is hit by a boss that was never pulled, unless the test says so.
+    out += [h for h in hits if hits is not HITS or tjs.HIT_SPELLS[int(h.split("spell=")[1].split()[0])] not in
+            set(skip) - set(wipes)]
     if fields is not None:
         out.append(mech_line(fields))
     return out + list(extra)
 
 
-def set_run(variant="suns", killed=12, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
+def set_run(variant="suns", killed=None, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
             log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tjs"}
+        **dc_way.ended("tjs", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "tjs"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(variant, **log_kw), manual=manual,
                    crashed=crashed)
 
@@ -589,6 +686,19 @@ class FightLengthTest(unittest.TestCase):
     def test_no_kill_under_30_s(self):
         for ms, want in ((30000, "pass"), (29999, "fail")):
             self.assertEqual(verdict_of("G4", a=set_a({3: {"kill_ms": {"liu": ms}}})), want, ms)
+
+    def test_lorewalker_s_30_s_is_said_to_be_his_talk_s(self):
+        """Gate audit: from the Scroll's death his story alone talks 30.6 s to the suns and 29.9 s to the trial, so the
+        30 s floor holds him to nothing; his medians do."""
+        text = (TJS_SOURCES / "Lorewalker.cpp").read_text(encoding="utf-8")
+
+        def talk(first, *later):
+            waits = [re.search(rf"case {first}:\s*events\.ScheduleEvent\(\w+, (\d+)ms\);", text)]
+            waits += [re.search(rf"ScheduleEvent\({event}, (\d+)ms\);", text) for event in later]
+            return sum(int(w.group(1)) for w in waits)
+        self.assertEqual(talk("ACTION_LOREWALKER_SUNS", "EVENT_SUN_1", "EVENT_SUN_2", "EVENT_SUN_3"), 30641)
+        self.assertEqual(talk("ACTION_LOREWALKER_TRIAL", "EVENT_STRIFE_1", "EVENT_STRIFE_2", "EVENT_STRIFE_3"), 29860)
+        self.assertIn("lorewalker's talk alone takes 30.6 s (suns) or 29.9 s (trial)", judged()["G4"].detail)
 
     def test_each_median_inside_its_window(self):
         for boss, ms, want in (("mari", 240000, "pass"), ("mari", 241000, "fail"), ("mari", 99000, "fail"),
@@ -847,9 +957,12 @@ class MechanicsTest(unittest.TestCase):
                              1: {"mech": {"release_heals": 2, "touch_dispels": 0}}}).verdict, "pass")
 
     def test_a_run_without_the_kill_counts_against_its_row(self):
-        """I6: three runs without a Mari kill fail Mari's row; two pass."""
+        """I6: three runs without a Mari kill fail Mari's row; two pass it, and leave the bars over every Mari kill
+        short of the nine that rule E asks for."""
         lost = {"skip": ("mari",), "mech": {"done_mask": 14}}
-        self.assertEqual(g7(every_index(lost, (0, 6))).verdict, "pass")
+        two = g7(every_index(lost, (0, 6)))
+        self.assertRegex(two.detail, r"nobody hit by Wash Away more than 4 times 8/10 \(needs 8\)")
+        self.assertEqual(two.verdict, "no data")
         self.assertEqual(g7(every_index(lost, (0, 3, 6))).verdict, "fail")
 
     def test_each_row_and_floored_ratio_counts_all_ten_runs(self):
@@ -870,6 +983,14 @@ class MechanicsTest(unittest.TestCase):
         """A21 Q5: the re-arms reported are the hydro_rearm lines in each Mari kill pull; the mech line has none."""
         detail = g7({0: {"rearms": 2}, 1: {"rearms": 1}, 2: {"mech": {"hydro_rearms": 9}}}).detail
         self.assertIn("(re-arms 3, pairs 40)", detail)
+
+    def test_a_burst_cast_again_is_reported(self):
+        """#785: the script writes burst_rearm each time Bubble Burst was lost and will be cast again; it moves no
+        verdict. Kill pulls only, like the row's own readings and Hydrolance's re-arms."""
+        gate = g7({0: {"bursts": 2, "wipes": ("mari",), "wipe_bursts": 4}, 1: {"bursts": 1}})
+        self.assertEqual(gate.verdict, "pass")
+        self.assertIn("(cast again after a loss: 3)", gate.detail)
+        self.assertIn("(cast again after a loss: 0)", g7().detail)
 
     def test_a_known_fail_beats_an_unread_run(self):
         gate = g7({0: {"encounter": False}, 1: {"mech": {"bubble_dmg": 2}}})
@@ -944,6 +1065,32 @@ class XpTest(unittest.TestCase):
         six = [xp_line(m, "suns") for m in range(1, 5)] + [xp_line(6, "suns")]
         self.assertEqual(verdict_of("G10", a=set_a({2: {"xp": six}})), "no data")
 
+    def test_a_line_without_its_member_or_paid_kills_is_read_as_before(self):
+        """The Jade Serpent's lines have always named both; one without them is no line of the contract, and the run
+        has no reading (2026-12-24)."""
+        for name in ("member", "paying_kills", "dead_kills"):
+            for first in ({}, {"gained5": 500000}):
+                whole = [xp_line(1, "suns", **first)] + [xp_line(m, "suns") for m in range(2, 6)]
+                torn = whole[:4] + [re.sub(rf" {name}=\S+", "", whole[4])]
+                gate = judged(a=set_a({0: {"xp": torn}}))["G10"]
+                self.assertEqual(gate.verdict, "no data", (name, first))
+                self.assertIn(f"no {name}", gate.detail)
+
+    def test_a_damaged_share_of_five_is_na(self):
+        """Coordinator, 2026-12-24: it takes a pass away and never hides another member's fail."""
+        for torn in ("x", "", "-1", "60000O", "na", None):
+            with self.subTest(torn=torn):
+                lines = [xp_line(m, "suns", **({"gained5": torn} if m == 2 else {})) for m in range(1, 6)]
+                if torn is None:
+                    lines = [line.replace(" gained5=None", "") for line in lines]
+                gate = judged(a=set_a({0: {"xp": lines}}))["G10"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 1: no share of five for member 2", gate.detail)
+                low = lines[:4] + [xp_line(5, "suns", gained5=500000)]
+                self.assertEqual(verdict_of("G10", a=set_a({0: {"xp": low}})), "fail")
+                dead = lines[:4] + [xp_line(5, "suns", gained5=500000, dead_kills=1)]
+                self.assertEqual(verdict_of("G10", a=set_a({0: {"xp": dead}})), "no data")
+
     def test_an_xp_line_for_another_member_is_named(self):
         """#710 review r2 m4: a sixth member's line beside members 1-5 is no data, naming member 6, never "5 of 5"."""
         extra = [xp_line(m, "suns") for m in range(1, 7)]
@@ -960,6 +1107,163 @@ class XpTest(unittest.TestCase):
         """A19 M5: a non-clear that told another variant is named, not dropped without a word."""
         lost = {"variant": "trial", "skip": ("sha",), "mech": {"done_mask": 7}, "xp": ()}
         self.assertIn("run 1", judged(a=set_a({0: lost}))["G10"].detail)
+
+
+# Runs that ended before a fight or a door, as the observer writes them: with Lorewalker dead alone, with him and Mari
+# dead, and with Liu dead too.
+AT_MARI = {"skip": ("mari", "liu", "sha"),
+           "mech": {"done_mask": 2, "door_mari_samples": 0, "door_sha_samples": 0, "twin_opened": 0, "twin_after_ms": 0,
+                    "exits_opened": 0, "exits_after_ms": 0, "kill17_ms": 0, "liu_summoned": 0, "liu_after_ms": 0,
+                    "bubble_gone_seen": 0, "waters_ticks": 0, "waters_hits": 0, "waters_hits_wading": 0,
+                    "touch_applications": 0,
+                    "touch_holders_max": 0, "nothingness_pulses": 0, "nothingness_hits": 0}}
+AT_LOREWALKER = {"skip": ("lorewalker", "liu", "sha"),
+                 "mech": {**AT_MARI["mech"], "done_mask": 1, "door_mari_samples": 150, "bubble_gone_seen": 1,
+                          "waters_ticks": 30, "waters_hits": 6, "waters_hits_wading": 6}}
+AT_COURTYARD = {"skip": ("liu", "sha"),
+                "mech": {**AT_LOREWALKER["mech"], "done_mask": 3, "twin_opened": 1, "twin_after_ms": 1000,
+                         "exits_opened": 1, "exits_after_ms": 1000}}
+AT_SHA = {"skip": ("sha",), "mech": {"done_mask": 7, "door_sha_samples": 0, "touch_applications": 0,
+                                     "touch_holders_max": 0, "nothingness_pulses": 0, "nothingness_hits": 0}}
+
+
+class LateFightTest(unittest.TestCase):
+    """Rule E (owner, 2026-12-24): a bar on a fight a run may not reach reads the runs that reached it, and needs nine
+    of set A's ten."""
+    # gate, a run that never got there, a run that breaks the bar, and what names the first (C1, C2 and C6)
+    BARS = (("C1", AT_MARI, {"door_mari_wrong": 1}, "no Mari pull"),
+            ("C1", AT_LOREWALKER, {"twin_after_ms": 2001}, "Mari and Lorewalker not both done"),
+            ("C1", AT_SHA, {"door_sha_wrong": 1}, "no Sha pull"),
+            ("C2", AT_COURTYARD, {"liu_after_ms": 10001}, "closed before its 17th courtyard kill"),
+            ("C6", AT_MARI, {"waters_hits_dry": 1}, "no Mari pull"),
+            ("C3", AT_MARI, {"mari_loot": 0}, None), ("C3", AT_LOREWALKER, {"lore_loot": 0}, None),
+            ("C3", AT_COURTYARD, {"liu_loot": 0}, None), ("C4", AT_SHA, {"figments_wrong": 1}, None),
+            ("C5", AT_MARI, {"water4_to_burst_ms": 7001}, None),
+            ("C5", AT_COURTYARD, {"breath_to_done_ms": 10001}, None),
+            ("C8", AT_SHA, {"touch_holders_max": 2}, None), ("G7", AT_MARI, {"bubble_dmg": 1}, None),
+            ("G7", AT_LOREWALKER, {"zao_corrupted": 0}, None), ("G7", AT_COURTYARD, {"essence_pct": "71.00"}, None),
+            ("G12", AT_LOREWALKER, {"sun_ms_max": 60001}, None))
+
+    def test_nine_clean_runs_and_one_that_never_got_there_pass(self):
+        for name, lost, _, why in self.BARS:
+            for at in (3, 7):
+                with self.subTest(gate=name, skip=lost["skip"], at=at):
+                    gate = judged(a=set_a({at: lost}))[name]
+                    self.assertEqual(gate.verdict, "pass", gate.detail)
+                    if why:
+                        self.assertIn(f"9 of 10 runs got there (needs 9), not run {at + 1} ({why})", gate.detail)
+
+    def test_eight_clean_runs_are_no_data(self):
+        for name, lost, _, why in self.BARS:
+            with self.subTest(gate=name, skip=lost["skip"]):
+                gate = judged(a=set_a({3: lost, 7: lost}))[name]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("8 of 10", gate.detail)
+                if why:
+                    self.assertIn(f"not run 4 ({why}), run 8 ({why})", gate.detail)
+
+    def test_a_breach_fails_at_any_count_and_beside_an_unread_run(self):
+        for name, lost, bad, _ in self.BARS:
+            for others in ({3: lost}, {3: lost, 7: lost}, {3: {"mech": False}}, {i: lost for i in range(1, 10)}):
+                with self.subTest(gate=name, bad=bad, others=sorted(others)):
+                    self.assertEqual(verdict_of(name, a=set_a({**others, 0: {"mech": bad}})), "fail")
+
+    def test_an_unread_run_is_not_one_that_never_got_there(self):
+        """Its lines are lost, or a later fight of it says that it did get there."""
+        for name, lost, _, why in self.BARS:
+            with self.subTest(gate=name, skip=lost["skip"]):
+                self.assertEqual(verdict_of(name, a=set_a({3: {"mech": False}})), "no data")
+        for name, over in (("C1", {"skip": ("mari",), "mech": {"done_mask": 14, "door_mari_samples": 0}}),
+                           ("C1", {"skip": ("lorewalker",), "mech": {"done_mask": 13}}),
+                           ("C1", {**AT_SHA, "mech": {**AT_SHA["mech"], "door_sha_samples": 5}}),
+                           ("C2", {"mech": {"kill17_ms": 0, "liu_summoned": 0, "liu_after_ms": 0}}),
+                           ("C6", {"mech": {"waters_ticks": 0}})):
+            with self.subTest(gate=name, over=over):
+                gate = judged(a=set_a({3: over}))[name]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertRegex(gate.detail, "run 4.* no reading|below the floor")
+
+    def test_a_fight_line_alone_says_that_the_run_got_there(self):
+        """Every encounter line of the boss is lost, in a run that wiped on it."""
+        cut = {"lethal_seen": 0, "lethal_to_breath_ms": 0, "breath_to_done_ms": 0}
+        mari = {"waters": 2, "burst": 0, "water4_to_burst_ms": 0, "burst_end_to_bubble_gone_ms": 0}
+        for name, lost, boss, over in (("C1", AT_MARI, "mari", mari), ("C6", AT_MARI, "mari", mari),
+                                       ("C1", AT_LOREWALKER, "liu", cut), ("C2", AT_COURTYARD, "liu", cut),
+                                       ("C1", AT_SHA, "sha", {}), ("C8", AT_SHA, "sha", {})):
+            with self.subTest(gate=name, boss=boss):
+                whole = set_run(**{**lost, "wipes": (boss,), "mech": {**lost["mech"], **over}})
+                torn = [x for x in whole.lines if not ("tjs_encounter" in x and f"boss={boss}" in x)]
+                gate = judged(a=set_a({3: {"log": torn}}))[name]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertNotIn("dojo_tjs_mech", gate.detail)
+        torn = [x.replace("touch_holders_max=0", "touch_holders_max=2") for x in torn]
+        self.assertEqual(verdict_of("C8", a=set_a({3: {"log": torn}})), "fail")
+
+    def with_mech(self, lost, **mech):
+        return {**lost, "mech": {**lost["mech"], **mech}}
+
+    def test_a_run_behind_the_doors_got_past_mari_and_lorewalker(self):
+        """Review of #804, I1: nothing is lost here. The run cleared the courtyard, or a door to it stood open, without
+        a pull of Mari, or with only one of the two done."""
+        for trace in ({"kill17_ms": 900000, "liu_summoned": 1}, {"kill17_ms": 900000}, {"liu_summoned": 1},
+                      {"twin_opened": 1}, {"exits_opened": 1}):
+            with self.subTest(trace=trace):
+                gates_ = judged(a=set_a({3: self.with_mech(AT_MARI, **trace)}))
+                for name in ("C1", "C6"):
+                    self.assertEqual(gates_[name].verdict, "no data", gates_[name].detail)
+                self.assertIn("run 4: no Mari pull, though she, the courtyard or a later boss may have been reached",
+                              gates_["C1"].detail)
+                self.assertIn("10 of 10 runs got there", gates_["C6"].detail)
+                gate = judged(a=set_a({3: self.with_mech(AT_LOREWALKER, **trace)}))["C1"]
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("run 4: Mari and Lorewalker not both done, though the courtyard or a later boss "
+                              "may have been reached", gate.detail)
+
+    def test_an_end_line_alone_says_that_the_run_got_there(self):
+        """The observer's other line for a pull, when the script's and the fight line are lost."""
+        for name, lost, boss in (("C1", AT_MARI, "mari"), ("C6", AT_MARI, "mari"), ("C1", AT_LOREWALKER, "liu"),
+                                 ("C2", AT_COURTYARD, "liu"), ("C1", AT_SHA, "sha"), ("C8", AT_SHA, "sha")):
+            for end in (" result=reset ms=21500 boss_pct=99.50 alive=5 home_yd=53.40 evade=boundary", ""):
+                with self.subTest(gate=name, boss=boss, end=end):
+                    line = f"dojo_tjs_end instance=7 pull=1 boss={boss}{end}"
+                    gate = judged(a=set_a({3: {**lost, "extra": (line,)}}))[name]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+
+    def test_a_torn_fight_line_or_the_last_pulls_fields_say_that_the_run_got_there(self):
+        """The boss's encounter lines are lost and its fight line is cut, after the boss or before its name ends. Then
+        the mech line still has the fields of the last pull."""
+        mari = {"waters": 2, "burst": 0, "water4_to_burst_ms": 0, "burst_end_to_bubble_gone_ms": 0}
+        liu = {"lethal_seen": 0, "lethal_to_breath_ms": 0, "breath_to_done_ms": 0}
+        for name, lost, boss, last in (("C1", AT_MARI, "mari", mari), ("C6", AT_MARI, "mari", mari),
+                                       ("C1", AT_LOREWALKER, "liu", liu), ("C2", AT_COURTYARD, "liu", liu)):
+            for cut, over in ((boss, {}), (boss[:2], last)):
+                with self.subTest(gate=name, boss=boss, cut=cut):
+                    torn = self.with_mech(lost, **over) | {"extra": (f"dojo_tjs_fight boss={cut}",)}
+                    gate = judged(a=set_a({3: torn}))[name]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertNotIn("dojo_tjs_mech", gate.detail)
+
+    def test_what_the_sha_s_pulls_count_says_that_the_run_got_to_his_door(self):
+        """His door never loaded and every line of the pull is lost. C8 doesn't take these counts for a pull: A20."""
+        for count in ("touch_applications", "touch_holders_max", "nothingness_pulses", "nothingness_hits"):
+            with self.subTest(count=count):
+                gates_ = judged(a=set_a({3: self.with_mech(AT_SHA, **{count: 1})}))
+                self.assertEqual(gates_["C1"].verdict, "no data", gates_["C1"].detail)
+                self.assertEqual(gates_["C8"].verdict, "pass", gates_["C8"].detail)
+
+    def test_what_mari_s_pulls_count_says_that_the_run_got_to_her(self):
+        for count in ("bubble_stuck_pulls", "bubble_gone_seen", "waters_ticks", "waters_hits", "waters_hits_unknown",
+                      "waters_hits_dry"):
+            with self.subTest(count=count):
+                gates_ = judged(a=set_a({3: self.with_mech(AT_MARI, **{count: 1})}))
+                self.assertEqual(gates_["C1"].verdict, "no data", gates_["C1"].detail)
+                self.assertEqual(gates_["C6"].verdict, "fail" if count == "waters_hits_dry" else
+                                 "pass" if count == "waters_ticks" else "no data", gates_["C6"].detail)
+
+    def test_a_run_whose_encounters_cannot_be_read_never_counts_as_not_there(self):
+        """C2 and C6 read the mech line alone, which cannot say whether a later boss was fought."""
+        for name, lost in (("C2", AT_COURTYARD), ("C6", AT_MARI)):
+            self.assertEqual(verdict_of(name, a=set_a({3: {**lost, "encounter": False}})), "no data", name)
 
 
 class SunsTest(unittest.TestCase):
@@ -1016,14 +1320,25 @@ class DoorsTest(unittest.TestCase):
         for over in ({"door_mari_wrong": 1}, {"door_sha_wrong": 1}):
             self.assertEqual(verdict_of("C1", a=set_a({1: {"mech": over}})), "fail", over)
 
-    def test_a_run_without_a_reading_is_no_data_unless_another_fails(self):
-        """A5 (PM): no 213544 reading without both Mari and Lorewalker done, no 213548 one without a Sha pull."""
-        early = {"skip": ("lorewalker", "liu", "sha"), "mech": {"done_mask": 1}}
-        for at, lost in ((3, early), (3, {"skip": ("sha",), "mech": {"done_mask": 7}})):
-            gate = judged(a=set_a({at: lost}))["C1"]
-            self.assertEqual(gate.verdict, "no data", lost)
-            self.assertIn("run 4", gate.detail)
-            self.assertEqual(verdict_of("C1", a=set_a({at: lost, 5: {"mech": {"door_mari_wrong": 2}}})), "fail")
+    def test_a_door_never_read_in_its_boss_s_fight_is_no_data(self):
+        """Gate audit: a door that was never loaded while its boss fought is no reading in that run, never a door that
+        was right; a wrong sample anywhere still fails, whatever else was not read."""
+        for field in ("door_mari", "door_sha"):
+            with self.subTest(field=field):
+                blank = {"mech": {f"{field}_samples": 0}}
+                gate = judged(a=set_a({3: blank}))["C1"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 4", gate.detail)
+                self.assertEqual(verdict_of("C1", a=set_a({3: {"mech": {f"{field}_samples": 1}}})), "pass")
+                self.assertEqual(verdict_of("C1", a=set_a({3: blank, 5: {"mech": {f"{field}_wrong": 2}}})), "fail")
+                self.assertEqual(verdict_of("C1", a=set_a({3: {"mech": {f"{field}_samples": 0,
+                                                                       f"{field}_wrong": 2}}})), "fail")
+
+    def test_a_run_that_never_pulled_mari_says_so(self):
+        """Review of #780, Minor 3: with no fight there was no door to load."""
+        gate = judged(a=set_a({3: AT_MARI}))["C1"]
+        self.assertIn("not run 4 (no Mari pull)", gate.detail)
+        self.assertNotIn("in Mari's fight", gate.detail)
 
     def test_without_lorewalker_s_done_the_twin_door_has_no_reading(self):
         """I6 (A5): Mari done, the Sha engaged and done, Lorewalker not: only 213544's reading is missing."""
@@ -1106,8 +1421,16 @@ class FigmentsTest(unittest.TestCase):
         self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": {"figments_wrong": 2}}})), "fail")
         self.assertEqual(verdict_of("C4", a=set_a({4: {"mech": {"figments_wrong": 0}}})), "pass")
 
+    def test_the_stunned_member_is_said_to_be_checked_by_no_run(self):
+        """Gate audit: no line reads a stunned member's figment; only TjsScripts_FigmentSummonIsTriggered holds it."""
+        for a in (None, set_a({4: {"mech": {"figments_wrong": 2}}})):
+            gate = (judged() if a is None else judged(a=a))["C4"]
+            self.assertIn("a stunned member's figment: nothing to check in a run", gate.detail)
+
     def test_c4_ands_s5(self):
         self.assertEqual(verdict_of("C4", stimuli=clean() | {"figments": [figments(figments_made=5)]}), "fail")
+        self.assertEqual(verdict_of("G7", stimuli=clean() | {"figments": [bounds(back_ms=30000), figments()]}), "fail")
+        self.assertEqual(verdict_of("G7", stimuli=clean() | {"figments": [figments()]}), "no data")
 
 
 class StuckGuardTest(unittest.TestCase):
@@ -1119,10 +1442,27 @@ class StuckGuardTest(unittest.TestCase):
                            ({"burst": 0}, "fail")):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"mech": over}})), want, over)
 
-    def stuck_mari(self, **mech):
-        """A run whose last Mari pull never reached DONE, the other three bosses done."""
-        fields = {"done_mask": 14, "waters": 4} | na_of("mari", fought=True) | mech
-        return judged(a=set_a({3: {"log": unkilled(run_lines("suns", mech=fields), "mari")}}))["C5"]
+    def stuck_mari(self, wiped=True, **mech):
+        """A run whose last Mari pull never reached DONE, Lorewalker done, and so no courtyard. It wiped, or the run was
+        stopped in it."""
+        shut = {k: v for k, v in AT_COURTYARD["mech"].items() if k not in AT_MARI["mech"] or not k.startswith("door_")}
+        fields = shut | {"done_mask": 2, "waters": 4} | na_of("mari", fought=True) | mech
+        lines = run_lines("suns", skip=("liu", "sha"), mech=fields)
+        if wiped:
+            at = next(i for i, line in enumerate(lines) if line.startswith("tjs_encounter boss=mari event=done"))
+            lines.insert(at, enc("mari", "wipe", 150000, 0, 5))
+        lines = unkilled(lines, "mari")
+        return judged(a=set_a({3: {"log": lines, "record": set_run(skip=AT_MARI["skip"]).record}}))["C5"]
+
+    def test_a_run_that_was_stopped_in_her_pull_is_not_left_out(self):
+        """PM, 2026-12-31 (review of #884, I1): no line tells the end of it. A stuck bubble still fails."""
+        for mech in (dict(burst=1, burst_end_to_bubble_gone_ms=300, bubble_gone_seen=1), dict(waters=3, burst=0)):
+            with self.subTest(mech=mech):
+                self.assertEqual(self.stuck_mari(**mech).verdict, "pass")
+                gate = self.stuck_mari(wiped=False, **mech)
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 4 may not be left out: no line tells the end of mari's pull", gate.detail)
+        self.assertEqual(self.stuck_mari(wiped=False, burst=0, water4_to_burst_ms=7001).verdict, "fail")
 
     def test_mari_stuck_without_her_bubble_burst_fails(self):
         """A12 (review C1): the last Mari pull saw the fourth water die and no Bubble Burst; past 7 s, read long to
@@ -1208,6 +1548,24 @@ class StuckGuardTest(unittest.TestCase):
         """A10: no_kill and no_breath fail the kill; no_killer is not an I16 retry."""
         for reason, want in (("no_killer", "pass"), ("no_kill", "fail"), ("no_breath", "fail")):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"liu_notes": (reason,)}})), want, reason)
+
+    def test_a_liu_kill_without_her_beaten_line_is_unread_for_c5(self):
+        """A29 (gate rule H): a pull that stops after she was beaten shows by that line alone, so a kill without it says
+        that the line can't be trusted. One of an earlier pull is not the kill's. A known fail still stands."""
+        def without(over=None, extra=()):
+            beaten = "tjs_encounter boss=liu event=beaten "
+            log = [ln for ln in run_lines("suns", **(over or {})) if not ln.startswith(beaten)]
+            at = log.index(enc("liu", "engage"))
+            return {4: {"log": [*log[:at], *extra, *log[at:]]}}
+        earlier = (enc("liu", "engage"), enc("liu", "beaten", 30000), enc("liu", "wipe", 40000, 0, 5),
+                   "dojo_tjs_fight boss=liu pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00 variant=none")
+        for extra in ((), earlier):
+            with self.subTest(extra=extra):
+                gate = judged(a=set_a(without(extra=extra)))["C5"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5: no beaten line in Liu's kill pull, no reading", gate.detail)
+        late = without({"mech": {"breath_to_done_ms": 10001}})
+        self.assertEqual(verdict_of("C5", a=set_a(late)), "fail")
 
     def test_liu_left_30_s_past_the_lethal_hit_without_her_done_fails(self):
         """A10: both times read long to the close; 30 s past her lethal hit without DONE fails, less is no data."""
@@ -1358,6 +1716,259 @@ class WatersTest(unittest.TestCase):
         self.assertEqual(verdict_of("C7", a=set_a({0: {"hits": bad}})), "no data")
 
 
+class HitShownTest(unittest.TestCase):
+    """Gate rule H as A29 registered it before any set: G7's rows on Hydrolance, Wash Away and Jade Fire and C6 pass
+    with nobody hit, and would with hits that nobody records. So a pass needs one hit line of the row's own spells, in
+    either set, and C6 another one in Mari's room on dry floor."""
+    ROWS = {"Hydrolance": ("G7", (106267, 106105, 106104)), "Wash Away": ("G7", (106334,)),
+            "Jade Fire": ("G7", (107110,)), "Corrupted Waters": ("C6", (115167,))}
+    BANDS = ("wading", "lower", "dry", "unknown")
+
+    @staticmethod
+    def hit(spell, band="wading", victim=11, ms=12000):
+        return f"dojo_tjs_hit spell={spell} victim={victim} role=dps src=101 ms={ms} floor_band={band} pct=5.00"
+
+    @staticmethod
+    def without(*spells):
+        return tuple(h for h in HITS if not any(f" spell={s} " in h for s in spells))
+
+    def test_a_row_without_a_hit_line_in_the_build_is_no_data(self):
+        for label, (name, spells) in self.ROWS.items():
+            with self.subTest(row=label):
+                quiet = self.without(*spells)
+                got = judged(a=set_a(hits=quiet), b=set_b(hits=quiet))
+                self.assertEqual({n: got[n].verdict for n in ("G7", "C6")},
+                                 {"G7": "pass", "C6": "pass"} | {name: "no data"})
+                self.assertIn(f"no {label} hit line in either set", got[name].detail)
+        nobody = judged(a=set_a(hits=()), b=set_b(hits=()))
+        for label, (name, _) in self.ROWS.items():
+            self.assertIn(f"no {label} hit line in either set", nobody[name].detail)
+
+    def test_one_hit_line_of_the_row_s_spells_is_enough_in_either_set(self):
+        """Another row's says nothing: its spell id may be right alone."""
+        for label, (name, spells) in self.ROWS.items():
+            quiet = self.without(*spells)
+            for spell in sorted(tjs.HIT_SPELLS):
+                for where in ("a", "b"):
+                    with self.subTest(row=label, spell=spell, where=where):
+                        kw = dict(a=set_a(hits=quiet), b=set_b(hits=quiet))
+                        kw[where][2] = set_run("suns", hits=(*quiet, self.hit(spell)), level={"a": 86, "b": 85}[where])
+                        self.assertEqual(verdict_of(name, **kw), "pass" if spell in spells else "no data")
+
+    def test_a_hit_line_that_cannot_be_read_shows_nothing(self):
+        for label, (name, spells) in self.ROWS.items():
+            quiet = self.without(*spells)
+            whole = self.hit(spells[0])
+            for torn in (whole.replace("role=dps", "role=x"), whole.replace(" src=101", "")):
+                with self.subTest(row=label, torn=torn):
+                    b = set_b(hits=quiet)
+                    b[0] = set_run("suns", level=85, hits=(*quiet, torn))
+                    self.assertEqual(verdict_of(name, a=set_a(hits=quiet), b=b), "no data")
+
+    def test_a_run_with_a_hit_of_an_unknown_spell_shows_nothing(self):
+        """Its other hit lines are whole, but nobody knows what its reading took them for."""
+        for label, (name, spells) in self.ROWS.items():
+            quiet = self.without(*spells)
+            with self.subTest(row=label):
+                b = set_b(hits=quiet)
+                b[0] = set_run("suns", level=85, hits=(*quiet, self.hit(spells[0]), self.hit(12345)))
+                self.assertEqual(verdict_of(name, a=set_a(hits=quiet), b=b), "no data")
+
+    def test_c6_needs_a_hit_on_dry_floor_in_mari_s_room_too(self):
+        """Without one nothing shows that the floor reading knows dry floor. Another boss's room is another floor."""
+        for spell, boss in tjs.HIT_SPELLS.items():
+            for band in self.BANDS:
+                with self.subTest(spell=spell, band=band):
+                    hits = tuple(h.replace("floor_band=dry", "floor_band=lower") for h in HITS)
+                    b = set_b(hits=hits)
+                    b[0] = set_run("suns", level=85, hits=(*hits, self.hit(spell, band)))
+                    gate = judged(a=set_a(hits=hits), b=b)["C6"]
+                    shown = boss == "mari" and band == "dry"
+                    self.assertEqual(gate.verdict, "pass" if shown else "no data")
+                    (self.assertNotIn if shown else self.assertIn)(
+                        "no hit line on dry floor in Mari's room in either set", gate.detail)
+
+    def test_a_fail_stays_a_fail_without_any_hit_line(self):
+        three = {0: "suns", 1: "suns", 2: "suns"}
+        for name, mech, runs in (("G7", {"hydro_members_max": 4}, three), ("G7", {"wash_hits_max": 5}, three),
+                                 ("G7", {"jade_fire_streak_s_max": 3}, three), ("C6", {"waters_hits_dry": 1}, {0: ""})):
+            with self.subTest(mech=mech):
+                a = set_a({i: {"mech": mech, "hits": ()} for i in runs}, hits=())
+                self.assertEqual(verdict_of(name, a=a, b=set_b(hits=())), "fail")
+
+
+class HitCountTest(unittest.TestCase):
+    """A hit line and the count of the same hit come from one call, so they have to agree (gate rule H; PM, 2026-12-31).
+    Lines that show on their own what the bar forbids count as the count would. Lines that only say more than the count
+    leave the run unread: a count stuck at 0 passed beside its own hit lines."""
+    hit = staticmethod(HitShownTest.hit)
+
+    def bar(self, name, hits, runs=1, mech=None, **over):
+        """The bar with these lines more in the first `runs` runs of set A."""
+        kept = tuple(h for h in HITS if not hits or f" spell={hits[0].split('spell=')[1].split()[0]} " not in h)
+        a = set_a({i: dict(hits=(*kept, *hits), mech=mech, **over) for i in range(runs)})
+        return judged(a=a)[name]
+
+    def test_a_waters_hit_on_dry_floor_fails_c6_whatever_the_count_says(self):
+        for torn in ((), ("dojo_tjs_hit spell=106334 victim=x",), ("dojo_tjs_hit spell=1 spell=1",),
+                     (self.hit(12345),)):
+            with self.subTest(torn=torn):  # beside a line that nobody can read too
+                gate = self.bar("C6", (self.hit(115167, "dry"), *torn))
+                self.assertEqual(gate.verdict, "fail", gate.detail)
+
+    def test_waters_counts_below_their_hit_lines_leave_the_run_unread(self):
+        wet = [self.hit(115167, ms=12000 + 1000 * n) for n in range(3)]
+        for hits, mech, said in ((wet, dict(waters_hits=2, waters_hits_wading=3), "waters_hits=2 beside 3"),
+                                 (wet, dict(waters_hits=3, waters_hits_wading=0), "waters_hits_wading=0 beside 3"),
+                                 ([self.hit(115167, "unknown")], {}, "waters_hits_unknown=0 beside 1"),
+                                 ([self.hit(115167, "lower")], dict(waters_hits=0), "waters_hits=0 beside 1")):
+            with self.subTest(mech=mech):
+                gate = self.bar("C6", hits, mech=mech)
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn(f"; run 1: {said} by its hit lines", gate.detail)
+        self.assertEqual(self.bar("C6", wet, mech=dict(waters_hits=3, waters_hits_wading=3)).verdict, "pass")
+        self.assertEqual(self.bar("C6", [self.hit(115167, "lower")], mech=dict(waters_hits=1)).verdict, "pass")
+
+    def test_lines_that_break_a_bar_of_g7_fail_it_as_the_count_would(self):
+        """More than two runs of ten, as with the count. In fewer they still show that the count beside them doesn't
+        count, so the bar has no data (gate rule H; PM, 2026-12-31)."""
+        wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(tjs.WASH_HITS + 1)]
+        volley = [self.hit(106105, victim=v, ms=13000) for v in range(1, tjs.HYDRO_MEMBERS + 2)]
+        fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
+        slow = [self.hit(107110, victim=13, ms=60000 + 1500 * n) for n in range(3)]
+        burnt = dict(jade_fire_streak_s_max=tjs.STREAK_S + 1)
+        for name, hits, count in (("wash", wash, dict(wash_hits_max=tjs.WASH_HITS + 1)),
+                                  ("volley", volley, dict(hydro_members_max=tjs.HYDRO_MEMBERS + 1, hydro_pairs=9)),
+                                  ("fire", fire, burnt), ("slow", slow, burnt),
+                                  ("mixed", fire[::2] + fire[1::2], burnt)):
+            with self.subTest(name=name):
+                gate = self.bar("G7", hits, runs=3)
+                self.assertEqual(gate.verdict, "fail", gate.detail)
+                self.assertEqual(self.bar("G7", hits, runs=3, mech=count).verdict, "fail")
+                for runs in (1, 2):
+                    gate = self.bar("G7", hits, runs=runs)
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertRegex(gate.detail, rf"run {runs}: [^;]*{next(iter(count))}=\d+ beside \d+ by its hit")
+                    self.assertEqual(self.bar("G7", hits, runs=runs, mech=count).verdict, "pass")
+
+    def test_lines_that_only_say_more_than_the_count_leave_the_run_unread(self):
+        wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(3)]
+        for hits, mech, said in (
+                (wash, dict(wash_hits_max=2), "wash_hits_max=2 beside 3"),
+                ([self.hit(106334)], dict(wash_hits_max=0), "wash_hits_max=0 beside 1"),
+                ([self.hit(106267)], dict(hydro_pairs=0, hydro_members_max=0), "hydro_members_max=0 beside 1"),
+                ([self.hit(106104, victim=v, ms=13000 + v) for v in range(4)], dict(hydro_pairs=3),
+                 "hydro_pairs=3 beside 5"),  # with the usual run's own one
+                ([self.hit(107110)], dict(jade_fire_streak_s_max=0), "jade_fire_streak_s_max=0 beside 1")):
+            hits = [h.replace("victim=0 ", "victim=9 ") for h in hits]
+            for runs in (1, 3):
+                with self.subTest(said=said, runs=runs):
+                    gate = self.bar("G7", hits, runs=runs, mech=mech)
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    for run in range(1, runs + 1):
+                        self.assertRegex(gate.detail, rf"run {run}: [^;]*{said} by its hit lines")
+
+    def test_a_kill_missed_by_one_count_still_shows_that_the_row_s_other_counter_does_not_count(self):
+        wash, one = [self.hit(106334)], [self.hit(106267)]
+        for hits, mech, said in (
+                (wash, dict(hydro_members_max=4, wash_hits_max=0), "wash_hits_max=0 beside 1"),
+                (one, dict(wash_hits_max=5, hydro_members_max=0, hydro_pairs=0), "hydro_members_max=0 beside 1"),
+                (one, dict(wash_hits_max=5, hydro_pairs=0), "hydro_pairs=0 beside 1")):
+            with self.subTest(said=said):
+                gate = self.bar("G7", hits, mech=mech)
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertRegex(gate.detail, rf"run 1: [^;]*{said} by its hit lines")
+                self.assertEqual(self.bar("G7", hits, runs=3, mech=mech).verdict, "fail")
+
+    def test_lines_that_agree_say_nothing_more(self):
+        wash = [self.hit(106334, victim=v, ms=30000 + 1000 * v) for v in (11, 12, 13, 11, 12, 13)]
+        apart = [self.hit(107110, victim=13, ms=60000 + 1501 * n) for n in range(6)]
+        two = [self.hit(107110, victim=11 + n % 2, ms=60000 + 1000 * n) for n in range(6)]
+        volleys = [self.hit(106267, victim=v, ms=13000 + v) for v in range(1, 6)]
+        again = [self.hit(106105, victim=12, ms=ms) for ms in (13000, 13200)]  # may be one volley, so one pair of it
+        twice = [self.hit(spell, victim=v, ms=13000)
+                 for spell, v in ((106267, 1), (106105, 1), (106105, 2), (106104, 3))]
+        for name, hits, mech in (("wash", wash, dict(wash_hits_max=2)), ("apart", apart, {}), ("two", two, {}),
+                                 ("volleys", volleys, dict(hydro_pairs=5, hydro_members_max=3)),
+                                 ("again", again, dict(hydro_pairs=2)),
+                                 ("twice", twice, dict(hydro_pairs=4, hydro_members_max=3))):
+            with self.subTest(name=name):
+                gate = self.bar("G7", hits, runs=10, mech=mech)
+                self.assertEqual(gate.verdict, "pass", gate.detail)
+                self.assertNotIn("by its hit lines", gate.detail)
+
+    def test_a_boss_pulled_more_than_once_has_no_line_of_his_own(self):
+        """A hit line names no pull, and the count is the kill pull's. The waters' counts are the whole run's."""
+        wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(tjs.WASH_HITS + 1)]
+        fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
+        for boss, hits in (("mari", wash), ("liu", fire)):
+            with self.subTest(boss=boss):
+                self.assertEqual(self.bar("G7", hits, runs=3, wipes=(boss,)).verdict, "pass")
+        self.assertEqual(self.bar("C6", (self.hit(115167, "dry"),), wipes=("mari",)).verdict, "fail")
+
+    def test_an_unread_run_breaks_a_kill_s_bar_only_by_the_lines_of_its_one_whole_pull(self):
+        """A lost pull breaks no kill's bar, and beside a damaged encounter line nobody knows how many pulls there
+        were."""
+        wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(tjs.WASH_HITS + 1)]
+        fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
+        for boss, hits in (("mari", wash), ("liu", fire)):
+            for name in ("lost", "damaged"):
+                with self.subTest(boss=boss, name=name):
+                    a = set_a({i: dict(hits=(*HITS, *hits), mech=dict(waters="x")) for i in range(3)})
+                    for run in a[:3]:
+                        done = next(i for i, x in enumerate(run.lines) if f"tjs_encounter boss={boss} event=done" in x)
+                        self.assertEqual(tjs._Parsed.of(run, 1, True).done.keys() & {boss}, {boss})
+                        if name == "lost":
+                            run.lines[done] = run.lines[done].replace("event=done", "event=wipe")
+                        else:
+                            run.lines.append(run.lines[done].replace("event=done", "event=engage") + " reason=x")
+                    gate = judged(a=a)["G7"]
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertNotIn("its hit lines alone break it", gate.detail)
+
+    def test_a_count_that_breaks_the_bar_still_fails_beside_more_lines(self):
+        wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(7)]
+        self.assertEqual(self.bar("G7", wash, runs=3, mech=dict(wash_hits_max=5)).verdict, "fail")
+        dry = [self.hit(115167, "dry", ms=12000 + 1000 * n) for n in range(3)]
+        self.assertEqual(self.bar("C6", dry, mech=dict(waters_hits_dry=1)).verdict, "fail")
+        self.assertEqual(self.bar("C6", dry, mech=dict(waters_hits_unknown=1)).verdict, "fail")
+        one = [self.hit(106267, victim=12)]  # a pair more than its count, beside a volley on four by the count
+        self.assertEqual(self.bar("G7", one, runs=3, mech=dict(hydro_members_max=4, hydro_pairs=0)).verdict, "fail")
+
+    def test_a_line_that_breaks_a_bar_counts_in_a_run_whose_mech_line_cannot_be_read(self):
+        dry = self.bar("C6", (self.hit(115167, "dry"),), mech=dict(waters="x"))
+        self.assertEqual(dry.verdict, "fail", dry.detail)
+        self.assertIn("; run 1: unread, but its hit lines alone break it", dry.detail)
+        self.assertEqual(self.bar("C6", (self.hit(115167),), mech=dict(waters="x")).verdict, "no data")
+        for hits in ([self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(tjs.WASH_HITS + 1)],
+                     [self.hit(106105, victim=v, ms=13000) for v in range(1, tjs.HYDRO_MEMBERS + 2)],
+                     [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]):
+            for runs, want in ((2, "no data"), (3, "fail")):
+                with self.subTest(hit=hits[0], runs=runs):
+                    gate = self.bar("G7", hits, runs=runs, mech=dict(waters="x"))
+                    self.assertEqual(gate.verdict, want, gate.detail)
+                    self.assertIn("; run 2: unread, but its hit lines alone break it", gate.detail)
+
+    def test_every_other_bar_of_such_a_run_stays_read(self):
+        """An unread count takes away its own bar's reading alone, or a known fail beside it would be hidden."""
+        without = judged(a=set_a({0: dict(mech=dict(waters_hits=0, wash_hits_max=0, jade_fire_streak_s_max=0),
+                                          hits=())}))
+        with_it = judged(a=set_a({0: dict(mech=dict(waters_hits=0, wash_hits_max=0, jade_fire_streak_s_max=0))}))
+        self.assertEqual({name for name in with_it if with_it[name] != without[name]} - {"C7"}, {"G7", "C6"})
+
+    def test_a_dry_hit_in_set_b_is_named_beside_c6_and_changes_nothing(self):
+        """C6 is set A's bar (PM, 2026-12-31)."""
+        for hits, mech in (((*HITS, self.hit(115167, "dry")), {}), (HITS, dict(waters_hits_dry=1)),
+                           ((*HITS, self.hit(115167, "dry")), dict(waters="x"))):
+            with self.subTest(mech=mech):
+                b = set_b()
+                b[1] = set_run("trial", level=85, hits=hits, mech=mech)
+                gate = judged(b=b)["C6"]
+                self.assertEqual(gate.verdict, "pass", gate.detail)
+                self.assertIn("; not judged here: 1 Corrupted Waters hit on dry floor in set B's run 2", gate.detail)
+        self.assertNotIn("not judged here", judged()["C6"].detail)
+
+
 class TouchTest(unittest.TestCase):
     def test_one_holder_at_once(self):
         """F-J: an application leaving two members holding 106113 fails; one passes."""
@@ -1506,6 +2117,23 @@ class SetsLinesTest(unittest.TestCase):
     def test_a_wipe_or_done_outside_a_pull_is_malformed(self):
         self.assertEqual(verdict_of("G4", a=set_a({0: {"extra": (enc("mari", "done", 1000),)}})), "no data")
 
+    def test_the_encounter_events_are_the_script_s(self):
+        """Each event that the Temple's scripts write is one the judge knows, and none is left over: with an event of
+        its own a run's lines can't be read, and no bar that reads them would ever pass."""
+        text = {path.name: re.sub(r"//.*", "", path.read_text(encoding="utf-8")) for path in TJS_SOURCES.glob("*.*")}
+        calls = [(name, args) for name in text for args in re.findall(r"\bNote\(((?:[^;{]|\{\})*)\);", text[name])]
+        named = [re.search(r'(?:DATA_\w+), "(\w+)"', args) for _, args in calls]
+        # The two without a name of their own hand one on: Boss.h's Note, and Record with the boss state's event.
+        self.assertEqual(sorted((name, args) for (name, args), m in zip(calls, named) if not m),
+                         [("Boss.h", "boss, event, reason"), ("Instance.cpp", "boss, event, {}")])
+        self.assertEqual(re.findall(r"\bRecord\(((?:[^;{]|\{\})*)\);", "".join(text.values())),
+                         ["type, Brc::EncounterEvent(from, StateOf(state))"])
+        self.assertEqual("".join(text.values()).count("EncounterLine("), 1)
+        policy = (POLICY.parent / "LeeroyBrcPolicy.cpp").read_text(encoding="utf-8")
+        states = policy[policy.index("EncounterEvent(State from"):policy.index("EncounterLine(")]
+        self.assertEqual(sorted({m.group(1) for m in named if m} | set(re.findall(r'"(\w+)"', states))),
+                         sorted(tjs.EVENTS))
+
     def test_the_lorewalker_entries_are_mod_leeroy_s(self):
         header = (TJS_SOURCES / "TempleOfTheJadeSerpent.h").read_text(encoding="utf-8")
         npc = {name: int(value) for name, value in re.findall(r"(NPC_\w+) = (\d+)", header)}
@@ -1534,7 +2162,9 @@ class SetsLinesTest(unittest.TestCase):
                                   ("burst_end_to_bubble_gone_ms", "bubble_stuck_pulls", "count"),
                                   ("bubble_stuck_pulls", "bubble_gone_seen", "flag"),
                                   ("lethal_to_breath_ms", "lethal_seen", "flag"),
-                                  ("waters_hits_wading", "waters_hits_unknown", "count")):
+                                  ("waters_hits_wading", "waters_hits_unknown", "count"),
+                                  ("door_mari_wrong", "door_mari_samples", "count"),
+                                  ("door_sha_wrong", "door_sha_samples", "count")):
             with self.subTest(field=new):
                 self.assertEqual(names[names.index(before) + 1], new)
                 self.assertEqual(dict(tjs.MECH_FIELDS)[new], kind)  # its kind; KillFieldsNaTest pins the |na

@@ -167,6 +167,7 @@ class PreflightTest(unittest.TestCase):
             write(cls.dojo_module / rel, text)
         (source / "dojo" / "leeroy_dojo").mkdir(parents=True)
         write(source / "scripts" / "dojo" / "training-rules.json", RULES.read_text(encoding="utf-8"))
+        make_repo(source, {})
         cls.core = t / "core"
         cls.pb = t / "pb"
         git(t, "clone", "-q", str(cls.live_core), str(cls.core))
@@ -420,6 +421,181 @@ class PreflightTest(unittest.TestCase):
         finally:
             unlink_dir(inside)
         self.assertEqual((code, self.failures(report)), (0, {}), "a link within the isolated checkouts is fine")
+
+    @contextlib.contextmanager
+    def ignored(self, **files):
+        """Files that git ignores in their checkout, by its root's name: each `hidden*`, all of a tmp/ and every
+        CMakeLists.txt here, and in the core every module, as AzerothCore's own .gitignore has it."""
+        with contextlib.ExitStack() as stack:
+            for name, paths in files.items():
+                root = dict(core=self.core, playerbots=self.pb, source=self.source, dungeonclear=self.tmp / "dc")[name]
+                rules = "hidden*\ntmp/\nCMakeLists.txt\n" + ("/modules/*\n" if name == "core" else "")
+                stack.enter_context(self.with_file(root / ".git/info/exclude", rules))
+                for path in paths:
+                    stack.enter_context(self.with_file(root / path, "x\n"))
+                self.assertNotRegex(git(root, "status", "--porcelain"), "hidden|tmp|CMakeLists")
+            yield
+
+    @contextlib.contextmanager
+    def moved(self, made: Path, place: Path):
+        """A folder made elsewhere, in its place for the block: a clone's read-only objects are never deleted here."""
+        made.rename(place)
+        try:
+            yield
+        finally:
+            place.rename(made)
+
+    def named(self, report, name: str) -> set[str]:
+        """The files a checkout is refused for, each by its whole path."""
+        detail = self.failures(report).get(f"ignored {name}", "")
+        listed = re.search(r": (.+?);", detail)
+        return set(listed[1].split(", ")) if listed else set()
+
+    def test_rejects_an_ignored_file_where_the_build_reads(self):
+        """`git status` is silent about it, so the checkout counts as clean, and the build takes it all the same:
+        AzerothCore ignores src/server/scripts/Custom/* and conf/* (2026-12-24)."""
+        checkout = ("src/server/scripts/Custom/hidden.cpp", "src/Bot/tmp/any.ending", "conf/hidden.cmake",
+                    "conf/hidden.conf.dist", "deps/lib/hidden.h.in", "hidden_root.cmake", "CMakeLists.txt",
+                    "src/hidden.rej.cpp", "src/hidden.cpp.bak", "src/__pycache__/hidden.cpp")
+        module = ("src/Lib/hidden.inl", "conf/hidden.conf.dist", "deps/hidden.hpp", "hidden_root.cmake",
+                  "CMakeLists.txt", "src/__pycache__/hidden.cpp")
+        files = dict(core=(*checkout, "modules/hidden.hpp"), playerbots=checkout, dungeonclear=checkout,
+                     source=tuple(f"modules/mod-dojo/{path}" for path in module))
+        if not (self.tmp / "dc").exists():
+            make_repo(self.tmp / "dc", {"README.md": "dungeon-clear\n"})
+        with self.ignored(**files):
+            code, report, output = self.run_preflight(self.changed(  # a layout's fourth checkout counts with its module
+                modules=["mod-playerbots", "mod-dojo", "mod-dungeon-clear"],
+                roots__dungeonclear=(self.tmp / "dc").as_posix()))
+        self.assertEqual(code, 1, output)
+        for name, paths in files.items():
+            with self.subTest(root=name):
+                self.assertEqual(self.named(report, name), set(paths), output)
+
+    def test_rejects_ignored_sql_where_the_updater_reads(self):
+        """The world applies every .sql below data/sql at its next start, and the rows stay when the file is gone:
+        AzerothCore ignores data/sql/custom/* (review of #831, I1)."""
+        files = dict(core=("data/sql/custom/db_world/hidden.sql",), playerbots=("data/sql/world/base/hidden.sql",),
+                     source=("modules/mod-dojo/data/sql/db-world/hidden.sql",))
+        with self.ignored(**files):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual(code, 1, output)
+        for name, paths in files.items():
+            with self.subTest(root=name):
+                self.assertEqual(self.named(report, name), set(paths), output)
+
+    def test_accepts_ignored_files_the_build_never_reads(self):
+        """What a refused patch, a merge or Python leaves beside the sources, and anything elsewhere."""
+        with self.ignored(core=("src/server/hidden.cpp.rej", "src/server/hidden.cpp.orig", "var/hidden.cpp"),
+                          playerbots=("src/Bot/hidden.h.rej", "data/hidden.cpp"),
+                          source=("modules/mod-dojo/src/__pycache__/hidden.pyc", "modules/mod-dojo/tests/hidden.cpp",
+                                  "dojo/hidden.py")):
+            code, report, output = self.run_preflight(self.layout)
+        self.assertEqual((code, self.failures(report)), (0, {}), output)
+
+    def test_a_repository_of_its_own_counts_only_where_the_build_reads(self):
+        """Git lists an ignored clone whatever it is asked about: a session's worktree in a checkout stops no run."""
+        made = self.tmp / "clone"
+        make_repo(made, {"src/any.cpp": "x\n"})
+        for root, place, refused in ((self.core, "hidden-clone", False), (self.source, "hidden-clone", False),
+                                     (self.source, "modules/mod-dojo/tests/hidden-clone", False),
+                                     (self.pb, "data/hidden-clone", False),
+                                     (self.core, "src/hidden-clone", True), (self.pb, "src/hidden-clone", True),
+                                     (self.source, "modules/hidden-clone", True),
+                                     (self.source, "modules/mod-dojo/src/hidden-clone", True),
+                                     (self.source, "modules/hidden-module/data", True)):  # its sql/ is the updater's
+            name = {self.core: "core", self.pb: "playerbots", self.source: "source"}[root]
+            (root / place).parent.mkdir(parents=True, exist_ok=True)
+            with self.subTest(root=name, place=place), self.ignored(**{name: ()}), self.moved(made, root / place):
+                code, report, output = self.run_preflight(self.layout)
+                expected = (1, {f"{place}/"}) if refused else (0, set())
+                self.assertEqual((code, self.named(report, name)), expected, output)
+
+    def test_looks_for_ignored_files_behind_a_module_link(self):
+        """The core says nothing of what lies behind its links; the checkout a link leads into is asked itself."""
+        link, hidden = self.core / "modules" / "mod-leeroy", "modules/mod-leeroy/src/hidden.cpp"
+        with self.ignored(core=(), source=(hidden,)):
+            link_dir(self.source / "modules" / "mod-leeroy", link)
+            try:
+                self.assertNotIn("leeroy", git(self.core, "status", "--porcelain", "--untracked-files=all"))
+                code, report, output = self.run_preflight(
+                    self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+            finally:
+                unlink_dir(link)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self.named(report, "source"), {hidden}, output)
+        self.assertNotIn("ignored core", self.failures(report))
+
+    def test_rejects_a_module_linked_into_a_place_nobody_asks_about(self):
+        """Every checkout is asked about its sources only, so a copy in the core's var/ or in another module's tests
+        would be compiled unseen: a module's link leads to the source's folder of its name (review of #831, I3)."""
+        link = self.core / "modules" / "mod-leeroy"
+        loader = "void Addmod_leeroyScripts() { }\n"
+        for place, refused in ((self.core / "var/tmp/mod-leeroy", True), (self.pb / "tmp/mod-leeroy", True),
+                               (self.source / "modules/mod-dojo/tests/mod-leeroy", True),
+                               (self.source / "modules/mod-leeroy", False)):
+            with self.subTest(place=place.relative_to(self.tmp).as_posix()), self.ignored(core=(), playerbots=()), \
+                    self.with_file(place / "src/leeroy_loader.cpp", loader):
+                link_dir(place, link)
+                try:
+                    code, report, output = self.run_preflight(
+                        self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+                finally:
+                    unlink_dir(link)
+                self.assertEqual("source root's modules/mod-leeroy" in self.failures(report).get(
+                    "module mod-leeroy", ""), refused, output)
+
+    def test_rejects_the_layout_s_own_modules_linked_into_such_a_place(self):
+        """A copy inside the right checkout is not that checkout (second look at #831, N4)."""
+        clear = self.tmp / "dc"
+        if not clear.exists():
+            make_repo(clear, {"README.md": "dungeon-clear\n"})
+        layout = self.changed(modules=["mod-playerbots", "mod-dojo", "mod-dungeon-clear"],
+                              roots__dungeonclear=clear.as_posix())
+        for name, home, place, root in (
+                ("mod-playerbots", self.pb, self.pb / "tmp/copy", "the playerbots root"),
+                ("mod-dungeon-clear", None, clear / "tmp/copy", "the dungeonclear root"),
+                ("mod-dojo", self.dojo_module, self.dojo_module / "tests/hidden-copy",
+                 "the source root's modules/mod-dojo")):
+            link = self.core / "modules" / name
+            with self.subTest(name=name), self.ignored(core=(), playerbots=(), source=(), dungeonclear=()), \
+                    self.with_file(place / "src/any.cpp", "x\n"):
+                if home:
+                    unlink_dir(link)
+                link_dir(place, link)
+                try:
+                    code, report, output = self.run_preflight(layout)
+                finally:
+                    unlink_dir(link)
+                    if home:
+                        link_dir(home, link)
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"copy, not {root}", self.failures(report).get(f"module {name}", ""), output)
+
+    def test_rejects_a_module_folder_that_is_no_link(self):
+        """The build would compile it, the core ignores it, and no checkout's commit names it. Git lists a clone by its
+        folder alone, just like a link on Windows."""
+        loader = {"src/leeroy_loader.cpp": "void Addmod_leeroyScripts() { }\n"}
+        write(self.tmp / "leeroy-copy" / "src" / "leeroy_loader.cpp", loader["src/leeroy_loader.cpp"])
+        make_repo(self.tmp / "leeroy-clone", loader)
+        for kind, listed in (("leeroy-copy", "modules/mod-leeroy/src/leeroy_loader.cpp"),
+                             ("leeroy-clone", "modules/mod-leeroy/")):
+            with self.subTest(kind=kind), self.ignored(core=()), \
+                    self.moved(self.tmp / kind, self.core / "modules" / "mod-leeroy"):
+                code, report, output = self.run_preflight(
+                    self.changed(modules=["mod-playerbots", "mod-dojo", "mod-leeroy"]))
+                self.assertEqual((code, self.named(report, "core")), (1, {listed}), output)
+                self.assertIn("link a module from its checkout", self.failures(report)["ignored core"])
+
+    def test_rejects_a_checkout_whose_ignored_files_git_cannot_list(self):
+        repo = self.source / ".git"
+        repo.rename(self.source / "git-away")
+        try:
+            code, report, output = self.run_preflight(self.layout)
+        finally:
+            (self.source / "git-away").rename(repo)
+        self.assertEqual(code, 1, output)
+        self.assertIn("git cannot list", self.failures(report).get("ignored source", ""), output)
 
     def test_rejects_module_files_that_do_not_follow_the_folder_name(self):
         """CLAUDE.md build trap 1: CMake includes only <dir>/<dir>.cmake and the loader calls Add<dir>Scripts(), so a
@@ -766,6 +942,227 @@ class PreflightTest(unittest.TestCase):
                 self.assertEqual(code, 1, output)
                 self.assertIn("Playerbots.AddClassAccountPoolSize",
                               self.failures(report).get("rules modules/playerbots.conf", ""), output)
+
+    CLEAR, REST = "modules/mod_dungeon_clear.conf", {
+        "DungeonClear.RestManaPct": "0", "DungeonClear.RestHealthPct": "0", "DungeonClear.SmartRest": "0",
+        "DungeonClear.TestRun.PauseGraceS": "60"}
+
+    def rest_checks(self, overlay, realm, dist=None):
+        """What preflight says of the rest keys in a realm's file with these lines: a status and a detail each."""
+        text = lambda values: "".join(f"{key} = {value}\n" for key, value in values.items())
+        layout = {**self.layout, **({"rules_overlay": overlay} if overlay else {})}
+        with self.with_file(self.dist_configs / (self.CLEAR + ".dist"), text(self.REST) if dist is None else dist), \
+                self.with_file(self.train_configs / self.CLEAR, text(realm) if isinstance(realm, dict) else realm):
+            _, report, output = self.run_preflight(layout)
+        return [(c["status"], c["detail"]) for c in report["checks"] if c["check"] == f"rest {self.CLEAR}"], output
+
+    def like_live(self, live=None, realm=None, overlay="like-live", rules=None):
+        """preflight over a realm provisioned as live is, with these keys changed on live or the realm (None: gone)."""
+        as_live = {"worldserver.conf": {"MapUpdate.Threads": "4"},
+                   "modules/playerbots.conf": {"Playerbots.BotCheats": "food,taxi,raid",
+                                               "Playerbots.AutoGearQualityLimit": "4",
+                                               "Playerbots.AutoGreaterBlessings": "1"},
+                   self.CLEAR: {"DungeonClear.RestManaPct": "0", "DungeonClear.RestHealthPct": "0",
+                                "DungeonClear.SmartRest": "1"}}
+        logging = {"Appender.Errors": "2,3,0,Errors.log,w", "Logger.root": "3,Console Server Errors",
+                   "Logger.server": "4,Console Server Errors", "Logger.mmaps": "4,Server Errors",
+                   "Logger.module": "4,Console Server Errors", "Logger.spells.scripts": "3,Console Errors"}
+
+        def put(text, values):
+            values = dict(values)
+            out = [line for line in text.splitlines()
+                   if line.split("=")[0].strip() not in values or line.lstrip().startswith("#")]
+            return "\n".join(out + [f'{k} = "{v}"' for k, v in values.items() if v is not None]) + "\n"
+
+        free = free_ports(1)[0]
+        text = lambda path: path.read_text(encoding="utf-8") if path.exists() else ""  # noqa: E731
+        with contextlib.ExitStack() as files:
+            for name, values in as_live.items():
+                base = self.train_configs / name
+                own = {**({**logging, "MaxPlayerLevel": "90"} if name == "worldserver.conf" else {}),
+                       **({"Playerbots.AddClassAccountPoolSize": "20"} if name == "modules/playerbots.conf" else {}),
+                       **(self.REST if name == self.CLEAR else {}), **values}
+                stock = {**dict.fromkeys(logging, "stock"), "MapUpdate.Threads": "1"}
+                if name != "worldserver.conf":
+                    stock = self.REST if name == self.CLEAR else {"Playerbots.AutoGearQualityLimit": "3",
+                                                                  "Playerbots.AutoGreaterBlessings": "2"}
+                dist = self.dist_configs / (name + ".dist")
+                files.enter_context(self.with_file(dist, put(text(dist), stock)))
+                files.enter_context(self.with_file(base, put(text(base), {
+                    **own, **{k: v for k, v in (realm or {}).items() if k in own}})))
+                there = self.live_configs / name
+                files.enter_context(self.with_file(there, put(text(there), {
+                    **values, **{k: v for k, v in (live or {}).items() if k in values}})))
+            files.enter_context(self.with_file(self.live_configs / "modules" / "mod_leeroy.conf",
+                                               "Leeroy.Enable = 1\nLeeroy.HumanGuid = 2002\nLeeroy.GuildId = 9\n"))
+            files.enter_context(self.with_file(
+                self.train_configs / "modules" / "mod_leeroy.conf",
+                "Leeroy.Enable = 1\nLeeroy.HumanGuid = 1001\nLeeroy.GuildId = 42\n"
+                f"Leeroy.Bridge.Host = 127.0.0.1\nLeeroy.Bridge.Port = {free}\n"))
+            if rules is not None:
+                path = self.source / "scripts" / "dojo" / "training-rules.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                rules(data["overlays"])
+                files.enter_context(self.with_file(path, json.dumps(data)))
+            return self.run_preflight({**self.changed(ports__leeroy=free), "rules_overlay": overlay})
+
+    def test_the_like_live_overlay_holds_its_listed_keys_to_live_s_values_of_now(self):
+        code, report, output = self.like_live()
+        self.assertEqual(self.failures(report), {}, output)
+        self.assertEqual(code, 0, output)
+        for key, value, check in (("MapUpdate.Threads", "6", "rules worldserver.conf"),
+                                  ("Playerbots.BotCheats", "food", "rules modules/playerbots.conf"),
+                                  ("DungeonClear.SmartRest", "0", f"rest {self.CLEAR}")):
+            for where in ("live", "realm"):
+                with self.subTest(key=key, changed=where):
+                    code, report, output = self.like_live(**{where: {key: value}})
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(key, self.failures(report).get(check, ""), output)
+        with self.subTest("live does not say it"):
+            code, report, output = self.like_live(live={"MapUpdate.Threads": None})
+            self.assertEqual(code, 1, output)
+            self.assertIn("MapUpdate.Threads 0 times", self.failures(report).get("rules overlay", ""), output)
+        self.assert_no_secrets(output)
+
+    def test_only_the_like_live_overlay_runs_map_threads_or_reads_live(self):
+        code, report, output = self.like_live(overlay="dungeon-gate")
+        self.assertEqual(code, 1, output)
+        self.assertIn("MapUpdate.Threads", "".join(self.failures(report)), output)
+        world = "worldserver.conf"
+        for name, overlay, edit, words in (
+                ("typed in", "like-live", lambda o: o["like-live"]["files"][world].update(
+                    {"MapUpdate.Threads": {"value": "4", "why": "x"}}), "must be read from live"),
+                ("another key", "like-live", lambda o: o["like-live"]["files"][world].update(
+                    {"MaxPlayerLevel": {"from": "live", "why": "x"}}), "is not read from live"),
+                ("an identity", "like-live", lambda o: o["like-live"]["files"]["modules/mod_leeroy.conf"].update(
+                    {"Leeroy.HumanGuid": {"from": "live", "why": "x"}}), "is not read from live"),
+                ("another overlay", "dungeon-gate", lambda o: o["dungeon-gate"]["files"][world].update(
+                    {"MapUpdate.Threads": {"from": "live", "why": "x"}}), "is not read from live"),
+                ("another overlay's value", "dungeon-gate", lambda o: o["dungeon-gate"]["files"][world].update(
+                    {"MapUpdate.Threads": {"value": "4", "why": "x"}}), "only like-live sets MapUpdate.Threads")):
+            with self.subTest(name):
+                code, report, output = self.like_live(overlay=overlay, rules=edit)
+                self.assertEqual(code, 1, output)
+                self.assertIn(words, self.failures(report).get("rules overlay", ""), output)
+
+    def test_a_gate_s_realm_file_holds_the_overlay_s_mana_and_the_stock_of_the_other_rest_keys(self):
+        """PM 2026-12-25 03:58: a wrong value costs seconds here, and the stimuli and a whole run later."""
+        mana, health, smart, pause = self.REST
+        right = {**self.REST, mana: "65"}
+        found, output = self.rest_checks("dungeon-gate", right)
+        self.assertEqual([status for status, _ in found], ["ok"] * 4, output)
+        for key, value, want in ((mana, "0", "65"), (health, "85", "0"), (smart, "1", "0"), (pause, "300", "60")):
+            with self.subTest(key=key):
+                found, output = self.rest_checks("dungeon-gate", {**right, key: value})
+                [detail] = [detail for status, detail in found if status == "FAIL"] or [""]
+                self.assertIn(f"{key} is '{value}', not", detail, output)
+                self.assertIn(f"'{want}'", detail)
+
+    def test_a_rest_key_the_core_would_read_otherwise_is_refused(self):
+        """The core takes the first of two lines, and knows a key by its exact case alone."""
+        lines = "".join(f"{key} = {value}\n" for key, value in {**self.REST, "DungeonClear.RestManaPct": "65"}.items())
+        for key in self.REST:
+            line = next(line for line in lines.splitlines(True) if line.startswith(key + " "))
+            for name, text, words in (("twice", line + lines, "stands 2 times"),
+                                      ("another case", lines.replace(key, key.lower()), "is missing"),
+                                      ("both cases", lines + line.lower(), "stands 2 times"),
+                                      ("missing", lines.replace(line, ""), "is missing"),
+                                      ("a comment", lines.replace(line, "# " + line), "is missing")):
+                with self.subTest(key=key, name=name):
+                    found, output = self.rest_checks("dungeon-gate", text)
+                    [detail] = [detail for status, detail in found if status == "FAIL"] or [""]
+                    self.assertIn(f"{key} {words}", detail, output)
+
+    def test_a_realm_without_a_gate_s_overlay_gets_a_note_and_still_starts(self):
+        """`realm poison` sets SmartRest for its rest case right before its own start, which runs the preflight."""
+        found, output = self.rest_checks(None, {**self.REST, "DungeonClear.SmartRest": "1"})
+        self.assertEqual([status for status, _ in found], ["ok", "ok", "note", "ok"], output)
+        self.assertIn("DungeonClear.SmartRest is '1', not", found[2][1])
+        self.assertIn("realm poison", found[2][1])
+        self.assertIn("realm provision", found[2][1])
+        found, output = self.rest_checks(None, {**self.REST, "DungeonClear.RestManaPct": "65"})
+        self.assertEqual([status for status, _ in found], ["note", "ok", "ok", "ok"], output)
+        self.assertNotIn("realm poison", found[0][1])
+
+    def test_a_realm_whose_dungeon_clear_file_is_not_there_yet_gets_a_note_under_a_gate_alone(self):
+        self.assertEqual([status for status, _ in self.rest_checks("dungeon-gate", None)[0]], ["note"])
+        self.assertEqual(self.rest_checks(None, None)[0], [])
+
+    def test_a_dist_that_does_not_say_the_stock_value_verifies_nothing(self):
+        right = {**self.REST, "DungeonClear.RestManaPct": "65"}
+        found, output = self.rest_checks("dungeon-gate", right, dist="DungeonClear.RestManaPct = 0\n")
+        self.assertEqual([status for status, _ in found], ["ok", "FAIL", "FAIL", "FAIL"], output)
+        self.assertIn("the .dist has no DungeonClear.RestHealthPct", found[1][1])
+
+    def test_an_extra_file_is_taken_by_its_exact_name(self):
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        data = json.loads(rules.read_text(encoding="utf-8"))
+        data["overlays"]["dungeon-gate"]["files"]["modules/Mod_Dungeon_Clear.conf"] = {
+            "DungeonClear.RestManaPct": {"value": "65", "why": "x"}}
+        with self.with_file(rules, json.dumps(data)):
+            _, report, output = self.run_preflight({**self.layout, "rules_overlay": "dungeon-gate"})
+        detail = " ".join(c["detail"] for c in report["checks"] if c["check"] == "rules overlay")
+        self.assertIn("names modules/Mod_Dungeon_Clear.conf, which the rules do not cover", detail, output)
+
+    def test_an_overlay_sets_no_other_key_of_dungeon_clear(self):
+        rules = self.source / "scripts" / "dojo" / "training-rules.json"
+        original = json.loads(rules.read_text(encoding="utf-8"))
+        for key in ("DungeonClear.SmartRest", "DungeonClear.TestRun.DriverAccount", "dungeonclear.restmanapct"):
+            data = json.loads(json.dumps(original))
+            data["overlays"]["dungeon-gate"]["files"].setdefault("modules/mod_dungeon_clear.conf", {})[key] = {
+                "value": "1", "why": "x"}
+            with self.subTest(key=key), self.with_file(rules, json.dumps(data)):
+                _, report, output = self.run_preflight({**self.layout, "rules_overlay": "dungeon-gate"})
+                detail = " ".join(c["detail"] for c in report["checks"]
+                                  if c["check"] == "rules overlay" and c["status"] == "FAIL")
+                self.assertIn(f"{key} in modules/mod_dungeon_clear.conf is no key an overlay may set", detail, output)
+
+    def test_the_r8_trace_overlay_admits_the_engine_trace_only_beside_dungeon_gate_s_keys(self):
+        """The R8 capture's realm (PM ruling 2026-12-23): dungeon-gate's realm plus the playerbots engine trace,
+        Logger.playerbots at debug and LogInGroupOnly 0. The trace is refused with no overlay and under the gate's;
+        under its own overlay it boots, and dungeon-gate's keys are still required."""
+        stock = {"Appender.Errors": "2,2,0,Errors.log,w", "Logger.root": "2,Console Server",
+                 "Logger.server": "4,Console Server", "Logger.mmaps": "4,Server", "Logger.module": "4,Console Server",
+                 "Logger.spells.scripts": "2,Console Errors"}
+        gate_logging = {"Appender.Errors": "2,3,0,Errors.log,w", "Logger.root": "3,Console Server Errors",
+                        "Logger.server": "4,Console Server Errors", "Logger.mmaps": "4,Server Errors",
+                        "Logger.module": "4,Console Server Errors", "Logger.spells.scripts": "3,Console Errors"}
+        dist = self.dist_configs / "worldserver.conf.dist"
+        bot_dist = self.dist_configs / "modules" / "playerbots.conf.dist"
+        world = self.train_configs / "worldserver.conf"
+        bots = self.train_configs / "modules" / "playerbots.conf"
+        dist_text, world_text = dist.read_text(encoding="utf-8"), world.read_text(encoding="utf-8")
+        bot_dist_text, bots_text = bot_dist.read_text(encoding="utf-8"), bots.read_text(encoding="utf-8")
+        lines = lambda values: "".join(f'{k} = "{v}"\n' for k, v in values.items())
+        at_90 = world_text.replace("MaxPlayerLevel = 80", "MaxPlayerLevel = 90")
+        traced, count = re.subn(r"^Logger\.playerbots\s*=.*$", 'Logger.playerbots = "5,Playerbots"', at_90, flags=re.M)
+        self.assertEqual(count, 1)
+        pooled = bots_text.replace("Playerbots.AddClassAccountPoolSize = 0", "Playerbots.AddClassAccountPoolSize = 20")
+        every_bot = pooled + "Playerbots.LogInGroupOnly = 0\n"
+        self.assertNotEqual(pooled, bots_text)
+        gate = {**self.layout, "rules_overlay": "dungeon-gate"}
+        capture = {**self.layout, "rules_overlay": "tott-r8-trace"}
+        refused = lambda report: " ".join(c["detail"] for c in report["checks"] if c["status"] == "FAIL")
+        with self.with_file(dist, dist_text + lines(stock)), \
+                self.with_file(bot_dist, bot_dist_text + "Playerbots.LogInGroupOnly = 1\n"):
+            with self.with_file(world, traced + lines(gate_logging)), self.with_file(bots, every_bot):
+                for layout in (self.layout, gate):
+                    with self.subTest(overlay=layout.get("rules_overlay")):
+                        code, report, output = self.run_preflight(layout)
+                        self.assertEqual(code, 1, output)
+                        self.assertIn("Logger.playerbots is '5,Playerbots'", refused(report), output)
+                        self.assertIn("Playerbots.LogInGroupOnly", refused(report), output)
+                code, report, output = self.run_preflight(capture)
+                self.assertEqual(self.failures(report), {}, output)
+                self.assertEqual(code, 0, output)
+            for name, world_now, bots_now, words in (
+                    ("no trace", at_90 + lines(gate_logging), every_bot, "Logger.playerbots"),
+                    ("grouped only", traced + lines(gate_logging), pooled, "Playerbots.LogInGroupOnly"),
+                    ("stock logging", traced + lines(stock), every_bot, "Logger.root")):
+                with self.subTest(name), self.with_file(world, world_now), self.with_file(bots, bots_now):
+                    code, report, output = self.run_preflight(capture)
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(words, refused(report), output)
 
     def test_optional_stock_setting_is_checked_when_present(self):
         bot_conf = self.train_configs / "modules" / "playerbots.conf"

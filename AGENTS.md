@@ -64,8 +64,9 @@ install.
 - A member's whisper and her DM with the player are one private conversation; officer chat and
   officer-only channels are one officer audience. Flag code that carries content from one
   audience into another (a whisper into guild chat, Discord or a memory others can recall).
-- Built-in prompts in the repo stay non-explicit. The selfie worker renders adults only, clothed
-  and non-explicit, never a real person's likeness, and no person's name reaches a prompt.
+- Built-in prompts in the repo stay non-explicit. The selfie worker renders adults only, never a
+  real person's likeness, and no person's name reaches a prompt. Clothing and explicitness are the
+  owner's call (ruled 2026-11-28, confirmed 2026-12-24): never ask for a limit on them in a review.
 
 ### Secrets
 
@@ -114,15 +115,20 @@ install.
   new switch off.
 - A switch is off only by an explicit owner ruling, recorded as an explicit `false` (or `0`) in
   the live config with a comment, and in the PR that adds it. Current rulings: `[heat]
-  public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`.
+  public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`,
+  `[voice] autostart`.
 - Known exceptions pending patch re-export: `Playerbots.LichKingMechanics`, `YoggBrainSupport`,
-  `RaidVehicleSupport`, `RaidVehicleDiagnostics`, `Playerbots.TwinValkyrInteractions` and
-  `DungeonClear.OfflineValithria` are on in the live config but default off in their patches
+  `RaidVehicleSupport`, `RaidVehicleDiagnostics` and `DungeonClear.OfflineValithria` are on in the
+  live config but default off in their patches
   (`patches/` is exported by `ac-snapshot.sh`, never edited by hand) until those are re-exported.
   Do not flag them, and do not hand-edit the patches.
 - Every switch is still a safe off: it must stop new work without losing in-flight state (see
   `mind/leeroy_mind/console/ROLLOUT.md`). An invalid value means off, and the console's Ops tab
-  shows each switch's state; keep both true for a new switch.
+  shows each switch's state; keep both true for a new switch. The one exception is a guard, a switch
+  whose off itself lets something happen that it is there to prevent and that can't simply be taken
+  back: an invalid value leaves it on, with an error in the log, and these are `Leeroy.Enable`,
+  `Leeroy.KeepCast`, `Leeroy.CastGuard`, `Leeroy.QueueFence.Enable` and
+  `Leeroy.ExcludeFromOllamaChat`, no other without a ruling.
 
 ### Checks that judge a pull request
 
@@ -136,6 +142,20 @@ install.
   and opens a `patch-drift` issue. A patch series is gated by `verify-observe`'s live-base step
   at `build.yml`'s pins. Do not flag the tip step's absence there or re-add it; a nightly tip
   failure means rebasing the series before the next `ac-update.sh` or core move.
+- Owner ruling 2026-12-24: on a pull request, `ci` may skip a suite when `scripts/ci/suites.py`
+  lists none of the changed paths for it; a push to `main` runs every suite. Do not flag a suite
+  skipped this way. Do flag a PR that takes a path out of that table, or removes a job's
+  `suites.py mark` or `check` step, without showing that the suite no longer reads the path.
+- Owner ruling 2026-12-24, rules D and E for the ported dungeons' judges
+  (`dojo/leeroy_dojo/realm/`): nine of set A's ten runs may decide a bar on a fight that a run may
+  not reach, and the XP bar judges the five-member share (`gained5`) of the members alive at every
+  paid kill. A breach fails at any count, fewer than nine runs is `no data`, and a run with lost
+  lines is unread, never left out. The same ruling, in Blackrock Caverns' judge: C4 puts only members
+  who held a post on Corla's 20 s clock and needs such a leave at 70 stacks in nine runs, and C2
+  ("8 of 10") may pass beside an unread run that could not decide it. Owner ruling 2026-12-30: the
+  first boss counts as such a fight too, on condition that the run's lines and its record both say
+  it ended before him; that run still counts as a non-clear. The final boss is a late fight like the
+  others. Anything looser needs a new ruling: flag it.
 - A workflow change belongs in its own PR, not together with the code it tests (P2). The
   `verify` workflow warns when a PR mixes them.
 - No self-hosted runners and no deploy jobs: the repo is public, and either would let a pull

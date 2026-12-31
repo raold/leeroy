@@ -6,9 +6,10 @@
 // The Throne of the Tides gate's observer: every map 643 instance gets the lines the judge
 // (dojo/leeroy_dojo/realm/tott.py) reads. Its first player entering opens its run with the open line; its last player
 // leaving closes it with the mech line, and a party back in it afterwards opens another run under the same instance id.
-// Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts, kicks, hits,
-// heals, auras, deaths, Ghur'sha's updates and kill XP. It reads the world and changes nothing in it. Blackrock
-// Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
+// Each second it samples what the instance shows (DojoTott.h's Sample); the hooks below feed the casts as they begin
+// and as they go off, kicks, hits, heals, auras, deaths, raises, Ghur'sha's updates and kill XP. Beside the run, a
+// TrashWatch writes which of the dungeon's own mobs fight the party, for a person to read. It reads the world and
+// changes nothing in it. Blackrock Caverns' observer is DojoBrcObserver.cpp: each keeps to its own map.
 #include "DojoTott.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "AiObjectContext.h"
@@ -35,6 +36,7 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,7 @@ constexpr uint32 TickMs = 1000;
 std::recursive_mutex observer;
 std::map<uint32, Run> runs;          // the open runs, by instance
 std::map<uint32, uint32> sinceTick;  // each open instance's time since its last tick
+std::map<uint32, TrashWatch> trash;  // each open run's
 
 uint64 Now() { return uint64(GameTime::GetGameTimeMS().count()); }
 
@@ -61,6 +64,14 @@ Run* RunOf(Map const* map)
         return nullptr;
     auto const it = runs.find(map->GetInstanceId());
     return it == runs.end() ? nullptr : &it->second;
+}
+
+TrashWatch* TrashWatchOf(Map const* map)
+{
+    if (!Tott(map))
+        return nullptr;
+    auto const it = trash.find(map->GetInstanceId());
+    return it == trash.end() ? nullptr : &it->second;
 }
 
 Who WhoOf(Unit const* unit) { return Who{ unit->GetGUID().GetRawValue(), unit->IsPlayer() ? 0u : unit->GetEntry() }; }
@@ -97,12 +108,11 @@ Sample SampleOf(Map* map, InstanceScript* script)
         sample.progress = script->GetData(Id::ProgressData);
         sample.door1Open = Open(script->GetGameObject(Id::DoorOneData));
         sample.door4Open = Open(script->GetGameObject(Id::DoorFourData));
+        for (uint32 i = 0; i < BossCount; ++i)
+            if (Creature* boss = script->GetCreature(i); boss && boss->IsAlive())
+                sample.bossPct[i] = boss->GetHealthPct();
         if (Creature* erunak = script->GetCreature(Id::ErunakData))
-        {
-            sample.erunakHealth = erunak->GetHealth();
-            sample.erunakMaxHealth = erunak->GetMaxHealth();
             sample.erunakFriendly = erunak->GetFaction() == FACTION_FRIENDLY;
-        }
         if (Creature* neptulon = script->GetCreature(Id::NeptulonData))
         {
             sample.neptulonAlive = neptulon->IsAlive();
@@ -117,23 +127,31 @@ Sample SampleOf(Map* map, InstanceScript* script)
         }
     }
     bool anyAlive = false;
-    bool allSurged = true;
     map->DoForAllPlayers([&](Player* player) {
         uint64 const guid = player->GetGUID().GetRawValue();
+        sample.alive = sample.alive.value_or(0) + (player->IsAlive() ? 1 : 0);
         if (player->IsCharmed())
             sample.charmed.insert(guid);
         if (player->IsAlive())
         {
             anyAlive = true;
-            allSurged = allSurged && player->HasAura(Id::TidalSurge);
+            if (!player->HasAura(Id::TidalSurge))
+                sample.unsurged.insert(guid);
+            if (player->HasSpiritOfRedemptionAura())
+                sample.spirits.insert(guid);
             if (PlayerbotAI::IsDps(player))
                 sample.dealers.insert(guid);
+            if (!player->IsCharmed() && !PlayerbotAI::IsHeal(player))
+                sample.nonHealers[guid] = player->GetVictim() ? player->GetVictim()->GetGUID().GetRawValue() : 0;
         }
-        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player); ai && DcRun::Of(ai).enabled &&
-            !ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty())
-            sample.stalled = true;
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player); ai && DcRun::Of(ai).enabled)
+        {
+            if (!ai->GetAiObjectContext()->GetValue<std::string&>(DcKey::StallReason)->Get().empty())
+                sample.stalled = true;
+            sample.stallRead = true;
+        }
     });
-    sample.surgeAll = anyAlive && allSurged;
+    sample.surgeAll = anyAlive && sample.unsurged.empty();
     // The corruptions are spawns the instance script despawns and respawns under the same spawn id.
     for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
         if (creature && creature->GetEntry() == Id::Corruption && creature->IsAlive())
@@ -141,12 +159,56 @@ Sample SampleOf(Map* map, InstanceScript* script)
     return sample;
 }
 
+// The players alive in the instance as the core pays a kill, which pays the living only. The list still holds a player
+// whose far teleport is not yet acknowledged; out of the world, they are paid nothing.
+std::set<uint64_t> Living(Map* map)
+{
+    std::set<uint64_t> living;
+    map->DoForAllPlayers([&](Player* player) {
+        if (player->IsAlive() && player->IsInWorld())
+            living.insert(player->GetGUID().GetRawValue());
+    });
+    return living;
+}
+
+TrashMob MobOf(Creature const* mob) { return TrashMob{ mob->GetEntry(), mob->GetSpawnId() }; }
+
+// The unit, if it is one of the dungeon's own mobs, bosses included: spawned, not summoned.
+Creature* TrashOf(Unit* unit)
+{
+    Creature* mob = unit ? unit->ToCreature() : nullptr;
+    return mob && mob->GetSpawnId() ? mob : nullptr;
+}
+
+// The living mobs in a fight with the party or its pets. A spell on its way to a mob holds the caster alone: the core
+// keeps that fight suppressed for the mob until the hit, and so a boss joins at the engage and not before it.
+std::map<uint64_t, TrashMob> TrashFighting(Map* map)
+{
+    std::map<uint64_t, TrashMob> fighting;
+    auto const meets = [&](Unit* one) {
+        for (auto const& entry : one->GetCombatManager().GetPvECombatRefs())
+            if (Creature* mob = TrashOf(entry.second->GetOther(one));
+                mob && mob->IsAlive() && !entry.second->IsSuppressedFor(mob))
+                fighting.emplace(mob->GetGUID().GetRawValue(), MobOf(mob));
+    };
+    map->DoForAllPlayers([&](Player* player) {
+        meets(player);
+        for (Unit* pet : player->m_Controlled)
+            if (pet && pet->IsInWorld())
+                meets(pet);
+    });
+    return fighting;
+}
+
 void OpenRun(Map* map)
 {
     uint32 const instance = map->GetInstanceId();
     if (runs.count(instance))
         return;
-    runs.emplace(instance, Run(instance));
+    InstanceScript* script = ScriptOf(map);
+    runs.emplace(instance, Run(instance)).first->second.Baseline(States(script),
+        script ? script->GetData(Id::ProgressData) : 0, Now());
+    trash.emplace(instance, TrashWatch(instance, Now()));
     sinceTick[instance] = 0;
     Write({ FormatOpen(instance) });
 }
@@ -162,6 +224,7 @@ bool Close(uint32 instance, Map* leftBy = nullptr)
     std::vector<std::string> const lines =
         leftBy ? it->second.Close(States(script), SampleOf(leftBy, script), Now()) : it->second.Close(Now());
     runs.erase(it);
+    trash.erase(instance);
     sinceTick.erase(instance);
     Write(lines);
     return true;
@@ -177,6 +240,8 @@ void Tick(Map* map, uint32 diff)
     if (since < TickMs)
         return;
     since = 0;
+    if (TrashWatch* watch = TrashWatchOf(map))
+        Write(watch->Read(TrashFighting(map), Now()));
     InstanceScript* script = ScriptOf(map);
     Write(run->Tick(States(script), SampleOf(map, script), Now()));
 }
@@ -236,9 +301,10 @@ class TottUnits : public UnitScript
 public:
     TottUnits() : UnitScript("DojoTottUnits", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
         UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
-        UNITHOOK_ON_UNIT_UPDATE}) { }
-    // A tank's loss, and a player's damage to Ozumat (a pet's counts for its owner). The hook comes after his script's
-    // DamageTaken, which caps every hit after his beaten blow to 0: those return here, so p3_dealers_hit stops at it.
+        UNITHOOK_ON_UNIT_UPDATE, UNITHOOK_ON_UNIT_ENTER_COMBAT}) { }
+    // A tank's loss, every hit on Ozumat, and a player's damage to him (a pet's counts for its owner). The hook comes
+    // before the health goes and after his script's DamageTaken, which caps the beaten blow to leave him 1 health and
+    // every hit after it to 0: those return here, so p3_dealers_hit stops at it.
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
         if (!damage || !victim || !Tott(victim->FindMap()))
@@ -249,9 +315,12 @@ public:
             return;
         if (victim->IsPlayer() && PlayerbotAI::IsTank(victim->ToPlayer()))
             run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
-        else if (!victim->IsPlayer() && victim->GetEntry() == Id::Ozumat && attacker)
-            if (Player* player = attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+        else if (!victim->IsPlayer() && victim->GetEntry() == Id::Ozumat)
+        {
+            run->Struck(victim->GetHealth(), damage, Now());
+            if (Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr)
                 run->Damage(player->GetGUID().GetRawValue(), Id::Ozumat);
+        }
     }
     // Geyser Eruption's and Dark Fissure's hits on players.
     void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
@@ -292,7 +361,8 @@ public:
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
-            run->AuraRemoved(WhoOf(unit), application->GetBase()->GetId(), Now());
+            Write(run->AuraRemoved(WhoOf(unit), application->GetBase()->GetId(), Now(), unit->GetHealth(),
+                                   unit->GetMaxHealth()));
     }
     void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
     {
@@ -301,6 +371,20 @@ public:
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(unit->FindMap()))
             run->Died(WhoOf(unit), Now());
+        if (TrashWatch* watch = TrashWatchOf(unit->FindMap()))
+            Write(watch->Died(unit->GetGUID().GetRawValue(), Now()));
+    }
+    // A creature engaging, once a fight, with the unit it starts on.
+    void OnUnitEnterCombat(Unit* unit, Unit* victim) override
+    {
+        if (!unit || !victim || !Tott(unit->FindMap()) || !victim->GetCharmerOrOwnerPlayerOrPlayerItself())
+            return;
+        Creature* mob = TrashOf(unit);
+        if (!mob)
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (TrashWatch* watch = TrashWatchOf(unit->FindMap()))
+            Write(watch->Joined(mob->GetGUID().GetRawValue(), MobOf(mob), Now()));
     }
     // Ghur'sha's update interval, before his AI's update (Unit::Update calls this first): his script ends an Enslave
     // in that update once 20 s of them have passed. Every other unit returns on its entry.
@@ -317,7 +401,20 @@ public:
 class TottSpells : public AllSpellScript
 {
 public:
-    TottSpells() : AllSpellScript("DojoTottSpells", {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL}) { }
+    TottSpells() : AllSpellScript("DojoTottSpells", {ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST,
+        ALLSPELLHOOK_ON_CAST_CANCEL}) { }
+    // The casts whose hits or heals a bar wants none or few of, as each begins (Spell::prepare, triggered ones too):
+    // with none begun, a zero says nothing.
+    void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* spellInfo) override
+    {
+        if (!caster || !spellInfo || caster->IsPlayer() ||
+            (spellInfo->Id != Id::GeyserEruption && spellInfo->Id != Id::FissureDamage &&
+             spellInfo->Id != Id::AbsorbMagic) || !Tott(caster->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(caster->FindMap()))
+            run->CastBegun(spellInfo->Id);
+    }
     // The bosses' casts, and each landed hit (not missed or immune) of a spell with an interrupt effect. The hook comes
     // at the end of Spell::cast, after an instant spell's hits: Ghur'sha's script has already ended Unrelenting Agony
     // on such a hit by then.
@@ -353,23 +450,50 @@ public:
     }
 };
 
+// A member's raise, once they are alive again: the death took Tidal Surge off, and the script gives it back a moment
+// later.
+class TottRaises : public PlayerScript
+{
+public:
+    TottRaises() : PlayerScript("DojoTottRaises", {PLAYERHOOK_ON_PLAYER_RESURRECT}) { }
+    void OnPlayerResurrect(Player* player, float /*restorePercent*/, bool& /*applySickness*/) override
+    {
+        if (!player || !Tott(player->FindMap()))
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->Raised(player->GetGUID().GetRawValue(), Now());
+    }
+};
+
 // S5: the kill XP each player in a run is given. The hook comes just before Player::GiveXP, which still drops the XP of
 // a dead player, one who gains none, a kill nobody tagged and a player at the cap; those are left out here too.
 class TottXp : public PlayerScript
 {
 public:
-    TottXp() : PlayerScript("DojoTottXp", {PLAYERHOOK_ON_GIVE_EXP}) { }
-    void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
+    TottXp() : PlayerScript("DojoTottXp", {PLAYERHOOK_ON_GIVE_EXP, PLAYERHOOK_ON_REWARD_KILL_REWARDER}) { }
+    // The core's rate for this kill, just before its XP: G10's share of five needs it. Read, never written.
+    void OnPlayerRewardKillRewarder(Player* player, KillRewarder* /*rewarder*/, bool /*isDungeon*/,
+        float& rate) override
     {
-        if (xpSource != XPSOURCE_KILL || !amount || !player || !Tott(player->FindMap()) || !player->IsAlive() ||
-            player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ||
-            player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
-            return;
-        if (victim && victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
+        if (!player || !Tott(player->FindMap()))
             return;
         std::lock_guard<std::recursive_mutex> guard(observer);
         if (Run* run = RunOf(player->FindMap()))
-            run->XpGained(player->GetGUID().GetRawValue(), amount);
+            run->KillRate(player->GetGUID().GetRawValue(), rate);
+    }
+    void OnPlayerGiveXP(Player* player, uint32& amount, Unit* victim, uint8 xpSource) override
+    {
+        if (xpSource != XPSOURCE_KILL || !amount || !player || !victim || !Tott(player->FindMap()) ||
+            !player->IsAlive() || player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ||
+            player->GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            return;
+        if (victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
+            return;
+        std::lock_guard<std::recursive_mutex> guard(observer);
+        if (Run* run = RunOf(player->FindMap()))
+            run->XpGained(player->GetGUID().GetRawValue(), amount, victim->GetGUID().GetRawValue(),
+                          Living(player->FindMap()), Now());
     }
 };
 }  // namespace
@@ -379,6 +503,7 @@ void AddSC_dojo_tott()
     new TottMaps();
     new TottUnits();
     new TottSpells();
+    new TottRaises();
     new TottXp();
 }
 #else

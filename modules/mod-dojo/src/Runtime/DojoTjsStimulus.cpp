@@ -7,8 +7,9 @@
 //   wipe             S1: Liu's phase 3 by her own thresholds, the fixture killed (the wipe), Liu back home with every
 //                    summon of her fight gone, then a new attempt to her phase 2.
 //   quickkill        S3: one boss killed within 5 s of its moment (Mari's Bubble Burst, Zao's corruption, Yu'lon's
-//                    summon, the Sha's Bounds of Reality), with each of its PlayerAuras on the fixture at the kill,
-//                    the fixture then out of every live hazard, and the auras it holds one second later.
+//                    summon, the Sha's Bounds of Reality), with each of its PlayerAuras on the fixture at the kill
+//                    (Mari's Sha Residue from a pool he stands in), the fixture then out of every live hazard, and the
+//                    auras it holds one second later.
 //   lorewalker-wipe  S4: the story played to its case's state, the fixture killed, the reset read, then the same
 //                    story again to its DONE; scroll-decay waits the Scroll's corpse out first and reads its return.
 //   s7               S7: (a) the fixture's own blows on Strife to Ultimate Power; (b) a figment left to release its
@@ -16,10 +17,11 @@
 //   restart-prep     S2: Mari and Lorewalker done, 9 courtyard kills, then the fixture logged out inside.
 //   restart          S2: after the worldserver restarted, back in that instance: the saved count, the doors, the
 //                    other 8 kills and Liu.
-//   figments         S5: four playerbots grouped under the fixture at the Sha, one killed 55 s after his first
-//                    Bounds, the second Bounds' figments, and Touch of Nothingness's holders.
-//   entrance         S6: niche 7's trigger at level 85 with four playerbots behind, taken as a client takes it; the
-//                    exit back; then the trigger at level 79.
+//   figments         S5: four playerbots grouped under the fixture in the Sha's room before the pull, all five in it
+//                    with its door shut after it, one killed 55 s after his first Bounds, the second Bounds'
+//                    figments, and Touch of Nothingness's holders.
+//   entrance         S6: niche 7's trigger at level 85 with four playerbots 30 yd of path behind, taken as a client
+//                    takes it; the exit back; then the trigger at level 79.
 // Each ends in one dojo_tjs_stim line (the prep in none). A stimulus that cannot set its case up ends in a failure
 // and no line, so the judge calls it no data. Every stimulus but the prep then sends the fixture home to map 0 and
 // unbinds it from map 960, so the next one enters a fresh instance. The fixture plays with its GM mode off: IsWipe
@@ -50,6 +52,7 @@
 #include "Language.h"
 #include "Log.h"
 #include "Map.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -110,7 +113,6 @@ constexpr uint32 EngageWaitMs = 10000;   // the boss in its fight after the pull
 // Mari's Bottom volley's triggers: the overlay's 56542 rows on map 960, which tjs_stim.py's prepare step counts.
 constexpr uint32 StandTriggers = 10;
 constexpr uint32 SummonWaitMs = 10000;   // Liu after the 17th kill, Yu'lon 0.5 s after her 30%
-constexpr uint32 WipeMs = 10000;         // Liu out of her fight after the fixture's death
 constexpr uint32 LiuDoneMs = 40000;      // Yu'lon beaten: her flight, the breath, and the guard's 25 s at worst
 constexpr uint32 FreeShaMs = 10000;      // the Sha attackable and Liu's Minions of Doubt dead
 constexpr uint32 MariMs = 150000;        // four waters (about 70 s), then Bubble Burst 4-6 s after the fourth
@@ -135,12 +137,17 @@ constexpr float NoExit = 9999.0f;        // S6: an exit that never brought the f
 constexpr float Pi = 3.14159265f;
 // The temple's spells and creatures the stimuli read whose ids its scripts keep to themselves.
 constexpr uint32 BubbleBurst = 106612;        // WiseMari.cpp
+constexpr uint32 ShaResidue = 106653;         // the pool a water leaves where a blow kills it
+constexpr uint32 MariDroplet = 56658;         // NPC_CORRUPT_DROPLET_SPLIT, three from each such water
+constexpr uint32 MariWaters = 4;
 constexpr uint32 IntensityStack = 113315;     // Lorewalker.cpp
+constexpr uint32 IntensityProc = 113316;      // Intensity itself, whose proc adds the stacks
 constexpr uint32 UltimatePower = 113309;
 constexpr uint32 BoundsOfReality = 117665;    // ShaOfDoubt.cpp
 constexpr uint32 ReleaseDoubt = 106112;
 constexpr uint32 TouchOfNothingness = 106113;
 constexpr uint32 Nothingness = 106228;        // Touch's pulse on its holder's allies
+constexpr uint32 WitherWill = 106736;
 constexpr uint32 DragonWave = 56789;          // Liu.cpp's NPC_DRAGON_WAVE
 constexpr std::array<char const*, 4> PartyNames = { "Dojotank", "Dojoheala", "Dojodpsa", "Dojodpsb" };
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.f);  // map 0: where the fixture's preparation leaves him
@@ -152,7 +159,7 @@ using ObjectRef = std::pair<ObjectGuid::LowType, GameObjectData const*>;
 struct SpawnTable
 {
     std::vector<SpawnRef> mari, lorewalker, scroll, sha, courtyard;
-    std::vector<ObjectRef> twin, scrollkeepers, fountain;
+    std::vector<ObjectRef> twin, scrollkeepers, fountain, shaDoor;
 };
 
 // Map 960's spawns the stimuli use, read once: the world database's spawns do not change while the world runs. Liu,
@@ -186,6 +193,8 @@ SpawnTable const& Table()
                 t.scrollkeepers.emplace_back(spawnId, &data);
             else if (data.id == L::GO_DOOR_FOUNTAIN_EXIT)
                 t.fountain.emplace_back(spawnId, &data);
+            else if (data.id == L::GO_DOOR_SHA_OF_DOUBT)
+                t.shaDoor.emplace_back(spawnId, &data);
         }
         return t;
     }();
@@ -203,7 +212,7 @@ std::string DataRefusal()
     if (t.mari.size() != 1 || t.lorewalker.size() != 1 || t.scroll.size() != 1 || t.sha.size() != 1 ||
         t.courtyard.size() < S::CourtyardKills)
         return "tjs_spawns_missing";
-    if (t.twin.size() != 1 || t.scrollkeepers.size() != 1 || t.fountain.size() != 1)
+    if (t.twin.size() != 1 || t.scrollkeepers.size() != 1 || t.fountain.size() != 1 || t.shaDoor.size() != 1)
         return "tjs_objects_missing";
     return {};
 }
@@ -262,9 +271,8 @@ uint32 Living(WorldObject* about, uint32 entry, float range = TempleSearch)
     return uint32(LivingList(about, entry, range).size());
 }
 
-// Spots on rings about `from` that `from` can see, on ground, and with `walk` reaches along the navmesh in a
-// near-straight line (DojoBrcStimulus.cpp's).
-std::vector<S::Candidate> Candidates(Unit* from, std::vector<float> const& radii, bool walk = true)
+// Spots on rings about `from` that `from` can see, on ground.
+std::vector<S::Candidate> Candidates(Unit* from, std::vector<float> const& radii)
 {
     std::vector<S::Candidate> out;
     Map* map = from->GetMap();
@@ -273,32 +281,25 @@ std::vector<S::Candidate> Candidates(Unit* from, std::vector<float> const& radii
         {
             float const z = map->GetHeight(from->GetPhaseMask(), spot.x, spot.y, spot.z + 5.0f, true, 15.0f);
             S::Candidate c{ { spot.x, spot.y, z }, false };
-            if (z > INVALID_HEIGHT + 1.0f && from->IsWithinLOS(spot.x, spot.y, z + 2.0f))
-            {
-                if (!walk)
-                    c.reachable = true;
-                else
-                {
-                    PathGenerator path(from);
-                    c.reachable = path.CalculatePath(spot.x, spot.y, z, false) &&
-                        path.GetPathType() == PATHFIND_NORMAL && path.getPathLength() <= radius * 1.5f;
-                }
-            }
+            c.reachable = z > INVALID_HEIGHT + 1.0f && from->IsWithinLOS(spot.x, spot.y, z + 2.0f);
             out.push_back(c);
         }
     return out;
 }
 
-// The map's pools of a persistent area aura a creature cast (DojoBrcStimulus.cpp's), as ExitSpot reads them.
+// The map's pools of a persistent area aura a creature cast (DojoBrcStimulus.cpp's), as ExitSpot reads them; of one
+// spell only when `only` names it.
 struct PoolWorker
 {
     std::vector<S::Pool> pools;
+    uint32 only = 0;
 
     void Visit(std::unordered_map<ObjectGuid, DynamicObject*>& objects)
     {
         for (auto const& [guid, pool] : objects)
         {
-            if (!pool->IsInWorld() || !pool->GetCasterGUID().IsCreatureOrVehicle())
+            if (!pool->IsInWorld() || !pool->GetCasterGUID().IsCreatureOrVehicle() ||
+                (only && pool->GetSpellId() != only))
                 continue;
             SpellInfo const* info = sSpellMgr->GetSpellInfo(pool->GetSpellId());
             if (info && info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA))
@@ -334,6 +335,22 @@ std::vector<S::Pool> Hazards(Player* player)
     return worker.pools;
 }
 
+std::vector<S::Pool> ResiduePools(Player* player)
+{
+    PoolWorker worker;
+    worker.only = ShaResidue;
+    TypeContainerVisitor<PoolWorker, MapStoredObjectTypesContainer> visitor(worker);
+    visitor.Visit(player->GetMap()->GetObjectsStore());
+    return worker.pools;
+}
+
+// An aura only a pool gives (effect 27): AddAura finds no effect of it to put on a player.
+bool OnlyFromPool(uint32 spell)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    return info && info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA);
+}
+
 S::Candidate Here(Player* player)
 {
     return { { player->GetPositionX(), player->GetPositionY(), player->GetPositionZ() }, true };
@@ -342,6 +359,16 @@ S::Candidate Here(Player* player)
 S::Point PointOf(WorldObject const* object)
 {
     return { object->GetPositionX(), object->GetPositionY(), object->GetPositionZ() };
+}
+
+// Whether a point is in an area trigger, as Player::IsInAreaTriggerRadius reads a player: its radius, else its box.
+bool InTrigger(AreaTrigger const* trigger, S::Point p)
+{
+    Position const at(p.x, p.y, p.z);
+    if (trigger->radius > 0.0f)
+        return at.GetExactDist(trigger->x, trigger->y, trigger->z) <= trigger->radius;
+    return at.IsWithinBox(Position(trigger->x, trigger->y, trigger->z, trigger->orientation), trigger->length / 2,
+        trigger->width / 2, trigger->height / 2);
 }
 
 // A client's packet as WorldSession::Update's receive loop handles it (WorldSession.cpp:515-609 at core 020e207d), on
@@ -411,24 +438,29 @@ std::vector<Teleport> TakeTeleports()
 }
 
 // The moments a tick could miss, from the hooks that see them, in whichever map thread they fire: a cast's start
-// (Bubble Burst) or its going off (Ultimate Power), an aura's application or new stack (Intensity, Bounds of Reality,
-// Touch of Nothingness), Release Doubt's heal on the Sha, and Nothingness's hit on a member. Each is kept only for the
-// stimulus's own instance while it listens; the world thread drains them between map updates and stamps each with its
-// own clock, so their times are one tick's resolution.
+// (Bubble Burst) or its going off (Ultimate Power), an aura's application or new stack (Intensity, Ultimate Power,
+// Bounds of Reality, Touch of Nothingness), Release Doubt's heal on the Sha, Nothingness's hit on a member, the death
+// of one of Mari's waters, and Bounds of Reality running out or the Sha's evade. Each is kept only for the stimulus's
+// own instance while it listens; the world thread drains them between map updates and stamps each with its own clock,
+// so their times are one tick's resolution.
 enum class Seen : uint8
 {
     Prepare,
     Cast,
     AuraApply,
     SpellDamage,
-    Heal
+    Heal,
+    Death,
+    Blow,        // the Sha's swing, or the start of his Wither Will
+    AuraExpire,  // Bounds of Reality, by itself: neither his script nor his evade took it off
+    Evade        // the Sha's
 };
 struct Heard
 {
     Seen seen = Seen::Prepare;
     uint32 spell = 0;
-    ObjectGuid unit;   // the caster, the aura's holder, the damaged member, or the healed Sha
-    ObjectGuid other;  // the healer
+    ObjectGuid unit;   // the caster, the aura's holder, the damaged member, the healed or evading Sha, the dead water
+    ObjectGuid other;  // the healer, the killer, or whom the Sha strikes
     uint32 value = 0;  // a stack count, or the members holding Touch of Nothingness
 };
 std::atomic<bool> listening{ false };
@@ -469,16 +501,34 @@ uint32 TouchHolders(Map* map)
     return holders;
 }
 
+uint32 LivingPlayers(Map* map)
+{
+    uint32 living = 0;
+    map->DoForAllPlayers([&living](Player* p) {
+        if (p->IsAlive() && !p->IsGameMaster())
+            ++living;
+    });
+    return living;
+}
+
 class SpellHooks : public AllSpellScript
 {
 public:
     SpellHooks() : AllSpellScript("DojoTjsSpells", { ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST }) { }
 
-    void OnSpellPrepare(Spell* /*spell*/, Unit* caster, SpellInfo const* info) override
+    void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* info) override
     {
-        if (!listening.load(std::memory_order_acquire) || !info || info->Id != BubbleBurst || !InTemple(caster))
+        if (!listening.load(std::memory_order_acquire) || !info ||
+            (info->Id != BubbleBurst && info->Id != BoundsOfReality && info->Id != WitherWill) || !InTemple(caster))
             return;
-        Record({ Seen::Prepare, info->Id, caster->GetGUID(), ObjectGuid::Empty, 0 });
+        if (info->Id == WitherWill)
+        {
+            Unit* target = spell->m_targets.GetUnitTarget();
+            Record({ Seen::Blow, info->Id, caster->GetGUID(), target ? target->GetGUID() : ObjectGuid::Empty, 0 });
+            return;
+        }
+        Record({ Seen::Prepare, info->Id, caster->GetGUID(), ObjectGuid::Empty,
+                 info->Id == BoundsOfReality ? LivingPlayers(caster->GetMap()) : 0u });
     }
 
     // Ultimate Power going off, with the caster's Intensity stacks at that moment.
@@ -496,7 +546,9 @@ class UnitHooks : public UnitScript
 {
 public:
     UnitHooks() : UnitScript("DojoTjsUnits", true, { UNITHOOK_ON_AURA_APPLY, UNITHOOK_MODIFY_HEAL_RECEIVED,
-                                                      UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN }) { }
+                                                      UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN, UNITHOOK_ON_UNIT_DEATH,
+                                                      UNITHOOK_MODIFY_MELEE_DAMAGE, UNITHOOK_ON_AURA_REMOVE,
+                                                      UNITHOOK_ON_UNIT_ENTER_EVADE_MODE }) { }
 
     // A new aura or a new stack of one (Unit::_TryStackingOrRefreshingExistingAura calls this hook too).
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -504,12 +556,29 @@ public:
         if (!listening.load(std::memory_order_acquire) || !aura)
             return;
         uint32 const spell = aura->GetId();
-        if (spell != IntensityStack && spell != BoundsOfReality && spell != TouchOfNothingness)
+        if (spell != IntensityStack && spell != BoundsOfReality && spell != TouchOfNothingness &&
+            spell != UltimatePower)
             return;
         if (!InTemple(unit))
             return;
         uint32 const value = spell == TouchOfNothingness ? TouchHolders(unit->GetMap()) : aura->GetStackAmount();
         Record({ Seen::AuraApply, spell, unit->GetGUID(), ObjectGuid::Empty, value });
+    }
+
+    void OnAuraRemove(Unit* unit, AuraApplication* application, AuraRemoveMode mode) override
+    {
+        if (!listening.load(std::memory_order_acquire) || mode != AURA_REMOVE_BY_EXPIRE || !application ||
+            !application->GetBase() || application->GetBase()->GetId() != BoundsOfReality || !InTemple(unit))
+            return;
+        Record({ Seen::AuraExpire, BoundsOfReality, unit->GetGUID(), ObjectGuid::Empty, 0 });
+    }
+
+    void OnUnitEnterEvadeMode(Unit* unit, uint8 /*evadeReason*/) override
+    {
+        if (!listening.load(std::memory_order_acquire) || !unit || unit->GetEntry() != L::NPC_SHA_OF_DOUBT ||
+            !InTemple(unit))
+            return;
+        Record({ Seen::Evade, 0, unit->GetGUID(), ObjectGuid::Empty, 0 });
     }
 
     // The two calls name the healer and the healed in opposite orders (Unit::HealBySpell, AuraEffect's periodic heal):
@@ -533,6 +602,23 @@ public:
             !target->IsPlayer() || !InTemple(target))
             return;
         Record({ Seen::SpellDamage, info->Id, target->GetGUID(), ObjectGuid::Empty, TouchHolders(target->GetMap()) });
+    }
+
+    // The Sha's swing at a member, whether or not it lands.
+    void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& /*damage*/) override
+    {
+        if (!listening.load(std::memory_order_acquire) || !attacker || !target ||
+            attacker->GetEntry() != L::NPC_SHA_OF_DOUBT || !target->IsPlayer() || !InTemple(attacker))
+            return;
+        Record({ Seen::Blow, 0, attacker->GetGUID(), target->GetGUID(), 0 });
+    }
+
+    void OnUnitDeath(Unit* unit, Unit* killer) override
+    {
+        if (!listening.load(std::memory_order_acquire) || !unit || unit->GetEntry() != L::NPC_CORRUPT_LIVING_WATER ||
+            !InTemple(unit))
+            return;
+        Record({ Seen::Death, 0, unit->GetGUID(), killer ? killer->GetGUID() : ObjectGuid::Empty, 0 });
     }
 };
 
@@ -602,6 +688,8 @@ struct Trial
     bool mariPulled = false;
     std::optional<S::Stand> standSent;  // Mari's stand, sent; its facts wait for its arrival
     uint32 standTriggers = 0;
+    uint32 watersDead = 0;
+    bool poolSent = false;  // the fixture sent into a Sha Residue pool
     // S4 and S7 (a)
     T::LorewalkerWipe wipe;
     bool storyAgain = false, scrollKilled = false, lootAtDeath = false, scrollLooted = false;
@@ -610,12 +698,16 @@ struct Trial
     uint32 sunsKilled = 0, foeDeaths = 0, scrollBacksBefore = 0, maxStack = 0, casts = 0, intensityAfter = 0;
     ObjectGuid strifeGuid;
     uint32 placements = 0;
+    S::IntensityWatch intensity;
+    std::optional<bool> intensityOn;
+    bool ultimateAura = false;
     // S5 and S7 (b)
     std::optional<uint64> firstBoundsMs, secondBoundsMs, killedMs, healMs, figmentDeadMs;
-    uint32 bounds = 0, living = 0, heals = 0;
+    uint32 heals = 0;
     bool partyLost = false;
     ObjectGuid killedGuid, figmentGuid;
-    std::set<ObjectGuid> oldFigments, newFigments;
+    S::BoundsFigments figments;
+    S::BoundsEnd boundsEnd;
     S::TouchCount touch;
     // S5 and S6
     std::vector<ObjectGuid> party;
@@ -737,6 +829,8 @@ struct Trial
         mariPulled = false;
         standSent.reset();
         standTriggers = 0;
+        watersDead = 0;
+        poolSent = false;
         sentTo.reset();
         sentMs = 0;
         placements = 0;
@@ -747,11 +841,14 @@ struct Trial
         armedMs.reset(); stack10Ms.reset(); castMs.reset(); foesGoneMs.reset(); settledMs.reset();
         sunsKilled = foeDeaths = scrollBacksBefore = maxStack = casts = intensityAfter = 0;
         strifeGuid.Clear();
+        intensity = {}; intensityOn.reset();
+        ultimateAura = false;
         firstBoundsMs.reset(); secondBoundsMs.reset(); killedMs.reset(); healMs.reset(); figmentDeadMs.reset();
-        bounds = living = heals = 0;
+        heals = 0;
         partyLost = false;
         killedGuid.Clear(); figmentGuid.Clear();
-        oldFigments.clear(); newFigments.clear();
+        figments = S::BoundsFigments();
+        boundsEnd = S::BoundsEnd();
         touch = S::TouchCount();
         arrived = refuseSent = false;
         arrivalDist = 0.0f;
@@ -792,7 +889,7 @@ struct Trial
             // go while it is pending, so it ends the stimulus by its name.
             if (sentTo && S::ArrivalOf(*sentTo, S::Point{ player->GetPositionX(), player->GetPositionY(),
                     player->GetPositionZ() }, sentMs, elapsed) == S::Arrival::NotReached)
-                Fail(standSent ? "stand_not_reached" : "melee_not_reached");
+                Fail(NotReached());
             return;
         }
         if (state == "enter") { Enter(player); return; }
@@ -809,7 +906,9 @@ struct Trial
         else if (state == "liu_phase2") LiuPhase2(player, map);
         else if (state == "liu_beaten") LiuBeaten(player, map);
         else if (state == "free_sha") FreeSha(player, map);
+        else if (state == "sha_room") ShaRoom(player, map);
         else if (state == "sha_pull") ShaPull(player, map);
+        else if (state == "room_check") RoomCheck(player, map);
         else if (state == "bounds") Bounds(player, map);
         else if (state == "doubt") Doubt(player, map);
         else if (state == "figments") Figments(player, map);
@@ -836,6 +935,16 @@ struct Trial
         else if (state == "exit_back") ExitBack(player);
         else if (state == "refuse") Refused79(player);
         else if (state == "prep_done") PrepDone(player);
+    }
+
+    // Which placement never came: the stand, the kill's pool, the Sha's room, else the trial's melee.
+    std::string_view NotReached() const
+    {
+        if (standSent)
+            return "stand_not_reached";
+        if (state == "kill")
+            return "residue_pool_not_reached";
+        return state == "sha_room" ? "sha_room_not_reached" : "melee_not_reached";
     }
 
     bool PartyReady() const
@@ -867,6 +976,8 @@ struct Trial
         if (player->IsGameMaster())
             Note("gm_mode_turned_off");
         player->SetGameMaster(false);
+        facts["weapon_skill"] = player->GetBaseWeaponSkillValue(BASE_ATTACK);
+        facts["weapon_skill_max"] = player->GetMaxSkillValueForLevel();
         Map* map = player->GetMap();
         if (start.kind == S::Kind::Restart)
         {
@@ -1233,7 +1344,7 @@ struct Trial
             if (phaseMs < SummonWaitMs)
                 return;
             if (start.kind == S::Kind::Wipe)
-                Fail(S::WipeFailure(false, false));
+                Fail(S::WipeFailure(false));
             else if (start.kind == S::Kind::QuickKill)
                 Fail(S::MomentFailure(Boss::Liu));
             else
@@ -1247,7 +1358,38 @@ struct Trial
         Phase(next);
     }
 
-    // S1: the fixture killed in her phase 3, the same death IsWipe reads; her fight ends with nobody alive.
+    // What S1's reset must clear away, and her own state, read whole each time (A23: both of her flags).
+    uint32 LiuSummons(Creature* liu)
+    {
+        return liu ? Living(liu, L::NPC_YU_LON) + Living(liu, L::NPC_JADE_FIRE) + Living(liu, DragonWave) : 0;
+    }
+
+    S::LiuHome LiuAt(Creature* liu, Map* map)
+    {
+        S::LiuHome at;
+        if (!liu)
+            return at;
+        InstanceScript* script = ScriptOf(map);
+        at.alive = liu->IsAlive();
+        at.evading = liu->IsInEvadeMode();
+        at.notSelectable = liu->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
+        at.nonAttackable = liu->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
+        at.homeYards = liu->GetExactDist(liu->GetHomePosition());
+        at.notStarted = script && script->GetBossState(L::DATA_LIU) == NOT_STARTED;
+        return at;
+    }
+
+    // S1's 90 s are over without her back, in her fight or out of it: the reading, the whole wait long.
+    void NeverBack(Map* map, uint32 summons, bool home)
+    {
+        LiuFacts(map);
+        facts["liu_home_at_end"] = home;
+        Line(T::FormatWipeStim(true, summons, S::LiuBackMs(wipedMs, std::nullopt, elapsed), false));
+        Phase("cleanup");
+    }
+
+    // S1: the fixture killed in her phase 3, the same death IsWipe reads; her fight ends with nobody alive. One that
+    // never does is waited for as long as her return is.
     void Wipe(Player* player, Map* map)
     {
         Creature* liu = ByGuid(map, L::DATA_LIU);
@@ -1259,12 +1401,10 @@ struct Trial
         }
         InstanceScript* script = ScriptOf(map);
         bool const out = script && script->GetBossState(L::DATA_LIU) != IN_PROGRESS;
-        if (!out && phaseMs < WipeMs)
-            return;
         if (!out)
         {
-            LiuFacts(map);
-            Fail(S::WipeFailure(true, false));
+            if (S::LiuBackWaitOver(wipedMs, elapsed))
+                NeverBack(map, LiuSummons(liu), false);
             return;
         }
         wiped = true;
@@ -1291,13 +1431,8 @@ struct Trial
             player->SpawnCorpseBones();
         }
         player->SetFullHealth();
-        InstanceScript* script = ScriptOf(map);
-        uint32 summons = 0;
-        if (liu)
-            summons = Living(liu, L::NPC_YU_LON) + Living(liu, L::NPC_JADE_FIRE) + Living(liu, DragonWave);
-        bool const home = liu && liu->IsAlive() && !liu->IsInEvadeMode() &&
-            !liu->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && liu->GetExactDist(liu->GetHomePosition()) <= NearYards &&
-            script && script->GetBossState(L::DATA_LIU) == NOT_STARTED;
+        uint32 const summons = LiuSummons(liu);
+        bool const home = S::LiuIsBack(LiuAt(liu, map));
         if (home && summons == 0)
         {
             backMs = elapsed;
@@ -1306,12 +1441,8 @@ struct Trial
             Phase("liu_pull");
             return;
         }
-        if (!S::LiuBackWaitOver(wipedMs, elapsed))
-            return;
-        LiuFacts(map);
-        facts["liu_home_at_end"] = home;
-        Line(T::FormatWipeStim(true, summons, S::LiuBackMs(wipedMs, std::nullopt, elapsed), false));
-        Phase("cleanup");
+        if (S::LiuBackWaitOver(wipedMs, elapsed))
+            NeverBack(map, summons, home);
     }
 
     // S1's new attempt: her health just above 70% and one blow; phase 2 is her Jade Essence.
@@ -1410,7 +1541,27 @@ struct Trial
                 Fail("sha_not_freed");
             return;
         }
-        Phase(start.kind == S::Kind::Figments ? "party" : "sha_pull");
+        Phase(start.kind == S::Kind::Figments ? "sha_room" : "sha_pull");
+    }
+
+    // S5: the fixture into the Sha's room, out of his aggro, so the party joins it there: his door shuts at the pull,
+    // and a member left outside draws him past his leash (A25).
+    void ShaRoom(Player* player, Map* map)
+    {
+        player->SetFullHealth();
+        if (First())
+        {
+            Creature* sha = Loaded(map, Table().sha.front());
+            if (!sha || !sha->IsAlive()) { Fail("sha_missing"); return; }
+            if (!Place(player, S::ShaRoomSpot, sha->GetAngle(S::ShaRoomSpot.x, S::ShaRoomSpot.y) + Pi))
+                Fail("sha_room_teleport_refused");
+            return;
+        }
+        S::Arrival const arrival = Arrival(player);
+        if (arrival == S::Arrival::Waiting)
+            return;
+        if (arrival == S::Arrival::NotReached) { Fail("sha_room_not_reached"); return; }
+        Phase("party");
     }
 
     void ShaPull(Player* player, Map* map)
@@ -1426,7 +1577,48 @@ struct Trial
             return;
         }
         facts["sha_pull_ms"] = phaseMs;
-        Phase(start.kind == S::Kind::Figments ? "figments" : "bounds");
+        Phase(start.kind == S::Kind::Figments ? "room_check" : "bounds");
+    }
+
+    // S5 starts only with all five in his room and its door shut behind them (PM 2026-12-24), at once when they are and
+    // within SettleMs of the pull, well before his first Bounds; else it names who is outside. The touches of those
+    // seconds count.
+    void RoomCheck(Player* player, Map* map)
+    {
+        KeepWhole(player);
+        ReadTouches();
+        Creature* sha = Loaded(map, Table().sha.front());
+        if (!sha || !sha->IsAlive()) { Fail("sha_missing"); return; }
+        ObjectRef const& ref = Table().shaDoor.front();
+        S::Point const door{ ref.second->posX, ref.second->posY, ref.second->posZ };
+        Position const& at = sha->GetHomePosition();
+        S::Point const home{ at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() };
+        json outside = json::array();
+        if (!S::InsideRoom(PointOf(player), door, home))
+            outside.push_back(player->GetGUID().GetCounter());
+        for (std::size_t i = 0; i < party.size(); ++i)
+            if (Player* bot = Member(i); !bot || bot->GetMap() != map || !S::InsideRoom(PointOf(bot), door, home))
+                outside.push_back(party[i].GetCounter());
+        GameObject* object = Door(map, ref);
+        std::string_view const why = S::RoomFailure(uint32(outside.size()), object && !Open(object));
+        if (!why.empty() && phaseMs < SettleMs)
+            return;
+        facts["outside_room"] = outside;
+        facts["sha_past_leash"] = sha->GetExactDist(sha->GetHomePosition()) > S::ShaLeashYards;
+        if (!why.empty()) { Fail(why); return; }
+        facts["room_ms"] = phaseMs;
+        Phase("figments");
+    }
+
+    void ReadTouches()
+    {
+        for (Heard const& e : fresh)
+        {
+            if (e.seen == Seen::AuraApply && e.spell == TouchOfNothingness)
+                touch.Application(e.value);
+            else if (e.seen == Seen::SpellDamage && e.spell == Nothingness)
+                touch.Sample(e.value);
+        }
     }
 
     // The fixture, and in S5 each living member, whole each tick: the readings are about who holds what, never about
@@ -1481,6 +1673,7 @@ struct Trial
     // Bounds, and its figment's death after the first.
     void Doubt(Player* player, Map* map)
     {
+        if (!player->IsAlive()) { Fail("fixture_died"); return; }
         KeepWhole(player);
         player->AttackStop();
         Creature* sha = Loaded(map, Table().sha.front());
@@ -1524,6 +1717,72 @@ struct Trial
         return guid == player->GetGUID() || std::find(party.begin(), party.end(), guid) != party.end();
     }
 
+    std::vector<Creature*> PartyFigments(Player* player, Creature* sha)
+    {
+        std::vector<Creature*> own;
+        for (Creature* figment : LivingList(sha, L::NPC_FIGMENT_OF_DOUBT))
+            if (TempSummon* summon = figment->ToTempSummon(); summon && IsMember(summon->GetSummonerGUID(), player))
+                own.push_back(figment);
+        return own;
+    }
+
+    // S5's first Bounds (A30): its figments, kept from the party's blows, die but for one; it has to hold; the last one
+    // dies, and he has to come back and fight a member. His script ends it within that kill, so his return is read
+    // right after it: a tick later, a slow tick would count against him. What is read against him is written before a
+    // death ends S5. Figments killed by another hand leave nothing to read of this Bounds; S5 goes on to the second.
+    void FirstBounds(Player* player, Creature* sha)
+    {
+        std::vector<Creature*> const own = PartyFigments(player, sha);
+        for (Creature* figment : own)
+            figment->SetFullHealth();
+        S::BoundsSeen seen;
+        seen.auraUp = sha->HasAura(BoundsOfReality);
+        seen.figmentsAlive = uint32(own.size());
+        seen.figmentsMade = figments.Made();
+        seen.lost = !player->IsAlive();
+        for (std::size_t i = 0; i < party.size(); ++i)
+        {
+            Player* bot = Member(i);
+            seen.lost |= !bot || !bot->IsAlive();
+        }
+        for (Heard const& e : fresh)
+        {
+            if (e.unit != sha->GetGUID())
+                continue;
+            seen.evaded |= e.seen == Seen::Evade;
+            seen.expired |= e.seen == Seen::AuraExpire && e.spell == BoundsOfReality;
+            seen.fought |= e.seen == Seen::Blow && IsMember(e.other, player);
+        }
+        switch (boundsEnd.Next(elapsed, seen))
+        {
+            case S::BoundsEnd::Step::KillAllButOne:
+                for (std::size_t i = 1; i < own.size(); ++i)
+                    Unit::Kill(player, own[i]);
+                break;
+            case S::BoundsEnd::Step::KillLast:
+            {
+                for (Creature* figment : own)
+                    Unit::Kill(player, figment);
+                S::BoundsSeen after;
+                after.auraUp = sha->HasAura(BoundsOfReality);
+                after.figmentsMade = figments.Made();
+                boundsEnd.Next(elapsed, after);
+                break;
+            }
+            case S::BoundsEnd::Step::None:
+                break;
+        }
+        if (boundsEnd.Settled())
+            Line(T::FormatBoundsStim(figments.Living(), figments.Made(), boundsEnd.Held(), boundsEnd.BackMs(),
+                boundsEnd.FightsMs(), S::ReasonName(boundsEnd.Reason())));
+        else if (!player->IsAlive())
+            Fail("fixture_died");
+        else if (seen.lost)
+            Fail("party_lost");
+        else if (boundsEnd.Gone())
+            facts["first_bounds"] = "figments_gone";
+    }
+
     // S5: the party at the Sha. 55 s after his first Bounds one bot is killed; at the second, the living members and
     // the figments made for it; Touch of Nothingness's holders at each application and each pulse, from the hooks.
     void Figments(Player* player, Map* map)
@@ -1534,43 +1793,37 @@ struct Trial
         // The bots fight him: kept whole, he lives to his second Bounds (as Strife does in S7 (a)).
         sha->SetFullHealth();
         Note("sha_kept_whole");
-        for (Heard const& e : fresh)
-        {
-            if (e.seen == Seen::AuraApply && e.spell == TouchOfNothingness)
-                touch.Application(e.value);
-            else if (e.seen == Seen::SpellDamage && e.spell == Nothingness)
-                touch.Sample(e.value);
-        }
-        if (BoundsSeen(sha) && !secondBoundsMs)
-        {
-            ++bounds;
-            if (bounds == 1)
-                firstBoundsMs = elapsed;
-            else
+        ReadTouches();
+        if (!secondBoundsMs)
+            for (Heard const& e : fresh)
             {
-                secondBoundsMs = elapsed;
-                uint32 dead = 0;
-                living = player->IsAlive() ? 1 : 0;
-                for (std::size_t i = 0; i < party.size(); ++i)
-                {
-                    Player* bot = Member(i);
-                    if (bot && bot->IsAlive())
-                        ++living;
-                    else if (party[i] != killedGuid)
-                        ++dead;
-                }
-                partyLost = dead > 0 || !player->IsAlive();
+                if (e.spell != BoundsOfReality || e.unit != sha->GetGUID())
+                    continue;
+                if (e.seen == Seen::Prepare)
+                    figments.Cast(e.value);
+                else if (e.seen == Seen::AuraApply)
+                    figments.Up();
+            }
+        if (figments.Count() && !firstBoundsMs)
+            firstBoundsMs = elapsed;
+        else if (figments.Count() > 1 && !secondBoundsMs)
+        {
+            secondBoundsMs = elapsed;
+            partyLost = !player->IsAlive();
+            for (std::size_t i = 0; i < party.size(); ++i)
+            {
+                Player* bot = Member(i);
+                if ((!bot || !bot->IsAlive()) && party[i] != killedGuid)
+                    partyLost = true;
             }
         }
-        for (Creature* figment : LivingList(sha, L::NPC_FIGMENT_OF_DOUBT))
+        for (Creature* figment : PartyFigments(player, sha))
+            figments.Figment(figment->GetGUID().GetRawValue());
+        if (firstBoundsMs && !boundsEnd.Settled() && !boundsEnd.Gone())
         {
-            TempSummon* summon = figment->ToTempSummon();
-            if (!summon || !IsMember(summon->GetSummonerGUID(), player))
-                continue;
-            if (!secondBoundsMs)
-                oldFigments.insert(figment->GetGUID());
-            else if (!oldFigments.count(figment->GetGUID()))
-                newFigments.insert(figment->GetGUID());
+            FirstBounds(player, sha);
+            if (!failure.empty())
+                return;
         }
         if (!firstBoundsMs)
         {
@@ -1596,13 +1849,23 @@ struct Trial
         bool const inTime = killedMs && *killedMs < *secondBoundsMs;
         facts["touch_applications"] = touch.Applications();
         if (std::string_view why = S::FigmentsFailure(true, inTime, partyLost); !why.empty()) { Fail(why); return; }
-        Line(T::FormatFigmentsStim(living, uint32(newFigments.size()), uint32(*secondBoundsMs - *killedMs),
+        Line(T::FormatFigmentsStim(figments.Living(), figments.Made(), uint32(*secondBoundsMs - *killedMs),
             touch.Applications(), touch.HoldersMax()));
         Phase("cleanup");
     }
 
-    // S3's and the prep's Mari: her pull, each water killed as it rises (and the droplets it leaves), until Bubble
-    // Burst's cast starts, seen from the spell hook.
+    // The three droplets a split water leaves; the dungeon's own stay.
+    void KillDroplets(Player* player, Creature* mari)
+    {
+        for (Creature* droplet : LivingList(mari, MariDroplet))
+            if (TempSummon* summon = droplet->ToTempSummon();
+                summon && summon->GetSummonerGUID().GetEntry() == L::NPC_CORRUPT_LIVING_WATER)
+                Unit::Kill(player, droplet);
+    }
+
+    // S3's and the prep's Mari: her pull, each water killed as it rises, until Bubble Burst's cast starts, seen from
+    // the spell hook. S3's fourth water dies by a blow, once it has landed: only a blow splits it (its DamageTaken,
+    // which Unit::Kill skips) and leaves the Sha Residue pool her kill needs (A26).
     void Mari(Player* player, Map* map)
     {
         Creature* mari = Loaded(map, Table().mari.front());
@@ -1635,15 +1898,25 @@ struct Trial
             return;
         }
         mariPulled = true;
-        uint32 killed = facts.value("waters_killed", 0u);
+        for (Heard const& e : fresh)
+            if (e.seen == Seen::Death)
+            {
+                ++watersDead;
+                facts["water_killers"].push_back(json{ { "entry", e.other.GetEntry() },
+                    { "guid", e.other.GetCounter() } });
+            }
+        facts["waters_killed"] = watersDead;
         for (Creature* water : LivingList(mari, L::NPC_CORRUPT_LIVING_WATER))
         {
-            Unit::Kill(player, water);
-            ++killed;
+            if (start.kind == S::Kind::QuickKill && watersDead == MariWaters - 1)
+            {
+                if (water->movespline->Finalized())
+                    Unit::DealDamage(player, water, water->GetHealth());
+            }
+            else
+                Unit::Kill(player, water);
         }
-        facts["waters_killed"] = killed;
-        for (Creature* droplet : LivingList(mari, L::NPC_CORRUPT_DROPLET))
-            Unit::Kill(player, droplet);
+        KillDroplets(player, mari);
         bool burst = false;
         for (Heard const& e : fresh)
             if (e.seen == Seen::Prepare && e.spell == BubbleBurst && e.unit == mari->GetGUID())
@@ -1924,6 +2197,25 @@ struct Trial
         Phase("lore_armed");
     }
 
+    static bool InFight(Creature const* foe)
+    {
+        return foe->IsAlive() && foe->IsEngaged() && !foe->IsInEvadeMode();
+    }
+
+    // Whether Intensity has ever been on Strife, by its own aura or a stack, and whether he is still in his fight.
+    void WatchIntensity(Creature const* strife)
+    {
+        intensity.Sample(maxStack > 0 || strife->HasAura(IntensityProc) || strife->HasAura(IntensityStack),
+            InFight(strife));
+    }
+
+    void WriteS7a(uint32 stack10, uint32 ultimate, uint32 after)
+    {
+        Line(T::FormatS7aStim(stack10, ultimate, after, casts, ultimateAura, intensityOn, intensity.blows,
+            intensity.SinceFirstMs(elapsed)));
+        Phase("cleanup");
+    }
+
     // strife6 and S7 (a): the fixture's own melee on Strife, one swing a second (AttackerStateUpdate), so Intensity's
     // proc sees a player's blow. Strife is kept whole: no swing may end the trial. The stacks and Ultimate Power come
     // from the hooks, since the tenth stack becomes Ultimate Power within the proc that adds it.
@@ -1939,6 +2231,14 @@ struct Trial
             placements = 0;
             Melee(player, strife);
             return;
+        }
+        // Whether Intensity itself is on him, so a stall names its cause (PM 2026-12-24). Before a blow of this update
+        // could pull him back into a fight he left.
+        WatchIntensity(strife);
+        if (!intensityOn && S::IntensityDue(intensity.firstMs, elapsed))
+        {
+            intensityOn = strife->HasAura(IntensityProc);
+            facts["intensity_on"] = *intensityOn;
         }
         if (sentTo)
         {
@@ -1972,7 +2272,9 @@ struct Trial
         if (elapsed - lastSwingMs >= SwingMs)
         {
             player->SetFacingToObject(strife);
+            uint32 const before = strife->GetHealth();
             player->AttackerStateUpdate(strife);
+            intensity.Blow(strife->GetHealth() < before, InFight(strife), elapsed);
             lastSwingMs = elapsed;
             facts["swings"] = facts.value("swings", 0u) + 1;
         }
@@ -1992,6 +2294,8 @@ struct Trial
                 if (e.value >= S::IntensityCap && !stack10Ms)
                     stack10Ms = elapsed;
             }
+            else if (e.seen == Seen::AuraApply && e.spell == UltimatePower)
+                ultimateAura = true;
             else if (e.seen == Seen::Cast && e.spell == UltimatePower)
             {
                 ++casts;
@@ -2021,21 +2325,27 @@ struct Trial
             // stack read long and the cast past every bar.
             if (casts > 0)
             {
-                Line(T::FormatS7aStim(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter, casts));
-                Phase("cleanup");
+                WriteS7a(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter);
                 return;
             }
+            // So is Intensity that never came to a foe hit in his fight; any other stall reads nothing.
             if (S::StacksStalled(lastRiseMs, elapsed))
-                Fail(S::S7Failure(S::S7Part::A, true, true));
+            {
+                WatchIntensity(strife);
+                if (std::string_view const why = intensity.StallFailure(); !why.empty())
+                {
+                    Fail(why);
+                    return;
+                }
+                WriteS7a(uint32(elapsed - pullMs), S::UltimateShortMs, intensityAfter);
+            }
             return;
         }
         if (!castMs)
         {
             if (elapsed - *stack10Ms < S::UltimateWaitMs)
                 return;
-            Line(T::FormatS7aStim(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, std::nullopt, elapsed), now,
-                0));
-            Phase("cleanup");
+            WriteS7a(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, std::nullopt, elapsed), now);
             return;
         }
         // The casts while the first one's aura holds, to its end (#706 review r1 M7); the swings go on over that time.
@@ -2047,9 +2357,7 @@ struct Trial
                 Fail("ultimate_held");
             return;
         }
-        Line(T::FormatS7aStim(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, castMs, elapsed), intensityAfter,
-            casts));
-        Phase("cleanup");
+        WriteS7a(uint32(*stack10Ms - pullMs), S::UltimateMs(*stack10Ms, castMs, elapsed), intensityAfter);
     }
 
     // The registered cases' wipe: Lorewalker's check runs each second once he meditates; then the fixture is killed.
@@ -2180,9 +2488,42 @@ struct Trial
         return nullptr;
     }
 
+    // Mari's Sha Residue comes only from a pool, so before her kill the fixture steps into the nearest one a water left
+    // and stands there until its aura is on it (A26). No pool, or no aura, in G9's 5 s is no data, named.
+    bool InPool(Player* player)
+    {
+        if (start.boss != Boss::Mari)
+            return true;
+        if (!poolSent)
+        {
+            std::vector<S::Pool> const pools = ResiduePools(player);
+            std::optional<std::size_t> const nearest = S::NearestPool(PointOf(player), pools);
+            if (nearest)
+            {
+                S::Spot const& at = pools[*nearest].at;
+                facts["pool_yards"] = player->GetExactDist(at.x, at.y, at.z);
+                if (!Place(player, S::Point{ at.x, at.y, at.z }, player->GetOrientation()))
+                    Fail("residue_pool_teleport_refused");
+                poolSent = true;
+                return false;
+            }
+        }
+        S::Arrival const arrival = Arrival(player);
+        if (arrival == S::Arrival::NotReached)
+        {
+            Fail("residue_pool_not_reached");
+            return false;
+        }
+        bool const on = poolSent && arrival == S::Arrival::Arrived && player->HasAura(ShaResidue);
+        if (std::string_view const why = S::PoolFailure(poolSent, on, phaseMs); !why.empty())
+            Fail(why);
+        return on;
+    }
+
     // The kill, in a tick that first puts each of the boss's PlayerAuras on the fixture, cast by the boss, so the boss
-    // gets no update in between. Mari's blow kneels her and Yu'lon's lethal hit is her beaten blow; Zao and the Sha
-    // die. A kill past the 5 s window is still written, with its kill_ms (G9 reads nothing from it).
+    // gets no update in between; one only a pool gives is on it already. Mari's blow kneels her and Yu'lon's lethal
+    // hit is her beaten blow; Zao and the Sha die. A kill past the 5 s window is still written, with its kill_ms (G9
+    // reads nothing from it).
     void Kill(Player* player, Map* map)
     {
         Creature* target = KillTarget(map);
@@ -2192,14 +2533,14 @@ struct Trial
         // Alive and not evading; Yu'lon need not have the lone fixture on her threat list.
         moment.bossInFight = target && target->IsAlive() && !target->IsInEvadeMode();
         if (!moment.bossInFight) { Fail(Dojo::Dungeon::KillFailure(moment)); return; }
-        if (!clock.KillDue(elapsed))
+        if (!InPool(player) || !clock.KillDue(elapsed))
             return;
         // S3's Sha dies while his Bounds of Reality holds, the design's moment (#706 review r1 M6).
         if (start.boss == Boss::Sha && !target->HasAura(BoundsOfReality)) { Fail("bounds_gone"); return; }
         Creature* caster = AuraCaster(map);
         std::vector<uint32> const& spells = P::PlayerAuras(BossIndex(start.boss));
         for (uint32 spell : spells)
-            if (caster)
+            if (caster && !OnlyFromPool(spell))
                 caster->AddAura(spell, player);
         json auras = json::array();
         for (uint32 spell : spells)
@@ -2211,6 +2552,13 @@ struct Trial
         }
         facts["auras"] = auras;
         if (std::string_view why = Dojo::Dungeon::KillFailure(moment); !why.empty()) { Fail(why); return; }
+        if (start.boss == Boss::Mari)
+        {
+            std::vector<S::Pool> const pools = ResiduePools(player);
+            if (std::optional<std::size_t> const nearest = S::NearestPool(PointOf(player), pools))
+                facts["pool_yards_at_kill"] =
+                    player->GetExactDist(pools[*nearest].at.x, pools[*nearest].at.y, pools[*nearest].at.z);
+        }
         if (start.boss == Boss::Mari || start.boss == Boss::Liu)
             Unit::DealDamage(player, target, target->GetHealth());
         else
@@ -2232,7 +2580,7 @@ struct Trial
         if (!chosen)
         {
             std::array<float, 3> const rings = S::ExitRings(pools);
-            for (S::Candidate const& c : Candidates(player, { rings[0], rings[1], rings[2] }, false))
+            for (S::Candidate const& c : Candidates(player, { rings[0], rings[1], rings[2] }))
                 candidates.push_back(c);
             chosen = S::ExitSpot(candidates, pools);
         }
@@ -2338,29 +2686,40 @@ struct Trial
         Phase("behind");
     }
 
-    // The four teleported to the fixture's side (S5, at the Sha) or to a spot 30 yd behind it that it reaches (S6).
-    // In S5 the leader's bind takes them into his instance.
+    // S6: the spot 30 yd of navmesh path from the fixture in the portal toward Dalaran's landing, the way the party
+    // comes, or that path's end when it is shorter (A26). Only a real path counts, never PathGenerator's shortcut.
+    std::optional<S::PathSpot> PartySpot(Player* player)
+    {
+        PathGenerator path(player);
+        if (!path.CalculatePath(S::DalaranLanding.x, S::DalaranLanding.y, S::DalaranLanding.z, false) ||
+            path.GetPathType() != PATHFIND_NORMAL)
+            return std::nullopt;
+        std::vector<S::Point> points;
+        for (G3D::Vector3 const& p : path.GetPath())
+            points.push_back(S::Point{ p.x, p.y, p.z });
+        return S::AlongPath(points, BehindYards);
+    }
+
+    // The four teleported to the fixture's side (S5, in the Sha's room) or 30 yd of path behind it, outside the portal
+    // (S6). In S5 the leader's bind takes them into his instance.
     void Behind(Player* player)
     {
-        std::optional<S::Spot> spot;
+        S::Point spot = PointOf(player);
         if (start.kind == S::Kind::Entrance)
         {
-            if (AreaTrigger const* niche = sObjectMgr->GetAreaTrigger(S::EntranceTrigger))
-                facts["fixture_in_box"] = player->IsInAreaTriggerRadius(niche);
-            for (S::Candidate const& c : Candidates(player, { BehindYards }))
-                if (c.reachable)
-                {
-                    spot = c.at;
-                    break;
-                }
+            AreaTrigger const* niche = sObjectMgr->GetAreaTrigger(S::EntranceTrigger);
+            if (!niche) { Fail("trigger_missing"); return; }
+            facts["fixture_in_box"] = player->IsInAreaTriggerRadius(niche);
+            std::optional<S::PathSpot> const behind = PartySpot(player);
+            if (!behind || InTrigger(niche, behind->at)) { Fail("no_party_spot"); return; }
+            facts["party_path_yards"] = behind->walked;
+            facts["party_straight_yards"] = behind->straight;
+            spot = behind->at;
         }
-        else
-            spot = S::Spot{ player->GetPositionX(), player->GetPositionY(), player->GetPositionZ() };
-        if (!spot) { Fail("no_party_spot"); return; }
         for (std::size_t i = 0; i < party.size(); ++i)
         {
             Player* bot = Member(i);
-            if (!bot || !bot->TeleportTo(player->GetMapId(), spot->x, spot->y, spot->z, bot->GetAngle(player)))
+            if (!bot || !bot->TeleportTo(player->GetMapId(), spot.x, spot.y, spot.z, bot->GetAngle(player)))
             { Fail("party_entry_refused"); return; }
         }
         Phase("party_in");
@@ -2423,8 +2782,22 @@ struct Trial
             return;
         bool const teleported = player->IsBeingTeleported();
         facts["fixture_teleported"] = teleported;
-        if (std::string_view why = S::EntranceFailure(true, members, teleported); !why.empty()) { Fail(why); return; }
+        if (std::string_view why = S::EntranceFailure(true, members); !why.empty()) { Fail(why); return; }
+        if (!teleported)
+        {
+            NeverArrived();
+            return;
+        }
         Phase("watch");
+    }
+
+    // S6: a portal that never brought the fixture into the temple is the reading failing (G11), never no data.
+    void NeverArrived()
+    {
+        watching.store(false, std::memory_order_release);
+        facts["arrived"] = false;
+        Line(T::FormatEntranceStim(false, 0.0f, 0, 0, NoExit, false));
+        Phase("cleanup");
     }
 
     // S6: the fixture's landing in the temple, then each member's arrival in its instance and its last teleport there,
@@ -2435,12 +2808,8 @@ struct Trial
         bool const landed = player->GetMapId() == L::MapId;
         if (!landed)
         {
-            if (phaseMs < EnterMs)
-                return;
-            watching.store(false, std::memory_order_release);
-            facts["arrived"] = false;
-            Line(T::FormatEntranceStim(false, 0.0f, 0, 0, NoExit, false));
-            Phase("cleanup");
+            if (phaseMs >= EnterMs)
+                NeverArrived();
             return;
         }
         if (!arrived)

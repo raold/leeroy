@@ -43,10 +43,12 @@ class CastSpellAction : public Action
 {
 public:
     using Action::Action;
+    std::string const getSpell() { return getName(); }
 };
 class CastReachTargetSpellAction : public CastSpellAction {};
 
 constexpr uint32 BRC_MAP_ID = 645;
+constexpr uint32 NPC_ROMOGG_BONECRUSHER = 39665;
 struct Player
 {
     uint32 map = BRC_MAP_ID;
@@ -67,6 +69,10 @@ bool BrcHoldsBeamPost(Player*) { return holds.beamPost; }
 bool BrcWaitsOutEvolution(Player*) { return holds.waitsOut; }
 bool BrcHoldsKarsh(Player*) { return holds.karsh; }
 
+// Patch 0108: the one spell the rule holds, by its name; the rule itself is tested in BrcEscapeWiring.cpp.
+std::string heldCharge;
+bool BrcHoldsCharge(Player*, std::string const& name) { return !heldCharge.empty() && name == heldCharge; }
+
 // Patch 0098: whether the bot has a chain to kill, and whether the burst waits for one.
 struct Unit {};
 Unit chainOfWoe;
@@ -74,6 +80,14 @@ bool chainToKill = false;
 bool burstWaits = false;
 Unit* BrcChainToKill(Player*) { return chainToKill ? &chainOfWoe : nullptr; }
 bool BrcHoldsBurst(Player*) { return burstWaits; }
+// Patch 0104: whether he is engaged. BrcHoldsBurst says so too, but only while no chain is up.
+struct Creature : Unit {};
+Creature romogg;
+bool romoggEngaged = false;
+Creature* BrcEngagedBoss(Player*, uint32 entry)
+{
+    return romoggEngaged && entry == NPC_ROMOGG_BONECRUSHER ? &romogg : nullptr;
+}
 
 class BrcPositionMultiplier
 {
@@ -153,6 +167,17 @@ int main()
     holds = {};
     check(multiplier.GetValue(&follow) == 1.0f, "every hold released: stock movement runs again");
 
+    // Patch 0108: a cast that would take the bot to its target is no move to playerbots (Demon Charge is a plain cast),
+    // so the hold on stock moves lets it through. The rule says which one is held; every other cast still runs.
+    CastSpellAction demonCharge("demon charge");
+    CastSpellAction shadowBolt("shadow bolt");
+    check(multiplier.GetValue(&demonCharge) == 1.0f, "nothing held: a charge runs");
+    heldCharge = "demon charge";
+    check(multiplier.GetValue(&demonCharge) == 0.0f, "the charge the rule holds waits");
+    check(multiplier.GetValue(&shadowBolt) == 1.0f && multiplier.GetValue(&follow) == 1.0f,
+          "and nothing else does");
+    heldCharge.clear();
+
     // Patch 0098: while a bot has a chain to kill, neither the damage dealers' nor the tank's own target pick takes it
     // back to Rom'ogg. Anything else still runs, and with no chain to kill nothing is held.
     BrcChainsOfWoeMultiplier chains(&bot);
@@ -180,6 +205,30 @@ int main()
     burstWaits = false;
     check(burst.GetValue(&lust) == 1.0f && burst.GetValue(&veins) == 1.0f && burst.GetValue(&trinket) == 1.0f,
           "a chain up, or no Rom'ogg: the boosts go");
+
+    // Patch 0104: what the Fire Elemental Totem and Summon Gargoyle call attacks Rom'ogg, never a chain. So for these two
+    // the hold is the other way round: they wait while a chain is up and are free when none is. The other 24 wait for a
+    // chain as before, the ones that call others included.
+    CastSpellAction totem("fire elemental totem");
+    CastSpellAction gargoyle("summon gargoyle");
+    for (char const* name : BrcRules::ChainBurstNames())
+    {
+        CastSpellAction boost(name);
+        bool const idle = boost.getName() == totem.getName() || boost.getName() == gargoyle.getName();
+        romoggEngaged = true;
+        burstWaits = false;
+        check(burst.GetValue(&boost) == (idle ? 0.0f : 1.0f),
+              idle ? "a chain up: the Fire Elemental and the Gargoyle wait" : "a chain up: the other boosts go");
+        burstWaits = true;
+        check(burst.GetValue(&boost) == (idle ? 1.0f : 0.0f),
+              idle ? "no chain up: the Fire Elemental and the Gargoyle are free on Rom'ogg"
+                   : "no chain up: the other boosts wait for one");
+        romoggEngaged = false;
+        burstWaits = false;
+        check(burst.GetValue(&boost) == 1.0f, "Rom'ogg not engaged: every boost goes");
+    }
+    romoggEngaged = true;
+    check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f, "nothing off the list waits out a chain");
 
     std::cout << "brc position multiplier: ok\n";
     return 0;

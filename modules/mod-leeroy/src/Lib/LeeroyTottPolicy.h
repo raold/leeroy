@@ -125,6 +125,38 @@ std::vector<std::size_t> EnslaveCandidates(std::vector<Member> const& members);
 // An enslaved member goes free after twenty seconds, or once down to half health.
 bool EnslaveEnds(std::uint32_t elapsedMs, float healthPct);
 
+// Why an Enslave ended. Only Half can be the party's doing, and it isn't for a member Ghur'sha took at or below half
+// health: they go free in his next update, whoever hit them (EnslaveLine has the health they were taken with).
+enum class EnslaveEnd
+{
+    None,        // it goes on
+    Half,        // the member came down to half health before the time was up
+    Timer,       // twenty seconds
+    Died,        // the member died
+    Left,        // the member is gone from the map
+    CharmGone,   // the charm came off some other way
+    GhurshaDead,
+    Reset        // Ghur'sha evaded: a wipe, or everyone out of his reach
+};
+
+// The enslaved member, as Ghur'sha finds them in an update.
+struct Held
+{
+    bool here = true;
+    bool alive = true;
+    bool charmed = true;
+    float healthPct = 100.0f;
+};
+
+EnslaveEnd EnslaveEndOf(std::uint32_t elapsedMs, Held const& member);
+
+// "tott_enslave player=<id> hp=<percent>": the member and the health Ghur'sha took them with.
+std::string EnslaveLine(std::uint32_t player, float healthPct);
+
+// "tott_enslave_end player=<id> ms=<held> hp=<percent> why=<half|timer|died|left|charm_gone|ghursha_dead|reset>", with
+// hp=- for a member who is gone: their health is unknown, not nothing.
+std::string EnslaveEndLine(std::uint32_t player, std::uint32_t ms, Held const& member, EnslaveEnd why);
+
 // What Absorb Magic takes from a hit, and heals Ghur'sha by: all of it when it has any magic in it.
 std::uint32_t AbsorbMagicHeal(std::uint32_t damage, std::uint32_t schoolMask);
 
