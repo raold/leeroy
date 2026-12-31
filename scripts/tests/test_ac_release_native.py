@@ -48,6 +48,23 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def strand(runs, *reports, source=None):
+    """Strand's runs as its runner leaves them, an hour apart; a text is written as it is."""
+    for hour, report in enumerate(reports):
+        folder = Path(runs) / f"20261220_{hour:02d}0000-sota-{hour:08x}"
+        folder.mkdir(parents=True)
+        if not isinstance(report, str):
+            report = json.dumps(dict(dict(kind="dojo-sota-acceptance", format=1, ok=True, stopped=True, cases=[],
+                                          source=source or STRAND_SOURCE), **report))
+        (folder / "report.json").write_text(report, encoding="utf-8")
+
+
+STRAND_SOURCE = dict(revisions=dict(source="a" * 40), worldserver_sha256="b" * 64)
+PROBE = dict(size=7, matches=0, negative=False, ab_baseline=False, probe=True, switch_off=False, led=False)
+SMALL = dict(size=7, matches=1, negative=True, ab_baseline=False, probe=False, switch_off=True, led=True)
+FULL = dict(SMALL, size=15, matches=3, ab_baseline=True)
+
+
 class ReportCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -85,6 +102,8 @@ class ReportCase(unittest.TestCase):
                                   dict(name="G4", verdict="report", detail="")])
         self.approvals = []
         self.stim(STIM)
+        self.strand = self.data / "strand"
+        strand(self.strand, PROBE, SMALL, FULL, FULL, source=dict(STRAND_SOURCE, revisions=dict(source=self.build)))
 
     def stim(self, folder, lines=LINES, **more):
         (self.runs / folder).mkdir(parents=True)
@@ -107,7 +126,8 @@ class ReportCase(unittest.TestCase):
         path.write_text(json.dumps(self.report), encoding="utf-8")
         signed = self.data / "approvals.txt"
         signed.write_text("\n".join(self.approvals) + "\n", encoding="utf-8")
-        return release.check_report(self.repo, self.runs / SETS, digest or sha(path), signed, build or self.build)
+        return list(release.check_report(self.repo, self.runs / SETS, digest or sha(path), self.strand, signed,
+                                         build or self.build))
 
     def refused(self, words, **kw):
         with self.assertRaises(release.Refused) as caught:
@@ -119,6 +139,10 @@ class ReportCase(unittest.TestCase):
 class ReportTest(ReportCase):
     def test_a_whole_set_report_of_the_build_goes_on(self):
         self.assertEqual(self.check(), [])
+
+    def test_strand_s_own_test_has_to_have_passed_too(self):
+        shutil.rmtree(max(self.strand.iterdir()))
+        self.refused("strand: one full run")
 
     def test_the_report_has_to_be_the_one_the_pm_read(self):
         self.refused("sha256", digest="0" * 64)
@@ -327,9 +351,6 @@ class ApprovalTest(ReportCase):
 class StrandTest(unittest.TestCase):
     """Strand of the Ancients goes live on its own registered test (sota-dojo-gate.md, D2): the probe, the 7v7 and the
     last two full runs of one build, each passed."""
-    PROBE = dict(size=7, matches=0, negative=False, ab_baseline=False, probe=True, switch_off=False, led=False)
-    SMALL = dict(size=7, matches=1, negative=True, ab_baseline=False, probe=False, switch_off=True, led=True)
-    FULL = dict(SMALL, size=15, matches=3, ab_baseline=True)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-strand-")
@@ -339,47 +360,40 @@ class StrandTest(unittest.TestCase):
     def strand(self, *reports):
         for path in self.runs.iterdir():
             shutil.rmtree(path)
-        for hour, report in enumerate(reports):
-            folder = self.runs / f"20261220_{hour:02d}0000-sota-{hour:08x}"
-            folder.mkdir()
-            if not isinstance(report, str):
-                report = json.dumps(dict(dict(
-                    kind="dojo-sota-acceptance", format=1, ok=True, stopped=True,
-                    source=dict(revisions=dict(source="a" * 40), worldserver_sha256="b" * 64)), **report))
-            (folder / "report.json").write_text(report, encoding="utf-8")
-        return release.check_strand(self.runs)
+        strand(self.runs, *reports)
+        return release.check_strand(None, self.runs, "a" * 40)[0]
 
     def test_the_four_registered_runs_of_one_build_go_on(self):
-        self.assertEqual(self.strand(self.PROBE, self.SMALL, self.FULL, self.FULL), [])
+        self.assertEqual(self.strand(PROBE, SMALL, FULL, FULL), [])
 
     def test_each_of_them_is_needed(self):
         self.assertTrue(self.strand())
-        whole = [self.PROBE, self.SMALL, self.FULL, self.FULL]
+        whole = [PROBE, SMALL, FULL, FULL]
         for left_out in range(4):
             with self.subTest(left_out=left_out):
                 self.assertTrue(self.strand(*whole[:left_out], *whole[left_out + 1:]))
-        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, dict(self.FULL, matches=1)))
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, dict(FULL, matches=1)))
 
     def test_a_failed_full_run_starts_the_pair_again(self):
-        lost = dict(self.FULL, ok=False)
-        for full, goes_on in (((self.FULL, lost), False), ((self.FULL, lost, self.FULL), False),
-                              ((self.FULL, self.FULL, lost), False), ((lost, self.FULL, self.FULL), True)):
+        lost = dict(FULL, ok=False)
+        for full, goes_on in (((FULL, lost), False), ((FULL, lost, FULL), False),
+                              ((FULL, FULL, lost), False), ((lost, FULL, FULL), True)):
             with self.subTest(full=[run.get("ok", True) for run in full]):
-                self.assertEqual(self.strand(self.PROBE, self.SMALL, *full) == [], goes_on)
+                self.assertEqual(self.strand(PROBE, SMALL, *full) == [], goes_on)
 
     def test_a_run_that_broke_off_is_none(self):
         """A setup or plumbing fault is not a run (the same plan)."""
-        broke = dict(self.FULL, ok=False, error="the world did not come up")
-        self.assertEqual(self.strand(self.PROBE, self.SMALL, self.FULL, broke, self.FULL), [])
-        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, broke))
+        broke = dict(FULL, ok=False, error="the world did not come up")
+        self.assertEqual(self.strand(PROBE, SMALL, FULL, broke, FULL), [])
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, broke))
 
     def test_another_build_s_run_or_one_nobody_can_read_is_no_pass(self):
-        other = dict(self.FULL, source=dict(revisions=dict(source="c" * 40), worldserver_sha256="b" * 64))
-        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, other))
+        other = dict(FULL, source=dict(revisions=dict(source="c" * 40), worldserver_sha256="b" * 64))
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, other))
         # A new build's first full run after the old one's last is no pair.
-        self.assertTrue(self.strand(other, self.PROBE, self.SMALL, self.FULL))
-        self.assertEqual(self.strand(other, self.PROBE, self.SMALL, self.FULL, self.FULL), [])
-        self.assertTrue(self.strand(self.PROBE, self.SMALL, self.FULL, self.FULL, "{"))
+        self.assertTrue(self.strand(other, PROBE, SMALL, FULL))
+        self.assertEqual(self.strand(other, PROBE, SMALL, FULL, FULL), [])
+        self.assertTrue(self.strand(PROBE, SMALL, FULL, FULL, "{"))
 
 
 class NumberTest(unittest.TestCase):
@@ -422,7 +436,8 @@ class CommandTest(ReportCase):
     def argv(self):
         report = self.runs / SETS / "report.json"
         return ["report", "--repo", str(self.repo), "--run", str(report.parent), "--sha", sha(report),
-                "--build", self.build, "--approvals", str(self.data / "approvals.txt")]
+                "--strand", str(self.strand), "--build", self.build,
+                "--approvals", str(self.data / "approvals.txt")]
 
     def test_it_prints_each_reason_and_exits_1(self):
         self.report["ok"] = False

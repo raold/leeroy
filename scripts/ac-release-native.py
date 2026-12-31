@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from typing import Callable, NamedTuple
 import re
 import subprocess
 import sys
@@ -25,6 +26,7 @@ WORDS = 4  # of a reason, at least
 # What no report holds and the PM may allow all the same, each by its id. Any other id refuses, or a typo would look like
 # an approval (PM, 2026-12-30).
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
+NAMES = dict(merges=2, rows_unknown=1, finding=1)  # how many words of a line name what it signs
 # Runs in the judge's own code: argv is its dojo/, the realm's data folder, the sets' folder and the table's key.
 ASK = r'''
 import json, sys
@@ -54,6 +56,14 @@ class Refused(RuntimeError):
     def __init__(self, reasons: list[str]):
         super().__init__("; ".join(reasons))
         self.reasons = reasons
+
+
+class Need(NamedTuple):
+    """What an approval line may sign. `why`: what it is; `required`: refused without one; `proves`: the line names an
+    evidence file instead of a reason, and this says what the file lacks."""
+    why: str = ""
+    required: bool = True
+    proves: Callable[[Path], str | None] | None = None
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -148,37 +158,46 @@ def _runs(report: dict, run: Path, said: dict) -> list[str]:
     return bad
 
 
-def _approved(report: dict, path: Path) -> tuple[list[str], list[str]]:
-    """The approval lines that fit the report, and what is missing or fits nothing in it."""
-    merges = {(str(m["number"] or "none"), m["commit"]): m for m in report.get("merges") or []}
-    unknown, used, bad, met = report.get("rows_unknown") or [], [], [], set()
+def _signed(needs: dict[tuple[str, ...], Need], path: Path) -> tuple[dict[str, str], list[str]]:
+    """The approval lines that fit, each with what it allows, and what is missing or fits nothing."""
+    used, bad, met = {}, [], set()
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         what, *rest = line.split()
-        key = (what, *rest[:2 if what == "merges" else 1])
-        if what == "merges" and len(rest) >= 2 and tuple(rest[:2]) in merges:
-            wrong = "a reason of at least four words" if len(rest) < 2 + WORDS else None
-        elif what == "rows_unknown" and len(rest) == 3 and rest[0] in unknown:
-            proof = Path(rest[1])
-            wrong = None if proof.is_file() and _sha(proof) == rest[2] else f"its evidence {proof.name} with that hash"
-        elif what == "finding" and rest and rest[0] in FINDINGS:
-            wrong = "a reason of at least four words" if len(rest) < 1 + WORDS else None
+        names = NAMES.get(what, 0)
+        key = (what, *rest[:names])
+        need = needs.get(key) if names else None
+        if need is None:
+            wrong = "anything here that it fits"
+        elif need.proves is None:
+            wrong = None if len(rest) >= names + WORDS else "a reason of at least four words"
+        elif len(rest) != names + 2:
+            wrong = "one evidence file and its sha256 behind the name"
         else:
-            wrong = "anything in this report that it fits"
+            proof = Path(rest[-2])
+            wrong = need.proves(proof) if proof.is_file() and _sha(proof) == rest[-1] else (
+                f"its evidence {proof.name} with that hash")
         if wrong or key in met:
             bad.append(f"approvals: a line lacks {wrong}: {line}" if wrong else f"approvals: twice: {line}")
         else:
             met.add(key)
-            used.append(line)
-    bad += [f"merges: no signed line for {number} {commit}" for number, commit in merges
-            if ("merges", number, commit) not in met]
-    bad += [f"rows_unknown: no signed line for {folder}" for folder in unknown if ("rows_unknown", folder) not in met]
+            used[line] = need.why
+    bad += [f"{key[0]}: no signed line for {' '.join(key[1:])}" + (f" ({need.why})" if need.why else "")
+            for key, need in needs.items() if need.required and key not in met]
     return used, bad
 
 
-def check_report(repo, run, digest: str, approvals, build: str) -> list[str]:
-    """The approval lines that were used. Refused, with every reason, if the report is no whole pass of `build`."""
+def _report_needs(report: dict) -> dict[tuple[str, ...], Need]:
+    """What in the sets' report only a person can decide."""
+    needs = {("merges", str(m["number"] or "none"), m["commit"]): Need() for m in report.get("merges") or []}
+    return needs | {("rows_unknown", folder): Need(proves=lambda proof: None)
+                    for folder in report.get("rows_unknown") or []}
+
+
+def check_report(repo, run, digest: str, strand, approvals, build: str) -> dict[str, str]:
+    """The approval lines that were used, each with what it allows. Refused, with every reason, if the report is no
+    whole pass of `build` or Strand's runs in `strand` are none."""
     repo, run = Path(repo), Path(run)
     if (found := _sha(run / "report.json")) != digest:
         raise Refused([f"report.json has the sha256 {found}, not {digest}"])
@@ -195,15 +214,18 @@ def check_report(repo, run, digest: str, approvals, build: str) -> list[str]:
             bad += _runs(report, run, _ask_judge(repo, judge, run, kind[1]))
         except Refused as error:
             bad += error.reasons
-    used, wrong = _approved(report, Path(approvals))
+    wrong, needs = check_strand(repo, Path(strand), build)
+    bad += wrong
+    needs |= _report_needs(report) | {("finding", name): Need(what, required=False) for name, what in FINDINGS.items()}
+    used, wrong = _signed(needs, Path(approvals))
     if bad + wrong:
         raise Refused(bad + wrong)
     return used
 
 
-def check_strand(runs) -> list[str]:
+def check_strand(repo: Path, runs: Path, build: str) -> tuple[list[str], dict[tuple[str, ...], Need]]:
     """Why Strand's registered test is no pass (sota-dojo-gate.md, D2): of the last full run's build, the probe, the 7v7
-    and the last two full runs each passed. A run that broke off is none."""
+    and the last two full runs each passed. A run that broke off is none. And what a signed line can allow."""
     found = []
     for folder in sorted(Path(runs).glob("*-sota-*")):
         try:
@@ -212,7 +234,7 @@ def check_strand(runs) -> list[str]:
                 keys = ("size", "matches", "negative", "ab_baseline", "probe", "switch_off", "led")
                 found.append((folder.name, tuple(report[key] for key in keys), report["source"], report))
         except (OSError, ValueError, KeyError) as error:
-            return [f"strand: {folder.name} can't be read ({type(error).__name__})"]
+            return [f"strand: {folder.name} can't be read ({type(error).__name__})"], {}
 
     def passed(report):
         return (report.get("kind") == "dojo-sota-acceptance" and report.get("ok") is True
@@ -222,7 +244,7 @@ def check_strand(runs) -> list[str]:
         return shape[0] == 15 and shape[1] >= 3 and shape[2:] == (True, True, False, True, True)
     whole = [run for run in found if full(run[1])]
     if not whole:
-        return ["strand: no full run"]
+        return ["strand: no full run"], {}
     source = whole[-1][2]
     mine = [run for run in found if run[2] == source]
     bad = [f"strand: {name} did not pass" for name, _, its, report in whole[-2:] if its != source or not passed(report)]
@@ -232,7 +254,7 @@ def check_strand(runs) -> list[str]:
                          ("7v7", lambda s: s[0] == 7 and s[1] >= 1 and s[2] is True and s[5:] == (True, True))):
         if not any(wanted(shape) and passed(report) for _, shape, _, report in mine):
             bad.append(f"strand: no passed {what} of the last full run's build")
-    return bad
+    return bad, {}
 
 
 def check_numbers(module: str, series: list[str], missing: list[str], live: list[str]) -> list[str]:
@@ -248,18 +270,18 @@ def check_numbers(module: str, series: list[str], missing: list[str], live: list
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     report = parser.add_subparsers(dest="command", required=True).add_parser("report", help="the sets' report")
-    for name in ("repo", "run", "sha", "build", "approvals"):
+    for name in ("repo", "run", "sha", "strand", "build", "approvals"):
         report.add_argument(f"--{name}", required=True)
     args = parser.parse_args(argv)
     try:
-        used = check_report(args.repo, args.run, args.sha, args.approvals, args.build)
+        used = check_report(args.repo, args.run, args.sha, args.strand, args.approvals, args.build)
     except (Refused, OSError, ValueError) as error:
         for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
             print(f"REFUSED: {reason}")
         return 1
     print(f"approvals {_sha(Path(args.approvals))}")
-    for line in used:
-        print(f"  used: {line}")
+    for line, why in used.items():
+        print(f"  used: {line}" + (f"\n    for: {why}" if why else ""))
     return 0
 
 
