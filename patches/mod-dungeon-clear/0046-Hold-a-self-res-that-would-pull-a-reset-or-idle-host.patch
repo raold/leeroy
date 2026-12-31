@@ -1,6 +1,6 @@
-From 42705755a2c6cad771de7b90ce1507b777c164df Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Wed, 23 Dec 2026 21:55:32 -0500
+Date: Thu, 31 Dec 2026 09:00:00 -0500
 Subject: [PATCH] Hold a self-res that would pull a reset or idle hostile
 
 A self-res comes back where the corpse lies. In Throne of the Tides
@@ -31,10 +31,12 @@ after the wipe, and pulled him alone.
   owner's groups without .dc on are stock; his .dc on groups are dc
   runs. "self_res: used" logs every self-res in an active run, and
   "self_res: held" every hold once per corpse and reason.
-- DungeonClear.SelfResHold, on by default.
+- DungeonClear.SelfResHold, on by default; off when its line can't be
+  read (0041).
 
 The rez rung and every stock class rez are unchanged.
 ---
+ README.md                                     |  11 +-
  conf/mod_dungeon_clear.conf.dist              |  20 +
  mod-dungeon-clear.cmake                       |   1 +
  .../DungeonClear/Action/DcRezGuardActions.cpp | 117 ++++
@@ -47,7 +49,8 @@ The rez rung and every stock class rez are unchanged.
  .../Dungeon/DungeonClear/Util/DcAggroDiscs.h  |  47 ++
  .../DungeonClear/Util/DungeonClearTuning.h    |  18 +
  t/TestAggroDisc.cpp                           | 506 ++++++++++++++++++
- 12 files changed, 1234 insertions(+)
+ t/TestSettingsRegistry.cpp                    |   3 +-
+ 14 files changed, 1242 insertions(+), 6 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
  create mode 100644 src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
@@ -55,11 +58,33 @@ The rez rung and every stock class rez are unchanged.
  create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
  create mode 100644 t/TestAggroDisc.cpp
 
+diff --git a/README.md b/README.md
+index ab92b3bc..10f2d9d6 100644
+--- a/README.md
++++ b/README.md
+@@ -189,11 +189,12 @@ drink thresholds automatically, so no playerbots config change is required.
+ 
+ A switch whose line is neither on nor off is reported in the server log, at start
+ and at each `.reload config`. `OfflineValithria`, `SteepPass`,
+-`RoomClearHoldRoundCamp` and `RoomClearWaitForRound` count as off then; every
+-other switch keeps its default. The same goes for a switch's `.Heroic` and `.Raid`
+-lines, except that such a line of any other switch is ignored, as if it weren't
+-there. `Enable` and `SteepPass` are read only once per server run: what a
+-`.reload config` reports about these two holds only after a restart.
++`RoomClearHoldRoundCamp`, `RoomClearWaitForRound` and `SelfResHold` count as
++off then; every other switch keeps its default. The same goes for a switch's
++`.Heroic` and `.Raid` lines, except that such a line of any other switch is
++ignored, as if it weren't there. `Enable` and `SteepPass` are read only once per
++server run: what a `.reload config` reports about these two holds only after a
++restart.
+ 
+ A number that can't be read (`35yd`) is reported, too. The plain line then keeps
+ its default, a `.Heroic` or `.Raid` line is ignored. A number outside the
 diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
-index b54117a..69e2be0 100644
+index 1e8dac06..138ea870 100644
 --- a/conf/mod_dungeon_clear.conf.dist
 +++ b/conf/mod_dungeon_clear.conf.dist
-@@ -323,6 +323,26 @@ DungeonClear.PostCombatRez = 1
+@@ -327,6 +327,26 @@ DungeonClear.PostCombatRez = 1
  
  DungeonClear.PostCombatRezTimeoutSecs = 90
  
@@ -87,10 +112,10 @@ index b54117a..69e2be0 100644
  #    DungeonClear.StrandedRecovery
  #        Stranded-member recovery failsafe. The dominant way a run stalls now is
 diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
-index bca9ab3..f75887a 100644
+index b924c34c..9de9afde 100644
 --- a/mod-dungeon-clear.cmake
 +++ b/mod-dungeon-clear.cmake
-@@ -82,6 +82,7 @@ if (BUILD_TESTING)
+@@ -83,6 +83,7 @@ if (BUILD_TESTING)
              "${MOD_PATH}/t/TestPostCombatRez.cpp"
              "${MOD_PATH}/t/TestStrandedRecovery.cpp"
              "${MOD_PATH}/t/TestFightInPlace.cpp"
@@ -100,7 +125,7 @@ index bca9ab3..f75887a 100644
              "${MOD_PATH}/t/TestSocialQuarantine.cpp"
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 new file mode 100644
-index 0000000..7e6f169
+index 00000000..7e6f169d
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.cpp
 @@ -0,0 +1,117 @@
@@ -223,7 +248,7 @@ index 0000000..7e6f169
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
 new file mode 100644
-index 0000000..690b81d
+index 00000000..690b81dc
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcRezGuardActions.h
 @@ -0,0 +1,36 @@
@@ -264,7 +289,7 @@ index 0000000..690b81d
 +
 +#endif
 diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
-index 6413cb5..c4d03e6 100644
+index 33a39f43..91f45895 100644
 --- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
 +++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
 @@ -18,6 +18,7 @@
@@ -275,11 +300,11 @@ index 6413cb5..c4d03e6 100644
  #include "Ai/Dungeon/DungeonClear/Util/DcChessConductor.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcIcecrownPassDecision.h"
  #include "Ai/Dungeon/DungeonClear/Util/DcProgressWatchdog.h"
-@@ -680,6 +681,16 @@ struct DcRunState
+@@ -722,6 +723,16 @@ struct DcRunState
      // id, so a new instance reads it as unset without anyone clearing it.
      DcRunWing::Latch runWing;
  
-+    // --- dc 0019: the self-res hold (Util/DcAggroDisc.h) ---
++    // --- dc 0046: the self-res hold (Util/DcAggroDisc.h) ---
 +    // Per bot: when it last saw a member engaged while its own self-res waits, its last reading of its corpse (kept
 +    // DC_SELF_RES_READ_KEEP_MS) and its last held line. Reset() clears them only on the run owner (DisableDungeonClear);
 +    // a follower's outlive the run, which is harmless: the stamp counts only for DC_SELF_RES_ENGAGED_HOLD_MS after it
@@ -293,7 +318,7 @@ index 6413cb5..c4d03e6 100644
  
      DcThrottleSlot throttles[kDcThrottleCount]{};
 diff --git a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
-index f275a51..e02fb77 100755
+index f275a516..e02fb77c 100755
 --- a/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
 +++ b/src/Ai/Dungeon/DungeonClear/DungeonClearActionContext.h
 @@ -12,6 +12,7 @@
@@ -327,10 +352,10 @@ index f275a51..e02fb77 100755
  
  #endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-index 0b25b8c..a3bbe30 100644
+index 334a97e0..ce38f340 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-@@ -175,6 +175,12 @@ inline constexpr DcSettingDef kDcSettings[] =
+@@ -180,6 +180,12 @@ inline constexpr DcSettingDef kDcSettings[] =
      // scales the work, this scales the clock).
      { "PostCombatRezTimeoutSecs", DcType::UInt,  90, 10, 600,  true, kDcNoHeroic, 180 },
  
@@ -338,14 +363,14 @@ index 0b25b8c..a3bbe30 100644
 +    // disc of a hostile not in the fight, even while the party still fights; once
 +    // no living member has fought for 2 seconds, also while a hostile near the
 +    // corpse is still in combat or resetting.
-+    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false },
++    { "SelfResHold",              DcType::Bool,   1,  0,   1,  false, kDcNoHeroic, kDcNoRaid, true },
 +
      // Stranded-member recovery failsafe. The dominant way a run stalls now is a
      // party member falling THROUGH the world geometry (or wedging where the
      // navmesh can't recover): it drifts out of range, the between-pulls spread
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 new file mode 100644
-index 0000000..34bf260
+index 00000000..34bf2601
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h
 @@ -0,0 +1,318 @@
@@ -669,7 +694,7 @@ index 0000000..34bf260
 +#endif  // _PLAYERBOT_DCAGGRODISC_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 new file mode 100644
-index 0000000..ebe4c3f
+index 00000000..7fdd644f
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.cpp
 @@ -0,0 +1,145 @@
@@ -786,7 +811,7 @@ index 0000000..ebe4c3f
 +        return scan;
 +    }
 +
-+    // No caller in this patch: the rez planner that follows it (dc 0022) reads the discs here (#743 r2, M-r2-4).
++    // No caller in this patch: the rez planner that follows it (dc 0047) reads the discs here (#743 r2, M-r2-4).
 +    std::vector<DcAggroDisc::Disc> DiscsAround(Player* bot, WorldObject* at)
 +    {
 +        return ScanAround(bot, at, 0.0f).discs;
@@ -820,7 +845,7 @@ index 0000000..ebe4c3f
 +}
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 new file mode 100644
-index 0000000..69cfd85
+index 00000000..69cfd858
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcAggroDiscs.h
 @@ -0,0 +1,47 @@
@@ -872,7 +897,7 @@ index 0000000..69cfd85
 +
 +#endif  // _PLAYERBOT_DCAGGRODISCS_H
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
-index c2af40e..5d61fb5 100644
+index c2af40e0..5d61fb56 100644
 --- a/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonClearTuning.h
 @@ -282,6 +282,24 @@ constexpr uint32 DC_REZ_BLOCKED_HOLD_MAX_MS = 20000;
@@ -902,7 +927,7 @@ index c2af40e..5d61fb5 100644
  // with parallel rezzers, a 15-corpse pile is raised in waves — each wave's
 diff --git a/t/TestAggroDisc.cpp b/t/TestAggroDisc.cpp
 new file mode 100644
-index 0000000..33726f0
+index 00000000..33726f0c
 --- /dev/null
 +++ b/t/TestAggroDisc.cpp
 @@ -0,0 +1,506 @@
@@ -1412,3 +1437,20 @@ index 0000000..33726f0
 +    EXPECT_NE(code.find("a();"), std::string::npos);
 +    EXPECT_NE(code.find("b(\"//kept\");"), std::string::npos);
 +}
+diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
+index f9fe1ec3..c7a53017 100644
+--- a/t/TestSettingsRegistry.cpp
++++ b/t/TestSettingsRegistry.cpp
+@@ -408,7 +408,8 @@ TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
+             EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
+         }
+     }
+-    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound" })
++    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound",
++                             "SelfResHold" })
+     {
+         DcSettingDef const* d = FindDcSetting(key);
+         ASSERT_NE(d, nullptr) << key;
+-- 
+2.56.0.windows.2
+
