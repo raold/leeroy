@@ -397,7 +397,8 @@ class KeptTest(unittest.TestCase):
 
     @staticmethod
     def mech_line(**counts):
-        return brc_runs.mech_line({**brc_runs.GOOD_MECH, **counts}).replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")
+        line = brc_runs.mech_line({**brc_runs.GOOD_MECH, **counts})
+        return line.replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")
 
 
 class ProofTest(unittest.TestCase):
