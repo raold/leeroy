@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 
 REPLACE = os.replace  # before any test patches it
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -414,7 +415,7 @@ class SetsTest(unittest.TestCase):
             (root / "data/sql" / f"{slug}.sql").write_text(SQL, encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
-                                      server=SimpleNamespace(root_cnf="x"), schemas={})
+                                      run_dir=root / "run", server=SimpleNamespace(root_cnf="x"), schemas={})
         self.judged = []
         self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
                                tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
@@ -1842,6 +1843,13 @@ class SetsTest(unittest.TestCase):
         (self.root / "data/sql/test-dungeon-creatures.sql").unlink()
         with self.assertRaises(LayoutError):
             sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        self.running = True
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                sets.run(self.layout, self.table, log=lambda _: None)
         self.assertEqual(self.calls, [])
 
     def test_rows_missing_from_the_dojo_world_are_refused(self):

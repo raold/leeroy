@@ -16,6 +16,7 @@ import test_brc_judge as judged
 from leeroy_dojo.realm import brc, brc_diag, brc_rounds, cli, gates, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 
 # The PM's table, word for word (2026-12-25 03:51).
 RULING = """| Rom'ogg, readings on the new build | 1 to 5 | after all five; no verdict |
@@ -401,6 +402,13 @@ class SessionTest(Base):
 
     def lose(self, token, *seeds):
         self.realm.plays.update({(token, seed): "wipe" for seed in seeds})
+
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        self.running = True
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                self.play()
+        self.assertEqual((self.starts, self.realm.sent), (0, []))
 
     # The whole call
 

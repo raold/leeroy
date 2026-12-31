@@ -5,6 +5,7 @@ connects anywhere but a loopback socket this test owns."""
 import copy
 import json
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -13,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from leeroy_dojo.realm import acceptance, checks, conf, layout, mysql, provision, srp6, world
+from leeroy_dojo.realm import acceptance, checks, conf, control, layout, mysql, provision, srp6, world
 from leeroy_dojo.realm.ra import RaClient, RaError, RaTimeout
 
 REPO = Path(__file__).resolve().parents[2]
@@ -74,6 +75,21 @@ class Synthetic:
 
     def close(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def running_worlds(lay):
+    """Writes down each thing that a running world can have been started with, where its start writes it, and yields what a
+    runner has to say as it refuses that world."""
+    note = Path(lay.run_dir) / world.GIVEN
+    note.parent.mkdir(parents=True, exist_ok=True)
+    for text, said in ((None, "stopped.*nobody knows what the running world was started with.*a restart"),
+                       ("{", "stopped.*nobody knows what the running world was started with.*a restart"),
+                       ('{"DungeonClear.SteepPass": 0}', "stopped.*was started with DungeonClear.SteepPass = 0 in its env"),
+                       ("{}", "stopped dedicated dojo realm$")):
+        note.unlink(missing_ok=True)
+        if text is not None:
+            note.write_text(text, encoding="utf-8")
+        yield said
 
 
 class LayoutTest(unittest.TestCase):
@@ -817,6 +833,139 @@ class WorldTest(unittest.TestCase):
             self.assertFalse(world.dry_run_verdict(log, 1)[0])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class WorldSettingsTest(unittest.TestCase):
+    """What one world gets through its environment, where the core looks before its files (#828's review, C-1; Blackrock's
+    control runs)."""
+    STEEP, PLANS = "DungeonClear.SteepPass", "Playerbots.ApplyInstanceStrategies"
+    BOTH = {STEEP: 0, PLANS: 0}
+
+    def setUp(self):
+        synthetic = Synthetic()
+        self.addCleanup(synthetic.close)
+        self.layout = synthetic.load()
+        self.layout.run_dir.mkdir(parents=True)
+        self.note = self.layout.run_dir / world.GIVEN
+        self.env, self.at_spawn, self.alive = None, None, set()
+        for target, name, stub in (
+                (world, "preflight", lambda _: {}), (world.trace, "refusal", lambda _: None),
+                (world.fggame, "watch", lambda *_: None), (world, "_require_mysql", lambda _: None),
+                (world, "_ports_free", lambda _: None), (world, "link_exe_configs", lambda *_, **__: None),
+                (world, "worldserver_args", lambda _: ["x"]), (mysql, "spawn_detached", self.spawn),
+                (mysql, "pid_alive", lambda pid: pid in self.alive),
+                (mysql, "port_listening", lambda _: self.env is not None), (world, "ra", mock.MagicMock())):
+            patch = mock.patch.object(target, name, stub)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def spawn(self, args, cwd, stdout, env):
+        beside = stdout.with_name(stdout.name.removesuffix(".out") + ".settings.json")
+        self.env, self.at_spawn = env, [json.loads(path.read_text(encoding="utf-8")) if path.is_file() else "no file"
+                                        for path in (self.note, beside)]
+        return 4242
+
+    def started(self, **settings):
+        world.start(self.layout, log=lambda _: None, **settings)
+        return {name: value for name, value in self.env.items() if name.upper().startswith("AC_")
+                and name != "AC_DISABLE_INTERACTIVE"}
+
+    def refusal(self, call, *args, **kw):
+        try:
+            call(*args, **kw)
+        except world.WorldError as error:
+            return str(error)
+        return "it was taken"
+
+    def test_only_the_named_settings_are_added_to_a_clean_environment(self):
+        with mock.patch.dict(os.environ, {"AC_DUNGEON_CLEAR_STEEP_PASS": "9", "AC_RATE_HEALTH": "9"}):
+            self.assertEqual(self.started(), {})
+            self.assertEqual(self.started(settings={self.STEEP: 0}), {"AC_DUNGEON_CLEAR_STEEP_PASS": "0"})
+            self.assertEqual(self.started(settings=self.BOTH), {"AC_DUNGEON_CLEAR_STEEP_PASS": "0",
+                                                                "AC_PLAYERBOTS_APPLY_INSTANCE_STRATEGIES": "0"})
+
+    def test_no_other_setting_and_no_other_value_is_taken(self):
+        """Each entry of the table says which values it takes; these two are only ever switched off."""
+        for settings in ({"DungeonClear.RestManaPct": 0}, {self.STEEP: "0"}, {self.STEEP: 1}, {self.STEEP: False},
+                         {self.STEEP: 0.0}, {self.STEEP: None}, {self.PLANS: 1}, {self.STEEP: 0, "Rate.Health": 0},
+                         {self.STEEP.lower(): 0}):
+            with self.subTest(settings):
+                self.assertRegex(self.refusal(self.started, settings=settings), "no world takes .* through its environment")
+                self.assertIsNone(self.env)
+
+    def test_what_a_world_was_given_is_written_down_before_it_runs(self):
+        """In the run folder for whoever finds the world running, and beside that world's own output for later."""
+        self.started(settings=self.BOTH)
+        self.assertEqual((self.at_spawn, world.given(self.layout)), ([self.BOTH] * 2, self.BOTH))
+        self.started()  # the next one, which gets nothing: that is written down as well
+        self.assertEqual((self.at_spawn, world.given(self.layout)), ([{}, {}], {}))
+        self.assertEqual(world.given_text(self.layout), "")
+
+    def test_a_running_world_without_a_note_is_one_of_which_nobody_knows(self):
+        """One that older code started, before this was written down, or one started by hand. Every start of today writes
+        its note first, so none of its worlds reads so; and a note that can't be read is not an empty one."""
+        self.started(settings=self.BOTH)
+        for text in (None, "", "{", "[]", "null", "0", '{"DungeonClear.SteepPass": '):
+            with self.subTest(text):
+                self.note.unlink(missing_ok=True)
+                if text is not None:
+                    self.note.write_text(text, encoding="utf-8")
+                for said in (self.refusal(world.given, self.layout), world.given_text(self.layout)):
+                    self.assertRegex(said, "worldserver.settings.json.*nobody knows what the running world was started with; "
+                                           "a restart of the world clears that")
+                self.note.write_text("{}", encoding="utf-8")
+
+    def test_the_note_goes_with_the_world_it_was_written_for(self):
+        """What starts next without writing one must not be read by it."""
+        self.started()
+        (self.layout.run_dir / "worldserver.pid").write_text("4242", encoding="ascii")
+        self.env = None  # it is down
+        world.stop(self.layout, log=lambda _: None)
+        self.assertRegex(world.given_text(self.layout), "nobody knows")
+
+    def test_no_start_writes_over_the_note_of_a_world_that_is_still_coming_up(self):
+        """Its ports are closed until it has loaded, so the check of the ports lets a second start through."""
+        self.started(settings=self.BOTH)
+        (self.layout.run_dir / "worldserver.pid").write_text("4242", encoding="ascii")
+        self.env, self.alive = None, {4242}
+        self.assertRegex(self.refusal(self.started), "4242")
+        self.assertEqual((self.env, world.given(self.layout)), (None, self.BOTH))
+
+    def test_the_status_says_it_and_never_fails_over_it(self):
+        self.assertEqual(world.status(self.layout), dict(running=False, pid=0, settings={}))  # and needs no note
+        self.started(settings=self.BOTH)
+        self.assertEqual(world.status(self.layout), dict(running=True, pid=0, settings=self.BOTH))
+        self.note.unlink(missing_ok=True)
+        self.assertRegex(str(world.status(self.layout)["settings"]), "nobody knows")
+
+    def test_the_names_are_the_ones_the_core_looks_for(self):
+        """IniKeyToEnvVarKey in the core's Config.cpp (020e207d), read by hand."""
+        def named(key):
+            out = ""
+            for i, char in enumerate(key):
+                if char in " .-":
+                    out += "_"
+                    continue
+                after = key[i + 1:i + 2]
+                border = after and ((not char.isupper() and after.isupper()) or char.isdigit() != after.isdigit())
+                out += char.upper() + "_" * bool(border)
+            return f"AC_{out}"
+        self.assertEqual(named("Playerbots.Rate2b"), "AC_PLAYERBOTS_RATE_2_B")
+        self.assertEqual({key: name for key, (name, _) in world.FROM_ENV.items()}, {key: named(key) for key in self.BOTH})
+
+    def test_nothing_that_joins_a_running_world_takes_one_with_settings(self):
+        """The two that can: they measure stock behaviour, on the realm's own files."""
+        for text, said in ((json.dumps(self.BOTH), f"{re.escape(self.STEEP)} = 0"), (None, "nobody knows"),
+                           ("{}", "it joined that world")):
+            self.note.unlink(missing_ok=True)
+            if text is not None:
+                self.note.write_text(text, encoding="utf-8")
+            for module in (acceptance, control):
+                with self.subTest(module.__name__, text=text), mock.patch.object(world, "running", return_value=True), \
+                        mock.patch.object(mysql, "verify_identity", return_value={}), \
+                        mock.patch.object(acceptance, "live_fingerprint", return_value={}), \
+                        mock.patch.object(acceptance, "fixture_guids", side_effect=world.WorldError("it joined that world")):
+                    self.assertRegex(self.refusal(module.run, self.layout, dict(id="x", actors=[]), log=lambda _: None), said)
 
 
 class SideEffectsTest(unittest.TestCase):

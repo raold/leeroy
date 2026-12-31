@@ -14,6 +14,8 @@ from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
 
 PREFLIGHT = "scripts/dojo/preflight.ps1"
+GIVEN = "worldserver.settings.json"  # beside the PID record: what the world's start put into its environment
+FROM_ENV: dict[str, tuple[str, tuple[int, ...]]] = {}
 
 
 # R12 and the PM's Q4 ruling (2026-12-23): every boot holds on the foreground-game check, up to this cap, before it
@@ -38,6 +40,18 @@ def child_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("AC_")}
     env["AC_DISABLE_INTERACTIVE"] = "1"
     return env
+
+
+def given(layout: Layout) -> dict[str, int]:
+    return {}
+
+
+def given_text(layout: Layout) -> str:
+    return ""
+
+
+def status(layout: Layout) -> dict:
+    return dict(running=running(layout), pid=pid(layout))
 
 
 def preflight_report(layout: Layout) -> tuple[int, dict]:
@@ -201,7 +215,7 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
 
 
 def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = False, fg_watch=None,
-          ready=None) -> int:
+          ready=None, settings: dict[str, int] | None = None) -> int:
     """Boot the realm's worldserver and wait for RA. A realm whose configs carry the playerbots engine trace (or name
     its overlay) never boots unless the caller opts in with trace_ok: only the R8 capture's runner does. After
     preflight and that refusal, the boot holds on the foreground-game check (fg_watch, a reader the tests stub; by
