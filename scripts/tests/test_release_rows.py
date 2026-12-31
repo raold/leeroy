@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -128,6 +129,18 @@ class RowsTest(unittest.TestCase):
                 for what in ("check", "put"):
                     self.assertRegex("\n".join(self.ask(what)), why)
                     self.assertEqual(self.gone_in(), [])
+
+    def test_a_second_word_on_conflicts_or_problems_refuses(self):
+        """Both hold for the whole plan, so another one, cut or not, says that a part of it is missing here."""
+        said = """print(f"CONFLICT {world['conflicts']}")\n"""
+        self.assertIn(said, INSTALLER)
+        for more in ("CONFLICT 3", "CONFLICT", "problems: ['no lo", "dry run: would"):
+            with self.subTest(more=more):
+                self.setUp()
+                (self.folder / "install.py").write_text(INSTALLER.replace(said, f"{said}print({more!r})\n"),
+                                                        encoding="utf-8")
+                self.assertRegex("\n".join(self.ask("check")), re.escape(more))
+                self.assertEqual(self.gone_in(), [])
 
     def test_a_package_that_changes_between_the_two_refuses_the_second(self):
         text = INSTALLER.replace('    world["old"] =', f'    world["sql"]["{CREATURES}"] += "late"\n    world["old"] =')

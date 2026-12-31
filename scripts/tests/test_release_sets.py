@@ -15,6 +15,27 @@ from release_records import (CLOSED, CRASHED, ENDED, HALTED, HALTING, JudgedCase
 FAILS = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=0 forced=0"
 EARLIER, LATER = "20261220_110000-brc-sets-dddddddd", "20261220_200000-brc-sets-eeeeeeee"
 AFTER = "20261220_210000-brc-stim-99999999"
+# Added to the judge's sets.py: one that takes control runs, and whose G2 has no data without their line.
+SHOWN = '''
+
+def _shown(folders, source):
+    return ["a line"], [dict(folder=of.name, flickers=len(list(of.iterdir()))) for of in folders]
+
+
+def shown_text(report):
+    return [f"shown by {said['folder']}: flickers {said['flickers']}" for said in report["shown_by"]]
+
+
+object.__setattr__(TABLES["brc"], "shown_by", _shown)
+_judge = judge
+
+
+def judge(layout, table, out, state, load_ids, report, named=()):
+    said = _judge(layout, table, out, state, load_ids, report)
+    if list(named) != ["a line"]:
+        next(gate for gate in said["gates"] if gate["name"] == "G2")["verdict"] = "no data"
+    return said
+'''
 
 
 class ReportTest(JudgedCase):
@@ -128,6 +149,34 @@ class ReportTest(JudgedCase):
             with self.subTest(words=words):
                 self.setUp()
                 self.refused(words, change=change)
+
+    def test_the_runs_that_showed_the_judge_a_counter_show_it_again(self):
+        """`realm sets --judge --shown-by`: control runs, in which a thing was made to happen (gate rule H)."""
+        path = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
+        kept, control = path.read_text(encoding="utf-8"), "20261220_170000-brc-control-eeeeeeee"
+        shown = dict(folder=control, flickers=1)
+        try:
+            judge = self.commit(kept + SHOWN, "dojo/leeroy_dojo/realm/sets.py", title="shown")
+            git(self.repo, "update-ref", "refs/remotes/origin/main", judge)
+            for said, words in ((shown, None), (None, "gates: G2 pass, .*again.* no data"),
+                                (dict(shown, flickers=2), "judge, again: .*don't show what the report says"),
+                                (dict(shown, folder="gone"), "judge, again: ")):
+                with self.subTest(said=said):
+                    self.setUp()
+                    self.judged_by(judge)
+                    self.approvals = [f"merges 901 {self.merged} it only adds a line"]
+                    self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
+                    (self.runs / control).mkdir()
+                    (self.runs / control / "state.json").write_text("{}", encoding="utf-8")
+                    if said:
+                        self.report["shown_by"] = [said]
+                    if words:
+                        self.refused(words)
+                    else:
+                        self.assertIn(f"shown by {control}: flickers 1", self.goes_on())
+        finally:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
+            path.write_text(kept, encoding="utf-8")
 
     def test_the_rows_are_those_that_the_source_was_hashed_from(self):
         self.report["rows"] = self.state["rows"] = dict(records.ROWS, creature="2")

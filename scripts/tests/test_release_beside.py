@@ -3,10 +3,11 @@ needs the PM's line, and what its report says decides whether that line is enoug
 from __future__ import annotations
 
 import json
+import shutil
 import unittest
 
 import release_records as records
-from release_records import RESTARTED, sha
+from release_records import CRASHED, ENDED, HALTED, sha
 
 from leeroy_dojo.realm import brc_live, brc_rounds
 
@@ -179,33 +180,104 @@ class ReadingTest(BesideCase):
 
 
 class RestartTest(BesideCase):
-    def evidence(self, text):
-        self.beside_file["restart"].write_text(text, encoding="utf-8")
+    KILLED = "worldserver-20261220_182100.out"
+
+    def setUp(self):
+        super().setUp()
+        self.text = self.beside_file["restart"].read_text(encoding="utf-8")
+
+    def evidence(self, old, new):
+        """Its evidence, with this in it changed."""
+        self.assertIn(old, self.text)
+        self.beside_file["restart"].write_text(self.text.replace(old, new), encoding="utf-8")
+
+    def world(self, minute, end, up=True):
+        """One more world in its time, and the evidence says nothing of it."""
+        self.realm.world(f"18:{minute:02}", end, up=up)
 
     def test_the_restart_test_needs_its_line(self):
         self.line("restart")
-        self.refused("restart: no signed line")
+        self.refused("restart: no signed line .*write: restart <its run folder> <sha256 of its restart.txt>")
 
     def test_its_evidence_names_the_build(self):
-        whole = RESTARTED.format(build=" ".join(self.source["revisions"].values()))
-        self.evidence(whole)
+        own = self.source["worldserver_sha256"]
         self.goes_on()
-        self.evidence(RESTARTED.format(build=self.source["worldserver_sha256"]))
+        self.evidence(own, " ".join(self.source["revisions"].values()))
         self.goes_on()
-        for build in ("", "9" * 64, self.source["revisions"]["source"], self.source["worldserver_sha256"][:63],
+        for build in ("", "9" * 64, self.source["revisions"]["source"], own[:63],
                       " ".join(list(self.source["revisions"].values())[1:])):
             with self.subTest(build=build):
-                self.evidence(RESTARTED.format(build=build))
+                self.evidence(own, build)
                 self.lacks("restart", "the build it ran on")
 
     def test_it_says_that_each_of_the_four_cases_passed(self):
-        whole = RESTARTED.format(build=self.source["worldserver_sha256"])
         for old, new in (("R3 passed", "R3 failed"), ("R3 passed", "R3"), ("R3 passed", "not R3 passed"),
-                         ("R4 passed", "R4 passed, but R2 failed"), ("R1 passed", "R1 passed\nR1 failed: a bot twice")):
+                         ("R4 passed", "R4 passed, but R2 failed"), ("R1 passed", "R1 passed\nR1 failed: a bot twice"),
+                         ("R1 passed", "R1 passed\nR1 fai"), ("R1 passed", "R1\nR1 passed"),
+                         ("R1 passed", "failed: a bot twice\nR1 passed")):
             with self.subTest(new=new):
-                self.assertIn(old, whole)
-                self.evidence(whole.replace(old, new))
+                self.evidence(old, new)
                 self.lacks("restart", "R[1-4] passed")
+
+    def test_the_world_it_killed_belongs_to_it_alone(self):
+        """Without its folder the same world is the last run's before it."""
+        self.goes_on()
+        shutil.rmtree(self.beside_file["restart"].parent)
+        self.line("restart")
+        self.refused("restart: no signed line")
+
+    def test_it_has_a_folder_of_its_own_kind_beside_the_sets(self):
+        for name in ("restart", "20261220_180000-brc-live-restart", "20261220_180000-tott-restart"):
+            with self.subTest(name=name):
+                self.setUp()
+                line = self.line("restart")()
+                folder = self.beside_file["restart"].parent
+                folder.rename(self.runs / name)
+                self.approvals.append(line.replace(folder.name, name))
+                self.lacks("restart", "a folder <date>_<time>-brc-restart beside the sets', made after them")
+
+    def test_its_line_names_the_world_it_killed(self):
+        for named in ("", "worldserver-20261220_170100.out", "worldserver-20261220_180100.out",
+                      f"{self.KILLED} worldserver-20261220_180100.out"):
+            with self.subTest(named=named):
+                self.evidence(self.KILLED, named)
+                self.lacks("restart", "the output of the one world that it killed")
+
+    def test_a_world_that_crashed_or_never_came_up_in_it_refuses(self):
+        for end, up in ((CRASHED, True), (HALTED, True), (ENDED, False)):
+            with self.subTest(end=end[-20:], up=up):
+                self.setUp()
+                self.world(45, end, up)
+                self.lacks("restart", "but for the killed one: worldserver-20261220_184500.out")
+
+    def test_the_killed_world_had_come_up(self):
+        self.realm.world("18:21", CRASHED, up=False)
+        self.lacks("restart", "the output of the one world that it killed")
+
+    def test_the_server_started_again_after_it_was_killed(self):
+        for minute in (31, 41):
+            (self.realm.logs / f"worldserver-20261220_18{minute}00.out").unlink()
+        self.lacks("restart", f"a world that came up after the killed one, {self.KILLED}")
+
+    def test_the_newest_one_counts_and_each_before_it_needs_a_line(self):
+        first = self.line("restart")()
+        newer = self.restarted(20)
+        self.approvals.append(first)
+        self.lacks("restart", "the newest restart test since the sets, 20261220_200000-brc-restart")
+        self.approvals[:] = [f"restart {newer.parent} {sha(newer)}"]
+        self.refused("restart_run: no signed line for 20261220_180000-brc-restart")
+        self.approvals.append("restart_run 20261220_180000-brc-restart a member was pinned too late")
+        self.assertIn("restart_run 20261220_180000-brc-restart a member was pinned too late", self.goes_on())
+
+    def test_one_between_the_stimuli_and_the_end_of_the_sets_refuses(self):
+        """It writes to the characters' database. One from before the stimuli was another build's."""
+        self.restarted(9)
+        self.goes_on()
+        for hour in (11, 12.5):
+            with self.subTest(hour=hour):
+                self.setUp()
+                self.restarted(hour)
+                self.refused("-brc-restart: a restart test between the stimuli and the end of the sets")
 
 
 if __name__ == "__main__":

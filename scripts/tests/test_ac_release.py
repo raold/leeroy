@@ -147,7 +147,8 @@ exit "${FAIL_HEALTH:-0}"
         return self.git_at(self.root, *args)
 
     def setUp(self):
-        self.root = Path(self.temp.name) / self._testMethodName / "install with spaces"
+        # Not the test's own name: with a long one git's object files are too long for Windows.
+        self.root = Path(tempfile.mkdtemp(prefix="", dir=self.temp.name)) / "install with spaces"
         shutil.copytree(self.template, self.root)
         self.bin = self.root / "build/bin/RelWithDebInfo"
         for name in ("worldserver.exe", "authserver.exe", "library.dll"):

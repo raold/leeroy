@@ -167,6 +167,16 @@ class JudgedTest(RunningCase):
                 self.assertRegex(why := self.reasons("config"), "Made.Up")
                 self.assertNotIn("Another.Key", why)
 
+    def test_a_line_about_a_key_that_was_cut_is_named_beside_a_whole_one(self):
+        self.log.append("> Config: Found config value '1' from environment variable 'AC_ANOTHER_KEY'.")
+        self.log.append("> Config: Missing property Another.Key in config file worldserver.conf, add it")
+        self.assertEqual(self.reasons("config"), "")
+        for line in ("> Config: Missing property Made.U", "> Config: Bad value defined for name 'Made.Up", "> Config:"):
+            with self.subTest(line=line):
+                self.log.append(line)
+                self.assertRegex(self.reasons("config"), "can't be read: > Config:")
+                self.log.pop()
+
     def test_a_log_without_the_world_s_own_line_proves_nothing(self):
         """The core writes that line and its complaints about a key through one logger."""
         self.log = ["something else"]
@@ -193,7 +203,9 @@ class JudgedTest(RunningCase):
         self.machine.healthy = (1, "ok   mind: runs\nFAIL bridge: down\nFAIL realm screen: the blocklist is empty\n")
         self.assertRegex(why := self.reasons("health"), "bridge: down")
         self.assertNotIn("blocklist", why)
-        for said in ((1, ""), (0, "no line of its own\n"), (1, "ok   mind: runs\n"), (2, "ok   mind: runs\n")):
+        known = "ok   mind: runs\nFAIL realm screen: the blocklist is empty\n"
+        for said in ((1, ""), (0, "no line of its own\n"), (1, "ok   mind: runs\n"), (2, "ok   mind: runs\n"),
+                     (1, f"FAI\n{known}"), (1, f"{known}bridge: down\n")):
             with self.subTest(said=said):  # cut off, or it ends otherwise than its lines say
                 self.machine.healthy = said
                 self.assertTrue(self.reasons("health"))

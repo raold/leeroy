@@ -192,7 +192,7 @@ BESIDE = {
 RESTARTED = """The restart test with bots inside, on the judged build {build}
 R1 passed: five bots inside, shut down between two fights
 R2 passed: the same in the fight with Corla
-R3 passed: the process was killed
+R3 passed: the process was killed, {killed}
 R4 passed: stopped without the rows, started with them
 """
 
@@ -281,8 +281,8 @@ class JudgedCase(unittest.TestCase):
             (self.runs / folder).mkdir()
             self.put_beside(line, self.runs / folder / name, self.runs / folder,
                             json.dumps(dict(said, format=1, source=self.source, paused=None)))
-        proof = self.data / "restart.txt"
-        self.put_beside("restart", proof, proof, RESTARTED.format(build=self.source["worldserver_sha256"]))
+        proof = self.restarted()
+        self.put_beside("restart", proof, proof.parent, proof.read_text(encoding="utf-8"))
         self.whole = dict(self.beside)
 
     def put_beside(self, line, path, named, text):
@@ -291,6 +291,17 @@ class JudgedCase(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         what = line.split()[-1]
         self.beside_file[what], self.beside[what] = path, lambda: f"{line} {named} {sha(path)}"
+
+    def restarted(self, hour=18, ends=(ENDED, ENDED, CRASHED, ENDED, ENDED), up=()):
+        """The evidence of a restart test that began at this hour, in its folder, with its worlds: these ends, the third
+        one killed, and those in `up`, by their number, never up."""
+        at = DAY + timedelta(hours=hour)
+        folder = self.runs / f"{at:{STAMP}}-brc-restart"
+        folder.mkdir()
+        its = [self.realm.world(at + timedelta(minutes=10 * n + 1), end, up=n not in up) for n, end in enumerate(ends)]
+        (folder / "restart.txt").write_text(RESTARTED.format(
+            build=self.source["worldserver_sha256"], killed=its[2].name), encoding="utf-8")
+        return folder / "restart.txt"
 
     def passed(self, source):
         """What the runner and the judge write of whole sets that passed."""

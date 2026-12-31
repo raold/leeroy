@@ -206,8 +206,11 @@ class ImportTest(Judged):
             with self.subTest(name):
                 build = self.publish({".github/workflows/verify.yml": self.verify(**{word: "d" * 40})})
                 self.refused(f"{name}.*dddddddd", self.rehearse(build, rc=1))
-        self.refused("names no base for mod-playerbots", self.rehearse(
-            self.publish({".github/workflows/verify.yml": "env:\n"}), rc=1))
+        for pins in ("env:\n", f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF: {'d' * 39}\n",
+                     f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF:\n"):
+            with self.subTest(pins=pins):  # none, or one that was cut beside a whole one
+                self.refused("names no base for mod-playerbots", self.rehearse(
+                    self.publish({".github/workflows/verify.yml": pins}), rc=1))
 
     def test_a_patch_number_below_an_installed_one_refuses(self):
         name = "patches/mod-dungeon-clear/0000-late.patch"

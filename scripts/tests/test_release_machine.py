@@ -2,9 +2,12 @@
 are made up here; no database, server or program of a real install is asked."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -20,10 +23,12 @@ class MachineCase(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.settings = self.root / "machine.json"
-        self.said = dict(root=str(self.root), client="F:\\made-up\\client", mysql="F:\\made-up\\mysql.exe",
+        self.said = dict(root=str(self.root), client=str(self.root / "client"), mysql="F:\\made-up\\mysql.exe",
                          bash="F:\\made-up\\bash.exe", owner=1, open=[], health=["^FAIL  a list nobody fills"],
                          rows=dict(installer="F:\\made-up\\install.py", map="caverns", creatures="caverns-creatures",
-                                   map_id=645))
+                                   map_id=645),
+                         patches=[dict(name=name, file=str(self.root / "client" / "Data" / f"patch-{name}.MPQ"),
+                                       sha256="a" * 64, command=f"put {name}") for name in "WSY"])
         self.settings.write_text(json.dumps(self.said), encoding="utf-8")
         configs = self.root / "build" / "bin" / "RelWithDebInfo" / "configs"
         configs.mkdir(parents=True)
@@ -47,11 +52,18 @@ class MachineCase(unittest.TestCase):
 
 class SettingsTest(MachineCase):
     def test_they_name_everything_and_nothing_else(self):
-        rows = self.said["rows"]
-        for wrong in ({**self.said, "owner": "1"}, {**self.said, "more": 1}, {**self.said, "root": ""}, [],
+        rows, (one, *others) = self.said["rows"], self.said["patches"]
+        staged = str(self.root / "client" / ".." / "staged" / "patch-W.MPQ")
+        for wrong in (*({**self.said, "patches": patches} for patches in (
+                          [], others, [one, one, *others], [dict(one, name="S"), *others],
+                          [dict(one, name="Q"), *others],
+                          [dict(one, file=staged), *others], [dict(one, sha256="A" * 64), *others],
+                          [dict(one, sha256="a" * 16), *others], [dict(one, command=""), *others])),
+                      {**self.said, "owner": "1"}, {**self.said, "more": 1}, {**self.said, "root": ""}, [],
                       {**self.said, "health": ["("]}, {**self.said, "health": [""]}, {**self.said, "health": [1]},
                       {**self.said, "rows": {**rows, "map_id": "645"}}, {**self.said, "rows": {**rows, "map": ""}},
-                      {**self.said, "rows": {**rows, "more": 1}}, {**self.said, "rows": {}}, *(
+                      {**self.said, "rows": {**rows, "more": 1}}, {**self.said, "rows": {}},
+                      {**self.said, "patches": [{}]}, {**self.said, "patches": [{"name": "S"}]}, *(
                 {k: v for k, v in self.said.items() if k != name} for name in self.said)):
             with self.subTest(wrong=wrong):
                 self.settings.write_text(json.dumps(wrong), encoding="utf-8")
@@ -64,6 +76,7 @@ class SettingsTest(MachineCase):
                          self.root / "build" / "bin" / "RelWithDebInfo" / "worldserver.exe")
         self.assertEqual((self.machine.bash, self.machine.rows, self.machine.health),
                          (self.said["bash"], self.said["rows"], self.said["health"]))
+        self.assertEqual(self.machine.patches, self.said["patches"])
         self.settings.write_text(json.dumps({**self.said, "health": []}), encoding="utf-8")
         self.assertEqual(self.module.read(self.settings).health, [])
 
@@ -172,6 +185,47 @@ class ServersTest(MachineCase):
         self.answers = [(1, self.ALL)]
         with self.assertRaises(OSError):
             self.machine.servers()
+
+
+class DoesTest(MachineCase):
+    def test_a_script_runs_in_live_s_folder_and_all_that_it_says_is_shown_and_kept(self):
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts" / "say.py").write_text(
+            "import os, sys\nprint(sys.argv[1], os.environ['AC_ROOT'], os.environ['LEEROY_MIND_DATA'], os.getcwd())\n"
+            "print('and an error', file=sys.stderr)\nsys.exit(3)\n", encoding="utf-8")
+        self.machine.bash, log = sys.executable, self.root / "said.log"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code, said = self.machine.script("say.py", "one", log=log)
+        self.assertEqual(code, 3)
+        first, = [line for line in said.splitlines() if line.startswith("one")]
+        self.assertEqual(first, f"one {self.root.as_posix()} {(self.root / 'mind-data').as_posix()} "
+                                f"{Path(first.split(' ', 3)[3])}")
+        self.assertTrue(Path(first.split(" ", 3)[3]).samefile(self.root))
+        self.assertIn("and an error", said)
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), said.splitlines())
+        self.assertEqual(out.getvalue().splitlines(), [f"  | {line}" for line in said.splitlines()])
+
+    def test_the_mind_starts_again_as_another_process(self):
+        up = ServersTest.ALL
+        self.answers = [(0, up), (0, ""), (0, ""), (0, up.replace("mind pid 13", "mind pid 14"))]
+        self.assertEqual(self.machine.restart_mind(), 14)
+        self.assertEqual([asked[2] for asked in self.asked[1:3]], ["stop", "start"])
+        self.assertEqual({Path(asked[1]) for asked in self.asked[1:3]}, {self.root / "scripts" / "ac-mind.py"})
+        for answers, words in (([(0, up), (1, "")], "stop ended with 1"), ([(0, up), (0, ""), (2, "")], "start ended"),
+                               ([(0, up), (0, ""), (0, ""), (0, up)], "didn't start again"),
+                               ([(0, up), (0, ""), (0, ""),
+                                 (0, up.replace("mind pid 13 (running)", "mind stopped"))], "didn't start again")):
+            with self.subTest(words=words):
+                self.answers = answers
+                with self.assertRaisesRegex(records.part("approvals").Refused, words):
+                    self.machine.restart_mind()
+
+    def test_main_s_whole_ci_runs_are_asked_for(self):
+        self.answers = [(0, '[{"headSha": "abc"}, {"headSha": "def"}]')]
+        self.assertEqual(self.machine.green(), ["abc", "def"])
+        asked = " ".join(self.asked[0])
+        for words in ("--workflow ci.yml", "--branch main", "--status success"):
+            self.assertIn(words, asked)
 
 
 class HoldersTest(MachineCase):
