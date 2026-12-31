@@ -151,6 +151,13 @@ class StimulusGatesTest(unittest.TestCase):
     def test_no_lines_at_all_is_no_data_never_a_pass(self):
         self.assertEqual(verdicts({}), {name: "no data" for name in vp.STIM_GATES})
 
+    def test_a_clean_line_judged_alone_fails_nothing(self):
+        """The sets judge each line of a sound stimulus run alone, too: what is missing then is no data."""
+        for name, lines in clean().items():
+            for line in lines:
+                with self.subTest(stimulus=name, line=line):
+                    self.assertNotIn("fail", verdicts({name: [line]}).values())
+
     def test_a_malformed_line_or_another_stimulus_s_is_no_data_for_its_gate(self):
         self.assertEqual(verdicts(clean(followers=[followers(on_b="x")]))["C9"], "no data")
         self.assertEqual(verdicts(clean(gale=[followers()]))["C3"], "no data")
@@ -562,15 +569,47 @@ class S10Test(unittest.TestCase):
     def test_a_placement_needs_its_own_member_s_one_box_line(self):
         for key in BOXES:
             with self.subTest(key=key):
-                self.assertEqual(self.c2({key: dict(vias=())}), "fail")
                 self.assertEqual(self.c2({key: dict(vias=("box", "box"))}), "fail")
-                self.assertEqual(self.c2({key: dict(by=102)}), "fail")
                 self.assertEqual(self.c2({key: dict(lands="b" if key[0] == 6477 else "a")}), "fail")
+
+    def test_a_caught_member_without_a_catch_line_is_no_data(self):
+        """The box line says caught, so a line is missing and not a catch (PM 2026-12-31)."""
+        for key in BOXES:
+            with self.subTest(key=key):
+                self.assertEqual(self.c2({key: dict(vias=())}), "no data")
+                self.assertEqual(self.c2({key: dict(by=102)}), "no data")  # another member's catch
+                self.assertEqual(verdicts({"box": box(*key)[-1:]})["C2"], "no data")
+
+    def test_the_verdict_says_how_many_catch_lines_are_missing(self):
+        lines = [line for t, p in BOXES for line in box(t, p, vias=() if (t, p) == (6652, "poll") else ("box",))]
+        detail = {g.name: g.detail for g in vp.stimulus_gates(clean(box=lines))}["C2"]
+        self.assertIn("S10 6652 poll: caught to b by its own path in 0/1, 1 without a catch line", detail)
+        self.assertEqual(detail.count("without a catch line"), 1)
+
+    def test_a_fault_in_the_box_line_fails_with_and_without_the_catch_line(self):
+        faults = {"never caught": dict(caught_ms="na", island="na", dist="na"), "too late": dict(caught_ms=5001),
+                  "beside the spot": dict(dist="5.01"), "too long over the void": dict(void_ms=5001)}
+        for trigger, path in BOXES:
+            own = faults | {"another island": dict(island="b" if trigger == 6477 else "a")}
+            if path == "client":
+                own |= {"outside the call": dict(in_call=0), "not handled": dict(handled=0)}
+            for name, fault in own.items():
+                for vias in (("box",), ()):
+                    with self.subTest(trigger=trigger, path=path, fault=name, vias=vias):
+                        self.assertEqual(self.c2({(trigger, path): fault | dict(vias=vias)}), "fail")
+                with self.subTest(trigger=trigger, path=path, fault=name, alone=True):
+                    self.assertEqual(verdicts({"box": box(trigger, path, **fault)[-1:]})["C2"], "fail")
+
+    def test_a_fault_beside_a_missing_catch_line_fails(self):
+        self.assertEqual(self.c2({(6477, "client"): dict(vias=()), (6663, "poll"): dict(vias=("hang",))}), "fail")
+        self.assertEqual(self.c2({(6477, "client"): dict(vias=()), (6663, "poll"): dict(caught_ms=9000)}), "fail")
 
     def test_a_catch_belongs_to_the_placement_it_came_before(self):
         lines = own_lines()["box"]
         late = lines[1:2] + lines[:1] + lines[2:]  # the first placement's catch only after its line
-        self.assertEqual(verdicts(clean(box=late))["C2"], "fail")
+        self.assertEqual(verdicts(clean(box=late))["C2"], "no data")
+        other = [*box(6477, "client", vias=()), *box(6652, "client", vias=("hang", "box"))]  # both catch member 9
+        self.assertEqual(verdicts(clean(box=[*other, *lines]))["C2"], "fail")
 
     def test_a_client_s_catch_comes_inside_the_forge_s_own_call(self):
         """The trigger's script answers true whatever it did, and half a second later the poll would catch them."""
