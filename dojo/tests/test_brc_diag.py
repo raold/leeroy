@@ -1622,6 +1622,13 @@ class FollowTest(unittest.TestCase):
                     self.assertEqual(brc_diag._of_his_pulls([other + line, "dojo_brc_end boss=karsh"], boss),
                                      [other + line])
 
+    def test_an_end_line_glued_to_another_leaves_corla_s_pull_without_a_result(self):
+        for number, pull in (("pull=2 ", 2), ("", None)):
+            with self.subTest(pull=pull):
+                line = f"x hp=9dojo_brc_end instance=77 {number}boss=corla result=wipe ms=40000"
+                self.assertEqual([(f["pull"], f["result"], f["ms"]) for f in brc_diag.beams([line])["fights"]],
+                                 [(1, None, None), (pull, None, None)])
+
     def test_a_result_that_is_none_is_a_no_also_in_a_line_that_cannot_be_read(self):
         for line in (made(TELEPORTED, ms="x"), LATE + " ms=1", DIED.replace(" past=0", "")):
             with self.subTest(line=line):
