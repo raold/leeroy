@@ -110,8 +110,8 @@ def _plain(report: dict, run: Path) -> list[str]:
     bad += [f"{name}: missing or empty" for name, kind in (("rows", dict), ("overlay", str), ("mode", str))
             if not isinstance(report.get(name), kind) or not report[name]]
     if not {"stopped", "preflight", "sessions"} & set(report):
-        bad.append("stopped, preflight, sessions: `realm sets --judge` leaves them out; judge these sets again with "
-                   "`--resume` alone")
+        bad.append("stopped, preflight, sessions: missing, as after a `realm sets --judge` that could not take them "
+                   "over; only `--resume` writes how the run ended")
     if "world_ended" in report:  # the judge writes it only if a world ended
         ends = report["world_ended"] if isinstance(report["world_ended"], list) else []
         bad += ["world_ended: there, and it names none"] * (not ends)
@@ -274,6 +274,7 @@ def _stimuli(files: Files, run: Path, key: str, build: str, used: str, realm: Pa
         report, progress = (_read(files, folder / f"{name}.json") for name in ("report", "progress"))
         decides = folder.name == used
         if _of_another(build, report, progress) and not decides:
+            found.rests.extend(_half_read(folder, report=report, progress=progress))
             continue
         if folder.name[:15] > run.name[:15]:
             found.bad.append(f"{folder.name}: a stimulus run after the sets had begun; it takes them their ground "
@@ -287,8 +288,10 @@ def _stimuli(files: Files, run: Path, key: str, build: str, used: str, realm: Pa
         else:
             found.rests.append(f"stimuli {folder.name} none older, without a report")
             written = "9"
-        if cleared := _read(files, folder / "cleared.json"):
+        if (cleared := _read(files, folder / "cleared.json")) is not None:
             found.rests.append(f"cleared {folder.name}: {_text(cleared.get('reason'))} ({_text(cleared.get('by'))})")
+        elif (folder / "cleared.json").exists():
+            found.bad.append(f"{folder.name}: its cleared.json can't be read")
         try:
             sessions = (report or progress or {}).get("native_logs") or {}
             its = worlds.of(files, folder, _realm(report or progress, realm))
@@ -346,6 +349,12 @@ def _of_another(build: str, *records: dict | None) -> bool:
     return bool(named) and None not in named and build not in named
 
 
+def _half_read(folder: Path, **records: dict | None) -> list[str]:
+    """What a yes says of another build's run if one of its records can't be read: the other alone says whose it is."""
+    return [f"{folder.name} is another build's, and its {name}.json can't be read" for name, record in records.items()
+            if record is None and (folder / f"{name}.json").exists()]
+
+
 def _earlier_reports(files: Files, folder: Path) -> list[str]:
     """The reports that a later judgment put aside, for a yes to name."""
     found = []
@@ -367,7 +376,10 @@ def _other_runs(files: Files, run: Path, key: str, build: str, realm: Path) -> F
     found = Found([], {}, [])
     for folder in sorted(run.parent.glob(f"*-{key}-sets-*")):
         report, state = (_read(files, folder / f"{name}.json") for name in ("report", "state"))
-        if folder.name == run.name or _of_another(build, report, state):
+        if folder.name == run.name:
+            continue
+        if _of_another(build, report, state):
+            found.rests.extend(_half_read(folder, report=report, state=state))
             continue
         digest = files.sha(folder / "report.json") if (folder / "report.json").exists() else "none"
         sessions = []

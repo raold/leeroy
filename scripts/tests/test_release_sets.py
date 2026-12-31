@@ -915,6 +915,8 @@ class OtherRunTest(JudgedCase):
                 self.assertNotIn("can't be read", self.goes_on())
                 (run / f"{name}.json").write_text("{", encoding="utf-8")
                 self.assertIn(f"{EARLIER} is another build's, and its {name}.json can't be read", self.goes_on())
+                (run / f"{name}.json").unlink()
+                self.assertNotIn("can't be read", self.goes_on())  # it never wrote one
 
     def test_a_state_of_another_build_beside_this_one_s_report_is_unread(self):
         """Either of the two may be the wrong one."""
@@ -964,15 +966,18 @@ class OtherRunTest(JudgedCase):
         change(state["sessions"])
         (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
-    def test_a_killed_run_that_kept_no_log_goes_by_its_world_s_output(self):
-        """Its runner died before it kept one."""
-        run = self.other(report=...)
-        self.state_of(run, lambda sessions: sessions[0].update(native_logs={}))
-        (run / "s1" / "Server.log").unlink()
-        self.approvals = [self.line(EARLIER, "unread", "none")]
-        self.goes_on()
-        self.refused("crash: no signed line for worldserver-20261220_110100.out", change=lambda: (
-            self.realm.logs / "worldserver-20261220_110100.out").write_text(CRASHED, encoding="utf-8"))
+    def test_a_session_that_kept_no_log_goes_by_its_world_s_output(self):
+        """Its runner died before it kept one, and somebody resumed the run or left it without a report."""
+        for report, signed in ((None, []), (..., [self.line(EARLIER, "unread", "none")])):
+            with self.subTest(report=report):
+                self.setUp()
+                run = self.other(report=report)
+                self.state_of(run, lambda sessions: sessions[0].update(native_logs={}))
+                (run / "s1" / "Server.log").unlink()
+                self.approvals = signed
+                self.goes_on()
+                self.refused("crash: no signed line for worldserver-20261220_110100.out", change=lambda: (
+                    self.realm.logs / "worldserver-20261220_110100.out").write_text(CRASHED, encoding="utf-8"))
 
     def test_the_log_of_a_session_that_the_state_does_not_know_needs_an_output_too(self):
         run = self.other(LATER, sessions=2)
