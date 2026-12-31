@@ -214,6 +214,12 @@ bool TestBegun(Kind kind, bool wiped, uint32_t pulls)
     }
 }
 
+bool StagedWait::Over(uint64_t ms)
+{
+    ++_ticks;
+    return ms >= SettleMs;
+}
+
 bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive)
 {
     return kind == Kind::Restart && (livingWardens > 0 || !obsidiusAlive);

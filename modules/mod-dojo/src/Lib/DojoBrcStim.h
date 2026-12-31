@@ -151,6 +151,22 @@ std::string_view PullFailure(Kind kind, bool wiped, bool engaged);
 // completed reset: gone at his evade, back at his post with OnAppear's second over (`settled`) and in no fight, or it
 // would read the first fight still going (obsidius_not_back).
 std::string_view ReturnFailure(bool gone, bool settled, bool inFight);
+// The waits before Obsidius is read. He frees himself ObsidiusFreesMs after he appears (his OnAppear), by his own
+// clock.
+// SettleMs at the staging spot, and AppearMs after he stands again at his post before the fixture comes back there.
+inline constexpr uint32_t ObsidiusFreesMs = 1000;
+inline constexpr uint32_t SettleMs = 3000;
+inline constexpr uint32_t AppearMs = 2000;
+inline constexpr uint32_t SettleTicks = 3;
+class StagedWait
+{
+public:
+    // Asked once each world tick of the phase, `ms` after it began; true once he may be read.
+    bool Over(uint64_t ms);
+
+private:
+    uint32_t _ticks = 0;
+};
 // S4: Lucky after the wipe, read once he is home or the wait ran out: out of his fight and done evading, or the second
 // pull would count the first fight still going (lucky_not_home).
 std::string_view HomeFailure(bool inFight, bool evading);
