@@ -662,6 +662,7 @@ namespace
 {
 #include "BrcCasterOf.inc"
 #include "BrcInLavaOrSlime.inc"
+#include "BrcWayOnFloor.inc"
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
 #include "BrcActsNow.inc"

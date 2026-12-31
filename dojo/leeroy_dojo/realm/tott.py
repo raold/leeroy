@@ -199,9 +199,10 @@ COURSE = ("defense_used", "ulthok_summoned", "ulthok_after_defense_ms", "stalls_
 # The lines that name no boss, and the step of COURSE that each proves: the event's progress (3 the defense system, 4
 # Ulthok's arrival, 5 Neptulon's intro behind door 4), the sentries behind Ulthok, Ghur'sha's Enslaves and Unrelenting
 # Agony, and of Ozumat's fight Neptulon's health and Tidal Surge, the one flat amount. A boss's own lines tell of his
-# fight as his name does, and dojo_tott_surge of his death: it stands at a kill alone.
-OWN_LINES = {"ghursha": r"tott_(?:enslave|enslave_end|agony_interrupted)",
-             "ozumat": r"tott_(?:neptulon|flat|surge|surge_renewed)"}
+# fight as his name does, and dojo_tott_surge of his death: it stands at a kill alone. What the watch writes of Ozumat's
+# fight alone, and of the hall as Ghur'sha's pull begins, is read for no bar, but it says the same by being there.
+OWN_LINES = {"ghursha": r"tott_(?:enslave|enslave_end|agony_interrupted|hall)",
+             "ozumat": r"tott_(?:neptulon|flat|surge|surge_renewed|hurt|dealt|pace|death|sapper|beast|puddle)"}
 TOLD = ((r"tott_progress .*\b(?:from|to)=3", "defense_used"), (r"tott_progress .*\b(?:from|to)=4", "ulthok_summoned"),
         (r"tott_sentry", "ulthok_summoned"),
         (r"tott_sentry .*\bdead=4", "sentry4_dead"), (r"tott_progress .*\b(?:from|to)=5", "ozumat"))
@@ -210,7 +211,10 @@ LINES = {"tott_encounter": "boss event ms", "dojo_tott_fight": "boss pull result
          "dojo_tott_end": "boss result ms", "dojo_tott_trash": "event entry spawn", "tott_progress": "from to",
          "tott_sentry": "dead", "dojo_tott_neptulon": "pull result min_pct", "tott_agony_interrupted": "spell",
          "dojo_tott_flat": "spell amount", "dojo_tott_surge": "pull", "tott_enslave": "player hp",
-         "dojo_tott_enslave": "player free_min", "tott_enslave_end": "player ms", "tott_surge_renewed": "player"}
+         "dojo_tott_enslave": "player free_min", "tott_enslave_end": "player ms", "tott_surge_renewed": "player",
+         "dojo_tott_hurt": "pull phase", "dojo_tott_dealt": "pull phase", "dojo_tott_death": "pull phase",
+         "dojo_tott_pace": "pull player", "dojo_tott_puddle": "pull player", "dojo_tott_sapper": "pull sapper",
+         "dojo_tott_beast": "pull beast", "dojo_tott_hall": "pull alive"}
 # The bosses' entries, and beside them the other mobs that prove a step: those that cannot be fought without their boss
 # (the adds that Naz'jar and Ozumat's fight summon, and Erunak, whom Ghur'sha holds), and the sentries and corruptions
 # of the wing, which the tentacles bar until the defense system is used and which lies behind Ulthok's hall.

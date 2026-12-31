@@ -1958,6 +1958,52 @@ DOJO_TEST(BrcBeautysPuppiesAreReadAtTheEngageThatStands)
     CHECK(PupFields(run.Tick(With(Boss::Beauty, Fail), 0, false, 9000)) == (Told{ "2", "1", "none", "0" }));
 }
 
+// A line for each of her roars (PM, 2026-12-30): was the healer or the tank feared as the two came apart?
+DOJO_TEST(BrcEachOfBeautysRoarsTellsWhetherItFearedHerTankAndHealer)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.Tick(With(Boss::Beauty, InProgress), 0, false, 1000);
+    uint64_t nowMs = 5000;
+    auto const roar = [&](std::vector<RoarMember> const& members) {
+        std::vector<std::string> const lines = run.Roared(members, nowMs += 32000);
+        std::map<std::string, std::string> f = Fields(lines.size() == 1 ? lines[0] : std::string());
+        return Told{ f["ms"], f["tank"], f["heal"] };
+    };
+    RoarMember const tank{ Role::Tank, true, false }, healer{ Role::Healer, true, false }, dps{ Role::Dps, true, true };
+    RoarMember const fearedTank{ Role::Tank, true, true }, fearedHealer{ Role::Healer, true, true };
+    RoarMember const deadTank{ Role::Tank, false, false }, deadHealer{ Role::Healer, false, false };
+    CHECK(roar({ fearedTank, healer, dps }) == (Told{ "36000", "1", "0" }));
+    CHECK(roar({ tank, fearedHealer, dps }) == (Told{ "68000", "0", "1" }));
+    CHECK(roar({ dps, fearedHealer, fearedTank }) == (Told{ "100000", "1", "1" }));
+    CHECK(roar({ tank, healer, dps }) == (Told{ "132000", "0", "0" }));  // both resisted: a line all the same
+    CHECK(roar({ fearedTank, deadHealer, dps }) == (Told{ "164000", "1", "na" }));
+    CHECK(roar({ deadTank, fearedHealer }) == (Told{ "196000", "na", "1" }));
+    CHECK(roar({ dps }) == (Told{ "228000", "na", "na" }));  // both gone
+    CHECK(roar({}) == (Told{ "260000", "na", "na" }));
+    CHECK(roar({ tank, deadHealer, fearedHealer }) == (Told{ "292000", "0", "1" }));  // the living one of two
+    CHECK(roar({ tank, fearedHealer, healer }) == (Told{ "324000", "0", "1" }));      // one of two living ones
+}
+
+DOJO_TEST(BrcARoarIsToldInBeautysOpenPullOnly)
+{
+    std::vector<RoarMember> const party = { { Role::Tank, true, true }, { Role::Healer, true, false } };
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    CHECK(run.Roared(party, 500).empty());
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    CHECK(run.Roared(party, 1500).empty());
+    run.Tick(With(Boss::Karsh, Done), 0, false, 2000);
+    run.Tick(With(Boss::Beauty, InProgress), 0, false, 3000);
+    CHECK(run.Roared(party, 39000) == Told{ "dojo_brc_roar instance=77 pull=1 ms=36000 tank=1 heal=0" });
+    run.Tick(With(Boss::Beauty, Fail), 0, false, 40000);
+    CHECK(run.Roared(party, 41000).empty());
+    run.Tick(With(Boss::Beauty, InProgress), 0, false, 50000);
+    CHECK(run.Roared(party, 86250) == Told{ "dojo_brc_roar instance=77 pull=2 ms=36250 tank=1 heal=0" });
+    run.Close(90000);
+    CHECK(run.Roared(party, 91000).empty());
+}
+
 DOJO_TEST(BrcRunCountsObsidiusShadowsInHisPullOnly)
 {
     constexpr uint64_t S1 = 3001, S2 = 3002, Pet = 3003;
@@ -2280,6 +2326,11 @@ std::optional<double> Opt(nlohmann::json const& value)
     return value.is_null() ? std::nullopt : std::optional<double>(value.get<double>());
 }
 
+std::optional<bool> OptFlag(nlohmann::json const& value)
+{
+    return value.is_null() ? std::nullopt : std::optional<bool>(value.get<bool>());
+}
+
 // The place of a word in its enum's order.
 template <typename E>
 E Named(std::string const& word, std::vector<std::string> const& names)
@@ -2311,8 +2362,10 @@ std::string FormatDiag(nlohmann::json const& c)
                                 { f.at("x").get<float>(), f.at("y").get<float>(), 0.0f },
                                 f.at("from_ms").get<uint64_t>(), f.at("to_ms").get<uint64_t>(),
                                 Named<BeamEnd>(f.at("ended"), { "taken", "evolved", "died", "over" }) });
-    Boss const boss = BossOf(f.at("boss"));
     uint64_t const ms = f.at("ms").get<uint64_t>();
+    if (kind == "roar")
+        return FormatRoar({ at, pull, ms, OptFlag(f.at("tank")), OptFlag(f.at("heal")) });
+    Boss const boss = BossOf(f.at("boss"));
     if (kind == "end")
         return FormatEnd({ at, pull, boss, Named<PullResult>(f.at("result"), { "kill", "wipe", "reset", "lost", "unknown" }),
                            ms, Opt(f.at("boss_pct")),
@@ -2345,7 +2398,7 @@ std::string FormatDiag(nlohmann::json const& c)
 DOJO_TEST(BrcDiagnosisLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadCases("brc_diag_lines.jsonl");
-    CHECK_EQ(cases.size(), std::size_t(20));
+    CHECK_EQ(cases.size(), std::size_t(22));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(FormatDiag(c), c.at("line").get<std::string>());
 }

@@ -1628,6 +1628,11 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   (an opening stretch of 15.4 s can read 0 to 14900). A hitch of the server of a second or more also reads `taken`,
   with nobody in the beam. It has no
   `boss=` field, for the same reason as the chain window's lines below.
+- `dojo_brc_roar` (2026-12-30, before any build with it), one for each Terrifying Roar (76028) of Beauty's, as it goes
+  off: `ms` from her engage, by the clock of her `dojo_brc_state` lines, and `tank` and `heal`, whether her fear was on
+  that member then (`na` when it is dead or not there). A roar that nobody was feared by has its line too. The fear
+  lasts 4 s, less when it is dispelled, which the line doesn't tell. It has no `boss=` field, as the line above, but
+  it is written in her pull alone, so the judge takes it as a sign that the run got to her.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as
@@ -2068,6 +2073,39 @@ A mob that is already fighting gives no second `join`; one that left and comes b
 `join`. A fight still on as the run closes has no last line. A spell on its way begins no fight before it hits. Bosses
 get the line too: a boss's `join` is his engage on the same clock, which the script's own engage line doesn't give
 (Erunak's for Ghur'sha's fight). Summoned mobs give no line. Ulthok and Ozumat are summoned and give none.
+
+Seven more lines say what Ozumat's fight did to the party, in a lost pull as in a won one, and one what is left of the
+hall before Ghur'sha. No judge reads what they say, and they have hooks of their own (`DojoTottWatch.cpp`). But that one
+stands there tells that the run got to Ozumat, or to Ghur'sha, so no late bar leaves that run out. Each begins
+`instance= pull=`; `ms` is into the pull, which begins and ends with the reading, one a second, that finds it on or over.
+
+- `dojo_tott_hurt phase= player= from= spell= hits= damage= hit_max=`, as the pull ends: what one member took from one
+  source in one phase (2 from Ozumat's arrival, 3 once he can be attacked). `from` is the attacker's creature entry, 0
+  for a player or nobody. `spell=0` is melee, `na` damage the core named no spell for. `damage` is the health it cost,
+  so a killing blow counts up to the health left; `hit_max` is the hardest hit in full.
+- `dojo_tott_dealt phase= player= to= hits= damage= hit_max=`, as the pull ends: the same for what a member, pets and
+  totems included, dealt to one kind of creature, by its entry.
+- `dojo_tott_pace player= s= moving= idle=`, as the pull ends: of the `s` readings, one a second, that found that member
+  alive in phase 2, those on the move and those after an idle second, in which they neither swung nor cast nor waited
+  for the global cooldown or, at a target in reach, for their next swing. A tick of an earlier spell, a proc and a
+  pet's swing count as nothing done, and so does a hunter's time between two auto shots. Phase 2 has some 12 s with no
+  Sapper to hit (before they come, and after the last one dies), and they count too. So do a priest's as the Spirit of
+  Redemption, and those of a player whose far teleport is still open.
+- `dojo_tott_death phase= player= ms=`: that member died, as it comes. One who was raised can die again. A priest
+  gets it with the blow, not as their Spirit of Redemption ends.
+- `dojo_tott_sapper sapper= event= pct= ms=`: a Faceless Sapper `died`, as it comes; or a living one's health, `alive`,
+  every 10 s and as the pull ends.
+- `dojo_tott_beast beast= event= after= alive= ms=`: a Blight Beast `comes`, `turns` to somebody else, `died`, or is
+  `gone` without dying. `after` is the player it is after, `pet` a member's pet, totem or guardian, `npc` any other
+  creature, `na` nobody; `alive` the Beasts alive then. Those that go with a wipe give no line. A kill despawns them 3 s
+  before the pull is over, so each living one is `gone` then.
+- `dojo_tott_puddle player= s=`, as the pull ends: the readings, one a second, that found that member in a phase 2
+  Blight of Ozumat, by a hit at most 0.6 s old. A Blight hits every half second, and what it leaves stays 6 s on whoever
+  walks out, so the aura alone wouldn't tell.
+- `dojo_tott_hall alive= dead= absent= living=`, as Ghur'sha's pull begins: the hall's ten mobs before him, with the
+  living ones' spawn ids. `dead` counts those seen to die since the map was made and not alive again; their bodies are
+  gone minutes later. All others are `absent`: not in the world, or a body nobody saw die. So the hall is cleared only
+  with `dead=10 absent=0`.
 
 ### Throne of the Tides gate: the stimuli
 

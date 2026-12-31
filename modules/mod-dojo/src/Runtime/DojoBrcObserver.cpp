@@ -1054,6 +1054,16 @@ public:
             Write(run->See(Boss::Romogg, PullOf(caster->GetMap(), ScriptOf(caster->GetMap()), Boss::Romogg), Now(),
                            At::Blow));
         }
+        // Beauty's roar has gone off. It is instant, so its fears are on, or were resisted.
+        if (spellInfo->Id == Id::TerrifyingRoar)
+        {
+            std::vector<RoarMember> members;
+            caster->GetMap()->DoForAllPlayers([&](Player* player) {
+                members.push_back(RoarMember{ RoleOf(player), player->IsAlive(),
+                                              player->HasAura(Id::TerrifyingRoar) });
+            });
+            Write(run->Roared(members, Now()));
+        }
     }
     // Round 0: Call for Help and the Skullcracker as Rom'ogg begins them; and Dark Command as Corla does, since one
     // that is kicked never goes off.
