@@ -212,7 +212,7 @@ LEEROY_TEST(TottScripts_TidalSurgeReachesWhoeverLacksIt)
 LEEROY_TEST(TottScripts_BlightsShareOneMark)
 {
     std::string const spell = Block(ReadTott("Ozumat.cpp"), "class spell_ozumat_blight_puddle : public SpellScript");
-    std::string const ask = Block(spell, "BlightPulse PulseOn(Unit* target) const");
+    std::string const ask = Block(spell, "BlightPulse PulseOn(Unit* target)");
     CHECK(ask.find("target->GetAura(SPELL_BLIGHT_PUDDLE_1)") != std::string::npos);
     CHECK(ask.find("mark->GetCasterGUID() == GetCaster()->GetGUID()") != std::string::npos);
     CHECK(ask.find("mark->GetMaxDuration() - mark->GetDuration()") != std::string::npos);

@@ -207,9 +207,13 @@ bool OzumatFails(bool neptulonAlive, unsigned livingPlayers)
     return !neptulonAlive || livingPlayers == 0;
 }
 
-BlightPulse BlightPulseOn(bool /*marked*/, bool /*own*/, std::uint32_t /*sinceMs*/)
+BlightPulse BlightPulseOn(bool marked, bool own, std::uint32_t sinceMs)
 {
-    return BlightPulse::Marks;
+    if (!marked || own)
+        return BlightPulse::Marks;
+
+    // A busy world's pulses come late, so one that is a little late is not missing yet.
+    return sinceMs > BlightPulseMs * 3 / 2 ? BlightPulse::TakesOver : BlightPulse::LeavesOut;
 }
 
 float Distance(Point a, Point b)

@@ -899,6 +899,60 @@ class spell_ozumat_blight_of_ozumat : public SpellScript
     }
 };
 
+// 83561 - Blight of Ozumat, each pulse of a phase 2 Blight: where several overlap, one of them marks a member.
+class spell_ozumat_blight_puddle : public SpellScript
+{
+    PrepareSpellScript(spell_ozumat_blight_puddle);
+
+    BlightPulse PulseOn(Unit* target)
+    {
+        Aura const* mark = target->GetAura(SPELL_BLIGHT_PUDDLE_1);
+        return BlightPulseOn(mark != nullptr, mark && mark->GetCasterGUID() == GetCaster()->GetGUID(),
+            mark ? uint32(mark->GetMaxDuration() - mark->GetDuration()) : 0);
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([this](WorldObject* object)
+        {
+            Unit* target = object->ToUnit();
+            return target && PulseOn(target) == BlightPulse::LeavesOut;
+        });
+    }
+
+    void Remember(SpellMissInfo /*missInfo*/)
+    {
+        _stacks = 0;
+        if (Unit* target = GetHitUnit(); target && PulseOn(target) == BlightPulse::TakesOver)
+        {
+            Aura const* mark = target->GetAura(SPELL_BLIGHT_PUDDLE_1);
+            _stacks = mark->GetStackAmount();
+            _timer = mark->GetEffect(EFFECT_0)->GetPeriodicTimer();
+        }
+    }
+
+    // The core has just put this Blight's new mark, of one stack, in place of the other's.
+    void Carry()
+    {
+        if (Aura* mark = _stacks ? GetHitAura() : nullptr)
+        {
+            mark->ModStackAmount(_stacks);
+            mark->GetEffect(EFFECT_0)->SetPeriodicTimer(_timer);
+        }
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_ozumat_blight_puddle::FilterTargets, EFFECT_0,
+            TARGET_UNIT_SRC_AREA_ENEMY);
+        BeforeHit += BeforeSpellHitFn(spell_ozumat_blight_puddle::Remember);
+        AfterHit += SpellHitFn(spell_ozumat_blight_puddle::Carry);
+    }
+
+    int32 _stacks = 0;
+    int32 _timer = 0;
+};
+
 // Purify cleanses only up on the ledge where the adds come in.
 class spell_ozumat_purify : public SpellScript
 {
@@ -928,6 +982,7 @@ void RegisterOzumat()
     RegisterSpellAndAuraScriptPair(spell_ozumat_shadow_blast, spell_ozumat_shadow_blast_aura);
     RegisterSpellScript(spell_ozumat_shadow_blast_missile);
     RegisterSpellScript(spell_ozumat_blight_of_ozumat);
+    RegisterSpellScript(spell_ozumat_blight_puddle);
     RegisterSpellScript(spell_ozumat_purify);
 }
 }

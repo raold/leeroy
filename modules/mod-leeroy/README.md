@@ -2308,6 +2308,10 @@ command has `ms=0`.
 - Ozumat holds still where CPP's vehicle held him, within reach of the floor, and cannot be targeted until the waters
   are cleansed. The blow that would kill him ends the encounter instead, as in CPP: the cache, the encounter credit, and
   no kill XP (the dungeon's XP is tuned on the three bosses who die). Neptulon then leaves for good.
+- Where Blights of Ozumat overlap in phase 2, they hurt as one does (`Leeroy::Tott::BlightPulseOn`): the core lets no
+  two of their marks stand on one member, and a new one throws the other off before its first tick. The Blight whose
+  mark a member has goes on alone, until a pulse of it is missing; then another takes the mark over with its stacks and
+  its next tick. Whether two of Blizzard's hurt twice isn't known.
 - Neptulon's gossip is in the script. If he dies, or every player does, everything goes and he is back 30 seconds later.
 - The Behemoth's Shadow Blast is a jump.
 - A boss that wins or dies takes its lasting auras off the players (`Leeroy::Tott::PlayerAuras`); Ozumat's go with the
