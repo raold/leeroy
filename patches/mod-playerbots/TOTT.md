@@ -46,9 +46,10 @@ wherever along it the bot stands, short of the first shard (by Erunak) or past t
 never along it into the next shard or through him. A bot on the line itself has no side of its
 own: it tries the side away from where Erunak faces first, then the other side, and only then
 along the line. A spot more than 3 yd below the bot counts only if a whole way over the mesh leads
-there, no longer than twice the straight distance (0123): nobody steps off Ozumat's platform. A
-non-tank takes no step into Magma Splash or his 3 yd ring. The hazards, the
-geyser dummies (48983) and phase 3's Blight are never targets.
+there, no longer than twice the straight distance (0123). That holds for the step out of Magma Splash
+too: the ground round that room lies 3 to 8 yd lower. With none left the bot stays, and the log says so
+once a minute: `move_no_floor door=step`. A non-tank takes no step into Magma Splash or his 3 yd
+ring. The hazards, the geyser dummies (48983) and phase 3's Blight are never targets.
 
 ## The fights
 

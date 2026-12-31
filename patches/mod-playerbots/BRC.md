@@ -20,6 +20,7 @@ repeated move taken from the module's source. `tests/BrcZealotWiring.cpp` (0112)
 list of units that are no target, playerbots' own pick with it, and "brc leave zealot".
 `tests/BrcBeamWiring.cpp` (0105) has the walk to a post as well, with a ramp that no straight line leaves (0118).
 `tests/StepAway.cpp` (0123) has the step out of a circle and the one out of Karsh's lava beside a lower floor.
+The step out of Obsidius' shadow and Beauty's spread near the tank aren't asked: these caverns have no lower floor.
 `tests/BrcDefenses.cpp` and `tests/BrcDefenseWiring.cpp` hold 0115's rules and its real functions, with
 the spells as the client's data has them. The `patches` workflow builds them all against the patched
 module.
