@@ -125,6 +125,12 @@ kill: without the reading they are unread, never left out. So is a run for a bar
 his death, or of him while no encounter line does. And so is one with any of these lines glued to other text or damaged,
 for nobody can say what it told (gates.torn; PM, 2026-12-30).
 
+A bar that passes with nobody hit needs proof that a hit would be counted (gate rule H, as A29 registered it on
+2026-12-24): one hit line of the row's own spells in either set for Hydrolance, Wash Away and Jade Fire (G7) and
+Corrupted Waters (C6), and for C6 another on dry floor in Mari's room. C5 reads a Liu kill only with her beaten line in
+its pull. Lines that say the same have to agree, or G5 has no data (gates.ends): the wipe lines and the fight lines'
+wipes, the engages and the ends, the members missing at a kill and its deaths.
+
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
 another has no data fails it; only a median (G4-G6) goes no data on an unread run (A16). G5's deaths a clear come from
