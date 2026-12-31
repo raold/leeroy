@@ -1864,7 +1864,7 @@ class SetsTest(unittest.TestCase):
             d.mkdir()
             stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
             (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=built(source),
-                                                           stimuli=stimuli)), encoding="utf-8")
+                                                           stimuli=stimuli, gates=[])), encoding="utf-8")
         report = self.run_sets()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from new"])
@@ -1967,8 +1967,8 @@ class SetsTest(unittest.TestCase):
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
         source = source if isinstance(source, dict) else built(source)
-        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
-                                       encoding="utf-8")
+        report = dict(dict(kind=kind, source=source, stimuli=stimuli, gates=[]), **extra)  # stim.run writes all four
+        (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
         self.date(d / "report.json")
 
     def date(self, path):
@@ -2172,6 +2172,45 @@ class SetsTest(unittest.TestCase):
                 (self.root / "data/runs/20261222_090000-brc-stim-own/cleared.json").write_text(json.dumps(
                     dict(run="20261222_090000-brc-stim-own", reason="G9 passed in its log", by="PM")), encoding="utf-8")
                 self.assertEqual(self.run_sets()["left"], {})
+
+    def left_by(self, change, verdict_error=None, killed=False):
+        """A stimulus run before a sound one, whose files hold what `change` makes of them."""
+        self.no_folders()
+        self.dc = FakeDc(self)
+        self.stim_of("20261222_090000", "own", **({"verdict_error": verdict_error} if verdict_error else {}))
+        path = self.root / "data/runs/20261222_090000-brc-stim-own/report.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        change(report)
+        path.write_text(json.dumps(report), encoding="utf-8")
+        if killed:
+            path = path.rename(path.with_name("progress.json"))
+        self.date(path)
+        self.stim_of("20261222_100000", "sound")
+
+    def test_a_finished_report_without_its_gates_or_its_stimuli_holds_the_sets(self):
+        """PM, 2026-12-31: stim.run always writes both, so what is missing there can't be read, and may be a fail."""
+        for change, said in ((lambda r: r.pop("gates"), "its own judge's gates are missing"),
+                             (lambda r: r.update(gates=None), "its own judge's gates are missing"),
+                             (lambda r: r["stimuli"].append(3), "a stimulus that can't be read: 3"),
+                             (lambda r: r["stimuli"].insert(0, None), "a stimulus that can't be read: None"),
+                             (lambda r: r.update(stimuli="wipe"), "a stimulus that can't be read: wipe"),
+                             (lambda r: r.pop("stimuli"), "its stimuli are missing")):
+            with self.subTest(said=said):
+                self.left_by(change)
+                self.starts_nothing(f"nobody could judge: .*-brc-stim-own .no cleared.json.: {said}")
+
+    def test_a_stimulus_that_is_no_record_holds_the_sets_in_a_killed_run_too(self):
+        self.left_by(lambda r: (r.pop("gates"), r["stimuli"].append(3)), killed=True)
+        self.starts_nothing("-brc-stim-own .no cleared.json.: a stimulus that can't be read: 3; no")
+
+    def test_a_run_that_has_no_gates_by_nature_holds_nothing_for_that(self):
+        """One killed before its report, and one whose judge raised."""
+        for how in (dict(killed=True), dict(verdict_error="KeyError: 'x'")):
+            with self.subTest(how=how):
+                self.left_by(lambda r: r.pop("gates"), **how)
+                report = self.run_sets()
+                self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_100000-brc-stim-sound", {}))
+                self.assertNotIn("unread_lines", report["attempts"][0])
 
     def test_a_fail_of_a_run_s_own_judge_without_a_detail_counts(self):
         self.stim_of("20261222_090000", "own", gates=[dict(name="G8", verdict="fail")])
