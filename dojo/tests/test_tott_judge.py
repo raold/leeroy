@@ -144,21 +144,43 @@ class EveryGateTest(unittest.TestCase):
         run, a stimulus or the boot. A broken one in a run that ended early may have told of a later boss, so that run
         is unread for the bars that would leave it out (PM, 2026-12-30)."""
         trash = [f"dojo_tott_trash instance=7 event={event} entry=40936 spawn=5401140 ms=61000"
-                 for event in ("join", "died", "left")] + ["dojo_tott_trash instance=7 event=join entry=x spawn="]
+                 for event in ("join", "died", "left")]
+        torn = ["dojo_tott_trash instance=7 event=join entry=x spawn="]
+        self._change_no_verdict(trash, torn)
+        early = never("ozumat")
+        for extra, want in ((trash, "pass"), (trash + torn, "no data")):
+            self.assertEqual(verdict("C4", set_82=mixed({**early, "flat": (), "extra": extra}, 1)), want)
+
+    def test_what_ozumats_fight_did_to_the_party_changes_no_verdict(self):
+        """PM, 2026-12-30: the lines a lost Ozumat pull leaves behind are for a person to read; no bar changes."""
+        self._change_no_verdict([
+            "dojo_tott_hurt instance=7 pull=1 phase=2 player=4101 from=44841 spell=0 hits=3 damage=15200 hit_max=6100",
+            "dojo_tott_sapper instance=7 pull=1 sapper=1 event=alive pct=40.25 ms=185600",
+            "dojo_tott_beast instance=7 pull=1 beast=1 event=comes after=na alive=2 ms=110000",
+            "dojo_tott_beast instance=7 pull=1 beast=1 event=turns after=pet alive=2 ms=112000",
+            "dojo_tott_death instance=7 pull=1 phase=2 player=4101 ms=139500",
+            "dojo_tott_puddle instance=7 pull=1 player=4101 s=3",
+            "dojo_tott_dealt instance=7 pull=1 phase=2 player=4103 to=44752 hits=41 damage=92400 hit_max=6200",
+            "dojo_tott_pace instance=7 pull=1 player=4103 s=85 moving=31 idle=22",
+            "dojo_tott_hall instance=7 pull=1 alive=2 dead=7 absent=1 living=5401141,5401150",
+            "dojo_tott_dealt to=", "dojo_tott_pace s=x", "dojo_tott_hall living=x",
+            "dojo_tott_hurt instance=7 pull=x", "dojo_tott_sapper", "dojo_tott_beast pull=", "dojo_tott_puddle s=-1",
+            "dojo_tott_death ms="])
+
+    def _change_no_verdict(self, told, torn=()):
+        """`torn` is left out of the sets' runs that ended early."""
+        both = [*told, *torn]
         lost = dict(wipes=("ghursha",), boss_deaths={"ghursha": 5}, skip=("ozumat",))
         for name, runs in (("won", {}), ("lost", lost)):
             for where in ("sets", "stimuli", "boot"):
                 with self.subTest(runs=name, where=where):
-                    extra = () if where != "sets" else trash if name == "won" else trash[:3]
+                    extra = () if where != "sets" else both if name == "won" else told
                     got = gates(set_82=[run(extra=extra, **runs) for _ in range(10)],
                                 set_80=[run(level=80, extra=extra, **runs) for _ in range(5)],
-                                stimuli={k: v + trash for k, v in STIMULI.items()} if where == "stimuli" else None,
-                                boot=tott.Boot(lines=(*trash, *BOOT.lines), errors=()) if where == "boot" else BOOT)
+                                stimuli={k: v + both for k, v in STIMULI.items()} if where == "stimuli" else None,
+                                boot=tott.Boot(lines=(*both, *BOOT.lines), errors=()) if where == "boot" else BOOT)
                     self.assertEqual(got, gates(set_82=[run(**runs) for _ in range(10)],
                                                 set_80=[run(level=80, **runs) for _ in range(5)]))
-        early = never("ozumat")
-        for extra, want in ((trash[:3], "pass"), (trash, "no data")):
-            self.assertEqual(verdict("C4", set_82=mixed({**early, "flat": (), "extra": extra}, 1)), want)
 
     def test_the_shared_judge_picks_the_dungeon(self):
         got = shared.judge("tott", [run() for _ in range(10)], [run(level=80) for _ in range(5)], STIMULI, BOOT, IDS,
