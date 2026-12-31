@@ -1281,7 +1281,7 @@ def _watch(runs: list[_Parsed], stimuli: dict) -> Gate:
     for p in runs:
         got = stalls(p.run)
         if got is None:
-            hooks.append(f"run {p.number}: no dc lines")
+            hooks.append(f"run {p.number}: no dc lines" + (f" ({p.run.no_dc_lines})" if p.run.no_dc_lines else ""))
         hooks += [f"run {p.number}: stall=hook{h}" for h in got or ()]
     hook = "hooks 76 and 77: " + ("every fired hook done" if not hooks else "; ".join(hooks))
     restarts, _ = _stim(stimuli, "restart")

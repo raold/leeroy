@@ -1,5 +1,6 @@
 """`realm sets`: a dungeon gate's sets (A, B and S5, or A and B) on a stopped dojo realm under the `dungeon-gate`
-overlay, one runner for every dungeon's table (BRC, ToT and TJS here; brc-dojo-gate.md sections 2c and 3).
+overlay, one runner for every dungeon's table (BRC, ToT, TJS and the Stonecore here; brc-dojo-gate.md sections 2c
+and 3).
 
 Each seed runs as its own one-run plan, `.dc test plan start <key> total=1 concurrent=1 level=L ilvl=I quality=epic
 seed=S`: dungeon-clear seeds a plan's launch `seedBase + launched`, so seed S alone is the registered plan's run S, comp
@@ -49,7 +50,11 @@ boot, the add-class pool must hold POOL_NEED characters of every class on the dr
 The judge runs once every set is done, from the run's directory alone (`rejudge`): each session's Server.log cut into
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
 of the same build, if that run is sound (the first one a judgment finds is kept; none is not) and S5's xp lines, from a
-clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). state.json keeps the
+clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). A table with
+`s5_runs` gives its judge S5's runs whole, and the ids of its loot last: each had its row in the dojo world's
+item_template before the first boot, or nothing started. Every run has its part of DungeonClear.log (`dc_spans`), or the
+reason why not. A table whose counts for G1 are bound to the files they were taken from (`counted`) neither runs nor is
+judged on other files (PM, 2026-12-31). state.json keeps the
 run's records (written whole or not at all); report.json keeps ids and counts, each fault and failed setup with its
 cause (`failed_setups`: the stage and the reason in dungeon-clear's words), and every other attempt of the build
 (`attempts`), so that a stimulus or a set repeated until it passed is seen. No report is overwritten: the one before it
@@ -79,8 +84,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision, rest, runs, tjs, tott, trace,
-               world)
+from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision, rest, runs, stonecore, tjs, tott,
+               trace, world)
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -124,6 +129,8 @@ MODES = ("read", "proof")  # everything runs, or nothing once a set's clear bar 
 STOPPED = "stopped early"  # a gate over runs that proof kept from starting
 CLEAR_GATES = {"A": "G2", "B": "G3"}
 STARTED = re.compile(r"Test plan started: (\S+) ")
+PLAN_LINE = re.compile(r"TESTPLAN (?:(\S+) launched \S+|END (\S+) )")  # the two lines that bound a run (plan_events)
+ITEMS = "item_template"
 
 
 @dataclass(frozen=True)
@@ -151,15 +158,15 @@ class SetSpec:
 
 @dataclass(frozen=True)
 class Sets:
-    key: str  # dungeon-clear's token and the report's names
+    key: str  # the dojo's name for the dungeon and the report's names; dungeon-clear's too, unless `token` is set
     label: str
     overlay: str  # the rules overlay the layout must name
-    specs: tuple  # SetSpec A (set_82), B (set_80) and S5 (xp), in order; A and B only for a table without xp_lines
+    specs: tuple  # SetSpec A (set_82), B (set_80) and S5, in order; A and B only without xp_lines and s5_runs
     tags: tuple  # the span's (open, close) boundary tags (runs.spans)
     slugs: tuple  # install_cata.py slugs whose --sql-out files the dojo world loaded
     stim_kind: str  # the stimuli report's kind
-    xp_lines: Callable | None  # (S5's cleared runs, cap) -> (lines, why); None: no S5, G10 reads set A's own lines
-    judge: Callable  # (set A, set B, stimuli, boots, ids) -> [Gate]
+    xp_lines: Callable | None  # (S5's cleared runs, cap) -> (lines, why); None: s5_runs, or no S5 (G10 reads set A)
+    judge: Callable  # (set A, set B, stimuli, boots, ids) -> [Gate]; with s5_runs S5 comes after B, and items last
     cleared: Callable  # (run) -> True for a clear, False or None otherwise: G10 reads S5's xp from a clear only
     stim_gates: Callable  # (stimuli) -> [Gate] from their lines alone: a fail counts until there is a new build
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
@@ -171,8 +178,8 @@ class Sets:
     limit: str = ""  # what the sets say nothing about, as their ruling words it: every judgment's report states it
     rest: dict = field(default_factory=lambda: dict(rest.GATE), hash=False)  # the rest settings its runs must have had
     token: str | None = None  # dungeon-clear's name for the dungeon in `.dc test plan start`, when it is not the key
-    s5_runs: bool = False  # S5's runs go to the judge whole, after set B's, and the item ids come last
-    item_ids: tuple = ()  # with s5_runs: its loot, each id with a row in the dojo world's item_template
+    s5_runs: bool = False  # S5's runs go to the judge whole
+    item_ids: tuple = ()  # with s5_runs: the ids of its loot, whose rows item_template must have
     counted: dict | None = field(default=None, hash=False)  # the sha256 of each --sql-out file G1's counts came from
 
     def __post_init__(self):
@@ -180,6 +187,10 @@ class Sets:
         if names != (("A", "B", "S5") if self.xp_lines is not None or self.s5_runs else ("A", "B")):
             raise ValueError(f"{self.key}: sets {', '.join(names) or 'none'}; a table holds A, B and S5 with xp_lines "
                              "or s5_runs, or A and B without")
+        if self.s5_runs and self.xp_lines is not None:
+            raise ValueError(f"{self.key}: S5's runs go to the judge whole or through xp_lines, never both")
+        if self.s5_runs != bool(self.item_ids):
+            raise ValueError(f"{self.key}: a judge gets the ids of its loot's items with s5_runs, and only then")
         seeds = [seed for spec in self.specs for seed in spec.seeds()]
         if twice := sorted({seed for seed in seeds if seeds.count(seed) > 1}):
             raise ValueError(f"{self.key}: seeds {', '.join(map(str, twice))} named twice in one table")
@@ -263,7 +274,24 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            party=_tjs_party, clears=(tjs.CLEARS_86, tjs.CLEARS_85), runless=("G1", "G8", "G9", "G11"),
            limit="set A says nothing about parties with a druid or shaman healer; set B's seed 11 has a druid, and "
                  "only its clear is judged (A24)")
-TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS}
+
+
+def _stonecore_judge(set_84, set_82, clear_83, stimuli, boots, load_ids, items) -> list:
+    """stonecore.judge at G1's pinned counts."""
+    return stonecore.judge(set_84, set_82, clear_83, stimuli, boots, load_ids, stonecore.LOAD_COUNTS, items)
+
+
+# Its seeds were registered on 2026-12-22 and none had been played by 2026-12-31. Once a run has begun they are spent:
+# say so here then (PM, 2026-12-31).
+STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
+                 specs=(SetSpec("A", 84, 245, 1, 10), SetSpec("B", 82, 232, 11, 5), SetSpec("S5", 83, 245, 16, 1)),
+                 tags=(stonecore.OPEN_TAG, stonecore.MECH_TAG), slugs=("stonecore", "stonecore-creatures"),
+                 stim_kind="dojo-sc-stim", xp_lines=None, judge=_stonecore_judge, cleared=stonecore.cleared,
+                 stim_gates=stonecore.stimulus_gates, clears=(stonecore.CLEARS_84, stonecore.CLEARS_82),
+                 runless=("G1", *stonecore.STIM_GATES), token="stonecore", s5_runs=True,
+                 item_ids=tuple(item for loot in stonecore.LOOT.values() for item in loot),
+                 counted=stonecore.LOAD_FILES)
+TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
 PULLTRACE = "dungeon-gate-pulltrace"
@@ -290,6 +318,19 @@ def refusal(layout, table: Sets) -> str | None:
     missing = [s for s in table.slugs + table.layers if not sql_path(layout, s).is_file()]
     if missing:
         return f"no --sql-out file for {', '.join(missing)} under {Path(layout.data) / 'sql'}"
+    return _uncounted(layout, table)
+
+
+def _uncounted(layout, table: Sets) -> str | None:
+    """Why G1's counts are not those of the --sql-out files here (PM, 2026-12-31), None if they are or the table binds
+    none."""
+    if table.counted is None:
+        return None
+    if not table.counted:
+        return (f"nobody has counted the {table.label}'s --sql-out files yet: G1 needs their counts and hashes in its "
+                "judge first")
+    if other := basis.moved(table.counted, ids.fingerprints(itertools.chain(*_paths(layout, table)))):
+        return f"G1's counts for the {table.label} were taken from other files than here: {other}"
     return None
 
 
@@ -330,7 +371,22 @@ def missing_world_rows(layout, checks) -> list[str]:
 
 
 def missing_items(layout, asked) -> list[int]:
-    return []
+    """The asked item ids without a row in the dojo world's item_template (SELECT only, its own schema)."""
+    if any(type(item) is not int or item <= 0 for item in asked):
+        raise ValueError("an item id is a whole number above 0")
+    wanted = ", ".join(map(str, sorted(asked)))
+    rows = mysql.Client(layout, layout.server.root_cnf).query(
+        f"SELECT `entry` FROM `{ITEMS}` WHERE `entry` IN ({wanted})", layout.schemas["world"])
+    return sorted(set(asked) - {int(entry) for entry, in rows})
+
+
+def _all_there(table: Sets, absent: list[int]) -> list[int]:
+    """The ids of the table's loot, or a refusal if any has no row: the core skips the loot of such an item, so no kill
+    would show that it is missing."""
+    if absent:
+        raise LayoutError(f"the dojo world's {ITEMS} lacks items of the {table.label}'s loot: "
+                          + ", ".join(map(str, absent)))
+    return sorted(table.item_ids)
 
 
 def find_record(layout, plan: str) -> dict | None:
@@ -591,7 +647,18 @@ def plan_events(paths, plan: str) -> tuple[str | None, bool]:
 
 
 def dc_spans(path: Path, plans) -> dict[str, tuple[tuple[str, ...] | None, str | None]]:
-    return dict.fromkeys(plans, (None, None))
+    """Each plan's part of a DungeonClear.log, from its launch line through its END line, or None and what is missing. A
+    world that died under a run wrote no END line."""
+    if not path.is_file():
+        return dict.fromkeys(plans, (None, "no DungeonClear.log"))
+    lines, began, found = _lines(path), {}, dict.fromkeys(plans, (None, "no launch line"))
+    for at, line in enumerate(lines):
+        launched, ended = said.groups() if (said := PLAN_LINE.search(line)) else (None, None)
+        if launched in found and launched not in began:
+            began[launched], found[launched] = at, (None, "no END line")
+        elif ended in began and found[ended][0] is None:
+            found[ended] = tuple(lines[began[ended]:at + 1]), None
+    return found
 
 
 def _dc_log(layout) -> tuple[Path, ...]:
@@ -687,7 +754,7 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
             force(client, table, table.variants(spec, seed), label)
     plan = None
     for _ in range(START_TRIES):
-        found = STARTED.match((command(spec.command(table.key, seed)) or "").strip())
+        found = STARTED.match((command(spec.command(table.token or table.key, seed)) or "").strip())
         if found:
             plan = found.group(1)
             break
@@ -1308,7 +1375,9 @@ def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = 
         taken = [(r, gates.Run(record=None, lines=[], crashed=True) if r.get("unsaved") and run.record else run)
                  for r, run in zip(recorded, runs.pair(spans, records))]
         taken += [(r, runs.unrecorded(spans, records)) for r in mine if r["record"] is None]
+        parts = dc_spans(log.with_name("DungeonClear.log"), [r["plan"] for r in mine])
         for r, run in taken:
+            run.dc_lines, run.no_dc_lines = parts[r["plan"]]
             run.manual = r["manual"] and (run.record is not None or run.crashed)
         found += taken
     return found
@@ -1359,7 +1428,7 @@ def _reads(table: Sets, gate: str) -> str | None:
         return None
     if gate == CLEAR_GATES["B"]:
         return "B"
-    return "S5" if gate == "G10" and table.xp_lines is not None else "A"
+    return "S5" if gate == "G10" and (table.s5_runs or table.xp_lines is not None) else "A"
 
 
 def _stopped_gate(table: Sets, state: dict, sets_runs: dict, gate: gates.Gate) -> gates.Gate:
@@ -1390,7 +1459,21 @@ def _with_failing(judged: list, failed: dict[str, dict[str, str]], used: str) ->
     return out + [fail(gate, by) for gate, by in failed.items() if gate not in named]
 
 
+def _items(layout, table: Sets, state: dict) -> frozenset[int]:
+    """The ids of the loot that were in the dojo world's item_template when the run began. If the table's list has grown
+    since, they are asked for again, but only while the rows are still those of the run (PM, 2026-12-31)."""
+    if new := sorted(set(table.item_ids) - set(state.get("items", ()))):
+        absent = missing_items(layout, table.item_ids)
+        now = basis.rows(layout).get(ITEMS)
+        if now is None or now != (state.get("rows") or {}).get(ITEMS):
+            raise LayoutError(f"{ITEMS} has changed since the run began, and nobody asked it then for the "
+                              f"{table.label}'s {', '.join(map(str, new))}")
+        state["items"] = _all_there(table, absent)
+    return frozenset(state["items"])
+
+
 def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
+    whole = [_items(layout, table, state)] if table.s5_runs else []  # may refuse, so before anything is saved
     if table.limit:
         report["limit"] = table.limit
     report["attempts"] = attempts(layout, table, out, state["source"])
@@ -1414,8 +1497,10 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     used = found or dict(stimuli_report=f"none found: {none}", stimuli={})
     stimuli = dict(used["stimuli"])
     report["stimuli_report"] = used["stimuli_report"]
-    if table.xp_lines is not None:
-        s5 = sets_runs[table.specs[2].name]
+    s5 = sets_runs[table.specs[2].name] if len(table.specs) > 2 else []
+    if table.s5_runs:
+        report["xp"] = "S5's runs go to the judge, whose G10 reads them"
+    elif table.xp_lines is not None:
         clears = [r for r in s5 if table.cleared(r) is True]
         if clears:
             stimuli["xp"], report["xp"] = table.xp_lines(clears, state["cap"])
@@ -1423,7 +1508,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
             stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
     else:
         report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
-    judged = table.judge(a, b, stimuli, boots, load_ids)
+    judged = table.judge(a, b, *([s5] if table.s5_runs else []), stimuli, boots, load_ids, *whole)
     if why := report.get("void_error"):  # any run may be void: neither a pass nor a loss
         judged = [gates.Gate(g.name, "no data", why) for g in judged]
     elif state.get("stopped_early"):
@@ -1597,6 +1682,8 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
     paths, layers = _paths(layout, table)
     if ids.fingerprints(paths + layers) != state["sql"]:
         raise LayoutError("the --sql-out files changed since the run; G1 would judge other rows")
+    if why := _uncounted(layout, table):
+        raise LayoutError(why)
     void_error = None
     try:
         if _take_voids(out, state):
@@ -1658,6 +1745,8 @@ def check(layout, table: Sets) -> Checked:
     if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} layers: " + ", ".join(absent)
                           + "; sql-load them first")
+    if table.item_ids:
+        _all_there(table, missing_items(layout, table.item_ids))
     return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout), rows)
 
 
@@ -1810,6 +1899,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap, rows=checked.rows,
                      overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table),
                      quality=gear.QUALITY, settings=dict(table.rest), sessions=[], runs=[], faults=[], inflight=None)
+        if table.item_ids:
+            state["items"] = sorted(table.item_ids)  # each was there (check)
         if partial is not None:
             state["partial"] = partial
         _save(out, state)

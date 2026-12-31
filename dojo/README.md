@@ -2659,16 +2659,16 @@ from the production one: check which step failed before rebasing anything.
 
 ### The dungeon gates' sets
 
-`realm --layout <layout> sets --dungeon brc|tott|tjs` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
+`realm --layout <layout> sets --dungeon brc|sc|tjs|tott` runs a dungeon gate's sets: A (10 clears at level 82, ilvl 245,
 seeds 1-10), B (5 at level 80, ilvl 232, seeds 11-15) and S5 (one at level 81, ilvl 245, seed 16), as brc-dojo-gate.md
 registers them (sections 2c and 3) and Throne of the Tides takes them over, on a stopped realm under the
 `dungeon-gate` overlay with mod-leeroy off. Blackrock Caverns' own A and B run on seeds 17-26 and 27-31 since its third
 round (PM, 2026-12-24): its fixes were built from how parties 1 to 15 died, so those can't judge them. Throne of the
 Tides' set A runs on 17-26 for the same reason: seeds 1 to 3 ran before, and fixes came from those runs. Its B and S5
 never ran and keep their seeds. One runner, `realm/sets.py`, takes a dungeon's table (`sets.BRC`, `sets.TOTT`,
-`sets.TJS`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its layers, its stimuli
-report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5 with xp lines, or A and
-B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
+`sets.TJS`, `sets.STONECORE`): its dungeon-clear token, its sets, its span tags, its `install_cata.py` slugs, its
+layers, its stimuli report's kind, its xp lines, its judge, its clear rule and its forces. A table holds A, B and S5
+with xp lines or `s5_runs`, or A and B without. ToT's spans run from `dojo_tott_open` to `dojo_tott_mech`, its slugs
 are `throne-of-the-tides` and `throne-of-the-tides-creatures`, its stimuli come from a `realm tott-stim` report
 (`dojo-tott-stim`), its judge is `tott.judge` at G1's pinned counts (`tott.LOAD_COUNTS`), and its clear is
 `tott.cleared`: all four bosses done within 3000 s, never a crashed or manual run.
@@ -2713,6 +2713,31 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   ids, and the map layer's rows by themselves (`world_rows`: `map_dbc` 960, and `instance_template` 960 with its
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
+
+The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A (10 runs at level 84, ilvl 245, seeds
+1-10), B (5 at level 82, ilvl 232, seeds 11-15) and S5 (one at level 83, ilvl 245, seed 16). Its spans run from
+`dojo_sc_open` to `dojo_sc_mech`, its slugs are `stonecore` and `stonecore-creatures`, its stimuli come from a
+`realm sc-stim` report (`dojo-sc-stim`), and its clear is `stonecore.cleared`.
+
+- **Its name.** dungeon-clear calls the dungeon `stonecore` (`.dc test plan start stonecore ...`, the table's `token`);
+  everything of the dojo's says `sc`.
+- **S5 goes to the judge whole** (`s5_runs`), a clear or not: `stonecore.judge` takes its runs as a set of their own,
+  and its G10 reads them.
+- **The loot's items.** Before the first boot, each of the 19 ids in `stonecore.LOOT` must have its row in the dojo
+  world's `item_template`, or nothing starts, and the message names the ones without. The core skips the loot of an item
+  it doesn't know, so no kill would show C8 that one is missing. `state.json` keeps the ids (`items`), and every
+  judgment goes by them: no boot runs on other rows than the first (`rows`). If the list in the code has grown since,
+  `--judge` asks for the ids again, but only while `item_template` still has the run's checksum; else it refuses.
+- **G1's counts belong to files.** `stonecore.LOAD_COUNTS` holds the sizes, `stonecore.LOAD_FILES` the sha256 of each
+  `--sql-out` file they were taken from. On other files neither a run nor a `--judge` starts, so rows staged anew can't
+  be judged by old counts. Both are empty until the map's rows are staged and their files made: until then the sets
+  refuse to start and say so. To fill them in, take the hashes from the files in `<data>/sql` and the sizes from
+  `ids.load_ids` over them, both in one commit.
+
+Each run of every table also gets its own part of `DungeonClear.log` (`sets.dc_spans`), from its plan's launch line
+through its END line. The Stonecore's judge names from it an intro hook that fired and was never done (C1, C2 and the
+watch line W). A run without one has none, and W says why: `no launch line`, `no END line` (its world died) or
+`no DungeonClear.log`.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I quality=epic seed=S`.
 Dungeon-clear seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp
