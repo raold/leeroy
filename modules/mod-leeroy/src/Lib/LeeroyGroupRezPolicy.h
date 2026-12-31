@@ -139,7 +139,9 @@ struct GroupRezWay
     bool straight = false; // a straight line that asked no mesh
     bool mesh = false;     // the map has a mesh where it ends
     bool water = false;    // it ends in water, where a straight line is how one swims
-    float down = 0.0f;     // how far below the rezzer it leads
+    float from = 0.0f;     // the rezzer's height
+    float to = 0.0f;       // the height asked for: the body's or the cast spot's
+    float end = 0.0f;      // the height the line ends at: over a gap that is the terrain under the dungeon
 };
 
 // May the rezzer walk it? Where the floor has a gap the mesh has nothing, and the way to a body that sank through it is

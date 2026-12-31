@@ -238,8 +238,9 @@ bool MayWalk(Player* caster, PathGenerator const& path, float x, float y, float 
     way.mesh = MeshTile::IsAt(caster->GetMap(), x, y, z);
     way.water = (liquid.Status & MAP_LIQUID_STATUS_IN_CONTACT)
         && (liquid.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN));
-    float const end = path.GetPath().empty() ? z : std::min(z, path.GetPath().back().z);
-    way.down = caster->GetPositionZ() - end;
+    way.from = caster->GetPositionZ();
+    way.to = z;
+    way.end = path.GetPath().empty() ? z : path.GetPath().back().z;
     return GroupRezMayWalk(way);
 }
 
