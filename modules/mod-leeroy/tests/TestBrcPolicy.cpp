@@ -90,6 +90,40 @@ LEEROY_TEST(BrcPolicy_NobodyInTheBeamMeansTheZealot)
     CHECK(!BeamTarget(zealot, zealot, { { 0.0f, 80.0f } })); // no beam at all
 }
 
+// 2026-12-31: two members were under the floor when the chains took them. The floor was looked for from their own
+// height, so they were set down on the terrain 680 yards below Rom'ogg instead of beside him.
+LEEROY_TEST(BrcPolicy_TheChainsSetAPlayerDownOnRomoggsFloor)
+{
+    Spot const romogg{ 192.0f, 904.0f, 191.4f };
+    Point const place{ 189.0f, 904.0f };
+    auto const lands = [&](float floor, Spot const& at)
+    {
+        Spot const got = ChainLanding(romogg, place, floor);
+        return got.x == at.x && got.y == at.y && got.z == at.z;
+    };
+    CHECK(lands(191.4f, { 189.0f, 904.0f, 191.4f }));
+    CHECK(lands(190.8f, { 189.0f, 904.0f, 190.8f }));  // the step round the middle of his room
+    CHECK(lands(193.0f, { 189.0f, 904.0f, 193.0f }));
+    CHECK(lands(186.4f, romogg));                      // a gap, with another floor 5 yards below
+    CHECK(lands(-489.1f, romogg));                     // the terrain under the dungeon
+    CHECK(lands(-100000.0f, romogg));                  // no ground at all
+    CHECK(lands(195.0f, romogg));                      // something above him
+}
+
+// The script asks for that floor from Rom'ogg's height, never from the player's.
+LEEROY_TEST(BrcPolicy_TheChainsLookForTheFloorFromRomogg)
+{
+    std::ifstream in(LEEROY_SOURCE "/Dungeons/BlackrockCaverns/Romogg.cpp");
+    std::string const text{std::istreambuf_iterator<char>(in), {}};
+    auto const from = text.find("class spell_romogg_chains_of_woe_teleport_dest");
+    CHECK(from != std::string::npos);
+    std::string const landing = text.substr(from, text.find("void Register()", from) - from);
+    CHECK(landing.find("Unit* romogg = GetExplTargetUnit();") != std::string::npos);
+    CHECK(landing.find("romogg->GetPositionZ() + 5.0f") != std::string::npos);
+    CHECK(landing.find("ChainLanding(") != std::string::npos);
+    CHECK(landing.find("player->GetPositionZ()") == std::string::npos);
+}
+
 // Obsidius can't be fought while a warden lives. Living ones are counted, so a wipe or a restart locks nobody out.
 LEEROY_TEST(BrcPolicy_ObsidiusWaitsForHisWardens)
 {
