@@ -1,4 +1,4 @@
-# Throne of the Tides (patches 0094 and 0103)
+# Throne of the Tides (patches 0094, 0103 and 0119)
 
 Throne of the Tides is the second Cataclysm 5-man ported to this server, as map 643.
 mod-leeroy scripts its four encounters (`modules/mod-leeroy/src/Dungeons/ThroneOfTheTides/`);
@@ -11,7 +11,7 @@ the elevator, the interrupter) live in `src/Ai/Dungeon/TOTT/TOTTRules.h` and are
 `tests/TottRules.cpp`. The other tests compile real code from the patched module against fakes:
 `TottPositionMultiplier.cpp` the position multiplier, `TottTargetMultipliers.cpp` the
 forced-target and Absorb Magic multipliers and the school a hit takes, `TottElevator.cpp`
-`TottElevatorFor`, `TottStopsMagic.cpp` `TottStopsMagic`, and `InvalidTargetForced.cpp` and
+`TottElevatorFor`, `TottRest.cpp` and `EndRest.cpp` patch 0119, `TottStopsMagic.cpp` `TottStopsMagic`, and `InvalidTargetForced.cpp` and
 `TottForcedMember.cpp` patch 0103. The `patches` workflow builds and runs them all.
 
 ## Hazards (R1, R3, R5, R7, R12)
@@ -93,6 +93,21 @@ navmesh to the floor under the box's centre (`Map::GetHeight` in the bot's phase
 elevator's own platform; the box's bottom if no floor is found) and, once within 3 yd of the box,
 takes the trigger's own `areatrigger_teleport` row. Without the trigger and its teleport row nothing happens. A
 summon from the leader (`SummonAction`) still runs.
+
+A bot left below goes up before it eats or drinks (patch 0119). Its walk answers false on every tick
+after the first, since the same move is under way, and the engine then came to "drink", which stopped
+the walk and kept the bot from asking any trigger for 10 to 27 s, with the group split over two floors.
+`TottRestMultiplier` holds food and drink meanwhile, and a bot that sat down before its leader went up
+gets up: `Strategy::EndsRest`, asked by `PlayerbotAI::EndRestEarly` for a seated bot whose strategies
+may end a rest (`MayEndRest`). It rests as before in combat, while its leader is dead or on the way
+down (walking at the elevator down within 40 yd of it), and while a living hostile creature it can see
+stands within 25 yd of the straight line to the elevator. A bot left above rests above first, as before.
+The hold ends by itself: a bot that comes no nearer to the elevator, by 2 yd, for 10 s (no path, held
+fast, or an elevator that doesn't take it up) rests where it is. Time in which the way isn't free doesn't
+count. Given up, it stays so until the bot has rested (it hasn't wanted a rest for 10 s) or its leader is
+on its floor again; a leader who paces about above, or a creature that walks by, changes nothing
+(`TottRules::Climb`). All this holds under a real player as leader too, and the chat orders "drink" and
+"eat" aren't obeyed below either while the leader is above. There is no switch for it.
 
 `Map::GetHeight` looks down from the box's centre, so each centre must stand above the floor it
 serves. The rows as first staged did not: 30000's centre was below the platform's walkable top and
