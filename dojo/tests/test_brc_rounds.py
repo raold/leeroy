@@ -577,7 +577,7 @@ class SessionTest(Base):
         told = brc_rounds.text(report)
         self.assertIn("fault 1: Rom'ogg, readings, seed 4; fault 1: Corla, seed 2; a script's error: Beauty, seed 42; "
                       "a script's error: the full run, seed 47", told.splitlines()[0])
-        self.assertIn("\nFaults: Rom'ogg, readings, seed 4: ", told)  # none that has to be repaired before the sets run
+        self.assertIn("\nFaults: Rom'ogg, readings seed 4: ", told)  # none that has to be repaired before the sets run
         self.assertNotIn("before the sets run", told)
 
     # One call, one world
@@ -601,6 +601,19 @@ class SessionTest(Base):
         again = self.play(resume=report["out"], reason="a loose cable")
         self.assertEqual((again["may_start"], again["because"], again["left"]), ("yes", [], []))
         self.assertIn("the world ended or hung once outside a try, see below", brc_rounds.text(again).splitlines()[0])
+
+    def test_a_world_that_the_guard_took_before_a_launch_is_no_such_end(self):
+        """Also where the runner never read the plan, so that the end names none."""
+        for play, state in (("early", "launched"), ("unread", sets.VOID_NOT_NOTED)):
+            with self.subTest(play):
+                self.setUp()
+                self.realm.plays[("brc-corla", 2)] = play
+                self.named_late("tp-2", 2, json.dumps(dict(void=[dict(reason="game", tries=[
+                    dict(plan="tp-2", set="corla", seed=2, state=state)])])))
+                report = self.play(only=("corla",))
+                self.assertEqual([end["reason"] for end in report["world_ended"]], ["held by the guard (game)"])
+                self.assertNotIn("outside a try", brc_rounds.text(report).splitlines()[0])
+                self.doCleanups()
 
     def test_a_world_that_the_guard_took_is_not_booted_again_in_the_same_call(self):
         self.realm.plays[("brc", 1)] = "crash"

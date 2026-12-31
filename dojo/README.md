@@ -3030,14 +3030,16 @@ when a round is over stand in one table (`ROUNDS` in `realm/brc_rounds.py`), so 
 
 The report's first line says whether the sets may start. "Yes" needs every round played, 8 wins at Rom'ogg, three each at
 Corla and Beauty, no early stop, no try that waits for a person, no server that went down or hung under a try, and a full
-run that cleared the dungeon. "No" names everything that is missing (PM, 2026-12-30):
+run that cleared the dungeon as a set counts it, so within 2700 s, though the runner lets it go on for an hour. "No"
+names everything that is missing (PM, 2026-12-30):
 
 - a try that waits for a ruling, in Rom'ogg's readings too;
 - a crash or a hang under a try goes to the PM, also after the try was ruled or its boss has won his round;
 - a full run that is lost or has no usable result goes to the PM, wherever it was lost: Karsh and Obsidius have no round
   of their own, so without a clear nobody has seen them on this build.
 
-A fault 1 or a script's error leaves its try open. Once that is ruled the first line only names it.
+A fault 1 or a script's error leaves its try open. Once that is ruled the first line only names it, as it names a world
+that ended or hung under no try.
 
 - **Open tries.** A try that is disturbed, a harness fault or "to look at" spends its seed and counts neither way. For
   Rom'ogg the count is then open, not lower: there is an answer only when every way the unsettled seeds could end gives
@@ -3065,13 +3067,15 @@ A fault 1 or a script's error leaves its try open. Once that is ruled the first 
   the things that changed, on a resume too; the refusal lists them. The report keeps it beside what differs by the
   fingerprints, the older folder's name and how each of those tries read when the seeds were played again. The first
   line then never says "yes" but "to the PM" (PM, 2026-12-30), or a changed setting would be a way to repeat lost tries.
+  Known: with another binary a resume's own reason passes for this one where it says "worldserver".
   Seeds of a build of other commits are free.
 - **The full run** is played as a set's run is. The sets' own judge reads it, with the boot log of its session, and the
   report says for each bar whether there was something to read, never what the bar says. The counts in those lines are of
   the one run taken as often as a set has runs. A setup that failed, gear that is wrong or that nobody can read, wrong
-  rest settings, a crash or a hang, a missing record, or a record that counts other bosses than the lines is "no usable
-  result", whether the run was won or lost. The run doesn't start again by itself, and no ruling changes it. A script's
-  error in it, or anything else to look at, is named in the first line and doesn't keep the sets from starting.
+  rest settings, a crash or a hang, a missing record, encounter lines that can't be read, or a record that counts other
+  bosses than the lines is "no usable result", whether the run was won or lost. The run doesn't start again by itself,
+  and no ruling changes it. A script's error in it, or anything else to look at, is named in the first line and doesn't
+  keep the sets from starting.
 
 `--only <round>` plays only the rounds named. The answer needs all of them in one folder, so the rest is played by a
 resume there. The folder is `<data>/runs/<stamp>-brc-rounds-<id>` with `rounds-report.txt` and `rounds-report.json`; its
