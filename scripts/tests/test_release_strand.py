@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import tempfile
 import unittest
 
 import release_records as records
 from release_records import CRASHED, ENDED, FULL, HALTED, PROBE, SMALL, SOURCE, sha
+from leeroy_dojo.realm import ra
 
 BUILD, REPORT = SOURCE["revisions"]["source"], "9" * 64
 WHOLE = (PROBE, SMALL, FULL, FULL)
@@ -205,6 +207,12 @@ class PassTest(StrandCase):
                 self.assertRegex(self.rests, "20261220_040000-sota-00000004.*another build.*cccccccc")
         self.assertTrue(self.strand(PROBE, SMALL, FULL, (FULL, dict(source=OTHER))))
 
+    def test_one_record_of_another_build_isn_t_enough_beside_one_that_names_none(self):
+        def nameless(realm):
+            said = dict(kind="dojo-sota-source", source={})
+            (folder(realm, 4) / "source.json").write_text(json.dumps(said), encoding="utf-8")
+        self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, (FULL, dict(source=OTHER)), change=nameless)
+
     def test_a_pass_under_other_settings_is_none_of_the_build_s(self):
         for n, run in enumerate(WHOLE):
             with self.subTest(n=n):
@@ -338,12 +346,39 @@ class PlumbingTest(StrandCase):
                 "worldserver pid 4242 still running 180 s after shutdown", "SotA admission refused: busy",
                 "SotA fixture preparation refused: busy", "SotA fixture preparation failed: x",
                 "SotA fixture preparation timed out", "SotA run token changed", "SotA sa-normal-1 deadline exceeded",
-                "native SotA observation missing or ambiguous", "unsupported SotA observation")),
+                "native SotA observation missing or ambiguous", "unsupported SotA observation",
+                "worldserver PID record changed during shutdown", "timed out",
+                "[WinError 10053] An established connection was aborted by the software in your host machine",
+                "[WinError 10054] An existing connection was forcibly closed by the remote host",
+                "[WinError 10061] No connection could be made because the target machine actively refused it")),
                 dict(error=OFFLINE, shutdown_error="worldserver pid 7 of x runs but RA is closed; stop it by hand"),
+                dict(error=OFFLINE, shutdown_error="words that nobody thought of"),  # it had one to stop
                 dict(error=OFFLINE, stopped=False)):
             with self.subTest(more=more):
                 run = (FULL, dict(dict(played=0, worlds=[], ok=False), **more))
                 self.refused("20261220_040000-sota-0+4: .*output", *WHOLE, run, signed=[plumbing(4, note())])
+
+    def test_an_error_that_nobody_thought_of_can_be_signed_and_is_shown_whole(self):
+        """The list will lack some words one day. Whoever signs reads what the runner wrote (PM, 2026-12-31)."""
+        for error in ("[WinError 5] Access is denied: 'F:\\\\x y\\\\layout.json'", "the clock timed out", "x" * 3000,
+                      "not enough RAM for its world",
+                      "the first line; and\n  a second: 50 %s {} \u00fc"):
+            with self.subTest(error=error[:40]):
+                run, name = (FULL, dict(played=0, worlds=[], ok=False, error=error)), "20261220_040000-sota-00000004"
+                reasons = self.strand(*WHOLE, run)
+                self.assertEqual(len(reasons), 1, reasons)
+                self.assertTrue(reasons[0].startswith(f"strand: no signed line for {name} "), reasons[0][:200])
+                self.assertIn(f"(error: {error}; ", reasons[0])
+                self.assertNotIn("the case that it broke off in", reasons[0])
+                self.goes_on(*WHOLE, run, signed=[plumbing(4, note())])
+                [(line, why)] = self.used.items()
+                self.assertIn(name, line)
+                self.assertIn(f"error: {error}; ", why)
+
+    def test_a_world_that_no_longer_answers_leaves_words_that_are_known(self):
+        with socket.create_server(("127.0.0.1", 0)) as silent, self.assertRaises(OSError) as caught:
+            ra.RaClient(silent.getsockname()[1], "x", "y", timeout=0.2)
+        self.assertRegex(f"error: {caught.exception}", records.part("strand").HAD_A_WORLD)
 
     def test_where_the_realm_has_no_logs_nobody_knows_that_no_world_ran(self):
         run = (FULL, dict(played=0, worlds=[], ok=False, error=OFFLINE,
@@ -364,8 +399,11 @@ class PlumbingTest(StrandCase):
         self.assertIn(f'"{records.part("strand").NO_START}', text)
         for said in (ERROR, " from RA within ", "RA authentication failed", "RA backlog", "did not open RA within",
                      " s after shutdown", "SotA admission refused", "SotA fixture preparation",
-                     "SotA run token changed", "SotA {name} deadline exceeded", "SotA observation", "but RA is closed"):
+                     "SotA run token changed", "SotA {name} deadline exceeded", "SotA observation", "but RA is closed",
+                     "PID record changed during shutdown"):
             self.assertIn(said, text)
+        opens = {path.name for path in realm.glob("*.py") if "socket.create_connection" in path.read_text("utf-8")}
+        self.assertEqual(opens, {"ra.py", "fakemind.py"})  # so Windows' words for a lost connection are a world's
 
 
 class CrashTest(StrandCase):
@@ -464,6 +502,8 @@ class CrashTest(StrandCase):
                 flags, more = run if isinstance(run, tuple) else (run, {})
                 self.refused(f"20261220_000000.*{outputs} outputs of its worlds.*{cases} cases",
                              (flags, dict(more, worlds=[ENDED] * outputs)), *WHOLE, signed=[plumbing(0, note())])
+        self.refused("20261220_000000.*1 outputs of its worlds.*2 cases", broke(worlds=[ENDED]), *WHOLE,
+                     signed=[plumbing(0)], change=lambda realm: (folder(realm, 0) / "sa-normal-2.jsonl").unlink())
 
     def test_a_world_that_never_came_up_is_no_output_of_a_case(self):
         self.refused("20261220_000000.*6 outputs of its worlds.*7 cases", (FULL, dict(worlds=[ENDED] * 6)), *WHOLE,
@@ -487,6 +527,8 @@ class CrashTest(StrandCase):
                 self.refused(r"crash: no signed line for worldserver-20261220_003000.out .*never came up", broke(),
                              *WHOLE, signed=[plumbing(0)], change=change)
                 self.goes_on(broke(), *WHOLE, signed=[plumbing(0), cause], change=change)
+                self.goes_on(broke(worlds=[ENDED] * 2), *WHOLE, signed=[plumbing(0), cause], change=change)
+                self.assertNotIn("has no trace", "\n".join(self.used.values()))  # it never had one to leave
         started = broke(error="worldserver exited during start; see x and y")
         self.refused("20261220_000000.*the output of its world that never came up isn't there", started, *WHOLE,
                      signed=[plumbing(0)])
@@ -562,6 +604,13 @@ class KilledTest(StrandCase):
                 [need] = [need for key, need in self.needs.items() if key[0] == "strand"]
                 self.assertEqual("nobody can judge its cost" in need.why, said, need.why)
 
+    def test_a_source_that_doesn_t_say_what_it_is_refuses(self):
+        def nameless(realm):
+            path = folder(realm, 4) / "source.json"
+            path.write_text(json.dumps(dict(source=SOURCE)), encoding="utf-8")
+        self.refused("20261220_040000-sota-0+4 can't be read: .*doesn't say what it is", *WHOLE, self.killed(),
+                     change=nameless, signed=[self.line(4)])
+
     def test_a_crash_in_it_needs_its_line_too_and_all_four_after_it(self):
         """A power cut ends a world without its last words."""
         run = self.killed(worlds=[ENDED, ENDED, CRASHED])
@@ -612,16 +661,23 @@ class KilledTest(StrandCase):
             files = approvals.Files()
             found = checks.check(files, [self.realm.runs, realm.runs], SOURCE, home, self.finished)
             return "\n".join(found.bad), found.needs
-        there = records.Realm(self.root / "there")
-        there.strand(5, PROBE)
-        run = there.strand(6, FULL, killed=True, played=2, worlds=[ENDED, ENDED, CRASHED])
-        bad, needs = reasons(there, self.realm.logs)
-        self.assertRegex(bad, f"{run.name}: .*all four")
-        self.assertIn("crash", {key[0] for key in needs})
+        for hour in (6, 4):  # after the one with a report, and before it
+            there = records.Realm(self.root / f"there-{hour}")
+            there.strand(5, PROBE)
+            run = there.strand(hour, FULL, killed=True, played=2, worlds=[ENDED, ENDED, CRASHED])
+            with self.subTest(hour=hour):
+                bad, needs = reasons(there, self.realm.logs)
+                self.assertRegex(bad, f"{run.name}: .*all four")
+                self.assertIn("crash", {key[0] for key in needs})
         for home, words in ((self.realm.logs, "0 outputs of its worlds"), (None, "nobody knows its realm")):
             alone = records.Realm(self.root / f"alone-{home is None}")
             run = alone.strand(6, FULL, killed=True, played=2)
             self.assertRegex(reasons(alone, home)[0], f"{run.name}.*{words}")
+        two = records.Realm(self.root / "two")
+        for hour, realm in ((4, two), (5, there)):
+            two.strand(hour, PROBE, preflight=dict(ok=True, layout=str(realm.layout)))
+        run = two.strand(6, FULL, killed=True, played=2)
+        self.assertRegex(reasons(two, self.realm.logs)[0], f"{run.name}.*nobody knows its realm")
 
 
 class SelfTest(StrandCase):
@@ -778,6 +834,7 @@ class KindTest(StrandCase):
                 ("20261220_043000-brc-sets-aaaaaaaa", {"state.json": '{"sessions": []}', "report.json": "nul"}, True),
                 ("20261220_043000-brc-stim-aaaaaaaa", {"wipe.jsonl": '{"kind": "dojo-brc-observation"}\n'}, True),
                 ("Strand, old", {}, False), ("old-sota", {"report.json": "{}"}, False),
+                ("old-sota", {"report.json": '{"kind": 7}'}, False),
                 ("notes", {"report.json": '{"kind": "dojo-sota-acceptance", "for'}, False), ("notes", trace, False),
                 ("notes", {"source.json.tmp": '{"kind": "dojo-sota-source"'}, False)):
             with self.subTest(name=name, files=files):

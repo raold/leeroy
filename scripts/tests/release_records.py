@@ -42,6 +42,7 @@ ENDED = "\n".join(["Server shutdown in 1 second(s).", "Logging out all bots...",
 assert ENDED.endswith(CLOSED)
 HALTED = ENDED.split(HALTING)[0] + HALTING  # it crashed while it unloaded its maps, as on 2026-12-24
 CRASHED = "the last line before a crash"
+ERRORS = ("Table `creature` has a wrong map", "a second one of the core's own", "and a third")  # none names Blackrock
 
 SOURCE = dict(revisions=dict(source="a" * 40, core="1" * 40, playerbots="2" * 40, dungeonclear="3" * 40),
               worldserver_sha256="4" * 64, layout_sha256="5" * 64, configs={})
@@ -217,23 +218,34 @@ SQL = {"blackrock-caverns.sql": _inserts("spell_dbc", "ID", good.IDS.spells)
 def _whole():
     """Whole sets that Blackrock's own judge passes: the state's runs, and each session's lines."""
     ran, lines = [], dict(s1=[], s2=[])
+    for name, seed, run in seeds():
+        session, number = "s1" if name == "A" else "s2", len(ran) + 1
+        lines[session] += in_instance(run, number)
+        ran.append(dict(set=name, seed=seed, session=session, plan=f"tp-{name}-{seed}",
+                        record=dict(run.record, instanceId=number), manual=False, crashed=False))
+    return ran, lines
+
+
+def seeds():
+    """Every set's seeds in their order, each with a run that passes."""
     for spec, played in zip(sets.BRC.specs, ([good.run() for _ in range(10)], good.five(),
                                              [good.run(level=81, extra=good.STIMULI["xp"])])):
-        session = "s1" if spec.name == "A" else "s2"
-        for seed, run in zip(spec.seeds(), played):
-            number = len(ran) + 1
-            of = [line if not line.startswith("dojo_") else re.sub("instance=[0-9]+", f"instance={number}", line)
-                  if "instance=" in line else f"{line} instance={number}" for line in run.lines]
-            order = dict(dojo_brc_pool=0, dojo_brc_mech=2)  # an instance's span is from its pools to its mech line
-            lines[session] += sorted(of, key=lambda line: order.get(line.split()[0], 1))
-            ran.append(dict(set=spec.name, seed=seed, session=session, plan=f"tp-{spec.name}-{seed}",
-                            record=dict(run.record, instanceId=number), manual=False, crashed=False))
-    return ran, lines
+        yield from ((spec.name, seed, run) for seed, run in zip(spec.seeds(), played))
+
+
+def in_instance(run, number):
+    """What this run writes in the instance of this number."""
+    of = [line if not line.startswith("dojo_") else re.sub("instance=[0-9]+", f"instance={number}", line)
+          if "instance=" in line else f"{line} instance={number}" for line in run.lines]
+    order = dict(dojo_brc_pool=0, dojo_brc_mech=2)  # an instance's span is from its pools to its mech line
+    return sorted(of, key=lambda line: order.get(line.split()[0], 1))
 
 
 class JudgedCase(unittest.TestCase):
     """Blackrock's sets, passed on a made-up build of a scratch repository, whose judge is this checkout's own dojo/:
     the script asks the judge's commit and never its own copy."""
+    AFTER = 0  # by how many hours the three readings and the restart test, which follow the sets, come later than usual
+
     @classmethod
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory(prefix="leeroy-judged-")
@@ -275,16 +287,19 @@ class JudgedCase(unittest.TestCase):
         self.preflight = dict(ok=True, layout=str(self.realm.layout), failed=0, checks=[])
         self.report, self.state = self.passed(self.source)
         self.ends, self.approvals, self.guard, self.dungeon = {}, [], WATCHED, "brc"
+        self.errors = ERRORS
         self.waits = {}  # the minutes that a session's world start was held for a game, by folder and number
         for hour, run in enumerate((PROBE, SMALL, FULL, FULL)):
             self.realm.strand(hour, run, source=built)
         self.stim(STIM)
         self.beside_file, self.beside = {}, {}
         for line, (folder, name, said) in BESIDE.items():
+            if line != "rounds":
+                folder = f"{began(folder) + timedelta(hours=self.AFTER):{STAMP}}{folder[15:]}"
             (self.runs / folder).mkdir()
             self.put_beside(line, self.runs / folder / name, self.runs / folder,
                             json.dumps(dict(said, format=1, source=self.source, paused=None)))
-        proof = self.restarted()
+        proof = self.restarted(18 + self.AFTER)
         self.put_beside("restart", proof, proof.parent, proof.read_text(encoding="utf-8"))
         self.whole = dict(self.beside)
 
@@ -372,8 +387,9 @@ class JudgedCase(unittest.TestCase):
             self.realm.world(up, self.ends.get((folder, n), ENDED), minutes=minutes)
             plays[f"s{n}"] = (up + timedelta(minutes=1)).timestamp()
             ran.append(dict(name=f"s{n}", started_at=start.timestamp(), booted=True, closed=True,
+                            boot_server_lines=len(good.BOOT.lines), boot_errors_lines=len(self.errors),
                             native_logs=self.log(run / f"s{n}", self.ends.get((folder, f"s{n}")))))
-            for name, lines in (("Server", good.BOOT.lines), ("Errors", ())):
+            for name, lines in (("Server", good.BOOT.lines), ("Errors", self.errors)):
                 (run / f"s{n}" / f"boot-{name}.log").write_text("".join(f"{line}\n" for line in lines),
                                                                 encoding="utf-8")
         if state is not None:

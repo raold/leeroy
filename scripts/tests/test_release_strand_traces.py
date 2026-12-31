@@ -157,6 +157,58 @@ class TraceTest(T.StrandCase):
                         self.goes_on(*T.WHOLE, run, **said)
                         self.assertIn(f"{name} had begun", "\n".join(self.used.values()))
 
+    def test_a_match_that_is_over_is_judged_as_a_whole(self):
+        """Though the runner never came to its cleanup, or the cleanup failed."""
+        for state in ("done", "cleanup", "cleanup_failed"):
+            def short(realm, state=state):
+                now = dict(seen(realm), state=state, ended=False, winner="", stopped="cap", cleanup=state == "done")
+                now["rounds"] = now["rounds"][:1]
+                (T.folder(realm, 4) / "sa-normal-3.jsonl").write_text(json.dumps(now) + "\n", encoding="utf-8")
+            for kind, run, line in self.broken():
+                with self.subTest(kind, state=state):
+                    self.refused("sa-normal-3: both rounds were not played", *T.WHOLE, run, change=short, signed=[line])
+
+    def test_a_match_that_the_runner_couldn_t_judge_is_said_to_the_signer(self):
+        """What it asks of a led match before it judges the bots is asked of one that broke off, too."""
+        def nobody(now):
+            for played in now["rounds"]:
+                played["led"]["attacking"] = False
+
+        def left_behind(now):
+            for played in now["rounds"]:
+                played["led"].update(human_ashore=False, charge_samples=3)
+
+        def over(change):
+            def of(realm):
+                self.running("sa-led", change, 2)(realm)
+                path = T.folder(realm, 4) / "sa-led.jsonl"
+                now = json.loads(path.read_text(encoding="utf-8"))
+                now.update(state="done", ended=True, winner="alliance", stopped="ended", cleanup=True)
+                path.write_text(json.dumps(now) + "\n", encoding="utf-8")
+            return of
+        for name, change, is_over in (("over, he never attacked", over(nobody), True),
+                                      ("over, left behind", over(left_behind), True),
+                                      ("running, left behind", self.running("sa-led", left_behind, 1), False)):
+            for kind, run, line in self.broken():
+                with self.subTest(kind, name=name):
+                    self.goes_on(*T.WHOLE, run, change=change, signed=[line])
+                    used = "\n".join(self.used.values())
+                    self.assertRegex(used, "finished [^;]*sa-led" if is_over else "sa-led had begun")
+                    self.assertIn("nobody can judge sa-led", used)
+
+    def test_a_round_that_is_over_and_nobody_can_judge_is_said(self):
+        """Also while the match is running. Before its first round is over it has few samples, and that says nothing."""
+        def gap(now):
+            now["max_gap_ms"] = 1500
+        for name, change, over, said in (("gap", gap, 1, True), ("sound", lambda now: None, 1, False),
+                                         ("none over", gap, 0, False)):
+            for kind, run, line in self.broken():
+                with self.subTest(kind, name=name):
+                    self.goes_on(*T.WHOLE, run, change=self.running("sa-normal-3", change, over), signed=[line])
+                    used = "\n".join(self.used.values())
+                    self.assertIn("sa-normal-3 had begun", used)
+                    self.assertEqual("nobody can judge sa-normal-3" in used, said)
+
     def test_the_series_counts_every_round_that_is_over(self):
         """Half of the six: after one of five without the yellow gate no more than two are left."""
         def shut(now):
@@ -187,6 +239,29 @@ class TraceTest(T.StrandCase):
         def fourth(realm):
             (T.folder(realm, 4) / "sa-normal-4.jsonl").write_text("", encoding="utf-8")
         self.goes_on(*T.WHOLE, run, change=fourth, signed=[killed.line(4)])
+        self.assertIn("sa-normal-4 had begun", "\n".join(self.used.values()))
+        small = killed.killed(run=dict(records.SMALL, matches=3), played=3, worlds=[ENDED] * 3,
+                              seen={f"sa-normal-{n}": no_relic for n in (1, 2, 3)})
+        self.goes_on(*T.WHOLE, small, signed=[killed.line(4)])  # it asks none of 7v7 either
+
+    def test_a_loss_that_the_report_and_the_traces_show_is_said_once(self):
+        def no_relic(now):
+            for played in now["rounds"]:
+                played["relic_proof"].update(message=False, criterion=False)
+        said = self.refused("did not pass: series: no relic capture", *T.WHOLE, (FULL, dict(
+            played=4, ok=False, error=HANG, seen={f"sa-normal-{n}": no_relic for n in (1, 2, 3)})))
+        self.assertEqual(said.count("no relic capture"), 1, said)
+
+    def test_the_cost_that_nobody_judged_is_said_once(self):
+        """Its report lacks the last case, whose trace is whole."""
+        def last(realm):
+            now = records._case("ab-normal", 15, "ab", "normal", None)["observation"]
+            (T.folder(realm, 4) / "ab-normal.jsonl").write_text(json.dumps(now) + "\n", encoding="utf-8")
+        self.goes_on(*T.WHOLE, (FULL, dict(played=6, worlds=[ENDED] * 7, ok=False, error=HANG)), change=last,
+                     signed=[T.plumbing(4)])
+        [why] = self.used.values()
+        self.assertIn("finished ab-normal", why)
+        self.assertEqual(why.count("nobody can judge its cost"), 1, why)
 
     def test_a_whole_line_that_can_t_be_read_refuses_wherever_it_stands(self):
         """A killed runner leaves the last one cut, and nothing else."""
@@ -198,6 +273,18 @@ class TraceTest(T.StrandCase):
                         self.refused("20261220_040000-sota-0+4/sa-normal-3.jsonl: its line [12] can't be read whole",
                                      *T.WHOLE, run, change=written(text), signed=[line])
         self.goes_on(*T.WHOLE, run, change=written(good), signed=[line])  # only its newline is missing
+
+    def test_a_last_line_that_lacks_only_its_newline_is_read(self):
+        """What was lost stands in it alone."""
+        def change(realm):
+            third("running", 1, lost=False)(realm)
+            path = T.folder(realm, 4) / "sa-normal-3.jsonl"
+            sound = path.read_text(encoding="utf-8")
+            third("done")(realm)
+            path.write_text(sound + path.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+        for kind, run, line in self.broken():
+            with self.subTest(kind):
+                self.refused(f"sa-normal-3: {QUIET}", *T.WHOLE, run, change=change, signed=[line])
 
     def test_a_trace_that_the_judge_can_t_judge_refuses(self):
         whole = records._case("sa-normal-3", 15, "sa", "normal", None)["observation"]

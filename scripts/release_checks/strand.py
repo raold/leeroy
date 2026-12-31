@@ -25,10 +25,12 @@ NAME = re.compile(r"\d{8}_\d{6}-sota-[0-9a-f]{8}")
 PARTS = dict(negative="sa-negative", switch_off="sa-off", led="sa-led", ab_baseline="ab-normal")
 MATCH = "sa-normal-"
 SERIES = 3  # matches that the runner asks a series of, at least
-# How the runner begins the error of a world that never came up, and what its errors say only if there was a world.
+# How the runner begins the error of a world that never came up, and what its errors say only if there was a world: a
+# connection that is lost or silent has Windows' or Python's words, and only RA has one. It stops only what runs.
 NO_START = "worldserver exited during start"
 HAD_A_WORLD = re.compile(
-    r"\bRA\b|after shutdown|SotA (fixture preparation|admission|run token|observation|\S+ deadline)")
+    r"\bRA\b|(after|during) shutdown|\[WinError 10\d{3}\]|^error: timed out$|^shutdown_error: |"
+    r"SotA (fixture preparation|admission|run token|observation|\S+ deadline)")
 NO_TOTALS = "pmon totals missing"  # the cost that nobody can judge; any other problem with it is a loss
 NO_COST = "nobody can judge its cost"
 AFTER = "all four runs that decide have to begin after it"
@@ -67,7 +69,7 @@ def finished():
         still = set() if over else TO_COME | ({NO_KILL} if len(seen["rounds"]) < 2 else set())
         said["finished" if over else "begun"].append(name)
         said["lost"] += [f"{name}: {problem}" for problem in verdict["behavior_problems"] if problem not in still]
-        said["unjudged"] += [name] * bool(over and verdict["plumbing_problems"])
+        said["unjudged"] += [name] * bool(verdict["plumbing_problems"] and (over or seen["rounds"]))
         if name.startswith("sa-normal-") and seen.get("size") == 15:
             matches.append(dict(observation=seen))
             said["matches"] += over
@@ -247,7 +249,7 @@ def _traces(files: Files, folder: Path, report: dict | None, finished) -> tuple[
     broke += [f"finished {', '.join(more['finished'])}"] * bool(more["finished"])
     broke += [f"nobody can judge {name}" for name in more["unjudged"]] + [f"{name} had begun" for name in more["begun"]]
     broke += [f"the last line of {name} is cut" for name in cut]
-    if report is None and PARTS["ab_baseline"] in more["finished"]:
+    if PARTS["ab_baseline"] in more["finished"]:
         broke.append(NO_COST)  # its runner judges that at the end
     return lost, broke, len(lines)
 
@@ -300,8 +302,8 @@ def _killed(files: Files, kept: Kept, logs: Path, finished) -> Run:
 
 def _before_any_world(files: Files, kept: Kept, logs: Path) -> bool:
     """Whether the runner ended before it had written `source.json`, which it does before its first world."""
-    return (kept.source is None and {path.name for path in kept.folder.iterdir()} <= {"source.json.tmp"}
-            and not worlds.of(files, kept.folder, logs))
+    return {path.name for path in kept.folder.iterdir()} <= {"source.json.tmp"} and not worlds.of(
+        files, kept.folder, logs)
 
 
 def _plumbing(run: Run, proof: Path, _data: bytes) -> str | None:

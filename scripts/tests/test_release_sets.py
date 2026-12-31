@@ -10,8 +10,8 @@ import unittest
 from unittest import mock
 
 import release_records as records
-from release_records import (CLOSED, CRASHED, ENDED, HALTED, HALTING, JudgedCase, LINES, OLDER, SETS, STIM, WATCHED,
-                             began, git, sha)
+from release_records import (CLOSED, CRASHED, ENDED, ERRORS, HALTED, HALTING, JudgedCase, LINES, OLDER, SETS, STIM,
+                             WATCHED, began, git, sha)
 
 FAILS = "dojo_brc_stim name=restart obsidius_attackable=0 engaged=0 forced=0"
 EARLIER, LATER = "20261220_110000-brc-sets-dddddddd", "20261220_200000-brc-sets-eeeeeeee"
@@ -429,9 +429,17 @@ class HeldTest(JudgedCase):
         """The design's point 4 (S13)."""
         self.stim(OLDER)
         self.hold(OLDER, OLDER)
-        self.goes_on()
+        self.assertRegex(self.goes_on(), rf"stimuli {OLDER} \w{{64}} older, held by the guard, passed")
         self.report["attempts"] = []
         self.refused(f"attempts: .*{OLDER}")
+
+    def test_so_is_one_that_left_no_report(self):
+        self.stim(OLDER)
+        (self.runs / OLDER / "report.json").rename(self.runs / OLDER / "progress.json")
+        self.assertRegex(self.goes_on(), f"stimuli {OLDER} none older, without a report")
+        self.hold(OLDER, OLDER)
+        self.report.pop("attempts")
+        self.assertRegex(self.goes_on(), f"stimuli {OLDER} none older, held by the guard, without a report")
 
     def test_held_attempts_in_the_report_need_the_guard_s_file(self):
         self.report["voids"] = [dict(plan="tp-1", set="A", seed=17, void="game")]
@@ -836,7 +844,12 @@ class WorldTest(JudgedCase):
                 self.play(EARLIER, dict(report, ok=False, attempts=[]), dict(state, runs=runs), sessions=1, minutes=10)
                 self.approvals = [
                     lambda: f"set_run {EARLIER} {sha(self.runs / EARLIER / 'report.json')} none its bots never came"]
-                self.goes_on() if on else self.refused(f"{EARLIER}: s1: no output of its world")
+                if on:
+                    self.goes_on()
+                    continue
+                self.refused(rf"crash: no signed line for {EARLIER}/s1 none \({EARLIER}: s1: no output of its world")
+                self.approvals.append(f"crash {EARLIER}/s1 none the start was held for a game")
+                self.goes_on()  # nothing rests on that run, and nobody can bring its world back
 
     def test_sets_without_any_world_refuse(self):
         def none():
@@ -871,7 +884,7 @@ class WorldTest(JudgedCase):
     def test_a_session_that_kept_no_log_refuses_unless_it_never_had_a_world(self):
         at = began(SETS)
         ran = [dict(name=f"s{n}", started_at=(at + timedelta(hours=n - 1, seconds=20)).timestamp(), booted=True,
-                    native_logs={}) for n in (1, 2)]
+                    boot_server_lines=2, boot_errors_lines=3, native_logs={}) for n in (1, 2)]
         self.state["sessions"] = ran
         self.refused("s1/Server.log")
         self.setUp()
@@ -880,6 +893,90 @@ class WorldTest(JudgedCase):
         third = dict(name="s3", started_at=(at + timedelta(hours=3)).timestamp(), booted=False, native_logs={})
         self.state["sessions"] = [*(dict(s, native_logs=logs[n]) for n, s in enumerate(ran, 1)), third]
         self.goes_on()
+
+    def third(self, **more):
+        """These sets with a third session whose runner never wrote down whether its world came up."""
+        run = self.play(SETS, None, self.state)
+        shutil.copytree(run / "s1", run / "s3", ignore=shutil.ignore_patterns("Server.log"))
+        ran = json.loads((run / "state.json").read_text(encoding="utf-8"))["sessions"]
+        at = (began(SETS) + timedelta(hours=3)).timestamp()
+        self.state["sessions"] = [*ran, dict(dict(name="s3", started_at=at, native_logs={}), **more)]
+        self.report["boots"] += "booted" not in more  # as the judge counts them
+
+    def test_a_session_of_which_nobody_knows_that_it_had_a_world_needs_its_line(self):
+        """Its runner was stopped before it wrote that down. What isn't there is no "no" (PM, 2026-12-31)."""
+        line = f"crash {SETS}/s3 none the runner was stopped while the start was held"
+        for of in ({}, dict(booted=None)):
+            for world in (None, "15:01"):
+                with self.subTest(of=of, world=world):
+                    self.setUp()
+                    self.third(**of)
+                    if world:  # one began in its time, and nobody knows whose it was
+                        self.realm.world(world)
+                    self.guard = WATCHED.replace("14:00:00", "20:00:00")
+                    self.refused(f"crash: no signed line for {SETS}/s3 none \\(nobody knows whether s3 .*had a world"
+                                 rf".*write: crash {SETS}/s3 none <.*, at least 3 words>")
+                    self.approvals = [line]
+                    self.goes_on()
+
+    def test_one_that_a_run_was_begun_in_had_a_world(self):
+        run = dict(set="A", seed=1, session="s3", plan="tp-99", record=None, manual=False, crashed=False)
+        for more, of in ((dict(runs=[run]), {}), (dict(voids=[dict(run, void="game")]), {}), (dict(faults=[run]), {}),
+                         (dict(inflight=run), {}), (dict(inflight=run), dict(booted=False))):  # whatever that says
+            with self.subTest(more=[*more], of=of):
+                self.setUp()
+                self.third(**of)
+                self.state.update({name: self.state[name] + said if isinstance(said, list) else said
+                                   for name, said in more.items()})
+                self.refused(f"REFUSED: {SETS}: s3: no output of its world is there")  # and no line signs that
+
+    def test_a_word_on_the_start_that_is_no_yes_or_no_refuses(self):
+        self.third(booted="yes")
+        self.refused("state.json: an entry of it can't be read")
+
+
+class BootTest(JudgedCase):
+    """G1 reads the errors of every boot, and a file that is gone reads like a boot without one (C11)."""
+
+    def boot(self, change, session="s1", name="Errors"):
+        def of():
+            path = self.runs / SETS / session / f"boot-{name}.log"
+            data = path.read_bytes()
+            path.unlink()
+            if (now := change(data)) is None:
+                return
+            path.mkdir() if now == "folder" else path.write_bytes(now)
+        return of
+
+    def test_a_boot_log_that_is_not_as_it_was_kept_refuses(self):
+        for name, how, change in (
+                ("Errors", "gone", lambda data: None), ("Errors", "a folder", lambda data: "folder"),
+                ("Errors", "cut to one line", lambda data: data.split(b"\n")[0] + b"\n"),
+                ("Errors", "empty", lambda data: b""), ("Errors", "its last line cut", lambda data: data[:-3]),
+                ("Errors", "without its last end", lambda data: data.rstrip()),
+                ("Errors", "one line more", lambda data: data + b"x\n"), ("Server", "gone", lambda data: None),
+                ("Server", "one line more", lambda data: data + b"x\n")):
+            for session in ("s1", "s2"):
+                with self.subTest(name=name, how=how, session=session):
+                    self.setUp()
+                    self.refused(f"{SETS}: its {session}/boot-{name}.log", change=self.boot(change, session, name))
+
+    def test_an_error_that_g1_had_failed_on_never_goes_with_its_file(self):
+        self.errors = ("Creature (Entry: 39665) has no model", *ERRORS[1:])
+        self.refused("G1")
+        self.assertRegex(self.refused("s1/boot-Errors.log", change=lambda: [
+            self.boot(lambda data: None, session)() for session in ("s1", "s2")]), "s2/boot-Errors.log")
+
+    def test_a_boot_without_an_error_kept_an_empty_log(self):
+        self.errors = ()
+        self.goes_on()
+        self.refused("s2/boot-Errors.log", change=self.boot(lambda data: None, "s2"))
+
+    def test_a_state_that_counted_no_lines_refuses(self):
+        self.play(SETS, None, self.state)
+        ran = json.loads((self.runs / SETS / "state.json").read_text(encoding="utf-8"))["sessions"]
+        self.state["sessions"] = [{k: v for k, v in session.items() if k != "boot_errors_lines"} for session in ran]
+        self.refused("s1/boot-Errors.log")
 
 
 class GuardTest(JudgedCase):
@@ -1080,8 +1177,35 @@ class OtherRunTest(JudgedCase):
         self.refused(r"crash: no signed line for worldserver-20261220_210100.out")
         self.setUp()
         self.other()
-        self.refused(f"{EARLIER}: s1: no output of its world",
+        self.refused(f"crash: no signed line for {EARLIER}/s1 none .*{EARLIER}: s1: no output of its world",
                      change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
+        self.approvals = [f"crash {EARLIER}/s1 none somebody deleted the output"]
+        self.goes_on()  # its kept log asks for no second line
+
+    def test_a_signed_world_hides_no_other_one_that_is_gone(self):
+        """The first session's output is gone, and so is that of a session that the state doesn't know."""
+        run = self.other(LATER, sessions=3)
+        self.state_of(run, lambda sessions: (sessions.pop(), sessions[0].update(native_logs={})))
+        (run / "s1" / "Server.log").unlink()
+
+        def gone(*hours):
+            return lambda: [(self.realm.logs / f"worldserver-20261220_{hour}0100.out").unlink(missing_ok=True)
+                            for hour in hours]
+        self.approvals = [self.line(LATER, "none"), f"crash {LATER}/s1 none somebody deleted the output"]
+        self.assertNotIn("outputs of its worlds", self.answer(change=gone(20))[1])
+        self.refused(f"{LATER}: 1 outputs of its worlds for 2 sessions", change=gone(20, 22))
+
+    def test_a_run_that_can_t_be_read_is_asked_for_its_sessions_worlds_too(self):
+        """It has no report, or its state names another build."""
+        other = dict(self.source, revisions=dict(self.source["revisions"], source="b" * 40))
+        for more in (dict(report=...), dict(state=dict(source=other))):
+            with self.subTest(more=[*more]):
+                self.setUp()
+                self.other(**more)
+                self.approvals = [self.line(EARLIER, "unread", *["none"] * ("report" in more))]
+                self.goes_on()
+                self.refused(f"crash: no signed line for {EARLIER}/s1 none",
+                             change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
 
     def test_the_next_session_s_world_is_none_of_a_session_without_a_run(self):
         """That one kept no log either, so nothing else would say that its output is gone."""
@@ -1091,7 +1215,7 @@ class OtherRunTest(JudgedCase):
         (run / "s1" / "Server.log").unlink()
         self.approvals = [lambda: f"set_run {EARLIER} {sha(run / 'report.json')} none its bots never came"]
         self.goes_on()
-        self.refused(f"{EARLIER}: s1: no output of its world",
+        self.refused(f"crash: no signed line for {EARLIER}/s1 none .*{EARLIER}: s1: no output of its world",
                      change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
 
     def state_of(self, run, change):
@@ -1152,6 +1276,7 @@ class DamagedTest(JudgedCase):
     rests on, and each of those is damaged."""
     OTHERS = "20261220_080000-brc-stim-dddddddd"
     CUTS = dict(cut=lambda data: data[:len(data) // 2], empty=lambda data: b"")
+    GONE = dict(CUTS, gone=lambda data: None)
     WRONG = dict(CUTS, twice=lambda data: data.replace(b"{", b'{"by": 1, "by": 2, ', 1), null=lambda data: b"null",
                  a_list=lambda data: b"[]")
 
@@ -1191,12 +1316,14 @@ class DamagedTest(JudgedCase):
             tuple(f"worldserver-20261220_0{hour}" for hour in range(4))))
 
     def damaged(self, path, damage):
-        """What the command says with this file damaged, or None if that changes nothing in it."""
+        """What the command says with this file damaged, or gone."""
         kept, times = path.read_bytes(), path.stat()
-        if (data := damage(kept)) == kept:
-            return None
-        path.write_bytes(data)
-        os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+        self.assertNotEqual(data := damage(kept), kept, "this file can't be damaged so, and nothing would be tested")
+        if data is None:
+            path.unlink()
+        else:
+            path.write_bytes(data)
+            os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
         argv = [*self.argv]
         if path == self.runs / SETS / "report.json":
             argv[argv.index("--sha") + 1] = sha(path)
@@ -1238,12 +1365,11 @@ class DamagedTest(JudgedCase):
                               "blackrock-caverns-creatures.sql", "covered.txt", "approvals.txt",
                               "worldserver-20261220_120100.out", "restart.txt", KILLED}, names)
         for path in rests:
-            for how, damage in self.CUTS.items():
+            for how, damage in self.GONE.items():
                 with self.subTest(folder=path.parent.name, name=path.name, how=how):
-                    if (answer := self.damaged(path, damage)) is not None:
-                        # The world that the restart test killed left its output cut, wherever that was.
-                        goes_on = (path.name, how) == (KILLED, "cut")
-                        self.assertEqual(answer[0], 0 if goes_on else 1, answer[1])
+                    code, said = self.damaged(path, damage)
+                    # The world that the restart test killed left its output cut, wherever that was.
+                    self.assertEqual(code, 0 if (path.name, how) == (KILLED, "cut") else 1, said)
 
     def test_a_record_that_only_the_judge_s_own_code_reads_refuses(self):
         """A later judge may read one that nothing here knows of yet."""
