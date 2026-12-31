@@ -602,6 +602,12 @@ def set_run(killed=4, duration=2400, deaths=0, level=84, record=True, manual=Fal
                      crashed=crashed, no_lines=no_lines, dc_lines=dc)
 
 
+def ended(boss):
+    """A run that ended before this boss's kill. Before the first one it has a wipe on him: without any encounter line
+    it would be unread."""
+    return dict(skip=BOSSES[BOSSES.index(boss):], wipes=BOSSES[:1] if boss == BOSSES[0] else ())
+
+
 def set_a(replace=None, **kw):
     """Ten good runs; replace maps a 0-based index to that run's own arguments."""
     runs = [set_run(**kw) for _ in range(10)]
@@ -831,8 +837,8 @@ class MechanicsTest(unittest.TestCase):
                 self.assertIn("run 1", gate.detail)
 
     def test_a_run_without_the_kill_counts_against_its_row(self):
-        self.assertEqual(g7(every_index(dict(skip=("ozruk",)), (0, 1))).verdict, "pass")
-        self.assertEqual(g7(every_index(dict(skip=("ozruk",)), (0, 1, 2))).verdict, "fail")
+        self.assertEqual(g7(every_index(ended("ozruk"), (0, 1))).verdict, "pass")
+        self.assertEqual(g7(every_index(ended("ozruk"), (0, 1, 2))).verdict, "fail")
 
     def test_a_known_fail_beats_an_unread_run(self):
         runs = {**every_index(dict(mech={"ozr_shatter_hits": 2}), (0, 1, 2)), 3: dict(mech=False)}
@@ -1169,7 +1175,7 @@ class SummonsGoneTest(unittest.TestCase):
     def test_a_run_without_the_kill_needs_no_floor(self):
         for boss in self.FLOORS:
             with self.subTest(boss=boss):
-                self.assertEqual(verdict_of("C5", a=set_a(replace={0: dict(skip=(boss,))})), "pass")
+                self.assertEqual(verdict_of("C5", a=set_a(replace={0: ended(boss)})), "pass")
 
 
 class FlatAmountsTest(unittest.TestCase):
@@ -1351,10 +1357,13 @@ class LateFightFloorTest(unittest.TestCase):
             ("C9", "azil", dict(mech={"azil_evades": 1})), ("C10", "azil", dict(mech={"azil_p3_melee_hits": 0})))
 
     def test_nine_kills_that_meet_the_bar_pass(self):
-        """The tenth run's mask says that he was never killed: it has no kill to read, even if it went on past him."""
+        """The tenth run's lines and record say that it ended before his kill. One that went on past him lost his
+        lines, whatever its mask says (PM, 2026-12-30)."""
         for name, boss, _ in self.BARS:
             with self.subTest(name=name, boss=boss):
-                self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), "pass")
+                self.assertEqual(verdict_of(name, a=set_a(replace={4: ended(boss)})), "pass")
+                on = "pass" if boss == BOSSES[-1] else "no data"
+                self.assertEqual(verdict_of(name, a=set_a(replace={4: dict(skip=(boss,))})), on)
 
     def test_eight_kills_read_no_data_and_the_verdict_says_how_many(self):
         for name, boss, _ in self.BARS:
@@ -1650,8 +1659,8 @@ class KillFieldsNaTest(unittest.TestCase):
         self.assertEqual([name for name, _ in stonecore.RUN_FIELDS], list(RUN_FIELDS))
 
     def test_a_run_without_a_boss_s_kill_reads_its_fields_na(self):
-        self.assertEqual(verdict_of("C10", a=set_a(replace={0: dict(skip=("azil",))})), "pass")
-        self.assertEqual(verdict_of("C3", a=set_a(replace={0: dict(skip=("slabhide",))})), "pass")
+        self.assertEqual(verdict_of("C10", a=set_a(replace={0: ended("azil")})), "pass")
+        self.assertEqual(verdict_of("C3", a=set_a(replace={0: ended("slabhide")})), "pass")
 
     def test_na_in_a_killed_boss_s_field_is_malformed_and_named(self):
         for boss, fields in KILL_FIELDS.items():

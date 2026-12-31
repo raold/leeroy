@@ -646,7 +646,8 @@ class MechanicsTest(unittest.TestCase):
 
     def test_a_bar_over_every_kill_needs_nine_of_them(self):
         """Rule E: the run left out is a non-clear, which G2 counts. A breach fails at any count."""
-        ozumat, ghursha, nazjar = never("ozumat"), never("ghursha", "ozumat"), never("nazjar")
+        ozumat, ghursha = never("ozumat"), never("ghursha", "ozumat")
+        nazjar = {**never(*tott.BOSSES), "wipes": ("nazjar",), "flat": ()}
         cases = (("G7", nazjar, {"mech": {"nazjar_shields": 1}}), ("G7", ghursha, {"mech": {"erunak_friendly": 0}}),
                  ("G7", ozumat, {"mech": {"surge_all": 0}}), ("G12", ozumat, {"mech": {"p3_ms": 90001}}),
                  ("C4", ozumat, {"neptulon": 29}), ("C5", ghursha, {"mech": {"charm_after_ms_max": 2001}}))
