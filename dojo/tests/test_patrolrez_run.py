@@ -22,6 +22,11 @@ KEY = "DungeonClear.TestRun.PauseGraceS"
 HOUR = 3600000
 
 
+def built(name):
+    """What a run runs on, as basis.read has it, with `name` for the build's commit and its Python's."""
+    return dict(revisions=dict(source=name), judge=name, rows_sha256="r")
+
+
 class Clock:
     def __init__(self):
         self.now, self.on_sleep = 1_700_000_000.0, lambda: None
@@ -260,7 +265,7 @@ class SessionTest(unittest.TestCase):
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
                                       server=SimpleNamespace(root_cnf="x"), schemas={})
-        self.running, self.stuck, self.source, self.owner = False, False, dict(source="abc"), []
+        self.running, self.stuck, self.source, self.owner = False, False, built("abc"), []
         self.clock, self.realm = Clock(), FakeRealm(self)
         self.clock.on_sleep = self.realm.tick
         for target, name, stub in (
@@ -409,7 +414,7 @@ class RunTest(SessionTest):
             with self.subTest(play):
                 self.realm.sent.clear()
                 begun = self.clock.now
-                self.source = dict(source=play)
+                self.source = built(play)
                 self.realm.plays = {"R1": [play]}
                 self.scenarios(only=("R1",))
                 first = self.realm.sent[:self.realm.sent.index("dojo patrolrez stop")]
@@ -431,14 +436,14 @@ class RunTest(SessionTest):
     def test_dungeon_clear_giving_up_is_a_fail(self):
         for play in ("gaveup", "gone"):
             with self.subTest(play):
-                self.source = dict(source=play)
+                self.source = built(play)
                 self.realm.plays = {"R2": [play]}
                 self.assertEqual(self.cases(self.scenarios(only=("R2",))), [("R2", "fail")])
 
     def test_no_data_runs_again_and_twice_in_a_row_stops(self):
         self.realm.plays = {"R1": ["setup"]}
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "no data"), ("R1", "pass")])
-        self.source = dict(source="other")
+        self.source = built("other")
         self.realm.plays = {"R1": ["setup", "setup"]}
         report = self.scenarios(only=("R1", "R2"))
         self.assertEqual(self.cases(report), [("R1", "no data"), ("R1", "no data")])
@@ -487,7 +492,7 @@ class RunTest(SessionTest):
     def test_an_end_nobody_knows_stops_everything(self):
         for play in ("unknown", "norecord"):
             with self.subTest(play):
-                self.source = dict(source=play)
+                self.source = built(play)
                 self.realm.plays = {"R1": [play]}
                 report = self.scenarios()
                 self.assertEqual(self.cases(report), [("control", "pass"), ("H", "pass"), ("R1", "no data")])
@@ -560,7 +565,7 @@ class ControlTest(SessionTest):
                               ("gone", "no member was killed 15 yd under the room"),
                               ("cut", "no counted dojo_under line of the member killed 15 yd under the room")):
             with self.subTest(play):
-                self.source = dict(source=play)
+                self.source = built(play)
                 self.realm.plays = {"control": [play]}
                 begun = self.clock.now
                 report = self.scenarios(only=("control",))
@@ -621,7 +626,7 @@ class CrashTest(SessionTest):
     def test_a_world_that_goes_down_by_itself_stops_everything(self):
         for play in ("crash", "after", "diestop"):
             with self.subTest(play):
-                self.source = dict(source=play)
+                self.source = built(play)
                 self.realm.plays = {"R1": [play]}
                 worlds = len(self.realm.grace)
                 report = self.scenarios(go_on="the last one is read")
@@ -666,7 +671,7 @@ class CrashTest(SessionTest):
             return real(text)
         with patch.object(self.realm, "start", start):
             self.assertEqual(self.cases(self.stops_for_a_person("at R2", "forcibly closed")), [("R1", "pass")])
-            self.source, self.running = dict(source="def"), False
+            self.source, self.running = built("def"), False
             self.guard(after=0, text="{")
             report = self.scenarios(only=("R1",), go_on="read")
         self.assertIn("guard-void.json", report.get("void_error", "none"))
@@ -723,7 +728,7 @@ class CrashTest(SessionTest):
         report = self.scenarios(only=("R1",))
         self.assertIn(sets.HUNG, report.get("error", ""))
         self.assertEqual(self.cases(report), [("R1", "pass")])
-        self.stuck, self.running, self.source = False, False, dict(source="def")  # by a person's hand
+        self.stuck, self.running, self.source = False, False, built("def")  # by a person's hand
         self.goes_on_only_with_a_reason(sets.HUNG)
         self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
 
@@ -775,7 +780,7 @@ class CrashTest(SessionTest):
     def test_a_held_attempt_never_counts_whatever_it_showed(self):
         for case in ("R1", "control"):
             with self.subTest(case):
-                self.source, held = dict(source=case), []
+                self.source, held = built(case), []
 
                 def poll():
                     self.realm.tick()
@@ -911,7 +916,7 @@ class EarlierTest(SessionTest):
     def test_another_build_starts_anew(self):
         self.realm.plays = {"R1": ["fail"]}
         self.scenarios(only=("R1",))
-        self.source = dict(source="def")
+        self.source = built("def")
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
 
     def on(self, **other):
@@ -984,11 +989,11 @@ class EarlierTest(SessionTest):
         """Review minor 6: nothing runs again before the crash is read."""
         self.realm.plays = {"R1": ["crash"]}
         self.scenarios(only=("R1",))
-        self.source = dict(source="def")
+        self.source = built("def")
         with self.assertRaisesRegex(LayoutError, "the world ended by itself.*--go-on"):
             self.scenarios(only=("R1",))
         self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
-        self.source = dict(source="ghi")  # and once it is read, it is
+        self.source = built("ghi")  # and once it is read, it is
         self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
 
     def test_two_without_data_in_a_row_count_over_the_sessions(self):
