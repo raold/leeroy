@@ -61,8 +61,8 @@ class FakeRealm:
     fail (a contact before the raise), setup (the case can't be set up), gaveup (the party wipes), gone (it leaves
     and dungeon-clear ends the run), unknown (an end nobody knows), crash (the world goes down under the run),
     diestop (it goes down at the runner's stop), after (it goes down once the record is written), norecord, nofail (a
-    fail without a record), noend (a fail whose plan never writes its END), refused
-    (the command's answer), text (it answers something else) and launch (the plan ends without a run). A world's first
+    fail without a record), noend (a fail whose plan never writes its END), regroup (the party starts again at the
+    entrance, a pass of R1 to R3 without a raise), refused (the command's answer), text (it answers something else) and launch (the plan ends without a run). A world's first
     plan is the read-back: `plays["read-back"]` says launch, norecord, after or diestop of it. `lost` start
     commands get no answer, although they are carried out; `deaf` ones, by their number, are not even that. A case
     takes two polls; a run that ends by itself writes its record a poll later, and its last line and the plan's END
@@ -201,12 +201,16 @@ class FakeRealm:
         if play == "setup":
             return [lines_of.step("failed", 9000, "boss_pulled", case=case)], [], [], None
         if case == "R4":
-            made, dc = lines_of.RegroupTest().case(), [lines_of.regrouped(39500), lines_of.contact(200000)]
+            made = lines_of.RegroupTest().case()
+            dc = lines_of.joins([lines_of.regrouped(39500), lines_of.contact(200000)])
             once = [dict(t=100, entry=39665, name="Rom'ogg Bonecrusher")]
         elif case == "H":
             made, dc = lines_of.Case("H", dead=lines_of.SHAMAN), [lines_of.dc(1000, HELD)]
         else:
             made, dc = lines_of.Case(case), []
+        if play == "regroup":
+            made = lines_of.Case(case, more=lambda player, s: dict(at=lines_of.ENTRANCE) if s >= 60 else {})
+            dc, once = [lines_of.regrouped(59500)], [dict(t=60, entry=39665, name="Rom'ogg Bonecrusher")]
         if play in ("fail", "nofail", "noend"):
             dc = [*dc, lines_of.contact(5000)]
         if ended:
@@ -389,6 +393,40 @@ class RunTest(SessionTest):
         self.assertEqual(([case for case, _ in self.cases(report)], report["ok"]),
                          (["control", "H", "R2", "R3", "R4"], True))
         self.assertTrue(patrolrez_run.text(report).startswith("Patrol scenarios: passed"))
+
+    def test_one_of_the_three_has_to_end_by_a_raise_from_outside(self):
+        """PM, 2026-12-31: three regroups show nothing of dungeon-clear 0047, so the PM decides."""
+        three = ("R1", "R2", "R3")
+        self.realm.plays = {case: ["regroup"] for case in three}
+        report = self.scenarios()
+        self.assertEqual({v["verdict"] for v in report["cases"].values()}, {"pass"}, report)
+        self.assertEqual((report["not_run"], report["ok"], report.get("raised")), ([], False, []))
+        said = patrolrez_run.text(report)
+        self.assertTrue(said.startswith("Patrol scenarios: NOT passed"), said)
+        self.assertIn("  no raise from outside in R1, R2 and R3, so nothing is known of dungeon-clear 0047", said)
+
+    def test_a_raise_of_an_earlier_session_counts(self):
+        self.scenarios(only=("R1",))
+        self.realm.plays = {case: ["regroup"] for case in ("R2", "R3")}
+        report = self.scenarios()
+        self.assertEqual((report["ok"], report.get("raised")), (True, ["R1"]), report)
+        self.assertIn("  a raise from outside in R1", patrolrez_run.text(report))
+
+    def test_only_a_pass_counts_as_a_raise(self):
+        """A world that went down behind a good raise leaves no data."""
+        case = lines_of.Case()
+        got = lines_of.judge("R1", case.lines, (), lines_of.record(), world_gone=True)
+        self.assertEqual((got.verdict, got.crashed, got.raised), ("no data", True, True))
+        for verdict, wanted in ((got.verdict, []), ("fail", []), ("pass", ["R1"])):
+            self.assertEqual(patrolrez_run._raised([dict(case="R1", verdict=verdict, raised=got.raised)]), wanted)
+
+    def test_a_raise_on_other_rows_does_not_count(self):
+        """As its pass doesn't."""
+        self.scenarios(only=("R1",))
+        self.source = built("abc") | dict(rows_sha256="another")
+        self.realm.plays = {case: ["regroup"] for case in ("R1", "R2", "R3")}
+        report = self.scenarios()
+        self.assertEqual((report["ok"], report.get("raised")), (False, []), report)
 
     def test_the_report_says_whether_a_used_self_res_was_ever_written(self):
         """Review I-6: "never used inside" is a zero."""
@@ -1365,7 +1403,7 @@ class EarlierTest(SessionTest):
             for step in way:
                 state = state[step]
             if value is KeyError:
-                del state[last]
+                state.pop(last, None)
             else:
                 state[last] = value
         # runs: the read-back, the control, R1
@@ -1382,6 +1420,7 @@ class EarlierTest(SessionTest):
                 ("verdict", ("runs", 2, "result", "verdict"), (None, "failed", ["fail"], KeyError)),
                 ("broke", ("runs", 2, "result", "broke"), (None, [3], KeyError)),
                 ("ask", ("runs", 2, "result", "ask"), (None, KeyError)),
+                ("raised", ("runs", 2, "result", "raised"), (None, 1, KeyError)),
                 ("crashed", ("runs", 2, "result", "crashed"), (None, "no", KeyError)),
                 ("detail", ("runs", 2, "result", "detail"), (None, "", KeyError)),
                 ("fault", ("runs", 2, "fault"), (None, "blue", [], ["blue"], ["", True], ["blue", 1], [None, True])),
@@ -1481,7 +1520,7 @@ class CliTest(unittest.TestCase):
         args = parser.parse_args(["realm", "--layout", "L", "patrolrez", "--only", "R4", "--go-on", "read"])
         for ok, code in ((True, 0), (False, 1)):
             report = dict(out="o", source={}, go_on="read", attempts=[], earlier=[], cases={}, not_run=[],
-                          self_res_used=0, read_backs=[], paused=None, ok=ok)
+                          raised=[], self_res_used=0, read_backs=[], paused=None, ok=ok)
             with patch.object(cli, "load", return_value="layout"), \
                     patch.object(patrolrez_run, "run", return_value=report) as run, \
                     contextlib.redirect_stdout(io.StringIO()) as printed:

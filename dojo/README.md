@@ -1991,7 +1991,8 @@ step.
   what differs. A case without data runs again; twice in a row stops the session, over every session of the build since
   the last `--go-on`. A run in the wrong gear, at other settings or with another run's record is no data that a person
   looks at first. The report says "passed" only once the control and all five cases have passed on the build, and names
-  those that have not run.
+  those that have not run. At least one of `R1` to `R3` must have passed by a raise from outside: three regroups show
+  nothing of dungeon-clear 0047, and the report says so.
 - An attempt that ended before the command had judged it (Ctrl+C, an RA error, no END line, a killed runner) is read from
   its session's logs: a contact they show broken is a fail for good, and nothing in them is a pass. Where one of the two
   logs is missing, or a line that matters was cut short, a person looks at it first, and the refusal names it.
@@ -2013,8 +2014,15 @@ step.
   reader gives a run whose record names another limit than 60 no data (`runs.pair`), and in `realm diag` a try whose
   record doesn't say 60 is a harness fault.
 - `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. The first contact with
-  Rom'ogg after the blow must be the tank's own pull and no pet's, with all five alive and after all of them stood
-  outside his disc. Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
+  Rom'ogg after the blow must come after all five stood alive outside his disc. For 30 s after that it must be the tank's
+  own pull and no pet's, with all five alive: whoever else he meets then is still on a walk that the raise left behind.
+  Later anybody may begin it, a pet too, if all five are alive and nobody is more than 36 yd from the tank, in three
+  dimensions. He walks his round and goes for whoever is next: in 21 tries of 2026-12-31 the tank made the first contact
+  6 times, and nobody on the floor stood more than 29.1 yd from the tank. Such a contact goes to a person if the party
+  was resting or looting (`round-join from=rest`, `from=loot`) or no line says what it did. `R4`'s pull after the wait
+  goes by the same rule. The verdict lists every contact: which member, when, how far from the tank, and whether it was
+  the raised one or the raiser.
+- Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
   ours undoes it; of an attempt the machine's guard held, only what broke before the hold began counts. A run that ended
   before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the
   list doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the
