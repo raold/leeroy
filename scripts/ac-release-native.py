@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """What refuses the release of a judged dungeon: its sets' report (`check_report`), Strand of the Ancients' own test
-(`check_strand`) and patch numbers below an installed one (`check_numbers`). It only reads, and names every reason.
+(`check_strand`) and the patches it ran with (`check_series`), and patch numbers below an installed one
+(`check_numbers`). It only reads, and names every reason.
 
 What the machine's guard held and what the stimuli's lines say is asked of the judge's own commit, taken out of the
 repository into a folder of its own: never of this checkout's copy, which may be older or newer."""
@@ -209,6 +210,13 @@ def check_report(repo, run, digest: str, strand, approvals, build: str) -> dict[
     repo, run = Path(repo), Path(run)
     if (found := _sha(run / "report.json")) != digest:
         raise Refused([f"report.json has the sha256 {found}, not {digest}"])
+    try:
+        return _checked(repo, run, Path(strand), Path(approvals), build)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise Refused([f"report.json: an entry of it can't be read ({type(error).__name__}: {error})"]) from error
+
+
+def _checked(repo: Path, run: Path, strand: Path, approvals: Path, build: str) -> dict[str, str]:
     report = json.loads((run / "report.json").read_text(encoding="utf-8"))
     kind = KIND.fullmatch(str(report.get("kind")))
     bad = _plain(report)
@@ -222,14 +230,14 @@ def check_report(repo, run, digest: str, strand, approvals, build: str) -> dict[
             bad += _runs(report, run, _ask_judge(repo, judge, run, kind[1]))
         except Refused as error:
             bad += error.reasons
-    wrong, needs, ran = check_strand(Path(strand))
+    wrong, needs, ran = check_strand(strand)
     bad += wrong
     if ran:
         wrong, patches = check_series(repo, ran, build)
         bad += wrong
         needs |= patches
     needs |= _report_needs(report) | {("finding", name): Need(what, required=False) for name, what in FINDINGS.items()}
-    used, wrong = _signed(needs, Path(approvals))
+    used, wrong = _signed(needs, approvals)
     if bad + wrong:
         raise Refused(bad + wrong)
     return used
