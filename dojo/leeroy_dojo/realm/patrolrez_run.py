@@ -15,12 +15,15 @@ What a case comes to, over every folder of this build. A build is its commits, a
     no data      it runs again; twice in a row goes to a person
     held         an attempt the machine's guard names (`sets.voids`), whenever it was named: a fail for what had broken
                  before the hold began, else no data that counts for nothing; VOIDS_PER_SEED of them go to a person
+    cut off      an attempt that ended before its runner judged it is read from its session's logs (`_unjudged`): a fail
+                 for what they show broken, else no data; where a log is missing or a line unread, for a person
 Both counts run over every session of this build, back to the last `--go-on`. The gate is passed once every one of CASES
 is; the report names those that did not run.
 A run in the wrong gear, at other settings or with another run's record is no data that a person looks at first.
 A world that ended by itself or hung (`sets.Sessions`), or a run's end nobody knows, stops everything at once. Only the
 guard excuses an end, and only while the attempt had no record yet. After any stop for a person, and after a runner that
-died, the next start needs `--go-on` with the reason, which its report prints; after a world's end, on any build.
+died, the next start on this build needs `--go-on` with the reason, which its report prints; one given for another build
+clears nothing here. After a world's end, or beside a folder without a state.json, a start on any build needs it once.
 
 DungeonClear.TestRun.PauseGraceS is 300 in these worlds alone, since waiting for Rom'ogg's place can take longer than the
 60 s after which a paused test run gives up. Each world gets it through its own environment (`world.start`); the realm's
@@ -109,49 +112,135 @@ def _since(void: dict) -> int | None:
         return None
 
 
-def _attempts(out: Path, state: dict) -> list[dict]:
+def _unjudged(layout, out: Path, run: dict, launched: bool) -> patrolrez.Result:
+    """An attempt that ended before its runner had judged it (Ctrl+C, an RA error, no END line, a killed runner), read
+    from its session's logs: a contact they show broken is a fail, and nothing in them is a pass. The control and the
+    read-back prove nothing without their end."""
+    case, cut = run["set"], "cut off before its " + ("result" if launched else "run")
+    if not run.get("run") or case in (CONTROL, READ_BACK):
+        return patrolrez.Result(case, "no data", cut)
+    logs = []
+    for name in ("Server.log", "DungeonClear.log"):
+        try:
+            logs.append(sets._lines(out / run["session"] / name))
+        except OSError:
+            logs.append([])
+        if not logs[-1]:
+            return patrolrez.Result(case, "no data", f"{cut}, and nobody knows what it showed: its "
+                                    f"{run['session']}/{name} is missing, empty or can't be read", ask=True)
+    return patrolrez.judge(case, *logs, sets.find_record(layout, run["plan"]), run=run["run"], cut=cut)
+
+
+def _attempts(layout, out: Path, state: dict) -> list[dict]:
     """A folder's attempts as they count now: the guard may name one after it was judged."""
     held, found = sets.voids(out), []
     for run in [*state["runs"], *filter(None, [state["inflight"]])]:
-        cut = "cut off before its " + ("result" if run in state["runs"] else "run")
-        result = run.get("result") or asdict(patrolrez.Result(run["set"], "no data", cut))
+        judged = "result" in run
+        result = run["result"] if judged else asdict(_unjudged(layout, out, run, run is not state["inflight"]))
         void = held.get(run["plan"])
         if void:
             got = patrolrez.Result(run["set"], result["verdict"], result["detail"],
-                                   broke=tuple(map(tuple, result.get("broke", ()))))
+                                   broke=tuple(map(tuple, result["broke"])))
             result = asdict(patrolrez.held(got, f"the guard held it: {void['void']}", _since(void)))
         found.append(dict(case=run["set"], plan=run["plan"], run=run.get("run"), session=run["session"],
                           verdict=result["verdict"], detail=result["detail"], ask=result["ask"],
-                          crashed=result["crashed"], held=bool(void)))
+                          crashed=result["crashed"], held=bool(void), unread=result["ask"] and not judged))
     return found
 
 
+def _unread(attempts) -> list[str]:
+    """What a person looks at first of the attempts whose runner never got to say so."""
+    return [_look(a["case"], a["detail"]) for a in attempts if a["unread"]]
+
+
+def _look(case: str, detail: str) -> str:
+    return f"{case}: a person looks at it first: {detail}"
+
+
+def _state_of(folder: Path) -> dict:
+    """An earlier folder's state. A field that is null, unknown or not there could read as another build, or as if
+    nothing had happened, so it stops the start by its name."""
+    unknown = "so nobody knows what ran before on this build"
+    try:
+        state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise LayoutError(f"{folder.name} can't be read ({type(error).__name__}), {unknown}") from error
+
+    def told(ok, field):
+        if not ok:
+            raise LayoutError(f"{folder.name}: {field} in its state.json is missing or not what this runner writes, "
+                              + unknown)
+
+    def text(value, none=False):
+        return none and value is None or isinstance(value, str) and bool(value.strip())
+
+    def listed(value):
+        return isinstance(value, list) and all(isinstance(v, dict) for v in value)
+    # `...` stands for a field that isn't there
+    told(isinstance(state, dict) and state.get("kind") == KIND, "kind")
+    revisions = state["source"].get("revisions") if isinstance(state.get("source"), dict) else None
+    told(isinstance(revisions, dict) and revisions and all(map(text, revisions.values())), "source")
+    for field in ("stopped", "go_on"):
+        told(text(state.get(field, ...), none=True), field)
+    told(listed(state.get("sessions")) and all(text(s.get("name")) and type(s.get("started_at")) in (int, float)
+                                               for s in state["sessions"]), "sessions")
+    told(listed(state.get("runs")), "runs")
+    told(state.get("inflight", ...) is None or listed([state.get("inflight")]), "inflight")
+    cut = [("inflight", state["inflight"])] if state["inflight"] is not None else []
+    for where, run in [*((f"runs[{n}]", run) for n, run in enumerate(state["runs"])), *cut]:
+        told(run.get("set") in (*CASES, READ_BACK), f"{where}.set")
+        told(text(run.get("plan")), f"{where}.plan")
+        told(run.get("session") in [s["name"] for s in state["sessions"]], f"{where}.session")
+        told(where == "inflight" or text(run.get("run", ...), none=True), f"{where}.run")
+        if "result" in run:
+            result = run["result"]
+            told(isinstance(result, dict) and result.get("verdict") in ("pass", "fail", "no data"),
+                 f"{where}.result.verdict")
+            told(text(result.get("detail")), f"{where}.result.detail")
+            told(all(type(result.get(field)) is bool for field in ("ask", "crashed")), f"{where}.result.ask")
+            told(isinstance(result.get("broke"), list) and all(
+                isinstance(b, list) and len(b) == 2 and type(b[0]) is int and text(b[1]) for b in result["broke"]),
+                f"{where}.result.broke")
+    told(listed(ends := state.get("world_ended", [])) and all(
+        all(text(end.get(field)) for field in ("when", "at", "log", "session")) and text(end.get("plan", ...), none=True)
+        and ("reason" not in end or text(end["reason"])) for end in ends), "world_ended")
+    return state
+
+
 def _earlier(layout, source) -> tuple[list[dict], str | None]:
-    """Every folder of this build, oldest first, and what a new session waits for a person's word on: the last one of
-    this build that stopped, or the last one of any whose world ended by itself or hung. One that can't be read may hide
-    a failed case."""
-    found, waits = [], None
+    """Every folder of this build, oldest first, and what a new session waits for a person's word on. A world that ended
+    by itself or hung, and a folder that doesn't say what ran in it, wait on any build, and any later `--go-on` has read
+    them. A stop of this build's own, and an attempt that nobody could read, wait for a `--go-on` of this build."""
+    found, ended, own = [], None, None
     for folder in sorted((Path(layout.data) / "runs").glob(f"*-{NAME}-*")):
+        if not folder.is_dir():
+            continue
+        if not (folder / "state.json").exists():
+            holds = ", ".join(sorted(path.name for path in folder.iterdir())) or "nothing"
+            ended = f"{folder.name} has no state.json, so nobody knows what ran in it; it holds {holds}"
+            continue
+        state = _state_of(folder)
         try:
-            state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
-            if state["kind"] != KIND:
-                continue
+            if state["sessions"] and "native_logs" not in state["sessions"][-1]:  # before the next world writes over them
+                sets._recover_logs(layout, folder, state)
+                sets._save(folder, state)
             mine, end = sets._same_build(state["source"], source), sets._unexplained(folder, state)
             if state["go_on"]:
-                waits = None
+                ended, own = None, None if mine else own
             if end is not None:
-                waits = f"{folder.name}: {sets._ended_text(end)}"
-            elif mine and state["stopped"]:
-                waits = f"{folder.name}: {state['stopped']}"
+                ended = f"{folder.name}: {sets._ended_text(end)}"
             if mine:
+                attempts, differs = _attempts(layout, folder, state), sets._differs(state["source"], source)
+                stopped = state["stopped"] or ""
+                if stops := [*filter(None, [stopped]), *(why for why in _unread(attempts) if why not in stopped)]:
+                    own = f"{folder.name}: {'; '.join(stops)}"
                 found.append(dict(folder=folder.name, stopped=state["stopped"], go_on=state["go_on"],
-                                  same=state["source"] == source, differs=sets._differs(state["source"], source),
-                                  ends=[_end_text(end) for end in state.get("world_ended", [])],
-                                  attempts=_attempts(folder, state)))
+                                  same=not differs, differs=differs,
+                                  ends=[_end_text(end) for end in state.get("world_ended", [])], attempts=attempts))
         except (OSError, ValueError, KeyError, TypeError, sets.VoidsUnread) as error:
             raise LayoutError(f"{folder.name} can't be read ({type(error).__name__}), so nobody knows what ran before "
                               "on this build") from error
-    return found, waits
+    return found, ". ".join(filter(None, (ended, own))) or None
 
 
 def _end_text(end: dict) -> str:
@@ -354,7 +443,7 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
         got = patrolrez.Result(case, "no data", ours[0]) if ours else patrolrez.crashed(got) if gone else got
     else:
         got = patrolrez.judge(case, _log(layout, "Server.log"), _log(layout, "DungeonClear.log"), record,
-                              world_gone=gone, ours=ours and ours[0], since=ours and ours[1])
+                              run=entry["run"], world_gone=gone, ours=ours and ours[0], since=ours and ours[1])
     if "refused" in note:
         got = replace(got, detail=f"{note['refused']}; {got.detail}")
     entry["result"] = asdict(got)
@@ -365,7 +454,7 @@ def _attempt(layout, out: Path, state: dict, sessions, case: str, log) -> None:
     if ended:
         raise ended
     if got.ask:
-        raise ForAPerson(f"{case}: a person looks at it first: {got.detail}")
+        raise ForAPerson(_look(case, got.detail))
     if gone:  # held, and its session is closed
         return
     sessions.attempt = False
@@ -380,7 +469,7 @@ def _cases(layout, out: Path, state: dict, sessions, cases, earlier: list[dict],
     while True:
         if sessions.live is not None and not world.running(layout):
             sessions.gone("after {}")
-        attempts = _attempts(out, state)
+        attempts = _attempts(layout, out, state)
         settled = {case for case, v in _verdicts(earlier + attempts).items() if v["verdict"] != "no data"}
         if (case := next((c for c in cases if c not in settled), None)) is None:
             return None
@@ -454,10 +543,11 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
     finally:
         _end(sessions, report)
         sets.say_hung(state, report)
-        state["stopped"] = stopped
-        sets._save(out, state)
         try:
-            attempts = _attempts(out, state)
+            attempts = _attempts(layout, out, state)
+            if unread := _unread(attempts):  # one that was cut off, so nobody has stopped for it yet
+                stopped = "; ".join(filter(None, [stopped, *unread]))
+                report["error"] = "; ".join(filter(None, [report.get("error"), *unread]))
             report["read_backs"] = [a for a in attempts if a["case"] == READ_BACK]
             report["attempts"] = [a for a in attempts if a["case"] != READ_BACK]
             report["cases"] = _verdicts(before + report["attempts"])
@@ -465,6 +555,8 @@ def run(layout, only=None, go_on: str | None = None, log=print) -> dict:
             report["self_res_used"] = _used(layout, [*(folder["folder"] for folder in earlier), out.name])
         except sets.VoidsUnread as error:
             report["void_error"] = str(error)
+        state["stopped"] = stopped
+        sets._save(out, state)
         report["ok"] = (not any(key in report for key in ERRORS)
                         and all(report["cases"].get(case, {}).get("verdict") == "pass" for case in CASES))
         (out / "patrolrez-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

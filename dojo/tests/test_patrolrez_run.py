@@ -335,9 +335,10 @@ class SessionTest(unittest.TestCase):
         return said() if callable(said) else said
 
     def keep_logs(self, layout, out, started_at):
-        for name in ("Server.log", "DungeonClear.log"):
+        kept = [name for name in ("Server.log", "DungeonClear.log") if (self.logs / name).is_file()]
+        for name in kept:
             (Path(out) / name).write_bytes((self.logs / name).read_bytes())
-        return {"Server.log": "sha", "DungeonClear.log": "sha"}
+        return dict.fromkeys(kept, "sha")
 
     @contextlib.contextmanager
     def ra(self, layout):
@@ -1102,6 +1103,7 @@ class CutOffTest(SessionTest):
                     except LayoutError as error:
                         refusal = str(error)
                     self.assertRegex(refusal, rf"{Path(report['out']).name}.*s1/{re.escape(name)}.*--go-on")
+                    self.assertEqual(refusal.count("a person looks at it first"), 1)
                     self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="the disk was full")), [("R1", "pass")])
 
     def test_a_session_that_kept_no_logs_says_so_itself(self):
@@ -1110,8 +1112,12 @@ class CutOffTest(SessionTest):
         with patch.object(sets.offline, "retain_runtime_logs", side_effect=lost):
             report = self.cut_off("fail", "RA")
         self.assertRegex(report.get("error", "no error"), "s1/DungeonClear.log|s1/Server.log")
-        self.assertRegex(self.root and json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))[
-            "stopped"] or "nothing", "s1/")
+        with self.assertRaisesRegex(LayoutError, "R1: a person looks at it first.*s1/.*--go-on") as refused:
+            self.scenarios(only=("R1",))
+        self.assertEqual(str(refused.exception).count("a person looks at it first"), 1)
+        # Its world's own logs were still there for the next start.
+        again = self.scenarios(only=("R1",), go_on="there is room again")
+        self.assertEqual((self.cases(again), again["cases"]["R1"]["verdict"]), ([], "fail"))
 
     def test_of_a_killed_runner_s_held_attempt_what_broke_before_the_hold_counts(self):
         """The guard ends the runner before it shuts the world down."""

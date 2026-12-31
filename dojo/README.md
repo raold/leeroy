@@ -1982,16 +1982,26 @@ step.
   the last `--go-on`. A run in the wrong gear, at other settings or with another run's record is no data that a person
   looks at first. The report says "passed" only once the control and all five cases have passed on the build, and names
   those that have not run.
+- An attempt that ended before the command had judged it (Ctrl+C, an RA error, no END line, a killed runner) is read from
+  its session's logs: a contact they show broken is a fail for good, and nothing in them is a pass. Where one of the two
+  logs is missing, or a line that matters was cut short, a person looks at it first, and the refusal names it.
 - A world that ended by itself or hung stops everything, by the sets' own rule and code: the end is kept in `state.json`
   before the guard's file is read, and only a hold of an attempt that had no record yet excuses it. After that, on any
   build, and after a run's end nobody knows, the next start needs `--go-on "<reason>"`. The report names each end with its
-  place and time.
-- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So the command writes
-  `DungeonClear.TestRun.PauseGraceS = 300` into the realm's file and puts 60 back whatever happens. Once every case it was
-  asked for is settled, passed or not, it reads the value back from one more run in a new world; a session that stopped or
-  paused before that reads nothing back. `realm sets`, `realm diag` and the command itself refuse to start on any other
-  value than 60 and on a file that names the key twice, the shared reader gives a run whose record names another one no
-  data (`runs.pair`), and in `realm diag` a try whose record doesn't say 60 is a harness fault.
+  place and time. A reason given on one build doesn't clear what another build stopped for. A folder without a
+  `state.json` is named with what it holds and needs a reason once; one whose `state.json` is torn, or has a field that is
+  null or unknown, stops every start.
+- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So these worlds get
+  `DungeonClear.TestRun.PauseGraceS = 300` through their environment (`AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S`), which
+  the core asks before its files. The realm's file says 60 at every moment: the preflight and `realm sets`, `realm diag`
+  and this command refuse any other value and a file that names the key twice. `world.start` takes such settings by name
+  from a fixed list (`FROM_ENV`, so far this one) and strips every other `AC_*` as before. It writes them to
+  `worldserver.settings.json` beside the PID record, `realm world-status` prints them, and every command that needs a
+  stopped realm, or would join a running one, names them as it refuses.
+- Nothing but a run's record says which limit a world works with. So each new world plays one short run first (the
+  read-back), and no case begins in it before that record says 300; each case's own record must say it too. The shared
+  reader gives a run whose record names another limit than 60 no data (`runs.pair`), and in `realm diag` a try whose
+  record doesn't say 60 is a harness fault.
 - `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. The first contact with
   Rom'ogg after the blow must be the tank's own pull and no pet's, with all five alive and after all of them stood
   outside his disc. Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
@@ -1999,7 +2009,8 @@ step.
   before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the
   list doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the
   guard's own record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read
-  why.
+  why. Without a record the log names the party, and the blow's line says which member died. A holy priest in Spirit of
+  Redemption (`spirit=1`) is not alive.
 - A run whose blow fell holds `dojo_killat` lines, so no dungeon's judge reads it. One that failed before it, and the run
   that reads the limit back, hold none; a set reads its own folder alone.
 
