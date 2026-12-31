@@ -8,6 +8,7 @@
 #define MOD_DOJO_BRC_STIM_H
 
 #include "DojoBrc.h"
+#include "DojoFixtureDeath.h"
 
 #include <nlohmann/json.hpp>
 
@@ -150,6 +151,26 @@ std::string_view PullFailure(Kind kind, bool wiped, bool engaged);
 // completed reset: gone at his evade, back at his post with OnAppear's second over (`settled`) and in no fight, or it
 // would read the first fight still going (obsidius_not_back).
 std::string_view ReturnFailure(bool gone, bool settled, bool inFight);
+// S1 and S2: the waits before Obsidius is read. He frees himself ObsidiusFreesMs after he appears (his OnAppear), by
+// his own clock, and that one moves only in the full passes of his dungeon map, every third world tick
+// (DojoTottStim.h), each with all the time since the pass before. AppearMs runs from the look that finds him at his
+// post again after the wipe (Lucky's way home takes no less), SettleMs at the staging spot. Time alone is no pass when
+// the world stalls, and SettleTicks counted from the phase's start wouldn't do either, since a stall in the last of
+// them reaches him a pass later. Counted from the tick SettleMs is over, that one too, they hold a pass that has seen
+// all of SettleMs.
+inline constexpr uint32_t ObsidiusFreesMs = 1000;
+inline constexpr uint32_t SettleMs = 3000;
+inline constexpr uint32_t AppearMs = 2000;
+inline constexpr uint32_t SettleTicks = 3;
+class StagedWait
+{
+public:
+    // Asked once each world tick of the phase, `ms` after it began; true once he may be read.
+    bool Over(uint64_t ms);
+
+private:
+    uint32_t _ticks = 0;  // since SettleMs is over
+};
 // S4: Lucky after the wipe, read once he is home or the wait ran out: out of his fight and done evading, or the second
 // pull would count the first fight still going (lucky_not_home).
 std::string_view HomeFailure(bool inFight, bool evading);
@@ -160,6 +181,35 @@ std::string_view PuppyPullFailure(uint32_t pull, bool answered);
 // fails; only a fault of the stimulus itself ends without a line. A wipe's and the puppy's test begins once the first
 // pull was wiped (tested), a restart's as the fixture is back in the instance.
 bool FailureWritesLine(Kind kind, bool tested, std::string_view failure);
+// That beginning: S1's wipe, S2's restart, S4's first pull. `pulls` are the ones the caller counts, made or answered.
+bool TestBegun(Kind kind, bool wiped, uint32_t pulls);
+// ...and once a gate's fail was seen (PM, 2026-12-30), each later ending writes the failing line, a timeout, an abort
+// and a fault of the setup too, or the fail would read as no data. For C8 that is Beauty in, from the first pull on,
+// for G8 Obsidius read as locked after the wipe or the restart.
+bool EndingWritesLine(Kind kind, bool tested, bool beautyIn, bool locked, std::string_view failure);
+// S2 with no staging spot left: wardens who are back take the spots away, and that is the very fail it looks for. Only
+// they and his own death are asked. He frees himself a second after he appears, and this reads him in the tick that
+// loads him, so whether he is immune says nothing yet, wherever the fixture stands.
+bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive);
+// S1, S2 and S4: the fixture dead before his pull was read (DojoFixtureDeath.h), by whose kill. Only the killer counts,
+// never who summoned it: Obsidius summons his shadows and Beauty her puppies, and nothing brings either to their
+// fights. A warden's kill is no fight of Obsidius' either, since he is locked while one of them lives.
+inline constexpr uint32_t BeautyEntry = 39700;
+enum class DeathReads : uint8_t
+{
+    Nothing,     // the stimulus's own fault: fixture_died, no line
+    Fought,      // Obsidius killed him: engaged, and before the wipe, the wipe
+    Locked,      // a warden is back, and Obsidius can't be attacked: not engaged
+    Answered,    // Lucky killed him: that pull was answered
+    BeautyCame   // she killed him, or is or was in: fixture_died beside the failing line
+};
+// `tested` as for FailureWritesLine, but S4's begins with the first pull itself: before it, a fight at the pull spot is
+// a spot badly chosen. `attackable` is Obsidius' reading at the death: while he can be attacked, a warden's kill tells
+// nothing. `beautyIn`: she is or was in since the first pull, which comes before the question whose kill it was.
+DeathReads ReadDeath(Kind kind, bool tested, bool attackable, bool beautyIn, Dungeon::FixtureDeath const& death);
+// Whether he can be attacked, for ReadDeath: as he is now, and by this round's reading once there is one. A warden may
+// be back since that reading, and either of the two says that he is locked.
+bool AttackableAtDeath(bool read, bool reading, bool now);
 // S3: the kill's tick, read just before the kill, shared with Throne of the Tides (DojoDungeon.h).
 using Dungeon::KillFailure;
 using Dungeon::KillMoment;

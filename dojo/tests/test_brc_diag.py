@@ -54,6 +54,7 @@ ROMOGG = ("dojo_brc_romogg instance=77 pull=2 result=wipe ms=41057 clock=cfh hel
           "danger_yd=13")
 BEAUTY = ("dojo_brc_beauty instance=77 pull=1 splash_hits=2 roar_fears=2 roar_fears_t=1 charge_t=0 charge_h=1 "
           "charge_d=2 breath_tank_raw=5100 pups_at_engage=3 pups_joined=2 pup_deaths_ms=12000,18500 runty_hit=1")
+ROAR = "dojo_brc_roar instance=77 pull=1 ms=36012 tank=1 heal=0"
 OBSIDIUS = ("dojo_brc_obsidius instance=77 pull=1 twitchy_t=1 twitchy_h=0 twitchy_d=4 veil_max_t=4 veil_max_h=0 "
             "veil_max_d=2 shadow_melee=4 shadows_engage=h,- shadows_t1=d,- shadows_t2=none")
 KARSH = "dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 reheat_stacks=3,5 cleave_nontank=0"
@@ -158,7 +159,7 @@ def without(lines, *tags):
 def record(plan="tp-1", instance=77, seed=1, **fields):
     return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, gearQuality=4,
                    compSeed=seed, bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
-                   failReason="party wiped on him",
+                   failReason="party wiped on him", stallAtEnd="",
                    statusTimeline=[dict(t=1, state="moving"), dict(t=9, state="resting", detail="Waiting.")]),
             **fields}
 
@@ -313,7 +314,7 @@ class RulesTest(unittest.TestCase):
         later = dataclasses.make_dataclass("Try", [("odd", str, None)], bases=(Try,))
         values = {field.name: ["x"] if field.default is dataclasses.MISSING else True if field.default is False else "x"
                   for field in dataclasses.fields(later)
-                  if field.name not in ("seed", "pull", "named", "doubt", "ruling", "shown")}
+                  if field.name not in ("seed", "pull", "named", "doubt", "spoiled", "ruling", "shown")}
         self.assertLessEqual({*FINDINGS, "cut", "entrance_stage", "odd"}, set(values))
         with patch.object(brc_diag, "Try", later):
             for pull in ("kill", "lost"):
@@ -950,6 +951,7 @@ class ReadTest(unittest.TestCase):
                 ("no end line", read("karsh", kill[:-1])),
                 ("no end line", read("karsh", without(kill, "dojo_brc_state", "dojo_brc_end"), record())),
                 ("no end line", read("karsh", [made(KARSH)], record())),
+                ("no end line", read("beauty", [ROAR], record())),
                 ("record tells of a fight with him", read("karsh", [], blamed)),
                 ("record tells of a fight with him", read("karsh", [])),  # it counts a kill
                 ("an unreadable line", read("karsh", stage=[STAGE + " from=x"])),
@@ -1611,10 +1613,28 @@ class FollowTest(unittest.TestCase):
                     self.assertEqual((verdict, [check for check, ok in checks.items() if ok is False]),
                                      ("not passed", [answer]) if answer else ("no data", []))
 
+    def test_a_line_glued_to_another_tells_of_his_pull(self):
+        for boss, line in (("corla", "dojo_brc_end instance=77 pull=1 boss=corla result=wipe ms=40000"),
+                           ("corla", "dojo_brc_beam instance=77 pull=1 member=12 post=1"),
+                           ("romogg", "dojo_brc_skull_hit instance=77 pull=1 cast=1")):
+            for other in ("x hp=9", "dojo_brc_flat spell=76478 amount="):
+                with self.subTest(line=line, other=other):
+                    self.assertEqual(brc_diag._of_his_pulls([other + line, "dojo_brc_end boss=karsh"], boss),
+                                     [other + line])
+
+    def test_an_end_line_glued_to_another_leaves_corla_s_pull_without_a_result(self):
+        for number, pull in (("pull=2 ", 2), ("", None)):
+            with self.subTest(pull=pull):
+                line = f"x hp=9dojo_brc_end instance=77 {number}boss=corla result=wipe ms=40000"
+                self.assertEqual([(f["pull"], f["result"], f["ms"]) for f in brc_diag.beams([line])["fights"]],
+                                 [(1, None, None), (pull, None, None)])
+
     def test_a_result_that_is_none_is_a_no_also_in_a_line_that_cannot_be_read(self):
         for line in (made(TELEPORTED, ms="x"), LATE + " ms=1", DIED.replace(" past=0", "")):
             with self.subTest(line=line):
                 self.assertEqual(self.follow(WALKING, line), ("not passed", dict(walked=False, path=True, opened=True)))
+        self.assertEqual(self.follow(WALKING, PASS, "x hp=9" + TELEPORTED),
+                         ("not passed", dict(walked=False, path=True, opened=True)))
         self.assertEqual(self.follow(WALKING, made(PASS, ms="x"))[1]["walked"], None)
         found = brc_diag.read_follow(entry("follow", record(), follow="done"), [STAGE, PASS, TELEPORTED], [], [], "")
         self.assertRegex(found["checks"]["walked"]["detail"], "^teleported at 5.0 s")
@@ -2881,6 +2901,25 @@ class SessionTest(unittest.TestCase):
         self.realm.plays, self.realm.refuse = {}, {("brc-karsh", 4): 1}
         report = self.diag(resume=out, only=("karsh",), reason="second")
         self.assertEqual((report.get("error"), [s for _, s in self.ran()]), (None, [1, 2, 2, 3, 4, 4, 5]))
+
+    def test_a_crash_before_the_launch_counts_also_for_a_runner_killed_right_after(self):
+        self.realm.plays = {("brc-karsh", 2): "early"}
+        kept = {}
+
+        def sleep(seconds, after=self.clock.sleep):
+            after(seconds)
+            if not self.running and seconds == sets.GUARD_WAIT_S:
+                [out] = (self.root / "data/runs").iterdir()
+                kept[out] = (out / "state.json").read_bytes()
+                raise Killed
+        with patch.object(self.clock, "sleep", sleep), self.assertRaises(Killed):
+            self.diag(only=("karsh",))
+        [(out, state)] = kept.items()
+        (out / "state.json").write_bytes(state)  # a real kill leaves no time to write more
+        self.realm.plays, self.realm.refuse = {}, {("brc-karsh", 2): 1}
+        report = self.diag(resume=out, only=("karsh",), reason="read its log")
+        self.assertIn("2 plans in a row never launched", report.get("error") or "")
+        self.assertEqual([s for _, s in self.ran()], [1, 2, 2])
 
     def test_a_crash_before_the_launch_is_the_second_plan_in_a_row(self):
         self.realm.plays, self.realm.refuse = {("brc-karsh", 2): "early"}, {("brc-karsh", 2): 1}

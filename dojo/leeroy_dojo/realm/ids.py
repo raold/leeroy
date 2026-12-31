@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import struct
 from pathlib import Path
 
 from .gates import LoadIds
@@ -30,6 +31,19 @@ SCRIPTS = {("creature_template", "ScriptName"), ("instance_template", "script"),
            ("spell_script_names", "ScriptName"), ("areatrigger_scripts", "ScriptName"),
            ("gameobject_template", "ScriptName"), ("item_template", "ScriptName")}
 ID_TABLES = frozenset(table for table, _ in NUMBERS) | frozenset(table for table, _ in SCRIPTS)
+# What the core hurts a unit with under the spell's own id, so that an observer sees it. Not environmental damage (7):
+# on a player it names no spell.
+DAMAGE_EFFECTS = frozenset((2, 9, 17, 31, 58, 62, 121))  # school, health leech, power burn, the four of weapons
+DAMAGE_AURAS = frozenset((3, 43, 53, 89, 162))  # periodic, on a proc, leech, periodic by percent, power burn
+# The effects that apply their aura, by the core's SpellEffectInfo::IsAura: a plain one, a persistent area's, and the
+# area auras of a party, a raid, a pet, friends, enemies and an owner. Under any other the aura's column is a leftover.
+AURA_EFFECTS = frozenset((6, 27, 35, 65, 119, 128, 129, 143))
+SPELL_COLUMNS = {name.lower(): name for i in (1, 2, 3) for name in ("ID", f"Effect_{i}", f"EffectAura_{i}")}
+# The original game's Spell.dbc: a header, 234 fields of 4 bytes a spell, then the strings. The fields read here are its
+# SpellEntry's Id, Effect[3] and EffectApplyAuraName[3] (the core's DBCStructure.h).
+SPELL_DBC = "Spell.dbc"
+DBC_HEADER, DBC_FIELDS = struct.Struct("<4s4I"), 234
+DBC_COLUMNS = {f"Effect_{i}": 70 + i for i in (1, 2, 3)} | {f"EffectAura_{i}": 94 + i for i in (1, 2, 3)}
 INSERT = re.compile(r"INSERT INTO `(\w+)` \(((?:`\w+`(?:, )?)+)\) VALUES \((.*)\);")
 TABLE = re.compile(r"INSERT INTO `(\w+)`")
 VALUE = re.compile(r"'(?:[^'\\]|\\.|'')*'|NULL|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
@@ -39,6 +53,7 @@ STATEMENT = re.compile(r"\bUPDATE\b", re.I)
 SCRIPT_WORD = re.compile(r"\b(?:" + "|".join(sorted({name for pair in SCRIPTS for name in pair})) + r")\b", re.I)
 QUALIFIED = re.compile(r"\bUPDATE\s+`?\w+`?\s*\.", re.I)
 UPDATE = re.compile(r"UPDATE `(\w+)` SET (.+?) WHERE [^;]+;")
+SPELL_UPDATE = re.compile(r"UPDATE `spell_dbc` SET (.+) WHERE `ID` = (\d+);")
 ASSIGN = re.compile(r"`(\w+)` = (" + VALUE.pattern + ")")
 
 
@@ -143,6 +158,85 @@ def count_rows(path: Path, table: str, where) -> int:
     missing = object()
     return sum(all(row.get(column, missing) == value for column, value in where.items())
                for _, row in rows(path, tables={table}))
+
+
+def _spell_updates(path: Path):
+    """(spell, {column: value}) for every UPDATE of spell_dbc in the file. One that does not set plain values on one
+    spell refuses the file, and so does one that names a column read here in another case, which MySQL takes for the
+    same. They are applied after the file's rows, so any other statement on spell_dbc after one refuses it too."""
+    updated = False
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if line.lstrip().startswith(("--", "#")) or "spell_dbc" not in line.lower():
+            continue
+        bare = TOKEN.sub(lambda m: m.group(1) or " 0 ", line)
+        if "spell_dbc" not in bare.lower():
+            continue
+        if not STATEMENT.search(bare):
+            if updated:
+                raise SqlOutError(f"{Path(path).name} line {number}: a spell_dbc statement after an UPDATE of it")
+            continue
+        updated = True
+        m = SPELL_UPDATE.fullmatch(line)
+        assigned = _assignments(m.group(1)) if m else None
+        if assigned is None or any(SPELL_COLUMNS.get(column.lower(), column) != column for column, _ in assigned):
+            raise SqlOutError(f"{Path(path).name} line {number}: not an UPDATE of one spell_dbc row this reader knows")
+        yield int(m.group(2)), {column: _values(value)[0] for column, value in assigned}
+
+
+def _original_spells(path, spells) -> dict[int, dict[str, int]]:
+    """{spell: its effects and auras} in a Spell.dbc, for those of `spells` it holds."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as error:
+        raise SqlOutError(f"{SPELL_DBC}: cannot read it ({type(error).__name__})") from None
+    size, start = 4 * DBC_FIELDS, DBC_HEADER.size
+    magic, count, *shape, strings = DBC_HEADER.unpack_from(data) if len(data) >= start else (b"", 0, 0, 0, 0)
+    if magic != b"WDBC" or shape != [DBC_FIELDS, size] or len(data) != start + count * size + strings:
+        raise SqlOutError(f"{SPELL_DBC}: not a whole 3.3.5a {SPELL_DBC}")
+    out = {}
+    for at in range(start, start + count * size, size):
+        number, = struct.unpack_from("<I", data, at)
+        if number in spells:
+            out[number] = {c: struct.unpack_from("<I", data, at + 4 * n)[0] for c, n in DBC_COLUMNS.items()}
+    return out
+
+
+def _does_damage(row) -> bool:
+    return any(row.get(f"Effect_{i}") in DAMAGE_EFFECTS
+               or row.get(f"Effect_{i}") in AURA_EFFECTS and row.get(f"EffectAura_{i}") in DAMAGE_AURAS
+               for i in (1, 2, 3))
+
+
+def hit_spells(paths, layers, spells, original) -> tuple[dict[int, str], dict[int, str]]:
+    """The layer each of `spells` was read from, by its file's name, and why each that nobody can be hit by is so. The
+    files and then the spell layers, each with its UPDATEs, lie over the world's own Spell.dbc, `original`, as the core
+    lays them: a column a row leaves out, or sets to NULL, keeps the original's value. One that only triggers the spell
+    that hurts does no damage: nobody is ever hit by it."""
+    first = _original_spells(original, spells)
+    held, layer, why = dict(first), dict.fromkeys(first, SPELL_DBC), {}
+    for path, only in [(Path(p), None) for p in paths] + [(Path(p), {"spell_dbc"}) for p in layers]:
+        for table, row in rows(path, only):
+            if table != "spell_dbc":
+                continue
+            if any(SPELL_COLUMNS.get(column.lower(), column) != column for column in row):
+                raise SqlOutError(f"{path.name}: a spell_dbc row names a column in another case")
+            if (spell := row.get("ID")) in spells:
+                held[spell] = first.get(spell, {}) | {c: v for c, v in row.items() if v is not None}
+                layer[spell] = path.name
+        for spell, changed in _spell_updates(path):
+            if spell not in spells:
+                continue
+            if layer.get(spell, SPELL_DBC) == SPELL_DBC:
+                why[spell] = f"is updated in {path.name} without a row of its own"
+                continue
+            held[spell] |= {c: first.get(spell, {}).get(c) if v is None else v for c, v in changed.items()}
+            layer[spell] = path.name
+    for spell in sorted(set(spells) - set(why)):
+        if spell not in held:
+            why[spell] = f"is neither in its --sql-out files nor in {SPELL_DBC}"
+        elif not _does_damage(held[spell]):
+            why[spell] = f"does no damage ({layer[spell]})"
+    return layer, dict(sorted(why.items()))
 
 
 def _read(paths, tables=None, layers=()) -> tuple[dict[tuple[str, str], frozenset[int]], frozenset[str]]:
