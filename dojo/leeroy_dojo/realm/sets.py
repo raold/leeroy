@@ -1343,9 +1343,9 @@ def _ran(state: dict) -> bool:
 def _begun(layout, table: Sets, state: dict) -> bool:
     """Whether the sets of this build are under way, these or those of another folder: gate rule F lets no stimulus run
     after that, so a refusal would leave them no way out (PM, 2026-12-31). Another folder's --seeds run is none, since
-    it releases nothing, nor is one that can't be read."""
+    it releases nothing, nor is one on another `source`, which has stimuli of its own, or one that can't be read."""
     def other(its):
-        return dict(ran=its["kind"] == f"dojo-{table.key}-sets" and _same_build(its["source"], state["source"])
+        return dict(ran=its["kind"] == f"dojo-{table.key}-sets" and its["source"] == state["source"]
                     and its.get("partial") is None and _ran(its))
 
     return _ran(state) or any(_said(folder, "state.json", other).get("ran")

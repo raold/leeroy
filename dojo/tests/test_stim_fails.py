@@ -528,8 +528,9 @@ class StimFailsTest(Fixture):
                     short = self.put(10, "short", pulls={stimulus: lines[:i] + lines[i + 1:]})
                     boss = re.search(r"boss=(\w+)", line)
                     why = f"{boss[1]}'s pull has no end line" if boss else "its instance's log was not read"
-                    self.starts_nothing(rf"{short} .* {gate[stimulus]} \(([^)]*; )?{stimulus}: {why}(; [^)]*)?\); all "
-                                        "stimuli run again before the Test sets start$")
+                    self.starts_nothing(rf"{short} lacks lines that the judge needs: {gate[stimulus]} "
+                                        rf"\(([^)]*; )?{stimulus}: {why}(; [^)]*)?\); all stimuli run again before the "
+                                        "Test sets start$")
                     self.put(11, "again")
                     self.assertTrue(self.run_sets()["ok"])
 
@@ -616,9 +617,10 @@ class StimFailsTest(Fixture):
                 self.assertEqual(self.verdicts(report)["G8"][0], "pass")
 
     def test_other_sets_of_the_build_that_have_begun_lift_it_and_partial_ones_do_not(self):
-        """Partial sets release nothing, so the stimuli may still run after them."""
-        def another():
-            self.source = built(commit="c9")
+        """Partial sets release nothing, so the stimuli may still run after them. Sets under another configuration or
+        binary have stimuli of their own, so those of this one may run too."""
+        def another(source):
+            mine, self.source = self.source, source
             self.run_sets()
             self.source = mine
 
@@ -631,13 +633,15 @@ class StimFailsTest(Fixture):
             self.run_sets()
         for how, before, starts in (("whole", self.run_sets, True),
                                     ("partial", lambda: self.run_sets(seeds={"A": 1}), False),
-                                    ("another build's", another, False), ("not to be read", unread, False),
-                                    ("none begun", waiting, False)):
+                                    ("another build's", lambda: another(built(commit="c9")), False),
+                                    ("another configuration's", lambda: another(built("other")), False),
+                                    ("another binary's", lambda: another(built(binary="b2")), False),
+                                    ("not to be read", unread, False), ("none begun", waiting, False)):
             with self.subTest(how):
                 self.setUp()
-                mine = self.source
+                self.source = built()
                 before()
-                self.put(11, "short", pulls=self.LACKS_AN_END)
+                self.put(11, "short", pulls=self.LACKS_AN_END, source=built())
                 if starts:
                     self.assertTrue(self.run_sets()["ok"])
                 else:

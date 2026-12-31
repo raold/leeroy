@@ -3093,8 +3093,9 @@ included, and the runner holds the realm between runs:
     stimuli run again before the sets. So it is with a report from before those lines were read, and the refusal says
     so. The judge's own reading decides (`gates.ended`). Once a run of the build's sets was launched, one that the guard
     held too, nothing is refused for it, for no stimulus runs after that (gate rule F): a resume goes on, `--judge`
-    judges, and the gate has no data. Another folder's `--seeds` run doesn't count for that, since it releases nothing.
-    A gate without data for another reason, or a count that is 0 in the stimuli, holds nothing here.
+    judges, and the gate has no data. Another folder's `--seeds` run doesn't count for that, since it releases nothing,
+    and neither do sets on another `source`, which have stimuli of their own. A gate without data for another reason, or
+    a count that is 0 in the stimuli, holds nothing here.
 - **A seed cut off** before its result (RA dropped, the runner died) keeps its place once its run launched: its record
   if one came, a crashed run otherwise, and it never runs again. One cut off before its launch is a fault, and runs
   again on resume. If the world goes down under a launched run, the run is crashed (a failed run, not missing data). A
