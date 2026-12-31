@@ -14,8 +14,8 @@ floor.
 
 - MoveTo refuses, exact or not and at any priority, a move that goes more
   than 3yd down and steeper than 45 degrees from the bot, to a spot
-  without mesh on a map that has one, unless that spot is in water. Bots
-  that fly, swim or steer a vehicle aren't asked.
+  without mesh where the map has a tile of it (MeshTile), unless that spot
+  is in water. Bots that fly, swim or steer a vehicle aren't asked.
 - Only the spot's own mesh counts, so a bot in the air, or on a ledge
   without mesh, still comes down to a floor that has it.
 - An action that follows a leader (FollowsLeaderDown) still goes down to
@@ -23,14 +23,15 @@ floor.
 - A follower whose place in the formation is refused goes to the leader's
   own place. The formation depends on the leader, so it would stay behind
   for as long as the leader stands there.
-- The refusal is logged by 0120's line, as door=drop.
+- The refusal is logged by 0120's line as door=drop, with its own clock.
 ---
  src/Ai/Base/Actions/ChatShortcutActions.h |  3 ++
- src/Ai/Base/Actions/FollowActions.cpp     | 20 ++++++++++--
+ src/Ai/Base/Actions/FollowActions.cpp     | 20 +++++++++++--
  src/Ai/Base/Actions/FollowActions.h       |  6 ++++
- src/Ai/Base/Actions/MovementActions.cpp   | 37 +++++++++++++++++++++++
+ src/Ai/Base/Actions/MovementActions.cpp   | 36 +++++++++++++++++++++++
  src/Ai/Base/Actions/MovementActions.h     |  3 ++
- 5 files changed, 67 insertions(+), 2 deletions(-)
+ src/Ai/Base/Value/LastMovementValue.h     |  1 +
+ 6 files changed, 67 insertions(+), 2 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/ChatShortcutActions.h b/src/Ai/Base/Actions/ChatShortcutActions.h
 index 0f1b3b44..d0f8422a 100644
@@ -102,18 +103,10 @@ index e9e48812..4c808c5b 100644
  
  #endif
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 779ad399..a5dad728 100644
+index 187b2bf9..6ca3f755 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -6,6 +6,7 @@
- 
- #include "MovementActions.h"
- #include "Corpse.h"
-+#include "DisableMgr.h"
- #include "EncounterHelpers.h"
- #include "Event.h"
- #include "FleeManager.h"
-@@ -208,6 +209,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+@@ -209,6 +209,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
      {
          return false;
      }
@@ -124,7 +117,7 @@ index 779ad399..a5dad728 100644
  
      bool generatePath = !bot->IsFlying() && !bot->isSwimming();
      bool disableMoveSplinePath =
-@@ -1846,6 +1851,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1849,6 +1853,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  
@@ -146,8 +139,7 @@ index 779ad399..a5dad728 100644
 +        return false;
 +
 +    Map* map = bot->GetMap();
-+    if (!DisableMgr::IsPathfindingEnabled(map) ||
-+        map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
++    if (!MeshTile::IsAt(map, x, y, z) || map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
 +        return false;
 +
 +    // From the spot to itself: this asks for its mesh alone, wherever the bot is, in the air or over a gap.
@@ -156,15 +148,16 @@ index 779ad399..a5dad728 100644
 +    if (!(spot.GetPathType() & PATHFIND_NOT_USING_PATH))
 +        return false;
 +
-+    SayNoFloor("drop", x, y, z, bot->GetMapHeight(x, y, bot->GetPositionZ()));
++    SayNoFloor("drop", AI_VALUE(LastMovement&, "last movement").noFloorDropSaidMs, x, y, z,
++               bot->GetMapHeight(x, y, bot->GetPositionZ()));
 +    return true;
 +}
 +
- // A move refused for want of a floor, once a minute for a bot.
- void MovementAction::SayNoFloor(char const* door, float x, float y, float z, float ground)
+ // A move refused for want of a floor, once a minute for a bot and a door. `saidMs` is the door's own clock.
+ void MovementAction::SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground)
  {
 diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
-index 45a17635..4e109289 100644
+index d5f57951..bdf1496d 100644
 --- a/src/Ai/Base/Actions/MovementActions.h
 +++ b/src/Ai/Base/Actions/MovementActions.h
 @@ -73,6 +73,9 @@ protected:
@@ -177,6 +170,18 @@ index 45a17635..4e109289 100644
  
  protected:
      struct CheckAngle
+diff --git a/src/Ai/Base/Value/LastMovementValue.h b/src/Ai/Base/Value/LastMovementValue.h
+index d6776442..371836b1 100644
+--- a/src/Ai/Base/Value/LastMovementValue.h
++++ b/src/Ai/Base/Value/LastMovementValue.h
+@@ -72,6 +72,7 @@ public:
+     time_t nextTeleport;
+     std::future<TravelPath> future;
+     uint32 noFloorSpotSaidMs = 0;  // when a move to a spot without a floor was last logged for the bot
++    uint32 noFloorDropSaidMs = 0;  // and a move down through the floor
+ };
+ 
+ class LastMovementValue : public ManualSetValue<LastMovement&>
 -- 
 2.56.0.windows.2
 

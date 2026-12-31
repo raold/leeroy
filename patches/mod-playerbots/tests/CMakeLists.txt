@@ -344,6 +344,7 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
     "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorSearch)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "void MovementAction::SayNoFloor("
     NoFloorSay)
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/MeshTile.cpp" "bool MeshTile::IsAt(" NoFloorMeshTile)
 add_executable(no_floor_test NoFloor.cpp)
 target_include_directories(no_floor_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0121: no move takes a bot down through the floor, with the real way from "flee" to MoveTo's door, and the turn

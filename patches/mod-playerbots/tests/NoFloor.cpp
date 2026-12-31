@@ -1,7 +1,7 @@
-// Patch 0120: a bot is never sent to a spot whose floor isn't there. MovementAction::SearchForBestPath and SayNoFloor
-// come from the applied module; the bot, the map, its floors, the core's path generator and the clock are game
-// boundaries. The generator answers as the core's does for a player: a way on the mesh is NORMAL, and where the mesh
-// has none a straight line to the height asked for is NORMAL too, with NOT_USING_PATH.
+// Patch 0120: a bot is never sent to a spot whose floor isn't there. MovementAction::SearchForBestPath, SayNoFloor and
+// MeshTile::IsAt come from the applied module; the bot, the map, its floors, the mesh's tiles, the core's path generator
+// and the clock are game boundaries. The generator answers as the core's does for a player: a way on the mesh is NORMAL,
+// and where the mesh has none a straight line to the height asked for is NORMAL too, with NOT_USING_PATH.
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "NoFloorMesh.h"
 
 using std::abs;
 using uint32 = std::uint32_t;
@@ -67,7 +69,7 @@ Spot spot;
 int waterAsked = 0;
 int pathsBuilt = 0;
 
-struct Map
+struct Map : MeshedMap
 {
     bool IsInWater(uint32 phaseMask, float /*x*/, float /*y*/, float z, float collisionHeight) const
     {
@@ -143,7 +145,7 @@ private:
 
 struct LastMovement
 {
-    uint32 noFloorSaidMs = 0;
+    uint32 noFloorSpotSaidMs = 0;
 };
 LastMovement lastMovement;
 uint32 clockMs = 0;
@@ -187,13 +189,14 @@ public:
     explicit MovementAction(Player* owner) : bot(owner) {}
     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
                                                   bool normal_only = false, float step = 8.0f);
-    void SayNoFloor(char const* door, float x, float y, float z, float ground);
+    void SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground);
     std::string const getName() const { return "dungeon clear follow"; }
 
 private:
     Player* bot;
 };
 
+#include "NoFloorMeshTile.inc"
 #include "NoFloorSearch.inc"
 #include "NoFloorSay.inc"
 
@@ -206,6 +209,7 @@ float Ends(float asked, float botZ = 190.5f, bool normalOnly = false)
     bot.z = botZ;
     MovementAction action(&bot);
     waterAsked = 0;
+    tilesAsked = 0;
     pathsBuilt = 0;
     lines.clear();
     float z = 0.0f;
@@ -230,20 +234,84 @@ void ASpotWithoutAFloorIsRefused()
     spot.terrain = -489.1f;
     check(Ends(191.1f) == INVALID_HEIGHT, "a slot whose ground is the terrain under the dungeon is refused");
     check(Ends(191.1f, 190.5f, true) == INVALID_HEIGHT, "and with normal_only");
-    // A gap in the upper floor with another one 5yd below it (the druid's spot, z 186.4 under 191.4).
+    // A gap in the upper floor with another one 5yd below it, and no mesh near. (Not the druid's spot of that night,
+    // (190.4,903.5): mesh lies 0.2yd beside it, so its way uses the mesh and ends there.)
     spot.floors = { 186.4f };
     check(Ends(191.4f) == INVALID_HEIGHT, "a floor 5yd below the one asked for is another one");
 }
 
 void AFloorNearTheHeightAskedForIsTakenWithoutTheMesh()
 {
-    // A map without a mesh, or a hole in it: the straight line is all there is, and its end is on the floor.
+    // A hole in the mesh: the straight line is all there is, and its end is on the floor.
     spot = Floor(191.4f);
     spot.meshed.clear();
     check(Ends(191.1f) == 191.4f, "no mesh, and the floor is there");
     check(Ends(194.3f) == 191.4f, "2.9yd below the height asked for");
-    check(Ends(194.5f) == INVALID_HEIGHT, "3.1yd below it");
+    check(Ends(194.5f, 194.5f) == INVALID_HEIGHT, "3.1yd below it, and below the bot");
+    check(Ends(194.5f, 194.3f) == 191.4f, "3.1yd below it, and 2.9yd below the bot");
     check(Ends(190.0f) == 191.4f, "a floor above the height asked for");
+}
+
+// ReachCombatTo asks for a point on the straight line to its target. Towards somebody in the air that point hangs in the
+// air, over the floor the bot stands on.
+void AStepTowardsATargetInTheAirIsTaken()
+{
+    // Malygos' second phase: the bot on the platform at 266.1, a Scion of Eternity 50yd away and 20yd up.
+    spot = Spot();
+    spot.floors = { 266.1f };
+    spot.terrain = -100.0f;
+    check(Ends(270.3f, 266.1f) == 266.1f, "a caster's step towards the Scion");
+    // A Nexus Lord 22yd away and 8yd up.
+    check(Ends(269.5f, 266.1f) == 266.1f, "a melee step towards the Nexus Lord");
+    check(lines.empty() && tilesAsked == 0, "without asking for the mesh");
+    spot.floors.clear();
+    spot.terrain = 266.1f - 680.0f;
+    check(Ends(270.3f, 266.1f) == INVALID_HEIGHT, "the same step over a gap");
+}
+
+// Without a tile every path is a straight line, on the best floor too, so it says nothing about the spot. Then the move
+// is taken, as it was before the patch.
+void WithoutAMeshNobodyKnows()
+{
+    // Thrown 5yd up, the bot asks for its own height.
+    spot = Spot();
+    spot.floors = { 266.1f };
+    spot.terrain = 266.1f - 680.0f;
+    check(Ends(271.1f, 271.1f) == INVALID_HEIGHT, "over a hole in a mesh that is there");
+    tileLoaded = [](int, int) { return false; };  // the Lich King's platform: pathfinding is on, and there is no tile
+    check(Ends(271.1f, 271.1f) == 266.1f, "no tile, and the floor is 5yd below");
+    spot.floors.clear();
+    check(Ends(271.1f, 271.1f) == spot.terrain, "no tile, and the ground is far below");
+    ResetMesh();
+    mapHasMesh = false;  // the Eye of Eternity
+    check(Ends(271.1f, 271.1f) == spot.terrain, "pathfinding is off");
+    check(lines.empty() && waterAsked == 0, "nothing to say, and no water to ask for");
+}
+
+void TheTileIsTheSpotsOwn()
+{
+    Map map;
+    int const column = TileOf(185.0f);
+    int const row = TileOf(888.5f);
+    check(column != row, "a spot whose two axes differ");
+    tileLoaded = [=](int x, int y) { return x == column && y == row; };
+    check(MeshTile::IsAt(&map, 185.0f, 888.5f, 191.1f), "the spot's tile is there");
+    check(!MeshTile::IsAt(&map, 888.5f, 185.0f, 191.1f), "x and y aren't mixed up");
+    check(!MeshTile::IsAt(&map, 185.0f + 534.0f, 888.5f, 191.1f), "the next tile isn't there");
+    check(!MeshTile::IsAt(&map, 185.0f, -30000.0f, 191.1f), "a spot outside the world");
+    spot = Spot();
+    spot.terrain = -489.1f;
+    check(Ends(191.1f) == INVALID_HEIGHT, "a move there asks for that tile");
+}
+
+// Beauty's room, seed 42: the healer sank to z 50 on her way to a slot over a gap.
+void ABotUnderTheFloorIsSentNoDeeper()
+{
+    spot = Spot();
+    spot.terrain = -489.1f;
+    check(Ends(76.0f, 50.0f) == INVALID_HEIGHT, "her slot has no floor, and the terrain lies far below her too");
+    // Whoever lies on the terrain already goes no deeper there. Walking along it stays possible, as before the patch.
+    check(Ends(76.0f, -489.1f) == -489.1f, "along the terrain");
 }
 
 // Every way on the mesh stays as it is, however far below the height asked for its floor lies: a target in the air.
@@ -254,7 +322,7 @@ void AWayOnTheMeshIsNeverRefused()
     check(pathsBuilt == 1, "taken at the first look");
     check(waterAsked == 0, "without asking for water");
     check(Ends(215.0f) == 191.4f, "a height in the air over a floor the mesh knows");
-    check(waterAsked == 0, "without asking for water either");
+    check(waterAsked == 0 && tilesAsked == 0, "without asking for water or a tile");
     spot.partial = true;
     check(Ends(215.0f) == 191.4f, "and with half a way");
     check(lines.empty(), "nothing to say");
@@ -320,13 +388,34 @@ void ARefusalIsSaidOnceAMinute()
 
 int main()
 {
-    ASpotWithoutAFloorIsRefused();
-    AFloorNearTheHeightAskedForIsTakenWithoutTheMesh();
-    AWayOnTheMeshIsNeverRefused();
-    TheWayBackUpStaysOpen();
-    WaterIsNoMissingFloor();
-    TheOtherHeightsPassTheSameTest();
-    ARefusalIsSaidOnceAMinute();
+    // Each test on its own, so that a run names everything that fails.
+    int failed = 0;
+    for (void (*test)() : {
+             &ASpotWithoutAFloorIsRefused,
+             &AFloorNearTheHeightAskedForIsTakenWithoutTheMesh,
+             &AStepTowardsATargetInTheAirIsTaken,
+             &WithoutAMeshNobodyKnows,
+             &TheTileIsTheSpotsOwn,
+             &ABotUnderTheFloorIsSentNoDeeper,
+             &AWayOnTheMeshIsNeverRefused,
+             &TheWayBackUpStaysOpen,
+             &WaterIsNoMissingFloor,
+             &TheOtherHeightsPassTheSameTest,
+             &ARefusalIsSaidOnceAMinute,
+         })
+    {
+        ResetMesh();
+        try
+        {
+            test();
+        }
+        catch (std::runtime_error const&)
+        {
+            ++failed;
+        }
+    }
+    if (failed)
+        return 1;
     std::cout << "no floor tests passed\n";
     return 0;
 }
