@@ -437,7 +437,7 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...], others: 
     deaths = rows(lines, "dojo_brc_death", {"boss": (*bosses, "none"), "pull": "count", "alive": "count"}) \
         if prefix == "brc" else []
     alive: dict[str, int] = {}
-    told: dict[str, int] = {}  # the most deaths that an event inside the boss's open pull tells of
+    told = Counter()  # the most deaths that an event since the boss's last engage tells of
     engaged, ended, wiped, lost = Counter(), Counter(), Counter(), Counter()
     out = []
     for r in script:
@@ -447,14 +447,14 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...], others: 
             alive[boss] = r["alive"]
             told[boss] = 0
         elif event in others:
-            if boss in told:
-                told[boss] = max(told[boss], r["deaths"])
+            told[boss] = max(told[boss], r["deaths"])
         else:
             ended[boss] += 1
             wiped[boss] += event == "wipe"
             there = alive.pop(boss, PARTY)
-            if (most := told.pop(boss, 0)) > r["deaths"]:
-                out.append(f"{boss}'s pull ended with {r['deaths']} deaths, and an event inside it tells of {most}")
+            if told[boss] > r["deaths"]:
+                out.append(f"{boss}'s pull ended with {r['deaths']} deaths, and an event inside it tells of "
+                           f"{told[boss]}")
             if event == "done" and r["alive"] + r["deaths"] < there:
                 out.append(f"{boss} killed with {r['alive']} of {there} alive and {r['deaths']} deaths")
     for r in fights:

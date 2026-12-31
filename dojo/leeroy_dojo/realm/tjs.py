@@ -1482,7 +1482,7 @@ def _waters(hits: list[dict], other: list[_Parsed]):
 
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
-                and not _counted_any(p, MARI_PULLS + BEHIND_DOORS) and not p.least["waters_hits"]]
+                and not _counted_any(p, MARI_PULLS + BEHIND_DOORS)]
         blind = [p for p in runs if _most(p, "waters_hits_dry") == 0 and _m(p, "waters_hits_unknown") > 0]
         counts = ("waters_hits", *(f"waters_hits_{band}" for band in WATERS_BANDS))
         split = {id(p): f"; run {p.number}: {why}" for p in runs
@@ -1497,7 +1497,7 @@ def _waters(hits: list[dict], other: list[_Parsed]):
         lost, note = _broken(unread, waters_hits_dry=0)
         verdict, detail = False if lost else verdict, detail + note
         for p in other:
-            if "mech" not in p.bad and (n := _most(p, "waters_hits_dry")):
+            if n := p.least["waters_hits_dry"] if "mech" in p.bad else _most(p, "waters_hits_dry"):
                 detail += (f"; not judged here: {n} Corrupted Waters hit{'s' * (n > 1)} on dry floor in set B's run "
                            f"{p.number}")
         there = SET_86 - len(unread) - len(gone)
