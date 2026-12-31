@@ -16,6 +16,8 @@ MODULE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo"
 FELL = ("dojo_fell instance=3 map=645 player=12 x=150.40 y=933.70 z=-489.10 from_x=167.40 from_y=934.50 from_z=191.00 "
         "off_ms=2000 dead=1 move=run_away_from_rom_ogg move_off=follow")
 UNDER = FELL.replace("dojo_fell", "dojo_under") + " ground_z=na"
+LOWER = (FELL.replace("dojo_fell", "dojo_lower").replace("dead=1", "dead=0")
+         + " leader_x=170.00 leader_y=930.50 leader_z=191.20 path=4")
 WATCH = ("dojo_fell_watch instance=3 map=645 player=12 from_ms=1798148200000 to_ms=1798148677000 readings=470 "
          "gap_ms=1240 blind_ms=2100")
 
@@ -24,7 +26,7 @@ def with_fall(runs):
     """The same runs with the watch's lines in the middle of each one's lines."""
     out = copy.deepcopy(runs)
     for run in out:
-        run.lines[len(run.lines) // 2:len(run.lines) // 2] = [UNDER, FELL, WATCH]
+        run.lines[len(run.lines) // 2:len(run.lines) // 2] = [UNDER, FELL, LOWER, WATCH]
     return out
 
 
@@ -75,8 +77,25 @@ class WorldSideTest(unittest.TestCase):
         self.assertRegex(self.falls, r"if \(!map->IsNonRaidDungeon\(\) \|\| !map->HavePlayers\(\)\)\s*return;")
 
     def test_whoever_is_carried_is_named(self):
+        carried = self.source[self.source.index("bool Carried("):self.source.index("std::optional<float> Ground(")]
         for word in ("IsFlying()", "IsInWater()", "GetTransport()", "GetVehicle()", "IsBeingTeleported()"):
-            self.assertIn(word, self.falls)
+            self.assertIn(word, carried)
+        self.assertIn("sample.carried = Carried(player);", self.falls)
+
+    def test_the_way_up_is_asked_for_only_when_the_height_says_so(self):
+        """One path search per stay below the leader, never one per second (DojoFell.h, LowerWatch)."""
+        self.assertEqual(self.source.count("CalculatePath("), 1)
+        self.assertEqual(self.source.count("NoWayUp("), 2)  # the function and its one call
+        self.assertRegex(self.falls, r"if \(std::optional<Lower> const low = member\.lower\.See\(sample\)\)\s*"
+                                     r"if \(uint32 const path = NoWayUp\(player, low->leader\)\)\s*"
+                                     r'LOG_INFO\("module\.dojo", "\{\}", FormatLower\(')
+
+    def test_a_leader_above_has_to_stand_on_a_floor_himself(self):
+        leader = self.source[self.source.index("std::optional<Spot> LeaderOf("):self.source.index("uint32 NoWayUp(")]
+        self.assertRegex(leader, r"leader == player \|\| leader->FindMap\(\) != map \|\| !leader->IsAlive\(\) \|\| "
+                                 r"Carried\(leader\)\)\s*return std::nullopt;")
+        self.assertRegex(leader, r"> LowerYd && !OnFloor\(at, Nearest\(map, leader\)\)\)\s*return std::nullopt;")
+        self.assertIn("sample.leader = LeaderOf(map, player);", self.falls)
 
     def test_whoever_left_gets_a_coverage_line(self):
         """Without it a watch that never ran reads as no falls (#795 review, I-2)."""

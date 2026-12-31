@@ -131,6 +131,21 @@ std::string FormatWatch(uint32_t instance, uint32_t map, uint64_t player, Covera
            " gap_ms=" + std::to_string(seen.gapMs) + " blind_ms=" + std::to_string(seen.blindMs);
 }
 
+std::optional<Lower> LowerWatch::See(Sample const& now)
+{
+    if (!now.leader || now.leader->z <= now.at.z)
+        return {};
+    Lower lower;
+    lower.fall.at = now.at;
+    lower.leader = *now.leader;
+    return lower;
+}
+
+std::string FormatLower(uint32_t, uint32_t, uint64_t, Lower const&, uint32_t)
+{
+    return "";
+}
+
 std::string FormatKill(uint32_t instance, uint32_t map, uint64_t player, char const* state, Spot const& at)
 {
     return Who("dojo_killat", instance, map, player) + " state=" + state + At("", at);
