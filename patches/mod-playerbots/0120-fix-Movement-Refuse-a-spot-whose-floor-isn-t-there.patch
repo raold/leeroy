@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 03:34:10 -0500
+Subject: [PATCH] fix(Movement): Refuse a spot whose floor isn't there
+
+A dungeon's collision data has gaps in its floors, and the mesh has holes
+at the same places. For a spot over one, GetMapHeight answers with the
+next ground below, down to the terrain under the dungeon, and a player's
+path to it is a straight line that counts as PATHFIND_NORMAL (with
+PATHFIND_NOT_USING_PATH). SearchForBestPath took both, so a bot sent to
+such a spot walked down through the floor: in Blackrock Caverns a healer
+went 680yd down to her camp slot, before the fight and in it.
+
+- Ground more than 3yd below the height asked for, and more than 3yd below
+  the bot, is no floor of that spot when the path uses no mesh, unless the
+  spot is in water. Every path on the mesh is taken as before, and so is a
+  straight line to a floor that is there, or the way back up from under it.
+- The bot's own height counts because a step towards somebody in the air
+  ends in the air, over the floor the bot stands on. It counts only while
+  the search has found no floor: a bot that lies on the terrain under the
+  dungeon would otherwise take that terrain, the shorter way, instead of
+  the way back up.
+- MeshTile: only where the map has a mesh does "the path uses no mesh" say
+  something about the spot. With pathfinding off (the Eye of Eternity) or
+  without the spot's tile (the Lich King's platform) every path is a
+  straight line, and moves are taken as before.
+- The other heights the search looks at pass the same test. If none has a
+  floor, MoveTo answers false and the bot stays where it is.
+- Such a refusal is logged, once a minute for a bot and a door.
+---
+ src/Ai/Base/Actions/MovementActions.cpp | 40 ++++++++++++++++++++++---
+ src/Ai/Base/Actions/MovementActions.h   |  1 +
+ src/Ai/Base/Value/LastMovementValue.h   |  1 +
+ src/Util/MeshTile.cpp                   | 26 ++++++++++++++++
+ src/Util/MeshTile.h                     | 20 +++++++++++++
+ 5 files changed, 84 insertions(+), 4 deletions(-)
+ create mode 100644 src/Util/MeshTile.cpp
+ create mode 100644 src/Util/MeshTile.h
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 1517c9e5..333d6e4f 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -13,6 +13,7 @@
+ #include "LastMovementValue.h"
+ #include "LootObjectStack.h"
+ #include "Map.h"
++#include "MeshTile.h"
+ #include "MotionMaster.h"
+ #include "MoveSplineInitArgs.h"
+ #include "MovementGenerator.h"
+@@ -1773,13 +1774,29 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+     Movement::PointsArray result = gen.GetPath();
+     float min_length = gen.getPathLength();
+     int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE;
+-    if ((gen.GetPathType() & typeOk) && abs(tempZ - z) < 0.5f)
++    // Where the mesh has a hole, a player's path is a straight line that counts as normal, and where the floor has a gap
++    // the height found is that of the next ground below, down to the terrain under a dungeon. Such ground is not the
++    // floor of the spot asked for. It has to lie below the bot as well: a step towards somebody in the air ends in the
++    // air, over the floor the bot stands on. Not once a floor is found, though: for a bot that lies on that terrain it
++    // would win as the shorter way. In water it lies deep and the straight line is the true way.
++    float const mostBelow = 3.0f;
++    auto noFloor = [&](PathGenerator const& path, float floor)
++    {
++        return (path.GetPathType() & PATHFIND_NOT_USING_PATH) && z - floor > mostBelow &&
++               (found || bot->GetPositionZ() - floor > mostBelow) && MeshTile::IsAt(bot->GetMap(), x, y, z) &&
++               !bot->GetMap()->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight());
++    };
++    float const firstZ = tempZ;
++    bool const refused = (gen.GetPathType() & typeOk) && noFloor(gen, firstZ);
++    if (refused)
++        min_length = FLT_MAX;  // the length of a way that isn't taken
++    if (!refused && (gen.GetPathType() & typeOk) && abs(tempZ - z) < 0.5f)
+     {
+         modified_z = tempZ;
+         return result;
+     }
+     // Start searching
+-    if (gen.GetPathType() & typeOk)
++    if (!refused && (gen.GetPathType() & typeOk))
+     {
+         modified_z = tempZ;
+         found = true;
+@@ -1794,7 +1811,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+         }
+         PathGenerator gen(bot);
+         gen.CalculatePath(x, y, tempZ);
+-        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
++        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length && !noFloor(gen, tempZ))
+         {
+             found = true;
+             min_length = gen.getPathLength();
+@@ -1811,7 +1828,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+         }
+         PathGenerator gen(bot);
+         gen.CalculatePath(x, y, tempZ);
+-        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length)
++        if ((gen.GetPathType() & typeOk) && gen.getPathLength() < min_length && !noFloor(gen, tempZ))
+         {
+             found = true;
+             min_length = gen.getPathLength();
+@@ -1819,6 +1836,8 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+             modified_z = tempZ;
+         }
+     }
++    if (!found && refused)
++        SayNoFloor("spot", AI_VALUE(LastMovement&, "last movement").noFloorSpotSaidMs, x, y, z, firstZ);
+     if (!found && normal_only)
+     {
+         modified_z = INVALID_HEIGHT;
+@@ -1831,6 +1850,19 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+     return result;
+ }
+ 
++// A move refused for want of a floor, once a minute for a bot and a door. `saidMs` is the door's own clock.
++void MovementAction::SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground)
++{
++    uint32 const now = getMSTime();
++    if (saidMs && getMSTimeDiff(saidMs, now) < 60 * IN_MILLISECONDS)
++        return;
++    saidMs = now ? now : 1;  // 0 is never
++    LOG_INFO("playerbots",
++             "move_no_floor door={} bot={} map={} at={:.1f},{:.1f},{:.1f} asked={:.1f},{:.1f},{:.1f} ground={:.1f} by={}",
++             door, bot->GetGUID().GetCounter(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
++             bot->GetPositionZ(), x, y, z, ground, getName());
++}
++
+ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards)
+ {
+     if (!unit)
+diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
+index fdf26d5b..d5f57951 100644
+--- a/src/Ai/Base/Actions/MovementActions.h
++++ b/src/Ai/Base/Actions/MovementActions.h
+@@ -86,6 +86,7 @@ private:
+     // normal_only = false, float step = 8.0f);
+     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
+                                                   bool normal_only = false, float step = 8.0f);
++    void SayNoFloor(char const* door, uint32& saidMs, float x, float y, float z, float ground);
+     bool wasMovementRestricted = false;
+     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
+ };
+diff --git a/src/Ai/Base/Value/LastMovementValue.h b/src/Ai/Base/Value/LastMovementValue.h
+index 440157fc..d6776442 100644
+--- a/src/Ai/Base/Value/LastMovementValue.h
++++ b/src/Ai/Base/Value/LastMovementValue.h
+@@ -71,6 +71,7 @@ public:
+     TravelPath lastPath;
+     time_t nextTeleport;
+     std::future<TravelPath> future;
++    uint32 noFloorSpotSaidMs = 0;  // when a move to a spot without a floor was last logged for the bot
+ };
+ 
+ class LastMovementValue : public ManualSetValue<LastMovement&>
+diff --git a/src/Util/MeshTile.cpp b/src/Util/MeshTile.cpp
+new file mode 100644
+index 00000000..cfb6c08b
+--- /dev/null
++++ b/src/Util/MeshTile.cpp
+@@ -0,0 +1,26 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#include "MeshTile.h"
++#include "DetourNavMesh.h"
++#include "DisableMgr.h"
++#include "Map.h"
++
++bool MeshTile::IsAt(Map const* map, float x, float y, float z)
++{
++    if (!DisableMgr::IsPathfindingEnabled(map))
++        return false;
++
++    dtNavMesh const* mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
++    if (!mesh)
++        return false;
++
++    float const point[3] = { y, z, x };  // the mesh's own order
++    int tileX = -1;
++    int tileY = -1;
++    mesh->calcTileLoc(point, &tileX, &tileY);
++    return tileX >= 0 && tileY >= 0 && mesh->getTileAt(tileX, tileY, 0);
++}
+diff --git a/src/Util/MeshTile.h b/src/Util/MeshTile.h
+new file mode 100644
+index 00000000..4ae13f06
+--- /dev/null
++++ b/src/Util/MeshTile.h
+@@ -0,0 +1,20 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_MESHTILE_H
++#define PLAYERBOTS_MESHTILE_H
++
++class Map;
++
++namespace MeshTile
++{
++// Does the map have a mesh around this spot: pathfinding is on for it, and the spot's own tile is loaded? Only then
++// does "the path uses no mesh" say something about the spot. Without a tile every path is a straight line, on the best
++// floor too: the Eye of Eternity, or the Lich King's platform.
++bool IsAt(Map const* map, float x, float y, float z);
++}  // namespace MeshTile
++
++#endif
+-- 
+2.56.0.windows.2
+
