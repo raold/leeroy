@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 31 Dec 2026 01:00:18 -0500
+Date: Thu, 31 Dec 2026 01:07:07 -0500
 Subject: [PATCH] Never take a number that can't be read for 0
 
 "DungeonClear.PullSetback.Heroic = 35yd" was a setback of 0 in heroics,
@@ -16,18 +16,40 @@ as SteepPass or Enable, never counts. The log now says that instead of
 "it counts as off". Tests pin which settings these are, and how the heroic
 and raid values are stored and picked.
 ---
- .../Dungeon/DungeonClear/Settings/DcNumber.h  |  37 ++++
- .../Settings/DcSettingsRegistry.h             |   6 +
+ README.md                                     |   9 +
+ .../Dungeon/DungeonClear/Settings/DcNumber.h  |  42 ++++
+ .../DungeonClear/Settings/DcSettings.cpp      | 141 ++++++--------
+ .../Settings/DcSettingsRegistry.h             |  11 ++
  t/TestSettingsRegistry.cpp                    | 182 ++++++++++++++++--
- 3 files changed, 214 insertions(+), 11 deletions(-)
+ 5 files changed, 289 insertions(+), 96 deletions(-)
  create mode 100644 src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
 
+diff --git a/README.md b/README.md
+index 77fbb1f5..559b72e2 100644
+--- a/README.md
++++ b/README.md
+@@ -195,6 +195,15 @@ lines, except that such a line of any other switch is ignored, as if it weren't
+ there. `Enable` and `SteepPass` are read only once per server run: what a
+ `.reload config` reports about these two holds only after a restart.
+ 
++A number that can't be read (`35yd`) is reported, too. The plain line then keeps
++its default, a `.Heroic` or `.Raid` line is ignored. A number outside the
++setting's range is taken as written.
++
++`Enable`, `SteepPass`, `PathCenter*`, `PathWallClearance`, `WaterPathCost`,
++`MagmaPathCost`, `TestRun.*`, `Lab.*`, `DungeonQueueFill.*` and `BgQueueFill.*` are
++the same on every map: a `.Heroic` or `.Raid` line of theirs has no effect, and
++the log says so.
++
+ ## How it integrates
+ 
+ mod-playerbots exposes no extension API, so this module appends its context
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h b/src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
 new file mode 100644
-index 00000000..66070b4e
+index 00000000..6d41c032
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcNumber.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,42 @@
 +/*
 + * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
 + * and/or modify it under version 3 of the License, or (at your option), any later version.
@@ -50,33 +72,248 @@ index 00000000..66070b4e
 +    bool unreadable;              // there is a line, but no number of the row's type
 +};
 +
++// What a number row's line means, plain, heroic or raid: `raw` is the text behind the "=", nullopt without a line. The
++// core's GetOption gives the caller's default for a value it can't read; here it is no value, so the next one down
++// counts. "nan" and "inf" are numbers to the core, but no comparison with them says anything. Pure — unit-testable.
 +inline DcNumberRead DcReadNumber(DcType type, std::optional<std::string_view> raw)
 +{
++    if (!raw)
++        return { std::nullopt, false };
 +    std::optional<double> value;
-+    if (raw && type == DcType::UInt)
++    if (type == DcType::UInt)
 +        value = Acore::StringTo<uint32>(*raw);
-+    else if (raw && type == DcType::Int)
++    else if (type == DcType::Int)
 +        value = Acore::StringTo<int32>(*raw);
-+    else if (raw)
++    else
 +        value = Acore::StringTo<float>(*raw);
-+    if (value && std::isfinite(*value))
-+        return { *value + 1.0, true };
-+    return { 0.0, !raw };
++    if (!value || !std::isfinite(*value))
++        return { std::nullopt, true };
++    return { value, false };
 +}
 +
 +#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
+index 06fdf66f..737d1204 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
+@@ -23,6 +23,7 @@
+ #include "ObjectAccessor.h"
+ #include "Player.h"
+ 
++#include "Ai/Dungeon/DungeonClear/Settings/DcNumber.h"
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSwitch.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+ 
+@@ -55,8 +56,17 @@ namespace
+         return FullKey(keySuffix) + ".Raid";
+     }
+ 
+-    // The raw text of a Bool row's conf line, nullopt without one.
+-    std::optional<std::string> SwitchLine(std::string const& full)
++    // The raw text of a row's conf line, nullopt without one.
++    //
++    // showLogs=false: by default the core logs a "Config: Missing property ..."
++    // warning whenever a key is absent from the deployed conf, and EVERY one of
++    // these ~130 tunables is optional (the registry holds the authoritative
++    // default — a missing conf line is normal, expected operation, not an error).
++    // The core would log a value it can't read under the same flag; the readers
++    // below say that themselves. The ConfValue cache still applies, so we also
++    // avoid the per-call config-map lookup / getenv() / string churn. Defaults are
++    // documented in the .conf.dist, so the admin loses no information.
++    std::optional<std::string> ConfLine(std::string const& full)
+     {
+         // A conf value never holds a line break, so one stands for a key that isn't there.
+         static std::string const unset = "\n";
+@@ -68,7 +78,7 @@ namespace
+     // log says it once per key at start and at each `.reload config`, since the cache reads then.
+     double SwitchValueUncached(DcSettingDef const& d, std::string const& full)
+     {
+-        DcSwitchRead const read = DcReadSwitch(d, SwitchLine(full));
++        DcSwitchRead const read = DcReadSwitch(d, ConfLine(full));
+         if (read.unreadable)
+             LOG_ERROR("server.loading", "{} has a value that is neither on nor off, so it {}. Use 1 or 0.", full,
+                       d.unreadableIsOff ? "counts as off" : "keeps its default");
+@@ -79,44 +89,50 @@ namespace
+     // rule, and logged as above.
+     std::optional<bool> SwitchLayerUncached(DcSettingDef const& d, std::string const& full)
+     {
+-        DcSwitchLayerRead const read = DcReadSwitchLayer(d, SwitchLine(full));
++        DcSwitchLayerRead const read = DcReadSwitchLayer(d, ConfLine(full));
+         if (read.unreadable)
+             LOG_ERROR("server.loading", "{} has a value that is neither on nor off, so {}. Use 1 or 0.", full,
+                       d.unreadableIsOff ? "it counts as off" : "the line is ignored");
+         return read.on;
+     }
+ 
++    // What a number row's line says, nullopt if it doesn't count: DcReadNumber's rule, and logged as above. `then` is
++    // what happens to one that can't be read.
++    std::optional<double> NumberUncached(DcSettingDef const& d, std::string const& full, char const* then)
++    {
++        DcNumberRead const read = DcReadNumber(d.type, ConfLine(full));
++        if (read.unreadable)
++            LOG_ERROR("server.loading", "{} has a value that can't be read as {}, so {}.", full,
++                      d.type == DcType::Float ? "a number"
++                      : d.type == DcType::Int ? "a whole number"
++                                              : "a whole number from 0 up",
++                      then);
++        return read.value;
++    }
++
++    // What a row's ".Heroic" or ".Raid" line says, nullopt if there is none or it doesn't count.
++    std::optional<double> LayerUncached(DcSettingDef const& d, std::string const& full)
++    {
++        if (DcSameOnEveryMap(d.key))
++        {
++            if (ConfLine(full))
++                LOG_WARN("server.loading", "{} has no effect: this setting is the same on every map.", full);
++            return std::nullopt;
++        }
++        if (d.type != DcType::Bool)
++            return NumberUncached(d, full, "the line is ignored");
++        if (std::optional<bool> const on = SwitchLayerUncached(d, full))
++            return *on ? 1.0 : 0.0;
++        return std::nullopt;
++    }
++
+     // Read one registry key straight from conf (uncached), as a double.
+-    //
+-    // showLogs=false on every GetOption call: by default the core logs a
+-    // "Config: Missing property ..." warning whenever a key is absent from the
+-    // deployed conf, and EVERY one of these ~55 tunables is optional (the
+-    // registry holds the authoritative default — a missing conf line is normal,
+-    // expected operation, not an error). Read once per tick per bot, that
+-    // warning floods the console. Suppressing it here is the definitive fix: the
+-    // core never logs regardless of how often or from which thread we read. The
+-    // ConfValue cache below still applies, so we also avoid the per-call config-
+-    // map lookup / getenv() / string churn — that addresses the read COST; this
+-    // flag addresses the LOG. Defaults are documented in the .conf.dist, so the
+-    // admin loses no information.
+     double ConfValueUncached(DcSettingDef const& d)
+     {
+         std::string const full = FullKey(d.key);
+-        switch (d.type)
+-        {
+-            case DcType::Bool:
+-                return SwitchValueUncached(d, full);
+-            case DcType::UInt:
+-                return static_cast<double>(
+-                    sConfigMgr->GetOption<uint32>(full, static_cast<uint32>(d.defVal), false));
+-            case DcType::Int:
+-                return static_cast<double>(
+-                    sConfigMgr->GetOption<int32>(full, static_cast<int32>(d.defVal), false));
+-            case DcType::Float:
+-            default:
+-                return static_cast<double>(
+-                    sConfigMgr->GetOption<float>(full, static_cast<float>(d.defVal), false));
+-        }
++        if (d.type == DcType::Bool)
++            return SwitchValueUncached(d, full);
++        return NumberUncached(d, full, "it keeps its default").value_or(d.defVal);
+     }
+ 
+     // Process-wide cache of every key's conf-resolved value, indexed by the key's
+@@ -152,40 +168,16 @@ namespace
+     std::mutex g_confCacheLoadMutex;
+ 
+     // Resolve the heroic layer for one row, given its already-resolved normal
+-    // value. Presence of the "<Key>.Heroic" conf line is detected by reading it
+-    // as a STRING (an absent line comes back as the empty default): the typed
+-    // readers can only return "the default", which is indistinguishable from an
+-    // admin who explicitly wrote the default. Costs two reads, but only at warm
+-    // time — never per tick. A switch's line goes through DcReadSwitchLayer's rule
+-    // instead. Returns false when the row has no heroic layer, in which case `out`
+-    // is left as the normal value.
++    // value. The "<Key>.Heroic" conf line is read as a STRING, so a line that
++    // isn't there, one that says the default and one that can't be read are three
++    // different things. Read only at warm time — never per tick. Returns false when
++    // the row has no heroic layer, in which case `out` is left as the normal value.
+     bool ResolveHeroic(DcSettingDef const& d, double normalValue, double& out)
+     {
+         out = normalValue;
+-        std::string const full = FullKeyHeroic(d.key);
+-        if (d.type == DcType::Bool)
++        if (std::optional<double> const line = LayerUncached(d, FullKeyHeroic(d.key)))
+         {
+-            if (std::optional<bool> const on = SwitchLayerUncached(d, full))
+-            {
+-                out = *on ? 1.0 : 0.0;
+-                return true;
+-            }
+-        }
+-        else if (!sConfigMgr->GetOption<std::string>(full, "", false).empty())
+-        {
+-            switch (d.type)
+-            {
+-                case DcType::UInt:
+-                    out = static_cast<double>(sConfigMgr->GetOption<uint32>(full, 0, false));
+-                    break;
+-                case DcType::Int:
+-                    out = static_cast<double>(sConfigMgr->GetOption<int32>(full, 0, false));
+-                    break;
+-                case DcType::Float:
+-                default:
+-                    out = static_cast<double>(sConfigMgr->GetOption<float>(full, 0.0f, false));
+-                    break;
+-            }
++            out = *line;
+             return true;
+         }
+         if (DcHasHeroicDefault(d))
+@@ -197,34 +189,13 @@ namespace
+     }
+ 
+     // Raid twin of ResolveHeroic: "<Key>.Raid" conf line, else the authored
+-    // raidVal. Same string-probe presence test, same warm-time-only cost.
++    // raidVal. Read the same way, and only at warm time.
+     bool ResolveRaid(DcSettingDef const& d, double normalValue, double& out)
+     {
+         out = normalValue;
+-        std::string const full = FullKeyRaid(d.key);
+-        if (d.type == DcType::Bool)
++        if (std::optional<double> const line = LayerUncached(d, FullKeyRaid(d.key)))
+         {
+-            if (std::optional<bool> const on = SwitchLayerUncached(d, full))
+-            {
+-                out = *on ? 1.0 : 0.0;
+-                return true;
+-            }
+-        }
+-        else if (!sConfigMgr->GetOption<std::string>(full, "", false).empty())
+-        {
+-            switch (d.type)
+-            {
+-                case DcType::UInt:
+-                    out = static_cast<double>(sConfigMgr->GetOption<uint32>(full, 0, false));
+-                    break;
+-                case DcType::Int:
+-                    out = static_cast<double>(sConfigMgr->GetOption<int32>(full, 0, false));
+-                    break;
+-                case DcType::Float:
+-                default:
+-                    out = static_cast<double>(sConfigMgr->GetOption<float>(full, 0.0f, false));
+-                    break;
+-            }
++            out = *line;
+             return true;
+         }
+         if (DcHasRaidDefault(d))
 diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-index d2161817..f6eb4782 100644
+index d2161817..334a97e0 100644
 --- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
 +++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
-@@ -912,4 +912,10 @@ inline DcSettingDef const* FindDcSetting(std::string_view key)
+@@ -912,4 +912,15 @@ inline DcSettingDef const* FindDcSetting(std::string_view key)
      return nullptr;
  }
  
++// Read without a bot (DcSettings::GetX(ObjectGuid::Empty, key)), so on no map in particular: a ".Heroic" or ".Raid"
++// line of such a setting never counts.
 +inline bool DcSameOnEveryMap(std::string_view key)
 +{
-+    DcSettingDef const* const d = FindDcSetting(key);
-+    return d && d->playerFacing;
++    for (std::string_view const start : { "TestRun.", "Lab.", "DungeonQueueFill.", "BgQueueFill.", "PathCenter" })
++        if (key.starts_with(start))
++            return true;
++    return key == "Enable" || key == "SteepPass" || key == "PathWallClearance" || key == "WaterPathCost" ||
++           key == "MagmaPathCost";
 +}
 +
  #endif
