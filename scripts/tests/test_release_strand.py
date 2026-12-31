@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import tempfile
 import unittest
 
 import release_records as records
 from release_records import CRASHED, ENDED, FULL, HALTED, PROBE, SMALL, SOURCE, sha
+from leeroy_dojo.realm import ra
 
 BUILD, REPORT = SOURCE["revisions"]["source"], "9" * 64
 WHOLE = (PROBE, SMALL, FULL, FULL)
@@ -338,12 +340,36 @@ class PlumbingTest(StrandCase):
                 "worldserver pid 4242 still running 180 s after shutdown", "SotA admission refused: busy",
                 "SotA fixture preparation refused: busy", "SotA fixture preparation failed: x",
                 "SotA fixture preparation timed out", "SotA run token changed", "SotA sa-normal-1 deadline exceeded",
-                "native SotA observation missing or ambiguous", "unsupported SotA observation")),
+                "native SotA observation missing or ambiguous", "unsupported SotA observation",
+                "worldserver PID record changed during shutdown", "timed out",
+                "[WinError 10053] An established connection was aborted by the software in your host machine",
+                "[WinError 10054] An existing connection was forcibly closed by the remote host",
+                "[WinError 10061] No connection could be made because the target machine actively refused it")),
                 dict(error=OFFLINE, shutdown_error="worldserver pid 7 of x runs but RA is closed; stop it by hand"),
+                dict(error=OFFLINE, shutdown_error="words that nobody thought of"),  # it had one to stop
                 dict(error=OFFLINE, stopped=False)):
             with self.subTest(more=more):
                 run = (FULL, dict(dict(played=0, worlds=[], ok=False), **more))
                 self.refused("20261220_040000-sota-0+4: .*output", *WHOLE, run, signed=[plumbing(4, note())])
+
+    def test_an_error_that_nobody_thought_of_can_be_signed_and_is_shown_whole(self):
+        """The list will lack some words one day. Whoever signs reads what the runner wrote (PM, 2026-12-31)."""
+        for error in ("[WinError 5] Access is denied: 'F:\\\\x y\\\\layout.json'", "the clock timed out", "x" * 3000,
+                      "the first line; and\n  a second: 50 %s {} \u00fc"):
+            with self.subTest(error=error[:40]):
+                run, name = (FULL, dict(played=0, worlds=[], ok=False, error=error)), "20261220_040000-sota-00000004"
+                [reason] = self.strand(*WHOLE, run)
+                self.assertTrue(reason.startswith(f"strand: no signed line for {name} "), reason[:200])
+                self.assertIn(f"(error: {error}; ", reason)
+                self.goes_on(*WHOLE, run, signed=[plumbing(4, note())])
+                [(line, why)] = self.used.items()
+                self.assertIn(name, line)
+                self.assertIn(f"error: {error}; ", why)
+
+    def test_a_world_that_no_longer_answers_leaves_words_that_are_known(self):
+        with socket.create_server(("127.0.0.1", 0)) as silent, self.assertRaises(OSError) as caught:
+            ra.RaClient(silent.getsockname()[1], "x", "y", timeout=0.2)
+        self.assertRegex(f"error: {caught.exception}", records.part("strand").HAD_A_WORLD)
 
     def test_where_the_realm_has_no_logs_nobody_knows_that_no_world_ran(self):
         run = (FULL, dict(played=0, worlds=[], ok=False, error=OFFLINE,
@@ -364,8 +390,11 @@ class PlumbingTest(StrandCase):
         self.assertIn(f'"{records.part("strand").NO_START}', text)
         for said in (ERROR, " from RA within ", "RA authentication failed", "RA backlog", "did not open RA within",
                      " s after shutdown", "SotA admission refused", "SotA fixture preparation",
-                     "SotA run token changed", "SotA {name} deadline exceeded", "SotA observation", "but RA is closed"):
+                     "SotA run token changed", "SotA {name} deadline exceeded", "SotA observation", "but RA is closed",
+                     "PID record changed during shutdown"):
             self.assertIn(said, text)
+        opens = {path.name for path in realm.glob("*.py") if "socket.create_connection" in path.read_text("utf-8")}
+        self.assertEqual(opens, {"ra.py", "fakemind.py"})  # so Windows' words for a lost connection are a world's
 
 
 class CrashTest(StrandCase):
@@ -778,6 +807,7 @@ class KindTest(StrandCase):
                 ("20261220_043000-brc-sets-aaaaaaaa", {"state.json": '{"sessions": []}', "report.json": "nul"}, True),
                 ("20261220_043000-brc-stim-aaaaaaaa", {"wipe.jsonl": '{"kind": "dojo-brc-observation"}\n'}, True),
                 ("Strand, old", {}, False), ("old-sota", {"report.json": "{}"}, False),
+                ("old-sota", {"report.json": '{"kind": 7}'}, False),
                 ("notes", {"report.json": '{"kind": "dojo-sota-acceptance", "for'}, False), ("notes", trace, False),
                 ("notes", {"source.json.tmp": '{"kind": "dojo-sota-source"'}, False)):
             with self.subTest(name=name, files=files):
