@@ -574,8 +574,11 @@ class SessionTest(Base):
                                             for seed, plan in plans])
         report = brc_rounds.reread(report["out"])
         self.assertEqual((report["may_start"], report["because"]), ("yes", []))
+        told = brc_rounds.text(report)
         self.assertIn("fault 1: Rom'ogg, readings, seed 4; fault 1: Corla, seed 2; a script's error: Beauty, seed 42; "
-                      "a script's error: the full run, seed 47", brc_rounds.text(report).splitlines()[0])
+                      "a script's error: the full run, seed 47", told.splitlines()[0])
+        self.assertIn("\nFaults: Rom'ogg, readings, seed 4: ", told)  # none that has to be repaired before the sets run
+        self.assertNotIn("before the sets run", told)
 
     # One call, one world
 
@@ -589,6 +592,16 @@ class SessionTest(Base):
         self.assertEqual((self.starts, self.seeds("brc").count(33), again["left"]), (2, 1, []))
         self.assertIn("a loose cable", brc_rounds.text(again))
 
+    def test_a_world_that_ended_under_no_try_is_named_and_holds_nothing_once_explained(self):
+        """PM, 2026-12-30: a person has read why, but the first line shall not keep quiet about it."""
+        self.realm.plays[("brc-corla", 1)] = "early"
+        report = self.play()
+        self.assertRegex(report.get("error", ""), "by itself before Corla seed 1 launched")
+        del self.realm.plays[("brc-corla", 1)]
+        again = self.play(resume=report["out"], reason="a loose cable")
+        self.assertEqual((again["may_start"], again["because"], again["left"]), ("yes", [], []))
+        self.assertIn("the world ended or hung once outside a try, see below", brc_rounds.text(again).splitlines()[0])
+
     def test_a_world_that_the_guard_took_is_not_booted_again_in_the_same_call(self):
         self.realm.plays[("brc", 1)] = "crash"
         self.pause("tp-1")
@@ -600,6 +613,7 @@ class SessionTest(Base):
         self.clock.on_sleep = self.realm.tick
         again = self.play(resume=report["out"], reason="the owner played")
         self.assertEqual((self.starts, self.seeds("brc")[:3], again["may_start"]), (2, [1, 1, 2], "yes"))
+        self.assertNotIn("outside a try", brc_rounds.text(again).splitlines()[0])
 
     def test_every_resume_needs_a_reason_and_keeps_it_with_its_time(self):
         self.owner = [None, "the owner is online"]
@@ -893,6 +907,29 @@ class SessionTest(Base):
                 report = self.play()
                 self.assertEqual((report["may_start"], report["because"]),
                                  ("no", [f"the full run was lost at {label}, to the PM before the first judged run"]))
+                self.doCleanups()
+
+    def test_a_full_run_slower_than_a_set_s_clear_goes_to_the_pm(self):
+        """The runner lets a run go on for an hour, but the sets' judge counts a clear up to 2700 s."""
+        for took, because in ((2700, []), (2701, ["the full run has no usable result: all five died, but it took 2701 s, "
+                                                  "and a clear takes 2700 s at most, to the PM"])):
+            with self.subTest(took=took):
+                self.setUp()
+                self.realm.took = took
+                report = self.play()
+                self.assertEqual((report["may_start"], report["because"]), ("no" if because else "yes", because))
+                self.doCleanups()
+
+    def test_a_full_run_with_an_encounter_line_nobody_can_read_goes_to_the_pm_won_or_lost(self):
+        """PM, 2026-12-30: whatever its record counts."""
+        for lost_at in (None, "karsh"):
+            with self.subTest(lost_at=lost_at):
+                self.setUp()
+                self.realm.lost_at, self.realm.extra = lost_at, ["brc_encounter boss=x"]
+                report = self.play()
+                self.assertEqual((report["may_start"], len(report["because"])), ("no", 1))
+                self.assertRegex(report["because"][0], r"^the full run has no usable result: its encounter lines can't be "
+                                                       r"read \(brc_encounter: .*\), to the PM$")
                 self.doCleanups()
 
     def test_a_party_lost_on_its_way_to_karsh_goes_to_the_pm_too(self):
