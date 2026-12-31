@@ -233,6 +233,17 @@ def take_back(root: Path, out: Path) -> str | None:
     return _commit(root, "HEAD")
 
 
+def answer(does, *args) -> int:
+    """A command's exit code: 0, or 1 with each reason for refusing on a line of its own."""
+    try:
+        does(*args)
+    except (Refused, OSError, ValueError) as error:
+        for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
+            print(f"REFUSED: {reason}")
+        return 1
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -245,13 +256,7 @@ def main(argv: list[str]) -> int:
         for argument in ("root", "out", *wanted):
             command.add_argument(f"--{argument}", required=True)
     args = parser.parse_args(argv)
-    try:
-        args.does(Path(args.root), Path(args.out), *(getattr(args, name) for name in args.wanted))
-    except (Refused, OSError, ValueError) as error:
-        for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
-            print(f"REFUSED: {reason}")
-        return 1
-    return 0
+    return answer(args.does, Path(args.root), Path(args.out), *(getattr(args, name) for name in args.wanted))
 
 
 if __name__ == "__main__":
