@@ -1386,12 +1386,20 @@ alive at every paid kill.
   unbeamed over 15 s. It also prints each run's post turns (`post_turns`: a member's turn at a beam post that reached
   50 Evolution stacks and that it left alive, Corla still fighting), never judged.
 - The count behind a bar that wants a 0 must be shown to count (rule H, registered 2026-12-24), or its pass is `no
-  data`; a fail stays one. `skull_hits` and `zealots_evolved` (G7), `zealot_unbeamed_s_max` (G7's zealots and C4's 15 s)
-  and `stall_samples` (C1) have to be above 0 once in the build: in a line of either set, or in a mech line among the
-  stimuli's. A run with five kills needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave
-  at 70 stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
-  Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
-  `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that field.
+  data`; a fail stays one. `skull_hits`, `zealots_evolved` and `mind_controlled` (G7; the last since 2026-12-31),
+  `zealot_unbeamed_s_max` (G7's zealots and C4's 15 s) and `stall_samples` (C1) have to be above 0 once in the build: in a
+  line of either set, in a mech line among the stimuli's, or in one of a run that `--shown-by` names ("The Blackrock
+  Caverns control runs" below). A run with five kills needs three seconds of `raz_near_samples` (C1) or it is unread
+  there. So is a leave at 70 stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that
+  tells of a hit by the Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall
+  (`stallAtEnd`), `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that
+  field.
+- `flicker_max_10s` (C5) is the one named exception to that rule (PM, 2026-12-31): no setting is known that makes a beam
+  or a Karsh plan change between Go and Stuck. In its place C5 wants `beam_plans` and `karsh_plans` heard in nine runs, as
+  before, and one whole `dojo_brc_romogg` line of the build with `run_bots` and `stuck_bots` above 0, from the same places
+  as above. Those take the same way in, so that line shows Go and Stuck told apart on it; without one C5 has no data. The
+  count over ten seconds is shown by the native unit tests alone (`BrcFlicker...`), and C5's line says so until the
+  counter has been above 0 once in the build.
 - G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
   boss, the engages with the ends, the members missing at a kill with its deaths, and a pull in which the whole group
   died (`dojo_brc_death`'s `alive=0`) with a fight line of that pull.
@@ -3248,6 +3256,48 @@ rest is played by a resume there. The folder is `<data>/runs/<stamp>-brc-rounds-
 `rounds-report.json`; its name and kind are neither the sets' nor a stimulus's, so `realm sets` never takes the full run
 for one of its own.
 
+### The Blackrock Caverns control runs
+
+`realm --layout <layout> brc-control` makes three counters rise on purpose (PM, 2026-12-31), so that a 0 behind a bar
+that wants one says something (rule H). It starts one world with two settings off and plays three tries in it:
+
+| Control run | Start | Counter | Why it rises | Seeds |
+|---|---|---|---|---|
+| `zealots` | `brc-corla` | `zealots_evolved` | nobody stands in a beam, and a zealot evolves after 40 s | 91-93 |
+| `stall` | `brc-karsh` | `stall_samples` | the landing stays shut, so dungeon-clear stalls above it for its 120 s | 94-96 |
+| `skull` | the entrance, to Rom'ogg's first pull | `skull_hits` | nobody runs from the Skullcracker | 97-99 |
+
+- **The settings** are `Playerbots.ApplyInstanceStrategies = 0` and `DungeonClear.SteepPass = 0`. They reach that one
+  world through its environment, where the core looks before it reads its files, so no config and no fingerprint changes
+  and the next start is the ordinary realm again. `world.start` takes only the names in `world.FROM_ENV`, each with the
+  values listed there. Every start writes what it gave, nothing too, before the world runs: into
+  `worldserver.settings.json` beside the PID record and into `worldserver-<start>.settings.json` beside that world's
+  output. The sets, the diagnosis, the rounds, the readings, the stimuli, the Strand and the acceptances that join a
+  world refuse a running one that was started with any, and one that doesn't say; a restart of the world clears both.
+- **A control run is no win, no loss and no seed of a round or a set, and no bar reads it.** Its folder is a kind of its
+  own, `<data>/runs/<stamp>-brc-control-<id>`, with `control-report.txt` and `.json`.
+- **A try shows its counter** only if its own whole mech line has it above 0 and the logs prove that the settings were
+  off: `beam_plans` and `karsh_plans` read 0 in that line, that world's `DungeonClear.log` holds the run from its start
+  to its end, and neither log has a word of the steep pass, opened or refused. Rom'ogg's try ends before a beam could be
+  planned, so there his own line has to read 0 for `chain_bots`, `run_bots` and `stuck_bots` too. What is missing, cut,
+  doubled or unknown shows nothing, and so do a harness fault, a run without dungeon-clear's record and a world that went
+  down.
+- **A try that shows nothing** is followed by the next seed, three at most; then the report says "to the PM". One that the
+  machine's guard held runs again with its own seed.
+- `--only`, `--resume <dir> --reason "..."` and `--report <dir>` work as for the rounds. One call starts one world. A
+  build has one folder of control runs, and the same commits under another binary or configuration need a `--reason`.
+  The exit code is 0 only if everything asked for is shown.
+
+`realm sets --dungeon brc --judge <run> --shown-by <dir>` hands the judge the lines of such a folder, or of one of the
+rounds; the option can be repeated. It can only turn "never above 0 in this build" into shown: no line of a named run
+makes a bar fail or counts for anything else. The folder has to be of the run's own commits, worldserver and world's
+rows. A run that the guard held, one without a result of its own, one whose mech line can't be read, a control run
+without the proof above, and a log that isn't the one its runner kept give nothing. The report (`shown_by`) and the
+printed lines name each folder with its worldserver's and its logs' hashes, each counter with its value and the run it is
+from, and everything that gave nothing, with the reason. A folder that can't be read, that isn't settled or that is of
+another kind is refused, and the old report stays. Other dungeons' judges take the option once their own change adds it
+(`gates.seen`'s `named`, `sets.Sets.shown_by`).
+
 ### Build with the harness
 
 ```powershell
@@ -3557,7 +3607,7 @@ command line or a log.
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
 | `sql-load --file <path> [--schema world]` | loads one `.sql` file into one dojo schema (world by default) as the restricted dojo user, once the server on the dojo port has shown it is the dojo instance; a file that names a live `acore_` schema or another dojo schema, switches schema with `USE` at any statement's start (after a `;`, a comment, or inside an executable `/*! */` comment), uses a mysql client command (`connect`, `source`, a backslash command) or leaves a quote or comment unterminated is refused before MySQL sees it; names inside strings and comments are not read. For rows the core's SQL does not carry, such as an installer's `--sql-out` file or another module's data |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
-| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment, `bin/configs` linked first), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
+| `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment but for the settings one start is given by name, `bin/configs` linked first; `world-status` shows those settings), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
 | `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
 
 The training configs are each `.dist` with a reviewed set of differences:

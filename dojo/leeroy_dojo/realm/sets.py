@@ -170,6 +170,8 @@ class Sets:
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
     limit: str = ""  # what the sets say nothing about, as their ruling words it: every judgment's report states it
     rest: dict = field(default_factory=lambda: dict(rest.GATE), hash=False)  # the rest settings its runs must have had
+    shown_by: Callable | None = None  # (folders, source) -> (lines, what each folder shows): other runs of the build that
+    #                                   show a counter to its judge (gate rule H); None: its judge takes none
 
     def __post_init__(self):
         names = tuple(spec.name for spec in self.specs)
@@ -181,13 +183,18 @@ class Sets:
             raise ValueError(f"{self.key}: seeds {', '.join(map(str, twice))} named twice in one table")
 
 
+def _brc_shown(folders, source) -> tuple[list[str], list[dict]]:
+    from . import brc_control
+    return brc_control.shown_by(folders, source)
+
+
 # Round 3's parties (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from those deaths.
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
            specs=(SetSpec("A", 82, 245, 17, 10), SetSpec("B", 80, 232, 27, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
            stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared,
            stim_gates=brc.stimulus_gates,
-           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"))
+           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"), shown_by=_brc_shown)
 
 
 def _tott_judge(set_82, set_80, stimuli, boots, load_ids) -> list:
@@ -1378,7 +1385,8 @@ def _with_failing(judged: list, failed: dict[str, dict[str, str]], used: str) ->
     return out + [fail(gate, by) for gate, by in failed.items() if gate not in named]
 
 
-def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -> dict:
+def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict, named=()) -> dict:
+    """`named`: whole lines of other runs of this build, which show a counter to the judge (gate rule H)."""
     if table.limit:
         report["limit"] = table.limit
     report["attempts"] = attempts(layout, table, out, state["source"])
@@ -1411,7 +1419,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
             stimuli["xp"], report["xp"] = [], ("S5's run was not a clear" if s5 else "no S5 run")
     else:
         report["xp"] = f"no S5: G10 reads set A's own dojo_{table.key}_xp lines"
-    judged = table.judge(a, b, stimuli, boots, load_ids)
+    judged = table.judge(a, b, stimuli, boots, load_ids, *([named] if named else []))
     if why := report.get("void_error"):  # any run may be void: neither a pass nor a loss
         judged = [gates.Gate(g.name, "no data", why) for g in judged]
     elif state.get("stopped_early"):
@@ -1567,20 +1575,33 @@ def _out_of_date(layout, table: Sets, out: Path) -> str:
     return f". The report.json on disk is out of date; {'; '.join(why)}" if why else ""
 
 
-def shown_text(report: dict) -> list[str]:
-    return []
-
-
 def rejudge(layout, table: Sets, out: Path, log=print, shown_by=()) -> dict:
     """Judge a finished run again from its directory alone; the report is written beside it, and the one before it is
-    kept. A refusal leaves the old report as it was, and says so when it is out of date."""
+    kept. A refusal leaves the old report as it was, and says so when it is out of date. `shown_by`: folders of other
+    runs of its build whose lines show a counter to the judge; the report says what each gave."""
     try:
-        return _rejudge(layout, table, Path(out))
+        return _rejudge(layout, table, Path(out), shown_by)
     except LayoutError as error:
         raise LayoutError(f"{error}{_out_of_date(layout, table, Path(out))}") from None
 
 
-def _rejudge(layout, table: Sets, out: Path) -> dict:
+def shown_text(report: dict) -> list[str]:
+    """What the folders of --shown-by gave, and each run of theirs that gave nothing."""
+    out = []
+    for said in report.get("shown_by", []):
+        hashes = [f"{name} {(value or 'unknown')[:12]}" for name, value in
+                  (("worldserver", said["worldserver_sha256"]), *((f"{s}/Server.log", h) for s, h in said["logs"].items()))]
+        out.append(f"shown by {said['folder']} ({', '.join(hashes)}"
+                   + (f"; its own: {', '.join(said['differs'])}" if said["differs"] else "") + "): "
+                   + (", ".join(f"{name} {c['value']} ({c['by']})" for name, c in said["counters"].items())
+                      or "no counter above 0"))
+        out += [f"nothing from {said['folder']}, {why}" for why in said["nothing"]]
+    return out
+
+
+def _rejudge(layout, table: Sets, out: Path, shown_by=()) -> dict:
+    if shown_by and table.shown_by is None:
+        raise LayoutError(f"the {table.label} judge takes no --shown-by yet")
     kept = (out / "state.json").read_text(encoding="utf-8")
     state = json.loads(kept)
     if state.get("kind") != f"dojo-{table.key}-sets":
@@ -1612,7 +1633,10 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
     if "native_logs" not in state["sessions"][-1] or any("pending" in r for r in state["runs"]):
         raise LayoutError("the run's last session has not kept its logs, or a run's record is not read yet: its runner "
                           "still holds the run, or died; wait for it, or --resume it")
-    judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report)
+    named = ()
+    if shown_by:
+        named, report["shown_by"] = table.shown_by(shown_by, state["source"])
+    judge(layout, table, out, state, ids.load_ids(paths, layers=layers), report, named)
     if state != json.loads(kept):  # the guard takes every run of this start of the world with an open attempt
         _save(out, state)
     _write_report(out, report)

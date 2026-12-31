@@ -387,11 +387,12 @@ def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
 
 
-def seen(runs: list, stimuli: dict, read) -> dict[str, float]:
+def seen(runs: list, stimuli: dict, read, named=()) -> dict[str, float]:
     """The most that each count of the mech line read in this build: in the sets' runs, and in any whole line of it that
-    a stimulus brought (`read(line)`: its counts, or Malformed)."""
+    a stimulus brought, or a run that a person named (`named`: `realm sets --shown-by`'s lines). `read(line)`: its
+    counts, or Malformed."""
     rows = [p.mech for p in runs if "mech" not in p.bad]
-    for line in (x for lines in stimuli.values() for x in lines):
+    for line in (*(x for lines in stimuli.values() for x in lines), *named):
         try:
             rows.append(read(line))
         except Malformed:
