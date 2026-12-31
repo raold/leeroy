@@ -1948,8 +1948,8 @@ class SoundMaskTest(unittest.TestCase):
     @staticmethod
     def lost(boss, mech):
         """A run that killed all three, with every line of this one lost."""
-        return dict(log=[x for x in run_lines(mech=mech, currents_lines=() if boss == "altairus" else None)
-                         if f"boss={boss}" not in x])
+        his = dict(currents_lines=(), breaths=()) if boss == "altairus" else {}
+        return dict(log=[x for x in run_lines(mech=mech, **his) if f"boss={boss}" not in x])
 
     def test_a_done_mask_that_cannot_be_true_tells_nothing(self):
         for boss, names in self.BARS.items():
