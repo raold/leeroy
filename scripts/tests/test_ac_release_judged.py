@@ -379,7 +379,8 @@ class BackTest(ReleaseCase):
                   "469 489 509 529 531 532 533 534 540 542 543 544 545 546 547 548 550 552 553 554 555 556 557 558 "
                   "559 560 562 564 565 566 568 572 574 575 576 578 580 585 595 599 600 601 602 603 604 607 608 615 "
                   "616 619 624 628 631 632 649 650 658 668 724").split()
-        there = {**{name: "80" for name in "30 489 529 559 562 566 572 607 628".split()}, "571": "776"}
+        fields = set("30 489 529 559 562 566 572 607 628".split())
+        there = {**dict.fromkeys(fields, "80"), "571": "776"}
         sql = self.machine.sql
 
         def asks(database, query):
@@ -387,7 +388,7 @@ class BackTest(ReleaseCase):
                 return [[name] for name in listed]
             if "COUNT(*)" in query:
                 asked = re.search(r"IN \((.*?)\)", query)[1].split(", ")
-                self.assertEqual(set(listed) - set(asked), set(there) - {"571"})
+                self.assertEqual(set(listed) - set(asked), fields)
                 return [[name, there[name]] for name in asked if name in there]
             return sql(database, query)
         self.machine.sql = asks
