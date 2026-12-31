@@ -69,9 +69,7 @@ constexpr char const* FixtureName = "Dojomaster";
 constexpr uint32 FixtureLevel = 80;
 constexpr uint32 TrialMs = 180000;      // the whole stimulus, cleanup aside
 constexpr uint32 EnterMs = 30000;       // the far teleport into map 645
-constexpr uint32 SettleMs = 3000;       // at the staging spot: his grid active, FreeIfUnlocked's second gone
 constexpr uint32 ReturnMs = 45000;      // DespawnOnEvade's 30 s and the respawn
-constexpr uint32 AppearMs = 2000;       // after he is back: OnAppear's FreeIfUnlocked comes a second later
 constexpr uint32 AnswerMs = 3000;       // a puppy answering a pull
 constexpr uint32 PuppyHomeMs = 20000;   // Lucky back at his post after the wipe
 constexpr uint32 QuietMs = 2000;        // at the pull spot before a pull
@@ -290,6 +288,7 @@ struct Trial
     bool counted = false;                    // ...counted for this pull
     uint32 forcedPulls = 0;                  // the pulls that needed it
     uint32 backMs = 0;
+    S::StagedWait stagedWait;                // before Obsidius is read from the staging spot
     // S3
     S::QuickKill clock;
     // S4
@@ -308,7 +307,7 @@ struct Trial
         entered = true;
         return true;
     }
-    void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; }
+    void Phase(std::string const& next) { state = next; phaseMs = 0; entered = false; stagedWait = {}; }
     void Note(std::string const& note) { notes.push_back(note); }
     void Line(std::string const& line)
     {
@@ -610,7 +609,7 @@ struct Trial
     {
         if (FixtureLost(player, map))
             return;
-        if (phaseMs < SettleMs)
+        if (!stagedWait.Over(phaseMs))
             return;
         Creature* obsidius = BossCreature(map, Boss::Obsidius);
         if (!obsidius) { FailTested("obsidius_missing"); return; }
@@ -708,7 +707,7 @@ struct Trial
             back = true;
             backMs = phaseMs;
         }
-        bool const settled = back && alive && phaseMs >= backMs + AppearMs;
+        bool const settled = back && alive && phaseMs >= backMs + S::AppearMs;
         bool const inFight = alive && (obsidius->IsInEvadeMode() || Engaged(obsidius, map, Boss::Obsidius));
         std::string_view const why = S::ReturnFailure(gone, settled, inFight);
         if (!why.empty() && phaseMs < ReturnMs)
@@ -992,7 +991,7 @@ struct Trial
         if (!puppy || !puppy->IsAlive()) { FailTested("lucky_missing"); return; }
         watch.SawBeauty(BeautyIn(map));
         std::string_view const why = S::HomeFailure(puppy->IsEngaged(), puppy->IsInEvadeMode());
-        if ((!why.empty() || phaseMs < AppearMs) && phaseMs < PuppyHomeMs)
+        if ((!why.empty() || phaseMs < S::AppearMs) && phaseMs < PuppyHomeMs)
             return;
         if (!why.empty()) { FailTested(why); return; }  // the second pull would count the first fight still going
         Revive(player, spot, player->GetAngle(puppy), "quiet");

@@ -216,8 +216,7 @@ bool TestBegun(Kind kind, bool wiped, uint32_t pulls)
 
 bool StagedWait::Over(uint64_t ms)
 {
-    ++_ticks;
-    return ms >= SettleMs;
+    return ms >= SettleMs && ++_ticks >= SettleTicks;
 }
 
 bool NoSpotReadsLocked(Kind kind, uint32_t livingWardens, bool obsidiusAlive)
