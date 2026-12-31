@@ -2878,11 +2878,21 @@ included, and the runner holds the realm between runs:
     `attempts` don't count: one they don't list, or one they list for a run with `voids` or `void_error` beside it, for
     the guard's file may have been put right since. The same goes for `sets.uncleared`: any run it names refuses the
     release.
-  - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. When `--judge`
-    refuses a run, it leaves the report where it is, and its message says when that report is out of date, with the void
-    attempts, the void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a
-    line's run is asked afresh each time: if the report took it for held and that file has been put right since, the
-    line is among them.
+  - No judgment overwrites an earlier report: the one before it is kept as `report.<its time>.json`. It stays
+    `report.json` too until the new one, written beside it, takes its place in one step. When `--judge` refuses a run,
+    it leaves the report where it is, and its message says when that report is out of date, with the void attempts, the
+    void stimulus run, or the failing stimulus lines it doesn't count, by name. Whether the guard held a line's run is
+    asked afresh each time: if the report took it for held and that file has been put right since, the line is among
+    them.
+  - **How the run ended** (PM, 2026-12-31) stands only in the report its runner wrote: whether its world was seen down
+    (`stopped`), its `preflight`, how many `sessions` it had, and its `error`, `shutdown_error` and `settle_error`.
+    `--judge` takes them from the report before it, and `taken_over` names the fields and that report's sha256. A run
+    with one of those errors, or whose world was not seen down, is never `ok`, however often it is judged. Without the
+    run's own report of its last session (none, an unreadable one, one that lacks a field, another run's by its folder's
+    name or its `source`, or an earlier session's, whose runner was killed before it wrote its own) nothing is taken,
+    `taken_over` says why, and the run is not `ok`. `--resume` clears both: with nothing left to play it boots nothing
+    and writes a whole report. A `judge_error` is no error of the run: the new judgment takes its place, and
+    `taken_over` names it.
   - A hold while a world boots names no attempt; if that boot then fails, G1 stays `no data` for the whole run, which is
     rare and never a wrong pass.
 - **The stimuli** (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
