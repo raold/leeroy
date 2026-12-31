@@ -337,6 +337,23 @@ class StimPullsTest(unittest.TestCase):
             self.assertEqual(got.verdict, "no data")
             self.assertIn("an end line of ertan's without a pull", got.detail)
 
+    def test_an_end_line_s_own_number_tells_of_a_pull_lost_whole(self):
+        """A boss's pulls are numbered from 1 in each instance, and one stimulus's lines may be several instances'."""
+        lines = pulls("wipe")
+        for lost, said in ((lines[3:], "ertan's pull 2 comes after none"),
+                           (pull("ertan") + pull("ertan", 3), "ertan's pull 3 comes after pull 1")):
+            with self.subTest(said=said):
+                got = self.judged("wipe", lost)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(said, got.detail)
+        self.assertEqual(self.judged("wipe", lines + pull("ertan") + lines).verdict, "pass")
+
+    def test_a_pull_open_in_the_restart_s_own_lines(self):
+        restarts = own_lines()["restart"]
+        got = {g.name: g for g in vp.stimulus_gates(clean(restart=[*pull("altairus")[:-1], *restarts]))}["G11"]
+        self.assertEqual(got.verdict, "no data")
+        self.assertIn("restart: altairus's pull 1 has no end line", got.detail)
+
     def test_two_bosses_pulls_may_overlap(self):
         a, b = pull("ertan"), pull("altairus")
         self.assertEqual(self.judged("box", [a[0], b[0], a[1], b[1], b[2], a[2]]).verdict, "pass")
@@ -377,6 +394,39 @@ class StimPullsTest(unittest.TestCase):
                 self.assertEqual(self.judged(name, pulls(name)[:-1], **{name: own}).verdict, "fail")
         restarts = [slip(30004, 9), restart("ertan", trash_up=1), slip(30005, 9), restart("altairus")]
         self.assertEqual(self.judged("restart-prep", pulls("restart-prep")[:-1], restart=restarts).verdict, "fail")
+
+
+class PrintedOnlyTest(unittest.TestCase):
+    """Review of #879, I2: a field that is printed and never judged is read on its own. One that can't be read takes a
+    pass away, and hides nothing that its line fails."""
+    LINES = {"wipe": lambda **own: [wipe("ertan", **own), wipe("altairus"), wipe("asaad")],
+             "quickkill": lambda **own: [quickkill("ertan", **own), quickkill("altairus"), quickkill("asaad")],
+             "gale": lambda **own: [gale(**own)]}
+    CASES = (("G8", "wipe", "by", dict(alive_max=2)), ("G8", "wipe", "by", dict(killed=0)),
+             ("G8", "wipe", "by", dict(back_ms="na")), ("G8", "wipe", "forced", dict(alive_max=2)),
+             ("G9", "quickkill", "forced", dict(auras_left=86292)), ("C3", "gale", "phase", dict(island="a")))
+
+    def judged(self, name, field, put, own):
+        first, *rest = self.LINES[name](**own)
+        torn = re.sub(rf" {field}=\S*", put, first)
+        self.assertNotEqual(torn, first)
+        return {g.name: g for g in vp.stimulus_gates(clean(**{name: [torn, *rest]}))}
+
+    def test_it_takes_a_pass_away_and_leaves_a_fail(self):
+        for gate, name, field, fault in self.CASES:
+            for put in ("", f" {field}=", f" {field}=x"):
+                for own, want in (({}, "no data"), (fault, "fail")):
+                    with self.subTest(name=name, field=field, put=put, own=own):
+                        got = self.judged(name, field, put, own)[gate]
+                        self.assertEqual(got.verdict, want, got.detail)
+                        self.assertIn(f"{name}: {field} can't be read", got.detail)
+
+    def test_a_judged_field_that_cannot_be_read_still_takes_the_whole_stimulus(self):
+        for gate, name, field in (("G8", "wipe", "alive_max"), ("G9", "quickkill", "held"), ("C3", "gale", "hit")):
+            with self.subTest(name=name, field=field):
+                got = self.judged(name, field, f" {field}=x", {})[gate]
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(f"bad {field}", got.detail)
 
 
 class G9Test(unittest.TestCase):
@@ -1096,6 +1146,25 @@ class MechanicsTest(GateCase):
         self.assertIn("7 of 10 kills read", self.check("no data", 3, breaths=()).detail)
         self.assertIn("0 of 10 kills read", self.check("no data", 10, breaths=()).detail)
 
+    def test_one_finished_breath_of_the_set_must_have_been_recorded(self):
+        """Review of #879, I1: a party that kicks nearly every breath leaves so few finished ones that a dead hook
+        would cost no more than the two kills the row can spare."""
+        none, silent = dict(mech={"alt_breath_done": 0}, breaths=()), dict(breaths=())
+        for finished in range(11):
+            with self.subTest(finished=finished):
+                got = judged(a=set_a(every_index(none, range(10)) | every_index(silent, range(finished))))["G7"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+        two = every_index(none, range(10)) | {0: silent, 1: silent}
+        self.assertIn("no finished breath's 88308 hit in any kill of the set", judged(a=set_a(two))["G7"].detail)
+        self.assertEqual(verdict_of("G7", a=set_a(two | {2: {}})), "pass")
+        broken = dict(mech={"alt_breath_done": 0, "alt_breath_others": 1}, breaths=())
+        runs = every_index(none, range(10)) | every_index(broken, range(3)) | {9: silent}
+        self.assertEqual(verdict_of("G7", a=set_a(runs)), "fail")
+
+    def test_a_hit_without_a_finished_breath_is_no_proof(self):
+        """The two are counted by two hooks: a line where none finished contradicts its mech line."""
+        self.check("no data", 10, mech={"alt_breath_done": 0})
+
     def test_only_a_hit_inside_the_kill_s_own_pull_counts(self):
         earlier = dict(wipes=("altairus",), breaths=("wipe",))
         self.assertIn("run A1: 5 finished", self.check("pass", 2, **earlier).detail)
@@ -1108,6 +1177,12 @@ class MechanicsTest(GateCase):
         for bad in (BREATH[0].replace("88308", "88357"), BREATH[0].replace("role=tank", "role=pet")):
             log = [bad if line in BREATH else line for line in run_lines()]
             self.check("no data", 3, log=log)
+
+    def test_a_torn_hit_hides_no_good_one_of_the_same_pull(self):
+        torn = BREATH[0].replace("role=tank", "role=pet")
+        log = [x for line in run_lines() for x in ((torn, line) if line in BREATH else (line,))]
+        got = self.check("pass", 2, log=log)
+        self.assertNotIn("no 88308 hit", got.detail)
 
     def test_a_kill_without_a_finished_breath_owes_no_line(self):
         got = self.check("pass", 9, breaths=(), mech={"alt_breath_done": 0})
