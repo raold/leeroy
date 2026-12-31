@@ -1083,6 +1083,17 @@ class OtherRunTest(JudgedCase):
         self.refused(f"{EARLIER}: s1: no output of its world",
                      change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
 
+    def test_the_next_session_s_world_is_none_of_a_session_without_a_run(self):
+        """That one kept no log either, so nothing else would say that its output is gone."""
+        report, state = self.passed(self.source)
+        run = self.play(EARLIER, dict(report, ok=False, attempts=[]), dict(state, runs=[]), sessions=2, minutes=10)
+        self.state_of(run, lambda sessions: sessions[0].update(native_logs={}))
+        (run / "s1" / "Server.log").unlink()
+        self.approvals = [lambda: f"set_run {EARLIER} {sha(run / 'report.json')} none its bots never came"]
+        self.goes_on()
+        self.refused(f"{EARLIER}: s1: no output of its world",
+                     change=(self.realm.logs / "worldserver-20261220_110100.out").unlink)
+
     def state_of(self, run, change):
         """Its state.json with this change."""
         state = json.loads((run / "state.json").read_text(encoding="utf-8"))

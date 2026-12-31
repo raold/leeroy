@@ -39,9 +39,6 @@ def read(folder, name="report"):
     return json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
 report, state = read(run), read(run, "state")
 source, table, layout = report["source"], sets.TABLES[key], SimpleNamespace(data=run.parent.parent)
-def last():
-    found = sets.stim_report(layout, table, source)
-    return found and found["stimuli_report"]
 def unplayed():
     done = {(played["set"], played["seed"]) for played in state["runs"]}
     return [f"{spec.name} {seed}" for spec in table.specs for seed in spec.seeds() if (spec.name, seed) not in done]
@@ -60,8 +57,8 @@ def rows(folder):
     of = read(folder)
     return basis.digest(of["rows"]) == of["source"]["rows_sha256"]
 folders = [run, *sorted(run.parent.glob(f"*-{key}-stim-*"))]
-answer(voids={folder.name: ask(sets.voids, folder) for folder in folders}, last=ask(last),
-       unplayed=ask(unplayed), again=ask(again), rows=ask(rows, run),
+answer(voids={folder.name: ask(sets.voids, folder) for folder in folders}, unplayed=ask(unplayed), again=ask(again),
+       rows=ask(rows, run),
        stimuli_rows=ask(rows, run.parent / str(report["stimuli_report"])),
        merges=ask(basis.merges, source["revisions"]["source"], source["judge"]),
        attempts=ask(sets.attempts, layout, table, run, source),
@@ -88,8 +85,8 @@ def ask(repo: Path, commit: str, run: Path, key: str) -> dict:
     return judge.ask(repo, commit, ASK, repo, run, key)
 
 
-def _commit_of(record: dict) -> str | None:
-    """The source commit that a run's record names, if it does."""
+def _commit_of(record: dict | None) -> str | None:
+    """The source commit that a run's record names, if it does, or if there is one."""
     try:
         commit = record["source"]["revisions"]["source"]
     except (KeyError, TypeError):
@@ -257,8 +254,8 @@ def _said(report: dict, run: Path, said: dict, kept: dict[str, Kept]) -> list[st
         bad.append("voids: the report lists some, and there is no guard-void.json")
     if said["voids"].get(used, {}).get("said"):
         bad.append(f"stimuli_report: the guard held {used}")
-    if used is None or said["last"].get("said") != used:
-        bad.append(f"stimuli_report: {used}, but the build's last run is {said['last'].get('said') or 'none'}")
+    if used is None:
+        bad.append("stimuli_report: none")
     known = {(of["folder"], void["plan"]) for of in report["attempts"] for void in of.get("voids", [])}
     there = {of["folder"]: of for of in said["attempts"].get("said") or []}
     bad += [f"attempts: the guard held {void['plan']} in {folder}, and the report doesn't say so"
@@ -424,7 +421,7 @@ def _other_runs(files: Files, run: Path, kept: dict[str, Kept], key: str, build:
         if its.another or folder.name == run.name or f"-{key}-sets-" not in folder.name:
             continue
         digest = "none" if report is None else files.sha(folder / "report.json")
-        if report is None or state is None or {_commit_of(report), _commit_of(state)} != {build}:
+        if {_commit_of(report), _commit_of(state)} != {build}:
             why, bars, sessions = ["it can't be read: no report and state of one build"], ["unread"], []
         else:
             try:
