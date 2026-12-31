@@ -120,10 +120,11 @@ DROPS = {"corborus": 1, "slabhide": 1, "ozruk": 1, "azil": 2}
 DROPPED = (52325, 52506, 55822, 58256, 58268, 68197, 68198, 63043)
 GOLD_RANGE = (1673, 11712)  # C8: ToT's trash gold, which is BRC's (the PM's correction of 2026-12-23, before data)
 
-# G1's sizes of the staged rows, and the sha256 of each --sql-out file they were counted from, by its name. Both stay
-# empty, and the sets refuse to start, until the map's rows are staged and their files made (PM, 2026-12-31).
-LOAD_COUNTS: dict[str, int] = {}
-LOAD_FILES: dict[str, str] = {}
+# G1's sizes of the rows staged on 2026-12-31, and the sha256 of each --sql-out file they were counted from, by its
+# name. On other files the sets neither start nor judge, so rows staged anew change both in one commit.
+LOAD_COUNTS = {"entries": 31, "guids": 292, "spells": 107}
+LOAD_FILES = {"stonecore.sql": "5d653a32543b3591731b7463fe7f56797372d61500e5976ab01c504134d4f3c3",
+              "stonecore-creatures.sql": "98eb800fc1cad2b068b84a875824b918514fc41e3ac2740c807287c420da337e"}
 
 # G9: StonecorePolicy::PlayerAuras(boss), and every creature the Stonecore's scripts name, Millhouse and the Gravity
 # Well among them (a caster of one of these is a Stonecore creature).

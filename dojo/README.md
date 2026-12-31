@@ -2730,9 +2730,8 @@ The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A
   `--judge` asks for the ids again, but only while `item_template` still has the run's checksum; else it refuses.
 - **G1's counts belong to files.** `stonecore.LOAD_COUNTS` holds the sizes, `stonecore.LOAD_FILES` the sha256 of each
   `--sql-out` file they were taken from. On other files neither a run nor a `--judge` starts, so rows staged anew can't
-  be judged by old counts. Both are empty until the map's rows are staged and their files made: until then the sets
-  refuse to start and say so. To fill them in, take the hashes from the files in `<data>/sql` and the sizes from
-  `ids.load_ids` over them, both in one commit.
+  be judged by old counts. When they are, take the hashes from the files in `<data>/sql` and the sizes from
+  `ids.load_ids` over them, both in one commit. A table whose `counted` is empty refuses to start and says so.
 
 Each run of every table also gets its own part of `DungeonClear.log` (`sets.dc_spans`), from its plan's launch line
 through its END line. The Stonecore's judge names from it an intro hook that fired and was never done (C1, C2 and the

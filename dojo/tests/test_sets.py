@@ -6175,16 +6175,14 @@ class StonecoreTableTest(unittest.TestCase):
         loot = [i for found in stonecore.LOOT.values() for i in found]
         self.assertEqual((sorted(sets.TABLES["sc"].item_ids), len(set(loot))), (sorted(loot), 19))
 
-    def test_the_counts_and_the_files_they_came_from_are_there_together_or_not_at_all(self):
-        """Empty until the map's rows are staged; then all three counts, and the hash of each of its files."""
+    def test_its_counts_are_those_of_the_rows_staged_on_2026_12_31_and_bound_to_both_files(self):
+        """Counted by ids.load_ids over the two files: the map's own share is one entry and one guid, its teleporter's.
+        Rows staged anew change these numbers and the hashes in one commit."""
         self.assertIs(sets.TABLES["sc"].counted, stonecore.LOAD_FILES)
-        if not stonecore.LOAD_FILES:
-            self.assertEqual(stonecore.LOAD_COUNTS, {})
-            return
+        self.assertEqual(stonecore.LOAD_COUNTS, {"entries": 31, "guids": 292, "spells": 107})
         self.assertEqual(set(stonecore.LOAD_FILES), {f"{slug}.sql" for slug in stonecore_stim.SLUGS})
-        self.assertTrue(all(re.fullmatch("[0-9a-f]{64}", found) for found in stonecore.LOAD_FILES.values()))
-        self.assertEqual(set(stonecore.LOAD_COUNTS), {"entries", "guids", "spells"})
-        self.assertTrue(all(type(n) is int and n > 0 for n in stonecore.LOAD_COUNTS.values()))
+        for name, found in stonecore.LOAD_FILES.items():
+            self.assertRegex(found, "^[0-9a-f]{64}$", name)
 
     def judged(self, *runs, items=frozenset(), counts=None):
         boot = gates.Boot(lines=(READY,), errors=())
