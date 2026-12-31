@@ -713,13 +713,17 @@ class RaidLeadService:
 
     def _with_the_word(self, speaker, how, generation):
         """Her line is the model's: when it lacks the word he needs, or never went out, a fixed
-        sentence follows it."""
+        sentence follows it, letter for letter (`before_transport`: her typing's slips stay out)."""
+        def still():
+            return (generation == self._generation and self.blocked() in (None, *UNREACHED)
+                    and self._speakable(speaker))
+
         async def then(lines):
-            if (any(THE_WORD.search(line) for line in lines) or generation != self._generation
-                    or self.blocked() not in (None, *UNREACHED) or not self._speakable(speaker)):
+            if any(THE_WORD.search(line) for line in lines) or not still():
                 return
             log_event("raidlead_summon_word", guid=speaker)
-            await self.app.guild.ports.say(speaker, self._channel(), C.the_word(how), kind=TurnKind.CALLOUT)
+            await self.app.guild.ports.say(speaker, self._channel(), C.the_word(how), kind=TurnKind.CALLOUT,
+                                           before_transport=still)
         return then
 
     async def _no_summon(self, inside: bool | None) -> str | None:

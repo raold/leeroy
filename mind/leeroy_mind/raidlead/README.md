@@ -181,7 +181,7 @@ one member by name; "taunt" defaults to the tanks, "lust" to a shaman of the gro
   - Whenever it was not said, or somebody is still down, nobody releases either, and she tells him in
     her own words why, and to say `summon` once he is alive and out of combat. Her line is the
     model's: without that word in it (small letters, as playerbots knows it), or when it never went
-    out, a fixed sentence with it follows.
+    out, a fixed sentence with it follows, sent as written, without her typos.
   - Where he is: the map of his line. Not known (a spoken line before the mind has seen him) counts
     as inside. In the open world, on a battleground and in an arena the order releases as ever.
   - His typed "release and ..." is playerbots' own command as well, and it reads the line before the

@@ -9,6 +9,7 @@ import json
 import pytest
 
 from conftest import run
+from engine_rig import make_rig, save_member
 from leeroy_mind.bridge import AckTimeout, ConnectionLost, NotConnected
 from leeroy_mind.guild.protocol import StringDo
 from leeroy_mind.protocol import Boss, Chat, Death, Hello, HumanSay, Login, Member, Resurrect
@@ -606,13 +607,44 @@ def test_the_word_counts_only_as_he_has_to_type_it(app, lines, fixed):
     run(main())
 
 
-def test_the_fixed_sentence_is_not_said_to_a_group_that_broke(app):
+@pytest.mark.parametrize("typing", [False, True])
+def test_the_fixed_sentence_is_not_said_to_a_group_that_broke(app, typing):
+    """Before it, or while she types it."""
+    async def main():
+        service, say = await party(app), app.guild.ports.say
+        await service.event(Death(0, HUMAN, BLACKROCK, 0))
+        await order(app, service)
+
+        async def typed(*args, **kw):
+            service._break("test")
+            return await say(*args, **kw)
+        if typing:
+            app.guild.ports.say = typed
+        else:
+            service._break("test")
+        assert await she_said(app, "you're dead") == []
+    run(main())
+
+
+def test_her_typos_never_reach_the_word(app, store, clock, tmp_path):
+    """The fixed sentence is there to be typed after her: through the real pipeline, from a member
+    who mistypes as often as a persona may, it goes out letter for letter."""
     async def main():
         service = await party(app)
         await service.event(Death(0, HUMAN, BLACKROCK, 0))
         await order(app, service)
-        service._break("test")
-        assert await she_said(app, "you're dead") == []
+        save_member(store, app.guild.source.turns[0].speaker, typo_rate=0.15, split_rate=0.0)
+        r = make_rig(store, clock, tmp_path / "engine")
+
+        async def say(guid, channel, text, **kw):
+            task = asyncio.create_task(r.engine.say_as(guid, channel, text, **kw))
+            await r.advance(61)
+            return task.result()
+        app.guild.ports.say = say
+        for _ in range(12):
+            await she_said(app, "get up first")
+        lines = [c.text for c in r.sent.says()]
+        assert lines == ['type "summon" in party chat once you\'re alive and out of combat'] * 12
     run(main())
 
 
