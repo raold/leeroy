@@ -79,18 +79,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import (brc, gates, gear, ids, mysql, offline, presence, provision, raids, rest, runs, tjs, tott, trace,
+from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision, rest, runs, tjs, tott, trace,
                world)
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import LEEROY, STAMP, missing_rows, sql_path, stimuli_of, undated, unjudged
+from .stim import CLEARED_FILE, LEEROY, STAMP, VOID_FILE, missing_rows, sql_path, stimuli_of, undated, unjudged
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
 START_TRIES = 20  # a plan refused (a plan still draining, the driver not ready) is asked again START_RETRY_S apart
 START_RETRY_S = 15
 STOP_WAIT_S = 300  # after `.dc test plan stop`, the run's teardown writes its record; and a plan's END after it
+ROWS_UNKNOWN = "rows unknown"  # of a run from before its `source` had a hash over them
+OTHER_ROWS = {"rows", ROWS_UNKNOWN}
+OTHER_CONFIG = {"binary", "configs", "layout"}  # of what a run of this build differs in: its passes are none here
+ANOTHER_RUN = "the run to resume was another dungeon's, another build's or another commit's; start a new one"
 STIM_ABORTS = ("error", "verdict_error", "logs_error", "shutdown_error")  # stim.passed's: a report that did not finish
 LAUNCH_WAIT_S = 600  # a plan not launched by then is stopped (dungeon-clear's own driver wait is 120 s)
 GUARD_WAIT_S = 10  # the guard may name an attempt a moment after its world is gone
@@ -105,11 +109,9 @@ SETUP_FAULTS = dict(spawning_bots=True, provisioning=True, grouping=True,
 OLD_SEEDS = dict(A=[*range(1, 11)], B=[*range(11, 16)], S5=[16])  # every table's, before state.json named its seeds
 SAVE_TRIES = 5  # Windows refuses to replace a file while another process reads it: tried again SAVE_RETRY_S apart
 SAVE_RETRY_S = 1
-VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 VOID_NOT_NOTED = "plan started, not in state.json"  # its word for a plan it read in the world's log alone
 VOIDS_PER_SEED = 3  # void attempts of one seed stop the sets, for the PM
 VOID_LOSSES = ("lost", "crashed", "manual")  # a void attempt's result in the report: these, clear, fault or unread
-CLEARED_FILE = "cleared.json"  # a person's word, in a stimulus run's folder, that its unread lines fail nothing
 NOTES_FILE = "guard-notes.json"  # what brc_void.py makes, after a run, of an older guard's log
 LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides of where records and plans go
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
@@ -337,6 +339,15 @@ def find_record(layout, plan: str) -> dict | None:
     return found
 
 
+def over(layout, plan: str) -> bool:
+    """Whether the attempt a plan names is over: its record is there (PM, 2026-12-30). So is one whose records can't be
+    read as its world ends, so that the end is written down and a person explains it, whatever the guard held."""
+    try:
+        return find_record(layout, plan) is not None
+    except OSError:
+        return True
+
+
 def _lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
 
@@ -454,8 +465,24 @@ def _take_voids(out: Path, state: dict) -> list[dict]:
     return new
 
 
+HUNG = "the server stopped answering"
+
+
+def how_ended(end: dict) -> str:
+    """What became of a session's world that the runner did not stop: it ended by itself, or it ran on though the
+    runner told it to stop (`hung`; PM, 2026-12-30). Either holds the run until a person says why."""
+    return HUNG if end.get("hung") else "the world ended by itself"
+
+
 def _ended_text(end: dict) -> str:
-    return f"the world ended by itself {end['when']}; its last log: {end['log']}"
+    return f"{how_ended(end)} {end['when']}; its last log: {end['log']}"
+
+
+def say_hung(state: dict, report: dict) -> None:
+    """A run whose server hung is in no mere pause: a plain resume would be refused."""
+    if (end := _no_reason_yet(state)) is not None and end.get("hung"):
+        said = _ended_text(end)
+        report.update(error=f"{said} ({report['error']})" if report.get("error") else said, paused=None)
 
 
 def _guard_held(state: dict, end: dict, void: dict) -> None:
@@ -466,7 +493,7 @@ def _guard_held(state: dict, end: dict, void: dict) -> None:
 
 
 def _no_reason_yet(state: dict) -> dict | None:
-    """The end of a world, by itself, that nothing explains yet; there is never more than one."""
+    """The end of a world, by itself or in a hang, that nothing explains yet; there is never more than one."""
     return next((end for end in state.get("world_ended", []) if "reason" not in end), None)
 
 
@@ -480,11 +507,12 @@ def _unexplained(out: Path, state: dict) -> dict | None:
 
 
 def _explain(out: Path, state: dict, reason: str | None) -> None:
-    """A run whose world ended by itself goes on only by hand, with why it did in a person's words (PM, 2026-12-24)."""
+    """A run whose world ended by itself or hung goes on only by hand, with why it did in a person's words (PM,
+    2026-12-24 and 2026-12-30)."""
     end, reason = _unexplained(out, state), (reason or "").strip()
     if end is None and reason:
-        raise LayoutError("--reason says why a world ended by itself, and no world of this run ended by itself without "
-                          "one")
+        raise LayoutError("--reason says why a world ended by itself or hung, and no world of this run ended by itself "
+                          "or hung without one")
     if end is not None and not reason:
         raise LayoutError(f"{_ended_text(end)}. Find out why; --resume goes on only with --reason \"...\"")
     if end is not None:
@@ -713,14 +741,19 @@ def run_one(ra, layout, table: Sets, spec: SetSpec, seed: int, log, on_start=lam
     return the_run(record, not why, not world.running(layout))
 
 
+def never_closed(state: dict, name: str) -> bool:
+    """Whether a session's runner never stopped its world: it ended by itself, its runner died, or it hung. What its
+    characters wore may never have been saved then."""
+    return not any(session["name"] == name and session.get("closed") for session in state["sessions"])
+
+
 def _settle(layout, out: Path, state: dict, table: Sets) -> None:
     """A seed cut off before its result (RA dropped, the runner died) is the sample's once its run launched: its record
     if dungeon-clear wrote one, a crashed run otherwise, and it never runs again. One cut off before its launch, or
     whose record is a setup_fault, is a setup fault and runs again. A record that is not the seed's run is a fault,
-    never a run. If the session's world ended by itself and nobody can read what the group wore, that end came before
-    its characters were saved: a crash, whatever the run's result (PM, 2026-12-30), or a lost run would get a second
-    chance. Only a record that names another rest setting than registered still makes it a harness fault: that proof
-    was saved."""
+    never a run. If nobody can read what the group wore and the session's runner never closed its world, its characters
+    were never saved: a crash, whatever the run's result (PM, 2026-12-30), or a lost run would get a second chance. Only
+    a record that names another rest setting than registered still makes it a harness fault: that proof was saved."""
     specs = {spec.name: spec for spec in table.specs}
     if (cut := state.get("inflight")) is not None:
         logs = _dc_log(layout) + (out / cut["session"] / "DungeonClear.log",)
@@ -747,9 +780,8 @@ def _settle(layout, out: Path, state: dict, table: Sets) -> None:
             ruled_out = {}
             if not why:
                 entry["gear"], gear_fault = dressed(layout, spec, entry["record"])
-                unsaved = gear_fault and entry["gear"] is None and any(end["session"] == entry["session"]
-                                                                       for end in state.get("world_ended", []))
-                if unsaved and not rest.names_another(entry["record"], table.rest):
+                if (gear_fault and entry["gear"] is None and never_closed(state, entry["session"])
+                        and not rest.names_another(entry["record"], table.rest)):
                     entry.update(crashed=True, unsaved=gear_fault)
                     continue
                 wrong = {"gear": gear_fault, "settings": rested(table, entry["record"])}
@@ -855,6 +887,23 @@ def _same_build(one, other) -> bool:
                             and bool(one.get("revisions")) and one["revisions"] == other.get("revisions"))
 
 
+def _differs(its, source) -> list[str]:
+    """What a run of this build ran on that is not `source`'s: the commit of its Python (`judge`), the worldserver built
+    again (`binary`), the world's rows, its configs, its layout (with its overlay). One from before 2026-12-25 names no
+    judge and no rows: its Python was the build's own, and its rows nobody knows, also where `source` has none."""
+    if not isinstance(its, dict) or not isinstance(source, dict):
+        return []
+
+    def judge(run):
+        return run.get("judge") or run["revisions"].get("source")
+    rows = its.get("rows_sha256")
+    return [name for name, other in (("judge", judge(its) != judge(source)),
+                                     ("binary", its.get("worldserver_sha256") != source.get("worldserver_sha256")),
+                                     (("rows", rows != source.get("rows_sha256")) if rows else (ROWS_UNKNOWN, True)),
+                                     ("configs", its.get("configs") != source.get("configs")),
+                                     ("layout", its.get("layout_sha256") != source.get("layout_sha256"))) if other]
+
+
 def _failing_gates(table: Sets, cases) -> dict[str, str]:
     """Each gate a run's stimuli fail, and how; C8-S5 is C8's half in S5. They are judged together, and then line by
     line for the gates that did not fail so: one line that can't be read makes its whole stimulus no data, the failing
@@ -883,15 +932,33 @@ def _failing_gates(table: Sets, cases) -> dict[str, str]:
     return {gate: "; ".join(details) for gate, details in found.items()}
 
 
+def _own_gates(report: dict, finished: bool) -> tuple[dict[str, str], list[str]]:
+    """Each gate a run's own judge failed when it ran: it counts beside today's reading of the lines, so no later judge
+    clears it (PM, 2026-12-24). And what of its gates can't be read: any of it may be a fail, so it is an unread line
+    (_unjudged_lines), and it hides none beside it (PM, 2026-12-31). A finished report always has the field; a run
+    killed before it has none, and one whose judge raised gave none."""
+    said, failed, unread = report.get("gates"), {}, []
+    if said is None:
+        return failed, ["its own judge's gates are missing"] if finished and "verdict_error" not in report else unread
+    for gate in said if isinstance(said, list) else [said]:
+        name, verdict = (gate.get("name"), gate.get("verdict")) if isinstance(gate, dict) else (None, None)
+        if not isinstance(name, str) or verdict not in gates.VERDICTS:
+            unread.append(f"a gate of its own judge that can't be read: {str(gate)[:80]}")
+        elif verdict == "fail":
+            failed[name.partition("-")[0]] = f"its own judge: {gate.get('detail') or 'no detail'}"
+    return failed, unread
+
+
 def _stim_runs(layout, table: Sets, source) -> list[dict]:
     """Every stimulus run of the table's kind and this build, newest first by its folder's name, and those that may be:
-    nothing in them names their build. `ours` is False for one of the same commits under another configuration or
-    binary, whose passes are another source's (_same_build). `unsound` says why a run's passes don't count: the guard
-    held it or may have (`void`), it ended on an error, it left no report, or its lines can't be judged. `failing` has
-    each gate with a failing line in it; a run killed before its report still has what it kept as it went
-    (stim.save_progress). `unread_lines` and `guarded_lines` are those no judge reads (_unjudged_lines), and `clearing`
-    what a person said of the unread ones, None without any or if the machine's guard held the run. What a run kept as
-    it went counts as unread lines too if it is there but can't be read."""
+    nothing in them names their build (`known` is False). `differs` has what else than the commits is not `source`'s
+    (_differs), `judge` and `rows` the commit of its Python and its tables' checksums. `unsound` says why a run's passes
+    don't count: the guard held it or may have (`void`), it ended on an error, it left no report, or its lines can't be
+    judged. `failing` has each gate with a failing line in it, or that its own judge failed; a run killed before its
+    report still has what it kept as it went (stim.save_progress). `unread_lines` and `guarded_lines` are those no judge
+    reads (_unjudged_lines, _own_gates), and `clearing` what a person said of the unread ones, None without any or if
+    the machine's guard held the run. What a run kept as it went counts as unread lines too if it is there but can't be
+    read."""
     def named(report):
         if not report["kind"] or not report["source"]:
             raise KeyError("no build")  # unreadable, as if cut short
@@ -922,13 +989,17 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
             table.stim_gates(stimuli)
         except Exception as error:  # as in stim.run: a malformed observation costs its run, never the judgment
             unsound.append(f"its lines can't be judged ({type(error).__name__})")
+        failed_there, unread_gates = _own_gates(report, not unread)
         unread_lines, guarded_lines = _unjudged_lines(report)
+        unread_lines += unread_gates
         if "unread" in report and (folder / "progress.json").exists():
             unread_lines = ["its progress.json can't be read, so nobody knows its build or what its stimuli reported"]
+        its = report.get("source")
         found.append(dict(folder=folder.name, unread=unread, unsound=", ".join(unsound), void=void, stimuli=stimuli,
-                          ours="unread" in report or report["source"] == source,
-                          failing=_failing_gates(table, report.get("stimuli")), unread_lines=unread_lines,
-                          guarded_lines=guarded_lines,
+                          known=its is not None, differs=_differs(its, source), rows=report.get("rows"),
+                          judge=its.get("judge") or its["revisions"].get("source") if isinstance(its, dict) else None,
+                          failing=failed_there | _failing_gates(table, report.get("stimuli")),
+                          unread_lines=unread_lines, guarded_lines=guarded_lines,
                           clearing=_clearing(folder) if unread_lines and not held else None))
     return found
 
@@ -936,12 +1007,17 @@ def _stim_runs(layout, table: Sets, source) -> list[dict]:
 def _unjudged_lines(report: dict) -> tuple[list[str], list[str]]:
     """What each stimulus nobody could judge reported (stim.unjudged): one that is void, or of a table with log_tags
     whose log was never read. One that reported nothing is among them, for its log may hold a line nobody saw; one
-    refused at its start never began. Those that a game or the owner disturbed come apart, second: the runner's own
-    guard stopped them (stim.guard_voids), so they hold nothing, like a run the machine's guard held."""
+    refused at its start never began. So is an entry that is no record at all, and a file without its stimuli, which
+    stim.run always writes (PM, 2026-12-31). Those that a game or the owner disturbed come apart, second: the runner's
+    own guard stopped them (stim.guard_voids), so they hold nothing, like a run the machine's guard held."""
     cases, unread, guarded = report.get("stimuli"), [], []
-    for case in cases if isinstance(cases, list) else ():
-        if not isinstance(case, dict) or case.get("refused") or not (
-                case.get("void") or case.get("log_lines", ()) is None):
+    if cases is None and "unread" not in report:
+        unread.append("its stimuli are missing")
+    for case in cases if isinstance(cases, list) else [cases] * (cases is not None):
+        if not isinstance(case, dict):
+            unread.append(f"a stimulus that can't be read: {str(case)[:80]}")
+            continue
+        if case.get("refused") or not (case.get("void") or case.get("log_lines", ()) is None):
             continue
         said = guarded if case.get("void") and case.get("by_guard") is True else unread
         try:
@@ -975,10 +1051,10 @@ def uncleared(layout, table: Sets, source) -> dict[str, dict]:
 
 
 def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
-    """Each gate a stimulus run of this build has a failing line for, by run, oldest first (PM, 2026-12-24): finished or
-    not, older or newer than the one the judge reads, under any configuration and binary (_same_build). Nothing clears
-    it but a build of new commits, or repeating the stimuli would until they pass. A run the guard held, or may have, is
-    not counted."""
+    """Each gate a stimulus run of this build has a failing line for, or failed when it ran, by run, oldest first (PM,
+    2026-12-24): finished or not, older or newer than the one the judge reads, under any configuration and binary, on
+    these rows or others, from this commit's Python or another's (_same_build). Nothing clears it but a build of new
+    commits, or repeating the stimuli would until they pass. A run the guard held, or may have, is not counted."""
     found = {}
     for run in reversed(_stim_runs(layout, table, source)):
         for gate, detail in run["failing"].items() if not run["void"] else ():
@@ -986,31 +1062,65 @@ def failing(layout, table: Sets, source) -> dict[str, dict[str, str]]:
     return found
 
 
-def stim_report(layout, table: Sets, source) -> dict | None:
-    """The newest stimulus run of the table's kind and this build and its lines, for the passes, or None without a run.
-    No older one stands in for a newest that is not sound (_stim_runs): that is StimHeld, naming every such run since
-    the last sound one. The newest is the last by its folder's name; one before it whose files are newer makes that
-    StimHeld too, since the clock was set in between. It is StimAhead when no new run could be the last yet."""
-    stim_runs = [run for run in _stim_runs(layout, table, source) if run["ours"]]
+def _rows_text(run: dict, rows) -> str:
+    """The tables a stimulus run had other rows of, as far as both list them."""
+    names = basis.moved(run["rows"], rows) if run["rows"] and rows else ""
+    return f"rows of {names}" if names else "rows"
+
+
+def _no_pass(run: dict, rows) -> str:
+    """Why a stimulus run's passes are none for a run on `rows`, or an empty text."""
+    said = dict(judge=f"ran from commit {str(run['judge'])[:8]}", rows=f"on other {_rows_text(run, rows)}",
+                **{ROWS_UNKNOWN: "its rows are not known"})
+    return ", ".join([run["unsound"]] * bool(run["unsound"]) + [said[name] for name in run["differs"] if name in said])
+
+
+def _that_decide(layout, table: Sets, source) -> list[dict]:
+    """The stimulus runs whose passes could count here, newest first: one under another configuration or binary is
+    passed over, unless its rows were others too, or nobody knows them (PM, 2026-12-31)."""
+    return [run for run in _stim_runs(layout, table, source)
+            if OTHER_ROWS.intersection(run["differs"]) or not OTHER_CONFIG.intersection(run["differs"])]
+
+
+def rows_unknown(layout, table: Sets, source) -> list[str]:
+    """The stimulus runs of this build, or that may be, whose rows nobody knows, oldest first. Their passes don't count
+    and their failing lines do; before the sets a person writes for each what shows its rows (PM, 2026-12-24)."""
+    return [run["folder"] for run in reversed(_stim_runs(layout, table, source))
+            if not run["known"] or ROWS_UNKNOWN in run["differs"]]
+
+
+def stim_report(layout, table: Sets, source, rows=None) -> dict | None:
+    """The build's last stimulus run and its lines, for the passes, or None without one. It decides (PM, 2026-12-24):
+    unsound (_stim_runs), from another commit's Python or on other rows than `rows`, or on rows nobody knows, it is
+    StimHeld, which names every such run since the last whose passes count, and no older one stands in for it
+    (_that_decide). The last is by its folder's name; one before it whose files are newer makes that StimHeld as well,
+    since the clock was set in between. It is StimAhead when no new run could be the last yet."""
+    stim_runs = _that_decide(layout, table, source)
     if not stim_runs:
         return None
-    newest, folders = stim_runs[0], Path(layout.data) / "runs"
-    written = {run["folder"]: _written(folders / run["folder"]) for run in stim_runs}
-    latest = max(written, key=written.get)  # the newest itself unless one before it is later
-    if unsound := list(itertools.takewhile(lambda run: run["unsound"], stim_runs)):
-        why = "the last stimulus run is not sound: "
-        why += "; ".join(f"{run['folder']}: {run['unsound']}" for run in unsound)
+    newest, (latest, _) = stim_runs[0], _last_written(layout, stim_runs)
+    if held := list(itertools.takewhile(lambda run: _no_pass(run, rows), stim_runs)):
+        why = f"the last stimulus run {'is not sound' if newest['unsound'] else 'gives no pass here'}: "
+        why += "; ".join(f"{run['folder']}: {_no_pass(run, rows)}" for run in held)
     elif latest != newest["folder"]:
         why = f"the last stimulus run is not known: {latest} was written after {newest['folder']}"
     else:
         return dict(stimuli_report=newest["folder"], stimuli=newest["stimuli"])
-    raise _stim_held(why, newest["folder"], latest, written[latest])
+    raise _stim_held(layout, why, stim_runs)
 
 
-def _stim_held(why: str, newest: str, latest: str, written: float) -> StimHeld:
-    """The refusal over the stimulus runs: StimUndated if the last name sorts after the clock and has no date, and
-    StimAhead while the one named last, or the one written last, is ahead of the clock, since every new run would come
-    before it."""
+def _last_written(layout, stim_runs: list[dict]) -> tuple[str, float]:
+    """The run whose files are the latest, and their time: the newest itself unless one before it is later."""
+    written = {run["folder"]: _written(Path(layout.data) / "runs" / run["folder"]) for run in stim_runs}
+    latest = max(written, key=written.get)
+    return latest, written[latest]
+
+
+def _stim_held(layout, why: str, stim_runs: list[dict]) -> StimHeld:
+    """The refusal over these runs, newest first: StimUndated if the last name sorts after the clock and has no date,
+    and StimAhead while the one named last, or the one written last, is ahead of the clock, since every new run would
+    come before it."""
+    newest, (latest, written) = stim_runs[0]["folder"], _last_written(layout, stim_runs)
     now, dated = time.strftime(STAMP), f"{datetime.fromtimestamp(written):{STAMP}}"
     if newest[:len(now)] > now and (no_date := undated(newest)):
         return StimUndated(f"{why}; {no_date}")
@@ -1031,18 +1141,21 @@ def _written(folder: Path) -> float:
 
 
 def _stimuli(layout, table: Sets, state: dict) -> dict | None:
-    """The stim report the run is judged with: the one an earlier judgment kept, unless it is void, else the newest.
-    None is never kept, though a runner before 2026-12-24 kept its reason."""
+    """The stim report the run is judged with: the one an earlier judgment kept, unless it is void or its rows aren't
+    known to be the run's (PM, 2026-12-31), else the newest. None is never kept, though a runner before 2026-12-24 kept
+    its reason."""
     kept = state.get("judged_with")
     if kept and kept["stimuli_report"] != _no_stim(table) and (
-            not voids(Path(layout.data) / "runs" / kept["stimuli_report"])):
+            not voids(Path(layout.data) / "runs" / kept["stimuli_report"])) and not any(
+            OTHER_ROWS.intersection(run["differs"]) for run in _stim_runs(layout, table, state["source"])
+            if run["folder"] == kept["stimuli_report"]):
         return kept
-    return stim_report(layout, table, state["source"])
+    return stim_report(layout, table, state["source"], state.get("rows"))
 
 
 def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
-    """Why no set may start: a stimulus of this build failed, nobody has cleared one that could not be judged, or the
-    run's stimuli are not sound."""
+    """Why no set may start, asked before every boot: a stimulus of this build failed, nobody has cleared one that could
+    not be judged, or the stimuli give no passes here (_no_stimuli)."""
     why = []
     if failed := failing(layout, table, state["source"]):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
@@ -1052,16 +1165,36 @@ def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
         said = "; ".join(f"{folder} ({run['why']}): {'; '.join(run['lines'])}" for folder, run in held.items())
         why.append(f"stimuli of this build that nobody could judge: {said}; no {table.label} set starts until a person "
                    f"has read them and cleared each run by its name, in its {CLEARED_FILE}")
-    if not failed:
-        try:
-            _stimuli(layout, table, state)
-        except StimUndated as error:
-            why.append(f"{error}; no {table.label} set starts before that")
-        except StimAhead as error:
-            why.append(f"{error}: check the clock; no {table.label} set starts before that")
-        except (StimHeld, VoidsUnread) as error:
-            why.append(f"{error}; the {table.label} sets start once the stimuli have run again")
+    if not failed and (none := _no_stimuli(layout, table, state)):
+        why.append(none)
     return "; ".join(why) or None
+
+
+def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
+    """Why the run's stimuli give it no passes: they are not sound, or not the last ones on these rows and from this
+    Python; one that has its report keeps it over a later run that is only unsound. A later commit's Python (basis.py)
+    also needs a stimulus run of its own, and the rows that every one of the build had: only the Python may have
+    changed."""
+    source, rows = state["source"], state.get("rows")
+    later = source["judge"] != source["revisions"]["source"]
+    for run in reversed(_stim_runs(layout, table, source)) if later else ():
+        if "rows" in run["differs"]:
+            return (f"{_rows_text(run, rows)} changed since {run['folder']}: the Python of a later commit, "
+                    f"{source['judge'][:8]}, judges a build only as it was; that takes a new build")
+    try:
+        found = _stimuli(layout, table, state)
+        if (last := _that_decide(layout, table, source)) and last[0]["differs"]:  # beside a report that is kept
+            raise _stim_held(layout, "the last stimulus run gives no pass here: "
+                                     f"{last[0]['folder']}: {_no_pass(last[0], rows)}", last)
+    except StimUndated as error:
+        return f"{error}; no {table.label} set starts before that"
+    except StimAhead as error:
+        return f"{error}: check the clock; no {table.label} set starts before that"
+    except (StimHeld, VoidsUnread) as error:
+        return f"{error}; the {table.label} sets start once the stimuli have run again"
+    if later and found is None:
+        return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
+    return None
 
 
 def _said(folder: Path, file: str, take, encoding="utf-8") -> dict | None:
@@ -1082,12 +1215,12 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     """Every stimulus folder of this build and every set folder of it but this run's, oldest first, so that a repeat is
     seen whatever the judge used (review of 2026-12-24): a stimulus report's gates, failure codes and aborts, a set's
     runs, faults, stop and gates, each world of it that ended by itself, and what of either the guard held (`voids`, no
-    run of the count). A stimulus folder's
-    `failing` are its failing lines by gate; with `voids` or `void_error` beside it they don't count (failing()).
-    `other_config` marks one of the same commits under another configuration or binary: its passes are none here, its
-    failing lines count. Its `unread_lines` are what the stimuli nobody could judge reported, with the `clearing` they
-    have or lack (uncleared()), and its `guarded_lines` those of one the runner's own guard stopped, which count for
-    nothing. A folder that cannot be read is named as such, since its build is unknown."""
+    run of the count). A stimulus folder's `failing` are its failing lines by gate; with `voids` or `void_error` beside
+    it they don't count (failing()). `differs` names what else than the commits was not this run's (_differs): the
+    passes are none here then, the failing lines count. Its `unread_lines` are what the stimuli nobody could judge
+    reported, with the `clearing` they have or lack (uncleared()), and its `guarded_lines` those of one the runner's own
+    guard stopped, which count for nothing. A folder that cannot be read is named as such, since its build is
+    unknown."""
     def stimuli(report):
         failures = [case["name"] + ("" if case.get("arg") is None else f"-{case['arg']}") + f": {code}"
                     for case in report.get("stimuli") or []
@@ -1095,12 +1228,15 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
         return dict(_verdicts(report), failures=failures, aborted=[key for key in STIM_ABORTS if key in report])
 
     def sets(state, void):
-        if state["kind"] != f"dojo-{table.key}-sets" or state["source"] != source:
+        if state["kind"] != f"dojo-{table.key}-sets" or not _same_build(state["source"], source):
             return None
         count = {spec.name: 0 for spec in table.specs}
         for r in state["runs"]:
             count[r["set"]] += r.get("plan") not in void
-        return dict(runs=count, faults=len(state.get("faults") or []),
+        for end in state.get("world_ended") or []:
+            _end_said(end)
+        differs = _differs(state["source"], source)
+        return dict(runs=count, faults=len(state.get("faults") or []), **({"differs": differs} if differs else {}),
                     **{key: state[key] for key in ("partial", "stopped_early", "world_ended") if state.get(key)})
 
     def held(folder):
@@ -1115,8 +1251,9 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     for run in _stim_runs(layout, table, source):
         folder = folders / run["folder"]
         said = dict(unread=run["unread"]) if run["unread"] else _said(folder, "report.json", stimuli)
-        lines = {key: run[key] for key in ("failing", "unread_lines", "guarded_lines", "clearing") if run[key]}
-        found[folder.name] = dict(said, **held(folder), **lines, **({} if run["ours"] else {"other_config": True}))
+        lines = {key: run[key] for key in ("failing", "unread_lines", "guarded_lines", "clearing", "differs")
+                 if run[key]}
+        found[folder.name] = dict(said, **held(folder), **lines)
     for folder in folders.glob(f"*-{table.key}-sets-*"):
         if folder.name != Path(out).resolve().name:
             guard = held(folder)
@@ -1129,11 +1266,18 @@ def attempts(layout, table: Sets, out: Path, source) -> list[dict]:
     return [dict(folder=name, **said) for name, said in sorted(found.items())]
 
 
+def _end_said(end: dict) -> dict:
+    """What a report's head says of an end of another run's world; a TypeError or a KeyError for one nobody can read."""
+    said = {key: end[key] for key in ("when", "at", *(["reason"] if "reason" in end else []))}
+    if not all(isinstance(value, str) for value in said.values()):
+        raise TypeError("world_ended")
+    return dict(said, hung=True) if end.get("hung") else said
+
+
 def _earlier_ends(tried: list[dict]) -> dict:
-    """Every world of the other runs in `attempts` that ended by itself, for the head of a report; nothing without one.
+    """Every world of the other runs in `attempts` that ended by itself or hung, for the head of a report, if any did.
     New sets need no reason for it, since a person starts them (PM, 2026-12-30)."""
-    ends = [dict(folder=a["folder"], **{key: end[key] for key in ("when", "at", "reason") if key in end})
-            for a in tried for end in a.get("world_ended", [])]
+    ends = [dict(folder=a["folder"], **_end_said(end)) for a in tried for end in a.get("world_ended", [])]
     return dict(earlier_ends=ends) if ends else {}
 
 
@@ -1238,6 +1382,7 @@ def judge(layout, table: Sets, out: Path, state: dict, load_ids, report: dict) -
     if table.limit:
         report["limit"] = table.limit
     report["attempts"] = attempts(layout, table, out, state["source"])
+    report["rows_unknown"] = rows_unknown(layout, table, state["source"])
     report.update(_earlier_ends(report["attempts"]))
     sets_runs, boots = assemble(out, state, table)
     a, b = (sets_runs[spec.name] for spec in table.specs[:2])
@@ -1341,10 +1486,11 @@ def _refuse_mode(table: Sets, mode: str | None, partial: dict | None) -> None:
 
 def _failed_setups(state: dict) -> list[dict]:
     """Each fault with its reason, so that nobody has to dig for a rerun's cause, then each lost run whose setup failed,
-    or whose world ended before what its group wore was saved; the stage and the reason are dungeon-clear's. A run its
+    or whose world was gone before what its group wore was saved; the stage and the reason are dungeon-clear's. A run its
     group's gear or rest ruled out names its result, and so does one never saved. One the guard held counts as neither:
     it is void, with the hold's reason."""
     keep = ("set", "seed", "why", "setupStage", "failReason", "result", "void")
+    ended = {end["session"] for end in state.get("world_ended", []) if not end.get("hung")}
     return [dict({k: fault[k] for k in keep if k in fault},
                  counted="void" if "void" in fault else
                  fault.get("counted") or ("gear fault" if "gear" in fault else "setup fault"))
@@ -1352,7 +1498,8 @@ def _failed_setups(state: dict) -> list[dict]:
         dict(set=r["set"], seed=r["seed"], counted="lost run", **failure)
         for r in state["runs"] if (failure := setup_failure(r["record"]))] + [
         dict(set=r["set"], seed=r["seed"], counted="lost run", result=r["record"].get("result"),
-             why=f"its world ended before its characters were saved: {r['unsaved']}")
+             why=("its world ended before its characters were saved: " if r["session"] in ended else
+                  "its runner never closed its world, and ") + r["unsaved"])
         for r in state["runs"] if r.get("unsaved")] + [
         dict(set=r["set"], seed=r["seed"], counted="void", void=r["void"], **failure)
         for r in state.get("voids", []) if (failure := setup_failure(r["record"]))]
@@ -1444,13 +1591,16 @@ def _rejudge(layout, table: Sets, out: Path) -> dict:
             _stop_early(table, out, state)
     except VoidsUnread as error:
         void_error = str(error)
-    report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
-                  sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
-                  left=_left(table, state), paused=None, void_error=void_error)
-    if state.get("partial") is not None:
-        report["partial"] = state["partial"]
     if end := _unexplained(out, state):
         raise LayoutError(f"{_ended_text(end)}. Find out why; then --resume it with --reason \"...\"")
+    build = state["source"]["revisions"]["source"]
+    judged_by = basis.named(build)
+    report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=state["source"],
+                  sql=state["sql"], overlay=state.get("overlay", table.overlay), mode=_mode_of(state),
+                  left=_left(table, state), paused=None, void_error=void_error, judged_by=judged_by,
+                  merges=basis.merges(build, judged_by), rows=state.get("rows"))
+    if state.get("partial") is not None:
+        report["partial"] = state["partial"]
     if report["left"]:
         void = len(_voided(state))
         raise LayoutError("the run is not finished (" + ", ".join(f"{k} {v}" for k, v in report["left"].items())
@@ -1473,6 +1623,7 @@ class Checked:
     source: object
     sql: dict
     cap: int
+    rows: dict  # each table's checksum (basis.read)
 
 
 def check(layout, table: Sets) -> Checked:
@@ -1488,14 +1639,14 @@ def check(layout, table: Sets) -> Checked:
         raise LayoutError(str(error)) from None
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
-    source = raids.provenance(layout)
+    source, rows = basis.read(layout)
     if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
     if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
         raise LayoutError(f"the dojo world lacks rows of the {table.label} layers: " + ", ".join(absent)
                           + "; sql-load them first")
-    return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout))
+    return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout), rows)
 
 
 class Sessions:
@@ -1507,11 +1658,21 @@ class Sessions:
         self.up = False  # its world did start: one that never came up has an error of its own
         self.last_plan: str | None = None  # its last plan, to drain before the next one starts
 
-    def end(self) -> None:
+    def end(self, where) -> None:
+        """Stop the session's world, if there is one. A world that was up and runs on after a stop that failed hung: its
+        end is noted at `where()`, as `note_end` takes it. Ctrl+C in the stop says nothing of the world."""
         if self.live is None:
             return
         try:
-            world.stop(self.layout, log=self.log)  # a world that went down: retires its pid record and temp files
+            up = world.running(self.layout)
+            try:
+                world.stop(self.layout, log=self.log)  # a world that went down: retires its pid record and temp files
+            except Exception:
+                if self.up and world.running(self.layout):
+                    self.note_end(where(), hung=True)
+                raise
+            self.live["closed"] = up  # it stopped as it was asked to, so whoever had logged out by then is saved
+            _save(self.out, self.state)  # a runner killed in the copying below must not make it one never closed
         finally:  # a stop that fails still keeps the session's logs
             self.live["native_logs"] = offline.retain_runtime_logs(self.layout, self.out / self.live["name"],
                                                                    self.live["started_at"])
@@ -1548,10 +1709,11 @@ class Sessions:
                 raise WorldEnded(_ended_text(end))
             _guard_held(state, end, void)
             _save(self.out, state)
-        self.end()
+        self.end(lambda: at)
 
     def boot(self) -> str | None:
         """Why the live realm keeps the world from starting, or None once it is up with its bot pool."""
+        basis.hold(self.layout, self.state["rows"])
         if stopped := presence.owner_offline(self.layout, self.log, label=self.label):
             return stopped
         provision.ensure_accounts(self.layout, provision.DRIVER_ACCOUNT, log=self.log)
@@ -1587,8 +1749,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     if resume:
         out = Path(resume)
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
-        if state.get("kind") != f"dojo-{table.key}-sets" or state.get("source") != source:
-            raise LayoutError("the run to resume was another dungeon's or another build's; start a new one")
+        if state.get("kind") != f"dojo-{table.key}-sets" or not _same_build(state.get("source"), source):
+            raise LayoutError(ANOTHER_RUN)
         _refuse_other_seeds(table, state)
         if why := gear.refuse_older(state) or rest.refuse_older(state, table.rest):
             raise LayoutError(f"the run can't be resumed: {why}")
@@ -1618,16 +1780,22 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         _recover_logs(layout, out, state)
         _save(out, state)
         _explain(out, state, reason)  # a refusal names a log that is there
+        _save(out, state)
+        # Not before the world's end is explained, or the run is left behind with nobody asked.
+        if names := basis.moved(state.get("rows", checked.rows), checked.rows):
+            raise LayoutError(f"rows of {names} changed since the run began; start a new one")
+        if state["source"] != source:
+            raise LayoutError(ANOTHER_RUN)
         _settle(layout, out, state, table)
         _save(out, state)
     else:
         _explain(None, {}, reason)
-        if why := _wait_for_stimuli(layout, table, dict(source=source)):
+        if why := _wait_for_stimuli(layout, table, dict(source=source, rows=checked.rows)):
             raise LayoutError(why)
         out = Path(layout.data) / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{table.key}-sets-"
                                              + uuid.uuid4().hex[:8])
         out.mkdir(parents=True, exist_ok=False)
-        state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap,
+        state = dict(kind=f"dojo-{table.key}-sets", format=1, source=source, sql=sql, cap=cap, rows=checked.rows,
                      overlay=layout.rules_overlay, mode=mode or "read", set_seeds=_set_seeds(table),
                      quality=gear.QUALITY, settings=dict(table.rest), sessions=[], runs=[], faults=[], inflight=None)
         if partial is not None:
@@ -1635,12 +1803,17 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
         _save(out, state)
     report = dict(kind=f"dojo-{table.key}-sets", format=1, ok=False, out=str(out), source=source, sql=sql,
                   preflight=checked.preflight, overlay=state["overlay"], mode=state["mode"], paused=None,
-                  void_error=None)
+                  void_error=None, judged_by=source["judge"],
+                  merges=basis.merges(source["revisions"]["source"], source["judge"]), rows=state["rows"])
     if state.get("partial") is not None:
         report["partial"] = state["partial"]
+    for said in basis.to_read(report["merges"]):
+        log(f"{table.label} sets: {said}")
+    for folder in rows_unknown(layout, table, source):
+        log(f"{table.label} sets: nobody knows the rows of {folder}; before the sets a person writes what shows them")
     report.update(_earlier_ends(attempts(layout, table, out, source)))
     for end in report.get("earlier_ends", []):
-        log(f"{table.label} sets: the world of {end['folder']} ended by itself {end['when']}, {end['at']}: "
+        log(f"{table.label} sets: in {end['folder']} {how_ended(end)} {end['when']}, {end['at']}: "
             + end.get("reason", "no reason yet"))
     sessions = Sessions(layout, out, state, f"{table.label} sets", log)
 
@@ -1664,13 +1837,18 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
     def where(when: str) -> tuple[dict, bool]:
         """Where the run is, `when` it is under way, and whether it is: its record ends an attempt, also one that comes
         in the same poll as the end of the world (PM, 2026-12-30)."""
-        under_way = attempt and (plan is None or find_record(layout, plan) is None)
+        under_way = attempt and (plan is None or not over(layout, plan))
         return dict(when=(when if under_way else "after {}").format(f"set {spec.name} seed {seed}"), set=spec.name,
                     seed=seed, plan=plan if under_way else None), under_way
 
     def keep_count() -> None:
         if 0 < faults_in_row < FAULTS_IN_ROW:  # a reason is no word on them: a resume counts on
             state["faults_in_row"] = faults_in_row
+
+    def at_its_end() -> dict:
+        """Where the run is as its world is found gone or hung, for `note_end`."""
+        keep_count()
+        return where("at {}")[0]
 
     def by_itself(when: str) -> None:
         keep_count()
@@ -1815,12 +1993,12 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 # A guard's file nobody can read says nothing of a dead world, Ctrl+C never takes one along (it is in a
                 # process group of its own), and an error may be named nowhere above.
                 if sessions.up and not world.running(layout):
-                    keep_count()
-                    sessions.note_end(where("at {}")[0])
+                    sessions.note_end(at_its_end())
             finally:
-                sessions.end()
+                sessions.end(at_its_end)
         except Exception as error:  # the report is always written
             report["shutdown_error"] = f"{type(error).__name__}: {world.ra_error_text(error)}"
+        say_hung(state, report)
         try:
             _settle(layout, out, state, table)
             try:

@@ -1,0 +1,306 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:15:18 -0500
+Subject: [PATCH] Turn a switch of ours off when its line can't be read
+
+GetOption<bool> returns the default for a value it can't read. A typo in
+"DungeonClear.SteepPass = fales" therefore left the switch on, and nothing
+said so. Now a missing line is still the default, but one that can't be
+read means off for the switches our patches added: OfflineValithria,
+SteepPass, RoomClearHoldRoundCamp and RoomClearWaitForRound.
+
+Upstream's switches keep their default, since off is the dangerous side
+for most of them: bots would stay in the fire (HazardVacate), a run would
+end at the first death (PostCombatRez).
+
+Either way the log says so once per key, at start and at each reload. A
+test lists upstream's switches that are on by default; any other one has
+to be marked unreadableIsOff in its row.
+---
+ README.md                                     |  7 ++
+ .../DungeonClear/Settings/DcSettings.cpp      | 21 +++-
+ .../Settings/DcSettingsRegistry.h             | 13 ++-
+ .../Dungeon/DungeonClear/Settings/DcSwitch.h  | 35 +++++++
+ t/TestSettingsRegistry.cpp                    | 97 +++++++++++++++++++
+ 5 files changed, 168 insertions(+), 5 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
+
+diff --git a/README.md b/README.md
+index c6230546..10d41eb5 100644
+--- a/README.md
++++ b/README.md
+@@ -187,6 +187,13 @@ A few mod-playerbots ranges also affect runs (`LootDistance`, `ReactDistance`,
+ `SightDistance`, `FollowDistance`). The rest gate tracks playerbots' own eat and
+ drink thresholds automatically, so no playerbots config change is required.
+ 
++A switch whose line is neither on nor off is reported in the server log, at start
++and at each `.reload config`. `OfflineValithria`, `SteepPass`,
++`RoomClearHoldRoundCamp` and `RoomClearWaitForRound` count as off then; every
++other switch keeps its default. `Enable` and `SteepPass` are read only once per
++server run: what a `.reload config` reports about these two holds only after a
++restart.
++
+ ## How it integrates
+ 
+ mod-playerbots exposes no extension API, so this module appends its context
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
+index fe9b89c3..68007dbd 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettings.cpp
+@@ -10,6 +10,9 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <mutex>
++#include <optional>
++#include <string>
++#include <string_view>
+ #include <unordered_map>
+ 
+ #include "Config.h"
+@@ -19,6 +22,7 @@
+ #include "ObjectAccessor.h"
+ #include "Player.h"
+ 
++#include "Ai/Dungeon/DungeonClear/Settings/DcSwitch.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
+ 
+ namespace
+@@ -50,6 +54,21 @@ namespace
+         return FullKey(keySuffix) + ".Raid";
+     }
+ 
++    // A Bool row's conf value. What a line that can't be read means is DcReadSwitch's rule; the
++    // log says it once per key at start and at each `.reload config`, since the cache reads then.
++    double SwitchValueUncached(DcSettingDef const& d, std::string const& full)
++    {
++        // A conf value never holds a line break, so one stands for a key that isn't there.
++        static std::string const unset = "\n";
++        std::string const raw = sConfigMgr->GetOption<std::string>(full, unset, false);
++        DcSwitchRead const read = DcReadSwitch(
++            d, raw == unset ? std::nullopt : std::optional<std::string_view>(raw));
++        if (read.unreadable)
++            LOG_ERROR("server.loading", "{} has a value that is neither on nor off, so it {}. Use 1 or 0.", full,
++                      d.unreadableIsOff ? "counts as off" : "keeps its default");
++        return read.on ? 1.0 : 0.0;
++    }
++
+     // Read one registry key straight from conf (uncached), as a double.
+     //
+     // showLogs=false on every GetOption call: by default the core logs a
+@@ -69,7 +88,7 @@ namespace
+         switch (d.type)
+         {
+             case DcType::Bool:
+-                return sConfigMgr->GetOption<bool>(full, d.defVal != 0.0, false) ? 1.0 : 0.0;
++                return SwitchValueUncached(d, full);
+             case DcType::UInt:
+                 return static_cast<double>(
+                     sConfigMgr->GetOption<uint32>(full, static_cast<uint32>(d.defVal), false));
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+index 165b4d56..067a8709 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+@@ -69,6 +69,11 @@ struct DcSettingDef
+     // heroic path -> conf -> defVal (see GetRaw in DcSettings.cpp). Same range
+     // contract as heroicVal: raid values MUST sit inside [minVal, maxVal].
+     double      raidVal = kDcNoRaid;
++    // Bool rows: is the switch off when its conf line can't be read (DcReadSwitch)? Set on
++    // the switches the leeroy patches add: they turn something extra on, so off is the safe
++    // side. Upstream's keep their default, since off is the dangerous side for most of them
++    // (bots stay in the fire, a run ends at the first death).
++    bool        unreadableIsOff = false;
+ };
+ 
+ // True when the row carries an authored raid default (NaN-compare, as above).
+@@ -90,7 +95,7 @@ inline bool DcHasHeroicDefault(DcSettingDef const& d)
+ inline constexpr DcSettingDef kDcSettings[] =
+ {
+     // Start Valithria's real heal encounter for autonomous raids; no fake kill.
+-    {"OfflineValithria", DcType::Bool, 0, 0, 1, false},
++    {"OfflineValithria", DcType::Bool, 0, 0, 1, false, kDcNoHeroic, kDcNoRaid, true},
+     // Module master switch. 1 (default): mod-dungeon-clear runs. 0: the module
+     // is compiled in but completely inert — it registers NO strategies, actions,
+     // triggers or values into mod-playerbots' shared contexts, installs no
+@@ -387,11 +392,11 @@ inline constexpr DcSettingDef kDcSettings[] =
+     // A room row that forces the drag (pullOutRadius) and whose boss walks a round:
+     // hold the trash fight at its camp, on a leash that ends short of where he notices
+     // anybody, and refuse a camp that would leave less than 10yd (DcBossRound::HoldCamp).
+-    { "RoomClearHoldRoundCamp", DcType::Bool,  1,   0,    1,  true  },
++    { "RoomClearHoldRoundCamp", DcType::Bool,  1,   0,    1,  true, kDcNoHeroic, kDcNoRaid, true },
+     // The same rooms: begin a pull only when he stays away from it long enough, a
+     // whole round at most (DcRoundWait::Decide). Takes the place of PullPatrolWait
+     // there, whose hold stood in his way and dropped the drag.
+-    { "RoomClearWaitForRound", DcType::Bool,   1,   0,    1,  true  },
++    { "RoomClearWaitForRound", DcType::Bool,   1,   0,    1,  true, kDcNoHeroic, kDcNoRaid, true },
+ 
+     // Travel-objective anchors (BossRosterRegistry, e.g. Sunken Temple event
+     // waypoints): the default arrival radius at which a non-combat objective is
+@@ -878,7 +883,7 @@ inline constexpr DcSettingDef kDcSettings[] =
+ 
+     // Server-only (not overridable from the addon).
+     { "AsyncPathfinding",      DcType::Bool,   1,   0,   1,  false },
+-    { "SteepPass",             DcType::Bool,   1,   0,   1,  false },
++    { "SteepPass",             DcType::Bool,   1,   0,   1,  false, kDcNoHeroic, kDcNoRaid, true },
+     { "PathCenterEnable",      DcType::Bool,   1,   0,   1,  false },
+     { "PathWallClearance",     DcType::Float,  3,   0,  10,  false },
+     { "PathCenterMaxPush",     DcType::Float,  5,   0,  10,  false },
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
+new file mode 100644
+index 00000000..ac4422b0
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSwitch.h
+@@ -0,0 +1,35 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _DUNGEON_CLEAR_DC_SWITCH_H
++#define _DUNGEON_CLEAR_DC_SWITCH_H
++
++#include <optional>
++#include <string_view>
++
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "StringConvert.h"
++
++struct DcSwitchRead
++{
++    bool on;
++    bool unreadable;  // there is a line, but no value the core reads as a bool
++};
++
++// What a Bool row's line in the conf means. `raw` is the text behind the "=", nullopt without
++// a line: then it is the default. The core's GetOption<bool> takes the default for a value it
++// can't read, too, so a typo in "off" would leave a switch on. A row with `unreadableIsOff` is
++// off then. Pure — unit-testable.
++inline DcSwitchRead DcReadSwitch(DcSettingDef const& d, std::optional<std::string_view> raw)
++{
++    bool const def = d.defVal != 0.0;
++    if (!raw)
++        return { def, false };
++    if (std::optional<bool> const value = Acore::StringTo<bool>(*raw))
++        return { *value, false };
++    return { def && !d.unreadableIsOff, true };
++}
++
++#endif
+diff --git a/t/TestSettingsRegistry.cpp b/t/TestSettingsRegistry.cpp
+index 57d998e2..0f6aed70 100644
+--- a/t/TestSettingsRegistry.cpp
++++ b/t/TestSettingsRegistry.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "gtest/gtest.h"
++#include "SourceText.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -12,6 +13,7 @@
+ #include <vector>
+ 
+ #include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSwitch.h"
+ 
+ // Invariants of the settings table itself. The resolution CHAIN
+ // (override -> heroic conf -> heroic default -> conf -> default) needs a live
+@@ -242,3 +244,98 @@ TEST(DcSettingsRegistryTest, TrashBandClampedToHeroicCap)
+     ASSERT_TRUE(DcHasHeroicDefault(*d));
+     EXPECT_EQ(d->heroicVal, 42);
+ }
++
++// A switch whose conf line can't be read. The core's GetOption<bool> takes the default for it, so
++// "DungeonClear.SteepPass = fales" left the switch on.
++TEST(DcSwitchTest, AnUnreadableLineTurnsOurSwitchOff)
++{
++    DcSettingDef const ours{"X", DcType::Bool, 1, 0, 1, true, kDcNoHeroic, kDcNoRaid, true};
++    for (char const* raw : { "fales", "2", "", "1 1", "-1" })
++    {
++        DcSwitchRead const read = DcReadSwitch(ours, raw);
++        EXPECT_FALSE(read.on) << raw;
++        EXPECT_TRUE(read.unreadable) << raw;
++    }
++}
++
++TEST(DcSwitchTest, UpstreamsSwitchesKeepTheirDefaultButAreReported)
++{
++    DcSettingDef const on{"X", DcType::Bool, 1, 0, 1, true};
++    DcSettingDef const off{"Y", DcType::Bool, 0, 0, 1, true};
++    EXPECT_TRUE(DcReadSwitch(on, "fales").on);
++    EXPECT_TRUE(DcReadSwitch(on, "fales").unreadable);
++    EXPECT_FALSE(DcReadSwitch(off, "ture").on);
++    EXPECT_TRUE(DcReadSwitch(off, "ture").unreadable);
++}
++
++TEST(DcSwitchTest, AReadableLineAndAMissingOneAreAsBefore)
++{
++    DcSettingDef const on{"X", DcType::Bool, 1, 0, 1, true, kDcNoHeroic, kDcNoRaid, true};
++    DcSettingDef const off{"Y", DcType::Bool, 0, 0, 1, true, kDcNoHeroic, kDcNoRaid, true};
++    for (DcSettingDef const& d : { on, off })
++    {
++        for (char const* raw : { "1", "y", "YES", "On", "true" })
++        {
++            EXPECT_TRUE(DcReadSwitch(d, raw).on) << raw;
++            EXPECT_FALSE(DcReadSwitch(d, raw).unreadable) << raw;
++        }
++        for (char const* raw : { "0", "n", "NO", "Off", "false" })
++        {
++            EXPECT_FALSE(DcReadSwitch(d, raw).on) << raw;
++            EXPECT_FALSE(DcReadSwitch(d, raw).unreadable) << raw;
++        }
++    }
++    EXPECT_TRUE(DcReadSwitch(on, std::nullopt).on);
++    EXPECT_FALSE(DcReadSwitch(off, std::nullopt).on);
++    EXPECT_FALSE(DcReadSwitch(on, std::nullopt).unreadable);
++}
++
++// A new switch that is on by default has to say which side a typo falls on. Upstream's are listed here; one that isn't
++// is ours and needs unreadableIsOff. After a base move: add upstream's new ones, unless off can do no harm.
++TEST(DcSwitchTest, EverySwitchThatIsOnByDefaultIsUpstreamsOrOffWhenUnreadable)
++{
++    std::vector<std::string_view> const upstreams = {
++        "Enable", "IgnoreChests", "PostCombatRez", "StrandedRecovery", "PreventBotRelease", "SuppressionTransit",
++        "CombatRegroup", "HealReposition", "HazardVacate", "ClearRoomBeforeBoss", "DynamicAggroRange",
++        "PullRangedLosBreak", "PullPlantEnable", "PullCcAssist", "PullPatrolWait", "SwimEnable", "SpectateEnable",
++        "DungeonQueueFill.LogoutOnRelease", "BgQueueFill.LogoutOnRelease", "AsyncPathfinding", "PathCenterEnable" };
++    for (DcSettingDef const& d : kDcSettings)
++    {
++        bool const listed = std::find(upstreams.begin(), upstreams.end(), d.key) != upstreams.end();
++        EXPECT_FALSE(listed && d.unreadableIsOff) << d.key;
++        if (d.type == DcType::Bool && d.defVal != 0.0)
++            EXPECT_TRUE(listed || d.unreadableIsOff) << d.key;
++        if (d.unreadableIsOff)
++        {
++            EXPECT_EQ(d.type, DcType::Bool) << d.key;
++            // Either default would win over the line that can't be read, and leave the switch on there.
++            EXPECT_FALSE(DcHasHeroicDefault(d) || DcHasRaidDefault(d)) << d.key;
++        }
++    }
++    for (char const* key : { "OfflineValithria", "SteepPass", "RoomClearHoldRoundCamp", "RoomClearWaitForRound" })
++    {
++        DcSettingDef const* d = FindDcSetting(key);
++        ASSERT_NE(d, nullptr) << key;
++        EXPECT_TRUE(d->unreadableIsOff) << key;
++    }
++}
++
++// The live side, word for word: the raw text is read, the rule above decides, and the log says so once a load. The
++// heroic and raid lines have no default to fall back to; one that can't be read was off already.
++TEST(DcSwitchWiringTest, TheConfIsReadThroughTheRule)
++{
++    std::string const settings = SourceText::Of("Settings/DcSettings.cpp");
++    EXPECT_TRUE(SourceText::Has(settings, "case DcType::Bool: return SwitchValueUncached(d, full);"));
++    EXPECT_TRUE(SourceText::Has(settings,
++                                "static std::string const unset = \"\\n\"; "
++                                "std::string const raw = sConfigMgr->GetOption<std::string>(full, unset, false); "
++                                "DcSwitchRead const read = DcReadSwitch( d, raw == unset ? std::nullopt : "
++                                "std::optional<std::string_view>(raw)); if (read.unreadable) "
++                                "LOG_ERROR(\"server.loading\", \"{} has a value that is neither on nor off, so "
++                                "it {}. Use 1 or 0.\", full, "
++                                "d.unreadableIsOff ? \"counts as off\" : \"keeps its default\");"));
++    EXPECT_TRUE(SourceText::Has(settings, "return read.on ? 1.0 : 0.0;"));
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full, d.defVal"), 0);
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(full, false, false) ? 1.0 : 0.0;"), 2);
++    EXPECT_EQ(SourceText::Count(settings, "GetOption<bool>(FullKey(key), false)"), 2);
++}

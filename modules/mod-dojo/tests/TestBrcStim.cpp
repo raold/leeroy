@@ -387,6 +387,214 @@ DOJO_TEST(BrcStimWritesNoLineForItsOwnFault)
     CHECK(!FailureWritesLine(Kind::Wipe, true, "lucky_missing"));
 }
 
+DOJO_TEST(BrcStimReadsADeathByObsidiusAsHisFightBegun)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart })
+        for (bool tested : { false, true })
+            for (bool attackable : { false, true })
+                CHECK(ReadDeath(kind, tested, attackable, false, { 39705, 0, 0, 1 }) == DeathReads::Fought);
+}
+
+// Nothing brings him to a shadow's fight. Read as his, it would be a pull he never answered, or before the wipe a
+// return that never comes.
+DOJO_TEST(BrcStimReadsNothingFromAShadowsKill)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart })
+        for (bool tested : { false, true })
+            for (bool attackable : { false, true })
+                CHECK(ReadDeath(kind, tested, attackable, false, { 40817, 39705, 76189, 1 }) == DeathReads::Nothing);
+}
+
+DOJO_TEST(BrcStimReadsAWardensKillOnlyAsHimLockedAgain)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart })
+    {
+        CHECK(ReadDeath(kind, true, false, false, { 40017, 0, 0, 1 }) == DeathReads::Locked);
+        // never his fight begun, and before the wipe one the unlock left alive
+        CHECK(ReadDeath(kind, true, true, false, { 40017, 0, 0, 1 }) == DeathReads::Nothing);
+        CHECK(ReadDeath(kind, false, false, false, { 40017, 0, 0, 1 }) == DeathReads::Nothing);
+    }
+}
+
+DOJO_TEST(BrcStimReadsHimAsLockedByEitherOfItsReadings)
+{
+    CHECK(AttackableAtDeath(true, true, true));
+    CHECK(!AttackableAtDeath(true, true, false));  // a warden is back since the staging spot
+    CHECK(!AttackableAtDeath(true, false, true));
+    CHECK(!AttackableAtDeath(true, false, false));
+    CHECK(AttackableAtDeath(false, false, true));  // at the staging spot this round's reading is still to come
+    CHECK(!AttackableAtDeath(false, true, false));
+}
+
+DOJO_TEST(BrcStimReadsOnlyLuckysKillAsThePullAnswered)
+{
+    CHECK(ReadDeath(Kind::Puppy, true, false, false, { 40008, 39700, 76665, 1 }) == DeathReads::Answered);
+    for (uint32_t other : { 40011u, 40013u, 40015u })  // Spot, Buster and Runty: the stimulus sends Lucky
+        CHECK(ReadDeath(Kind::Puppy, true, false, false, { other, 39700, 76665, 1 }) == DeathReads::Nothing);
+    for (uint32_t own : { 39700u, 40008u, 40011u, 40013u, 40015u })  // before the first pull: a spot badly chosen
+        CHECK(ReadDeath(Kind::Puppy, false, false, false, { own, 0, 0, 1 }) == DeathReads::Nothing);
+}
+
+DOJO_TEST(BrcStimReadsBeautyInWhoeverKilledHim)
+{
+    CHECK(ReadDeath(Kind::Puppy, true, false, false, { 39700, 0, 76030, 1 }) == DeathReads::BeautyCame);
+    for (uint32_t by : { 0u, 39700u, 40008u, 40011u, 40013u, 40015u, 50284u })
+        CHECK(ReadDeath(Kind::Puppy, true, false, true, { by, 0, 0, 1 }) == DeathReads::BeautyCame);
+    for (Kind kind : { Kind::Wipe, Kind::Restart })  // she is no part of theirs
+        CHECK(ReadDeath(kind, true, true, true, { 50284, 0, 0, 1 }) == DeathReads::Nothing);
+}
+
+DOJO_TEST(BrcStimReadsNothingFromAnybodyElsesKill)
+{
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill, Kind::Puppy })
+        for (bool tested : { false, true })
+        {
+            CHECK(ReadDeath(kind, tested, false, false, {}) == DeathReads::Nothing);                  // a fall
+            CHECK(ReadDeath(kind, tested, false, false, { 50284, 0, 0, 1 }) == DeathReads::Nothing);  // a zealot
+        }
+    CHECK(ReadDeath(Kind::Puppy, true, false, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);     // another's boss
+    CHECK(ReadDeath(Kind::Wipe, true, false, false, { 40008, 39700, 0, 1 }) == DeathReads::Nothing);
+    for (Kind kind : { Kind::RestartPrep, Kind::QuickKill })
+        CHECK(ReadDeath(kind, true, false, false, { 39705, 0, 0, 1 }) == DeathReads::Nothing);        // no pull to read
+}
+
+// C8's fail is Beauty in, so no way out of the stimulus may hide it, whoever is at fault for the ending.
+DOJO_TEST(BrcStimWritesTheLineAtEveryEndingOnceBeautyWasIn)
+{
+    for (char const* ending : { "brc_deadline", "aborted", "brc_body_changed", "brc_left_instance", "lucky_missing",
+                                "lucky_not_home", "puppy_pull1_unanswered", "puppy_pull2_unanswered",
+                                "fixture_died by=40011 spell=0 at_ms=9" })
+        for (bool tested : { false, true })
+            CHECK(EndingWritesLine(Kind::Puppy, tested, true, false, ending));
+    for (char const* own : { "brc_deadline", "aborted", "puppy_pull1_unanswered",
+                             "fixture_died by=40011 spell=0 at_ms=9" })
+        CHECK(!EndingWritesLine(Kind::Puppy, true, false, false, own));  // she never came: rule B as it was
+    CHECK(EndingWritesLine(Kind::Puppy, true, false, false, "lucky_missing"));
+    CHECK(EndingWritesLine(Kind::Wipe, true, false, false, "obsidius_missing"));
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::Restart, Kind::QuickKill })
+        CHECK(!EndingWritesLine(kind, true, true, false, "aborted"));  // S4's subject and no other's
+}
+
+// G8's fail is Obsidius locked again, so nothing that ends the pull after that reading may hide it.
+DOJO_TEST(BrcStimWritesTheLineAtEveryEndingOnceObsidiusWasReadAsLocked)
+{
+    for (char const* ending : { "brc_deadline", "aborted", "brc_body_changed", "brc_left_instance", "no_stage_spot",
+                                "obsidius_missing", "fixture_died by=40817 spell=0 at_ms=9",
+                                "fixture_died by=0 spell=0 at_ms=9" })
+        for (Kind kind : { Kind::Wipe, Kind::Restart })
+        {
+            for (bool tested : { false, true })
+                CHECK(EndingWritesLine(kind, tested, false, true, ending));
+            CHECK(!EndingWritesLine(kind, false, false, false, ending));
+        }
+    for (Kind kind : { Kind::RestartPrep, Kind::QuickKill, Kind::Puppy })
+        CHECK(!EndingWritesLine(kind, true, false, true, "aborted"));  // he is no part of theirs
+}
+
+DOJO_TEST(BrcStimBeginsItsTestWithTheWipeTheRestartOrThePuppysPull)
+{
+    for (uint32_t pulls : { 0u, 1u, 2u })
+    {
+        CHECK(!TestBegun(Kind::Wipe, false, pulls));  // his kill at the first pull is the wipe and no reading yet
+        CHECK(TestBegun(Kind::Wipe, true, pulls));
+        for (bool wiped : { false, true })
+        {
+            CHECK(TestBegun(Kind::Restart, wiped, pulls));
+            CHECK(TestBegun(Kind::Puppy, wiped, pulls) == (pulls > 0));
+            CHECK(!TestBegun(Kind::RestartPrep, wiped, pulls));
+            CHECK(!TestBegun(Kind::QuickKill, wiped, pulls));
+        }
+    }
+}
+
+namespace
+{
+struct StagedReading
+{
+    bool read = false;
+    std::size_t tick = 0;
+    uint64_t phaseMs = 0;
+    uint64_t hisMs = 0;  // what Obsidius' own clock had seen by then
+};
+
+// The staging spot as the core runs it: each world tick with its length, the map's full pass on every third one from
+// `firstPass` on, which brings him all the time since the pass before, and then the stimulus's look.
+StagedReading ReadStaged(std::vector<uint32_t> const& ticks, std::size_t firstPass)
+{
+    StagedReading out;
+    StagedWait wait;
+    uint64_t sincePass = 0;
+    for (std::size_t i = 0; i < ticks.size(); ++i)
+    {
+        out.tick = i;
+        out.phaseMs += ticks[i];
+        sincePass += ticks[i];
+        if (i % 3 == firstPass)
+        {
+            out.hisMs += sincePass;
+            sincePass = 0;
+        }
+        if (wait.Over(out.phaseMs))
+        {
+            out.read = true;
+            break;
+        }
+    }
+    return out;
+}
+}  // namespace
+
+DOJO_TEST(BrcStimReadsObsidiusOnlyOnceHisOwnSecondIsOver)
+{
+    // A stall anywhere at the staging spot: he learns of it only with the map's next full pass.
+    for (std::size_t firstPass : { 0u, 1u, 2u })
+        for (std::size_t stalled = 0; stalled < 9; ++stalled)
+            for (uint32_t stall : { 1000u, 2980u, 2990u, 3000u, 5000u, 60000u })
+            {
+                std::vector<uint32_t> ticks(600, 10);
+                ticks[stalled] = stall;
+                StagedReading const reading = ReadStaged(ticks, firstPass);
+                CHECK(reading.read);
+                CHECK(reading.phaseMs >= SettleMs);
+                CHECK(reading.hisMs >= ObsidiusFreesMs);
+            }
+}
+
+DOJO_TEST(BrcStimWaitsAtTheStagingSpotNoLongerThanAPassNeeds)
+{
+    for (std::size_t firstPass : { 0u, 1u, 2u })
+    {
+        StagedReading const steady = ReadStaged(std::vector<uint32_t>(600, 10), firstPass);
+        CHECK(steady.read);
+        CHECK_EQ(steady.tick, std::size_t(301));  // the 300th tick ends SettleMs, and he is read two later
+    }
+}
+
+// Each wait against his second, with a second or more to spare: shorter, and he reads as locked, which fails G8.
+DOJO_TEST(BrcStimWaitsArePinned)
+{
+    CHECK_EQ(ObsidiusFreesMs, 1000u);
+    CHECK_EQ(SettleMs, 3000u);
+    CHECK_EQ(AppearMs, 2000u);
+    CHECK_EQ(SettleTicks, 3u);
+}
+
+DOJO_TEST(BrcStimReadsWardensBackAfterTheRestartWithoutAStagingSpot)
+{
+    CHECK(NoSpotReadsLocked(Kind::Restart, 1, true));
+    CHECK(NoSpotReadsLocked(Kind::Restart, 7, true));
+    CHECK(NoSpotReadsLocked(Kind::Restart, 0, false));   // he is dead himself, so nobody can attack him
+    CHECK(!NoSpotReadsLocked(Kind::Restart, 0, true));   // the ground or a path: the setup's fault
+    for (Kind kind : { Kind::Wipe, Kind::RestartPrep, Kind::QuickKill, Kind::Puppy })
+        CHECK(!NoSpotReadsLocked(kind, 7, false));       // S1 looks for its spot before the wipe
+}
+
+DOJO_TEST(BrcStimWritesNoLineForAFixtureSomebodyElseKilled)
+{
+    for (Kind kind : { Kind::Wipe, Kind::Restart, Kind::Puppy })
+        CHECK(!FailureWritesLine(kind, true, "fixture_died by=40017 spell=0 at_ms=9"));
+}
+
 DOJO_TEST(BrcStimKillsOnlyABossStillInItsFightWithEachOfItsAurasOn)
 {
     KillMoment moment;

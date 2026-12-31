@@ -1177,7 +1177,8 @@ int main()
         Begin({ &tank, &mage });
         check(!tank.Turn(2000), "a mage with Ice Block ready needs nobody");
         mage.ai.lostControl = true;
-        check(tank.Turn(2000) && tank.Cast(PROTECTION, &mage.player), "a stunned one gets Hand of Protection");
+        check(!mage.Turn(2000) && mage.ai.casts.empty(), "a stunned one doesn't try it");
+        check(tank.Turn(2000) && tank.Cast(PROTECTION, &mage.player), "it gets Hand of Protection");
     }
     {
         Actor paladin(14, ROLE_DAMAGE, { DIVINE_SHIELD, DIVINE_PROTECTION });
@@ -1762,6 +1763,8 @@ int main()
         romogg.current[CURRENT_GENERIC_SPELL] = nullptr;
         check(!mage.trigger.IsActive() && !mage.action.Execute(Event()), "nor without his cast");
         romogg.current[CURRENT_GENERIC_SPELL] = &skullcracker;
+        // As a cast begins: with 2 s left nothing would be planned anyway.
+        skullcracker.left = 12000;
         romogg.mapId = 0;
         romogg.m_Events.events.clear();
         listener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
@@ -1772,6 +1775,7 @@ int main()
         check(romogg.m_Events.events.empty(), "another map's or creature's cast plans nothing");
         sPlayerbotAIConfig.BrcSkullcrackerDefenses = false;
         listener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        skullcracker.left = 2000;
         logged.clear();
         check(listener.CanPrepare(&blow, nullptr, nullptr), "the switch off: the blow is never held up either");
         check(!mage.trigger.IsActive() && romogg.m_Events.events.empty() && Count("brc_defense_") == 0,

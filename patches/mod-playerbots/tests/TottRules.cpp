@@ -303,6 +303,67 @@ int main()
     check(ElevatorFor(796.5f, 230.5f) == Elevator::Down, "R13: left on the upper floor: down");
     check(ElevatorFor(250.0f, 305.0f) == Elevator::None, "R13: 55 yd apart is the same floor");
     check(ElevatorFor(796.5f, 806.0f) == Elevator::None, "R13: so is the top's own height");
+    // R13: the elevator down stands 30 yd west of where the elevator up puts one down (facing 0 is east).
+    Point const down{-190.0f, 806.2f, 799.6f};
+    Point const arrival{-160.0f, 802.0f, 796.8f};
+    check(ComesDown(arrival, HALF_TURN, true, down), "R13: a leader walking at the elevator down is on the way down");
+    check(!ComesDown(arrival, HALF_TURN, false, down), "R13: one that stands is not");
+    check(!ComesDown(arrival, 0.0f, true, down), "R13: nor one that walks away from it");
+    check(ComesDown(arrival, HALF_TURN * 0.8f, true, down) && !ComesDown(arrival, HALF_TURN * 0.7f, true, down),
+          "R13: within 45 degrees of it");
+    check(!ComesDown({-145.0f, 806.2f, 796.8f}, HALF_TURN, true, down), "R13: nor one 45 yd off");
+    // R13: a creature within 25 yd of the straight way is in it, ahead of the bot and beside it, but not one past that.
+    Point const below{-300.0f, 806.0f, 258.0f};
+    Point const platform{-215.0f, 806.0f, 258.0f};
+    check(!ClearOfWay({-250.0f, 830.0f, 258.0f}, below, platform), "R13: 24 yd beside the way is in it");
+    check(ClearOfWay({-250.0f, 832.0f, 258.0f}, below, platform), "R13: 26 yd beside it is clear");
+    check(!ClearOfWay({-191.0f, 806.0f, 258.0f}, below, platform) &&
+              ClearOfWay({-189.0f, 806.0f, 258.0f}, below, platform),
+          "R13: past the platform the distance to it counts");
+    check(!ClearOfWay({-324.0f, 806.0f, 258.0f}, below, platform) &&
+              ClearOfWay({-326.0f, 806.0f, 258.0f}, below, platform),
+          "R13: and behind the bot the distance to the bot");
+    check(ClearOfWay({-250.0f, 806.0f, 296.0f}, below, platform), "R13: height counts");
+    check(!ClearOfWay({-215.0f, 830.0f, 258.0f}, platform, platform) &&
+              ClearOfWay({-215.0f, 832.0f, 258.0f}, platform, platform),
+          "R13: on the platform the way is one spot");
+    // R13: a tired bot's way up ends once it has come no nearer to the elevator, by 2 yd, for 10 s.
+    Climb climb;
+    check(climb.GoesOn(40.0f, 1000) && climb.GoesOn(39.0f, 10999), "R13: it has 10 s to get anywhere");
+    check(!climb.GoesOn(39.0f, 11000), "R13: and no more: a yard is no way, it may just be pushed about");
+    // Given up, it stays so until the bot has rested, or it would swing between going up and drinking.
+    check(!climb.GoesOn(30.0f, 16000), "R13: given up, it stays so, nearer or not");
+    climb.Waits(17000);
+    check(!climb.GoesOn(30.0f, 18000), "R13: and when the way was not free for a moment");
+    climb.Waits(27000);
+    climb.Waits(36000);
+    check(!climb.GoesOn(30.0f, 45000), "R13: or for longer, while the bot is asked");
+    check(climb.GoesOn(90.0f, 55001), "R13: asked after more than 10 s it begins anew, from wherever it is");
+    check(!climb.GoesOn(90.0f, 65001), "R13: with 10 s again");
+    climb.Waits(65002);
+    climb.Waits(75003);
+    check(climb.GoesOn(90.0f, 75004), "R13: also if the way isn't free at the first question");
+    check(!climb.GoesOn(90.0f, 85004), "R13: and again with 10 s");
+    climb.End();
+    check(climb.GoesOn(90.0f, 85005), "R13: and it begins anew once there was no way up to take");
+    climb.End();
+    check(climb.GoesOn(40.0f, 100000) && climb.GoesOn(38.0f, 109000) && climb.GoesOn(38.0f, 118999) &&
+              !climb.GoesOn(38.0f, 119000),
+          "R13: two yards nearer give it 10 s more");
+    climb.End();
+    check(climb.GoesOn(40.0f, 200000) && climb.GoesOn(60.0f, 204000) && climb.GoesOn(40.0f, 209000) &&
+              !climb.GoesOn(40.0f, 210000),
+          "R13: a way in circles gets nowhere");
+    // A leader who paces about above makes the way free by turns, each time for less than 10 s.
+    climb.End();
+    check(climb.GoesOn(40.0f, 300000) && climb.GoesOn(40.0f, 306000), "R13: six seconds without getting anywhere");
+    climb.Waits(306500);
+    climb.Waits(312000);
+    check(climb.GoesOn(40.0f, 313000), "R13: the time in which the way is not free doesn't count");
+    check(climb.GoesOn(40.0f, 316999) && !climb.GoesOn(40.0f, 317000), "R13: but the six seconds before it do");
+    climb.End();
+    check(climb.GoesOn(40.0f, 0xFFFFF000u) && climb.GoesOn(40.0f, 5903) && !climb.GoesOn(40.0f, 5904),
+          "R13: the clock may start over meanwhile");
     // I4: the walk to the elevator aims at the bottom of the trigger box, where the platform is, not its middle.
     check(same(PlatformZ(256.7f, 6.0f), 253.7f), "I4/R13: a box 6 yd high centred at 256.7 stands on 253.7");
     // R14 (a healer heals Neptulon below 60%) is designed only: it is built if gate C4 fails, with its own test.

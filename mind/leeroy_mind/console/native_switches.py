@@ -6,7 +6,7 @@ reading a file. No native commands, environment reads or process access here.
 """
 from pathlib import Path
 
-from .native_switch_keys import LEEROY, PLAYERBOTS
+from .native_switch_keys import LEEROY, LEEROY_GUARDS, PLAYERBOTS, PLAYERBOTS_OURS
 
 
 FILES = (("mod_leeroy.conf", LEEROY), ("playerbots.conf", PLAYERBOTS))
@@ -33,6 +33,30 @@ def values(text, keys):
     return result
 
 
+def invalid_reads(key):
+    """What the server makes of an invalid value: on for a guard of mod-leeroy's, off for its other switches and those
+    of our playerbots patches, and the compiled default for stock playerbots' own."""
+    if key in LEEROY_GUARDS:
+        return "on"
+    return "off" if key in LEEROY or key in PLAYERBOTS_OURS else "default"
+
+
+def server_state(key, configured, default):
+    """What the server makes of a configured value: on, off, or unknown when the file could not be read. `default` is
+    the key's compiled one."""
+    state = invalid_reads(key) if configured == "invalid" else configured
+    if state in ("unset", "default"):
+        return "on" if default else "off"
+    return state
+
+
+def _row(key, configured):
+    row = dict(key=key, configured=configured, effective="unknown")
+    if configured == "invalid":
+        row["invalid_reads"] = invalid_reads(key)
+    return row
+
+
 def view(root: Path, *, read, check):
     directory = root / "build" / "bin" / "RelWithDebInfo" / "configs" / "modules"
     sources = []
@@ -53,6 +77,5 @@ def view(root: Path, *, read, check):
             status = "error"
         # Budget exceptions belong to the existing Ops deadline/size handler.
         sources.append(dict(source=f"build/bin/RelWithDebInfo/configs/modules/{filename}", status=status,
-            rows=[dict(key=key, configured=states.get(key, "unset" if status == "ok" else "unknown"),
-                       effective="unknown") for key in sorted(keys)]))
+            rows=[_row(key, states.get(key, "unset" if status == "ok" else "unknown")) for key in sorted(keys)]))
     return dict(note=NOTE, sources=sources)

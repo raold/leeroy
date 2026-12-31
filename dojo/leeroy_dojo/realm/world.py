@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import fggame, mysql, trace
+from . import fggame, lent, mysql, trace
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
@@ -58,7 +58,9 @@ def preflight_failure(report: dict) -> str:
 
 
 def preflight(layout: Layout) -> dict:
-    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes."""
+    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes, or while a config is lent (`lent`)."""
+    if why := lent.refusal(layout):
+        raise WorldError(why)
     code, report = preflight_report(layout)
     if code != 0 or not report.get("ok"):
         raise WorldError(preflight_failure(report))

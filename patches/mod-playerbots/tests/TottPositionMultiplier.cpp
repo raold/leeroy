@@ -1,4 +1,4 @@
-// Patches 0094 and 0120: TottPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots'
+// Patches 0094 and 0122: TottPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots'
 // real class tree), who fights the party and Throne of the Tides' holds are game boundaries.
 #include <cstdint>
 #include <iostream>

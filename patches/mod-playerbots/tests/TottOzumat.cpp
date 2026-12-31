@@ -1,4 +1,4 @@
-// Patches 0094 and 0120: the targets Throne of the Tides' rules give, and where a bot stands in phase 3 of Ozumat and
+// Patches 0094 and 0122: the targets Throne of the Tides' rules give, and where a bot stands in phase 3 of Ozumat and
 // its tank in phase 2.
 // TottForcedTarget, TottHoldsByNeptulon, TottBackToNeptulon and the Ozumat lookups under them come from the applied
 // module; the map and its creatures, the instance script, the clock and the bot are game boundaries.

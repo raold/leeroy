@@ -49,21 +49,33 @@ and written after the line is recorded, inside a savepoint of the line's own tra
 error is logged as `bakeoff_capture_failed guid= code=` and swallowed, and the line stands (only
 SQLite's own rollback of the line's whole transaction is raised again, as it would be anyway).
 
-**Prune.** Rows older than 14 days are deleted at every mind start (whatever the switch says)
+**Prune.** Rows older than 90 days (as `learn` keeps its raw drafts; the reply picker's training
+set and gate need months of them) are deleted at every mind start (whatever the switch says)
 and each night by the model-free stage `bakeoff` (after `threads`), which is attached while the
 switch is on or captured rows remain. Logs: `bakeoff_capture on= pruned= left=` at start,
 `bakeoff_pruned night= rows=`.
 
+**Rolling back.** A mind from before the 90 days deletes every row older than 14 days at its first
+start. Right before starting older code, copy `bakeoff_turn` (`python -m leeroy_mind db --data-dir
+"$D" snapshot` copies all of `mind.db`); a snapshot from before the release lacks what was captured
+since.
+
 **Privacy.** A captured turn holds the full prompt: the persona card, her memories, the chat
-she was shown and his own private lines, explicit DMs included. It stays in `mind.db` on this
-machine and is never exported: no console view, no CLI that prints it, no log. But:
+she was shown and his own private lines, explicit DMs included. It stays on this machine:
+no console view, no CLI that prints it, no log. But:
+- Three commands write whole prompts, unmasked, into files of their own. **Nothing prunes those**: they
+  outlive the 90 days until somebody deletes them. `turing picker export` writes the newest reply
+  turns' (at most 200) to `bench_prompts.jsonl` in its `--out`, `<repo>/picker-data/datasets/<YYYYMMDD>/`;
+  `eval bank build` writes one with each case to `<data>/eval/bank/<version>/`; `sandbox replay --save`
+  writes the case's to a file in `<data>/turing/cases/`.
 - `ac-guild-backup.sh` copies the whole `mind.db` (an SQLite online backup), so captured rows of
-  the last 14 days ride along in the off-machine guild backup, as do the mind's own snapshots
+  the last 90 days ride along in the off-machine guild backup, as do the mind's own snapshots
   (`mind-data/snapshots`). Turn capture off and restart the mind before a backup if they must not.
 - A pruned row's bytes can survive in SQLite's free pages and the WAL until they are reused or a
   `VACUUM` runs; the online backup copies whole pages, so they can ride into a backup after the
   prune.
-- Size: roughly one prompt (up to ~8 KB, twice that for a retried turn) per sent turn.
+- Size: roughly one prompt (up to ~8 KB, twice that for a retried turn) per sent turn: at 390 turns
+  a day, 90 days are about 35,000 rows and 250 MB, in `mind.db` and in every copy of it.
 
 ## 2. Run (the mind stopped)
 
@@ -86,7 +98,7 @@ D=F:/azerothcore/mind-data
   where a run stopped: errors are asked again, the stored plan and `--from` are kept, and a
   judge window whose lines changed since (a turn that failed then answers now) is judged again.
   **Nothing prunes these folders**: they hold the members' generated replies and masked context
-  past the capture's 14 days; delete a bake-off's folder when it is done with.
+  past the capture's 90 days; delete a bake-off's folder when it is done with.
 - **The GPU.** It first makes room (every loaded model but the embedding model), runs one model
   at a time (`keep_alive` 5m per call, the model unloaded when the next begins), then the
   reflection model for the judge, and unloads every model it used at the end, an interrupted run

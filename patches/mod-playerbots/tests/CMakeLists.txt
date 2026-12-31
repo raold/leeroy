@@ -156,6 +156,8 @@ target_include_directories(brc_chain_burst_test PRIVATE "${CMAKE_CURRENT_BINARY_
 # Patch 0100: The Skullcracker's escape, searched once per bot per cast, and its priority over every other action.
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Caster CasterOf(Creature* romogg)" BrcCasterOf)
 extract_method("${brc}/BRCTriggers.cpp" "bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)" BrcInLavaOrSlime)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::EscapePath WayOnFloor(Player* bot, PathGenerator& path,"
+    BrcWayOnFloor)
 extract_method("${brc}/BRCTriggers.cpp"
     "BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)" BrcPathTo)
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)"
@@ -270,6 +272,11 @@ extract_method("${brc}/BRCMultipliers.cpp" "float BrcBeamCastMultiplier::GetValu
     BrcBeamCastMultiplier)
 extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : public AllSpellScript"
     BrcEvolutionListener)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeamWay(Player* bot, Position const& to, float& yards, char const*& why)"
+    BrcBeamWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcBeamNoWay(Player* bot, Position const& to, char const* why)"
+    BrcBeamNoWay)
+extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
@@ -320,6 +327,56 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
 add_executable(tott_elevator_test TottElevator.cpp)
 target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0119: ... and that it goes up before it rests, by the strategy's own hook into a rest under way.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottRestsAbove(Player*" TottRestsAbove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottMayClimb(Player*" TottMayClimb)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottRestMultiplier::GetValue(" TottRestMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
+    "bool CataDungeonTottStrategy::EndsRest()" TottEndsRest)
+add_executable(tott_rest_test TottRest.cpp)
+target_include_directories(tott_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0120: a spot whose floor isn't there is refused, at every height the search looks at.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorSearch)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "void MovementAction::SayNoFloor("
+    NoFloorSay)
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/MeshTile.cpp" "bool MeshTile::IsAt(" NoFloorMeshTile)
+add_executable(no_floor_test NoFloor.cpp)
+target_include_directories(no_floor_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0121: no move takes a bot down through the floor, with the real way from "flee" to MoveTo's door, and the turn
+# after it.
+set(movement "${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp")
+extract_method("${movement}" "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorDoorSearch)
+extract_method("${movement}" "void MovementAction::SayNoFloor(" NoFloorDoorSay)
+extract_method("${movement}" "bool MovementAction::GoesThroughFloor(" NoFloorDoorThrough)
+extract_method("${movement}" "bool MovementAction::MoveTo(uint32 mapId, float x" NoFloorDoorMoveTo)
+extract_method("${movement}" "bool MovementAction::Move(float angle, float distance)" NoFloorDoorMove)
+extract_method("${movement}" "bool MovementAction::MoveAway(" NoFloorDoorMoveAway)
+extract_method("${movement}" "bool FleeAction::Execute(" NoFloorDoorFlee)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "bool FollowAction::GoToPlace("
+    NoFloorDoorFollow)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "void KeepOffHazards(" NoFloorDoorHazards)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Raid/SSC/SSCActions.cpp"
+    "bool FathomLordKarathressDropToGroundAfterCycloneAction::Execute(" NoFloorDoorCyclone)
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "bool Engine::DoNextAction(" NoFloorDoorTurn)
+add_executable(no_floor_door_test NoFloorDoor.cpp)
+target_include_directories(no_floor_door_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::EndRestEarly()" EndRestEarly)
+add_executable(end_rest_test EndRest.cpp)
+target_include_directories(end_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# The wait has to end before UpdateAI asks it, and the strategy has to say that it may and hold food and drink.
+string(FIND "${update_ai}" "    EndRestEarly();\n    if (!CanUpdateAI())" end_rest)
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h" tott_strategy_header)
+string(FIND "${tott_strategy_header}" "bool MayEndRest() const override { return true; }" tott_may_end_rest)
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp" tott_strategy)
+string(FIND "${tott_strategy}" "multipliers.push_back(new TottRestMultiplier(botAI, climb));" tott_rest_multiplier)
+if(end_rest LESS 0 OR tott_may_end_rest LESS 0 OR tott_rest_multiplier LESS 0)
+    message(FATAL_ERROR "Throne of the Tides' rest above is not wired: UpdateAI, MayEndRest or TottRestMultiplier")
+endif()
 # ... and the magic a bot already has under way at Ghur'sha when Absorb Magic comes up, with the hold on its pets
 # and guardians.
 set(tott_triggers "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp")
@@ -368,7 +425,7 @@ extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, bool nob
 add_executable(tott_ozumat_test TottOzumat.cpp)
 target_include_directories(tott_ozumat_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
-# Patch 0120: phase 2's shared target.
+# Patch 0122: phase 2's shared target.
 extract_method("${tott_triggers}" "bool Attackable(Player* bot, Unit* unit)" TottSharedAttackable)
 extract_method("${tott_triggers}" "template <class Rank>\nUnit* Ranked(" TottSharedRanked)
 add_executable(tott_shared_target_test TottSharedTarget.cpp)
@@ -968,8 +1025,15 @@ foreach(engine Engine ReactionEngine)
         "hasForcedTarget |= strategy->HasForcedTarget();")
 endforeach()
 require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_COMBAT]->HasForcedTarget()")
+# Patch 0119's flag, without which no bot that already sits is ever asked.
+require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "mayEndRest |= strategy->MayEndRest();")
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
+# Patch 0121: the two actions that follow a leader carry its mark, down to a lift too.
+foreach(follow FollowActions ChatShortcutActions)
+    require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/${follow}.h"
+        "bool FollowsLeaderDown() const override { return true; }")
+endforeach()
 # Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerKeepRunning = SwitchOption(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
@@ -1005,6 +1069,46 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcChainHealer = SwitchOption(\"Playerbots.BrcChainHealer\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
+# Patch 0107: a bot follows its master through a portal. The decision itself is tested in the module (tests/).
+set(base "${PLAYERBOTS_SOURCE}/src/Ai/Base")
+extract_method("${base}/Trigger/WorldPacketTrigger.h" "class AreaTriggerPacketTrigger : public WorldPacketTrigger"
+    PortalPacketClass)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::ExternalEvent(" PortalPacketEvent)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::Reset()" PortalPacketReset)
+extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPacketHandlerStrategy::InitTriggers("
+    PortalStrategy)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
+extract_method("${base}/Trigger/WithinAreaTrigger.cpp" "bool WithinAreaTrigger::IsActive()" PortalTrigger)
+extract_method("${base}/Actions/FoodActions.cpp" "bool UseItemAction::WalksToPortal()" PortalWalks)
+extract_method("${base}/Actions/FoodActions.cpp" "bool DrinkAction::isUseful()" PortalDrink)
+extract_method("${base}/Actions/FoodActions.cpp" "bool EatAction::isUseful()" PortalEat)
+extract_method("${base}/Actions/TeleportAction.cpp" "bool TeleportAction::Execute(Event /*event*/)" PortalTeleport)
+# Whether the bot stands in the trigger is the core's to say, asked as its own handler asks. No second box check.
+file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_asks REGEX "IsInAreaTriggerRadius\\(at, 0\\.0f\\)")
+list(LENGTH portal_asks portal_ask_count)
+file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_box REGEX "(->|\\.)(radius|length|width|height|orientation)")
+file(STRINGS "${base}/Trigger/WithinAreaTrigger.cpp" portal_old_box REGEX "(->|\\.)(radius|length|width|height|orientation)")
+if(NOT portal_ask_count EQUAL 1 OR portal_box OR portal_old_box)
+    message(FATAL_ERROR "The portal's box is the core's alone: ${portal_asks} ${portal_box} ${portal_old_box}")
+endif()
+# The strategy's nodes run in the test; what its names stand for is only read here.
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"area trigger\"] = &WorldPacketTriggerContext::area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* area_trigger(PlayerbotAI* botAI) { return new AreaTriggerPacketTrigger(botAI); }")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"within area trigger\"] = &WorldPacketTriggerContext::within_area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* within_area_trigger(PlayerbotAI* botAI) { return new WithinAreaTrigger(botAI); }")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
+add_executable(portal_wiring_test PortalWiring.cpp)
+target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
 enable_testing()
 add_test(NAME config_switch_test COMMAND config_switch_test)
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
@@ -1037,6 +1141,10 @@ add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
+add_test(NAME tott_rest_test COMMAND tott_rest_test)
+add_test(NAME end_rest_test COMMAND end_rest_test)
+add_test(NAME no_floor_test COMMAND no_floor_test)
+add_test(NAME no_floor_door_test COMMAND no_floor_door_test)
 add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)
@@ -1056,3 +1164,4 @@ add_test(NAME vortex_pinnacle_position_multiplier_test COMMAND vortex_pinnacle_p
 add_test(NAME vortex_pinnacle_world_test COMMAND vortex_pinnacle_world_test)
 add_test(NAME invalid_target_forced_test COMMAND invalid_target_forced_test)
 add_test(NAME tott_forced_member_test COMMAND tott_forced_member_test)
+add_test(NAME portal_wiring_test COMMAND portal_wiring_test)

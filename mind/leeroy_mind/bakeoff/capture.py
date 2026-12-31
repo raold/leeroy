@@ -26,7 +26,7 @@ from leeroy_mind.logs import log
 
 from .config import load
 
-RETENTION_S = 14 * 86400
+RETENTION_S = 90 * 86400  # as learn/capture.py keeps raw drafts: the reply picker learns from them
 STAGE = "bakeoff"
 AFTER = "threads"
 KEPT = 8  # the model calls a generation keeps for its line: the first, then the latest

@@ -110,14 +110,19 @@ class RunHarness(unittest.TestCase):
                                       logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
-        self.calls = []
+        self.calls, self.world_rows = [], dict(creature="1")
+        self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
         self.live = []  # the live realm's answers to each presence check, in order; None (empty) once they run out
         patches = dict(
             running=patch.object(brc_stim.world, "running", side_effect=lambda _: self.running),
             preflight=patch.object(brc_stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(brc_stim.mysql, "verify_identity"),
             client=patch.object(brc_stim.mysql, "Client"),
-            prov=patch.object(brc_stim.raids, "provenance", return_value=dict(revisions={})),
+            source=patch.object(stim.basis, "read", side_effect=lambda _: (
+                dict(revisions=dict(source="b" * 40), judge="c" * 40), dict(self.world_rows))),
+            merges=patch.object(stim.basis, "merges", side_effect=lambda build, judge: [
+                dict(number=None, commit="e" * 40, title=f"{build[0]}..{judge[0]}", sides="both")]),
+            rows=patch.object(stim.basis, "rows", side_effect=self.rows),
             accounts=patch.object(brc_stim.offline, "_fixture_accounts"),
             fixture=patch.object(brc_stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(brc_stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),
@@ -128,7 +133,11 @@ class RunHarness(unittest.TestCase):
             sleep=patch.object(brc_stim.time, "sleep"))
         self.mocks = {k: v.start() for k, v in patches.items()}
         self.addCleanup(patch.stopall)
-        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"))
+        stage_world(self.layout, ("blackrock-caverns", "blackrock-caverns-creatures"), brc_stim.DUNGEON.hits)
+
+    def rows(self, layout):
+        self.rows_read.append((self.running, self.calls.count(("start",))))
+        return dict(self.world_rows)
 
     def prepare(self, layout, log=print, trace_ok=False):
         self.assertFalse(trace_ok, "a gate's stimuli never pass the trace opt-in to the fixture's boot")
@@ -184,6 +193,7 @@ class RunTest(RunHarness):
         self.assertEqual([(g["name"], g["verdict"]) for g in report["gates"]],
                          [("G8", "pass"), ("G9", "pass"), ("C8", "pass")])
         self.assertIn("G10", report["scope"])
+        self.assertEqual(report["hits"], {str(s): "blackrock-caverns-creatures.sql" for s in brc_stim.DUNGEON.hits})
         self.assertTrue(report["stopped"])
 
     def test_the_world_restarts_between_restart_prep_and_restart(self):
@@ -196,6 +206,31 @@ class RunTest(RunHarness):
         stopped_at = self.calls[4][1]
         self.assertLess(prep, stopped_at)
         self.assertLessEqual(stopped_at, restart)
+
+    def test_the_report_names_the_judge_and_the_rows_read_before_each_boot(self):
+        report = self.report()
+        self.assertEqual((report["source"]["judge"], report["rows"]), ("c" * 40, self.world_rows))
+        self.assertEqual([merge["title"] for merge in report["merges"]], ["b..c"])
+        self.assertEqual((self.rows_read, self.calls.count(("start",))), ([(False, 0), (False, 1)], 2))
+
+    def test_the_merges_a_person_reads_are_told_at_the_start(self):
+        said = []
+        brc_stim.run(self.layout, log=said.append)
+        self.assertEqual(["eeeeeeee b..c (both)" in line for line in said if "eeeeeeee" in line], [True])
+
+    def test_no_world_boots_on_rows_that_changed_under_the_stimuli(self):
+        self.mocks["rows"].side_effect = [dict(self.world_rows), dict(self.world_rows, creature="9")]
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("changed since the run began: creature", report["error"])
+        self.assertEqual(len([c for c in self.calls if c[0] == "start"]), 1)
+
+    def test_a_checkout_that_may_not_judge_this_build_changes_nothing(self):
+        self.mocks["source"].side_effect = LayoutError("modules/ changed")
+        with self.assertRaisesRegex(LayoutError, "modules/ changed"):
+            brc_stim.run(self.layout, log=lambda _: None)
+        self.assertEqual([c for c in self.calls if c[0] != "presence"], [])
+        self.assertFalse((self.layout.data / "runs").exists())
 
     def test_each_token_is_its_own_and_fits_the_native_rule(self):
         self.report()
@@ -305,7 +340,8 @@ class RunTest(RunHarness):
         self.assertEqual(len(left), 9)
         for finished, progress in enumerate(left):
             began = [*report["stimuli"][:finished], dict(report["stimuli"][finished], observation=None)]
-            self.assertEqual(progress, dict(kind="dojo-brc-stim", source=dict(revisions={}), stimuli=began))
+            self.assertEqual(progress, dict(kind="dojo-brc-stim", source=report["source"], rows=report["rows"],
+                                            stimuli=began))
 
     def test_a_run_killed_as_its_world_stops_leaves_its_last_stimulus_too(self):
         """Its cleanup unproved or its deadline past, a stimulus ends the run at once: what it reported is kept before

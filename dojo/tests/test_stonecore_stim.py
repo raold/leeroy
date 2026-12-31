@@ -269,8 +269,8 @@ class GuardedRunTest(unittest.TestCase):
     Driven through Blackrock Caverns' runner fakes with the guards turned on."""
 
     _brc = test_brc_stim.RunTest
-    setUp, prepare, presence, keep_logs, stop, ra, starts = (
-        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts)
+    setUp, prepare, presence, keep_logs, stop, ra, starts, rows = (
+        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts, _brc.rows)
     start = guarded_start
     GUARDED = replace(brc_stim.DUNGEON, presence_gap_s=300, live_guards=True)
 
@@ -343,7 +343,7 @@ class GuardedRunTest(unittest.TestCase):
                                                never_done=never_done)
         self.live = list(live)
         report = self.run_with(replace(self.GUARDED, log_tags=tags), fg=fg)
-        [case], source = report["stimuli"], dict(revisions={})
+        [case], source = report["stimuli"], report["source"]
         self.assertEqual(sets.failing(self.layout, sets.BRC, source), {})
         [listed] = sets.attempts(self.layout, sets.BRC, Path("none"), source)
         return listed, sets.uncleared(self.layout, sets.BRC, source), case["token"]
@@ -507,7 +507,7 @@ class StonecoreRunTest(unittest.TestCase):
     def setUp(self):
         test_tjs_stim.RunTest.setUp(self)  # the receive loop and the near teleport in its core, mod-leeroy off
         write_core(Path(self.layout.roots["core"]))  # SUMMON_SKIP and BOSS_RESET beside them
-        stage_world(self.layout, stonecore_stim.SLUGS)
+        stage_world(self.layout, stonecore_stim.SLUGS, stonecore_stim.DUNGEON.hits)
         self.native = ScNative()
         for p in (patch.object(stim.fggame, "now", return_value=None),
                   patch.object(stim.fggame, "script_path", return_value=Path("fg_game.py"))):

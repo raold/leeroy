@@ -662,6 +662,7 @@ namespace
 {
 #include "BrcCasterOf.inc"
 #include "BrcInLavaOrSlime.inc"
+#include "BrcWayOnFloor.inc"
 #include "BrcPathTo.inc"
 #include "BrcSearchEscape.inc"
 #include "BrcActsNow.inc"
@@ -1054,6 +1055,7 @@ int main()
     castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
     quick(paths - before == 128, "both bots in its zone try all 64");
     quick(LastLog().find(" tried=64 valid=0 ") != std::string::npos, "the search logs no valid path");
+    quick(LastLog().find(" to_yd=-1.00 ") != std::string::npos, "and no distance, since there is no spot");
     check(BrcSkullcrackerEscape(&runner, &romogg, to) == BrcRules::MovePlan::NoPath,
           "searched with no path: the plan says so");
     BrcSkullcrackerRunAction lost(&runner);
@@ -1127,6 +1129,7 @@ int main()
             return run.Execute(Event());
         };
         expect(run.Execute(Event()) && run.moves.size() == 1, "the first order goes");
+        expect(lines(again) == 0, "and isn't logged as one more");
         expect(!update(100, 105.7f, true) && !update(100, 106.4f, true) && run.moves.size() == 1,
                "a bot on its way is left alone");
         expect(update(800, 108.0f, false) && run.moves.size() == 2 && same(run.moves.back().x, 117.0f),
@@ -1509,11 +1512,19 @@ int main()
         ai.delay = 600;
         drop(safe);
         expect(searched(), "immune as its root drops: its way out is searched");
+        // Waking it would only set an event down for its next update, and that one cuts.
+        now += 50;
+        safe.m_Events.Update(50);
         expect(ai.delay == 600 && ai.interrupts == 0 && safe.cut.empty(), "but it isn't woken, and its cast is kept");
         now += 35000;
         castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
         expect(searched(), "immune and free as his cast starts: searched as well");
         expect(ai.delay == 600 && ai.interrupts == 0 && safe.cut.empty(), "with its cast kept then, too");
+        safe.effects.clear();
+        safe.effects[SPELL_AURA_DAMAGE_IMMUNITY] = { &shield };
+        now += 35000;
+        castListener.OnSpellPrepare(&skullcracker, &romogg, &skullcracker.info);
+        expect(searched() && ai.delay == 600 && safe.cut.empty(), "the same with the other kind of immunity");
     }
     {
         // Nobody else is woken, cut or held back: a root dropping changes nothing for a bot that isn't both free and in

@@ -47,6 +47,19 @@ struct Point
 // `players`. The one nearest the source of those standing in it; nobody means it reaches the zealot.
 std::optional<std::size_t> BeamTarget(Point source, Point zealot, std::vector<Point> const& players);
 
+// A place with its height.
+struct Spot
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// Where Chains of Woe set a player down: at `place`, on the floor the map has there, looked for from Rom'ogg's height.
+// Ground more than three yards off his own height isn't the floor he stands on (a gap in it, or no ground at all): then
+// at his own place and height.
+Spot ChainLanding(Spot romogg, Point place, float floor);
+
 // Obsidius can't be fought while one of his wardens lives and Raz has not come to him.
 bool ObsidiusLocked(unsigned livingWardens, std::uint32_t razArea);
 

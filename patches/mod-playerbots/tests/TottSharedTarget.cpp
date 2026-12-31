@@ -1,4 +1,4 @@
-// Patch 0120: in phase 2 of Ozumat every damage dealer names the same target, and keeps it until it is dead. Ranked and
+// Patch 0122: in phase 2 of Ozumat every damage dealer names the same target, and keeps it until it is dead. Ranked and
 // Attackable come from the applied module; the map and its creatures and the bots are game boundaries.
 #include <cmath>
 #include <cstdint>

@@ -388,6 +388,16 @@ class Killed(BaseException):
     """A hard kill of the runner: nothing after it is the runner's own doing."""
 
 
+ROWS = dict(creature="1", spell_dbc="2")
+
+
+def built(name, judge="b", rows=ROWS):
+    """What a run runs on (basis.read), with `name` for the build's core and binary and `judge` for the Python's
+    commit."""
+    return dict(revisions=dict(source="b" * 40, core=name), worldserver_sha256=name, layout_sha256="l",
+                configs={"modules/a.conf": "1"}, judge=judge * 40, rows_sha256=sets.basis.digest(rows))
+
+
 class SetsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -411,6 +421,8 @@ class SetsTest(unittest.TestCase):
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
                                cleared=self.cleared, stim_gates=brc.stimulus_gates)
         self.running = False
+        self.source, self.rows = built("abc"), dict(ROWS)
+        self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
         self.dc = FakeDc(self)
         self.calls = []
         self.live = []  # the live realm's answers, in order; None (empty) once they run out
@@ -430,7 +442,11 @@ class SetsTest(unittest.TestCase):
             preflight=patch.object(sets.world, "preflight", return_value={"ok": True}),
             identity=patch.object(sets.mysql, "verify_identity"),
             client=patch.object(sets.mysql, "Client"),
-            prov=patch.object(sets.raids, "provenance", return_value=dict(source="abc")),
+            source=patch.object(sets.basis, "read", side_effect=lambda _: (
+                dict(self.source, rows_sha256=sets.basis.digest(self.rows)), dict(self.rows))),
+            rows=patch.object(sets.basis, "rows", side_effect=self.read_rows),
+            judge=patch.object(sets.basis, "named", side_effect=lambda build: self.source["judge"]),
+            merges=patch.object(sets.basis, "merges", side_effect=self.merged),
             logs=patch.object(sets.offline, "retain_runtime_logs", side_effect=self.keep_logs),
             presence=patch.object(sets.presence, "owner_offline", side_effect=self.presence),
             start=patch.object(sets.world, "start", side_effect=self.start),
@@ -479,6 +495,10 @@ class SetsTest(unittest.TestCase):
     def judge(self, a, b, stimuli, boots, load_ids):
         self.judged.append(dict(a=a, b=b, stimuli=stimuli, boots=boots, ids=load_ids))
         return [gates.Gate("G1", "pass", "x")]
+
+    def read_rows(self, layout):
+        self.rows_read.append((self.running, self.calls.count(("start",))))
+        return dict(self.rows)
 
     def start(self, layout, log=print):
         self.calls.append(("start",))
@@ -537,6 +557,11 @@ class SetsTest(unittest.TestCase):
                 test.ra_open -= 1
                 return False
         return Ctx()
+
+    @staticmethod
+    def merged(build, judge):
+        return [] if build == judge else [dict(number=7, commit="e" * 40, title=f"{build[0]}..{judge[0]}",
+                                               sides="binary only")]
 
     def run_sets(self, **kw):
         report = sets.run(self.layout, self.table, log=lambda _: None, **kw)
@@ -1109,6 +1134,7 @@ class SetsTest(unittest.TestCase):
         but a resume with a written reason goes on, whose reason every later report has."""
         out = Path(report["out"])
         self.assertRegex(report["error"], rf"the world ended by itself {when}; its last log: .*[\\/]s1[\\/]Server\.log")
+        self.assertEqual(report["error"].count("its last log"), 1)
         self.assertTrue((out / "s1/Server.log").is_file())
         self.assertEqual((self.seeds_started(), report["ok"], report["paused"]), (seeds, False, None))
         self.assertEqual([c[0] for c in self.calls].count("start"), 1)
@@ -1179,6 +1205,47 @@ class SetsTest(unittest.TestCase):
         self.run_sets(resume=Path(first["out"]), reason="read its log")
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual(again.get("earlier_ends"), [dict(ended, reason="read its log")])
+
+    def without_a_raw_error(self):
+        try:
+            return self.run_sets()
+        except (OSError, KeyError, TypeError) as error:
+            self.fail(f"a raw {type(error).__name__}: {error}")
+
+    def test_an_earlier_run_whose_world_s_end_nobody_can_read_is_named_as_unread(self):
+        """M3 of #826's third review: it stopped every new set of the build with a raw error."""
+        sound = dict(when="under set A seed 2", at="20261222_120000", session="s1", log="x")
+        for name, ended in (("no list", 5), ("a string", "x"), ("no entry", ["x"]), ("no place", [dict(sound, when=None)]),
+                            ("no time", [{k: v for k, v in sound.items() if k != "at"}]),
+                            ("no word", [dict(sound, reason=None)]), ("the second", [sound, {}])):
+            with self.subTest(name=name):
+                self.setUp()
+                self.dc.crash = {"tp-2"}
+                first = Path(self.run_sets()["out"])
+                state = json.loads((first / "state.json").read_text(encoding="utf-8"))
+                (first / "state.json").write_text(json.dumps(dict(state, world_ended=ended)), encoding="utf-8")
+                self.dc.crash = set()
+                report = self.without_a_raw_error()
+                self.assertTrue(report["ok"], report.get("error"))
+                self.assertEqual([a for a in report["attempts"] if a["folder"] == first.name],
+                                 [dict(folder=first.name, unread="state.json unreadable")])
+                self.assertNotIn("earlier_ends", report)
+
+    def test_a_world_s_end_is_written_down_though_the_records_cannot_be_read_then(self):
+        """M1 of #826's third review: whether the run was over is asked first, and that error hid the end."""
+        find, self.dc.crash = sets.find_record, {"tp-2"}
+
+        def locked(layout, plan):
+            if not self.running:
+                raise PermissionError(13, "Permission denied")
+            return find(layout, plan)
+        with patch.object(sets, "find_record", side_effect=locked):
+            report = self.without_a_raw_error()
+        self.assertIn("the world ended by itself after set A seed 2", report["error"])
+        self.assertEqual(self.ends(report), [("after set A seed 2", None)])
+        self.assert_needs_a_reason(Path(report["out"]), "after set A seed 2")
+        self.run_sets(resume=Path(report["out"]), reason="read its log")
+        self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
 
     def test_a_world_that_ended_under_the_last_run_is_not_judged_before_its_reason_is_written(self):
         self.dc.crash = {16}
@@ -1529,6 +1596,29 @@ class SetsTest(unittest.TestCase):
         self.clock.on_sleep = tick
         return report
 
+    def test_a_world_s_end_is_explained_before_changed_rows_refuse_the_run(self):
+        """Or the run is left behind with nobody asked: a new one starts without a reason (section 7, 7)."""
+        self.dc.crash = {2}
+        out = Path(self.run_sets()["out"])
+        for change in (lambda: self.rows.update(creature="9"), lambda: setattr(self, "source", built("abc", "c"))):
+            change()
+            with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2.*--reason"):
+                self.run_sets(resume=out)
+        with self.assertRaisesRegex(LayoutError, "rows of creature changed since the run began.*start a new one"):
+            self.run_sets(resume=out, reason="read its log")
+        [end] = json.loads((out / "state.json").read_text(encoding="utf-8"))["world_ended"]
+        self.assertEqual(end["reason"], "read its log")
+        self.rows["creature"] = ROWS["creature"]
+        with self.assertRaisesRegex(LayoutError, "another commit's; start a new one"):
+            self.run_sets(resume=out)
+
+    def test_judging_a_run_whose_world_s_end_has_no_reason_asks_for_it_before_any_git(self):
+        self.dc.crash = {2}
+        out = Path(self.run_sets()["out"])
+        with patch.object(sets.basis, "named", side_effect=LayoutError("no git checkout")):
+            with self.assertRaisesRegex(LayoutError, "the world ended by itself under set A seed 2"):
+                sets.rejudge(self.layout, self.table, out)
+
     def test_a_runner_killed_right_after_the_world_s_end_leaves_it_to_be_explained(self):
         self.dc.crash = {2}
         self.run_killed_at_the_wait()
@@ -1660,8 +1750,9 @@ class SetsTest(unittest.TestCase):
     def test_a_resume_under_another_build_is_refused(self):
         self.live = [None, None, "owner online"]
         report = self.run_sets()
-        with patch.object(sets.raids, "provenance", return_value=dict(source="other")):
-            with self.assertRaises(LayoutError):
+        for other in (built("other"), built("abc", judge="c")):
+            self.source = other
+            with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
                 sets.run(self.layout, self.table, resume=Path(report["out"]), log=lambda _: None)
 
     def test_a_short_add_class_pool_stops_before_any_plan(self):
@@ -1772,8 +1863,8 @@ class SetsTest(unittest.TestCase):
             d = runs / f"{stamp}-brc-stim-{name}"
             d.mkdir()
             stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-            (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=dict(source=source),
-                                                           stimuli=stimuli)), encoding="utf-8")
+            (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=built(source),
+                                                           stimuli=stimuli, gates=[])), encoding="utf-8")
         report = self.run_sets()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from new"])
@@ -1875,15 +1966,431 @@ class SetsTest(unittest.TestCase):
         d = self.root / "data/runs" / f"{stamp}-brc-stim-{name}"
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
-        source = source if isinstance(source, dict) else dict(source=source)
-        (d / "report.json").write_text(json.dumps(dict(kind=kind, source=source, stimuli=stimuli, **extra)),
-                                       encoding="utf-8")
+        source = source if isinstance(source, dict) else built(source)
+        report = dict(dict(kind=kind, source=source, stimuli=stimuli, gates=[]), **extra)  # stim.run writes all four
+        (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
         self.date(d / "report.json")
 
     def date(self, path):
         """A stimulus run's file as old as its folder's name says, since the runner's clock stands at 12:00 there."""
         at = datetime.strptime(path.parent.name[:15], "%Y%m%d_%H%M%S").timestamp()
         os.utime(path, (at, at))
+
+    def stim_of(self, stamp, name, judge="b", rows=ROWS, gates=(), **changed):
+        """A stimulus run of this build from another commit's Python, or on something else that `changed` names; rows
+        None is a report from before they were kept."""
+        self.stim(stamp, name, gates=list(gates), **({} if rows is None else dict(rows=rows)))
+        path = self.root / "data/runs" / f"{stamp}-brc-stim-{name}" / "report.json"
+        source = dict(built("abc", judge, rows or {}), **changed)
+        if rows is None:
+            del source["judge"], source["rows_sha256"]
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), source=source)),
+                        encoding="utf-8")
+        self.date(path)
+
+    def starts_nothing(self, why):
+        def there():
+            return sorted(p.name for p in (self.root / "data/runs").iterdir()), self.starts()
+        before = there()
+        with self.assertRaisesRegex(LayoutError, why):
+            self.run_sets()
+        self.assertEqual(there(), before)
+
+    def no_folders(self):
+        shutil.rmtree(self.root / "data/runs")
+        (self.root / "data/runs").mkdir()
+
+    def no_folders_but(self, out):
+        for folder in (self.root / "data/runs").iterdir():
+            if folder != out:
+                shutil.rmtree(folder)
+
+    def test_a_later_commits_sets_wait_for_the_stimuli_to_run_from_it(self):
+        self.source = built("abc", judge="c")
+        self.starts_nothing("the stimuli have not run from commit cccccccc")
+        self.stim_of("20261222_090000", "tonight", rows=None)
+        self.starts_nothing("-brc-stim-tonight: ran from commit bbbbbbbb.*once the stimuli have run again")
+        self.stim_of("20261222_100000", "again", "c")
+        self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-again")
+        self.stim_of("20261222_110000", "older-python")
+        self.starts_nothing("-brc-stim-older-python: ran from commit bbbbbbbb.*once the stimuli have run again")
+        self.stim_of("20261222_113000", "last", "c")
+        report = self.run_sets()
+        self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_113000-brc-stim-last", {}))
+        self.assertEqual((report["source"]["revisions"]["source"], report["source"]["judge"]), ("b" * 40, "c" * 40))
+
+    def test_a_later_commits_sets_run_only_on_the_rows_of_every_stimulus_run_of_the_build(self):
+        self.source = built("abc", judge="c")
+        self.stim_of("20261222_090000", "tonight", rows=dict(creature="9", spell_dbc="2", old="3"))
+        self.stim_of("20261222_100000", "again", "c")
+        self.starts_nothing("rows of creature, old changed since .*-brc-stim-tonight: .*new build")
+
+    def test_stimuli_under_another_configuration_ask_a_later_commit_for_no_new_build(self):
+        """As for the build's own Python (#807): its passes are none here, and it is marked."""
+        self.source = built("abc", judge="c")
+        for changed, named in ((dict(configs={"modules/a.conf": "0"}), "configs"), (dict(layout_sha256="k"), "layout")):
+            with self.subTest(named):
+                self.no_folders()
+                self.dc = FakeDc(self)
+                self.stim_of("20261222_090000", "tonight", "c", **changed)
+                self.starts_nothing("the stimuli have not run from commit cccccccc")
+                self.stim_of("20261222_100000", "again", "c")
+                self.stim_of("20261222_110000", "last", "c", **changed)
+                report = self.run_sets()
+                self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-again")
+                self.assertEqual([a.get("differs") for a in report["attempts"]], [[named], None, [named]])
+
+    def test_stimuli_on_other_rows_do_not_count_and_the_tables_are_named(self):
+        self.stim_of("20261222_090000", "before", rows=dict(creature="9", spell_dbc="2"))
+        self.starts_nothing("-brc-stim-before: on other rows of creature.*once the stimuli have run again")
+        self.stim_of("20261222_100000", "after")
+        self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-after")
+
+    def test_no_older_pass_stands_in_for_a_last_stimulus_run_on_other_rows(self):
+        """Review I1: the rows went there and back again. However that run ended, all stimuli run again."""
+        for ending in ("whole", "void", "error", "killed"):
+            with self.subTest(ending):
+                self.no_folders()
+                self.dc = FakeDc(self)
+                self.stim_of("20261222_090000", "first")
+                self.stim_of("20261222_100000", "moved", rows=dict(creature="9", spell_dbc="2"))
+                folder = self.root / "data/runs/20261222_100000-brc-stim-moved"
+                if ending == "void":
+                    self.note_stim(folder.name)
+                elif ending == "error":
+                    text = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+                    (folder / "report.json").write_text(json.dumps(dict(text, error="x")), encoding="utf-8")
+                    self.date(folder / "report.json")
+                elif ending == "killed":
+                    (folder / "report.json").rename(folder / "progress.json")
+                self.starts_nothing("-brc-stim-moved: .*on other rows of creature.*once the stimuli have run again")
+                self.stim_of("20261222_110000", "last")
+                self.assertEqual(self.run_sets()["stimuli_report"], "20261222_110000-brc-stim-last")
+
+    def test_a_resume_asks_for_the_last_stimulus_run_too(self):
+        """Also in a run an earlier judgment of which has kept its report."""
+        self.stim_of("20261222_090000", "first")
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        begun = self.starts()
+        for kept in (False, True):
+            with self.subTest(kept=kept):
+                if kept:
+                    state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+                    state["judged_with"] = dict(stimuli_report="20261222_090000-brc-stim-first", stimuli={})
+                    (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                self.stim_of(f"20261222_10000{int(kept)}", "moved", rows=dict(creature="9", spell_dbc="2"))
+                self.assertRegex(self.run_sets(resume=out)["paused"] or "", "-brc-stim-moved: on other rows of creature")
+                self.assertEqual(self.starts(), begun)
+        self.stim_of("20261222_110000", "last")
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_a_run_whose_rows_nobody_knows_gives_no_pass_and_is_named(self):
+        """Review I5 (PM, 2026-12-24): from before the rows were kept, or killed with nothing left. It does not stop the
+        sets for good, its failing lines count, and a person signs for each."""
+        for judge in "bc":
+            with self.subTest(judge):
+                self.no_folders()
+                self.source, self.dc = built("abc", judge), FakeDc(self)
+                self.stim_of("20261222_080000", "older", rows=None)
+                (self.root / "data/runs/20261222_083000-brc-stim-empty").mkdir()
+                self.starts_nothing("-brc-stim-empty: no report.json")
+                self.stim_of("20261222_090000", "tonight", rows=None)
+                self.starts_nothing("-brc-stim-tonight: .*its rows are not known.*once the stimuli have run again")
+                self.stim_of("20261222_100000", "again", judge)
+                said = []
+                report = sets.run(self.layout, self.table, log=said.append)
+                unknown = [f"20261222_{at}-brc-stim-{name}" for at, name in (("080000", "older"), ("083000", "empty"),
+                                                                            ("090000", "tonight"))]
+                self.assertEqual((report["stimuli_report"], report["rows_unknown"]),
+                                 ("20261222_100000-brc-stim-again", unknown))
+                self.assertEqual([[name for name in unknown if name in line] for line in said if "rows" in line],
+                                 [[name] for name in unknown])
+                self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["rows_unknown"], unknown)
+
+    def test_a_judgment_of_a_folder_without_rows_takes_no_pass_from_stimuli_without_them(self):
+        """Second review, minor 1 (PM, 2026-12-31): the rows of both are unknown, so nothing says they were the same.
+        The run is named, also where an earlier judgment kept its report. What fails in it still fails."""
+        for kept, own in itertools.product((False, True), ("pass", "fail")):
+            with self.subTest(kept=kept, own=own):
+                self.no_folders()
+                self.source, self.dc = built("abc"), FakeDc(self)
+                self.gated()
+
+                def judge(a, b, stimuli, boots, load_ids, whole=self.table.judge):
+                    lost = () if "wipe" in stimuli else ("G8", "G9")
+                    return [dataclasses.replace(gate, verdict="no data") if gate.name in lost else gate
+                            for gate in whole(a, b, stimuli, boots, load_ids)]
+                self.table = dataclasses.replace(self.table, judge=judge)
+                self.stim_of("20261222_100000", "since")
+                out = Path(self.run_sets()["out"])
+                before = self.state_of(dict(out=out))["judged_with"]
+                self.no_folders_but(out)
+                self.stim_of("20261222_090000", "first", rows=None, gates=self.read_gates(G8=own))
+                self.written_by_the_build(out, "judged_with")
+                if kept:
+                    state = self.state_of(dict(out=out))
+                    state["judged_with"] = dict(before, stimuli_report="20261222_090000-brc-stim-first")
+                    (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                with patch.object(sets.basis, "named", return_value="c" * 40):
+                    report = sets.rejudge(self.layout, self.table, out)
+                read = {name: verdict for name, (verdict, _) in self.verdicts(report).items() if verdict != "pass"}
+                self.assertEqual(read, dict(G8="fail" if own == "fail" else "no data", G9="no data"))
+                self.assertRegex(report["stimuli_report"], "^none found: .*-brc-stim-first: its rows are not known")
+                self.assertEqual((report["ok"], report["rows_unknown"]), (False, ["20261222_090000-brc-stim-first"]))
+                self.assertEqual([a.get("differs") for a in report["attempts"]], [["rows unknown"]])
+
+    def test_no_older_pass_stands_in_for_a_last_run_on_unknown_rows_under_another_configuration(self):
+        """Second review, minor 4 (PM, 2026-12-31): as where its rows are known to be others."""
+        for changed in (dict(configs={"modules/a.conf": "0"}), dict(layout_sha256="k"), dict(worldserver_sha256="w2")):
+            with self.subTest(changed=changed):
+                self.no_folders()
+                self.dc = FakeDc(self)
+                self.stim_of("20261222_090000", "sound")
+                self.stim_of("20261222_100000", "unknown", rows=None, **changed)
+                self.starts_nothing("-brc-stim-unknown: its rows are not known.*once the stimuli have run again")
+                self.stim_of("20261222_110000", "last")
+                self.assertEqual(self.run_sets()["stimuli_report"], "20261222_110000-brc-stim-last")
+
+    def test_a_gate_nobody_can_read_hides_no_fail_beside_it_and_holds_the_sets(self):
+        """Second review, minor 5 (PM, 2026-12-31): the fails that can be read count, and what can't be read may be one,
+        so a person has to look, as for a line nobody could judge."""
+        fail = dict(name="G8", verdict="fail", detail="door")
+        said = "nobody could judge: .*-brc-stim-own .no cleared.json.: a gate of its own judge that can't be read: "
+        for bad in (dict(name="G9"), dict(name="G9", verdict="maybe"), dict(verdict="fail", detail="x"),
+                    dict(name=9, verdict="fail"), 3, None, "G9"):
+            for gated, why in (([fail, bad], f"-stim-own: G8 .its own judge: door.; only a new build.*{said}"),
+                               ([bad, fail], f"-stim-own: G8 .its own judge: door.; only a new build.*{said}"),
+                               ([dict(fail, verdict="pass"), bad], said)):
+                with self.subTest(gated=gated):
+                    self.no_folders()
+                    self.dc = FakeDc(self)
+                    self.stim_of("20261222_090000", "own", gates=gated)
+                    self.stim_of("20261222_100000", "sound")
+                    self.starts_nothing(why)
+            with self.subTest(bad=bad):  # the last of them once a person has read it
+                (self.root / "data/runs/20261222_090000-brc-stim-own/cleared.json").write_text(json.dumps(
+                    dict(run="20261222_090000-brc-stim-own", reason="G9 passed in its log", by="PM")), encoding="utf-8")
+                self.assertEqual(self.run_sets()["left"], {})
+
+    def left_by(self, change, killed=False):
+        """A stimulus run before a sound one, whose files hold what `change` makes of them."""
+        self.no_folders()
+        self.dc = FakeDc(self)
+        self.stim_of("20261222_090000", "own")
+        path = self.root / "data/runs/20261222_090000-brc-stim-own/report.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        change(report)
+        path.write_text(json.dumps(report), encoding="utf-8")
+        if killed:
+            path = path.rename(path.with_name("progress.json"))
+        self.date(path)
+        self.stim_of("20261222_100000", "sound")
+
+    def test_a_finished_report_without_its_gates_or_its_stimuli_holds_the_sets(self):
+        """PM, 2026-12-31: stim.run always writes both, so what is missing there can't be read, and may be a fail."""
+        for change, said in ((lambda r: r.pop("gates"), "its own judge's gates are missing"),
+                             (lambda r: r.update(gates=None), "its own judge's gates are missing"),
+                             (lambda r: r["stimuli"].append(3), "a stimulus that can't be read: 3"),
+                             (lambda r: r["stimuli"].insert(0, None), "a stimulus that can't be read: None"),
+                             (lambda r: r.update(stimuli="wipe"), "a stimulus that can't be read: wipe"),
+                             (lambda r: r.pop("stimuli"), "its stimuli are missing")):
+            with self.subTest(said=said):
+                self.left_by(change)
+                self.starts_nothing(f"nobody could judge: .*-brc-stim-own .no cleared.json.: {said}")
+
+    def test_a_stimulus_that_is_no_record_holds_the_sets_in_a_killed_run_too(self):
+        self.left_by(lambda r: (r.pop("gates"), r["stimuli"].append(3)), killed=True)
+        self.starts_nothing("-brc-stim-own .no cleared.json.: a stimulus that can't be read: 3; no")
+
+    def test_a_run_that_has_no_gates_by_nature_holds_nothing_for_that(self):
+        """One killed before its report, and one whose judge raised."""
+        for killed in (True, False):
+            with self.subTest(killed=killed):
+                self.left_by(lambda r, raised=not killed: (r.pop("gates"), raised and r.update(verdict_error="x")),
+                             killed)
+                report = self.run_sets()
+                self.assertEqual((report["stimuli_report"], report["left"]), ("20261222_100000-brc-stim-sound", {}))
+                self.assertNotIn("unread_lines", report["attempts"][0])
+
+    def test_a_fail_of_a_run_s_own_judge_without_a_detail_counts(self):
+        self.stim_of("20261222_090000", "own", gates=[dict(name="G8", verdict="fail")])
+        self.stim_of("20261222_100000", "sound")
+        self.starts_nothing("-brc-stim-own: G8 .its own judge: no detail.; only a new build")
+
+    def test_the_failing_lines_of_a_run_whose_rows_nobody_knows_count(self):
+        self.gated()
+        self.stim_of("20261222_090000", "tonight", rows=None)
+        path = self.root / "data/runs/20261222_090000-brc-stim-tonight/report.json"
+        text = json.loads(path.read_text(encoding="utf-8"))
+        text["stimuli"][0]["observation"]["lines"] = ["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=1"]
+        path.write_text(json.dumps(text), encoding="utf-8")
+        self.stim_of("20261222_100000", "again")
+        self.starts_nothing("-brc-stim-tonight: G8 .*only a new build")
+
+    def test_a_gate_that_a_stimulus_run_s_own_judge_failed_counts_whatever_today_s_reads(self):
+        """PM, 2026-12-24: a fail by either holds the sets, or a later commit's judge could clear a failing line."""
+        for judge in "bc":
+            with self.subTest(judge):
+                self.no_folders()
+                self.source, self.dc = built("abc", judge), FakeDc(self)
+                self.stim_of("20261222_100000", "again", judge)
+                out = Path(self.run_sets()["out"])
+                self.stim_of("20261222_110000", "tonight", gates=self.read_gates(G8="fail", G9="no_data"))
+                self.starts_nothing("-brc-stim-tonight: G8 .its own judge: d.; only a new build")
+                report = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual([name for name, (verdict, _) in self.verdicts(report).items() if verdict == "fail"],
+                                 ["G8"])
+                self.assertEqual([a.get("failing") for a in report["attempts"]], [None, {"G8": "its own judge: d"}])
+                self.source = built("next", judge)
+                self.stim("20261222_113000", "next", source=self.source)
+                self.assertEqual(self.run_sets()["left"], {})
+
+    def test_the_merges_a_person_reads_are_told_at_the_start(self):
+        self.source, said = built("abc", judge="c"), []
+        self.stim_of("20261222_100000", "again", "c")
+        sets.run(self.layout, self.table, log=said.append)
+        self.assertEqual(["#7 b..c (binary only)" in line for line in said if "#7" in line], [True])
+
+    def test_an_earlier_set_run_of_the_build_is_listed_with_what_differs(self):
+        """Review I2: by the build alone, so that a repeat after a row or the judge changed is seen."""
+        self.gated()
+        self.dc.lose = {2, 3}
+        first = self.run_sets(mode="proof")
+        self.assertIn("stopped_early", first)
+        self.dc.lose = set()
+        self.rows["creature"] = "9"
+        self.source = built("abc", judge="c")
+        self.stim_of("20261222_110000", "again", "c", rows=self.rows)
+        report = self.run_sets()
+        self.assertEqual([(a["runs"]["A"], a["differs"]) for a in report["attempts"]
+                          if a["folder"] == Path(first["out"]).name], [(3, ["judge", "rows"])])
+
+    def test_what_a_run_from_before_the_rows_were_kept_differs_in_is_listed(self):
+        self.stim_of("20261222_090000", "tonight", rows=None)
+        self.stim_of("20261222_100000", "again")
+        self.assertEqual([a.get("differs") for a in self.run_sets()["attempts"]], [["rows unknown"], None])
+
+    def written_by_the_build(self, out, *without):
+        """A folder as main's own sets wrote it before they named a judge and rows, `without` some of its fields."""
+        path = out / "state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        del state["rows"], state["source"]["rows_sha256"], state["source"]["judge"]
+        for field in without:
+            state.pop(field, None)
+            for session in state["sessions"]:
+                session.pop(field, None)
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_a_later_judge_reads_how_a_world_ended_in_a_folder_of_the_build_s_own_python(self):
+        """PM, 2026-12-30: the sets wrote ends, hangs and closed sessions down before they named a judge."""
+        for how, when in (("crash", "under set S5 seed 16"), ("hang", "after set S5 seed 16")):
+            with self.subTest(how):
+                self.setUp()
+                self.dc.crash = {16} if how == "crash" else set()
+                with patch.object(sets.world, "stop", side_effect=self.HANGS if how == "hang" else self.stop):
+                    first = Path(self.run_sets()["out"])
+                self.running, self.dc.crash = False, set()
+                self.written_by_the_build(first)
+                with self.assertRaisesRegex(LayoutError, f"{when}.*--reason"):
+                    sets.rejudge(self.layout, self.table, first)
+                self.source = built("abc", judge="c")
+                with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
+                    self.run_sets(resume=first, reason="read its log")  # it takes the reason, and nothing starts
+                with patch.object(sets.basis, "named", return_value="c" * 40):
+                    again = sets.rejudge(self.layout, self.table, first)
+                self.assertEqual((self.ends(again), again["judged_by"], again["rows"]),
+                                 ([(when, "read its log")], "c" * 40, None))
+                self.assertEqual([bool(end.get("hung")) for end in again["world_ended"]], [how == "hang"])
+                self.stim_of("20261222_110000", "again", "c")
+                report = self.run_sets()
+                [listed] = [a for a in report["attempts"] if a["folder"] == first.name]
+                self.assertEqual((listed["differs"], self.ends(listed)),
+                                 (["judge", "rows unknown"], [(when, "read its log")]))
+                self.assertEqual([(end["folder"], end["when"]) for end in report["earlier_ends"]], [(first.name, when)])
+
+    def test_a_later_judge_reads_a_folder_from_before_the_ends_were_written_down(self):
+        first = Path(self.run_sets()["out"])
+        whole = sets.rejudge(self.layout, self.table, first)
+        self.written_by_the_build(first, "closed", "world_ended", "faults_in_row")
+        with patch.object(sets.basis, "named", return_value="c" * 40):
+            again = sets.rejudge(self.layout, self.table, first)
+        self.assertEqual({k: again.get(k) for k in ("ok", "failed_setups", "world_ended", "left", "gates")},
+                         {k: whole.get(k) for k in ("ok", "failed_setups", "world_ended", "left", "gates")})
+
+    def test_a_run_goes_on_only_on_its_own_rows(self):
+        self.stim_of("20261222_100000", "ran")
+        self.live = [None, None, "owner online"]
+        out, begun = Path(self.run_sets()["out"]), len(self.starts())
+        self.rows["spell_dbc"] = "7"
+        with self.assertRaisesRegex(LayoutError, "rows of spell_dbc changed since the run began"):
+            self.run_sets(resume=out)
+        self.assertEqual(len(self.starts()), begun)
+        self.rows["spell_dbc"] = "2"
+        self.assertEqual(self.run_sets(resume=out)["left"], {})
+
+    def test_a_run_from_before_the_rows_were_kept_does_not_go_on(self):
+        self.live = [None, None, "owner online"]
+        out = Path(self.run_sets()["out"])
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["rows"], state["source"]["rows_sha256"], state["source"]["judge"]
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with self.assertRaisesRegex(LayoutError, "another build's or another commit's"):
+            self.run_sets(resume=out)
+
+    def test_no_world_boots_on_rows_that_changed_while_the_run_was_on(self):
+        self.stim_of("20261222_100000", "ran")
+        self.patches["rows"].stop()
+        with patch.object(sets.basis, "rows", return_value=dict(ROWS, creature="9")):
+            report = self.run_sets()
+        self.assertIn("changed since the run began: creature", report["error"])
+        self.assertNotIn(("start",), self.calls)
+
+    def test_the_rows_are_read_with_the_world_down_before_each_boot(self):
+        self.live = [None, None, "owner online"]
+        self.run_sets(resume=Path(self.run_sets()["out"]))
+        self.assertEqual((self.rows_read, self.calls.count(("start",))), ([(False, 0), (False, 1)], 2))
+
+    def test_another_builds_stimuli_say_nothing_about_this_one(self):
+        for judge in "bc":
+            with self.subTest(judge):
+                self.no_folders()
+                self.source, self.dc = built("abc", judge), FakeDc(self)
+                self.stim_of("20261222_100000", "again", judge)
+                self.stim_of("20261222_110000", "binary", worldserver_sha256="v", configs={"modules/a.conf": "0"})
+                self.stim_of("20261222_120000", "commit", revisions=dict(source="d" * 40), layout_sha256="k")
+                self.assertEqual(self.run_sets()["stimuli_report"], "20261222_100000-brc-stim-again")
+
+    def test_a_report_names_the_commit_that_judged_it(self):
+        report = self.run_sets()
+        self.assertEqual(report["judged_by"], "b" * 40)
+        with patch.object(sets.basis, "named", side_effect=lambda build: build.replace("b", "d")):
+            again = sets.rejudge(self.layout, self.table, Path(report["out"]))
+        self.assertEqual((again["judged_by"], again["source"]["judge"]), ("d" * 40, "b" * 40))
+        self.assertEqual((report["merges"], again["merges"]), ([], self.merged("b", "d")))
+
+    def test_a_report_has_each_tables_checksum_beside_the_hash_over_them(self):
+        report = self.run_sets()
+        out = Path(report["out"])
+        for said in (report, sets.rejudge(self.layout, self.table, out)):
+            self.assertEqual((said["rows"], said["source"]["rows_sha256"]), (ROWS, sets.basis.digest(ROWS)))
+        state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+        del state["rows"]  # begun before they were kept
+        (out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.assertIsNone(sets.rejudge(self.layout, self.table, out)["rows"])
+
+    def test_a_builds_own_sets_with_other_configs_since_its_stimuli_run_without_them_as_before(self):
+        self.stim_of("20261222_100000", "ran", configs={"modules/a.conf": "0"}, layout_sha256="k")
+        self.assertEqual(self.run_sets()["left"], {})
+
+    def test_a_report_of_another_kind_in_a_stimulus_folder_says_nothing(self):
+        self.source = built("abc", judge="c")
+        self.stim_of("20261222_090000", "other", configs={"modules/a.conf": "0"})
+        path = self.root / "data/runs/20261222_090000-brc-stim-other/report.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), kind="dojo-tott-stim")),
+                        encoding="utf-8")
+        self.stim_of("20261222_100000", "again", "c")
+        self.assertEqual(self.run_sets()["left"], {})
 
     def test_judging_again_uses_the_cap_and_the_stimuli_the_run_was_judged_with(self):
         """Codex P2 on #692: a retained run's verdict must not move with the realm's later config or a newer stim
@@ -2018,7 +2525,8 @@ class SetsTest(unittest.TestCase):
         self.stim("20261222_160000", "later", gates=self.read_gates(G8="fail"))
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual(again["attempts"], [*listed, dict(folder="20261222_160000-brc-stim-later",
-                                                          gates=dict(G8="fail"), failures=[], aborted=[])])
+                                                          gates=dict(G8="fail"), failures=[], aborted=[],
+                                                          failing=dict(G8="its own judge: d"))])
         self.assertEqual(again["stimuli_report"], "20261222_100000-brc-stim-good")
 
     def test_every_judgment_names_the_build_s_other_set_folders_and_how_far_each_got(self):
@@ -2056,20 +2564,26 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(resumed["attempts"], [dict(folder=name, **others[name]) for name in sorted(others)])
 
     def test_a_folder_that_cannot_be_read_costs_no_verdict(self):
-        """The list is for the reader: nothing in it can stop a judgment."""
+        """The list is for the reader: nothing in it can stop a judgment. Gates that can't be read may hold a fail, so
+        since 2026-12-31 a person clears them first."""
         for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
-                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=dict(source="abc"), gates=3))),
-                           ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=dict(source="abc"), runs=[1])))):
+                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), stimuli=[], gates=3))),
+                           ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=built("abc"), runs=[1])))):
             folder = self.root / f"data/runs/20261222_010000-brc-{name}"
             folder.mkdir()
             (folder / ("report.json" if name.startswith("stim") else "state.json")).write_text(text, encoding="utf-8")
+        said = dict(reason="its log has every gate", by="PM")
+        self.starts_nothing("-brc-stim-odd .no cleared.json.: a gate of its own judge that can't be read: 3")
+        (folder.parent / "20261222_010000-brc-stim-odd/cleared.json").write_text(
+            json.dumps(dict(said, run="20261222_010000-brc-stim-odd")), encoding="utf-8")
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
+        odd = dict(unread_lines=["a gate of its own judge that can't be read: 3"], clearing=said)
         self.assertEqual(report.get("attempts"), [
-            dict(folder=f"20261222_010000-brc-{name}", unread=f"{file} unreadable")
-            for name, file in (("sets-bare", "state.json"), ("sets-list", "state.json"), ("sets-odd", "state.json"),
-                               ("stim-bare", "report.json"), ("stim-list", "report.json"),
-                               ("stim-odd", "report.json"))])
+            dict(folder=f"20261222_010000-brc-{name}", unread=f"{file} unreadable", **more)
+            for name, file, more in (("sets-bare", "state.json", {}), ("sets-list", "state.json", {}),
+                                     ("sets-odd", "state.json", {}), ("stim-bare", "report.json", {}),
+                                     ("stim-list", "report.json", {}), ("stim-odd", "report.json", odd))])
 
     def test_a_stim_report_used_by_a_judge_that_raised_is_still_the_run_s(self):
         """I2: X is found, the judge raises, Y is made: the next judgment uses X, as the report already said."""
@@ -2472,6 +2986,15 @@ class SetsTest(unittest.TestCase):
         self.dc.refuse, self.dc.late = {2: 1}, {}
         self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="read its log").get("error", ""))
 
+    def test_the_count_survives_a_hang(self):
+        self.dc.refuse, self.dc.late = {2: 1}, {2: 9}
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            out, report = self.cut_off(3, gone=False)
+        self.running = False
+        self.assertEqual(self.ends(report), [("at set A seed 2", None)])
+        self.dc.refuse, self.dc.late = {2: 1}, {}
+        self.assertIn("2 plans in a row", self.run_sets(resume=out, reason="a deadlock").get("error", ""))
+
     def test_the_count_survives_a_second_resume(self):
         self.dc.die = {2: 1}
         out = Path(self.run_sets()["out"])
@@ -2851,17 +3374,64 @@ class SetsTest(unittest.TestCase):
                          "TimeoutError: RA backlog: timed out (4 RA-port probes queued behind a held RA session)")
 
     def test_a_run_whose_world_did_not_stop_is_never_a_pass(self):
-        """Codex P2 on #692: the gates are still judged, but the run is not ok while its world may still be running."""
-        def stop(layout, log=print):
-            self.calls.append(("stop",))
-            raise sets.world.WorldError("worldserver did not exit")
-        with patch.object(sets.world, "stop", side_effect=stop):
-            report = self.run_sets()
-        self.assertEqual(len(self.judged), 1)
-        self.assertEqual([g["verdict"] for g in report["gates"]], ["pass"])
-        self.assertFalse(report["stopped"])
-        self.assertIn("did not exit", report["shutdown_error"])
-        self.assertFalse(report["ok"])
+        """Codex P2 on #692: the run is not ok while its world may still be running. Nor is it judged before a person
+        said why the server stopped answering, as after a crash (PM, 2026-12-30)."""
+        for live, left in (([], {}), ([None] * 2 + ["owner online"], dict(A=1, B=2, S5=1))):  # done, or in a pause
+            with self.subTest(left=left):
+                self.setUp()
+                self.live = live
+                with patch.object(sets.world, "stop", side_effect=self.HANGS):
+                    report = self.run_sets()
+                self.assertEqual((self.judged, report.get("gates", []), report["left"]), ([], [], left))
+                self.assertFalse(report["stopped"])
+                self.assertIn("did not exit", report["shutdown_error"])
+                self.assertFalse(report["ok"])
+                self.running, self.live = False, []
+                self.assert_hung(report, "after set S5 seed 16" if not left else "after set A seed 2")
+                again = self.run_sets(resume=Path(report["out"]), reason="a deadlock")
+                self.assertTrue(again["ok"], again)
+                self.assertEqual((self.ends(again), self.seeds_started()),
+                                 ([("after set S5 seed 16" if not left else "after set A seed 2", "a deadlock")],
+                                  [1, 2, 3, 11, 12, 16]))
+
+    HANGS = sets.world.WorldError("worldserver did not exit")
+
+    def assert_hung(self, report, when):
+        """The server stopped answering there: the report's error and list say so, and neither a plain resume nor a
+        judgment goes on."""
+        said, out = f"the server stopped answering {when}; its last log: ", Path(report["out"])
+        self.assertIn(said, report.get("error", ""))
+        self.assertEqual((report["paused"], self.ends(report)), (None, [(when, None)]))
+        for refused in (lambda: self.run_sets(resume=out), lambda: sets.rejudge(self.layout, self.table, out)):
+            with self.assertRaisesRegex(LayoutError, f"{re.escape(said)}.*--reason"):
+                refused()
+
+    def test_new_sets_name_an_earlier_run_whose_server_hung(self):
+        self.live = [None, "owner online"]
+        said = []
+        with patch.object(sets.world, "stop", side_effect=self.HANGS):
+            first = Path(self.run_sets()["out"])
+        self.running, self.live = False, ["owner online"]
+        report = sets.run(self.layout, self.table, log=said.append)
+        [end] = report.get("earlier_ends", [{}])
+        self.assertEqual((end.get("folder"), end.get("when")), (first.name, "after set A seed 1"))
+        self.assertTrue([line for line in said if first.name in line and "stopped answering after set A seed 1" in line],
+                        said)
+
+    def test_a_session_closed_properly_says_so_before_its_logs_are_copied(self):
+        """M3 of #847's second review: a runner killed in the copying left a closed world that read as never closed."""
+        retain = sets.offline.retain_runtime_logs
+
+        def killed(*args):
+            raise Killed()
+        self.wear = {"tp-2": self.UNSAVED}
+        with patch.object(sets.offline, "retain_runtime_logs", side_effect=killed), self.assertRaises(Killed):
+            self.run_sets()
+        [path] = self.set_folders()
+        self.assertEqual([s.get("closed") for s in json.loads(path.read_text(encoding="utf-8"))["sessions"]], [True])
+        self.assertIs(sets.offline.retain_runtime_logs, retain)
+        report = self.run_sets(resume=path.parent)
+        self.assertEqual([f["counted"] for f in report["failed_setups"]], ["gear fault"])
 
     def test_a_run_whose_attempts_could_not_be_settled_is_never_a_pass(self):
         with patch.object(sets, "_settle", side_effect=OSError("disk gone")):
@@ -3042,6 +3612,98 @@ class SetsTest(unittest.TestCase):
                     self.assertEqual([g["seed"] for g in report["gear"]], [1, 3, 11, 12, 16])
                     kept = [r.lines for r in self.judged[0]["a"]]
                     self.assertEqual([bool(lines) for lines in kept], [True, False, True])  # no other run has its lines
+
+    def never_closed(self, how):
+        """Seed 2's run has its record, and its world goes before anybody closes it: its runner is killed hard while it
+        reads the group, or the world hangs and ends by a person's hand. The sets' folder."""
+        kept = {}
+
+        def reads():
+            [path] = self.set_folders()
+            if how == "killed":
+                self.running = False
+                kept.setdefault(path, path.read_text(encoding="utf-8"))
+                raise Killed()
+            raise self.UNSAVED
+        self.wear = {"tp-2": reads}
+        hangs = sets.world.WorldError("worldserver pid 1 still running 180 s after shutdown")
+        if how == "killed":
+            with self.assertRaises(Killed):
+                self.run_sets()
+            [(path, text)] = kept.items()
+            path.write_text(text, encoding="utf-8")  # as the kill left it
+        else:
+            with patch.object(sets.world, "stop", side_effect=hangs):
+                self.run_sets()
+            [path] = self.set_folders()
+        self.running, self.wear = False, {"tp-2": self.UNSAVED}
+        return path.parent
+
+    @staticmethod
+    def report_of(out):
+        return json.loads((out / "report.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def why(how):
+        """The reason a resume needs after `never_closed`: nobody saw a killed runner's world end."""
+        return "a deadlock" if how == "hangs" else None
+
+    def test_a_run_never_saved_is_lost_too_if_its_runner_never_closed_its_world(self):
+        """PM, 2026-12-30 (M2 of #826's third review): both of these gave a finished, lost run a second chance."""
+        for how in ("killed", "hangs"):
+            for lose, result in ((set(), "success"), ({2}, "wipe")):
+                with self.subTest(how=how, result=result):
+                    self.setUp()
+                    self.dc.lose = lose
+                    out = self.never_closed(how)
+                    self.dc.lose = set()
+                    if how == "hangs":
+                        self.assert_hung(self.report_of(out), "after set A seed 2")
+                    report = self.run_sets(resume=out, reason=self.why(how))
+                    self.assertEqual(self.seeds_started(), [1, 2, 3, 11, 12, 16])
+                    [listed] = report["failed_setups"]
+                    self.assertEqual(listed.pop("why"), "its runner never closed its world, and what its group wore can't "
+                                                        "be read: 1 of its 5 characters still online")
+                    self.assertEqual(listed, dict(set="A", seed=2, counted="lost run", result=result))
+
+    def test_a_session_closed_as_usual_says_nothing_about_one_that_was_not(self):
+        """A resume before this one closed its world; the run's own world nobody closed."""
+        self.live = [None, "owner online"]
+        first = Path(self.run_sets()["out"])
+        self.assertEqual(self.seeds_started(), [1])
+        self.live = []
+
+        def reads():
+            self.running = False
+            raise Killed()
+        self.wear = {"tp-2": reads}
+        kept = []
+        with (patch.object(sets.Sessions, "end", lambda sessions, *_: kept.append(sessions)),
+              self.assertRaises(Killed)):
+            self.run_sets(resume=first)
+        state = json.loads((first / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual([bool(s.get("closed")) for s in state["sessions"]], [True, False])
+        self.wear = {"tp-2": self.UNSAVED}
+        report = self.run_sets(resume=first, reason="read its log")
+        self.assertEqual((self.seeds_started(), [f["counted"] for f in report["failed_setups"]]),
+                         ([1, 2, 3, 11, 12, 16], ["lost run"]))
+
+    def test_a_group_read_in_blue_is_a_gear_fault_whoever_closed_its_world(self):
+        out = self.never_closed("killed")
+        self.wear = {"tp-2": (196.0, 193.0)}
+        report = self.run_sets(resume=out)
+        self.assertEqual([f["counted"] for f in report["failed_setups"]], ["gear fault"])
+
+    def test_nor_does_that_hide_another_rest_setting(self):
+        for how in ("killed", "hangs"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.dc.rested = {"tp-2": dict(settings=dict(restManaPct=0, restHealthPct=0, smartRest=False))}
+                out = self.never_closed(how)
+                if how == "hangs":
+                    self.assert_hung(self.report_of(out), "after set A seed 2")
+                report = self.run_sets(resume=out, reason=self.why(how))
+                self.assertEqual([f["counted"] for f in report["failed_setups"]], ["gear and settings fault"])
 
     def test_a_record_that_names_another_rest_setting_is_a_fault_though_its_group_was_never_saved(self):
         """PM, 2026-12-30: the proof was saved, whatever the equipment says, so the run says nothing either way."""
@@ -3443,12 +4105,14 @@ class SetsTest(unittest.TestCase):
                                  "20261222_110000-brc-stim-since")
 
     def test_a_stim_report_whose_own_gates_failed_is_still_the_newest_of_its_build(self):
-        """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11."""
+        """N3: a failed verdict is an observation. Reaching past it for an older report would loosen G8, G9 and G11.
+        By `--judge`, since no set starts over it (PM, 2026-12-24)."""
+        out = Path(self.run_sets()["out"])
         self.stim("20261222_090000", "older")
-        self.stim("20261222_100000", "failed", ok=False, gates=[dict(name="G8", verdict="fail")])
-        report = self.run_sets()
-        [j] = self.judged
-        self.assertEqual(j["stimuli"]["wipe"], ["wipe from failed"])
+        self.stim("20261222_100000", "failed", ok=False, gates=self.read_gates(G8="fail"))
+        self.starts_nothing("-brc-stim-failed: G8 .its own judge: d.; only a new build")
+        report = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual(self.judged[-1]["stimuli"]["wipe"], ["wipe from failed"])
         self.assertEqual(report["stimuli_report"], "20261222_100000-brc-stim-failed")
 
     def test_s5_s_cleared_xp_overrides_a_stim_report_s_own_xp(self):
@@ -5361,7 +6025,8 @@ class CliTest(unittest.TestCase):
     def test_sets_takes_a_reason_with_a_resume_and_prints_each_world_that_ended_by_itself(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None, world_ended=[
             dict(when="under set A seed 2", log="s1/Server.log", reason="a stack overflow"),
-            dict(when="after set B seed 11", log="s2/Server.log")])
+            dict(when="after set B seed 11", log="s2/Server.log"),
+            dict(when="after set B seed 12", log="s3/Server.log", hung=True)])
         with patch.object(cli, "load", return_value="layout"), \
                 patch.object(sets, "run", return_value=done) as run, patch("builtins.print") as printed:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--resume", "D", "--reason", "a stack overflow")),
@@ -5371,12 +6036,14 @@ class CliTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in printed.call_args_list], [
             "BRC sets: passed (o)",
             "     the world ended by itself under set A seed 2: a stack overflow (s1/Server.log)",
-            "     the world ended by itself after set B seed 11: no reason yet (s2/Server.log)"])
+            "     the world ended by itself after set B seed 11: no reason yet (s2/Server.log)",
+            "     the server stopped answering after set B seed 12: no reason yet (s3/Server.log)"])
 
     def test_sets_prints_each_earlier_run_whose_world_ended_by_itself(self):
         done = dict(ok=True, out="o", gates=[], left={}, paused=None, mode="read", earlier_ends=[
             dict(folder="f1", when="under set A seed 2", at="2026-12-30 14:00:00"),
-            dict(folder="f2", when="after set B seed 11", at="2026-12-30 15:00:00", reason="a loose cable")])
+            dict(folder="f2", when="after set B seed 11", at="2026-12-30 15:00:00", reason="a loose cable"),
+            dict(folder="f3", when="after set B seed 12", at="2026-12-30 16:00:00", hung=True)])
         with patch.object(cli, "load", return_value="layout"), patch.object(sets, "run", return_value=done), \
                 patch("builtins.print") as printed:
             self.assertEqual(cli.run(self.parse("--dungeon", "brc")), 0)
@@ -5384,6 +6051,7 @@ class CliTest(unittest.TestCase):
             "BRC sets: passed (o)",
             "     an earlier run's world ended by itself: f1, under set A seed 2, 2026-12-30 14:00:00: no reason yet",
             "     an earlier run's world ended by itself: f2, after set B seed 11, 2026-12-30 15:00:00: a loose cable",
+            "     an earlier run's server stopped answering: f3, after set B seed 12, 2026-12-30 16:00:00: no reason yet",
             "     mode: read"])
 
     def test_a_reason_without_a_resume_is_refused(self):

@@ -17,11 +17,12 @@ import os
 import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import conf, fggame, ids, mysql, offline, presence, raids, trace, world
+from . import basis, conf, fggame, ids, mysql, offline, presence, trace, world
 from .found_run import POLL_S, SWITCH_ON, polls
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -29,6 +30,9 @@ from .ra import RaError
 LEEROY = "modules/mod_leeroy.conf"
 STAMP = "%Y%m%d_%H%M%S"  # how a run's folder begins, by this PC's clock
 DATED = re.compile(r"\d{8}_\d{6}-")  # a name that begins so
+AGAIN_FILE = "again.json"  # a person's word, in a stimulus run's folder, that one more may follow (unread_twice)
+CLEARED_FILE = "cleared.json"  # a person's word, in a stimulus run's folder, that its unread lines fail nothing
+VOID_FILE = "guard-void.json"  # the machine's guard writes it into a run's folder before it suspends the run's world
 ABORT_WAIT_S = 60
 LIVE_REALM = "the live realm: "  # before its reason, where the runner's own guard stops a run over it
 PREPARED = "prepared"  # a stimulus argument: the instance the session before left the fixture saved in
@@ -98,6 +102,9 @@ class Dungeon:
     slugs: tuple = ()  # install_cata.py slugs whose --sql-out files the dojo world must hold, refused at prepare
     spell_slugs: tuple = ()  # a spell layer's --sql-out files, each spell_dbc row of them held the same way
     counts: tuple = ()  # RowCount: rows of the slugs' files counted, refused at prepare
+    hits: tuple | None = None  # each spell the judge or observer counts as a hit; one that does no damage of its own
+    #                            in the dojo world is refused at prepare (hit_layers), and so is a table that names
+    #                            none: () where nothing counts
     trace: bool = False  # the R8 capture's: runs under the engine trace's overlay, which every gate refuses
     presence_gap_s: int = 0  # > 0: each boot's presence check reads the live realm twice, this many seconds apart
     names_ends: bool = False  # the judge also takes endings_of(), and names in a verdict how a stimulus ended
@@ -165,6 +172,34 @@ def content_refusal(layout, d):
         return (f"the dojo world lacks the {d.label} spell layer ({', '.join(d.spell_slugs)}): "
                 + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load it first")
     return None
+
+
+def hit_layers(layout, d) -> tuple[str | None, dict[str, str]]:
+    """Why a spell that the judge or observer counts as a hit can hit nobody in the dojo world, or None, and the file
+    each one's row was read from: a --sql-out file or spell layer of the dungeon, or the world's own Spell.dbc. The
+    core's own spell_dbc rows lie over that one and aren't read, so a spell with such a row is refused (SELECT only)."""
+    if d.hits is None:
+        return (f"the {d.label} stimuli's table names no hit spells: give Dungeon.hits each spell the judge or the "
+                "observer counts as a hit, or () where none does"), {}
+    if not d.hits:
+        return None, {}
+    try:
+        layers, harmless = ids.hit_spells(
+            [sql_path(layout, slug) for slug in d.slugs], [sql_path(layout, slug) for slug in d.spell_slugs],
+            frozenset(d.hits), Path(layout.assets) / "dbc" / ids.SPELL_DBC)
+    except ids.SqlOutError as error:
+        return str(error), {}
+    if harmless:
+        return (f"the {d.label} judge or observer counts hits of spells that do no damage in the dojo world: "
+                + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
+                + "; count the spell that does the damage"), {}
+    original = sorted(spell for spell, layer in layers.items() if layer == ids.SPELL_DBC)
+    lacking = missing_rows(layout, {("spell_dbc", "ID"): frozenset(original)}) if original else {}
+    if own := len(original) - sum(lacking.values()):
+        return (f"the dojo world's spell_dbc holds {own} row{'s' * (own != 1)} for the {d.label} hit spells read from "
+                f"{ids.SPELL_DBC} ({', '.join(map(str, original))}), which none of its --sql-out files gives: that row "
+                "is what the world has"), {}
+    return None, {str(spell): layer for spell, layer in sorted(layers.items())}
 
 
 def deadline_s(d, name, arg):
@@ -279,14 +314,90 @@ def undated(name):
     return f"{name} begins with no date, so every new run would come before it by its name: give it back its old name"
 
 
+def _json(path):
+    """What a JSON file of an earlier run holds, or None: one that can't be read says nothing."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return said if isinstance(said, dict) else None
+
+
+def _word(path, **about):
+    """Whether this file holds a person's word about just these runs, with the reason and who gave it."""
+    said = _json(path) or {}
+    return all(said.get(key) == value for key, value in about.items()) and all(
+        isinstance(said.get(key), str) and said[key].strip() for key in ("reason", "by"))
+
+
+def _fault(observed, d):
+    """Why a stimulus has no reading, None if it has a line for its gate. A crash or a lost connection leaves its last
+    poll, without a failure: only a native that is done has none and needs none, a prep step's."""
+    if any(f"dojo_{d.key}_stim " in line for line in observed.get("lines") or []):
+        return None
+    state = observed.get("state")
+    if observed.get("failure") or state == "done":
+        return observed.get("failure") or None
+    return f"cut off in {state}" if state else "cut off at its start"
+
+
+def unread_twice(layout, d, source):
+    """Why no run may start: the last two runs of this build that began one stimulus both ended it on a fault of its
+    own, with no line for its gate (PM, 2026-12-30). A fault is no data, which a later run clears, so what the stimulus
+    tests could make its setup fail until one run passes. None without such a stimulus, or once a person has let one
+    more run go: an again.json in this build's newest run, whatever that one began, with both runs, the reason and who.
+    The next run is then the newest, so the file lets no second one go. A build is its commits, as for a failing line
+    (sets.py). A void stimulus, or a run the machine's guard held, says nothing either way. A run whose files
+    are there but tell nobody its build may hide a fault, so none starts over it until a person has cleared it, as in
+    the sets (cleared.json)."""
+    ends, newest = {}, None
+    for folder in sorted((layout.data / "runs").glob(f"*-{d.key}-stim-*"), key=lambda p: p.name, reverse=True):
+        ended = _json(folder / "report.json")
+        report = ended or _json(folder / "progress.json") or {}
+        built = report.get("source") or {}
+        if built and built != source and (not built.get("revisions")
+                                          or built["revisions"] != source.get("revisions")):
+            continue
+        newest = newest or folder
+        if (folder / VOID_FILE).exists():
+            continue
+        if not built:  # a folder with neither file began nothing that anyone knows of
+            broken = any((folder / file).exists() for file in ("report.json", "progress.json"))
+            if broken and not _word(folder / CLEARED_FILE, run=folder.name):
+                return (f"{folder.name} can't be read, so nobody knows its build or what its stimuli ended on. No "
+                        f"other run starts until a person has cleared it in {folder / CLEARED_FILE} (run: its name, "
+                        "reason, by)")
+            continue
+        begun = Counter()
+        for case in report.get("stimuli") or []:
+            stimulus = case["name"]
+            if isinstance(case.get("arg"), str):  # a number is its run's own instance, and says nothing
+                stimulus += f"-{case['arg']}"
+            begun[stimulus] += 1
+            if begun[stimulus] > 1:  # Stonecore's second restart, into its other instance
+                stimulus += f" (no. {begun[stimulus]})"
+            observed = case.get("observation") or {}
+            if case.get("void") or case.get("refused") or not (observed or ended):  # killed with it: nobody knows
+                continue
+            ends.setdefault(stimulus, []).append((folder, _fault(observed, d)))
+    for stimulus, ((later, last), *before) in ends.items():
+        if last and before and before[0][1]:
+            earlier, first = before[0]
+            if not _word(newest / AGAIN_FILE, runs=[earlier.name, later.name]):
+                return (f"{stimulus} had no reading twice in a row on this build: {first} in {earlier.name}, {last} in "
+                        f"{later.name}. No other run starts until a person lets one go in {newest / AGAIN_FILE} (runs: "
+                        "those two in this order, reason, by)")
+    return None
+
+
 def save_progress(out, report):
-    """What a run killed before its report leaves of it: its build and the stimuli it began, whose failing lines count
-    (sets.py); of the one under way only that it began. report.json comes at the end only: the machine's guard takes it
-    for the end of the run."""
+    """What a run killed before its report leaves of it: its build, its rows and the stimuli it began, whose failing
+    lines count (sets.py); of the one under way only that it began. report.json comes at the end only: the machine's
+    guard takes it for the end of the run."""
     written = out / "progress.json.tmp"
     with contextlib.suppress(OSError):  # a file another process holds open costs no run
-        written.write_text(json.dumps({key: report[key] for key in ("kind", "source", "stimuli")}, indent=2) + "\n",
-                           encoding="utf-8")
+        kept_so_far = {key: report[key] for key in ("kind", "source", "rows", "stimuli")}
+        written.write_text(json.dumps(kept_so_far, indent=2) + "\n", encoding="utf-8")
         with written.open("rb+") as kept:  # on the disk first, so that a power loss leaves one of the two whole
             os.fsync(kept.fileno())
         written.replace(out / "progress.json")
@@ -455,13 +566,22 @@ def run(layout, d, log=print):
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     if why := content_refusal(layout, d):
         raise LayoutError(why)
-    source = raids.provenance(layout)
+    why, hits = hit_layers(layout, d)
+    if why:
+        raise LayoutError(why)
+    source, rows = basis.read(layout)
+    if why := unread_twice(layout, d, source):
+        raise LayoutError(why)
+    merges = basis.merges(source["revisions"]["source"], source["judge"])
+    for said in basis.to_read(merges):
+        log(f"{d.label} stimuli: {said}")
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + f"-{d.key}-stim-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
-    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, preflight=preflight,
+    report = dict(kind=f"dojo-{d.key}-stim", format=1, ok=False, source=source, rows=rows, merges=merges,
+                  preflight=preflight,
                   overlay=getattr(layout, "rules_overlay", None), out=str(out), stimuli=[], gates=[], stopped=False,
-                  native_logs={}, scope=d.scope)
+                  native_logs={}, scope=d.scope, hits=hits)
     save_progress(out, report)
     booted = []  # (session, boot time) of each boot whose native logs are not kept yet
     begun = []  # (session, the stimuli before it) of every boot
@@ -493,6 +613,8 @@ def run(layout, d, log=print):
                     carry = carried(case) if d.carry else None
                 world.stop(layout, log=log)
                 keep_logs()
+            basis.hold(layout, rows)
+            if index:
                 owner_offline(layout, log, d)
             boot(session)
             with world.ra(layout) as client:

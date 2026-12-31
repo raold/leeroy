@@ -4,6 +4,8 @@
 // dojo/tests/test_tott_lines_golden.py reads back through the judge) and the run each map 643 instance keeps.
 
 #include "DojoTott.h"
+#include "DojoTottHall.h"
+#include "DojoTottOzumat.h"
 #include "TestHarness.h"
 
 #include <nlohmann/json.hpp>
@@ -128,6 +130,60 @@ std::string TottFormat(nlohmann::json const& c)
                            : f.at("event") == "died" ? TrashEvent::Died : TrashEvent::Left,
                            { f.at("entry").get<uint32_t>(), f.at("spawn").get<uint64_t>() },
                            f.at("ms").get<uint64_t>());
+    if (kind == "hurt")
+        return FormatHurt({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            static_cast<OzumatPhase>(f.at("phase").get<int>()), f.at("player").get<uint64_t>(),
+                            f.at("from").get<uint32_t>(),
+                            f.at("spell").is_null() ? std::nullopt
+                                                    : std::optional<uint32_t>(f.at("spell").get<uint32_t>()),
+                            f.at("hits").get<uint32_t>(), f.at("damage").get<uint64_t>(),
+                            f.at("hit_max").get<uint32_t>() });
+    if (kind == "dealt")
+        return FormatDealt({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             static_cast<OzumatPhase>(f.at("phase").get<int>()), f.at("player").get<uint64_t>(),
+                             f.at("to").get<uint32_t>(), f.at("hits").get<uint32_t>(), f.at("damage").get<uint64_t>(),
+                             f.at("hit_max").get<uint32_t>() });
+    if (kind == "pace")
+        return FormatPace({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            f.at("player").get<uint64_t>(), f.at("s").get<uint32_t>(), f.at("moving").get<uint32_t>(),
+                            f.at("idle").get<uint32_t>() });
+    if (kind == "hall")
+    {
+        // The line counts the ten: those in `living` live, the first of the others are absent, the rest dead.
+        HallLine line{ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(), {}, {} };
+        std::set<uint32_t> const living = f.at("living").get<std::set<uint32_t>>();
+        uint32_t absent = f.at("absent").get<uint32_t>();
+        for (uint32_t const spawn : Id::HallSpawns)
+            if (living.count(spawn))
+                line.living.insert(spawn);
+            else if (absent)
+                --absent;
+            else
+                line.died.insert(spawn);
+        return FormatHall(line);
+    }
+    if (kind == "sapper")
+        return FormatSapper({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                              f.at("sapper").get<uint32_t>(), f.at("event") == "died", f.at("pct").get<double>(),
+                              f.at("ms").get<uint64_t>() });
+    if (kind == "beast" || kind == "beast_other")
+        return FormatBeast({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             f.at("beast").get<uint32_t>(),
+                             f.at("event") == "comes" ? BeastEvent::Comes
+                             : f.at("event") == "turns" ? BeastEvent::Turns
+                             : f.at("event") == "died" ? BeastEvent::Died : BeastEvent::Gone,
+                             f.at("after").is_null()  ? After{}
+                             : f.at("after") == "pet" ? After{ AfterKind::Pet, 0 }
+                             : f.at("after") == "npc" ? After{ AfterKind::Npc, 0 }
+                                                      : After{ AfterKind::Player, f.at("after").get<uint64_t>() },
+                             f.at("alive").get<uint32_t>(), f.at("ms").get<uint64_t>() });
+    if (kind == "death")
+        return FormatDeath({ f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                             static_cast<OzumatPhase>(f.at("phase").get<uint32_t>()), f.at("player").get<uint64_t>(),
+                             f.at("ms").get<uint64_t>() });
+    if (kind == "puddle")
+        return FormatPuddle(f.at("instance").get<uint32_t>(), f.at("pull").get<uint32_t>(),
+                            f.at("player").get<uint64_t>(), f.at("s").get<uint32_t>());
     return "unknown kind " + kind;
 }
 }  // namespace
@@ -135,7 +191,7 @@ std::string TottFormat(nlohmann::json const& c)
 DOJO_TEST(TottLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadTottCases();
-    CHECK_EQ(cases.size(), std::size_t(31));
+    CHECK_EQ(cases.size(), std::size_t(48));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(TottFormat(c), c.at("line").get<std::string>());
 }
@@ -444,6 +500,40 @@ DOJO_TEST(TottRunWritesHowEachPullEnded)
         lost.Close(Only(Boss::Ulthok, Enc::InProgress), see(88.0, std::nullopt), 3000);
     CHECK(left.size() == 3 && left[1] == "dojo_tott_end instance=643000 pull=1 boss=ulthok result=lost ms=2000 "
                                          "boss_pct=88.00 alive=3");
+
+    // Ghur'sha, seed 43 (2026-12-30): the encounter stayed on after the last death, and the party left raised.
+    Run raised(TottInstance);
+    raised.Tick(Calm(), see(100.0, 5), 0);
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(88.0, 5), 1000);
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(53.26, 0), 9000);
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(60.0, 0), 10000);  // the first second all were dead stands
+    raised.Tick(Only(Boss::Ulthok, Enc::InProgress), see(100.0, 5), 23000);
+    std::vector<std::string> const after =
+        raised.Close(Only(Boss::Ulthok, Enc::InProgress), see(100.0, 5), 24000);
+    CHECK_EQ(after.size(), std::size_t(3));
+    CHECK_EQ(after.size() == 3 ? after[0] : "",  // the judge's line stays the whole pull's
+             std::string("dojo_tott_fight boss=ulthok pull=1 result=wipe ms=23000 tank_loss_pct_s=0.00"));
+    CHECK_EQ(after.size() == 3 ? after[1] : "",
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=wipe ms=8000 "
+                         "boss_pct=53.26 alive=0"));
+
+    Run stood(TottInstance);  // one stands up again before the encounter ends itself: still a wipe, at its own time
+    stood.Tick(Calm(), see(100.0, 5), 0);
+    stood.Tick(Only(Boss::Ulthok, Enc::InProgress), see(88.0, 5), 1000);
+    stood.Tick(Only(Boss::Ulthok, Enc::InProgress), see(70.0, 0), 4000);
+    CHECK_EQ(last(stood.Tick(Only(Boss::Ulthok, Enc::Fail), see(100.0, 1), 6000)),
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=wipe ms=5000 "
+                         "boss_pct=70.00 alive=0"));
+    stood.Tick(Only(Boss::Ulthok, Enc::InProgress), see(77.0, 5), 20000);  // the next pull knows nothing of it
+    CHECK_EQ(last(stood.Tick(Only(Boss::Ulthok, Enc::Fail), see(100.0, 2), 21000)),
+             std::string("dojo_tott_end instance=643000 pull=2 boss=ulthok result=reset ms=1000 "
+                         "boss_pct=77.00 alive=2"));
+
+    Run won(TottInstance);  // the last one dead with him, or a member back in time: a kill is a kill
+    won.Tick(Calm(), see(100.0, 5), 0);
+    won.Tick(Only(Boss::Ulthok, Enc::InProgress), see(1.5, 0), 1000);
+    CHECK_EQ(last(won.Tick(Only(Boss::Ulthok, Enc::Done), see(std::nullopt, 1), 2000)),
+             std::string("dojo_tott_end instance=643000 pull=1 boss=ulthok result=kill ms=1000 boss_pct=1.50 alive=1"));
 
     Run blind(TottInstance);  // nothing read: never a wipe by default
     blind.Tick(Calm(), {}, 0);
