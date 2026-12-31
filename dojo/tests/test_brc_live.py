@@ -30,6 +30,9 @@ AWARE = [f"hazard_avoid_on guid={guid}" for guid in BOTS.values()]
 QUIET = "hazards_minute aware=4 zones=3 spot_members=0 detour_members=1 exit_members=0 escape_members=0 " \
         "interrupt_members=0 wake_members=0 offline=0"
 MOVED = QUIET.replace("exit_members=0", "exit_members=1")
+# A healer that got up after the wipe at Rom'ogg and died again, outside every boss's pull (set run 20261224_085851).
+ON_THE_TRASH = ("dojo_brc_death instance=9 pull=0 boss=none at_ms=-1 player=210 role=h killer=39982 blow=melee "
+                "blow_dmg=3741 overkill=853 taken5=39982/melee=3741 heal5=0 alive=0")
 # The zealots field of the lab's first real pull (seed 71, 2026-12-31): the two that she has on normal.
 ZEALOTS = ("zealots=17379391805648273621/50284/100.00/585.03/982.90/11;"
            "17379391805648273622/50284/100.00/561.96/983.02/11")
@@ -121,6 +124,14 @@ class CorlaTest(unittest.TestCase):
                 win = self.read(*her_pull(alive=alive))
                 self.assertIsNone(win["came_to"])
                 self.assertRegex("; ".join(win["look"]), "alive")
+
+    def test_a_death_on_the_trash_before_or_after_her_leaves_a_win_one(self):
+        """Second review of #881, I7."""
+        stray = made(ON_THE_TRASH, instance=7)
+        for name, lines in (("before", [stray, *her_pull()]), ("after", [*her_pull(), stray])):
+            with self.subTest(name):
+                found = self.read(*lines)
+                self.assertEqual((found["came_to"], found["look"]), ("won", []))
 
     def test_a_flame_caller_disturbs_a_loss_and_leaves_a_win_one(self):
         """By the diagnosis' own list and function (PM on M2)."""
@@ -233,6 +244,42 @@ class ManaTest(unittest.TestCase):
                 self.assertEqual([(p["boss"], p["short"]) for p in brc_live.mana([*torn, *short], 15)],
                                  [("romogg", None), ("corla", True)])
 
+    def test_a_death_on_the_trash_is_no_line_of_a_boss_s_pull(self):
+        """Second review of #881, I7: it hid a loss through mana, and one of those is enough."""
+        stray, lost, held = made(ON_THE_TRASH, instance=77), self.pull(lowest=3), self.pull()
+        for name, around in (("before", lambda pull: [stray, *pull]), ("after", lambda pull: [*pull, stray])):
+            with self.subTest(name):
+                [found] = brc_live.mana(around(lost), 15)
+                self.assertEqual((found["short"], found["unread"]), (True, None))
+                [found] = brc_live.mana(around(held), 15)
+                self.assertEqual((found["short"], found["unread"]), (False, None))
+        self.assertEqual(brc_live.mana([stray], 15), [])
+        [found] = brc_live.mana([stray[:stray.index(" role=")], *held], 15)  # cut, so nobody knows whose it was
+        self.assertIsNone(found["short"])
+
+    def test_a_hole_in_the_mana_before_the_first_death_is_not_known(self):
+        """PM, 2026-12-31 (M8), before any data: more than the diagnosis' 15 s without a reading, wherever it is."""
+        for gone, held in ((range(2, 4), True), (range(2, 5), False), (range(3), True), (range(4), False)):
+            for name, without_ in (("no line", lambda n, line: []),
+                                   ("no mana", lambda n, line: [state_line("romogg", 5000 * n, m=healer("na"))])):
+                for lowest in (40, 3):
+                    with self.subTest(gone=gone, name=name, lowest=lowest):
+                        lines = [told for n, line in enumerate(self.pull(lowest=lowest))
+                                 for told in (without_(n, line) if n in gone else [line])]
+                        [found] = brc_live.mana(lines, 15)
+                        self.assertEqual(found["short"], True if lowest == 3 else False if held else None)
+                        self.assertEqual(bool(found["unread"]), lowest == 40 and not held)
+
+    def test_a_pull_that_no_line_tells_of_is_named_by_the_gap_in_the_numbers(self):
+        """Second review of #881, M10."""
+        for numbers, lost in (((2,), [1]), ((1, 3), [2]), ((4,), [1, 2, 3]), ((1, 2), [])):
+            with self.subTest(numbers=numbers):
+                found = brc_live.mana([line for n in numbers for line in self.pull(number=n)], 15)
+                self.assertEqual({p["pull"]: p["short"] for p in found},
+                                 {**dict.fromkeys(numbers, False), **dict.fromkeys(lost)})
+                self.assertEqual({p["unread"] for p in found if p["pull"] in lost}, {"no line of it is left"} if lost
+                                 else set())
+
     def test_a_pull_that_only_its_state_lines_tell_of_is_named(self):
         found = brc_live.mana(self.pull(lowest=3)[:-1], 15)
         self.assertEqual([(p["boss"], p["pull"], p["result"], p["lowest"], p["short"]) for p in found],
@@ -281,19 +328,31 @@ class CoverageTest(unittest.TestCase):
                          dict(read=["romogg", "karsh"], unread=["corla"], never=["beauty", "obsidius"]))
 
     def test_a_clash_pull_counts_where_the_rules_of_all_four_bots_were_on(self):
-        reading, on, off = brc_live.READINGS["clash"], dict(boss="romogg", pull=1,
-                                                            off=[]), dict(boss="corla", pull=1, off=[1002])
-        found = brc_live.bosses(reading, [dict(proven=True, pulls=[on, off]),
+        reading, on = brc_live.READINGS["clash"], dict(boss="romogg", pull=1, off=[], cut=None)
+        found = brc_live.bosses(reading, [dict(proven=True, pulls=[on, dict(on, boss="corla", off=[1002]),
+                                                                   dict(on, boss="beauty", cut="x")]),
                                           dict(proven=False, pulls=[dict(on, boss="karsh")])])
-        self.assertEqual(found, dict(read=["romogg"], unread=["corla", "karsh"], never=["beauty", "obsidius"]))
+        self.assertEqual(found, dict(read=["romogg"], unread=["corla", "karsh", "beauty"], never=["obsidius"]))
 
     def test_the_clash_answer_names_the_bosses_it_holds_for(self):
-        reading, on = brc_live.READINGS["clash"], dict(boss="romogg", pull=1, off=[])
-        run = dict(proven=True, pulls=[on, dict(on, boss="corla")], found=[], why=None)
+        reading, on = brc_live.READINGS["clash"], dict(boss="romogg", pull=1, off=[], cut=None)
+        run = dict(seed=69, proven=True, pulls=[on, dict(on, boss="corla")], found=[], why=None)
         self.assertEqual(brc_live._answer(reading, [run, run], []), brc_live.NO_CLASH + " at Rom'ogg and Corla")
         self.assertIsNone(brc_live._answer(reading, [run, dict(run, pulls=[], why="no boss pull that can be read")],
                                            []))
-        self.assertIsNone(brc_live._answer(reading, [dict(run, pulls=[dict(on, off=[1002])])], []))
+        for lost in (dict(off=[1002]), dict(cut="x")):
+            self.assertIsNone(brc_live._answer(reading, [dict(run, pulls=[dict(on, **lost)])], []))
+
+    def test_the_clash_answer_names_the_pulls_that_are_no_reading(self):
+        """Second review of #881, M9."""
+        reading, on = brc_live.READINGS["clash"], dict(boss="romogg", pull=1, off=[], cut=None)
+        for lost in (dict(off=[1002]), dict(cut="x")):
+            for found, words in (([], brc_live.NO_CLASH + " at Rom'ogg"), ([dict()], "1 " + brc_live.CLASH)):
+                run = dict(seed=69, proven=True, pulls=[on, dict(on, boss="corla", pull=2, **lost)], found=found,
+                           why=None)
+                with self.subTest(lost=lost, words=words):
+                    self.assertEqual(brc_live._answer(reading, [run], []),
+                                     words + " (not known for seed 69 corla pull 2, for the PM)")
 
 
 class NoRecordTest(unittest.TestCase):
@@ -414,9 +473,61 @@ class ClashTest(unittest.TestCase):
                                  ("off within the pull", ((150, off),), [])):
             with self.subTest(name):
                 found = self.timed(*self.fought("corla", 100, 200), *told)
-                self.assertEqual((found["pulls"], found["unproven"]), ([dict(boss="corla", pull=1, off=want)], []))
+                self.assertEqual((found["pulls"], found["unproven"]),
+                                 ([dict(boss="corla", pull=1, off=want, cut=None)], []))
         late = self.timed(*self.fought("corla", 100, 200)[4:], *((150, line) for line in AWARE))
-        self.assertEqual(late["pulls"], [dict(boss="corla", pull=1, off=sorted(BOTS.values()))])
+        self.assertEqual(late["pulls"], [dict(boss="corla", pull=1, off=sorted(BOTS.values()), cut=None)])
+
+    def test_a_cut_line_of_the_observer_s_costs_its_pull_and_closes_none(self):
+        """Second review of #881, M9: the rule that acted right behind it was lost, and nobody said so."""
+        state, end = state_line("corla", 10000, i=7), pull_lines("corla", 7)[-1]
+        for cut in (state[:state.index("orla")], state[:state.index(" boss=")], state[:state.index("=7")],
+                    state[:state.index("ate ")], state[:state.index("_state")], "dojo_b", state[:state.index("/")],
+                    end[:end.index("orla")]):
+            with self.subTest(cut=cut):
+                found = self.timed(*self.fought("corla", 100, 200), (110, cut),
+                                   (112, "hazard_exit_yield guid=1002 zones=2"))
+                self.assertEqual([bool(p["cut"]) for p in found["pulls"]], [True])
+                self.assertEqual([one["line"] for one in found["found"]], ["hazard_exit_yield"])
+
+    def test_a_pull_whose_first_or_last_line_is_cut_is_none_either(self):
+        lines = self.fought("corla", 100, 200)
+        state, end = lines[-2][1], lines[-1][1]
+        for name, told in (("its first", [*lines[:4], (100, state[:14]), (105, state), (200, end)]),
+                           ("its last", [*lines[:-1], (200, end[:14])]),
+                           ("all but its last", [*lines[:4], (200, end)])):
+            with self.subTest(name):
+                found = self.timed(*told)
+                self.assertEqual([(p["boss"], p["pull"], bool(p["cut"])) for p in found["pulls"]], [("corla", 1, True)])
+
+    def test_a_cut_line_of_mod_leeroy_s_costs_the_pulls_of_its_minute_and_each_later_one(self):
+        """Second review of #881, M9: what it said of whom is lost, and a minute's line comes after the minute."""
+        two = [*self.fought("corla", 100, 200), *self.fought("karsh", 400, 500)[4:]]
+        for cut in ("hazard_avoid_off guid=10", "hazard_avoid_off guid=1002", "hazard_avoid_on", "hazard_exit_y",
+                    "hazard_avoid_readded guid=1002 rea", MOVED[:MOVED.index(" exit")], MOVED[:MOVED.index(" offline")],
+                    "haz", "hazards", "group_re", "group_rez_", "level_fol", QUIET + AWARE[0]):
+            for at, want in ((50, [True, True]), (150, [True, True]), (230, [True, True]), (300, [False, True]),
+                             (530, [False, True]), (600, [False, False])):
+                with self.subTest(cut=cut, at=at):
+                    found = self.timed(*two, (at, cut), until=700)
+                    self.assertEqual([bool(p["cut"]) for p in found["pulls"]], want)
+
+    def test_a_whole_line_of_mod_leeroy_s_costs_no_pull(self):
+        for line in (*AWARE, QUIET, MOVED, "hazard_avoid_off guid=1002 reason=not_cast",
+                     "hazard_avoid_readded guid=1002 readds=51",
+                     "hazard_exit_yield guid=1002 zones=2", "mod-leeroy: hazard filter installed",
+                     "living_poison_minute map=533 instance=3 window_ms=60000 hit_events=0 bot_samples=1 "
+                     "hazard_samples=0 all_hit_events=0 offline_members=0", "level_follow_journal_unreadable",
+                     "the level", "a group"):
+            with self.subTest(line=line):
+                [pull] = self.timed(*self.fought("corla", 100, 200), (50, line))["pulls"]
+                self.assertIsNone(pull["cut"])
+
+    def test_a_pull_that_no_line_tells_of_is_named_too(self):
+        """Second review of #881, M10."""
+        found = self.timed(*self.fought("corla", 100, 200, number=2))
+        self.assertEqual([(p["boss"], p["pull"], p["cut"]) for p in found["pulls"]],
+                         [("corla", 2, None), ("corla", 1, "no line of it is left")])
 
     def test_another_instance_s_pull_is_none_of_the_run_s(self):
         found = self.timed(*self.fought("corla", 100, 200, i=8), (150, "hazard_exit_yield guid=1002 zones=2"),
@@ -512,7 +623,8 @@ class Lab:
                 self.test.running = False
             elif play != "hang":
                 lines = her_pull(self.instance, play if play in ("wipe", "reset") else "kill")[:-1]
-                lines[3:3] = [made(line, instance=self.instance) for line in self.logs.get(self.party["seed"], ())]
+                lines[3:3] = [made(line, instance=self.instance) if "instance=" in line else line
+                              for line in self.logs.get(self.party["seed"], ())]
                 self.test.log("Server.log", *lines)
                 self.record("objective-killed")
                 self.leave()
@@ -629,6 +741,42 @@ class SessionTest(Base):
         shutil.rmtree(out)
         for name in ("like-live", "clash"):
             self.refused("sets", name)
+
+    def test_the_report_s_head_names_the_sets_and_their_verdict_and_so_does_the_runner_before_the_first_seed(self):
+        """PM, 2026-12-31 (M11): the readings may be played after sets that didn't pass, but nobody may miss it."""
+        out = self.sets_ran()
+        for ok, gates_, want in ((None, None, "not judged"), (True, ("pass", "report"), "passed"),
+                                 (False, ("pass", "fail"), "failed"), (False, ("fail", "no data"), "failed"),
+                                 (False, ("pass", "pass"), "failed"), (False, ("pass", "no data"), "not judged"),
+                                 (False, ("partial", "partial"), "not judged"), (False, (), "not judged"),
+                                 (None, ("pass",), "failed"), ("true", ("pass",), "failed"), (True, (), "not judged")):
+            with self.subTest(ok=ok, gates=gates_):
+                if gates_ is not None:
+                    (out / "report.json").write_text(json.dumps(dict(ok=ok, gates=[
+                        dict(name=f"C{n}", verdict=verdict) for n, verdict in enumerate(gates_)])), encoding="utf-8")
+                self.lab.plays, said, line = {61: "refused"}, [], f"After the sets of this build: {out.name} {want}"
+                self.like("dungeon-gate-lab")
+                report = brc_live.run(self.layout, "corla-human", log=said.append)
+                self.assertEqual(brc_live.text(report).splitlines()[1], line)
+                self.assertEqual(said[0], line)
+                shutil.rmtree(self.mine()[0])
+        (out / "report.json").write_text("{", encoding="utf-8")
+        self.sets_ran(name="20231115_000000-brc-sets-0002")
+        self.sets_ran(("A", 11), name="20231116_000000-brc-sets-0003")  # not whole
+        self.assertEqual(brc_live.text(self.play()).splitlines()[1],
+                         f"After the sets of this build: {out.name} not judged; 20231115_000000-brc-sets-0002 not "
+                         "judged")
+
+    def test_going_on_names_the_sets_as_they_stand_then(self):
+        out = self.sets_ran()
+        self.stop_in(61)
+        with self.assertRaises(KeyboardInterrupt):
+            self.play()
+        (out / "report.json").write_text(json.dumps(dict(ok=True, gates=[dict(name="C1", verdict="pass")])),
+                                         encoding="utf-8")
+        self.clock.on_sleep = self.lab.tick
+        report = brc_live.run(self.layout, "corla-human", resume=self.mine()[0], reason="x", log=lambda _: None)
+        self.assertEqual([s["verdict"] for s in report["sets"]], ["passed"])
 
     def test_the_config_must_name_the_synthetic_guild_s_human_and_guild(self):
         """Review of #881, M6: a runner killed in a clash run leaves its character there."""
@@ -998,6 +1146,22 @@ class SessionTest(Base):
                          [[("corla", "hazards_minute", True)]] * 2)
         self.assertEqual(report["answer"], f"2 {brc_live.CLASH}")
         self.assertIn("also covers time outside the pull", brc_live.text(report))
+
+    def test_an_older_minute_s_line_does_not_end_that_wait(self):
+        """Second review of #881, M7."""
+        self.lab.logs = {69: [QUIET], 70: [QUIET]}
+        self.lab.late = [MOVED]
+        self.assertEqual([[f["line"] for f in t["found"]] for t in self.play("clash")["tries"]],
+                         [["hazards_minute"]] * 2)
+
+    def test_a_run_with_a_cut_line_before_its_only_boss_says_nothing_and_shows_why(self):
+        """Second review of #881, M9."""
+        self.lab.aware = [*AWARE, "hazard_avoid_off guid=10"]
+        report = self.play("clash")
+        self.assertEqual((report["answer"], [t["why"] for t in report["tries"]]),
+                         (None, ["no boss pull that can be read"] * 2))
+        self.assertIn("corla pull 1 is no reading: a line of mod-leeroy's is cut", brc_live.text(report))
+        self.assertIn("Read at no boss; met but not readable: Corla; never met", brc_live.text(report))
 
     def test_a_run_whose_rules_were_off_again_at_its_only_boss_says_nothing(self):
         self.lab.aware = [*AWARE, "hazard_avoid_off guid=1002 reason=fenced"]
