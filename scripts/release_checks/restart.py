@@ -52,11 +52,14 @@ def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
     return None
 
 
-def _lacks(files: Files, source: dict, realm: Path, newest: Path, path: Path, data: bytes) -> str | None:
+def _lacks(files: Files, source, realm: Path, newest: Path, path: Path, data: bytes) -> str | None:
     if path.parent.resolve() != newest.resolve():
         return f"the newest restart test since the sets, {newest.name}"
     text = data.decode("utf-8", "replace")
-    return _build(source, text) or _cases(text) or _worlds(files, newest, realm, text)
+    try:
+        return _build(source, text) or _cases(text) or _worlds(files, newest, realm, text)
+    except UNREAD as error:  # a source that is damaged refuses in the sets' own check too
+        return f"a report of the sets and worlds that can be read ({type(error).__name__})"
 
 
 def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
@@ -78,7 +81,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
     if since:
         *before, newest = since
         found.needs["restart",] = Need(WHY, file=FILE, proves=partial(
-            _lacks, files, report["source"], realm, newest))
+            _lacks, files, report.get("source"), realm, newest))
         found.needs.update({("restart_run", path.name): Need("another restart test since the sets",
                                                               reason="what became of it") for path in before})
     return found
