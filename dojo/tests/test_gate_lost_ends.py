@@ -223,6 +223,18 @@ class DamagedPairTest(unittest.TestCase):
                     log = [*lines[:end], last, *lines[end + 1:]]
                     self.assertEqual(read([*log[:at], own, *log[at:]]), "pass" if on else "no data")
 
+    def test_nor_than_its_wipe_s_end(self):
+        lines, his = self.log("tjs")
+        engage, wipe = (next(i for i in his if f" event={event} " in lines[i]) for event in ("engage", "wipe"))
+        [at_end] = re.findall(r" deaths=(\d+)", lines[wipe])
+        for event in tjs.tjs.OWN_EVENTS:
+            for more, on in ((-1, True), (0, True), (1, False)):
+                with self.subTest(event=event, more=more):
+                    own = re.sub(r" deaths=\d+", f" deaths={int(at_end) + more}",
+                                 lines[engage].replace("event=engage", f"event={event}"))
+                    self.assertEqual(self.agreed("tjs")([*lines[:engage + 1], own, *lines[engage + 1:]]),
+                                     "pass" if on else "no data")
+
     def test_an_event_between_two_pulls_tells_nothing_of_the_next(self):
         lines, his = self.log("tjs")
         first, second = (i for i in his if " event=engage " in lines[i])

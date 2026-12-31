@@ -1830,16 +1830,26 @@ class HitCountTest(unittest.TestCase):
         self.assertEqual(self.bar("C6", [self.hit(115167, "lower")], mech=dict(waters_hits=1)).verdict, "pass")
 
     def test_lines_that_break_a_bar_of_g7_fail_it_as_the_count_would(self):
-        """More than two runs of ten, as with the count."""
+        """More than two runs of ten, as with the count. In fewer they still show that the count beside them doesn't
+        count, so the bar has no data (gate rule H; PM, 2026-12-31)."""
         wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(tjs.WASH_HITS + 1)]
         volley = [self.hit(106105, victim=v, ms=13000) for v in range(1, tjs.HYDRO_MEMBERS + 2)]
         fire = [self.hit(107110, victim=13, ms=60000 + 1000 * n) for n in range(tjs.STREAK_S)]
         slow = [self.hit(107110, victim=13, ms=60000 + 1500 * n) for n in range(3)]
-        for name, hits in dict(wash=wash, volley=volley, fire=fire, slow=slow, mixed=fire[::2] + fire[1::2]).items():
+        burnt = dict(jade_fire_streak_s_max=tjs.STREAK_S)
+        for name, hits, count in (("wash", wash, dict(wash_hits_max=tjs.WASH_HITS + 1)),
+                                  ("volley", volley, dict(hydro_members_max=tjs.HYDRO_MEMBERS + 1, hydro_pairs=9)),
+                                  ("fire", fire, burnt), ("slow", slow, burnt),
+                                  ("mixed", fire[::2] + fire[1::2], burnt)):
             with self.subTest(name=name):
                 gate = self.bar("G7", hits, runs=3)
                 self.assertEqual(gate.verdict, "fail", gate.detail)
-                self.assertEqual(self.bar("G7", hits, runs=2).verdict, "pass")
+                self.assertEqual(self.bar("G7", hits, runs=3, mech=count).verdict, "fail")
+                for runs in (1, 2):
+                    gate = self.bar("G7", hits, runs=runs)
+                    self.assertEqual(gate.verdict, "no data", gate.detail)
+                    self.assertRegex(gate.detail, rf"run {runs}: [^;]*{next(iter(count))}=\d+ beside \d+ by its hit")
+                    self.assertEqual(self.bar("G7", hits, runs=runs, mech=count).verdict, "pass")
 
     def test_lines_that_only_say_more_than_the_count_leave_the_run_unread(self):
         wash = [self.hit(106334, victim=12, ms=30000 + 1000 * n) for n in range(3)]
