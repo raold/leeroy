@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""What refuses the release of a judged dungeon: its sets' report, Strand of the Ancients' own test, the worlds that
+both ran in and what the PM signed (release_checks/), and patch numbers below an installed one (`check_numbers`).
+
+It only reads, and names every reason. A yes prints everything it rests on."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+from typing import NamedTuple
+
+sys.dont_write_bytecode = True  # it is started in the live checkout
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_checks import approvals, judge, sets, strand, worlds  # noqa: E402
+from release_checks.approvals import Refused  # noqa: E402
+
+
+class Yes(NamedTuple):
+    used: dict[str, str]  # the approval lines, each with what it allows
+    rests: list[str]
+
+
+def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, build: str) -> approvals.Found:
+    """Strand's own test, in the folder that was named and in the sets' own."""
+    commit = realm = None
+    try:
+        commit, _ = sets.commits(repo, report, build)
+        realm = worlds.logs(report)
+    except sets.UNREAD:
+        pass  # the sets' own check says so
+    return strand.check(files, runs, report.get("source"), realm, lambda *asked: judge.ask(
+        repo, commit, strand.FINISHED, *asked) if commit else dict(error="nobody knows the judge"))
+
+
+def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:
+    """What the release of `dungeon` as `build` rests on. Refused, with every reason, if the sets' report in `run`, the
+    one with this hash, is no whole pass, if Strand's runs in `runs` are none, or if a line lacks in `signed`."""
+    files, run, signed = approvals.Files(), Path(run).resolve(), Path(signed)
+    if (found := files.sha(run / "report.json")) != digest:
+        raise Refused([f"report.json has the sha256 {found}, not {digest}"])
+    report = files.record(run / "report.json")
+    mine = sets.check(files, Path(repo), run, report, build, dungeon)
+    test = _strand(files, Path(repo), [run.parent, Path(runs)], report, build)
+    used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs, signed, build, digest)
+    if bad := mine.bad + test.bad + wrong:
+        raise Refused(bad)
+    files.unchanged()
+    return Yes(used, [*mine.rests, *test.rests, f"approvals {files.sha(signed)}"])
+
+
+def check_numbers(module: str, series: list[str], missing: list[str], live: list[str]) -> list[str]:
+    """Why the module's `missing` patches may not go in: `series` is the judged build's, `live` the one live has. Both
+    together are the whole series, or nobody knows what is installed."""
+    bad = [f"{module}: {name} is missing but not in the build's series" for name in missing if name not in series]
+    bad += [f"{module}: live has {name}, the judged build does not" for name in live if name not in series]
+    bad += [f"{module}: {name} is neither on live nor missing" for name in series if name not in {*live, *missing}]
+    bad += [f"{module}: {name} is both on live and missing" for name in live if name in missing]
+    if not series:
+        bad.append(f"{module}: the judged build has no series")
+    if missing and live and min(missing) < max(live):
+        bad.append(f"{module}: {min(missing)} would go in below {max(live)}, which is installed")
+    return bad
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    report = parser.add_subparsers(dest="command", required=True).add_parser("report", help="the sets' report")
+    for name, what in dict(repo="the repository that holds main", run="the sets' folder", sha="its report's sha256",
+                           strand="the folder of Strand's runs", build="the judged build's commit",
+                           dungeon="its key, brc for Blackrock Caverns", approvals="the PM's signed lines").items():
+        report.add_argument(f"--{name}", required=True, help=what)
+    args = parser.parse_args(argv)
+    try:
+        yes = check_report(args.repo, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
+    except (Refused, OSError, ValueError) as error:
+        for reason in getattr(error, "reasons", [f"{type(error).__name__}: {error}"]):
+            print(f"REFUSED: {reason}")
+        return 1
+    print("\n".join(yes.rests))
+    for line, why in yes.used.items():
+        print(f"  used: {line}\n    for: {why}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

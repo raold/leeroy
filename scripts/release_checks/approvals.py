@@ -1,0 +1,182 @@
+"""The PM's signed lines, and the files that an answer rests on.
+
+A line allows one thing that was found, and only for the report that the file's first line names. A message from another
+session is no signature."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Callable, NamedTuple
+
+WORDS = 3  # with a letter in them, of a reason, at least
+# What no report holds and the PM may allow all the same, each by its id. Any other id refuses, or a typo would look
+# like an approval (PM, 2026-12-30).
+FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
+# How many words of a line name its thing, behind the first.
+NAMES = dict(guard=0, finding=1, rows_unknown=1, merges=2, strand=2, crash=2, set_run=3)
+
+
+class Refused(RuntimeError):
+    def __init__(self, reasons: list[str]):
+        super().__init__("; ".join(reasons))
+        self.reasons = reasons
+
+
+class Need(NamedTuple):
+    """What an approval line may sign. `why`: what it is; `required`: refused without one; `proves`: the line names an
+    evidence file, and this says what the file and its content lack; `reasoned`: with a reason behind it, as every line
+    without evidence has one; `reason`: what that has to say."""
+    why: str
+    required: bool = True
+    proves: Callable[[Path, bytes], str | None] | None = None
+    reasoned: bool = False
+    reason: str = "the reason"
+
+    @property
+    def rest(self) -> str:
+        """What stands behind the names of its line, in words."""
+        evidence, reason = "<evidence file> <its sha256>", f"<{self.reason}, at least {WORDS} words>"
+        return reason if self.proves is None else f"{evidence} {reason}" if self.reasoned else evidence
+
+
+Needs = dict[tuple[str, ...], Need]
+
+
+class Found(NamedTuple):
+    bad: list[str]
+    needs: Needs
+    rests: list[str]  # the runs that were looked at, for a yes to name
+
+
+def _once(pairs: list[tuple[str, object]]) -> dict:
+    found = dict(pairs)
+    if len(found) < len(pairs):
+        raise ValueError("a key is there twice")
+    return found
+
+
+def _whole(data: bytes) -> dict:
+    """The record that this is. Raises for one that is cut, has a key twice or is something else."""
+    if not isinstance(said := json.loads(data, object_pairs_hook=_once), dict):
+        raise ValueError("it holds no record")
+    return said
+
+
+class Files:
+    """Each file is hashed from what was read of it, and is still the same at the end. One that wasn't there still
+    isn't."""
+
+    def __init__(self):
+        self.shas: dict[Path, str] = {}
+        self.absent: set[Path] = set()
+
+    def read(self, path: Path) -> bytes:
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            self.absent.add(path)
+            raise
+        digest = hashlib.sha256(data).hexdigest()
+        if self.shas.setdefault(path, digest) != digest:
+            raise Refused([f"{path} changed after it was read"])
+        return data
+
+    def sha(self, path: Path) -> str:
+        if path not in self.shas:
+            self.read(path)
+        return self.shas[path]
+
+    def record(self, path: Path) -> dict | None:
+        """A run's record, or None if it isn't there: what that means its caller says. One that is there and can't be
+        read whole refuses here, with its name, so that no caller can forget to (PM, 2026-12-31): cut, empty, with a
+        key twice, or something else than a record."""
+        try:
+            return _whole(self.read(path))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            raise Refused([f"{path.parent.name}/{path.name}: it can't be read whole "
+                           f"({type(error).__name__}: {error})"]) from error
+
+    def trace(self, path: Path) -> tuple[int, bool]:
+        """Which line of a run's trace is its last whole one, from 1, or 0 if nothing was written yet; and whether a
+        piece stands behind it, as a killed runner leaves its last line. Any other line that can't be read whole refuses
+        as a record does, and so does a file that is nothing but a piece."""
+        *whole, end = self.read(path).split(b"\n")
+        for n, line in enumerate([*whole, end], 1):
+            try:
+                _whole(line)
+            except ValueError as error:
+                if n > len(whole) and (whole or not end):
+                    return len(whole), bool(end)
+                raise Refused([f"{path.parent.name}/{path.name}: its line {n} can't be read whole "
+                               f"({type(error).__name__}: {error})"]) from error
+        return len(whole) + 1, False
+
+    def unchanged(self) -> None:
+        for path in list(self.shas):
+            try:
+                self.read(path)
+            except OSError as error:
+                raise Refused([f"{path} changed after it was read ({type(error).__name__})"]) from error
+        if new := [path for path in sorted(self.absent) if path.exists()]:
+            raise Refused([f"{path} is there now, and it wasn't when it was looked for" for path in new])
+
+
+def findings() -> Needs:
+    return {("finding", name): Need(what, required=False) for name, what in FINDINGS.items()}
+
+
+def _lines(data: bytes) -> tuple[list[str], list[str]]:
+    """The file's lines, and each that holds a character that isn't plain: an editor may show another text than the one
+    that is read here."""
+    lines = [line.removesuffix("\r") for line in data.decode("utf-8", "replace").split("\n")]
+    return lines, [f"approvals: line {n} holds U+{ord(odd[0]):04X}, and only plain characters can be signed"
+                   for n, line in enumerate(lines, 1) if (odd := [c for c in line if not " " <= c <= "~"])]
+
+
+def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tuple[str, ...], str | None]:
+    """What this line would sign, and what it lacks for that."""
+    names = NAMES.get(what, 0)
+    key = (what, *rest[:names])
+    if (need := needs.get(key)) is None:
+        return key, "anything here that it fits"
+    said = rest[names:]
+    evidence, reason = (said[:2], said[2:]) if need.proves else ([], said)
+    if need.proves is None or need.reasoned:
+        if sum(any(c.isalpha() for c in word) for word in reason) < WORDS:
+            return key, f"a reason of at least {WORDS} words"
+    if need.proves is None:
+        return key, None
+    if len(evidence) != 2 or reason and not need.reasoned:
+        return key, "one evidence file and its sha256 behind the name"
+    proof = Path(evidence[0])
+    if not proof.is_file() or not (data := files.read(proof)).strip() or files.sha(proof) != evidence[1]:
+        return key, f"its evidence {proof.name} with that hash and something in it"
+    return key, need.proves(proof, data)
+
+
+def signed(files: Files, needs: Needs, path: Path, build: str, report: str) -> tuple[dict[str, str], list[str]]:
+    """The lines of the approvals file that fit, each with what it allows, and every reason against the file: what is
+    missing in it, fits nothing or was written for another report than this one of this build."""
+    try:
+        lines, bad = _lines(files.read(path))
+    except OSError as error:
+        lines, bad = [""], [f"approvals: {path.name} can't be read ({type(error).__name__})"]
+    if lines[0] != f"release {build} {report}":
+        bad.append(f"approvals: its first line is not: release {build} {report}")
+    used, met = {}, set()
+    for line in lines[1:]:
+        if not line.strip() or line.startswith("#"):
+            continue
+        what, *rest = line.split()
+        key, lacks = _lacks(files, needs, what, rest)
+        if lacks or key in met:
+            bad.append(f"approvals: a line lacks {lacks}: {line}" if lacks else f"approvals: twice: {line}")
+        else:
+            met.add(key)
+            used[line] = needs[key].why
+    bad += [f"{key[0]}: no signed line{' for ' * (len(key) > 1)}{' '.join(key[1:])} ({need.why}); write: "
+            f"{' '.join(key)} {need.rest}" for key, need in needs.items() if need.required and key not in met]
+    return used, bad

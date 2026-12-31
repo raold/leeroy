@@ -5,4 +5,11 @@ scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 AC_RELEASE_TEST_BASH="${BASH:-bash}"
 if command -v cygpath >/dev/null 2>&1; then AC_RELEASE_TEST_BASH=$(cygpath -w "$AC_RELEASE_TEST_BASH"); fi
 export AC_RELEASE_TEST_BASH
-exec "${AC_RELEASE_TEST_PYTHON:-python3}" "$scripts/tests/test_ac_release.py"
+python="${AC_RELEASE_TEST_PYTHON:-python3}"
+"$python" "$scripts/tests/test_ac_release.py"
+"$python" "$scripts/tests/test_release_approvals.py"
+"$python" "$scripts/tests/test_release_strand.py"
+"$python" "$scripts/tests/test_release_strand_traces.py"
+"$python" "$scripts/tests/test_release_sets.py"
+"$python" "$scripts/tests/test_release_courses.py"
+exec "$python" "$scripts/tests/test_ac_release_native.py"
