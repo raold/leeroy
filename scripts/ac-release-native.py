@@ -27,7 +27,7 @@ WORDS = 4  # of a reason, at least
 # What no report holds and the PM may allow all the same, each by its id. Any other id refuses, or a typo would look like
 # an approval (PM, 2026-12-30).
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
-NAMES = dict(merges=2, rows_unknown=1, strand=1, finding=1)  # how many words of a line name what it signs
+NAMES = dict(merges=2, rows_unknown=1, strand=1, strand_patch=2, finding=1)  # the words of a line that name its thing
 HALTED = re.compile(r"^Halting process\.\.\.\s*$", re.M)  # the core's last word, at an orderly end alone
 # How the runner of Strand's test begins the error of a boot that was refused, before any world.
 NO_BOOT = ("the live realm stops SotA acceptance before a boot: ", "fg_game: ", "preflight did not pass: ")
@@ -72,6 +72,10 @@ class Need(NamedTuple):
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _on_main(repo: Path, commit: str) -> bool:
+    return _git(repo, "merge-base", "--is-ancestor", commit, MAIN).returncode == 0
 
 
 def _sha(path: Path) -> str:
@@ -125,7 +129,7 @@ def _commits(repo: Path, report: dict, build: str) -> tuple[str | None, list[str
     judge = source.get("judge")
     if judge is None or judge != report.get("judged_by") or not COMMIT.fullmatch(str(judge)):
         return None, [*bad, f"judge: source names {judge}, judged_by {report.get('judged_by')}"]
-    if _git(repo, "merge-base", "--is-ancestor", judge, MAIN).returncode:
+    if not _on_main(repo, judge):
         return None, [*bad, f"judge: {judge[:8]} is not on origin/main"]
     if _git(repo, "merge-base", "--is-ancestor", build, judge).returncode:
         return None, [*bad, f"judge: {judge[:8]} does not follow the build"]
@@ -218,8 +222,12 @@ def check_report(repo, run, digest: str, strand, approvals, build: str) -> dict[
             bad += _runs(report, run, _ask_judge(repo, judge, run, kind[1]))
         except Refused as error:
             bad += error.reasons
-    wrong, needs, _ = check_strand(Path(strand))
+    wrong, needs, ran = check_strand(Path(strand))
     bad += wrong
+    if ran:
+        wrong, patches = check_series(repo, ran, build)
+        bad += wrong
+        needs |= patches
     needs |= _report_needs(report) | {("finding", name): Need(what, required=False) for name, what in FINDINGS.items()}
     used, wrong = _signed(needs, Path(approvals))
     if bad + wrong:
@@ -311,6 +319,33 @@ def check_strand(runs: Path) -> tuple[list[str], dict[tuple[str, ...], Need], st
         bad += [f"strand: {run.name} did not pass" for run in ran[whole[0]:] if not run.passed]
         bad += [f"strand: {ran[n].name} ran under other settings" for n in whole if ran[n].source != source]
     return bad, needs, source["revisions"]["source"]
+
+
+def _series(repo: Path, commit: str, module: str) -> dict[str, str]:
+    """The module's patches in this commit in their order: each one's content, as git names it, and its file."""
+    said = _git(repo, "ls-tree", f"{commit}:patches/{module}").stdout.decode("utf-8", "replace")
+    rows = [line.split("\t", 1) for line in said.splitlines()]
+    return {what.split()[2]: name for what, name in sorted(rows, key=lambda row: row[1]) if name.endswith(".patch")}
+
+
+def check_series(repo: Path, strand: str, build: str) -> tuple[list[str], dict[tuple[str, ...], Need]]:
+    """T3 of Strand's gate: its build, one of main's, had the playerbots and dungeon-clear patches of the judged one, by
+    content and in the same order. The reasons against it, and the patches that a signed line can allow, each with its
+    content, so that no line serves for another version. The dojo's own series, in patches/dojo, isn't read."""
+    if not _on_main(repo, strand):
+        return [f"strand: {strand[:8]} is not on origin/main"], {}
+    bad, needs = [], {}
+    for module in ("mod-playerbots", "mod-dungeon-clear"):
+        ran, judged = (_series(repo, commit, module) for commit in (strand, build))
+        if not ran or not judged:
+            bad.append(f"strand: {module} has no series in {(build if ran else strand)[:8]}")
+            continue
+        for has, lacks, whose in ((ran, judged, "Strand's"), (judged, ran, "the judged")):
+            needs |= {("strand_patch", f"{module}/{name}", blob): Need(f"only in {whose} build")
+                      for blob, name in has.items() if blob not in lacks}
+        if [blob for blob in ran if blob in judged] != [blob for blob in judged if blob in ran]:
+            bad.append(f"strand: {module}'s patches stand in another order in its build")
+    return bad, needs
 
 
 def check_numbers(module: str, series: list[str], missing: list[str], live: list[str]) -> list[str]:

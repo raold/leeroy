@@ -578,8 +578,6 @@ class SeriesTest(unittest.TestCase):
 
     def reasons(self, strand, signed=(), build=None):
         self.approvals.write_text("\n".join(signed), encoding="utf-8")
-        if not hasattr(release, "check_series"):
-            self.fail("nothing compares the series")
         bad, needs = release.check_series(self.repo, strand, build or self.build)
         return bad + release._signed(needs, self.approvals)[1]
 
