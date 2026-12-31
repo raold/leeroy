@@ -49,14 +49,10 @@ class Found(NamedTuple):
     rests: list[str]  # the runs that were looked at, for a yes to name
 
 
-class Twice(ValueError):
-    pass
-
-
 def _once(pairs: list[tuple[str, object]]) -> dict:
     found = dict(pairs)
     if len(found) < len(pairs):
-        raise Twice("a key is there twice")
+        raise ValueError("a key is there twice")
     return found
 
 
@@ -84,8 +80,21 @@ class Files:
             self.read(path)
         return self.shas[path]
 
-    def record(self, path: Path):
-        return json.loads(self.read(path), object_pairs_hook=_once)
+    def record(self, path: Path) -> dict | None:
+        """A run's record, or None if it isn't there: what that means its caller says. One that is there and can't be
+        read whole refuses here, with its name, so that no caller can forget to (PM, 2026-12-31): cut, empty, with a
+        key twice, or something else than a record."""
+        try:
+            said = json.loads(self.read(path), object_pairs_hook=_once)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            why = f"{type(error).__name__}: {error}"
+        else:
+            if isinstance(said, dict):
+                return said
+            why = "it holds no record"
+        raise Refused([f"{path.parent.name}/{path.name}: it can't be read whole ({why})"])
 
     def unchanged(self) -> None:
         for path in list(self.shas):

@@ -734,6 +734,7 @@ class WorldTest(JudgedCase):
                 said = json.loads(path.read_text(encoding="utf-8"))
                 said["native_logs"].update(logs)
                 path.write_text(json.dumps(said), encoding="utf-8")
+                records.dated(path, began(OLDER) + timedelta(minutes=30))
                 self.goes_on()
 
     def test_a_crash_after_the_stimuli_s_report_is_asked_too(self):
@@ -826,11 +827,12 @@ class WorldTest(JudgedCase):
 
     def test_a_session_without_a_run_s_start_is_asked_for_a_world_that_began_soon(self):
         """Without any run nothing rests on its world, and how it ended is asked all the same."""
-        report, state = self.passed(self.source)
-        for runs, on in (([dict(run, record=None) for run in state["runs"]], False), ([], True)):
-            with self.subTest(runs=len(runs)):
+        for played, on in ((True, False), (False, True)):
+            with self.subTest(played=played):
                 self.setUp()
                 self.waits[EARLIER, 1] = 20
+                report, state = self.passed(self.source)
+                runs = [dict(run, record=None) for run in state["runs"]] if played else []
                 self.play(EARLIER, dict(report, ok=False, attempts=[]), dict(state, runs=runs), sessions=1, minutes=10)
                 self.approvals = [
                     lambda: f"set_run {EARLIER} {sha(self.runs / EARLIER / 'report.json')} none its bots never came"]
@@ -1204,6 +1206,14 @@ class DamagedTest(JudgedCase):
                     else:
                         self.assertEqual(code, 1, said)
                         self.assertRegex(said, f"REFUSED: {folder}/{name}: it can't be read whole")
+
+    def test_a_report_that_was_put_aside_with_an_entry_nobody_can_read_refuses(self):
+        for folder in (SETS, EARLIER):
+            with self.subTest(folder=folder):
+                self.setUp()
+                name = f"{folder}/report.20261220_140000.json"
+                (self.runs / name).write_text(json.dumps(dict(gates=["x"])), encoding="utf-8")
+                self.refused(f"{name}: an entry of it can't be read")
 
     def test_so_does_every_other_file_that_a_yes_rests_on(self):
         rests = [path for path in self.rests_on() if path.suffix != ".json"]
