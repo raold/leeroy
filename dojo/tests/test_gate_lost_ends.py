@@ -206,6 +206,23 @@ class DamagedPairTest(unittest.TestCase):
                     self.assertEqual(read([*lines[:at + 1], line, *lines[at + 1:]]),
                                      "pass" if event in own else "no data")
 
+    def test_an_event_of_the_script_s_own_tells_of_no_more_deaths_than_its_pull_s_end(self):
+        """They only grow in a pull, so more of them at its middle than at its end can't both be true (PM, 2026-12-31).
+        Behind the end is no pull, as for the breath's retry."""
+        lines, his = self.log("tjs")
+        read = self.agreed("tjs")
+        engage, end = (max(i for i in his if f" event={event} " in lines[i]) for event in ("engage", "done"))
+        for event in tjs.tjs.OWN_EVENTS:
+            for told, at_end, inside, on in ((0, 0, True, True), (1, 1, True, True), (1, 0, True, False),
+                                             (3, 2, True, False), (1, 0, False, True)):
+                with self.subTest(event=event, told=told, at_end=at_end, inside=inside):
+                    own = re.sub(r" deaths=\d+", f" deaths={told}",
+                                 lines[engage].replace("event=engage", f"event={event}"))
+                    last = re.sub(r" deaths=\d+", f" deaths={at_end}", lines[end])
+                    at = engage + 1 if inside else end + 1
+                    log = [*lines[:end], last, *lines[end + 1:]]
+                    self.assertEqual(read([*log[:at], own, *log[at:]]), "pass" if on else "no data")
+
     def test_the_judge_goes_on_and_g5_has_no_data(self):
         """The same pairs in one of set A's ten, for the fields that name a line's pull and boss."""
         for key in sorted(AGREE):

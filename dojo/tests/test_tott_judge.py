@@ -834,8 +834,11 @@ class SurgeTest(unittest.TestCase):
     no Tidal Surge until the script's next renewal, up to 500 ms later. A kill whose lines show that this alone was
     missing is no miss: the bar has no data and a person reads the kill. In every other case it fails as before."""
 
-    def g7(self, *lines, count=1, mech=None, **over):
-        return gates(set_82=mixed({"mech": {"surge_all": 0, **(mech or {})}, "extra": lines, **over}, count))["G7"]
+    def g7(self, *lines, count=1, mech=None, deaths=1, **over):
+        """G7 with these lines in Ozumat's kill, whose own end tells of a death and of nobody dead: one was raised."""
+        kill = run(mech={"surge_all": 0, **(mech or {})}, extra=lines, boss_deaths={"ozumat": deaths}, **over)
+        kill.lines[:] = [re.sub(r"(boss=ozumat event=done .*alive=)\d", r"\g<1>5", line) for line in kill.lines]
+        return gates(set_82=[kill] * count + [run() for _ in range(10 - count)])["G7"]
 
     def excused(self, *lines, **kw):
         gate = self.g7(*lines, **kw)
@@ -875,6 +878,24 @@ class SurgeTest(unittest.TestCase):
             with self.subTest(**over):
                 self.fails(surge(**over))
 
+    def test_the_death_lies_inside_the_pull_and_its_end_counts_it(self):
+        """The surge line alone said so (PM, 2026-12-31)."""
+        self.excused(surge(died_ms=KILL_MS["ozumat"]))
+        self.fails(surge(died_ms=KILL_MS["ozumat"] + 1))
+        self.fails(surge(died_ms=9999999))
+        self.fails(surge(), deaths=0)
+        self.excused(surge(), deaths=2)
+        self.excused(surge(spirit=1, **NEVER_DIED), deaths=0)  # a priest in the spirit is none the core counts yet
+
+    def test_a_late_count_of_the_mech_line_that_cannot_be_read_excuses_nothing(self):
+        """Each is read on its own, so it isn't among the run's damaged lines (PM, 2026-12-31)."""
+        late = [name for name in tott.APART if name in GOOD_MECH]
+        self.assertEqual(len(late), 7)
+        for name in late:
+            for bad in ("x", None):  # None: not there, as when the line was cut before it
+                with self.subTest(name=name, bad=bad):
+                    self.fails(surge(), mech={name: bad})
+
     def test_exactly_one_living_member_lacked_it_and_every_line_is_there(self):
         for lines in ((), (surge(lacking=2),), (surge(lacking=2), surge(lacking=2, player=4104)),
                       (surge(), surge(player=4104)), (surge(lacking=2), surge(lacking=2)),
@@ -886,7 +907,8 @@ class SurgeTest(unittest.TestCase):
 
     def test_a_line_that_cannot_be_read_excuses_nothing(self):
         for bad in ("dojo_tott_surge pull=x player=", surge(spirit="x"), surge().replace(" blow_ms=420", ""),
-                    surge(raised_ms="-1"), surge(lacking=0), surge() + " spirit=0"):
+                    surge(raised_ms="-1"), surge(lacking=0), surge() + " spirit=0",
+                    "tott_surge pull=2 lacking=1 player=4104", "pull=2 lacking=1 player=4104"):
             with self.subTest(line=bad):
                 self.fails(bad)
                 self.fails(surge(), bad)
@@ -918,7 +940,8 @@ class SurgeTest(unittest.TestCase):
     def test_a_kill_with_the_surge_on_everyone_and_a_line_that_someone_lacked_it_is_unread(self):
         """Both come from the same reading, so they have to agree (gate rule H; PM, 2026-12-31)."""
         for line in (surge(), surge(spirit=1), surge(pull=1), "dojo_tott_surge pull=x player=", "dojo_tott_surge",
-                     "xdojo_tott_surge pull=2"):
+                     "xdojo_tott_surge pull=2", "tott_surge pull=2 lacking=1 player=4103", "urge pull=2 lacking=1",
+                     "pull=2 lacking=1 player=4103", "lacking=1 player=4103", "2 lacking=x"):  # its front is gone
             with self.subTest(line=line):
                 gate = self.g7(line, mech={"surge_all": 1})
                 self.assertEqual(gate.verdict, "no data", gate.detail)
