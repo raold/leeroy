@@ -1992,9 +1992,10 @@ mech line among the stimuli's. A run needs two seconds of `before_ulthok_samples
 beside any Enslave line (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
 `stall_samples` has to have one too, or C2 has no data, as it has none beside a record without that field.
 G5 passes only if each run's lines agree (`gates.ends`): the
-script's wipe lines with the observer's fight lines per boss, the engages with the ends, and the members missing at a
-kill with its deaths. So in every dungeon's judge a pull without its end takes G5's pass even where it could not decide
-the bar, and a run that ended on a boss isn't left out of his bars.
+script's wipe lines with the observer's fight lines per boss, the engages with the ends, the members missing at a kill
+with its deaths, and the deaths that an event inside a pull tells of with those at its end. So in every dungeon's judge
+a pull without its end takes G5's pass even where it could not decide the bar, and a run that ended on a boss isn't left
+out of his bars.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
@@ -2112,15 +2113,17 @@ A kill with `surge_all=0` fails G7, but for one case (PM, 2026-12-25 and 12-31):
 raise. Then the kill is neither a miss nor a reading, G7 has no data, and a person reads the kill; Neptulon and the
 sappers are judged in it as in any other. The kill's own lines have to show all of this, or the fail stays:
 
-- as many whole lines as their `lacking` says, one a member, and no other line of the run damaged;
+- as many whole lines as their `lacking` says, one a member, and no other line of the run damaged, nor any count of its
+  mech line;
 - without those with `spirit=1`, who are excused as they are, at most one member;
-- who died in this pull and was raised before the reading (`died_ms` and `raised_ms` read);
+- who died in this pull and was raised before the reading (`died_ms` and `raised_ms` read): no longer before it than
+  the pull lasted, and with a death at the kill's own end line;
 - whose surge came back, or whom the blow found, within 500 ms of the reading (`renewed_ms` or `blow_ms`), the script's
   renewal;
 - and with `raised_ms` plus the smaller of the two at most 750 ms: that renewal and 250 ms for a step of the server's.
 
-A kill with `surge_all=1` and any `dojo_tott_surge` line contradicts itself, for both come from the same reading: G7 has
-no data then either.
+A kill with `surge_all=1` and any `dojo_tott_surge` line, also one that lost its front, contradicts itself, for both
+come from the same reading: G7 has no data then either.
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
@@ -2420,7 +2423,12 @@ Four rows pass with nobody hit, so a pass needs proof that a hit would be counte
 2026-12-24): one `dojo_tjs_hit` line of the row's own spells in either set, for Hydrolance, Wash Away and Jade Fire (G7)
 and Corrupted Waters (C6). C6 needs a second one, of any of Mari's spells with `floor_band=dry`, which shows that the
 floor reading knows dry floor. Without them the pass is `no data` and a fail stays a fail; a hit line from another run
-of the build, a stimulus included, is read by a person. C5 reads a Liu kill only with the script's `event=beaten` line
+of the build, a stimulus included, is read by a person. The hit lines and the counts of these four rows have to agree
+too, since one call writes both: lines that show on their own what the row forbids fail it, whatever the count says (a
+Corrupted Waters hit on dry floor in set A, a fifth Wash Away hit on one member, a fourth member hit at one time by
+Hydrolance, three seconds of Jade Fire in a row on one member), and lines that only say more than the count leave the
+run unread for that row. For Mari's and Liu's rows that needs a boss pulled once, as a hit line names no pull. A dry
+hit in set B is named beside C6 and judges nothing. C5 reads a Liu kill only with the script's `event=beaten` line
 in its pull, the one line that would show a pull stuck after she was beaten. G5 passes only if each run's lines agree
 (`gates.ends`), as in the other dungeons. The judge
 reads a kill field's `na` as None (`tjs.KILL_FIELDS`, `LAST_PULL`; `gates`' `<kind>|na`). A boss with a done line needs

@@ -437,6 +437,7 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...], others: 
     deaths = rows(lines, "dojo_brc_death", {"boss": (*bosses, "none"), "pull": "count", "alive": "count"}) \
         if prefix == "brc" else []
     alive: dict[str, int] = {}
+    told: dict[str, int] = {}  # the most deaths that an event inside the boss's open pull tells of
     engaged, ended, wiped, lost = Counter(), Counter(), Counter(), Counter()
     out = []
     for r in script:
@@ -444,10 +445,16 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...], others: 
         if event == "engage":
             engaged[boss] += 1
             alive[boss] = r["alive"]
-        elif event not in others:
+            told[boss] = 0
+        elif event in others:
+            if boss in told:
+                told[boss] = max(told[boss], r["deaths"])
+        else:
             ended[boss] += 1
             wiped[boss] += event == "wipe"
             there = alive.pop(boss, PARTY)
+            if (most := told.pop(boss, 0)) > r["deaths"]:
+                out.append(f"{boss}'s pull ended with {r['deaths']} deaths, and an event inside it tells of {most}")
             if event == "done" and r["alive"] + r["deaths"] < there:
                 out.append(f"{boss} killed with {r['alive']} of {there} alive and {r['deaths']} deaths")
     for r in fights:
@@ -467,7 +474,8 @@ def ends(bar: Gate, runs: list, prefix: str, bosses: tuple[str, ...], others: tu
     """The bar on wipes and deaths (G5) passes on lines that nobody wrote, so its pass needs each run's lines to agree
     (gate rule H), per boss: the script's wipe lines with the observer's fight lines, the engages with the ends, the
     members missing at a kill with its deaths, and a group that died to the last member with an end of that pull.
-    `others`: the events of the script's own beside engage, wipe and done, which count for nothing here."""
+    `others`: the events of the script's own beside engage, wipe and done. No pull begins or ends with them, but none in
+    a pull may tell of more deaths than its end does."""
     if bar.verdict != "pass":
         return bar
     loose = []
