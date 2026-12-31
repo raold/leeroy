@@ -94,6 +94,10 @@ class Machine:
             raise ValueError("the list of programs was cut off")
         return [(name, path or None) for _pid, name, path in (line.split("\t") for line in lines[:-1])]
 
+    def mysql_runs(self) -> bool:
+        """Whether a client is asking MySQL something, whoever started it."""
+        return any(name.lower() == "mysql.exe" for name, _path in self.programs())
+
     def players(self) -> int | None:
         """How many are on the realm, or None while live's worldserver is down."""
         worlds = [path for name, path in self.programs() if name.lower() == "worldserver.exe"]

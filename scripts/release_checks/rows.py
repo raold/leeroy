@@ -25,25 +25,51 @@ class Rows:
         self.installer, self.folder, self._run = Path(installer), Path(folder), run
         self.map, self.creatures, self.judged = map_slug, creatures, judged
 
+    def _said(self, slug: str, *args) -> subprocess.CompletedProcess:
+        return self._run([sys.executable, "-I", str(self.installer), *([slug] if slug else []), *map(str, args)],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+
     def _ask(self, slug: str, *args) -> str:
-        asked = self._run([sys.executable, "-I", str(self.installer), *([slug] if slug else []), *map(str, args)],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        asked = self._said(slug, *args)
         if asked.returncode:
             said = " ".join((asked.stderr.strip() or asked.stdout.strip()).splitlines()[-4:])
             raise Refused([f"{slug or 'the installer'} {' '.join(map(str, args))}: {said or asked.returncode}"])
         return asked.stdout
 
-    def _creatures_in(self) -> bool:
-        """Whether the installer's ledger has them in. A note that isn't settled may stand for rows nobody counted."""
+    def _ledger(self) -> tuple[str | None, set[str]]:
+        """The package that the installer's note names, if one isn't settled, and those that have rows in."""
         try:
             ledger = json.loads(self._ask("", "--status"))
-            pending = ledger["pending"]
+            note = ledger["pending"]["slug"] if ledger["pending"] else None
             owners = {owner for rows in ledger["rows"].values() for row in rows.values() for owner in row["owners"]}
         except (ValueError, LookupError, TypeError, AttributeError) as error:
             raise Refused([f"the installer's ledger can't be read ({type(error).__name__})"]) from error
-        if pending:
-            raise Refused([f"the installer's note on {pending} isn't settled: its own `<slug> --go` does that first"])
+        return note, owners
+
+    def _creatures_in(self) -> bool:
+        """A note that isn't settled may stand for rows nobody counted."""
+        note, owners = self._ledger()
+        if note:
+            raise Refused([f"the installer's note on {note} isn't settled: `--clear-pending --go` does that if none of "
+                           f"its new rows is live, `{note} --go` if they are"])
         return self.creatures in owners
+
+    def _settle(self, mysql_runs: Callable[[], bool]) -> None:
+        """The installer writes its note before it asks MySQL, and leaves it if that fails or if it is killed itself.
+        Until it is settled no rows come out."""
+        note, _ = self._ledger()
+        if note not in (self.map, self.creatures):
+            return  # none, or another dungeon's, which isn't this release's to settle
+        if mysql_runs():
+            raise Refused([f"the installer's note on {note} isn't settled, and a mysql.exe still runs that may be "
+                           "putting its rows in: the same command goes on once it has ended"])
+        live = self._said("", "--clear-pending")
+        if live.returncode and "rows are live" in live.stderr:
+            self._ask(note, "--go")
+        else:
+            self._ask("", "--clear-pending", "--go")
+        print(f"the installer's note on {note} is settled: "
+              + ("its rows had gone in" if live.returncode else "no new row of it is live"))
 
     def _same(self, slug: str) -> None:
         if not isinstance(self.judged, dict) or self.judged.keys() != {f"{self.map}.sql", f"{self.creatures}.sql"}:
@@ -84,6 +110,7 @@ class Rows:
                 raise Refused([f"{slug}: it said nothing, but there is {left} statement{'s' * (left > 1)} left to run"])
 
     def take_out(self, mysql_runs: Callable[[], bool]) -> None:
+        self._settle(mysql_runs)
         if self._creatures_in():
             said = re.search(r"(?m)^  kept: (none|\[.*\])$", self._ask(self.creatures, "--rollback"))
             if said is None:
@@ -92,7 +119,12 @@ class Rows:
             if bad := [row for row in kept if not STAYS.search(row)]:
                 raise Refused([f"{self.creatures}: these would stay: {'; '.join(bad)}"])
             print("\n".join(f"stays: {row}" for row in kept) or f"{self.creatures}: every row goes")
-            self._ask(self.creatures, "--rollback", "--go")
+            try:
+                self._ask(self.creatures, "--rollback", "--go")
+            except Refused as error:
+                online = ["a server that died leaves them marked as online until one has started again: start the "
+                          "servers and stop them, then the same command"] if "owner is online" in str(error) else []
+                raise Refused([*error.reasons, *online]) from error
             if self._creatures_in():
                 raise Refused([f"{self.creatures}: the way back said nothing, but they are still in"])
         print(f"{self.creatures}: out. {self.map}: the map's script stays set")

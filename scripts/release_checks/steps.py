@@ -101,7 +101,8 @@ def state(steps: list[Step], notes: Notes) -> None:
 
 def back(steps: list[Step], notes: Notes) -> None:
     """Takes back every step that began, the newest first. The first one that fails ends it: what is below may rest
-    on it. A note that can't be written doesn't: each part can be done again, and what is left keeps the servers down."""
+    on it. A note that can't be written doesn't: each part can be done again, and what is left would keep the servers
+    down."""
     found = _known(steps, notes)
     began = [step for step in steps if found.get(step.name) in ("begun", "done")]
     left = [step for step in began if step.undo]
