@@ -428,15 +428,16 @@ def stalls(part, most: dict[str, float], runs: list):
     return shown(part, most, "stall_samples")
 
 
-def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[str]:
+def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...], others: tuple[str, ...] = ()) -> list[str]:
     """What the run's lines don't agree on. Each field that is counted here is read first: Malformed without one."""
-    script = rows(lines, f"{prefix}_encounter", {"boss": "boss", "event": ("engage", "wipe", "done"), "alive": "count",
-                                                 "deaths": "count"}, bosses)
+    script = rows(lines, f"{prefix}_encounter", {"boss": "boss", "event": ("engage", "wipe", "done", *others),
+                                                 "alive": "count", "deaths": "count"}, bosses)
     fights = rows(lines, f"dojo_{prefix}_fight", {"boss": "boss", "pull": "count1", "result": ("kill", "wipe")}, bosses)
     # Blackrock's observer alone says at a member's death at whom it was and how many are left.
     deaths = rows(lines, "dojo_brc_death", {"boss": (*bosses, "none"), "pull": "count", "alive": "count"}) \
         if prefix == "brc" else []
     alive: dict[str, int] = {}
+    told = Counter()  # the most deaths that an event since the boss's last engage tells of
     engaged, ended, wiped, lost = Counter(), Counter(), Counter(), Counter()
     out = []
     for r in script:
@@ -444,10 +445,16 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[
         if event == "engage":
             engaged[boss] += 1
             alive[boss] = r["alive"]
+            told[boss] = 0
+        elif event in others:
+            told[boss] = max(told[boss], r["deaths"])
         else:
             ended[boss] += 1
             wiped[boss] += event == "wipe"
             there = alive.pop(boss, PARTY)
+            if told[boss] > r["deaths"]:
+                out.append(f"{boss}'s pull ended with {r['deaths']} deaths, and an event inside it tells of "
+                           f"{told[boss]}")
             if event == "done" and r["alive"] + r["deaths"] < there:
                 out.append(f"{boss} killed with {r['alive']} of {there} alive and {r['deaths']} deaths")
     for r in fights:
@@ -463,16 +470,18 @@ def _loose_ends(lines: list[str], prefix: str, bosses: tuple[str, ...]) -> list[
     return out
 
 
-def ends(bar: Gate, runs: list, prefix: str, bosses: tuple[str, ...]) -> Gate:
+def ends(bar: Gate, runs: list, prefix: str, bosses: tuple[str, ...], others: tuple[str, ...] = ()) -> Gate:
     """The bar on wipes and deaths (G5) passes on lines that nobody wrote, so its pass needs each run's lines to agree
     (gate rule H), per boss: the script's wipe lines with the observer's fight lines, the engages with the ends, the
-    members missing at a kill with its deaths, and a group that died to the last member with an end of that pull."""
+    members missing at a kill with its deaths, and a group that died to the last member with an end of that pull.
+    `others`: the events of the script's own beside engage, wipe and done. No pull begins or ends with them, but none in
+    a pull may tell of more deaths than its end does."""
     if bar.verdict != "pass":
         return bar
     loose = []
     for number, p in enumerate(runs, 1):
         try:
-            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix, bosses)]
+            loose += [f"run {number}: {why}" for why in _loose_ends(p.run.lines, prefix, bosses, others)]
         except Malformed as e:
             loose.append(f"run {number}: {e}")
     return Gate(bar.name, "no data", "; ".join([bar.detail, *loose])) if loose else bar
