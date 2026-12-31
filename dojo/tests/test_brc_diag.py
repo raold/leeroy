@@ -19,6 +19,7 @@ from unittest.mock import patch
 from leeroy_dojo.realm import brc_diag, cli, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 
 # Verbatim lines. The first six kinds are #772's modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl at 992f3b1c, the
 # mech line its brc_lines.jsonl, and the chain, romogg, beauty, obsidius and karsh lines its tests/TestBrc.cpp.
@@ -1852,7 +1853,7 @@ class SessionTest(unittest.TestCase):
                 "INSERT INTO `creature` (`guid`, `id1`) VALUES (1, 39665);\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
-                                      server=SimpleNamespace(root_cnf="x"), schemas={})
+                                      run_dir=root / "run", server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
         self.rows = dict(creature="1", spell_dbc="2")  # each table's checksum
         self.shut = None  # dungeon-clear's line for a landing it did not open
@@ -1967,6 +1968,13 @@ class SessionTest(unittest.TestCase):
 
     def verdicts(self, report, name):
         return [t["verdict"] for t in self.boss(report, name)["tries"]]
+
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        self.running = True
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                self.diag()
+        self.assertEqual((self.starts, self.realm.sent), (0, []))
 
     # The order, the commands, and where a run ends
 
