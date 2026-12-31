@@ -1346,14 +1346,28 @@ that of a mob that cannot be fought without him (each judge's `MET`; Beauty's pu
 boss's pull, torn or not, while the entry can still be read. And a run is only ever left out when it can be read in
 full (2026-12-30): one with a line that may have told how far it got, but is glued to other text, lacks its head or a
 field, or holds what never stands there, as a boss nobody knows, is unread (`gates.torn`; each judge's `LINES` names
-these lines and their fields). Real console logs hold such lines. `tests/test_judge_traces.py` takes
-the names and the fields of the lines from the native sources and wants each one sorted, as such a trace or as one that
-tells nothing.
-Diagnostic lines are traces too, though no gate judges their numbers. A crashed run has no line at all (`runs.py`), so
-it leaves every one of these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has
-nothing to read in that run, whatever it did after him, unless another line tells of his death, or of him while no
-encounter line does: then his lines are lost, and the run is unread. Rule D: G10 judges the members alive at every paid
-kill.
+these lines and their fields). Real console logs hold such lines. `tests/test_judge_traces.py` takes the names and the
+fields of the lines from the native sources and wants each one sorted, as such a trace or as one that tells nothing.
+Diagnostic lines are traces too, though no gate judges their numbers. dungeon-clear's own record is one as well, for
+Blackrock Caverns, Throne of the Tides and the Vortex Pinnacle: the mobs that it names as the opponent of a wipe or a
+death, as a pull or as a kill. In the first two a kill that only the record names leaves the bars over his kills `no
+data`. A run that ended before the first boss has no encounter line. In Blackrock Caverns and the Throne every bar on a
+fight leaves it out, the first boss's own too (G4, G6, G7: the owner's decision of 2026-12-30), and those over the
+whole run (G5, and the bars that want no encounter line) read it as it is, if the record and the log both say that it
+ended there (the PM's conditions of 2026-12-25; `gates.leave_out_early`): the record is whole, no success and names no
+boss, it holds every pull and a timeline whose each row has a state that dungeon-clear writes (`gates.STATES`),
+and the log has its opening lines and a whole mech line, with no count and no line of a fight. The trash's flat
+amounts and deaths before him don't count as such. Every line of it can be read in full, and it still counts as a
+non-clear in G2. At most one of set A's ten is read so, and only if the lines of the other nine show the first boss and
+the end of each of his pulls; else such a run is unread. The Stonecore's C2 (one intro before the other) leaves out one
+run that ended before Slabhide's, the second boss's, on the same two proofs (`stonecore.py`, `before_slabhide`).
+`tests/test_dc_record.py` has all these cases. A crashed run has no line at all (`runs.py`), so it leaves every one of
+these bars `no data`. Where the mask says that a boss was never killed, a bar over his kills has nothing to read in
+that run, whatever it did after him, unless another line tells of his death, or of him while no encounter line does:
+then his lines are lost, and the run is unread. The Vortex Pinnacle's judge is stricter (2026-12-30): a run without a
+boss's kill is left out of his bars only if it never got to a boss behind him and dungeon-clear's record says so too,
+for the first boss as for the others. The record can be read in full, is no success, names no kill of him or of one
+behind him, and names none of them whose pull no line shows. Rule D: G10 judges the members alive at every paid kill.
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C5 is `no data` unless 9 of set A's 10 fought
   both Corla and Karsh with plans heard from both (`beam_plans`, `karsh_plans`); its bar still reads every run.
@@ -1362,6 +1376,16 @@ kill.
   `beam_return_other_s_max`), never judged. A run without a post turn may be one of the two that leave a zealot
   unbeamed over 15 s. It also prints each run's post turns (`post_turns`: a member's turn at a beam post that reached
   50 Evolution stacks and that it left alive, Corla still fighting), never judged.
+- The count behind a bar that wants a 0 must be shown to count (rule H, registered 2026-12-24), or its pass is `no
+  data`; a fail stays one. `skull_hits` and `zealots_evolved` (G7), `zealot_unbeamed_s_max` (G7's zealots and C4's 15 s)
+  and `stall_samples` (C1) have to be above 0 once in the build: in a line of either set, or in a mech line among the
+  stimuli's. A cleared run needs three seconds of `raz_near_samples` (C1) or it is unread there. So is a leave at 70
+  stacks with a return of 0 s, which rounds up (C4), and `skull_hits=0` beside any line that tells of a hit by the
+  Skullcracker's blow (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
+  `stall_samples` has to have one too, or C1 has no data, as it has none beside a record without that field.
+- G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
+  boss, the engages with the ends, the members missing at a kill with its deaths, and a pull in which the whole group
+  died (`dojo_brc_death`'s `alive=0`) with a fight line of that pull.
 - C7 needs exactly the installed rows' 18 pools in every run.
 - The plan counters (`flicker_max_10s`, `tank_released`, `beam_plans`, `karsh_plans`) read `na` once a second instance
   was open beside the run: playerbots' plan hook names no instance. `na` is `no data`, never 0, and a run with it is
@@ -1437,7 +1461,7 @@ school is locked out: an interrupt locks the cast's school before it cancels the
 only a kick counts, never an evade or her death. `raz_area2` and `wardens_dead_at_engage` (distinct wardens, so a
 respawned warden dying again counts once) are read at Obsidius' first engage; `raz_stall_near` counts the seconds
 dungeon-clear's leader was stalled with Raz within 15 yd (a no-progress stop ends the run uncleared, which C1 does not
-read). Two more say what a 0 there rests on, and the judge has no floor on them yet: `raz_near_samples`, all the
+read). Two more say what a 0 there rests on, which the judge wants shown (C1): `raz_near_samples`, all the
 seconds it stood there and its stall reason was read, stalled or not, and `stall_samples`, the seconds of the whole
 run in which that reading found a stall anywhere, so that it can find one at all. `dark_command_casts` (2026-12-25)
 counts the Dark Commands Corla began in her kill pull, kicked or not, so what `dark_command_interrupts` is out of.
@@ -1928,28 +1952,40 @@ every run: door 1's samples begin with the first invaders, before the first boss
 C3 read the runs that got there (rule E, see Blackrock Caverns' judge): a run that ended before the defense system was
 used or before the fourth sentry died is left out and named, at least nine of set A's ten have to be left, and one that
 tells of that point or of anything behind it (`COURSE` and `TOLD`: the event's progress and next steps, a sentry, a
-door, a later boss, his spells and his victims, a mob's entry, the deaths of four sentries) did get there and is unread.
-A run closed before the corruptions' 120 s reading after door 4 opened got there without a reading and still makes C3
-`no data`. C3 also takes S4's restart line, or its prep's when door 4 stayed shut. A failed prep ends its stimulus run
-with an error; its line fails C3 in the sets all the same, as any failing line of the build does (below, "The dungeon
-gates' sets"). G7's bars over every kill, G12 and C4 need their kills in nine runs too, and C5 needs nine that engaged
-Ghur'sha. A run whose lines a bar needs are unusable is unread the same way (G7 and G12 need the fight lines, which
-carry every kill-pull reading), and a known fail beats `no data`: a count the unread runs could not rescue, a read run
-failing an every-run bar, or one part failing while another has no data fails the bar; the median bars (G4-G6) stay `no
-data`. In every dungeon's judge a pull whose end line is lost, or that was still open as the run closed, may hold one
-more wipe or kill of its boss than the lines tell. So G5 passes neither its deaths nor its wipes when such a run could
-still fail them, and names the count (`with a
-pull whose end is lost`); what the lines do tell still fails it. The counts of casts, the members charmed as Ghur'sha
-ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and `paying_kills` are
-read on their own: one that cannot be read takes a pass away and hides no fail that other lines show, but a run's
-Enslaves are read only up to its first bad Enslave line. A run's `done_mask` must name exactly the bosses with done
-lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his script's
+door, a later boss, his spells and his victims, a mob's entry, the deaths of four sentries; and dungeon-clear's record:
+the mobs that it names, by `MET` too, and, by `STEPS_DONE`, its `bossesKilled`, which is 5 once the defense system is
+used and 9 once the sentries are dead) did get there and is unread. A run closed before the corruptions' 120 s reading
+after door 4 opened got there without a reading and still makes C3 `no data`. C3 also takes S4's restart line, or its
+prep's when door 4 stayed shut. A failed prep ends its stimulus run with an error; its line fails C3 in the sets all
+the same, as any failing line of the build does (below, "The dungeon gates' sets"). G7's bars over every kill, G12 and
+C4 need their kills in nine runs too, and C5 needs nine that engaged Ghur'sha. A run whose lines a bar needs are
+unusable is unread the same way (G7 and G12 need the fight lines, which carry every kill-pull reading), and a known
+fail beats `no data`: a count the unread runs could not rescue, a read run failing an every-run bar, or one part
+failing while another has no data fails the bar; the median bars (G4-G6) stay `no data`. In every dungeon's judge a
+pull whose end line is lost, or that was still open as the run closed, may hold one more wipe or kill of its boss than
+the lines tell. So G5 passes neither its deaths nor its wipes when such a run could still fail them, and names the
+count (`with a pull whose end is lost`); what the lines do tell still fails it. The counts of casts, the members
+charmed as Ghur'sha ended, the Enslave lines and the stimuli's `left_over`, `forced`, `missed`, `member`, `gained5` and
+`paying_kills` are read on their own: one that cannot be read takes a pass away and hides no fail that other lines
+show, but a run's Enslaves are read only up to its first bad Enslave line. A run's `done_mask` must name exactly the
+bosses with done lines, and Ozumat needs a fight line for each engage. Ghur'sha's kill pull needs as many of his
+script's
 `tott_agony_interrupted` lines as the mech line's `agony_interrupts`, or G7 has no reading for the run, and an Enslave
 may run past 20 s by Ghur'sha's update interval when it ended, at most 500 ms (his script ends it at that update).
 A bar that passes on zero hits or heals (Geyser, Dark Fissure, Absorb Magic) needs the cast to have begun: a clean
 kill with none begun is no success and no miss. C5 likewise needs a run that reached Ghur'sha and a member charmed as he
 ended. The 20 s bar needs an Enslave the observer timed in at least one run, and names each run whose lines tell of one
-it never timed: no data, never a pass.
+it never timed: no data, never a pass. The count behind a bar that wants a 0 must also be shown to count (rule H,
+registered 2026-12-24), or its pass is `no data`; a fail stays one. `geyser_hits`, `fissure_streak_s_max` and
+`absorb_heal_pct` (G7) and `stall_samples` (C2) have to be above 0 once in the build: in a line of either set, or in a
+mech line among the stimuli's. A run needs two seconds of `before_ulthok_samples` (C2) and a corruption seen before door
+4 opened (C3), or it is unread there; so is a phase 3 of 0 ms with dealers in it (G12) and a longest Enslave of 0 ms
+beside any Enslave line (G7). Where dungeon-clear's own record says that a run ended in a stall (`stallAtEnd`),
+`stall_samples` has to have one too, or C2 has no data, as it has none beside a record without that field.
+G5 passes only if each run's lines agree (`gates.ends`): the
+script's wipe lines with the observer's fight lines per boss, the engages with the ends, and the members missing at a
+kill with its deaths. So in the four judges that have this check a pull without its end takes G5's pass even where it
+could not decide the bar; the Jade Serpent's doesn't have it yet.
 Every counted Enslave must also be broken by damage, in every run, killed or not: the member at half health and free
 before the 20 s timer. Not counted, but listed by run with the reason: a member taken at half health or less (Ghur'sha
 lets go of it at once), fewer than two living free non-healers at any point, and an Enslave that ended because the
@@ -2046,7 +2082,7 @@ death (opened only if it was seen shut at the sample before), the corruptions re
 after door 4 opened (`corruptions_read` once both are taken), the players charmed at the last second before each of
 Ghur'sha's ends (`charmed_at_end`), and the longest a player stayed charmed after his kill or wipe, read long: from his
 death (a wipe: the second before it was seen) to the first second the player is seen free, or to the run's close if
-never. Three more say what a 0 among these rests on, and the judge has no floor on them yet:
+never. Three more say what a 0 among these rests on, which the judge wants shown (C2, C3):
 `before_ulthok_samples`, the seconds between the defense system's use and Ulthok in which a bot running dungeon-clear
 had its stall reason read (for `stalls_before_ulthok`), `stall_samples`, the seconds of the whole run in which that
 reading found a stall anywhere, so that it can find one at all, and `corruptions_before_max`, the most corruptions
@@ -2070,7 +2106,9 @@ non-healers there were, and how often one of them had the member as its attack t
 members alive), for reading a lost pull; the judge does not read it.
 
 `dojo_tott_trash instance= event= entry= spawn= ms=` says which of the dungeon's own mobs fought the party, and when
-(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No judge reads it. The events:
+(`ms` into the run), so that a short try at a boss shows whether a patrol was in it. No bar counts it, but the judge
+reads it as a trace: a fight with a Tainted Sentry, Ghur'sha or Erunak shows that the run got past the defense system,
+and four sentries' deaths that it got to door 4. The events:
 
 - `join`: the mob starts on a player or a player's pet. One that starts on somebody else joins at the first reading,
   one a second, that finds it fighting the party.
