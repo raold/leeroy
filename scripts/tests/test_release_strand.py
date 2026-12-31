@@ -288,7 +288,7 @@ class PlumbingTest(StrandCase):
                             ("its world did not stop", dict(stopped=False, ok=False)),
                             ("ended after 2 of 7 cases without a word", dict(played=2)),  # Ctrl+C
                             ("nobody can judge sa-normal-2", dict(spoil={"sa-normal-2": "plumbing"}, series=dict(
-                                ok=False, problems=["2 of 4 rounds"]))),
+                                ok=False, problems=["2 of 4 rounds"], rounds=4, yellow=2, chamber=2))),
                             ("nobody can judge its cost", dict(pmon=cost, ok=False))):
             with self.subTest(words=words):
                 run = (FULL, more)

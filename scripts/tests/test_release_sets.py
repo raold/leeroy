@@ -206,7 +206,7 @@ class ReportTest(JudgedCase):
         for folder, name, first in ((STIM, "report.json", '"ok": false, '), (OLDER, "report.json", '"ok": false, '),
                                     (OLDER, "report.json", '"gates": [{"name": "G8", "verdict": "fail"}], '),
                                     (SETS, "guard-void.json", '"void": [{"tries": [{"plan": "tp-1"}]}], '),
-                                    (OLDER, "cleared.json", '"by": "x", '), (STIM, "progress.json", '"ok": false, '),
+                                    (OLDER, "cleared.json", '"by": "x", '), (STIM, "progress.json", '"by": "x", '),
                                     (EARLIER, "guard-void.json", '"void": [], ')):
             with self.subTest(folder=folder, name=name):
                 self.setUp()
@@ -400,10 +400,11 @@ class HeldTest(JudgedCase):
         for more in ({}, dict(hung=True), dict(reason=""), dict(reason="  ")):
             with self.subTest(more=more):
                 self.setUp()
-                self.report["world_ended"] = [dict(end, reason="read the dump"), dict(end, **more)]
-                self.refused("world_ended")
+                self.report["world_ended"] = self.state["world_ended"] = [
+                    dict(end, reason="read the dump"), dict(end, **more)]
+                self.refused("world_ended: no reason")
         self.setUp()
-        self.report["world_ended"] = [dict(end, reason="read the dump", hung=True)]
+        self.report["world_ended"] = self.state["world_ended"] = [dict(end, reason="read the dump", hung=True)]
         self.goes_on()
 
 
@@ -658,8 +659,11 @@ class WorldTest(JudgedCase):
         self.refused("s1: no output of its world", change=change)
 
     def test_sets_without_any_world_refuse(self):
+        def none():
+            for path in self.realm.logs.glob("worldserver-20261220_1[23]*.out"):
+                path.unlink()
         self.state["sessions"] = [dict(name="s1", started_at=began(SETS).timestamp(), booted=False, native_logs={})]
-        self.refused("sessions: none had a world")
+        self.refused("sessions: none had a world", change=none)
 
     def test_logs_that_are_gone_refuse(self):
         for change, words in ((lambda: shutil.rmtree(self.realm.logs), "logs"),
