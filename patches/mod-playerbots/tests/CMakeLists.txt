@@ -431,6 +431,11 @@ extract_method("${tott_triggers}" "template <class Rank>\nUnit* Ranked(" TottSha
 add_executable(tott_shared_target_test TottSharedTarget.cpp)
 target_include_directories(tott_shared_target_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and what its tank waits on.
+extract_method("${tott_triggers}" "bool TottNeptulonTrigger::IsActive()" TottNeptulonTrigger)
+extract_method("${tott_actions}" "bool TottBackToNeptulonAction::Execute(Event /*event*/)" TottBackToNeptulonExecute)
+add_executable(tott_nobody_to_hold_test TottNobodyToHold.cpp)
+target_include_directories(tott_nobody_to_hold_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0095: the pure Strand of the Ancients planner, compiled whole; it may include only standard headers.
 set(sota "${PLAYERBOTS_SOURCE}/src/Ai/Base/Sota")
 foreach(file SotaPlan.h SotaPlan.cpp)
@@ -1149,6 +1154,7 @@ add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)
 add_test(NAME tott_shared_target_test COMMAND tott_shared_target_test)
+add_test(NAME tott_nobody_to_hold_test COMMAND tott_nobody_to_hold_test)
 add_test(NAME sota_plan_test COMMAND sota_plan_test)
 add_test(NAME tjs_rules_test COMMAND tjs_rules_test)
 add_test(NAME tjs_position_multiplier_test COMMAND tjs_position_multiplier_test)

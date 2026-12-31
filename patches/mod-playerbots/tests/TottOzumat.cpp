@@ -4,6 +4,7 @@
 // module; the map and its creatures, the instance script, the clock and the bot are game boundaries.
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <map>
@@ -171,14 +172,17 @@ Player* enslaved = nullptr;
 Player* TottEnslavedMember(Player*) { return enslaved; }
 Creature* nazjar = nullptr;
 Creature* TottEngaged(Player*, uint32 entry) { return entry == NPC_LADY_NAZJAR ? nazjar : nullptr; }
-// The ranked choice among creatures near a point: what it was asked for, whether one for all, and what it gives.
+// The ranked choice among creatures near a point: what it was asked for, by which rank, whether one for all, and what
+// it gives.
 std::vector<uint32> asked;
+std::function<int(Creature*)> askedRank;
 bool askedShared = false;
 Unit* ranked = nullptr;
 template <class Rank>
-Unit* Ranked(Player*, WorldObject*, std::initializer_list<uint32> entries, float, Rank, bool shared = false)
+Unit* Ranked(Player*, WorldObject*, std::initializer_list<uint32> entries, float, Rank rank, bool shared = false)
 {
     asked.assign(entries.begin(), entries.end());
+    askedRank = rank;
     askedShared = shared;
     return ranked;
 }
@@ -301,6 +305,14 @@ int main()
     check(TottForcedTarget(&dps) == &invader &&
               Is(asked, {NPC_OZUMAT_VICIOUS_MINDLASHER, NPC_OZUMAT_FACELESS_SAPPER}) && askedShared,
           "R10: phase 2: the Mindlashers phase 1 left, then the Faceless Sappers, one for all");
+    Creature sapper;
+    sapper.entry = NPC_OZUMAT_FACELESS_SAPPER;
+    sapper.x = -168.227f;
+    sapper.y = 963.314f;
+    sapper.z = 230.0f;
+    check(askedRank(&sapper) == 1, "R10: a sapper on the platform is ranked by its distance from Neptulon");
+    sapper.z = 306.8f;
+    check(askedRank(&sapper) < 0, "R10: where the script lets it fall from, it isn't yet");
     check(!TottForcedTarget(&tank) && !TottForcedTarget(&healer), "I3/R10: not for the tank or the healer");
     check(searches[NPC_OZUMAT] == 3, "m4: he is found");
     for (int tick = 0; tick < 10; ++tick)

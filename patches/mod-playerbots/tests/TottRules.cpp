@@ -250,7 +250,11 @@ int main()
     // R10: phase 2, the Vicious Mindlashers phase 1 left, then the Faceless Sappers. The Blight Beasts never end while
     // a sapper lives, so no order names them.
     check(OzumatRank(OzumatPhase::Two, 44715, 50.0f) == 0, "R10: a Mindlasher first, wherever it is");
-    check(OzumatRank(OzumatPhase::Two, 44752, 50.0f) == 1, "R10: then the sappers");
+    check(OzumatRank(OzumatPhase::Two, 44752, 31.0f) == 1 && OzumatRank(OzumatPhase::Two, 44752, 40.0f) == 1,
+          "R10: then the sappers that landed by Neptulon");
+    // They appear 77 yd above the floor. A bot that ran to one there got the floor under the platform for its spot.
+    check(OzumatRank(OzumatPhase::Two, 44752, 82.0f) < 0 && OzumatRank(OzumatPhase::Two, 44752, 40.1f) < 0,
+          "R10: one that is still falling is not ranked");
     check(OzumatRank(OzumatPhase::Two, 44841, 5.0f) < 0, "R10: a Blight Beast is not ranked");
     // R10: the tank with nobody to hold waits by Neptulon, in phase 2 only.
     check(TankWaitsByNeptulon(OzumatPhase::Two, true, true), "R10: the tank waits while nobody fights the party");
