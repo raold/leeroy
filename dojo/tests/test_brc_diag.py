@@ -1887,7 +1887,7 @@ class SessionTest(unittest.TestCase):
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
-                (sets, "missing_rows", lambda *_: {}), (gear, "worn", self.worn)):
+                (sets, "refuse_unloaded", lambda *_: None), (gear, "worn", self.worn)):
             patch.object(target, name, side_effect=stub).start()
         patch.object(sets, "time", self.clock).start()
         patch.object(brc_diag, "time", self.clock).start()

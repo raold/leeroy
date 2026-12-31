@@ -296,7 +296,8 @@ class SessionTest(unittest.TestCase):
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}),
-                (sets, "pool_counts", lambda _: {c: 3 for c in sets.CLASSES}), (sets, "missing_rows", lambda *_: {})):
+                (sets, "pool_counts", lambda _: {c: 3 for c in sets.CLASSES}),
+                (sets, "refuse_unloaded", lambda *_: None)):
             patch.object(target, name, side_effect=stub).start()
         patch.object(sets, "time", self.clock).start()
         patch.object(patrolrez_run, "time", self.clock).start()

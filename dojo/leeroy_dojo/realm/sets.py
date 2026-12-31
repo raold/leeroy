@@ -1821,6 +1821,17 @@ def _refuse_other_limit(layout) -> None:
                           f"{runs.PAUSE_GRACE_S}; 'realm provision' puts it back")
 
 
+def refuse_unloaded(layout, table: Sets, paths, layers) -> None:
+    """Refuse a dojo world that lacks a row of the table's --sql-out files: any id of theirs, or one of the rows that no
+    id tells (`world_rows`)."""
+    if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
+        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
+                          + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
+        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: " + ", ".join(absent)
+                          + "; sql-load them first")
+
+
 def check(layout, table: Sets) -> Checked:
     """Every check before the first boot, on a stopped realm; the first one that fails refuses the run."""
     if why := refusal(layout, table):
@@ -1836,12 +1847,7 @@ def check(layout, table: Sets) -> Checked:
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     source, rows = basis.read(layout)
-    if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
-        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
-                          + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
-    if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
-        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: " + ", ".join(absent)
-                          + "; sql-load them first")
+    refuse_unloaded(layout, table, paths, layers)
     if table.item_ids:
         _all_there(table, missing_items(layout, table.item_ids))
     return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout), rows)
