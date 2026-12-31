@@ -16,7 +16,7 @@ WORDS = 3  # with a letter in them, of a reason, at least
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
 # How many words of a line name its thing, behind the first.
 NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, restart_run=1, rows_unknown=1, merges=2, strand=2,
-             crash=2, set_run=3)
+             crash=2, set_run=3, rounds_run=1)
 
 
 def again(does, tries: int = 5):
@@ -46,9 +46,10 @@ class Told(NamedTuple):
 
 class Need(NamedTuple):
     """What an approval line may sign. `why`: what it is; `required`: refused without one; `proves`: the line names an
-    evidence file, and this says what the file and its content lack; `tells`: the same for a report whose own words count,
-    the one of that name (`file`) in the folder that the line names; `reasoned`: with a reason behind it, as every line
-    without evidence has one; `reason`: what that has to say."""
+    evidence file, and this says what the file and its content lack; `tells`: the same for a report whose own words
+    count, the one of that name (`file`) in the folder that the line names; `reasoned`: with a reason behind it, as
+    every line without evidence has one; `reason`: what that has to say; `choice`: a word behind the hash by which the
+    PM decides something, always with the reason, and what counts of the report then."""
     why: str
     required: bool = True
     proves: Callable[[Path, bytes], str | None] | None = None
@@ -56,6 +57,7 @@ class Need(NamedTuple):
     file: str = ""
     reasoned: bool = False
     reason: str = "the reason"
+    choice: tuple[str, Callable[[dict], Told]] | None = None
 
     @property
     def rest(self) -> str:
@@ -65,6 +67,8 @@ class Need(NamedTuple):
             evidence = f"<its run folder> <sha256 of its {self.file}>"
         if self.proves is None and self.tells is None:
             return reason
+        if self.choice:
+            evidence += f" [{self.choice[0]} {reason}]"
         return f"{evidence} {reason}" if self.reasoned else evidence
 
 
@@ -168,6 +172,21 @@ def _reasoned(said: list[str]) -> bool:
     return sum(any(c.isalpha() for c in word) for word in said) >= WORDS
 
 
+def folders(files: Files, needs: Needs, path: Path) -> list[tuple[str, Path, str]]:
+    """What each line signs whose report counts by its own words, the folder that it names, and the report's file."""
+    try:
+        lines, _ = _lines(files.read(path))
+    except OSError:
+        return []  # `signed` says so
+    found = []
+    for what, *rest in (line.split() for line in lines[1:] if line.strip() and not line.startswith("#")):
+        names = NAMES.get(what, 0)
+        need = needs.get((what, *rest[:names]))
+        if need and need.tells and len(rest) > names:
+            found.append((what, Path(rest[names]).resolve(), need.file))
+    return found
+
+
 def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tuple[str, ...], str | None, str]:
     """What this line would sign, what it lacks for that, and what the report that it names says."""
     names = NAMES.get(what, 0)
@@ -175,6 +194,8 @@ def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tupl
     if (need := needs.get(key)) is None:
         return key, "anything here that it fits", ""
     said = rest[names:]
+    if need.choice and said[2:3] == [need.choice[0]]:
+        need, said = need._replace(tells=need.choice[1], reasoned=True), said[:2] + said[3:]
     evidenced = need.proves is not None or need.tells is not None
     evidence, reason = (said[:2], said[2:]) if evidenced else ([], said)
     if (not evidenced or need.reasoned) and not _reasoned(reason):

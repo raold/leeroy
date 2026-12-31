@@ -458,6 +458,19 @@ def _earlier_reports(files: Files, kept: Kept) -> list[str]:
     return found
 
 
+def worlds_under(files: Files, folder: Path, report: dict | None, state: dict | None,
+                 realm: Path) -> tuple[list[str], Needs]:
+    """What stands against the worlds of a run that is evidence without being one of the sets, and what those need."""
+    if state is None:
+        return [f"{folder.name}: no state.json, so nobody knows which worlds it had"], {}
+    try:
+        _, against, needs = _sets_worlds(files, folder, _realm(report, realm), _sessions(state), decides=False,
+                                         shown=True)
+    except UNREAD as error:
+        return [f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})"], {}
+    return against, needs
+
+
 def _shown(files: Files, shown: list[Kept], realm: Path, said: dict) -> Found:
     """The runs that showed the judge that a counter counts. They are evidence, so a yes names each of their records and
     what each gave, and how their worlds ended is asked as well (PM, 2026-12-31)."""
@@ -466,13 +479,8 @@ def _shown(files: Files, shown: list[Kept], realm: Path, said: dict) -> Found:
         found.rests.extend(f"shown_by {folder.name}/{name} {files.sha(folder / name)}" for name in records)
         if another:
             continue  # it gives nothing, and the judge says so
-        try:
-            report = next((records[name] for name in OF_SHOWN if name in records), None)
-            _, against, needs = _sets_worlds(files, folder, _realm(report, realm), _sessions(records["state.json"]),
-                                             decides=False, shown=True)
-        except UNREAD as error:
-            found.bad.append(f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})")
-            continue
+        report = next((records[name] for name in OF_SHOWN if name in records), None)
+        against, needs = worlds_under(files, folder, report, records.get("state.json"), realm)
         found.bad.extend(against)
         found.needs.update(needs)
     return found

@@ -13,7 +13,8 @@ from typing import NamedTuple
 
 from .approvals import Files, Need, Needs
 
-UP = re.compile(rb"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
+UP = re.compile(rb"WORLD: World Initialized In (\d+) Minutes (\d+) Seconds")
+BROKE = re.compile(rb"^>> (?:ABORTED|ASSERTION FAILED|FATAL ERROR)", re.M)  # the core's own word for why it ends
 HALTING = re.compile(rb"^Halting process\.\.\.\s*$", re.M)
 CLOSED = re.compile(rb"^All connections on DatabasePool '\w+_auth' closed\.\s*$", re.M)
 STAMP = "%Y%m%d_%H%M%S"
@@ -33,10 +34,18 @@ class World(NamedTuple):
     began: str = ""  # as the output's name says it
     last: float = 0.0  # when its output was last written
     realm: str = ""  # whose
+    load: int = 0  # the seconds until it was up
+    broke: bool = False  # by itself
 
     @property
     def span(self) -> tuple[datetime, datetime]:
         return datetime.strptime(self.began, STAMP), datetime.fromtimestamp(int(self.last))
+
+    @property
+    def stood(self) -> timedelta:
+        """For how long it was up, by the last write of its output."""
+        start, end = self.span
+        return end - start - timedelta(seconds=self.load)
 
     def __str__(self) -> str:
         return f"{self.realm}'s {self.file}, {self.span[0]} to {self.span[1]}"
@@ -44,9 +53,9 @@ class World(NamedTuple):
 
 def _read(files: Files, path: Path, name: str, **more) -> World:
     data = files.read(path)
-    halting = HALTING.search(data)
-    return World(name, files.sha(path), bool(UP.search(data)),
-                 bool(halting and CLOSED.search(data, halting.end())), **more)
+    halting, up = HALTING.search(data), UP.search(data)
+    return World(name, files.sha(path), bool(up), bool(halting and CLOSED.search(data, halting.end())),
+                 load=60 * int(up[1]) + int(up[2]) if up else 0, broke=bool(BROKE.search(data)), **more)
 
 
 def stamp(started_at: float) -> str:

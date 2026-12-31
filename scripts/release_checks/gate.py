@@ -69,16 +69,16 @@ def _raids(machine, _down: bool) -> list[str]:
 
 def _discord(machine, down: bool) -> list[str]:
     with closing(sqlite3.connect(f"{(machine.data / 'mind.db').resolve().as_uri()}?mode=ro", uri=True)) as db:
-        newest = db.execute("SELECT channel, thread, ts FROM discord_message WHERE origin = 'human' "
-                            "ORDER BY ts DESC LIMIT 1").fetchone()
-        if newest is None:
-            return []
-        answered, = db.execute("SELECT COUNT(*) FROM discord_message WHERE channel = ? AND COALESCE(thread, '') = "
-                               "COALESCE(?, '') AND origin = 'mind' AND ts > ?", newest).fetchone()
-    at = newest[2] / 1000 if newest[2] > 1e11 else newest[2]
-    minutes = (machine.now() - at) / 60
-    bad = [f"the owner's newest message came {minutes:.0f} minutes ago"] if minutes < QUIET_MIN else []
-    return bad + ["the owner's newest message has no answer"] * (not answered and not down)
+        newest, = db.execute("SELECT MAX(ts) FROM discord_message WHERE origin = 'human'").fetchone()
+    bad = []
+    if newest is not None:
+        minutes = (machine.now() - (newest / 1000 if newest > 1e11 else newest)) / 60
+        if minutes < QUIET_MIN:
+            bad.append(f"the owner's newest message came {minutes:.0f} minutes ago")
+    if not down and (owed := machine.owed()):
+        bad.append("no answer yet to messages of the owner's: "
+                   + ", ".join(f"{medium} {count}" for medium, count in sorted(owed.items())))
+    return bad
 
 
 def _machine(machine, _down: bool) -> list[str]:

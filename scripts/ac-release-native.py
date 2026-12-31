@@ -44,13 +44,13 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
     report = files.record(run / "report.json")
     mine = sets.check(files, Path(repo), run, report, build, dungeon)
     test = _strand(files, Path(repo), [run.parent, Path(runs)], report, build)
-    after = restart.check(files, run, report, dungeon)
-    more = after.needs | beside.needs(report["source"] if isinstance(report.get("source"), dict) else {})
-    used, wrong = approvals.signed(files, approvals.findings() | mine.needs | test.needs | more, signed, build, digest)
-    if bad := mine.bad + test.bad + after.bad + wrong:
+    after, others = restart.check(files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)
+    needs = approvals.findings() | mine.needs | test.needs | after.needs | others.needs
+    used, wrong = approvals.signed(files, needs, signed, build, digest)
+    if bad := mine.bad + test.bad + after.bad + others.bad + wrong:
         raise Refused(bad)
     files.unchanged()
-    return Yes(used, [*mine.rests, *test.rests, f"approvals {files.sha(signed)}"],
+    return Yes(used, [*mine.rests, *test.rests, *after.rests, *others.rests, f"approvals {files.sha(signed)}"],
                any(beside.JUDGED_REST in why for why in used.values()))
 
 

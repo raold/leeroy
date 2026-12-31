@@ -25,9 +25,11 @@ def loaded():
     # names neither the map nor a script is one of those.
     old = {line for line in before if not on_map.search(line) and not any(script in line for script in rows.scripts)}
     kept = [line for line in errors if line not in old]
+    # Live's settings write no warnings into that log, so what the start itself says of the dungeon counts as well.
+    kept += [line for line in server if on_map.search(line) or any(script in line for script in rows.scripts)]
     boot = gates.Boot(lines=tuple(server), errors=tuple(kept))
     [gate] = [gate for gate in table.judge([], [], {}, (boot,), rows) if gate.name == "G1"]
-    return [gate.verdict, f"{gate.detail} ({len(errors) - len(kept)} older lines left out)"]
+    return [gate.verdict, f"{gate.detail} ({sum(line in old for line in errors)} older lines left out)"]
 print(json.dumps(ask(loaded)))
 '''
 
@@ -39,5 +41,6 @@ def against(repo: Path, commit: str, data: Path, dungeon: str, map_id: int, serv
     if "error" in said:
         return [f"the judge can't read it: {said['error']}"]
     verdict, detail = said["said"]
-    print(f"  the judge's G1 on live: {verdict}: {detail}")
+    print(f"  the judge's G1 on live: {verdict}: {detail}; live writes no warnings, which the judged starts did, so "
+          "only what stands in its two logs was read")
     return [] if verdict == "pass" else [f"G1 {verdict}: {detail}"]

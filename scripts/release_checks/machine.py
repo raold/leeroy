@@ -37,6 +37,31 @@ sys.path.insert(0, sys.argv[1])
 from leeroy_mind.gputrain.__main__ import mind_link
 print(json.dumps(mind_link(Path(sys.argv[2]))("status", {}, timeout=10)["gpu"]["holders"]))
 """
+# What the mind still owes the owner, by medium: every message of the last day that was due by the rule of its own
+# health check and has no answer yet. An answer that came late is one, so all that came since is looked at, from a time
+# when nothing of it can be too early. A line in a game channel ends with the logout, and one in a Discord channel after
+# a while: the mind has given those up itself.
+OWED = """
+import json, sqlite3, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from leeroy_mind import health
+from leeroy_mind.life import config, presence
+from leeroy_mind.talk import owed
+db = sqlite3.connect((Path(sys.argv[2]) / "mind.db").resolve().as_uri() + "?mode=ro", uri=True)
+now, day, soon = float(sys.argv[3]), health.OWNER_WINDOW_S, health.OWNER_ANSWER_S
+human = db.execute("SELECT value FROM meta WHERE key = 'human_guid'").fetchone()
+found, much = {}, config.stored(db)
+if human:
+    due = health._own_time_due(db, int(human[0]), now, much) if much else lambda channel, message, at: at
+    game = presence.game_cap_s(much) + health.OWNER_LATE_MARGIN_S if much else soon
+    for media, since in (("whisper", "discord_dm", "group_dm"), day), (("discord_channel",), owed.CHANNEL_MAX_S):
+        said = owed.count_unanswered(
+            db, int(human[0]), now - since, now + day, window=day + soon, game_window=day + game, whisper_dm=bool(much),
+            dm_due=lambda *post: float("inf") if due(*post) > now else 0.0)
+        found.update({medium: said.unanswered[medium] for medium in media if said.unanswered.get(medium)})
+print(json.dumps(found))
+"""
 # ac-server.sh's own words for each of the three, and behind a server's what else runs under its name.
 SERVERS = dict(auth=r"authserver\.exe +(?:stopped|running \(pid (\d+)\))(?:[; ].*)?",
                world=r"worldserver\.exe +(?:stopped|running \(pid (\d+)\))(?:[; ].*)?",
@@ -193,13 +218,24 @@ class Machine:
                                     "--status", "success", "--limit", "50", "--json", "headSha"))
         return [run["headSha"] for run in said]
 
+    def _of_the_mind(self, asks: str, *more):
+        """What the installed mind's own code says to this."""
+        lines = self._ask("the mind", self.root / "mind" / ".venv" / "Scripts" / "python.exe", "-",
+                          self.root / "mind", self.data, *more, input=asks).splitlines()
+        return json.loads(lines[-1] if lines else "")
+
     def holders(self) -> list[str]:
         """Who holds a lease on the live model, by the running mind's own word."""
-        lines = self._ask("the mind", self.root / "mind" / ".venv" / "Scripts" / "python.exe", "-",
-                          self.root / "mind", self.data, input=HOLDERS).splitlines()
-        found = json.loads(lines[-1] if lines else "")
+        found = self._of_the_mind(HOLDERS)
         if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
             raise ValueError("the mind names no holders")
+        return found
+
+    def owed(self) -> dict[str, int]:
+        """How many messages of the owner's still wait for an answer, by medium."""
+        found = self._of_the_mind(OWED, self.now())
+        if not isinstance(found, dict) or not all(type(count) is int and count > 0 for count in found.values()):
+            raise ValueError("the mind counts no messages")
         return found
 
 

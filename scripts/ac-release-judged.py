@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The native release of a judged dungeon, from the sets' report to the running server.
 
-`check` does what changes nothing: it reads the report and the signed lines, rehearses, and looks at the gate. `go`
-does the whole release and takes itself back if a step fails before the new server runs, or if that server dies.
-`back` takes a release back from the notes in its folder, and `after` looks at the running server once more. Every
-end prints how each step stands, and a bad one also what runs now and the whole command that takes the release back.
+`check` does what changes nothing: it reads the report and the signed lines, rehearses, and tells how the gate is, also
+while sets are played. `go` does the whole release and takes itself back if a step fails before the new server runs, or
+if that server dies. `back` takes a release back from the notes in its folder, and `after` looks at the running server
+once more. Every end prints how each step stands, and a bad one also what runs now and the whole command that takes the
+release back.
 
 It is started from a checkout of main, never from the live one, whose own scripts it uses. The client's patches are in
 place before it starts: it looks at them four times, copies none, and its way back leaves them."""
@@ -199,6 +200,13 @@ class Release:
 
     def gate(self) -> None:
         gate.twice(self.machine, self.wait)
+        self.client_fits()
+
+    def tell_the_gate(self) -> None:
+        """A check changes nothing that a shut gate protects, and the world of sets that are played shuts it."""
+        found = gate.look(self.machine)
+        print(f"the gate is shut now, and `go` would refuse: {'; '.join(found)}" if found else
+              "the gate is open now, and `go` looks at it again")
         self.client_fits()
 
     # the release
@@ -518,10 +526,12 @@ def _run(command: str, release: Release) -> None:
         now = release.machine.servers()
         if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
             raise Refused([f"gate: {why}" for why in found])
+    if command == "check":
+        steps = [*steps[:2], steps[2]._replace(does="look once, and tell", do=release.tell_the_gate)]
     try:
         if command == "back":
             return back(steps, notes)
-        go(steps[:3] if command == "check" else steps, notes)
+        go(steps, notes)
     except Refused:
         release.without_the_mind()
         raise
@@ -532,8 +542,9 @@ def _run(command: str, release: Release) -> None:
 def main(argv: list[str], wait=time.sleep) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, about in (("check", "read, rehearse, look at the gate; changes nothing on live"), ("go", "the release"),
-                        ("back", "take a release back"), ("after", "look at the running server once more")):
+    for name, about in (("check", "read, rehearse, tell how the gate is; changes nothing on live"),
+                        ("go", "the release"), ("back", "take a release back"),
+                        ("after", "look at the running server once more")):
         command = commands.add_parser(name, help=about)
         for argument, kind, what in (("settings", Path, "this machine's settings file"),
                                      ("out", Path, "the release's own folder below the mind's snapshots")):
