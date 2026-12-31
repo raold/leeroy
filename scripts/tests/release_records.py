@@ -192,10 +192,10 @@ BESIDE = {
            ("rest", 16, "like-live", "no pull was lost with too little mana at Corla and Beauty", True),
            ("clash", 17, "clash", "no line of a clash at Corla and Beauty", True))}}
 RESTARTED = """The restart test with bots inside, on the judged build {build}
-R1 passed: five bots inside, shut down between two fights
-R2 passed: the same in the fight with Corla
-R3 passed: the process was killed, {killed}
-R4 passed: stopped without the rows, started with them
+R1 passed: five bots inside, shut down between two fights, {0}
+R2 passed: the same in the fight with Corla, {1}
+R3 passed: the process was killed, {2}
+R4 passed: stopped without the rows, {3}, started with them, {4}
 """
 
 
@@ -318,7 +318,7 @@ class JudgedCase(unittest.TestCase):
         folder.mkdir()
         its = [self.realm.world(at + timedelta(minutes=10 * n + 1), end, up=n not in up) for n, end in enumerate(ends)]
         (folder / "restart.txt").write_text(RESTARTED.format(
-            build=self.source["worldserver_sha256"], killed=its[2].name), encoding="utf-8")
+            *(world.name for world in its), build=self.source["worldserver_sha256"]), encoding="utf-8")
         return folder / "restart.txt"
 
     def passed(self, source):

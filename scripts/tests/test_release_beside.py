@@ -251,6 +251,26 @@ class RestartTest(BesideCase):
                 self.world(45, end, up)
                 self.lacks("restart", "but for the killed one: worldserver-20261220_184500.out")
 
+    def test_it_names_the_output_of_each_of_its_worlds(self):
+        """One that is gone may have been a crash, and nothing else would say so."""
+        gone = "worldserver-20261220_180100.out"
+        for old, new, other in ((f", {gone}", "", gone), (gone, self.KILLED, gone),
+                                (gone, "worldserver-20261220_170100.out", "worldserver-20261220_170100.out"),
+                                (", worldserver-20261220_184100.out", "", "worldserver-20261220_184100.out")):
+            with self.subTest(old=old, new=new):
+                self.evidence(old, new)
+                self.lacks("restart", f"the output of each of its worlds.*{other}")
+        self.evidence("R1", "R1")
+        self.goes_on()
+        self.world(45, ENDED)
+        self.lacks("restart", "the output of each of its worlds.*worldserver-20261220_184500.out")
+        (self.realm.logs / "worldserver-20261220_184500.out").unlink()
+        self.goes_on()
+        (self.realm.logs / gone).unlink()
+        self.lacks("restart", f"the output of each of its worlds.*{gone}")
+        self.evidence(f", {gone}", "")
+        self.lacks("restart", "the output of each of its worlds.*R1")
+
     def test_the_killed_world_had_come_up(self):
         self.realm.world("18:21", CRASHED, up=False)
         self.lacks("restart", "the output of the one world that it killed")
