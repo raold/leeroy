@@ -1275,9 +1275,10 @@ def _stimuli(layout, table: Sets, state: dict) -> dict | None:
     return stim_report(layout, table, state["source"], state.get("rows"))
 
 
-def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
+def _wait_for_stimuli(layout, table: Sets, state: dict, out: Path | None = None) -> str | None:
     """Why no set may start, asked before every boot: a stimulus of this build failed, nobody has cleared one that could
-    not be judged, or the stimuli give no passes here, or no sets that could be released (_no_stimuli)."""
+    not be judged, or the stimuli give no passes here, or no sets that could be released (_no_stimuli). `out` is the
+    run's folder, once it has one."""
     why = []
     if failed := failing(layout, table, state["source"]):
         said = "; ".join(f"{folder}: {gate} ({detail})" for gate, by in failed.items() for folder, detail in by.items())
@@ -1287,17 +1288,21 @@ def _wait_for_stimuli(layout, table: Sets, state: dict) -> str | None:
         said = "; ".join(f"{folder} ({run['why']}): {'; '.join(run['lines'])}" for folder, run in held.items())
         why.append(f"stimuli of this build that nobody could judge: {said}; no {table.label} set starts until a person "
                    f"has read them and cleared each run by its name, in its {CLEARED_FILE}")
-    if not failed and (none := _no_stimuli(layout, table, state)):
+    if not failed and (none := _no_stimuli(layout, table, state, out)):
         why.append(none)
     return "; ".join(why) or None
 
 
-def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
+def _no_stimuli(layout, table: Sets, state: dict, out: Path | None) -> str | None:
     """Why the run's stimuli give it no passes: they are not sound, or not the last ones on these rows and from this
     Python; one that has its report keeps it over a later run that is only unsound. A later commit's Python (basis.py)
     also needs a stimulus run of its own, and the rows that every one of the build had: only the Python may have
     changed. Until these sets have begun, the stimuli's own instances have to be there whole too (_lacks), and their
-    report has to say `ok`, as the release check asks (_not_ok)."""
+    report has to say `ok`, as the release check asks (_not_ok). One that asks for the stimuli again says what that
+    costs (_their_cost)."""
+    def cost():
+        return _their_cost(layout, table, state, out)
+
     source, rows = state["source"], state.get("rows")
     later = source["judge"] != source["revisions"]["source"]
     for run in reversed(_stim_runs(layout, table, source)) if later else ():
@@ -1314,9 +1319,10 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
     except StimAhead as error:
         return f"{error}: check the clock; no {table.label} set starts before that"
     except (StimHeld, VoidsUnread) as error:
-        return f"{error}; the {table.label} sets start once the stimuli have run again"
+        return f"{error}; the {table.label} sets start once the stimuli have run again{cost()}"
     if later and found is None:
-        return f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
+        return (f"the stimuli have not run from commit {source['judge'][:8]}; all of them run again before its sets"
+                f"{cost()}")
     if not found or state.get("runs") or state.get("voids"):  # none, or these sets have begun (gate rule F)
         return None
     report, why = last[0]["report"], []
@@ -1329,7 +1335,7 @@ def _no_stimuli(layout, table: Sets, state: dict) -> str | None:
     if not why:
         return None
     return (f"the last stimulus run {found['stimuli_report']}{' and'.join(why)}; all stimuli run again before the "
-            f"{table.label} sets start")
+            f"{table.label} sets start{cost()}")
 
 
 def _lacks(table: Sets, found: dict) -> str:
@@ -1363,6 +1369,29 @@ def _not_ok(report: dict) -> str:
         return "; ".join(reasons()) or f"its report says ok: {report.get('ok')}"
     except (KeyError, TypeError, AttributeError) as error:
         return f"its report can't be read ({type(error).__name__})"
+
+
+def _their_cost(layout, table: Sets, state: dict, out: Path | None) -> str:
+    """What running the stimuli again costs, for a refusal that asks for it: the release check goes by the folders'
+    times and takes no sets that a stimulus run of their source commit came after (gate rule F). So this names the other
+    sets with a counted run, but no --seeds run, which releases nothing, and none that a stimulus run came after
+    already. A run that has its own folder (`out`) is told that it can't be released after them either."""
+    def counted(its):
+        return dict(its=its["source"]["revisions"]["source"] == state["source"]["revisions"]["source"]
+                    and its.get("partial") is None and bool(its["runs"]))
+
+    last = max((run["folder"][:15] for run in _stim_runs(layout, table, state["source"])), default="")
+    names = [folder.name for folder in sorted((Path(layout.data) / "runs").glob(f"*-{table.key}-sets-*"))
+             if (out is None or folder.name != out.name) and folder.name[:15] >= last
+             and _said(folder, "state.json", counted).get("its")]
+    said = ""
+    if names:
+        said = ("; a stimulus run takes counted sets of the same commit their ground, and the release check refuses "
+                f"them then: {', '.join(names)} (gate rule F)")
+    if out and state.get("partial") is None:
+        said += ("; the release check takes no sets that were started before their stimuli, so new sets have to be "
+                 "started after them (gate rule F)")
+    return said
 
 
 def _said(folder: Path, file: str, take, encoding="utf-8") -> dict | None:
@@ -2202,7 +2231,8 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 break
             (spec, seed), plan, attempt = at, None, True
             # A resume has kept the last session's logs by now, before the new stimulus run overwrites them.
-            if sessions.live is None and (stopped := _wait_for_stimuli(layout, table, state) or sessions.boot()):
+            if sessions.live is None and (stopped := _wait_for_stimuli(layout, table, state, out)
+                                           or sessions.boot()):
                 report["paused"] = stopped
                 break
             entry: dict = {}
