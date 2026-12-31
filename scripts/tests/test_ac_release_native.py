@@ -182,6 +182,40 @@ class ReportTest(ReportCase):
                 del self.report[name]
                 self.refused(rf"\b{name}\b")
 
+    def test_a_damaged_report_refuses_and_stops_nothing(self):
+        damaged = [dict(merges=[{}]), dict(merges=["x"]), dict(merges=[dict(MERGE, commit=None)]), dict(gates=["x"]),
+                   dict(voids=["x"]), dict(rows_unknown=[{}]), dict(rows_unknown="x"), dict(source="x"),
+                   dict(source=dict(self.source, revisions="x")), dict(world_ended="x"), dict(world_ended=["x"]),
+                   dict(stimuli_report=["x"]), dict(kind=None)]
+        for more in damaged:
+            with self.subTest(**more):
+                self.setUp()
+                self.report.update(more)
+                self.approvals = ["merges none None it only adds a line nobody judges"]
+                self.stops_nothing()
+        for text in ("{", "[]", "null", ""):
+            with self.subTest(text=text):
+                self.setUp()
+                self.stops_nothing(text)
+
+    def stops_nothing(self, text=None):
+        """Refused by the command, with a reason in words."""
+        try:
+            self.check()
+        except Exception:  # noqa: BLE001, S110 - only its files are wanted here
+            pass
+        report = self.runs / SETS / "report.json"
+        if text is not None:
+            report.write_text(text, encoding="utf-8")
+        argv = ["report", "--repo", str(self.repo), "--run", str(report.parent), "--sha", sha(report), "--strand",
+                str(self.strand), "--build", self.build, "--approvals", str(self.data / "approvals.txt")]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                self.assertEqual(release.main(argv), 1)
+            except Exception as error:  # noqa: BLE001 - a stack trace is no reason
+                self.fail(f"the command stopped: {error!r}")
+        self.assertRegex(out.getvalue(), "^REFUSED: ")
+
     def test_every_reason_is_named_at_once(self):
         self.report.update(ok=False, paused="x")
         self.assertGreaterEqual(len(self.refused("ok")), 2)
@@ -692,6 +726,14 @@ class CommandTest(ReportCase):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(release.main(self.argv()), 1)
         self.assertRegex(out.getvalue() + err.getvalue(), r"REFUSED.*\bok\b")
+
+    def test_without_the_approvals_file_it_refuses(self):
+        self.check()
+        argv = self.argv()
+        (self.data / "approvals.txt").unlink()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release.main(argv), 1)
+        self.assertRegex(out.getvalue(), "REFUSED: .*approvals.txt")
 
     def test_it_writes_nothing_into_the_run_s_folders(self):
         def held():
