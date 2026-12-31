@@ -359,6 +359,7 @@ extract_method("${movement}" "bool MovementAction::MoveAway(" NoFloorDoorMoveAwa
 extract_method("${movement}" "bool FleeAction::Execute(" NoFloorDoorFlee)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "bool FollowAction::GoToPlace("
     NoFloorDoorFollow)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "void KeepOffHazards(" NoFloorDoorHazards)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Raid/SSC/SSCActions.cpp"
     "bool FathomLordKarathressDropToGroundAfterCycloneAction::Execute(" NoFloorDoorCyclone)
 extract_method("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "bool Engine::DoNextAction(" NoFloorDoorTurn)
