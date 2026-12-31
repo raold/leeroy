@@ -15,6 +15,7 @@ from .approvals import Refused
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
+REVISIONS = {"source", "core", "playerbots", "dungeonclear"}  # the commits that a build is made of
 # Before any of the judge's code: argv is its dojo/ and what a question adds.
 ONLY_READS = r'''
 import os, sys

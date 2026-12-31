@@ -15,8 +15,7 @@ from typing import NamedTuple
 
 from . import judge, worlds
 from .approvals import Files, Found, Need, Needs, Refused, Twice
-from .judge import COMMIT, HASH, git
-from .strand import REVISIONS
+from .judge import COMMIT, HASH, REVISIONS, git
 
 MAIN = "refs/remotes/origin/main"
 GOOD_GATES = ("pass", "report")
