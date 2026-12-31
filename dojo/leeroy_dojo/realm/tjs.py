@@ -1269,7 +1269,7 @@ def _figment_count(stim: dict[str, Gate]):
 def _liu_guard(p: _Parsed):
     """C5's Liu reading (A10) and why it has none: True or False; None for a Liu kill whose lethal hit the observer
     never saw and that has no known fail (A21 Q17, A22 N2: only the lethal hit's time is unread, so a guard's kill or a
-    late DONE still fails) or a run closed too soon; "out" for a run with no lethal hit."""
+    late DONE still fails) or a run closed too soon; "out" for a run with no lethal hit or with his kill left out."""
     lethal, breath = _m(p, "lethal_to_breath_ms"), _m(p, "breath_to_done_ms")
     if "liu" in p.done:
         retried = {r for e, r in p.kill_pull("liu").events if e == "breath_retry"} & set(GUARD_KILLS)
@@ -1278,6 +1278,8 @@ def _liu_guard(p: _Parsed):
                 return False, ""
             return None, f"run {p.number}: no lethal hit seen, no reading"
         return not retried and lethal <= BREATH_MS and breath <= BREATH_DONE_MS, ""
+    if "liu" in g.late(p):
+        return "out", ""
     last = p.pulls.get("liu", [])[-1:]
     if last and any(e == "beaten" for e, _ in last[0].events):
         if lethal is None or breath is None:  # the script's pull, none on the observer's line
@@ -1293,7 +1295,7 @@ def _mari_open(p: _Parsed):
     when Bubble Burst came late or she stayed bubbled past her window, each read long to the pull's close; "gone" and
     why when bubble_gone_seen shows 106062 went inside it (not stuck, adding nothing to the kill-pull clauses); else
     None and why; "out" for any other run."""
-    if "mari" in p.done or not p.pulls.get("mari"):
+    if "mari" in p.done or "mari" in g.late(p) or not p.pulls.get("mari"):
         return "out", ""
     if any(_m(p, name) is None for name in LAST_PULL["mari"]):  # the script's pull, none on the observer's line
         return None, f"run {p.number}: the observer saw no Mari pull, no reading"
