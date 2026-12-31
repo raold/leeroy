@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -109,6 +110,16 @@ TjsRules::Point EndOf(Position const& to)
 // The bot, where it stands.
 Player me;
 
+// Patch 0123: whether a step ends on a floor below the bot's, how often that was asked, and the tries that ended with a
+// refused spot and no step at all.
+struct StepAway
+{
+    bool refused = false;
+};
+std::function<bool(float, float)> lowerFloor = [](float, float) { return false; };
+int floorsAsked = 0;
+int stays = 0;
+
 class TjsLeaveHazardAction
 {
 public:
@@ -130,6 +141,19 @@ private:
     {
         walked.push_back({to.x, to.y, to.z});
         return true;
+    }
+    bool KeepsTheFloor(float x, float y, float /*z*/, StepAway& step)
+    {
+        ++floorsAsked;
+        if (!lowerFloor(x, y))
+            return true;
+        step.refused = true;
+        return false;
+    }
+    bool NoStepLeft(StepAway const& step)
+    {
+        stays += step.refused ? 1 : 0;
+        return false;
     }
 };
 
@@ -177,6 +201,23 @@ int main()
         TjsLeaveHazardAction other;
         other.Execute(Event());
         check(logged.size() == 2, "each bot logs a hazard once");
+    }
+
+    // Patch 0123: a spot on a lower floor is no step, neither as the first clear one nor as the least bad.
+    {
+        ends = {{12.0f, 0.0f, 0.0f}, {0.0f, 12.0f, 0.0f}};
+        lowerFloor = [](float x, float) { return x > 1.0f; };
+        TjsLeaveHazardAction action;
+        check(action.Execute(Event()) && action.walked.size() == 1 && same(action.walked[0], ends[1]) && stays == 0,
+              "the clear spot on its own floor is taken");
+        ends = {{8.0f, 0.0f, 0.0f}, {0.0f, 9.0f, 0.0f}};
+        lowerFloor = [](float, float y) { return y > 1.0f; };
+        check(action.Execute(Event()) && action.walked.size() == 2 && same(action.walked[1], ends[0]) && stays == 0,
+              "the least bad of those on its own floor is taken");
+        lowerFloor = [](float, float) { return true; };
+        check(!action.Execute(Event()) && action.walked.size() == 2 && stays == 1,
+              "with nothing on its own floor it stays, and that is said");
+        lowerFloor = [](float, float) { return false; };
     }
 
     // A least-bad end deeper in than where the bot stands is no step.

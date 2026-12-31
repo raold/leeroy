@@ -684,6 +684,10 @@ namespace
 #include "BrcSkullcrackerRunAgain.inc"
 #include "BrcSkullcrackerRunOrdered.inc"
 
+struct StepAway
+{
+    bool refused = false;
+};
 class MovementAction
 {
 public:
@@ -736,6 +740,8 @@ public:
     // Straight out on the bot's side, an ordinary combat move as MoveToSpot's.
     bool StepOutOf(Position const& center, float radius)
     {
+        if (lowerFloor)
+            return false;
         if (!Order(center.x + (bot->x < center.x ? -radius : radius), bot->y, bot->z,
                    MovementPriority::MOVEMENT_COMBAT))
             return false;
@@ -744,16 +750,23 @@ public:
     }
     bool MoveAway(Unit* /*target*/, float distance)
     {
-        if (IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
+        if (lowerFloor || IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT))
             return false;
         aways.push_back(distance);
         return true;
+    }
+    bool NoStepLeft(StepAway const& away)
+    {
+        stays += away.refused ? 1 : 0;
+        return false;
     }
 
     Player* bot;
     std::vector<Move> moves;
     std::vector<float> steps;
     std::vector<float> aways;
+    bool lowerFloor = false;  // every step away ends on a floor below the bot's
+    int stays = 0;            // the tries that ended with such a spot and no step
 };
 #include "BrcSkullcrackerRunExecute.inc"
 
@@ -1186,6 +1199,15 @@ int main()
         expect(LastLog() == "playerbots: brc_escape_again instance=7 bot=22 cast=" + cast +
                                 " order=2 yd=11.00 moving=0 casting=0",
                "logged the same way");
+    }
+    {
+        // Patch 0123: every step out leads down to a lower floor. It stays, and the end of the try says so.
+        PlayerbotAI edgeAI;
+        Player edge = Bot(instance, edgeAI, 97, 110.0f);
+        BrcSkullcrackerRunAction run(&edge);
+        run.lowerFloor = true;
+        expect(!run.Execute(Event()) && run.moves.empty() && run.steps.empty() && run.aways.empty() && run.stays == 1,
+               "nobody jumps out of the blast");
     }
     {
         // Only a spot across him is free: the way there leads past him, and is a way all the same.

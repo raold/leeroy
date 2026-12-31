@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
@@ -499,12 +500,34 @@ protected:
     PlayerbotAI* botAI;
     Player* bot;
 };
+// Patch 0123: whether a step ends on a floor below the bot's, how often that was asked, and the tries that ended with a
+// refused spot and no step at all.
+struct StepAway
+{
+    bool refused = false;
+};
+std::function<bool(float, float)> lowerFloor = [](float, float) { return false; };
+int floorsAsked = 0;
+int stays = 0;
 class MovementAction : public Action
 {
 public:
     using Action::Action;
 
 protected:
+    bool KeepsTheFloor(float x, float y, float /*z*/, StepAway& step)
+    {
+        ++floorsAsked;
+        if (!lowerFloor(x, y))
+            return true;
+        step.refused = true;
+        return false;
+    }
+    bool NoStepLeft(StepAway const& step)
+    {
+        stays += step.refused ? 1 : 0;
+        return false;
+    }
     bool MoveTo(uint32 /*mapId*/, float x, float y, float z, bool /*idle*/ = false, bool /*react*/ = false,
                 bool /*normalOnly*/ = false, bool /*exactWaypoint*/ = false,
                 MovementPriority /*priority*/ = MovementPriority::MOVEMENT_NORMAL)
@@ -1250,6 +1273,31 @@ int main()
     hazards = Fresh(&bot);
     check(VortexPinnacleRules::ClearOf(hazards, movedTo) && movedTo.x < 6.0f,
           "and ends clear, not short of the wall inside the gale");
+
+    // Patch 0123: out of the same gale without a wall, and with a lower floor beside the bot's own.
+    wallX = 1.0e9f;
+    auto const step = [&](std::function<bool(float, float)> lower)
+    {
+        lowerFloor = lower;
+        now += 1000;
+        moves = 0;
+        floorsAsked = 0;
+        stays = 0;
+        return leave.Execute(Event());
+    };
+    check(step([](float, float) { return false; }) && moves == 1 && floorsAsked == 1, "0123: on one floor, one spot");
+    VortexPinnacleRules::Point const first = movedTo;
+    check(step([=](float x, float y) { return std::hypot(x - first.x, y - first.y) < 1.0f; }) && moves == 1 &&
+              !SamePoint(movedTo, first) && VortexPinnacleRules::ClearOf(Fresh(&bot), movedTo) && stays == 0,
+          "0123: a spot on a lower floor is passed over for the next one");
+    check(step([](float, float) { return floorsAsked <= 10; }) && moves == 1 && floorsAsked == 11,
+          "0123: ten such spots use up none of the eight wall checks");
+    check(step([](float x, float y) { return std::hypot(x, y) > 5.2f; }) && moves == 1 &&
+              same(std::hypot(movedTo.x, movedTo.y), 5.0f) && stays == 0,
+          "0123: with every clear spot down there, the least bad one on its own floor");
+    check(!step([](float, float) { return true; }) && moves == 0 && stays == 1,
+          "0123: with nothing on its own floor it stays, and that is said");
+    lowerFloor = [](float, float) { return false; };
 
     Clear();
     if (failures)

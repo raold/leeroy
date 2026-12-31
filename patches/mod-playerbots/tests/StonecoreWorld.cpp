@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
@@ -454,12 +455,34 @@ struct Event
 };
 int moves = 0;
 StonecoreRules::Point movedTo{};
+// Patch 0123: whether a step ends on a floor below the bot's, how often that was asked, and the tries that ended with a
+// refused spot and no step at all.
+struct StepAway
+{
+    bool refused = false;
+};
+std::function<bool(float, float)> lowerFloor = [](float, float) { return false; };
+int floorsAsked = 0;
+int stays = 0;
 class MovementAction
 {
 public:
     explicit MovementAction(PlayerbotAI* ai) : botAI(ai), bot(ai->GetBot()) {}
 
 protected:
+    bool KeepsTheFloor(float x, float y, float /*z*/, StepAway& step)
+    {
+        ++floorsAsked;
+        if (!lowerFloor(x, y))
+            return true;
+        step.refused = true;
+        return false;
+    }
+    bool NoStepLeft(StepAway const& step)
+    {
+        stays += step.refused ? 1 : 0;
+        return false;
+    }
     bool MoveTo(uint32 /*mapId*/, float x, float y, float z, bool /*idle*/ = false, bool /*react*/ = false,
                 bool /*normalOnly*/ = false, bool /*exactWaypoint*/ = false,
                 MovementPriority /*priority*/ = MovementPriority::MOVEMENT_NORMAL)
@@ -906,6 +929,34 @@ int main()
     logged = 0;
     leave.Execute(Event());
     check(walkChecks <= 1 && logged <= 1, "M10: hemmed in, at most one wall check, for the least bad spot");
+    // Patch 0123: out of one fissure, with a lower floor beside the bot's own.
+    Clear();
+    Creature* edge = Spawn(NPC_SLABHIDE, 500.0f, 500.0f, 0.0f);
+    instance.data[DATA_SC_SLABHIDE] = edge->GetGUID();
+    running.insert(DATA_SC_SLABHIDE);
+    Spawn(NPC_SLABHIDE_LAVA_FISSURE, -0.5f, 0.0f, 0.0f);
+    auto const step = [&](std::function<bool(float, float)> lower)
+    {
+        lowerFloor = lower;
+        now += 1000;
+        moves = 0;
+        floorsAsked = 0;
+        stays = 0;
+        return leave.Execute(Event());
+    };
+    check(step([](float, float) { return false; }) && moves == 1 && same(movedTo.x, 7.0f) && same(movedTo.y, 0.0f),
+          "0123: on one floor, the first spot out of the fissure");
+    check(step([](float x, float y) { return x > 6.0f && std::fabs(y) < 1.0f; }) && moves == 1 &&
+              !same(movedTo.y, 0.0f) && StonecoreRules::ClearOf(Fresh(&bot), movedTo) && stays == 0,
+          "0123: a spot on a lower floor is passed over for the next one");
+    check(step([](float, float) { return floorsAsked <= 10; }) && moves == 1 && floorsAsked == 11,
+          "0123: ten such spots use up none of the eight wall checks");
+    check(step([](float x, float y) { return std::hypot(x + 0.5f, y) > 5.0f; }) && moves == 1 &&
+              same(movedTo.x, 4.0f) && same(movedTo.y, 0.0f) && stays == 0,
+          "0123: with every clear spot down there, the least bad one on its own floor");
+    check(!step([](float, float) { return true; }) && moves == 0 && stays == 1,
+          "0123: with nothing on its own floor it stays, and that is said");
+    lowerFloor = [](float, float) { return false; };
     bot.tank = false;
     Clear();
 

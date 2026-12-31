@@ -550,7 +550,7 @@ void AStepBackDoesNotGoThroughTheFloor()
     check(flee.Execute(Event()), "there is floor to the side");
     check(steps.size() == 1 && steps[0].z == FLOOR, "the step goes there, on the floor");
     check(steps[0].backwards && steps[0].x < 0.0f, "backwards, and away from the enemy");
-    check(said.size() == 1 && said[0] == "drop", "the refused angle is said, with its door");
+    check(said.empty(), "the refused angle is not said, since the bot got away");
 
     // Move() asks for the lowered height itself, so the search finds just what it was asked for.
     Scene t;
@@ -581,7 +581,7 @@ void AllAnglesRefusedCostNoTurn()
     for (int tick = 1; tick <= 5; ++tick)
         check(engine.DoNextAction(nullptr, 0, false) && heal.cast == tick, "the heal comes in the same turn");
     check(steps.empty() && lastMovement.set == 0, "the bot stays, and no move is on record that others would wait for");
-    check(said.size() == 1, "said once");
+    check(said.size() == 1 && said[0] == "step", "said once, as a step that wasn't there");
 }
 
 void AnExactWaypointPassesTheSameDoor()
