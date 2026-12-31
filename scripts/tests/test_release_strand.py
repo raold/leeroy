@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -67,6 +68,7 @@ class StrandCase(unittest.TestCase):
                 realm.strand(hour, flags, **more)
         change(realm)
         path, files = self.root / "approvals.txt", approvals.Files()
+        self.files = files
         try:
             found = checks.check(files, [realm.runs], SOURCE, realm.logs, self.finished)
         except Exception as error:  # noqa: BLE001 - a report that stops the check has no reason for the reader
@@ -76,8 +78,8 @@ class StrandCase(unittest.TestCase):
         self.rests, self.needs = "\n".join(found.rests), found.needs
         return found.bad + bad
 
-    def finished(self, folder):
-        return records.part("judge").run(records.ROOT / "dojo", records.part("strand").FINISHED, folder)
+    def finished(self, *asked):
+        return records.part("judge").run(records.ROOT / "dojo", records.part("strand").FINISHED, *asked)
 
     def goes_on(self, *runs, **kw):
         self.assertEqual(self.strand(*runs, **kw), [])
@@ -315,17 +317,33 @@ class PlumbingTest(StrandCase):
         self.refused("approvals: twice", *runs, signed=[plumbing(3)] * 2)
         self.refused("approvals", *WHOLE, signed=[plumbing(3)])
 
-    def test_a_boot_that_was_refused_had_no_world(self):
-        """The owner came online, say. Then any evidence will do, but it says something."""
+    def test_a_run_that_ended_before_its_first_world_takes_any_evidence(self):
+        """The owner came online, say. But the evidence says something, and so does its line."""
         before = dict(played=0, worlds=[], ok=False)
-        for error, on in ((OFFLINE, True), ("fg_game: busy at the 14400 s cap", True),
-                          ("preflight did not pass: ports", True), (ERROR, False), ("a fg_game: busy", False)):
+        for error in (OFFLINE, "fg_game: busy at the 14400 s cap", "preflight did not pass: ports",
+                      "ra port 18443 is already in use", "the dojo MySQL instance is not running; run realm db-start",
+                      "the SotA checkpoint has no receipt for its 30 fixtures; archive it and prepare again"):
             with self.subTest(error=error):
                 run = (FULL, dict(before, error=error))
-                self.assertTrue(self.strand(*WHOLE, run))
-                self.assertEqual(self.strand(*WHOLE, run, signed=[plumbing(4, note())]) == [], on)
+                self.refused("no signed line for 20261220_040000.*no world of it left an output", *WHOLE, run)
+                self.goes_on(*WHOLE, run, signed=[plumbing(4, note())])
         for text in ("", " \n\n"):
             self.refused("approvals", *WHOLE, (FULL, dict(before, error=OFFLINE)), signed=[plumbing(4, note(text))])
+
+    def test_words_that_only_a_run_with_a_world_leaves_refuse_without_its_output(self):
+        """It is the one that would show a crash (PM, 2026-12-31)."""
+        for more in (*(dict(error=error) for error in (
+                ERROR, "no 'AC>' from RA within 30 s", "RA authentication failed", "RA backlog: timed out",
+                "worldserver did not open RA within 900 s", "worldserver exited during start; see x and y",
+                "worldserver pid 4242 still running 180 s after shutdown", "SotA admission refused: busy",
+                "SotA fixture preparation refused: busy", "SotA fixture preparation failed: x",
+                "SotA fixture preparation timed out", "SotA run token changed", "SotA sa-normal-1 deadline exceeded",
+                "native SotA observation missing or ambiguous", "unsupported SotA observation")),
+                dict(error=OFFLINE, shutdown_error="worldserver pid 7 of x runs but RA is closed; stop it by hand"),
+                dict(error=OFFLINE, stopped=False)):
+            with self.subTest(more=more):
+                run = (FULL, dict(dict(played=0, worlds=[], ok=False), **more))
+                self.refused("20261220_040000-sota-0+4: .*output", *WHOLE, run, signed=[plumbing(4, note())])
 
     def test_where_the_realm_has_no_logs_nobody_knows_that_no_world_ran(self):
         run = (FULL, dict(played=0, worlds=[], ok=False, error=OFFLINE,
@@ -340,12 +358,14 @@ class PlumbingTest(StrandCase):
                 self.refused("approvals", *WHOLE, run, signed=[plumbing(4, note())])
                 self.goes_on(*WHOLE, run, signed=[plumbing(4)])
 
-    def test_the_words_of_a_refused_boot_and_of_a_failed_start_are_the_runner_s(self):
-        checks, realm = records.part("strand"), records.ROOT / "dojo" / "leeroy_dojo" / "realm"
-        text = "".join((realm / name).read_text(encoding="utf-8") for name in ("sota.py", "world.py", "fggame.py"))
-        self.assertEqual(len(checks.NO_BOOT), 3)
-        for said in (*checks.NO_BOOT, checks.NO_START):
-            self.assertRegex(text, rf'f?"{said}')
+    def test_the_words_of_a_run_with_a_world_are_the_runner_s(self):
+        realm = records.ROOT / "dojo" / "leeroy_dojo" / "realm"
+        text = "".join((realm / name).read_text(encoding="utf-8") for name in ("sota.py", "world.py", "ra.py"))
+        self.assertIn(f'"{records.part("strand").NO_START}', text)
+        for said in (ERROR, " from RA within ", "RA authentication failed", "RA backlog", "did not open RA within",
+                     " s after shutdown", "SotA admission refused", "SotA fixture preparation",
+                     "SotA run token changed", "SotA {name} deadline exceeded", "SotA observation", "but RA is closed"):
+            self.assertIn(said, text)
 
 
 class CrashTest(StrandCase):
@@ -456,8 +476,6 @@ class CrashTest(StrandCase):
                 self.goes_on(broke(worlds=[ENDED] * worlds), *WHOLE, signed=[plumbing(0)])
                 [need] = self.needs.values()
                 self.assertEqual("left no output" in need.why, said, need.why)
-        self.goes_on(broke(error=OFFLINE, worlds=[ENDED] * 2), *WHOLE, signed=[plumbing(0)])
-        self.assertNotIn("left no output", str(self.needs))
 
     def test_a_world_that_never_came_up_is_signed_like_a_crash(self):
         """In order or not (PM, 2026-12-31)."""
@@ -477,6 +495,8 @@ class CrashTest(StrandCase):
         """T4."""
         self.refused(r"crash: no signed line for worldserver-20261220_010000.out \w{64} \(a world of 20261220_010000",
                      broke(), *WHOLE, signed=[plumbing(0)], change=lambda realm: realm.world("01:00", CRASHED))
+        self.refused("20261220_020000-sota-0+2: 6 outputs of its worlds.*fewer than its 7 cases", PROBE, SMALL,
+                     (FULL, dict(worlds=[ENDED] * 6)), FULL, change=lambda realm: realm.world("03:00"))
 
     def test_a_later_run_s_worlds_are_none_of_this_one_s(self):
         """Of any kind: the next folder ends a run's window."""
@@ -524,20 +544,23 @@ class KilledTest(StrandCase):
         self.refused("20261220_040000-sota-0+4.* lost: series: the yellow gate fell in 0 of 4", *WHOLE,
                      self.killed(seen=gates(0)), signed=[self.line(4)])
 
-    def test_what_can_t_be_read_of_it_is_said(self):
-        def cut(realm):
-            (folder(realm, 4) / "sa-normal-2.jsonl").write_text('{"state": "do', encoding="utf-8")
-        self.refused("no signed line for 20261220_040000.*finished sa-normal-1; sa-normal-2 can't be read", *WHOLE,
-                     self.killed(), change=cut)
-        self.goes_on(*WHOLE, self.killed(), change=cut, signed=[self.line(4)])
-
+    def test_what_it_had_begun_is_said_and_what_nobody_can_judge_refuses(self):
         def running(realm):
             path = folder(realm, 4) / "sa-normal-2.jsonl"
             path.write_text(path.read_text(encoding="utf-8").split("\n")[0] + "\n", encoding="utf-8")
         self.refused("no signed line for 20261220_040000.*finished sa-normal-1; sa-normal-2 had begun", *WHOLE,
                      self.killed(), change=running)
-        self.finished = lambda folder: dict(error="this judge can't")
-        self.refused("no signed line for 20261220_040000.*what it finished can't be read", *WHOLE, self.killed())
+        self.finished = lambda *_: dict(error="this judge can't")
+        self.refused("strand: 20261220_040000-sota-0+4 can't be read: .*this judge can't", *WHOLE, self.killed(),
+                     signed=[self.line(4)])
+
+    def test_the_cost_that_nobody_judged_is_said_to_the_signer(self):
+        """The runner judges it at the end, so a killed one that finished all seven never did."""
+        for played, said in ((None, True), (6, False)):
+            with self.subTest(played=played):
+                self.goes_on(self.killed(played=played), *WHOLE, signed=[self.line(0)])
+                [need] = [need for key, need in self.needs.items() if key[0] == "strand"]
+                self.assertEqual("nobody can judge its cost" in need.why, said, need.why)
 
     def test_a_crash_in_it_needs_its_line_too_and_all_four_after_it(self):
         """A power cut ends a world without its last words."""
@@ -560,23 +583,25 @@ class KilledTest(StrandCase):
         self.goes_on(*WHOLE, run, signed=[self.line(4, proof=note())])
 
     def test_without_its_source_there_was_no_world_and_it_is_only_named(self):
-        """The runner writes it before anything else. A folder that holds more, or whose time holds a world, had one."""
-        def source(text):
+        """The runner writes it before anything else, whole or under its other name. A folder that holds more, or whose
+        time holds a world, had one."""
+        def source(name="", text=""):
             def change(realm):
-                path = folder(realm, 4) / "source.json"
-                path.unlink()
-                if text is not None:
-                    path.write_text(text, encoding="utf-8")
+                run = folder(realm, 4)
+                (run / "source.json").unlink()
+                if name:
+                    (run / name).write_text(text, encoding="utf-8")
             return change
-        for text in (None, "", "{", '{"kind": "dojo-sota-sou'):
+        for change in (source(), source("source.json.tmp", '{"kind": "dojo-sota-sou')):
+            self.goes_on(*WHOLE, self.killed(played=0, worlds=[]), change=change)
+            self.assertRegex(self.rests, "20261220_040000-sota-0+4.*before its first world")
+            for run in (self.killed(played=1, worlds=[]), self.killed(played=0, worlds=[ENDED])):
+                self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, run, change=change,
+                             signed=[self.line(4, proof=note())])
+        for text in ("", "{", '{"kind": "dojo-sota-sou', '{"source": 1, "source": 2}'):
             with self.subTest(text=text):
-                self.goes_on(*WHOLE, self.killed(played=0, worlds=[]), change=source(text))
-                self.assertRegex(self.rests, "20261220_040000-sota-0+4.*before its first world")
-                for run in (self.killed(played=1, worlds=[]), self.killed(played=0, worlds=[ENDED])):
-                    self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, run, change=source(text),
-                                 signed=[self.line(4, proof=note())])
-        self.refused("20261220_040000-sota-0+4 can't be read", *WHOLE, self.killed(played=0, worlds=[]),
-                     change=source('{"source": 1, "source": 2}'))
+                self.refused("20261220_040000-sota-0+4/source.json: it can't be read whole", *WHOLE,
+                             self.killed(played=0, worlds=[]), change=source("source.json", text))
 
     def test_its_worlds_are_looked_for_where_the_build_s_other_runs_beside_it_were(self):
         """Without a report it names no realm. With none beside it, that is the sets' own."""
@@ -652,7 +677,8 @@ class SelfTest(StrandCase):
         for text in damaged:
             text = text if isinstance(text, str) else json.dumps(text)
             with self.subTest(text=text[:200]):
-                self.refused("strand: 20261220_040000-sota-0+4 can't be read", *WHOLE, (text, {}), signed=[plumbing(4)])
+                self.refused("strand: 20261220_040000-sota-0+4(/report.json: it)? can't be read", *WHOLE, (text, {}),
+                             signed=[plumbing(4)])
 
     def test_a_run_whose_build_is_not_wholly_known_refuses(self):
         """Its report agrees with its cases and its source.json, and they name the judged source and core."""
@@ -702,9 +728,131 @@ class SelfTest(StrandCase):
                 reasons = self.strand(*WHOLE, FULL, change=records_of(report, source))
                 self.assertEqual(reasons == [], on, reasons)
                 if on:
-                    self.assertEqual("and its report.json is unreadable" in self.rests, report == "{")
+                    self.assertEqual("and its report.json can't be read" in self.rests, report == "{")
                 else:
-                    self.assertRegex(" ".join(reasons), "strand: 20261220_040000-sota-0+4 can't be read")
+                    self.assertRegex(" ".join(reasons),
+                                     r"strand: 20261220_040000-sota-0+4(/\w+\.json: it)? can't be read")
+
+
+class KindTest(StrandCase):
+    """A folder is one of these runs by what its records say it is, whatever it is called (PM, 2026-12-31). A lost run
+    under another name was forgotten without a word."""
+
+    def renamed(self, name, hour=4):
+        return lambda realm: folder(realm, hour).rename(realm.runs / name)
+
+    def test_a_run_of_the_build_under_another_name_refuses(self):
+        for run in (FULL, lost(FULL), KilledTest().killed(), KilledTest().killed(played=0, worlds=[])):
+            for name in ("20261220_040000-strand-old-00000004", "20261220_040000-sota-00000004.bak", "kept",
+                         "old-20261220_040000-sota-00000004"):
+                with self.subTest(name=name, run=run):
+                    self.refused(f"strand: {name} .*under another name", *WHOLE, run, change=self.renamed(name))
+
+    def test_another_build_s_is_named_whatever_it_is_called(self):
+        for run in (lost(FULL, source=OTHER), KilledTest().killed(source=OTHER)):
+            self.goes_on(*WHOLE, run, change=self.renamed("20261220_040000-old"))
+            self.assertRegex(self.rests, "20261220_040000-old is another build's, cccccccc")
+
+    def test_a_folder_whose_records_say_what_else_it_is_is_none_of_them(self):
+        """Whatever its name is, and in whatever state the rest of it is."""
+        for name in ("20261220_043000-brc-rounds-aaaaaaaa", "20261220_043000-sota-aaaaaaaa"):
+            for file in ("report.json", "state.json"):
+                def change(realm, name=name, file=file):
+                    (realm.runs / name).mkdir()
+                    (realm.runs / name / file).write_text('{"kind": "dojo-brc-rounds"}', encoding="utf-8")
+                    (realm.runs / name / "source.json").write_text("{", encoding="utf-8")
+                with self.subTest(name=name, file=file):
+                    self.goes_on(*WHOLE, change=change)
+                    self.assertNotIn(name, self.rests)
+
+    def test_one_without_a_kind_refuses_only_if_its_name_or_a_file_of_it_speaks_of_strand(self):
+        def made(name, files):
+            def change(realm):
+                (realm.runs / name).mkdir()
+                for file, text in files.items():
+                    (realm.runs / name / file).write_text(text, encoding="utf-8")
+            return change
+        trace = {"x.jsonl": '{"format": 1, "kind": "dojo-sota-observation"}\n'}
+        for name, files, on in (
+                ("notes", {}, True), ("20261220_043000-brc-stim-aaaaaaaa", {"progress.json": "{"}, True),
+                ("20261220_043000-brc-sets-aaaaaaaa", {"state.json": '{"sessions": []}', "report.json": "nul"}, True),
+                ("20261220_043000-brc-stim-aaaaaaaa", {"wipe.jsonl": '{"kind": "dojo-brc-observation"}\n'}, True),
+                ("Strand, old", {}, False), ("old-sota", {"report.json": "{}"}, False),
+                ("notes", {"report.json": '{"kind": "dojo-sota-acceptance", "for'}, False), ("notes", trace, False),
+                ("notes", {"source.json.tmp": '{"kind": "dojo-sota-source"'}, False)):
+            with self.subTest(name=name, files=files):
+                reasons = "\n".join(self.strand(*WHOLE, change=made(name, files)))
+                self.assertEqual(reasons == "", on, reasons)
+                if not on:
+                    self.assertRegex(reasons, f"strand: {name}[/ ]")
+
+    def test_a_packed_run_and_a_folder_that_isn_t_there_refuse(self):
+        self.refused("20261220_040000-sota-0+4.zip is no folder", *WHOLE, change=lambda realm: (
+            realm.runs / "20261220_040000-sota-00000004.zip").write_bytes(b"PK"))
+        self.goes_on(*WHOLE, change=lambda realm: (realm.runs / "notes.txt").write_text("x", encoding="utf-8"))
+        self.strand(*WHOLE)
+        found = records.part("strand").check(self.files, [self.realm.runs, self.root / "gone"], SOURCE,
+                                             self.realm.logs, self.finished)
+        self.assertRegex("\n".join(found.bad), "gone is no folder")
+
+
+class DamagedTest(StrandCase):
+    """A file that is there and can't be read whole refuses with its name, whoever would have read it. Three times a
+    caller had gone on without one (PM, 2026-12-31). So no list here says which files there are: the check says which
+    ones it read, and one of each kind in each kind of a run is damaged."""
+    KILLED = KilledTest()
+    RUNS = ("another build's", "that broke off", "killed", "probe", "7v7", "full", "full")
+    CUTS = dict(cut=lambda data: data[:len(data) // 2], empty=lambda data: b"")
+    WRONG = dict(CUTS, twice=lambda data: data.replace(b"{", b'{"by": 1, "by": 2, ', 1), null=lambda data: b"null",
+                 a_list=lambda data: b"[]")
+    LINES = dict(twice=WRONG["twice"], null=lambda data: b"null\n" + data, a_list=lambda data: b"[]\n" + data,
+                 no_line=lambda data: b"\n" + data, no_whole_one=lambda data: data[:9])
+
+    def answer(self, *damaged):
+        """The reasons with this file damaged, by its run's hour, its name and how."""
+        def change(realm):
+            for hour, name, damage in damaged:
+                path = realm.logs / name if hour is None else folder(realm, hour) / name
+                kept, times = path.read_bytes(), path.stat()
+                self.assertNotEqual(damage(kept), kept)
+                path.write_bytes(damage(kept))
+                records.os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+        return self.strand((FULL, dict(source=OTHER)), broke(), self.KILLED.killed(), *WHOLE, change=change,
+                           signed=[plumbing(1), self.KILLED.line(2)])
+
+    def kinds(self):
+        """One of every kind of file that the check read: the run's hour, its name, what kind it is."""
+        self.assertEqual(self.answer(), [])
+        found = {}
+        for path in sorted(self.files.shas):
+            if path.name != "approvals.txt":
+                hour = None if path.parent == self.realm.logs else int(path.parent.name[9:11])
+                kind = re.sub(r"\d{8}_\d{6}|(sa|ab)-(normal|led|off|negative)(-\d)?|probe", "*", path.name)
+                found.setdefault((hour, kind), path.name)
+        return [(hour, name, kind) for (hour, kind), name in found.items()]
+
+    def test_every_kind_of_file_refuses_with_its_name(self):
+        kinds = self.kinds()
+        self.assertEqual({kind for _, _, kind in kinds},
+                         {"report.json", "source.json", "*.jsonl", "*-Server.log", "worldserver-*.out"})
+        for hour, name, kind in kinds:
+            damages = self.LINES if kind == "*.jsonl" else self.WRONG if kind.endswith(".json") else self.CUTS
+            for how, damage in damages.items():
+                with self.subTest(run="a world" if hour is None else self.RUNS[hour], name=name, how=how):
+                    reasons = "\n".join(self.answer((hour, name, damage)))
+                    if hour == 0:  # the only exception, since its other record names its build
+                        self.assertEqual(reasons, "")
+                        self.assertRegex(self.rests, f"0+0 is another build's, cccccccc, and its {name} can't be read")
+                    elif kind in ("*-Server.log", "worldserver-*.out"):
+                        self.assertIn(name, reasons)
+                    else:
+                        self.assertRegex(
+                            reasons, f"strand: 20261220_0{hour}0000-sota-\\w+/{name}: .*can't be read whole")
+
+    def test_another_build_s_run_with_both_its_records_damaged_may_be_this_one_s(self):
+        reasons = "\n".join(self.answer(*((0, name, self.CUTS["cut"]) for name in ("report.json", "source.json"))))
+        for name in ("report.json", "source.json"):
+            self.assertRegex(reasons, f"sota-0+0/{name}: it can't be read whole")
 
 
 if __name__ == "__main__":

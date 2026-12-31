@@ -6,10 +6,9 @@ its runner leaves to the PM needs a reason behind the hash."""
 from __future__ import annotations
 
 from functools import partial
-import json
 from typing import Callable
 
-from .approvals import Need, Needs, Told, _once
+from .approvals import Need, Needs, Told, _whole
 
 ROUNDS, LIVE = "dojo-brc-rounds", "dojo-brc-live"
 READINGS = dict(corla="corla-human", rest="like-live", clash="clash")  # by the word in the approval line
@@ -28,7 +27,7 @@ JUDGED_REST, LIVE_REST = "rest settings: the judged ones", "rest settings: live'
 def _report(kind: str, source: dict, reads: Callable[[dict], Told], data: bytes) -> Told:
     """What `reads` finds in a report of this kind that was played on the judged build and came to its end."""
     try:
-        report = json.loads(data, object_pairs_hook=_once)
+        report = _whole(data)
         if report["kind"] != kind:
             return Told("", f"a report of the kind {kind}, not {report['kind']}")
         if other := [name for name in BUILT if not source.get(name) or report["source"].get(name) != source[name]]:

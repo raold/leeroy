@@ -21,7 +21,7 @@ OUTPUT = re.compile(r"worldserver-(\d{8}_\d{6})\.out")
 FOLDER = re.compile(r"\d{8}_\d{6}")
 TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
 WATCHED = re.compile(rf"watched from ({TIME}) to ({TIME}): (.+)")
-SOON = timedelta(minutes=10)  # a session's own world begins by then; in the real runs it was 2 to 135 seconds
+SOON = timedelta(minutes=10)  # a world begins by then if its start isn't held; in the real runs in 2 to 135 seconds
 CAUSE = "signed only with a cause that was found and that lies outside the code that goes live"
 
 
@@ -86,12 +86,6 @@ def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[Wo
         else:
             found.append(_read(files, path, f"{run.name}/{name}"))
     return found, bad
-
-
-def first(found: list[World], start: datetime, until: str) -> World | None:
-    """The world that a session started itself: the first one after it, and soon. A later one is somebody's own."""
-    begins, latest = start.strftime(STAMP), (start + SOON).strftime(STAMP)
-    return next((world for world in found if begins <= world.began < until and world.began <= latest), None)
 
 
 def ended(found: list[World], run: Path) -> tuple[list[str], Needs]:

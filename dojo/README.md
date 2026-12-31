@@ -1947,12 +1947,82 @@ dojo_killat instance= map= player= state=placing|strike|struck|failed x= y= z= [
 lines is the harness's doing: the shared reader gives it no data unless its caller expects them (`runs.pair`). `dojo
 killat status` says `state=idle|placing|done|failed` and why it failed.
 
-**The watch's control, once per build** (`falls.control`): two bots killed under Rom'ogg's room, neither of them a holy
-priest. In Spirit of Redemption one isn't dead yet, and the control says no.
+**The watch's control, once per build** (`falls.control`; `realm patrolrez --only control` runs it): two bots killed under
+Rom'ogg's room, neither of them a holy priest. In Spirit of Redemption one isn't dead yet, and the control says no.
 - One at 150.4 933.7 -489.1, where a wrong order once led. It must get a `dojo_fell` line with `dead=1`, and a
   `dojo_under` line whose `ground_z` is that ground.
 - One at 150.4 933.7 176, 15 yd under the room with nothing below. Its `dojo_under` line must count, so its `ground_z`
   must not lie under its feet.
+
+### A death beside a patrolling boss (`dojo patrolrez`)
+
+Dungeon-clear holds a self-res beside an idle boss, raises from outside his way, and brings the party back to the entrance
+when nobody can. `dojo patrolrez start <instance> <case>` sets that up in Blackrock Caverns, where Rom'ogg walks a closed
+round of 87 s (`src/Lib/DojoPatrol.h` holds the cases and the order of the steps, `src/Runtime/DojoPatrolRez.cpp` the
+world side). It takes a party of five bots in an ordinary `brc` run, one case per run:
+
+| Case | Who dies, and where | Rom'ogg at the blow |
+|---|---|---|
+| `H` | the shaman, on a node of his round | 2 to 5 s from having the spot within 23 yd |
+| `R1`, `R2`, `R3` | the tank, where members died in three earlier runs | 20 s or more from it |
+| `R4` | the tank, where no raise from outside his disc reaches | 20 s or more from it |
+
+The steps are `waiting` (the run on, all five there, alive and out of a fight), `gathering` (the run paused, the packs on
+the entrance's side of his room taken away, the five set down outside his disc), `ready`, `striking` (the run goes on and
+`dojo killat` kills the member) and `watching`, 240 s, or until the next pull in `R4`, 610 s at most. A step that can't be
+done ends as `failed` with its reason, and the run goes on; so does one in which anybody fights before the blow. The
+lines:
+
+```text
+dojo_patrolrez_step instance= case= ms= unix_ms= state= why=
+dojo_patrolrez      instance= case= ms= player= alive= spirit= hp= mana= x= y= z= path_yd= fighting=
+dojo_patrolrez_boss instance= case= ms= alive= x= y= z= node= victim= victim_player=
+```
+
+The last two come once a second while it is watched; `path_yd` is the member's distance from his round, and
+`victim_player=0` marks a pet's number, which can be a member's too. `stop` ends a case at any point, `status` says its
+step.
+
+- `realm patrolrez [--only CASE]` runs the fall watch's control, then the cases, on a stopped realm, seed 1, one run each,
+  in a folder of its own. The control fails only when the watch had a poll's time after both kills and still missed one.
+  A failed case never runs again on the same commits, whatever else changed since. A pass counts only where nothing else
+  did: after a new provision, a build of the same commits or with another judge the case runs again, and the report says
+  what differs. A case without data runs again; twice in a row stops the session, over every session of the build since
+  the last `--go-on`. A run in the wrong gear, at other settings or with another run's record is no data that a person
+  looks at first. The report says "passed" only once the control and all five cases have passed on the build, and names
+  those that have not run.
+- An attempt that ended before the command had judged it (Ctrl+C, an RA error, no END line, a killed runner) is read from
+  its session's logs: a contact they show broken is a fail for good, and nothing in them is a pass. Where one of the two
+  logs is missing, or a line that matters was cut short, a person looks at it first, and the refusal names it.
+- A world that ended by itself or hung stops everything, by the sets' own rule and code: the end is kept in `state.json`
+  before the guard's file is read, and only a hold of an attempt that had no record yet excuses it. After that, on any
+  build, and after a run's end nobody knows, the next start needs `--go-on "<reason>"`. The report names each end with its
+  place and time. A reason given on one build doesn't clear what another build stopped for. A folder without a
+  `state.json` is named with what it holds and needs a reason once; one whose `state.json` is torn, or has a field that is
+  null or unknown, stops every start, and so does one under another name: its `state.json` says what it is.
+- A dungeon-clear test run gives up after 60 s of pause, and waiting for his place can take longer. So these worlds get
+  `DungeonClear.TestRun.PauseGraceS = 300` through their environment (`AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S`), which
+  the core asks before its files. The realm's file says 60 at every moment: the preflight and `realm sets`, `realm diag`
+  and this command refuse any other value and a file that names the key twice. It is one of the settings that
+  `world.start` takes for one world alone (`FROM_ENV`, with 300 as its only value; see `realm brc-control` below): they
+  are written down beside the PID record, `realm world-status` prints them, and no command joins such a world, or one of
+  which nobody knows what it was started with.
+- Nothing but a run's record says which limit a world works with. So each new world plays one short run first (the
+  read-back), and no case begins in it before that record says 300; each case's own record must say it too. The shared
+  reader gives a run whose record names another limit than 60 no data (`runs.pair`), and in `realm diag` a try whose
+  record doesn't say 60 is a harness fault.
+- `realm/patrolrez.py` judges one case from these lines, dungeon-clear's log and the run's record. The first contact with
+  Rom'ogg after the blow must be the tank's own pull and no pet's, with all five alive and after all of them stood
+  outside his disc. Whatever an intact line after the blow shows broken is a fail, and no gap, later failure or stop of
+  ours undoes it; of an attempt the machine's guard held, only what broke before the hold began counts. A run that ended
+  before the answer goes by who ended it: dungeon-clear giving up is a fail, our own stop is no data, and an end the
+  list doesn't know is no data that a person looks at first (`ask`). A world that is gone without the runner's or the
+  guard's own record of stopping it crashed (`crashed`): never a pass, and nothing runs again before somebody has read
+  why. Without a record the log names the party, and the blow's line says which member died. A holy priest in Spirit of
+  Redemption (`spirit=1`) is not alive. A fail rests on whole lines that agree: where a line that was cut, is missing
+  or is there twice could have said otherwise, or the log shows two regroups and the record one, a person looks.
+- A run whose blow fell holds `dojo_killat` lines, so no dungeon's judge reads it. One that failed before it, and the run
+  that reads the limit back, hold none; a set reads its own folder alone.
 
 ### Throne of the Tides gate: the judge
 

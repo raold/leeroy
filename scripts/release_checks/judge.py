@@ -15,13 +15,16 @@ from .approvals import Refused
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
+REVISIONS = {"source", "core", "playerbots", "dungeonclear"}  # the commits that a build is made of
 # Before any of the judge's code: argv is its dojo/ and what a question adds.
 ONLY_READS = r'''
-import os, sys
+import json, os, sys
+_opened = set()
 def _only_reads(event, args):
     writes = event in ("os.rename", "os.remove", "os.mkdir", "os.rmdir", "os.truncate", "os.link", "os.symlink")
     if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)) and args[0] != os.devnull:
         writes = args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
+        _opened.add(os.fsdecode(args[0]))
     if writes:
         raise PermissionError(f"the judge may not write here ({event} {args[0]})")
 sys.addaudithook(_only_reads)
@@ -31,7 +34,18 @@ def ask(what, *args):
         return dict(said=what(*args))
     except Exception as error:
         return dict(error=f"{type(error).__name__}: {error}")
+def answer(**said):  # with every file that the judge's code opened for it, there or not
+    print(json.dumps(dict(said, opened=sorted(_opened))))
 '''
+
+
+def commit_of(record: dict | None) -> str | None:
+    """The source commit that a run's record names, if it does, or if there is one."""
+    try:
+        commit = record["source"]["revisions"]["source"]
+    except (KeyError, TypeError):
+        return None
+    return commit if COMMIT.fullmatch(str(commit)) else None
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:

@@ -161,7 +161,7 @@ def without(lines, *tags):
 def record(plan="tp-1", instance=77, seed=1, **fields):
     return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, gearQuality=4,
                    compSeed=seed, bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
-                   failReason="party wiped on him", stallAtEnd="",
+                   failReason="party wiped on him", stallAtEnd="", watchdog=dict(pauseGraceS=60),
                    statusTimeline=[dict(t=1, state="moving"), dict(t=9, state="resting", detail="Waiting.")]),
             **fields}
 
@@ -226,6 +226,7 @@ def odd_runs():
         read(lines=[], rec=None, cut=True), read(lines=[], rec=dict(setup, setupStage="spawning_bots", instanceId=0)),
         read(lines=[], rec=dict(setup, setupStage="starting")), read(rec=dict(setup, setupStage="starting")),
         read(rec=record(instance=78)), read(lines=[], rec=record(), stage=[], mech=[]), read(mismatch="compSeed 9"),
+        read(rec=record(watchdog=dict(pauseGraceS=300))),
         brc_diag.read_try(PARTS["karsh"], entry("karsh", record(instance=0)), [STAGE, *kill], [], []),
         read(lines=[], rec=record(result="aborted"), manual=True),
         read(lines=[], rec=record(result="aborted", failReason="leader gone")), read(stage=[]),
@@ -306,6 +307,17 @@ def ruled(text, rulings):
     for seed, ruling in rulings.items():
         found[seed - 1].ruling = dict(ruling=ruling, reason="x", by="x")
     return found
+
+
+class PauseLimitTest(unittest.TestCase):
+    def test_a_try_whose_record_does_not_say_60_counts_as_neither(self):
+        """A patrol scenario gives its runs 300 s, and `realm diag` has no gate that would notice one."""
+        self.assertEqual((read().harness, read().shown.get("pause_s")), ([], 60))
+        for watchdog in (dict(pauseGraceS=300), dict(pauseGraceS="60"), {}, None):
+            with self.subTest(watchdog=watchdog):
+                found = read(rec=KILLED | dict(watchdog=watchdog))
+                self.assertIn("pause limit", " ".join(found.harness))
+                self.assertIsNone(brc_diag.settled(found))
 
 
 class RulesTest(unittest.TestCase):
@@ -1846,6 +1858,8 @@ class SessionTest(unittest.TestCase):
             (root / name).mkdir(parents=True)
         self.runtime, self.logs = root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        (root / "configs/modules/mod_dungeon_clear.conf").write_text("DungeonClear.TestRun.PauseGraceS = 60\n",
+                                                                     encoding="utf-8")
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
         for slug in sets.BRC.slugs:
@@ -3156,6 +3170,7 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("beauty",))
         self.assertEqual([seed for _, seed in self.ran()], [1, 2, 3, 4, 5])
         told = brc_diag.text(report)
+        self.assertIn("a paused run gives up after, by the records: 60 s", told)
         for seed, ruling in itertools.product((1, 3), ("lost", "none")):
             with self.subTest(seed=seed, ruling=ruling):
                 self.assertIn(f"seed {seed}, a named mob: 39994 (spawn 5400120) joined his pull at 12.0 s", told)

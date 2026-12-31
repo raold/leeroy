@@ -19,6 +19,7 @@ GIVEN = "worldserver.settings.json"  # beside the PID record: what the world's s
 # The settings one world may be started with: each one's name in the environment, where the core looks before it reads its
 # files (IniKeyToEnvVarKey in its Config.cpp), and the values it takes. The realm's files stay as they were provisioned.
 FROM_ENV = {"DungeonClear.SteepPass": ("AC_DUNGEON_CLEAR_STEEP_PASS", (0,)),
+            "DungeonClear.TestRun.PauseGraceS": ("AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S", (300,)),
             "Playerbots.ApplyInstanceStrategies": ("AC_PLAYERBOTS_APPLY_INSTANCE_STRATEGIES", (0,))}
 
 

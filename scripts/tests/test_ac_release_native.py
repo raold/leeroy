@@ -273,7 +273,8 @@ class CommandTest(JudgedCase):
         look at every file comes after the last one was read."""
         for part, name, file in (("sets", "ask", self.runs / SETS / "report.json"),
                                  ("approvals", "signed", self.runs / SETS / "state.json"),
-                                 ("approvals", "signed", next(self.realm.logs.glob("*.out")))):
+                                 ("approvals", "signed", self.runs / SETS / "s1" / "boot-Server.log"),
+                                 ("approvals", "signed", self.realm.logs / "worldserver-20261220_120100.out")):
             with self.subTest(after=name, file=file.name):
                 self.answer()
                 before = file.read_bytes()

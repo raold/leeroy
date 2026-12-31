@@ -65,15 +65,18 @@ class Found(NamedTuple):
     rests: list[str]  # the runs that were looked at, for a yes to name
 
 
-class Twice(ValueError):
-    pass
-
-
 def _once(pairs: list[tuple[str, object]]) -> dict:
     found = dict(pairs)
     if len(found) < len(pairs):
-        raise Twice("a key is there twice")
+        raise ValueError("a key is there twice")
     return found
+
+
+def _whole(data: bytes) -> dict:
+    """The record that this is. Raises for one that is cut, has a key twice or is something else."""
+    if not isinstance(said := json.loads(data, object_pairs_hook=_once), dict):
+        raise ValueError("it holds no record")
+    return said
 
 
 class Files:
@@ -100,8 +103,32 @@ class Files:
             self.read(path)
         return self.shas[path]
 
-    def json(self, path: Path):
-        return json.loads(self.read(path), object_pairs_hook=_once)
+    def record(self, path: Path) -> dict | None:
+        """A run's record, or None if it isn't there: what that means its caller says. One that is there and can't be
+        read whole refuses here, with its name, so that no caller can forget to (PM, 2026-12-31): cut, empty, with a
+        key twice, or something else than a record."""
+        try:
+            return _whole(self.read(path))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            raise Refused([f"{path.parent.name}/{path.name}: it can't be read whole "
+                           f"({type(error).__name__}: {error})"]) from error
+
+    def trace(self, path: Path) -> tuple[int, bool]:
+        """Which line of a run's trace is its last whole one, from 1, or 0 if nothing was written yet; and whether a
+        piece stands behind it, as a killed runner leaves its last line. Any other line that can't be read whole refuses
+        as a record does, and so does a file that is nothing but a piece."""
+        *whole, end = self.read(path).split(b"\n")
+        for n, line in enumerate([*whole, end], 1):
+            try:
+                _whole(line)
+            except ValueError as error:
+                if n > len(whole) and (whole or not end):
+                    return len(whole), bool(end)
+                raise Refused([f"{path.parent.name}/{path.name}: its line {n} can't be read whole "
+                               f"({type(error).__name__}: {error})"]) from error
+        return len(whole) + 1, False
 
     def unchanged(self) -> None:
         for path in list(self.shas):

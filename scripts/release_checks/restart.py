@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from . import worlds
-from .approvals import Files, Found, Need
+from .approvals import Files, Found, Need, Refused
 
 CASES = ("R1", "R2", "R3", "R4")
 KILLED = "R3"  # the case whose world is killed
@@ -72,11 +72,11 @@ def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
     try:
         there = sorted(path for path in run.parent.iterdir()
                        if re.fullmatch(rf"\d{{8}}_\d{{6}}-{re.escape(dungeon)}-restart", path.name))
-        last = max(worlds.stamp(session["started_at"]) for session in files.json(run / "state.json")["sessions"])
+        last = max(worlds.stamp(session["started_at"]) for session in files.record(run / "state.json")["sessions"])
         since, realm = [path for path in there if path.name[:15] > last], worlds.logs(report)
         found.bad.extend(f"{path.name}: a restart test between the stimuli and the end of the sets" for path in there
                          if report["stimuli_report"][:15] < path.name[:15] <= last)
-    except UNREAD:
+    except (Refused, *UNREAD):
         return found  # the sets' own check says so
     if since:
         *before, newest = since

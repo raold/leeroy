@@ -275,6 +275,7 @@ class JudgedCase(unittest.TestCase):
         self.preflight = dict(ok=True, layout=str(self.realm.layout), failed=0, checks=[])
         self.report, self.state = self.passed(self.source)
         self.ends, self.approvals, self.guard, self.dungeon = {}, [], WATCHED, "brc"
+        self.waits = {}  # the minutes that a session's world start was held for a game, by folder and number
         for hour, run in enumerate((PROBE, SMALL, FULL, FULL)):
             self.realm.strand(hour, run, source=built)
         self.stim(STIM)
@@ -310,8 +311,8 @@ class JudgedCase(unittest.TestCase):
         both = dict(kind="dojo-brc-sets", format=1, source=source, overlay="dungeon-gate", mode="read", rows=ROWS,
                     sql=ids.fingerprints(self.sql / name for name in SQL))
         state = dict(both, cap=85, set_seeds={spec.name: list(spec.seeds()) for spec in sets.BRC.specs}, quality="epic",
-                     settings={}, sessions=[], faults=[], inflight=None,
-                     runs=copy.deepcopy(_whole()[0]))
+                     settings={}, sessions=[], faults=[], voids=[], inflight=None,
+                     judged_with=dict(stimuli_report=STIM, stimuli=LINES), runs=copy.deepcopy(_whole()[0]))
         report = dict(both, ok=True, preflight=self.preflight, paused=None, void_error=None, judged_by=source["judge"],
                       merges=[], left={}, stopped=True, faults=0, voids=[], not_booted=0, rows_unknown=[],
                       stimuli_report=STIM, crashed=0, manual=0, boots=2,
@@ -349,7 +350,10 @@ class JudgedCase(unittest.TestCase):
         self.stim(STIM)
 
     def hold(self, folder, *plans, text=None):
-        """What the machine's guard held in a run's folder."""
+        """What the machine's guard held in a run's folder. An attempt of the named sets leaves their runs for it."""
+        if folder == SETS:
+            self.state["voids"] += [dict(set="A", seed=17, session="s1", plan=plan, record=None, manual=False,
+                                         crashed=False, void="game", at="12:00:05", state="open") for plan in plans]
         (self.runs / folder).mkdir(exist_ok=True)
         said = dict(rule="r", unreadable=[], void=[dict(hold=1.0, instance="x", reason="game", at="12:00:05", tries=[
             dict(plan=plan, set="A", seed=17, state="open") for plan in plans])])
@@ -361,20 +365,27 @@ class JudgedCase(unittest.TestCase):
         """The folder of a sets' run with its sessions, an hour apart, and its worlds; no report for None."""
         run, at = self.runs / folder, began(folder)
         run.mkdir(exist_ok=True)
-        ran = []
+        ran, plays = [], {}
         for n in range(1, sessions + 1):
             start = at + timedelta(minutes=60 * (n - 1), seconds=20)
-            self.realm.world(start + timedelta(seconds=40), self.ends.get((folder, n), ENDED), minutes=minutes)
+            up = start + timedelta(minutes=self.waits.get((folder, n), 0), seconds=40)
+            self.realm.world(up, self.ends.get((folder, n), ENDED), minutes=minutes)
+            plays[f"s{n}"] = (up + timedelta(minutes=1)).timestamp()
             ran.append(dict(name=f"s{n}", started_at=start.timestamp(), booted=True, closed=True,
                             native_logs=self.log(run / f"s{n}", self.ends.get((folder, f"s{n}")))))
             for name, lines in (("Server", good.BOOT.lines), ("Errors", ())):
                 (run / f"s{n}" / f"boot-{name}.log").write_text("".join(f"{line}\n" for line in lines),
                                                                 encoding="utf-8")
         if state is not None:
-            (run / "state.json").write_text(json.dumps(dict(state, sessions=state["sessions"] or ran)),
-                                            encoding="utf-8")
+            state = copy.deepcopy(dict(state, sessions=state["sessions"] or ran))
+            plays.update({session["name"]: session["started_at"] + 100 for session in state["sessions"]
+                          if session not in ran})
+            for n, played in enumerate(state["runs"]):
+                if played["record"] and played["session"] in plays:
+                    played["record"].setdefault("startedAtMs", int(plays[played["session"]] + 60 * n) * 1000)
+            (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
         if report is not None:
-            given = dict(out=str(run), sessions=len((state or {}).get("sessions") or ran))
+            given = dict(out=str(run), sessions=len(state["sessions"] if state else ran))
             (run / "report.json").write_text(json.dumps({k: v for k, v in dict(given, **report).items()
                                                          if v is not ...}), encoding="utf-8")
         return run
