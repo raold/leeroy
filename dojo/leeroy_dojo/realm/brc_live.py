@@ -495,9 +495,7 @@ def check(layout, reading: Reading) -> sets.Checked:
             raise LayoutError(f"{CONF} doesn't name the synthetic guild's own human and guild; provision again")
     source, rows = basis.read(layout)
     after_sets(layout, source)
-    if gaps := sets.missing_rows(layout, ids.by_source(paths, layers=layers)):
-        raise LayoutError("the dojo world lacks rows of the BRC --sql-out files: "
-                          + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    sets.refuse_unloaded(layout, sets.BRC, paths, layers)
     return sets.Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), sets._cap(layout), rows)
 
 

@@ -23,9 +23,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_stonecore_judge
-from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, stonecore, stonecore_stim, tjs, tott
+from leeroy_dojo.realm import brc, brc_stim, cli, gates, gear, ids, rest, runs, sets, stonecore, stonecore_stim, tjs
+from leeroy_dojo.realm import tjs_stim, tott, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 from test_realm import running_worlds
+from test_tott_stim import damage_rows, spell_dbc
 
 REPLACE = os.replace  # before any test patches it
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -461,7 +463,7 @@ class SetsTest(unittest.TestCase):
         self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
                                tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
-                               cleared=self.cleared, stim_gates=brc.stimulus_gates)
+                               cleared=self.cleared, stim_gates=brc.stimulus_gates, hits=())
         self.running = False
         self.source, self.rows = built("abc"), dict(ROWS)
         self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
@@ -1909,7 +1911,7 @@ class SetsTest(unittest.TestCase):
                 self.assertIn("overlay", sets.refusal(self.layout, self.table))
         other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
                           slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
-                          judge=self.judge, cleared=self.cleared, stim_gates=brc.stimulus_gates)
+                          judge=self.judge, cleared=self.cleared, stim_gates=brc.stimulus_gates, hits=())
         self.layout.rules_overlay = sets.PULLTRACE
         self.assertIn("overlay", sets.refusal(self.layout, other))
         self.layout.rules_overlay = "dungeon-gate"
@@ -1961,6 +1963,57 @@ class SetsTest(unittest.TestCase):
             with self.assertRaises(LayoutError):
                 sets.run(self.layout, self.table, log=lambda _: None)
         self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def with_hits(self, **files):
+        """The runner over a table that counts 91001's hits, with these spell_dbc rows added to its files: the slugs', a
+        map layer without a spell, as the Temple's is, and a spell layer. The world's own Spell.dbc holds none."""
+        self.layout.assets = str(self.root / "assets")
+        dbc = self.root / "assets/dbc/Spell.dbc"
+        dbc.parent.mkdir(parents=True, exist_ok=True)
+        dbc.write_bytes(spell_dbc({17: {}}))
+        for name, sql in (("test-dungeon", SQL + damage_rows((91002,))), ("test-dungeon-creatures", SQL),
+                          ("a-map", GEO_SQL), ("a-layer", damage_rows((91003,)))):
+            (self.root / "data/sql" / f"{name}.sql").write_text(sql + files.get(name.replace("-", "_"), ""),
+                                                                encoding="utf-8")
+        self.table = dataclasses.replace(self.table, hits=(91001,), layers=("a-map", "a-layer"))
+
+    def test_a_spell_counted_as_a_hit_that_can_hit_nobody_is_refused_before_any_boot(self):
+        """The bar over its hits would read none and pass: the Stonecore's judge once counted a missile (#777)."""
+        only_triggers = "INSERT INTO `spell_dbc` (`ID`, `Effect_1`) VALUES (91001, 32);\n"
+        until_the_map = dict(test_dungeon=damage_rows((91001,)),
+                             a_map="UPDATE `spell_dbc` SET `Effect_1` = 32 WHERE `ID` = 91001;\n")
+        for files, why in ((dict(test_dungeon_creatures=only_triggers),
+                            r"91001 does no damage \(test-dungeon-creatures"),
+                           (dict(a_layer=only_triggers), r"91001 does no damage \(a-layer"),
+                           (until_the_map, r"91001 does no damage \(a-map"),
+                           (dict(), "91001 is neither in its --sql-out files nor in Spell.dbc")):
+            with self.subTest(files=files):
+                self.with_hits(**files)
+                with self.assertRaisesRegex(LayoutError, f"the Test judge or observer counts hits .*: {why}"):
+                    sets.run(self.layout, self.table, log=lambda _: None)
+                self.assertEqual((self.calls, list((self.root / "data/runs").iterdir())), ([], []))
+        for name in ("test_dungeon", "a_layer"):
+            with self.subTest(hurts=name):
+                self.with_hits(**{name: damage_rows((91001,))})
+                self.assertTrue(self.run_sets()["ok"])
+
+    def test_the_rows_that_no_id_tells_from_older_ones_are_asked_for_by_themselves(self):
+        """PM, 2026-12-31: with them the sets start; without any one of them they don't, and the refusal names it."""
+        self.layout.schemas = dict(world="dojo_world")
+        lacking = []
+        sets.mysql.Client.return_value.query.side_effect = lambda sql, schema: [
+            ("0" if any(all(f"`{c}` = " in sql and str(v) in sql for c, v in row) for row in lacking) else "1",)]
+        for key, table in sets.TABLES.items():
+            self.table = dataclasses.replace(self.table, world_rows=table.world_rows)
+            self.assertTrue(table.world_rows, key)
+            for name, row in table.world_rows:
+                with self.subTest(table=key, row=name):
+                    lacking[:], before = [row], len(self.calls)
+                    with self.assertRaisesRegex(LayoutError, f"lacks rows .*{name} .*{row[0][1]}"):
+                        sets.run(self.layout, self.table, log=lambda _: None)
+                    self.assertEqual(len(self.calls), before)
+            lacking.clear()
+            self.assertTrue(self.run_sets()["ok"], key)
 
     def test_the_dojo_world_is_checked_for_each_source_of_the_sets_sql_files(self):
         with patch.object(sets, "missing_rows", return_value={}) as loaded:
@@ -6377,9 +6430,31 @@ class TjsTableTest(unittest.TestCase):
                 self.assertEqual([s.name for s in t.specs], ["A", "B", "S5"])
                 self.assertIsNotNone(t.xp_lines)
                 self.assertIsNone(t.variants)
-                self.assertEqual((t.layers, t.world_rows), ((), ()))
+                self.assertEqual(t.layers, ())
         self.assertEqual(brc.LOAD_COUNTS, {"entries": 33, "guids": 211, "spells": 103})
         self.assertEqual(tott.LOAD_COUNTS, {"entries": 53, "guids": 177, "spells": 129})
+
+    def test_brc_and_tott_ask_the_dojo_world_for_a_row_that_only_today_s_files_have(self):
+        """The mark that lets each caster of a spell put its own on a target, on the one of its spells that its dungeon
+        needs it for: Obsidius's Crepuscular Veil, Ozumat's Blight. The rows before 2026-12-31 have the same ids."""
+        for t, spell in ((sets.BRC, 76189), (sets.TOTT, 83561)):
+            self.assertEqual(t.world_rows, (("spell_custom_attr", (("spell_id", spell), ("attributes", 0x00400000))),))
+
+    def test_each_table_counts_the_hits_of_its_stimuli_on_the_same_files(self):
+        """Held there to what the judge or the observer counts (test_stim_hits)."""
+        stimuli = dict(brc=brc_stim, tott=tott_stim, tjs=tjs_stim, sc=stonecore_stim)
+        self.assertEqual(set(stimuli), set(sets.TABLES))
+        for key, module in stimuli.items():
+            with self.subTest(key):
+                table, dungeon = sets.TABLES[key], module.DUNGEON
+                self.assertTrue(table.hits)
+                self.assertEqual((table.hits, table.slugs, table.stim_kind),
+                                 (dungeon.hits, dungeon.slugs, f"dojo-{dungeon.key}-stim"))
+                self.assertLessEqual(set(dungeon.spell_slugs), set(table.layers))
+
+    def test_a_table_can_t_leave_its_hits_out(self):
+        with self.assertRaisesRegex(TypeError, "hits"):
+            sets.Sets(**{f.name: getattr(sets.BRC, f.name) for f in dataclasses.fields(sets.Sets) if f.name != "hits"})
 
     def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows(self):
         self.assertEqual(tjs.INSTANCE_SCRIPT, "instance_temple_of_the_jade_serpent")
