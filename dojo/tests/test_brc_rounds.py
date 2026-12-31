@@ -1472,7 +1472,8 @@ class AgainTest(Played):
                     report = self.play(resume=out, reason="the rest", only=(rest,), **typed)
                     self.assertEqual((report.get("plan"), len(self.round(report, rest)["tries"])),
                                      (plan, 3 if plan == "r4" else 5))
-                self.assertIn(f"\nBRC rounds, plan {plan}: not finished", brc_rounds.text(report))
+                finished = "finished" if plan == "r5" else "not finished"
+                self.assertIn(f"\nBRC rounds, plan {plan}: {finished} (", brc_rounds.text(report))
                 self.assertEqual(json.loads((out / "rounds-report.json").read_text(encoding="utf-8")).get("plan"), plan)
 
     def test_a_folder_without_a_plan_is_the_first_one_s(self):
