@@ -66,6 +66,10 @@ def at_engage(extras):
     return next((int(found.group(1)) for found in told if found), 0)
 
 
+# Rom'ogg's own line of a full run, with bots told to run and bots told that they are stuck.
+TOLD = judged.ROMOGG.replace(" instance=1 ", " instance=? ")
+
+
 def counting(line, pups):
     return re.sub(r"pups_at_engage=\S+", f"pups_at_engage={pups}", line)
 
@@ -1017,6 +1021,7 @@ class SessionTest(Played):
         return report.get("full") or dict(bars={}, unreadable={}, problem=None, killed=None, seconds=None)
 
     def test_the_full_run_says_per_bar_whether_the_judge_could_read_it(self):
+        self.realm.extra = [TOLD]
         full = self.full(self.play(only=("full",)))
         self.assertEqual(tuple(full["bars"]), brc.ORDER)
         self.assertEqual({name for name, said in full["bars"].items() if said == "not from this run"},
@@ -1122,8 +1127,14 @@ class SessionTest(Played):
                          ["the full run has no usable result: the server went down, to the PM"])  # once
 
     def test_a_bar_that_the_judge_can_t_read_stands_in_the_first_line(self):
-        first = brc_rounds.text(self.play()).splitlines()[0]
-        self.assertIn("yes (the judge could not read G1 from the full run). ", first)
+        """C5 too, where no line of the run tells of a bot to run and a bot that is stuck (PM, 2026-12-31)."""
+        for extra, unread in (([TOLD], "G1"), ([], "G1, C5")):
+            with self.subTest(unread):
+                self.setUp()
+                self.realm.extra = extra
+                first = brc_rounds.text(self.play()).splitlines()[0]
+                self.assertIn(f"yes (the judge could not read {unread} from the full run). ", first)
+                self.doCleanups()
 
     def test_what_a_person_should_read_of_the_full_run_stands_in_the_first_line_and_holds_nothing(self):
         self.realm.errors = ["Something nobody has read"]
