@@ -22,7 +22,7 @@ LINES = {"brc": ("brc", "romogg", "obsidius", dict(skip=("obsidius",))),
          "tjs": ("tjs", "mari", "sha", dict(skip=("sha",), mech={"done_mask": 7})),
          "vp": ("vp", "ertan", "asaad", dict(skip=("asaad",)))}
 
-AGREE = {"brc", "tott", "sc", "vp"}  # the judges with gates.ends
+AGREE = {"brc", "tott", "sc", "tjs", "vp"}  # the judges with gates.ends
 
 
 def judge(key, runs):

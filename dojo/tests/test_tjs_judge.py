@@ -1535,6 +1535,24 @@ class StuckGuardTest(unittest.TestCase):
         for reason, want in (("no_killer", "pass"), ("no_kill", "fail"), ("no_breath", "fail")):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"liu_notes": (reason,)}})), want, reason)
 
+    def test_a_liu_kill_without_her_beaten_line_is_unread_for_c5(self):
+        """A29 (gate rule H): a pull that stops after she was beaten shows by that line alone, so a kill without it says
+        that the line can't be trusted. One of an earlier pull is not the kill's. A known fail still stands."""
+        def without(over=None, extra=()):
+            beaten = "tjs_encounter boss=liu event=beaten "
+            log = [ln for ln in run_lines("suns", **(over or {})) if not ln.startswith(beaten)]
+            at = log.index(enc("liu", "engage"))
+            return {4: {"log": [*log[:at], *extra, *log[at:]]}}
+        earlier = (enc("liu", "engage"), enc("liu", "beaten", 30000), enc("liu", "wipe", 40000, 0, 5),
+                   "dojo_tjs_fight boss=liu pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00 variant=none")
+        for extra in ((), earlier):
+            with self.subTest(extra=extra):
+                gate = judged(a=set_a(without(extra=extra)))["C5"]
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 5: no beaten line in Liu's kill pull, no reading", gate.detail)
+        late = without({"mech": {"breath_to_done_ms": 10001}})
+        self.assertEqual(verdict_of("C5", a=set_a(late)), "fail")
+
     def test_liu_left_30_s_past_the_lethal_hit_without_her_done_fails(self):
         """A10: both times read long to the close; 30 s past her lethal hit without DONE fails, less is no data."""
         for lethal, breath, want in ((20000, 10000, "fail"), (25000, 4000, "no data")):
@@ -1682,6 +1700,78 @@ class WatersTest(unittest.TestCase):
     def test_a_hit_line_of_a_spell_the_contract_does_not_name_is_malformed(self):
         bad = HITS + ("dojo_tjs_hit spell=12345 victim=11 role=tank src=1 ms=1 floor_band=dry pct=1.00",)
         self.assertEqual(verdict_of("C7", a=set_a({0: {"hits": bad}})), "no data")
+
+
+class HitShownTest(unittest.TestCase):
+    """Gate rule H as A29 registered it before any set: G7's rows on Hydrolance, Wash Away and Jade Fire and C6 pass
+    with nobody hit, and would with hits that nobody records. So a pass needs one hit line of the row's own spells, in
+    either set, and C6 another one in Mari's room on dry floor."""
+    ROWS = {"Hydrolance": ("G7", (106267, 106105, 106104)), "Wash Away": ("G7", (106334,)),
+            "Jade Fire": ("G7", (107110,)), "Corrupted Waters": ("C6", (115167,))}
+    BANDS = ("wading", "lower", "dry", "unknown")
+
+    @staticmethod
+    def hit(spell, band="wading"):
+        return f"dojo_tjs_hit spell={spell} victim=11 role=dps src=101 ms=12000 floor_band={band} pct=5.00"
+
+    @staticmethod
+    def without(*spells):
+        return tuple(h for h in HITS if not any(f" spell={s} " in h for s in spells))
+
+    def test_a_row_without_a_hit_line_in_the_build_is_no_data(self):
+        for label, (name, spells) in self.ROWS.items():
+            with self.subTest(row=label):
+                quiet = self.without(*spells)
+                got = judged(a=set_a(hits=quiet), b=set_b(hits=quiet))
+                self.assertEqual({n: got[n].verdict for n in ("G7", "C6")},
+                                 {"G7": "pass", "C6": "pass"} | {name: "no data"})
+                self.assertIn(f"no {label} hit line in either set", got[name].detail)
+        nobody = judged(a=set_a(hits=()), b=set_b(hits=()))
+        for label, (name, _) in self.ROWS.items():
+            self.assertIn(f"no {label} hit line in either set", nobody[name].detail)
+
+    def test_one_hit_line_of_the_row_s_spells_is_enough_in_either_set(self):
+        """Another row's says nothing: its spell id may be right alone."""
+        for label, (name, spells) in self.ROWS.items():
+            quiet = self.without(*spells)
+            for spell in sorted(tjs.HIT_SPELLS):
+                for where in ("a", "b"):
+                    with self.subTest(row=label, spell=spell, where=where):
+                        kw = dict(a=set_a(hits=quiet), b=set_b(hits=quiet))
+                        kw[where][2] = set_run("suns", hits=(*quiet, self.hit(spell)), level={"a": 86, "b": 85}[where])
+                        self.assertEqual(verdict_of(name, **kw), "pass" if spell in spells else "no data")
+
+    def test_a_hit_line_that_cannot_be_read_shows_nothing(self):
+        for label, (name, spells) in self.ROWS.items():
+            quiet = self.without(*spells)
+            whole = self.hit(spells[0])
+            for torn in (whole.replace("role=dps", "role=x"), whole.replace(" src=101", "")):
+                with self.subTest(row=label, torn=torn):
+                    b = set_b(hits=quiet)
+                    b[0] = set_run("suns", level=85, hits=(*quiet, torn))
+                    self.assertEqual(verdict_of(name, a=set_a(hits=quiet), b=b), "no data")
+
+    def test_c6_needs_a_hit_on_dry_floor_in_mari_s_room_too(self):
+        """Without one nothing shows that the floor reading knows dry floor. Another boss's room is another floor."""
+        for spell, boss in tjs.HIT_SPELLS.items():
+            for band in self.BANDS:
+                with self.subTest(spell=spell, band=band):
+                    hits = tuple(h.replace("floor_band=dry", "floor_band=lower") for h in HITS)
+                    b = set_b(hits=hits)
+                    b[0] = set_run("suns", level=85, hits=(*hits, self.hit(spell, band)))
+                    gate = judged(a=set_a(hits=hits), b=b)["C6"]
+                    shown = boss == "mari" and band == "dry"
+                    self.assertEqual(gate.verdict, "pass" if shown else "no data")
+                    (self.assertNotIn if shown else self.assertIn)(
+                        "no hit line on dry floor in Mari's room in either set", gate.detail)
+
+    def test_a_fail_stays_a_fail_without_any_hit_line(self):
+        three = {0: "suns", 1: "suns", 2: "suns"}
+        for name, mech, runs in (("G7", {"hydro_members_max": 4}, three), ("G7", {"wash_hits_max": 5}, three),
+                                 ("G7", {"jade_fire_streak_s_max": 3}, three), ("C6", {"waters_hits_dry": 1}, {0: ""})):
+            with self.subTest(mech=mech):
+                a = set_a({i: {"mech": mech, "hits": ()} for i in runs}, hits=())
+                self.assertEqual(verdict_of(name, a=a, b=set_b(hits=())), "fail")
 
 
 class TouchTest(unittest.TestCase):
