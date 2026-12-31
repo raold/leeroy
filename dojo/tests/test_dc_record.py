@@ -380,15 +380,16 @@ class EveryBossTest(unittest.TestCase):
                     self.check("no data", got, bars)
 
     def test_a_wipe_that_both_tell_of_is_no_lost_kill(self):
+        """But a kill of him in the record is one that the lines lost, whatever they say of his wipe."""
         for dungeon, judge, boss, way, judged, bars in self.cases():
-            if dungeon == "tjs":  # its fixtures of a run that ended there have no wipe
-                continue
             for field, rec in naming(judge.ENTRIES[boss], way[1], dungeon, way[2]):
-                if field != "bossTimeline":
-                    with self.subTest(dungeon=dungeon, boss=boss, field=field):
-                        # Obsidius's wardens are counted at his engage, and these fixtures have no count there.
-                        self.check("pass", judged(boss, record=rec, wipes=(boss,)),
-                                   [b for b in bars if (dungeon, b) != ("brc", "C3")])
+                if dungeon == "tjs" and field != "bossTimeline":  # its fixtures lack the counts of such a last pull
+                    continue
+                with self.subTest(dungeon=dungeon, boss=boss, field=field):
+                    # Obsidius's wardens are counted at his engage, and these fixtures have no count there.
+                    self.check("no data" if field == "bossTimeline" else "pass",
+                               judged(boss, record=rec, wipes=(boss,)),
+                               [b for b in bars if (dungeon, b) != ("brc", "C3")])
 
 
 class StateWordsTest(unittest.TestCase):
