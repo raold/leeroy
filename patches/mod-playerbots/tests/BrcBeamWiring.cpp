@@ -355,13 +355,17 @@ struct
     bool earlier = false;
     bool kept = false;
 } busy;
+struct StepAway
+{
+};
 class BrcMovementAction : public Action
 {
 public:
     explicit BrcMovementAction(Player* player) : bot(player) {}
 
 protected:
-    bool MoveToSpot(Position const& to);
+    bool MoveToSpot(Position const& to, StepAway* away = nullptr);
+    bool KeepsTheFloor(float, float, float, StepAway&) { return true; }
     bool MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/, bool /*normalOnly*/,
                 bool exactWaypoint, MovementPriority priority)
     {
