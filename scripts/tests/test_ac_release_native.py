@@ -314,10 +314,14 @@ class ApprovalTest(ReportCase):
         self.approvals = ["", "# for the release of Blackrock"]
         self.assertEqual(self.check(), [])
 
-    def test_a_finding_is_signed_by_its_id_and_shown(self):
-        """What no report holds: the PM's word on a finding of the readings or the restart test."""
-        self.approvals = ["finding clash-69-1 the healer walked back in time"]
+    def test_a_finding_is_signed_by_an_id_of_the_script_s_own_list(self):
+        """What no report holds. Each id says what it allows; a typo is no approval (PM, 2026-12-30)."""
+        self.approvals = ["finding bots-inside the restart test passed all four cases"]
         self.assertEqual(self.check(), self.approvals)
+        for name in ("bots-insde", "Bots-inside", "clash-69-1"):
+            with self.subTest(name=name):
+                self.approvals = [f"finding {name} the restart test passed all four cases"]
+                self.refused("approvals.*" + name)
 
 
 class StrandTest(unittest.TestCase):
@@ -409,6 +413,12 @@ class NumberTest(unittest.TestCase):
 
 
 class CommandTest(ReportCase):
+    def test_the_release_s_self_test_runs_this_file(self):
+        """CI calls ac-release.sh alone."""
+        text = (ROOT / "scripts" / "tests" / "ac-release.sh").read_text(encoding="utf-8")
+        for path in (ROOT / "scripts" / "tests" / "test_ac_release.py", Path(__file__)):
+            self.assertRegex(text, rf'(?m)^(?:exec )?"\$python" "\$scripts/tests/{path.name}"$')
+
     def argv(self):
         report = self.runs / SETS / "report.json"
         return ["report", "--repo", str(self.repo), "--run", str(report.parent), "--sha", sha(report),
