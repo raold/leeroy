@@ -107,7 +107,7 @@ new() { # how many sets of this run there are
 }
 
 # --- the password ---------------------------------------------------------------------------
-for secret in plain 'ha#sh' "sin'gle" 'dou"ble' 'two  spaces ' 'back\slash\\n' 'eq="ual= "' ' `$HOME` $(x) %PATH% !' '\'; do
+for secret in plain 'ha#sh' "sin'gle" 'dou"ble' 'mi"x#ed' 'two  spaces ' 'back\slash\\n' 'eq="ual= "' ' `$HOME` $(x) %PATH% !' '\'; do
     fresh
     password "$secret"
     run new
