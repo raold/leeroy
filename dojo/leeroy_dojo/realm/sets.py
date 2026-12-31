@@ -238,7 +238,8 @@ TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
             tags=("dojo_tott_open", "dojo_tott_mech"),
             slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
             stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge, cleared=tott.cleared,
-            stim_gates=tott.stimulus_gates, hits=tott.COUNTED_HITS,
+            stim_gates=tott.stimulus_gates,
+            hits=(75700, 76085),  # as in tott_stim: that file and tott.py stay as registered (test_tott_diag)
             clears=(tott.CLEARS_82, tott.CLEARS_80), runless=("G1", "G8", "G9", "G11"),
             world_rows=(own_on_each(83561),))  # Ozumat's Blight
 

@@ -176,7 +176,6 @@ XP_LEVEL = 81
 # both), spell_dbc 129.
 LOAD_COUNTS = {"entries": 53, "guids": 177, "spells": 129}
 FLAT_SPELLS = (76155,)
-COUNTED_HITS = (75700, 76085)  # the observer's: Geyser Eruption, and Dark Fissure's 1 s tick
 QUICK_KILL_AURAS = (80564, 75992, 76026, 76094, 76207, 76213, 76230, 76155, 83561, 83608)
 QUICK_KILL_MS = 5000  # S3: within 5 s of the pull (Ozumat's: of phase 3)
 ERUNAK_RELEASE_PCT = (45, 50)  # the script holds him at ceil(max/2); the observer reads him as the hold ends (PM)
