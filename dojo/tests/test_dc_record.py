@@ -275,6 +275,11 @@ class EveryBossTest(unittest.TestCase):
             "liu": (5, tjs_runs.AT_COURTYARD, (*BOTH, "C2", "C3", "C5")),
             "sha": (7, tjs_runs.AT_SHA, (*BOTH, "C1", "C4", "C8"))})}
 
+    # The first boss of the three others: a run that wiped on him and ended there, and the bars that leave it out.
+    FIRST = {"tott": ({**tott_runs.never(*tott.BOSSES), "wipes": tott.BOSSES[:1], "flat": ()}, BOTH),
+             "brc": ({**brc_runs.ended("romogg"), "wipes": brc.BOSSES[:1]}, BOTH),
+             "stonecore": (sc_runs.ended("corborus"), (*BOTH, "C5", "C8"))}
+
     def cases(self):
         """Each with a function for set A's verdicts with one run that ended before him in it, spoilt as asked for, and
         its record: with whom it leaves alive, for Mari not the Lorewalker."""
@@ -297,10 +302,23 @@ class EveryBossTest(unittest.TestCase):
     def test_the_table_has_every_bar_that_leaves_a_run_out(self):
         """Review of #884, M3: G7 of Blackrock reads nothing of Beauty's."""
         for dungeon, (judge, *_, bosses) in self.DUNGEONS.items():
-            for boss in judge.BOSSES if len(bosses) == len(judge.BOSSES) else judge.BOSSES[1:]:
+            for boss in judge.BOSSES:
                 with self.subTest(dungeon=dungeon, boss=boss):
-                    self.assertEqual(sorted(bosses[boss][2]),
-                                     sorted(bar for bar, bosses_ in judge.LEAVES.items() if boss in bosses_))
+                    bars = bosses[boss][2] if boss in bosses else self.FIRST[dungeon][1]
+                    self.assertEqual(sorted(bars), sorted(bar for bar, of in judge.LEAVES.items() if boss in of))
+
+    def test_a_run_that_ended_on_the_first_boss_needs_the_record_too(self):
+        """Second review of #884, R2-3: it wiped on him, so it has encounter lines, and the rule is the others'."""
+        for dungeon, (early, bars) in self.FIRST.items():
+            judge, _, run, set_a, gates, _ = self.DUNGEONS[dungeon]
+            rec = record(dungeon, len(dc_way.kills(dungeon, judge.BOSSES)), judge.BOSSES)
+            kill = {"t": 900, "entry": judge.ENTRIES[judge.BOSSES[0]], "name": "x", "via": "mask"}
+            for want, over in (("pass", {}), ("no data", {"bossTimeline": [*rec["bossTimeline"], kill]}),
+                               ("no data", {"result": "success"}), ("no data", {"pulls": None})):
+                with self.subTest(dungeon=dungeon, over=over):
+                    runs = set_a()
+                    runs[3] = run(**early, record=rec | over)
+                    self.check(want, gates(runs), bars)
 
     def test_a_run_that_both_say_ended_before_him_is_left_out(self):
         for dungeon, _, boss, way, judged, bars in self.cases():
@@ -347,6 +365,18 @@ class EveryBossTest(unittest.TestCase):
                     ("a death at nobody knows whom", {"deaths": [{**death, "onBoss": None}]})):
                 with self.subTest(dungeon=dungeon, boss=boss, record=name):
                     self.check("no data", judged(boss, record=rec | over), bars)
+
+    def test_so_does_one_that_lists_more_kills_than_the_lines_show(self):
+        """Second review of #884, R2-2: a mob that the judge doesn't know, or a kill listed twice."""
+        for dungeon, judge, boss, way, judged, bars in self.cases():
+            rec = record(*way)
+            killed = [row for row in rec["bossTimeline"] if row["entry"]]
+            for name, row in (("unknown", {"t": 900, "entry": 99999, "name": "x", "via": "mask"}),
+                              *([("twice", killed[0])] if killed else [])):
+                for count in (0, 1):
+                    with self.subTest(dungeon=dungeon, boss=boss, row=name, count=count):
+                        more = {**rec, "bossTimeline": [*rec["bossTimeline"], row], "bossesKilled": way[1] + count}
+                        self.check("no data", judged(boss, record=more), bars)
 
     def test_a_run_without_a_whole_mech_line_is_not_left_out(self):
         """Review of #884, I1: the lines say nothing of his kill then, and the record alone is no proof."""
@@ -596,6 +626,35 @@ class StonecoreIntroTest(unittest.TestCase):
                 self.assertNotEqual(lines, xp)
                 rest = [x for x in early["log"] if x not in xp]
                 self.unread({**early, "log": [*rest[:-1], *lines, rest[-1]]})
+
+    def test_it_paid_fewer_kills_than_every_clear_of_the_set(self):
+        """Second review of #884, R2-1: any number passed, 5000 too. A clear of these sets pays 106."""
+        early = self.early()
+
+        def paying(count, level=84):
+            return {**early, "log": [x.replace("paying_kills=31", f"paying_kills={count}").replace(
+                "level=84", f"level={level}") if "_xp " in x else x for x in early["log"]]}
+        self.assertEqual(self.judged(paying(105)).verdict, "pass")
+        for name, run, why in (("as many", paying(106), "106 paying kills, run 2 has 106"),
+                               ("5000", paying(5000), "5000 paying kills, run 2 has 106"),
+                               ("level 85", paying(31, 85), "at another level than 84"),
+                               ("level 83", paying(31, 83), "at another level than 84")):
+            with self.subTest(early=name):
+                self.unread(run, why)
+        few = [sc_runs.xp_line(m, level=84, paying_kills=31) for m in range(1, 6)]
+        for name, clear, why in (("the least of them", {"xp": few}, "31 paying kills, run 10 has 31"),
+                                 ("no XP lines", {"xp": ()}, "run 10's XP lines can't be compared"),
+                                 ("four", {"xp": few[1:]}, "run 10's XP lines can't be compared")):
+            with self.subTest(clear=name):
+                got = sc_runs.judged(a=sc_runs.set_a(replace={0: early, 9: clear}))["C2"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+                self.assertIn(why, got.detail)
+        # The other nine without a clear have nothing to compare it with; their own order still counts.
+        short = {i: {"skip": ("azil",)} for i in range(1, 10)}
+        got = sc_runs.judged(a=sc_runs.set_a(replace={0: early, **short}))["C2"]
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertIn("no clear in the set", got.detail)
+        self.assertEqual(sc_runs.judged(a=sc_runs.set_a(replace={0: {}, **short}))["C2"].verdict, "pass")
 
     def test_dungeon_clear_s_own_hook_says_so_too(self):
         for line in sc_runs.DC_LINES[2:]:
