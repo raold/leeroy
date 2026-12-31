@@ -64,3 +64,15 @@ LEEROY_TEST(Switch_AnythingElseIsOffEvenWhenTheDefaultIsOn)
         CHECK(Reads(raw, false, false, true));
     }
 }
+
+LEEROY_TEST(Switch_AGuardStaysOnOnlyForAnInvalidValue)
+{
+    for (bool const def : {true, false})
+    {
+        CHECK_EQ(Leeroy::GuardStaysOn(ReadSwitch(std::nullopt, def)), def);
+        CHECK(Leeroy::GuardStaysOn(ReadSwitch("1", def)));
+        CHECK(!Leeroy::GuardStaysOn(ReadSwitch("0", def)));
+        CHECK(Leeroy::GuardStaysOn(ReadSwitch("enabled", def)));
+        CHECK(Leeroy::GuardStaysOn(ReadSwitch("", def)));
+    }
+}

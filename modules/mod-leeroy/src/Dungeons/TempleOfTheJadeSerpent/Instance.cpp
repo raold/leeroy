@@ -41,6 +41,7 @@
 #include "TemporarySummon.h"
 
 #include <array>
+#include <set>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -529,6 +530,8 @@ private:
         if (show)
             creature->CastSpell(creature, show, false);
         corruptedCreatures.push_back(creature->GetGUID());
+        if (ObjectGuid::LowType const spawnId = creature->GetSpawnId())
+            corruptedSpawns.insert(spawnId);
     }
 
     // A figment wears its member's looks and weapons.
@@ -606,6 +609,10 @@ private:
             if (lorewalker->IsAIEnabled)
                 lorewalker->AI()->DoAction(variant == Variant::Suns ? ACTION_LOREWALKER_SUNS : ACTION_LOREWALKER_TRIAL);
 
+        // For good: their spawn rows would bring them back after 2 h, three Haunting Shas among them. The bots kill
+        // them before the Scroll, so most are dead by now, some without a corpse.
+        KeepAway(*instance, corruptedSpawns, GameTime::GetGameTime().count(), YEAR);
+
         for (ObjectGuid const& guid : corruptedCreatures)
         {
             if (Creature* creature = instance->GetCreature(guid))
@@ -613,7 +620,7 @@ private:
                 // pandaria's AddAura: Draw Sha's area target has no conditions, so a cast would reach every unit near.
                 creature->AddAura(SPELL_DRAW_SHA, creature);
                 creature->CastSpell(scroll, SPELL_DRAW_SHA_2, false);
-                creature->DespawnOrUnsummon(2s);
+                creature->DespawnOrUnsummon(2s, Seconds(YEAR));
             }
         }
         corruptedCreatures.clear();
@@ -816,6 +823,7 @@ private:
     ObjectGuid yuLonGUID;
     ObjectGuid shaGUID;
     std::vector<ObjectGuid> corruptedCreatures;
+    std::set<ObjectGuid::LowType> corruptedSpawns; // the same creatures' spawn ids: a decayed corpse leaves no object
     std::vector<ObjectGuid> sunfires;
     std::vector<ObjectGuid> suns;
     std::vector<ObjectGuid> sunTriggers;

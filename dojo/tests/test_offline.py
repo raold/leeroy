@@ -4,6 +4,7 @@ import unittest
 import json
 import hashlib
 import os
+import time
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -55,6 +56,24 @@ class OfflineMilestoneTest(unittest.TestCase):
             expected = {"WormRoutes.log": hashlib.sha256(trace.read_bytes()).hexdigest()}
             self.assertEqual(retain_runtime_logs(SimpleNamespace(logs=logs), out, 1001), expected)
             self.assertEqual((out / trace.name).read_bytes(), trace.read_bytes())
+
+    def test_the_slow_ticks_of_this_boot_are_cut_out_of_the_appended_file(self):
+        """Ticks.log grows over restarts, so a session keeps its own window of it (#795 review, M-4)."""
+        began = 1798148200
+        stamp = lambda at: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at))
+        tick = lambda at, ms: (f"{stamp(at)} Update time diff: {ms}ms with 6 players online\n"
+                               f"{stamp(at)} |- Mean: 11ms\n").encode()
+        for name, ours in {"some": tick(began, 140) + tick(began + 60, 900), "none": b""}.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                logs, out = root / "logs", root / "out"
+                logs.mkdir()
+                out.mkdir()
+                (logs / "Ticks.log").write_bytes(tick(began - 1, 5000) + ours)
+                os.utime(logs / "Ticks.log", (began - 1, began - 1))  # opening it to append leaves its time alone
+                kept = retain_runtime_logs(SimpleNamespace(logs=logs), out, began + 0.7)
+                self.assertEqual((out / "Ticks.log").read_bytes(), ours)  # empty says: no slow tick, not: not looked
+                self.assertEqual(kept, {"Ticks.log": hashlib.sha256(ours).hexdigest()})
 
     def test_requires_target_encounter_in_owned_running_instance(self):
         obs = dict(token="abc", error="", samples=12, native={"stage": "running",

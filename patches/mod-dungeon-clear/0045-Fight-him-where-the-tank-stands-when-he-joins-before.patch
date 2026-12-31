@@ -1,0 +1,396 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 03:34:10 -0500
+Subject: [PATCH] Fight him where the tank stands when he joins before the pull
+
+On the way to a pull the pull's camp is up already, because the party
+walks there while the tank walks to its stand. When a fight begins then, a
+fresh camp behind the tank is wanted, but it is only made from somebody who
+is on the TANK. When Rom'ogg went for a pet, the healer or a damage dealer,
+the old camp stayed, and all five ran up to 86yd to it with him behind
+them, holding back until the tank arrived or 10s were over.
+
+- A boss who walks a round joins in his room before the pull has begun
+  (phase Idle), and no fresh camp was made: the fight is where the tank
+  stands. It has arrived then, so the party is released in the same step.
+- The mob of that pull goes with its camp, or the end of his fight would
+  count its pull as one that came to nothing.
+- Forming, the tag and the drag of a pull that has begun stay as they were,
+  and so does every fight without him. RoomClearHoldRoundCamp switches it,
+  like the rest of the rule about his round.
+- The log names the place and the camp that was dropped, with the way to
+  it. The record counts roundJoinHere where there was such a camp.
+---
+ .../DungeonClear/Action/DcPullActions.cpp     |  12 +-
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   8 ++
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   |  30 +++++
+ .../DungeonClear/Util/DcBossRoundLive.cpp     |  21 ++++
+ .../DungeonClear/Util/DcBossRoundLive.h       |   5 +
+ t/TestBossRound.cpp                           | 112 ++++++++++++++++++
+ t/TestRoundFight.cpp                          |  58 +++++++++
+ 7 files changed, 243 insertions(+), 3 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+index b1289596..db55daed 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+@@ -2737,6 +2737,7 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+         // sits at. The fight happens on safe ground near where the aggro started
+         // and the party comes up to it, even though it isn't there yet.
+         // Forming/Advancing already carry the freshly-committed pull camp.
++        bool freshCamp = false;
+         if (phase == DcPullPhase::Idle)
+         {
+             Unit* aggressor = bot->GetVictim();
+@@ -2763,6 +2764,7 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+                         botAI, aggressor, setback, safeRadius, maxDrag, clr, drag))
+                 {
+                     pull.PublishCamp(*fresh, now);
++                    freshCamp = true;
+                     DC_PULL_INFO("[DC:{}] advanced-pull: unplanned aggro while scouting "
+                                  "-> fresh camp ({:.1f},{:.1f},{:.1f}) drag {:.1f}yd | "
+                                  "clearance {:.1f}yd (safe {:.0f}, setback {:.0f}, "
+@@ -2774,12 +2776,16 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+             }
+         }
+ 
++        // The room's boss joined on the way to a pull, and nobody was on the tank to
++        // make a fresh camp from, or there was none: not back to that pull's camp.
++        Position const here(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
++        if (DcBossRoundLive::FightsHere(bot, context, phase != DcPullPhase::Idle, freshCamp))
++            pull.FightHere(here, now);
++
+         // If the camp was never stamped and none could be computed, fall back to
+         // fighting in place rather than dragging the pack to the map origin.
+         if (!pull.HasCamp())
+-            pull.PublishCamp(Position(bot->GetPositionX(), bot->GetPositionY(),
+-                                      bot->GetPositionZ()),
+-                             now);
++            pull.PublishCamp(here, now);
+ 
+         // KILL THE INBOUND LEG BEFORE TURNING AROUND. This is the difference
+         // between "aggro -> turn -> run" and the sluggish "aggro -> keep walking
+diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+index f09aa3c7..d3b8ecb7 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
++++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+@@ -637,6 +637,14 @@ struct DcPullContext
+         campPublishedMs = nowMs;
+     }
+ 
++    // The room's boss joined before the pull began (DcBossRound::FightsHere): its camp goes, and with it the mob it was
++    // for. Left standing, the end of his fight would count that mob's pull as one that came to nothing.
++    void FightHere(Position const& here, uint32 nowMs)
++    {
++        PublishCamp(here, nowMs);
++        pullTarget = ObjectGuid::Empty;
++    }
++
+     // Re-assert pull ownership of the CURRENT (unchanged) camp — "no change is
+     // still an ownership decision": a successful camp computation that the
+     // hysteresis keeps must still hold the camp against Advance's trailing.
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+index f74402b1..0cad6d87 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+@@ -12,6 +12,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <limits>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -177,6 +178,14 @@ namespace DcBossRound
+         return { inRoom, inRoom && facts.enabled, inRoom && !facts.bossFighting, HoldCamp(facts) };
+     }
+ 
++    // He joins before the pull has begun (phase Idle): fight him where the tank stands? The pull's camp is up already,
++    // for the party to walk to, and a drag there holds the party back with him on one of them. A camp made for this
++    // fight, right behind the tank, is the better place.
++    inline bool FightsHere(CampFacts const& facts, bool begun, bool freshCamp)
++    {
++        return !begun && !freshCamp && facts.enabled && facts.bossFighting && InHisRoom(facts);
++    }
++
+     // The log's word for a camp that isn't held, or nullptr.
+     inline char const* Name(Hold why)
+     {
+@@ -230,6 +239,27 @@ namespace DcBossRound
+         return buf;
+     }
+ 
++    struct Place
++    {
++        float x = 0.0f;
++        float y = 0.0f;
++        float z = 0.0f;
++    };
++
++    // A fight that stays where the tank is (FightsHere): that place, and the camp of the pull it was on its way to.
++    inline std::string FormatHere(Place const& here, std::optional<Place> const& oldCamp)
++    {
++        char buf[256];
++        std::snprintf(buf, sizeof(buf), "round-join: the pull hasn't begun, fighting here at=%.1f,%.1f,%.1f", here.x,
++                      here.y, here.z);
++        std::string line = buf;
++        if (!oldCamp)
++            return line + " old_camp=none";
++        std::snprintf(buf, sizeof(buf), " old_camp=%.1f,%.1f,%.1f off=%.1f", oldCamp->x, oldCamp->y, oldCamp->z,
++                      std::hypot(here.x - oldCamp->x, here.y - oldCamp->y, here.z - oldCamp->z));
++        return line + buf;
++    }
++
+     // `lastMs` 0 = no line yet in this pull. The difference is unsigned, so the clock may wrap.
+     inline bool LogDue(std::uint32_t lastMs, std::uint32_t nowMs, bool joinedNow)
+     {
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+index a09500d8..2c6977b8 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+@@ -144,6 +144,11 @@ namespace
+         return DcRoundFight::Does(recovers, loots);
+     }
+ 
++    DcBossRound::Place PlaceOf(Position const& at)
++    {
++        return { at.GetPositionX(), at.GetPositionY(), at.GetPositionZ() };
++    }
++
+     // INFO in a `.dc test` run, DEBUG everywhere else.
+     void LogLine(Player* bot, std::string const& line)
+     {
+@@ -250,6 +255,22 @@ void DcBossRoundLive::LogCamp(Player* bot, DcPullContext& pull)
+     LogLine(bot, DcBossRound::Format(line));
+ }
+ 
++bool DcBossRoundLive::FightsHere(Player* bot, AiObjectContext* ctx, bool begun, bool freshCamp)
++{
++    std::optional<RoomBoss> const room = Room(bot, ctx);
++    if (!room || !DcBossRound::FightsHere(room->facts, begun, freshCamp))
++        return false;
++    DcPullContext const& pull = PullOf(ctx);
++    std::optional<DcBossRound::Place> oldCamp;
++    if (pull.HasCamp())
++    {
++        oldCamp = PlaceOf(pull.camp);
++        DcRun::Of(ctx).AddTestExtra("roundJoinHere");
++    }
++    LogLine(bot, DcBossRound::FormatHere(PlaceOf(*bot), oldCamp));
++    return true;
++}
++
+ void DcBossRoundLive::Watch(Player* bot, AiObjectContext* ctx)
+ {
+     DcPullContext& pull = PullOf(ctx);
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+index b54b949e..fadb564b 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+@@ -51,6 +51,11 @@ namespace DcBossRoundLive
+     void Watch(Player* bot, AiObjectContext* ctx);
+     void WatchFight(Player* bot, AiObjectContext* ctx);
+ 
++    // He joins and a drag would begin: does the fight stay where the tank is (DcBossRound::FightsHere)? `begun` = the
++    // pull was past phase Idle, `freshCamp` = a camp was made for this fight. Logs each yes, and counts
++    // it where a camp is dropped.
++    bool FightsHere(Player* bot, AiObjectContext* ctx, bool begun, bool freshCamp);
++
+     // Has the tank to wait with this pull (DcRoundWait::AskNow)? `stand` is where it tags from. `formed` = the party is
+     // set and the drag comes next. Counts and logs each new answer.
+     bool HasToWait(Player* bot, AiObjectContext* ctx, Position const& stand, bool formed);
+diff --git a/t/TestBossRound.cpp b/t/TestBossRound.cpp
+index 523c4064..b3ae56aa 100644
+--- a/t/TestBossRound.cpp
++++ b/t/TestBossRound.cpp
+@@ -208,6 +208,118 @@ TEST(DcBossRoundTest, SwitchedOffNothingIsDraggedOrHeld)
+     EXPECT_EQ(ruling.hold.why, Hold::None);
+ }
+ 
++// tr-20261231-025539-9: the group walked to a pull whose camp stood 59yd off when he went for the hunter's pet, 34.3yd
++// from the tank. With nobody on the tank no fresh camp was made, and all five ran to the old one for 10s, holding back.
++TEST(DcBossRoundTest, HeJoinsOnTheWayToAPullAndTheFightStaysThere)
++{
++    CampFacts f = Recorded();
++    f.tankToBoss = 34.3f;
++    f.bossFighting = true;
++    EXPECT_TRUE(DcBossRound::FightsHere(f, /*begun*/ false, /*freshCamp*/ false));
++    // At the far end of his room as well: it is measured from his path or from himself.
++    f.tankToRound = 86.0f;
++    EXPECT_TRUE(DcBossRound::FightsHere(f, false, false));
++    f.tankToRound = 34.3f;
++    f.tankToBoss = 86.0f;
++    EXPECT_TRUE(DcBossRound::FightsHere(f, false, false));
++}
++
++// Forming, Advancing and Returning have a camp of their own pull, and the party is at it or on its way there.
++TEST(DcBossRoundTest, APullThatHasBegunIsDraggedToItsCampWithHimInTheFight)
++{
++    CampFacts f = Recorded();
++    f.bossFighting = true;
++    EXPECT_FALSE(DcBossRound::FightsHere(f, /*begun*/ true, false));
++    EXPECT_FALSE(DcBossRound::FightsHere(f, true, true));
++}
++
++// Each of them alone leaves the drag as it was.
++TEST(DcBossRoundTest, EveryOtherFightOnTheWayIsDraggedAsBefore)
++{
++    CampFacts his = Recorded();
++    his.bossFighting = true;
++    // The camp made for this fight, behind the tank, is the one to go to.
++    EXPECT_FALSE(DcBossRound::FightsHere(his, false, /*freshCamp*/ true));
++    CampFacts f = his;
++    f.bossFighting = false;
++    EXPECT_FALSE(DcBossRound::FightsHere(f, false, false)) << "a pack without him";
++    f = his;
++    f.walks = false;
++    EXPECT_FALSE(DcBossRound::FightsHere(f, false, false)) << "a boss who stands";
++    f = his;
++    f.forcesDrag = false;
++    EXPECT_FALSE(DcBossRound::FightsHere(f, false, false)) << "a row that forces no drag";
++    f = his;
++    f.tankToRound = f.tankToBoss = 85.1f;
++    EXPECT_FALSE(DcBossRound::FightsHere(f, false, false)) << "outside his room";
++    f = his;
++    f.enabled = false;
++    EXPECT_FALSE(DcBossRound::FightsHere(f, false, false)) << "RoomClearHoldRoundCamp off";
++}
++
++// The mob goes with its camp: left standing, the end of his fight would count that pull as one that came to nothing.
++TEST(DcBossRoundTest, FightingHereDropsTheCampAndTheMobItWasFor)
++{
++    DcPullContext pull;
++    pull.PublishCamp(Position(184.0f, 952.2f, 190.8f), 1000);
++    pull.pullTarget = ObjectGuid(uint64(0xF130004123456789ull));
++    pull.FightHere(Position(210.8f, 1008.0f, 197.7f), 5000);
++    EXPECT_FLOAT_EQ(pull.camp.GetPositionX(), 210.8f);
++    EXPECT_FLOAT_EQ(pull.camp.GetPositionY(), 1008.0f);
++    EXPECT_FLOAT_EQ(pull.camp.GetPositionZ(), 197.7f);
++    EXPECT_EQ(pull.campPublishedMs, 5000u);
++    EXPECT_TRUE(pull.pullTarget.IsEmpty());
++}
++
++// The log says where the group fights now and which camp was dropped. A reader of the tries needs both places.
++TEST(DcBossRoundTest, TheLineOfAFightThatStaysNamesBothPlaces)
++{
++    DcBossRound::Place const here{ 210.8f, 1008.0f, 197.7f };
++    std::string const line = DcBossRound::FormatHere(here, DcBossRound::Place{ 184.0f, 952.2f, 190.8f });
++    EXPECT_EQ(line.rfind("round-join: ", 0), 0u);
++    EXPECT_NE(line.find(" at=210.8,1008.0,197.7 "), std::string::npos) << line;
++    EXPECT_NE(line.find(" old_camp=184.0,952.2,190.8 "), std::string::npos) << line;
++    EXPECT_NE(line.find(" off=62.3"), std::string::npos) << line;
++    // The join's own line starts with the same word and is told apart by its first field.
++    EXPECT_EQ(line.find(" from="), std::string::npos) << line;
++}
++
++// With no camp set nothing is dropped: (0,0,0) isn't a place 1,000yd away.
++TEST(DcBossRoundTest, WithoutACampTheLineHasNoDistance)
++{
++    std::string const line = DcBossRound::FormatHere({ 210.8f, 1008.0f, 197.7f }, std::nullopt);
++    EXPECT_NE(line.find(" at=210.8,1008.0,197.7 "), std::string::npos) << line;
++    EXPECT_NE(line.find(" old_camp=none"), std::string::npos) << line;
++    EXPECT_EQ(line.find("off="), std::string::npos) << line;
++}
++
++// What isn't that pull's stays: the way the tank came, what is known of the room's packs, and the count of him.
++TEST(DcBossRoundTest, FightingHereLeavesTheRestOfTheContextAlone)
++{
++    ObjectGuid const pack(uint64(0xF130004123456789ull));
++    DcPullContext pull;
++    pull.breadcrumbs.push_back(Position(203.5f, 1024.6f, 200.1f));
++    pull.decisionTarget = pull.laneTarget = pull.roundWaitPack = pull.abortTarget = pull.fizzleTarget = pack;
++    pull.laneRefused.push_back(pack);
++    pull.laneOk = true;
++    pull.fizzleCount = 2;
++    pull.scoutAggroMs = 4900;
++    pull.roundBossJoined = true;
++    pull.FightHere(Position(210.8f, 1008.0f, 197.7f), 5000);
++    EXPECT_EQ(pull.phase, DcPullPhase::Idle);  // the maneuver itself goes on to its next phase
++    EXPECT_EQ(pull.breadcrumbs.size(), 1u);
++    EXPECT_EQ(pull.decisionTarget, pack);
++    EXPECT_EQ(pull.laneTarget, pack);
++    EXPECT_EQ(pull.roundWaitPack, pack);
++    EXPECT_EQ(pull.abortTarget, pack);
++    EXPECT_EQ(pull.fizzleTarget, pack);
++    EXPECT_EQ(pull.laneRefused.size(), 1u);
++    EXPECT_TRUE(pull.laneOk);
++    EXPECT_EQ(pull.fizzleCount, 2u);
++    EXPECT_EQ(pull.scoutAggroMs, 4900u);
++    EXPECT_TRUE(pull.roundBossJoined);
++}
++
+ // A boss who stands and a row that doesn't force the drag have no such room: there the trash list decides as before.
+ TEST(DcBossRoundTest, ARowWithoutARoundIsLeftToItsList)
+ {
+diff --git a/t/TestRoundFight.cpp b/t/TestRoundFight.cpp
+index 8953a8cc..eac878de 100644
+--- a/t/TestRoundFight.cpp
++++ b/t/TestRoundFight.cpp
+@@ -427,6 +427,64 @@ TEST(DcRoundFightWiringTest, TheCampAheadIsSearchedAsWideAsThePullsOwn)
+                                       "if (skirt <= 0.0f) return;"));
+ }
+ 
++// He joins on the way to a pull: asked once the search for a fresh camp is over, with what it found and with whether
++// the pull has begun, and before the drag's length is taken. The new camp is where the tank stands.
++TEST(DcRoundFightWiringTest, AFightOnTheWayToAPullStaysWhereTheTankIs)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    std::string const begins =
++        SourceText::Between(pull, "if (phase == DcPullPhase::Advancing || phase == DcPullPhase::Forming || "
++                                  "phase == DcPullPhase::Idle)",
++                            "DcSetPullPhase(context, DcPullPhase::Returning);");
++    ASSERT_FALSE(begins.empty());
++    EXPECT_TRUE(SourceText::Has(begins, "bool freshCamp = false; if (phase == DcPullPhase::Idle) {"));
++    EXPECT_TRUE(SourceText::Has(begins, "{ pull.PublishCamp(*fresh, now); freshCamp = true;"));
++    EXPECT_TRUE(SourceText::Has(begins, "Position const here(bot->GetPositionX(), bot->GetPositionY(), "
++                                        "bot->GetPositionZ()); if (DcBossRoundLive::FightsHere(bot, context, "
++                                        "phase != DcPullPhase::Idle, freshCamp)) pull.FightHere(here, now);"));
++    EXPECT_TRUE(SourceText::Has(begins, "if (!pull.HasCamp()) pull.PublishCamp(here, now);"));
++    EXPECT_TRUE(SourceText::InOrder(begins, "pull.PublishCamp(*fresh, now);", "DcBossRoundLive::FightsHere("));
++    EXPECT_TRUE(SourceText::InOrder(begins, "pull.FightHere(here, now);",
++                                    "pull.returnLegStartDist = bot->GetExactDist(&camp);"));
++    EXPECT_EQ(SourceText::Count(pull, "FightsHere("), 1);
++}
++
++// With the camp where the tank stands the drag is over in the step it begins in, so nobody waits for the tank. Only a
++// tank that can't move goes back to the engine in between, and that one fights where it is.
++TEST(DcRoundFightWiringTest, ADragThatBeginsAtItsCampEndsInTheSameStep)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    std::string const maneuver = SourceText::From(pull, "bool DungeonClearPullManeuverAction::Execute(");
++    EXPECT_TRUE(SourceText::InOrder(maneuver, "Position& camp = pull.camp;", "pull.FightHere(here, now);"));
++    std::string const between = SourceText::Between(
++        maneuver, "phase == DcPullPhase::Idle ? \"scouting\" : \"tag\");", "if (dist <= DC_PULL_CAMP_ARRIVE)");
++    ASSERT_FALSE(between.empty());
++    EXPECT_TRUE(SourceText::Has(between, "float const dist = bot->GetExactDist(&camp);"));
++    EXPECT_EQ(SourceText::Count(between, "return"), 1);
++    EXPECT_TRUE(SourceText::InOrder(between, "DcSetPullPhase(context, DcPullPhase::Engage);", "return false;"));
++    std::string const arrival =
++        SourceText::Between(maneuver, "if (dist <= DC_PULL_CAMP_ARRIVE)", "bool const planted = ");
++    EXPECT_EQ(arrival.find("if (dist <= DC_PULL_CAMP_ARRIVE) { if (pull.bossPullback) {"), 0u);
++    EXPECT_TRUE(SourceText::Has(arrival, "} } DcMovement::StopBot(bot, DcMovement::Stop::Soft); "
++                                         "DcLatchRoomCampFight(bot, context, pull); "
++                                         "DcSetPullPhase(context, DcPullPhase::Engage);"));
++}
++
++// The record counts it where a camp was dropped, and the log names the place and that camp.
++TEST(DcRoundFightWiringTest, AFightThatStaysIsCountedAndLogged)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    std::string const here =
++        SourceText::Between(live, "bool DcBossRoundLive::FightsHere(", "void DcBossRoundLive::Watch(");
++    ASSERT_FALSE(here.empty());
++    EXPECT_TRUE(SourceText::Has(here, "std::optional<RoomBoss> const room = Room(bot, ctx); "
++                                      "if (!room || !DcBossRound::FightsHere(room->facts, begun, freshCamp)) "
++                                      "return false;"));
++    EXPECT_TRUE(SourceText::Has(here, "if (pull.HasCamp()) { oldCamp = PlaceOf(pull.camp); "
++                                      "DcRun::Of(ctx).AddTestExtra(\"roundJoinHere\"); }"));
++    EXPECT_TRUE(SourceText::Has(here, "LogLine(bot, DcBossRound::FormatHere(PlaceOf(*bot), oldCamp));"));
++}
++
+ // Review I1: planted short of the camp, the fight kept the old camp's leash, up to 14yd inside his way.
+ TEST(DcRoundFightWiringTest, NoPlantWhileTheCampIsHeld)
+ {
+-- 
+2.56.0.windows.2
+

@@ -248,6 +248,13 @@ def retain_runtime_logs(layout, out, started_at):
             destination = out / name
             shutil.copyfile(path, destination)
             retained[name] = raids.fingerprint(destination)
+    ticks = layout.logs / "Ticks.log"
+    if ticks.is_file():
+        # Appended across worlds, each line with its time: keep this boot's. An empty copy says that no tick was slow.
+        since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(started_at))).encode()
+        with ticks.open("rb") as lines, (out / ticks.name).open("wb") as kept:
+            kept.writelines(line for line in lines if line[:len(since)] >= since)
+        retained[ticks.name] = raids.fingerprint(out / ticks.name)
     return retained
 
 

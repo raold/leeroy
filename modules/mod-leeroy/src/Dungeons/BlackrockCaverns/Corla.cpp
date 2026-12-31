@@ -267,6 +267,9 @@ struct npc_corla_twilight_zealot : public ScriptedAI
 
         events.Update(diff);
 
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
         while (uint32 const eventId = events.ExecuteEvent())
         {
             switch (eventId)
@@ -294,6 +297,9 @@ struct npc_corla_twilight_zealot : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();

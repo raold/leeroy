@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import fggame, mysql, trace
+from . import fggame, lent, mysql, trace
 from .layout import Layout, LayoutError, norm
 from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
@@ -23,6 +23,10 @@ FG_GAME_CAP_S = 4 * 3600
 
 class WorldError(Exception):
     pass
+
+
+class StartExited(WorldError):
+    """The worldserver ended while it started."""
 
 
 class FgGameBusy(WorldError):
@@ -54,7 +58,9 @@ def preflight_failure(report: dict) -> str:
 
 
 def preflight(layout: Layout) -> dict:
-    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes."""
+    """Runs scripts/dojo/preflight.ps1 on the layout; raises unless it passes, or while a config is lent (`lent`)."""
+    if why := lent.refusal(layout):
+        raise WorldError(why)
     code, report = preflight_report(layout)
     if code != 0 or not report.get("ok"):
         raise WorldError(preflight_failure(report))
@@ -229,7 +235,7 @@ def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = F
                 pass
         if not mysql.pid_alive(p):
             clean_tmp(layout)
-            raise WorldError(f"worldserver exited during start; see {norm(stdout)} and {norm(layout.logs)}")
+            raise StartExited(f"worldserver exited during start; see {norm(stdout)} and {norm(layout.logs)}")
         time.sleep(2)
     raise WorldError(f"worldserver did not open RA within {timeout:.0f} s")
 

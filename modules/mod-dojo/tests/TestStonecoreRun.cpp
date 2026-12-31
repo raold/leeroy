@@ -481,11 +481,12 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
     Pull(run, states, Boss::Ozruk, 800000, 990000);
     states = With(states, Boss::Azil, Enc::InProgress);
     run.BossStates(states, Open + 1000000);
+    run.Summons({}, Open + 1050000);  // the most followers and wells: only from a sample in her pull
     run.AzilLanded(Open + 1100000);  // azil_land_ms is written only after her landing (R9, P8)
     states = With(states, Boss::Azil, Enc::Done);
     run.BossStates(states, Open + 1170000);
     run.Summons({}, Open + 1190000);  // and summons_alive_5s only from a sample 5 s after the done
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1200000);
     CHECK(run.Closed());
     CHECK(!closing.empty());
     if (closing.empty())
@@ -503,7 +504,7 @@ DOJO_TEST(StonecoreRunCloseWritesTheMechLine)
         CHECK(f[MechNames[i]] != "na");  // every boss killed: every kill field written
     CHECK_EQ(f["walls_closed_ms"], std::string("700000"));  // no wall ever changed: engage and done to the close (R4)
     CHECK_EQ(f["walls_open_after_ms"], std::string("500000"));
-    CHECK_EQ(Lines(run.Close(states, {}, Open + 1300000)), std::string(""));  // nothing once closed
+    CHECK_EQ(Lines(run.Close(states, {}, {}, Open + 1300000)), std::string(""));  // nothing once closed
 }
 
 DOJO_TEST(StonecoreRunCountsOnlyItsEntrantsInThePackPull)
@@ -520,7 +521,7 @@ DOJO_TEST(StonecoreRunCountsOnlyItsEntrantsInThePackPull)
     run.MemberDown(1, Open + 906000);
     run.MemberUp(901);  // nor does a stranger's resurrection touch the pack
     run.FollowerDied(101, Open + 930000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1000000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -537,7 +538,7 @@ DOJO_TEST(StonecoreRunCloseLosesOpenPullsAndLeavesUnkilledBossesNa)
     Pull(run, states, Boss::Corborus, 100000, 250000);
     states = With(states, Boss::Azil, Enc::InProgress);
     run.BossStates(states, Open + 1000000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1050000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1050000);
     CHECK_EQ(closing.size(), std::size_t(2));
     if (closing.size() != 2)
         return;
@@ -580,7 +581,7 @@ DOJO_TEST(StonecoreRunCountsReentriesInTheirBossKillPullOnly)
     states = With(states, Boss::Azil, Enc::NotStarted);  // the wipe: its count is not the kill's
     run.BossStates(states, Open + 140000);
     Pull(run, states, Boss::Azil, 200000, 370000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
     CHECK(!closing.empty());
     if (!closing.empty())
         CHECK_EQ(Fields(closing.back())["reentries_azil"], std::string("0"));
@@ -655,7 +656,7 @@ DOJO_TEST(StonecoreRunCountsEachCastInItsBossKillPull)
     run.CastDone(Azil, 79340, Open + 960000);
     run.AzilLanded(Open + 1000000);
     Finish(run, states, Boss::Azil, 1100000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1200000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -711,7 +712,7 @@ DOJO_TEST(StonecoreRunHitsWriteTheirLineAndCountInTheirBossPull)
              std::size_t(0));  // Force Grip's damage: a line, no field
     run.AzilLanded(Open + 1000000);
     Finish(run, states, Boss::Azil, 1100000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1200000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1200000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -744,7 +745,7 @@ DOJO_TEST(StonecoreRunReadsAzilsLandingEvadesAndPhaseThreeMelee)
     run.MeleeOnAzil(Open + 262000);
     Finish(run, states, Boss::Azil, 300000);
     run.MeleeOnAzil(Open + 301000);  // after the kill
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -759,7 +760,7 @@ DOJO_TEST(StonecoreRunReadsAzilsLandingEvadesAndPhaseThreeMelee)
     Engage(grounded, other, Boss::Azil, 100000);
     grounded.MeleeOnAzil(Open + 110000);
     Finish(grounded, other, Boss::Azil, 200000);
-    std::vector<std::string> const shut = grounded.Close(other, {}, Open + 300000);
+    std::vector<std::string> const shut = grounded.Close(other, {}, {}, Open + 300000);
     CHECK(!shut.empty());
     if (shut.empty())
         return;
@@ -779,11 +780,13 @@ DOJO_TEST(StonecoreRunCountsAzilsEvadeFromAMemberNotDeadSinceHerEngage)
     Engage(run, states, Boss::Azil, 100000);
     run.MemberDown(1, Open + 110000);
     Finish(run, states, Boss::Azil, 150000, false);
+    CHECK_EQ(run.AzilEvades(), 0u);  // what S8 and S9 read while the run is open
     run.AzilEvaded({ 2 }, Open + 150000);
+    CHECK_EQ(run.AzilEvades(), 1u);
     run.MemberUp(1);
     Engage(run, states, Boss::Azil, 200000);
     Finish(run, states, Boss::Azil, 300000);  // the kill after it does not take it back
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 400000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -800,13 +803,13 @@ DOJO_TEST(StonecoreRunCountsAzilsEvadeFromAMemberNotDeadSinceHerEngage)
     Engage(lost, other, Boss::Azil, 200000);  // dead in the wiped pull, not since this engage
     Finish(lost, other, Boss::Azil, 250000, false);
     lost.AzilEvaded({ 1 }, Open + 250000);
-    std::vector<std::string> const shut = lost.Close(other, {}, Open + 300000);
+    std::vector<std::string> const shut = lost.Close(other, {}, {}, Open + 300000);
     CHECK(!shut.empty());
     if (!shut.empty())
         CHECK_EQ(Fields(shut.back())["azil_evades"], std::string("1"));
 
     Run calm(9, Open);  // no evade reads 0, never na
-    std::vector<std::string> const none = calm.Close(Calm(), {}, Open + 100000);
+    std::vector<std::string> const none = calm.Close(Calm(), {}, {}, Open + 100000);
     CHECK(!none.empty());
     if (!none.empty())
         CHECK_EQ(Fields(none.back())["azil_evades"], std::string("0"));
@@ -826,7 +829,7 @@ DOJO_TEST(StonecoreRunCountsNoAzilEvadeAfterAPartyDeathOrFromAMemberWhoCameBack)
         run.MemberUp(2);
         Engage(run, states, Boss::Azil, 500000);
         Finish(run, states, Boss::Azil, 600000);
-        std::vector<std::string> const closing = run.Close(states, {}, Open + 700000);
+        std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 700000);
         return closing.empty() ? std::string("<none>") : Fields(closing.back())["azil_evades"];
     };
     std::string const partyDead = evades([](Run& run, States& states) {
@@ -879,7 +882,7 @@ DOJO_TEST(StonecoreRunCountsOnlyTheLastGroupsPartyKills)
         for (Member const& m : GoneMembers)
             if (m.guid >= first && m.guid <= last)
                 run.PartyKill(m.entry, m.guid);
-        std::vector<std::string> const closing = run.Close(states, {}, Open + 100000);
+        std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 100000);
         return closing.empty() ? std::string("<none>") : Fields(closing.back())["last_group_party_kills"];
     };
     CHECK_EQ(kills(5403075, 5403083), std::string("9"));
@@ -914,7 +917,7 @@ DOJO_TEST(StonecoreRunWritesM1AndTheSplashWatch)
     run.PartyKill(43430, 5403006);  // the entrance's group, which the route has to kill
     run.PartyKill(42696, 5403500);  // its entry, but not one of the last group
     run.PartyKill(42428, 5403077);  // one of the last group's guids, another entry
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1000000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1000000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -941,7 +944,7 @@ DOJO_TEST(StonecoreRunSummonsAreOneSampleFiveSecondsAfterEachDone)
     run.AzilLanded(Open + 1000000);
     Finish(run, states, Boss::Azil, 1100000);
     run.Summons({ 42428, 42499 }, Open + 1104800);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 1104900);  // before Azil's sample
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 1104900);  // before Azil's sample
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -949,6 +952,98 @@ DOJO_TEST(StonecoreRunSummonsAreOneSampleFiveSecondsAfterEachDone)
     CHECK_EQ(f["summons_alive_5s_corborus"], std::string("1"));
     CHECK_EQ(f["summons_alive_5s_slabhide"], std::string("4"));
     CHECK_EQ(f["summons_alive_5s_azil"], std::string("na"));
+}
+
+DOJO_TEST(StonecoreRunKeepsTheMostFollowersAndWellsAliveInAzilsKillPull)
+{
+    // Gate rule H: the samples C5 reads 5 s after her kill, shown above 0 for the same entries in the same pull.
+    Run run(7, Open);
+    States states = Calm();
+    run.BossStates(states, Open);
+    run.Summons({ 42428, 42428, 42428, 42499, 42499, 42499 }, Open + 50000);  // before her engage
+    Engage(run, states, Boss::Azil, 100000);
+    run.Summons({ 42428, 42428, 42428, 42428, 42499, 42499 }, Open + 110000);
+    Finish(run, states, Boss::Azil, 150000, false);  // the wipe's are not the kill's
+    Engage(run, states, Boss::Azil, 200000);
+    run.Summons({ 42428, 42499, 42355, 43917 }, Open + 210000);
+    run.Summons({ 42499, 42428, 42499, 42428, 42428 }, Open + 210200);
+    run.Summons({ 42428 }, Open + 210400);  // the most, not the last
+    Finish(run, states, Boss::Azil, 300000);
+    run.Summons({ 42428, 42428, 42428, 42428, 42428, 42499, 42499, 42499 }, Open + 300200);  // after the kill
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 400000);
+    CHECK(!closing.empty());
+    if (closing.empty())
+        return;
+    std::map<std::string, std::string> f = Fields(closing.back());
+    CHECK_EQ(f["azil_followers_max"], std::string("3"));
+    CHECK_EQ(f["azil_wells_max"], std::string("2"));
+
+    Run none(8, Open);  // a kill that saw none reads 0, a pull without a kill na
+    States other = Calm();
+    none.BossStates(other, Open);
+    Engage(none, other, Boss::Azil, 100000);
+    none.Summons({ 42355 }, Open + 110000);
+    Finish(none, other, Boss::Azil, 200000);
+    std::vector<std::string> const shut = none.Close(other, {}, {}, Open + 300000);
+    CHECK(!shut.empty());
+    if (!shut.empty())
+    {
+        std::map<std::string, std::string> g = Fields(shut.back());
+        CHECK_EQ(g["azil_followers_max"], std::string("0"));
+        CHECK_EQ(g["azil_wells_max"], std::string("0"));
+    }
+    Run lost(9, Open);
+    States wiped = Calm();
+    lost.BossStates(wiped, Open);
+    Engage(lost, wiped, Boss::Azil, 100000);
+    lost.Summons({ 42428, 42499 }, Open + 110000);
+    Finish(lost, wiped, Boss::Azil, 200000, false);
+    std::vector<std::string> const over = lost.Close(wiped, {}, {}, Open + 300000);
+    CHECK(!over.empty());
+    if (!over.empty())
+    {
+        std::map<std::string, std::string> h = Fields(over.back());
+        CHECK_EQ(h["azil_followers_max"], std::string("na"));
+        CHECK_EQ(h["azil_wells_max"], std::string("na"));
+    }
+    Run blind(10, Open);  // a kill pull between two samples saw nothing: na, not that there were none
+    States quick = Calm();
+    blind.BossStates(quick, Open);
+    blind.Summons({ 42428, 42499 }, Open + 99900);
+    Engage(blind, quick, Boss::Azil, 100000);
+    Finish(blind, quick, Boss::Azil, 100100);
+    blind.Summons({ 42428, 42499 }, Open + 100200);
+    std::vector<std::string> const ended = blind.Close(quick, {}, {}, Open + 300000);
+    CHECK(!ended.empty());
+    if (!ended.empty())
+    {
+        std::map<std::string, std::string> b = Fields(ended.back());
+        CHECK_EQ(b["azil_followers_max"], std::string("na"));
+        CHECK_EQ(b["azil_wells_max"], std::string("na"));
+        CHECK_EQ(b["azil_grips"], std::string("0"));  // counted by its casts, not by the samples
+    }
+}
+
+DOJO_TEST(StonecoreRunReadsTheSummonsDueAtItsClose)
+{
+    // Azil dies at 1100000 with one follower left at the last sample: what the mech line says after a close at `close`.
+    auto left = [](uint64_t lastSample, uint64_t close, std::optional<std::vector<uint32_t>> const& alive)
+    {
+        Run run(7, Open);
+        States states = Calm();
+        run.BossStates(states, Open);
+        Engage(run, states, Boss::Azil, 900000);
+        run.AzilLanded(Open + 1000000);
+        Finish(run, states, Boss::Azil, 1100000);
+        run.Summons({ 42428 }, Open + lastSample);
+        std::vector<std::string> const closing = run.Close(states, {}, alive, Open + close);
+        return closing.empty() ? std::string("<none>") : Fields(closing.back())["summons_alive_5s_azil"];
+    };
+    std::vector<uint32_t> const two = { 42428, 42499 };
+    CHECK_EQ(left(1104900, 1105000, two), std::string("2"));  // due since the last sample
+    CHECK_EQ(left(1104900, 1104999, two), std::string("na"));
+    CHECK_EQ(left(1105000, 1105200, two), std::string("1"));  // the sample has read it
+    CHECK_EQ(left(1104900, 1105000, std::nullopt), std::string("na"));  // a map that unloads: nothing to read
 }
 
 DOJO_TEST(StonecoreRunCountsTheSummonsSeenInTheirBossKillPull)
@@ -974,7 +1069,7 @@ DOJO_TEST(StonecoreRunCountsTheSummonsSeenInTheirBossKillPull)
     run.SummonSeen(43242, Open + 414000);  // nor is a Lava Fissure
     run.SummonSeen(43917, Open + 415000);  // a borer left over from his fight
     Finish(run, states, Boss::Slabhide, 600000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 700000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 700000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -987,7 +1082,7 @@ DOJO_TEST(StonecoreRunCountsTheSummonsSeenInTheirBossKillPull)
     none.BossStates(other, Open);
     Engage(none, other, Boss::Corborus, 100000);
     Finish(none, other, Boss::Corborus, 200000);
-    std::vector<std::string> const shut = none.Close(other, {}, Open + 300000);
+    std::vector<std::string> const shut = none.Close(other, {}, {}, Open + 300000);
     CHECK(!shut.empty());
     if (shut.empty())
         return;
@@ -1026,7 +1121,7 @@ DOJO_TEST(StonecoreRunDeadbandSumsMembersInItAfterEachGroundSlam)
     run.CastDone(Ozruk, 78903, Open + 740000);
     run.Sample({}, { band(4, true) }, Open + 740300);
     Finish(run, states, Boss::Ozruk, 800000);
-    std::vector<std::string> const closing = run.Close(states, {}, Open + 900000);
+    std::vector<std::string> const closing = run.Close(states, {}, {}, Open + 900000);
     CHECK(!closing.empty());
     if (closing.empty())
         return;
@@ -1079,7 +1174,7 @@ DOJO_TEST(StonecoreRunNumbersMembersAndWritesTheirXpAtTheClose)
     run.MemberUp(102);
     run.Died(Death(42696, false));                    // nobody's kill
     run.Died(Death(42696, true, false, {}, 0, false));  // no XP
-    std::vector<std::string> const closing = run.Close(Calm(), {}, Open + 100000);
+    std::vector<std::string> const closing = run.Close(Calm(), {}, {}, Open + 100000);
     CHECK_EQ(Lines(Tagged(closing, "dojo_sc_xp")),
              std::string("dojo_sc_xp member=1 level=83 gained=1300 gained5=1000 dead_kills=0 paying_kills=2\n"
                          "dojo_sc_xp member=2 level=83 gained=1000 gained5=500 dead_kills=1 paying_kills=2\n"
@@ -1104,7 +1199,7 @@ DOJO_TEST(StonecoreRunWritesBossLootAtTheCloseAndEliteGoldAtTheDeath)
     run.Credited(12345, 5);  // not a boss
     run.Died(Death(42188, true, true));  // no credit: 0
     run.Died(Death(43438, true, true, { 1 }));  // a second death keeps the first loot
-    std::vector<std::string> const closing = run.Close(Calm(), {}, Open + 100000);
+    std::vector<std::string> const closing = run.Close(Calm(), {}, {}, Open + 100000);
     CHECK_EQ(Lines(Tagged(closing, "dojo_sc_loot")),
              std::string("dojo_sc_loot boss=corborus items=55777,55778 credit=5\n"
                          "dojo_sc_loot boss=slabhide items=55790 credit=4\n"

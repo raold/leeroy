@@ -125,5 +125,98 @@ class ReentryTest(unittest.TestCase):
         self.assertEqual(runs.reason_counts(paired), {f"{SPLIT} (2 spans)": 1, "no span": 1, "record: no instance": 1})
 
 
+KILLED = "instance {}: the harness killed a member"
+
+
+def killat(instance, state="strike"):
+    return f"dojo_killat instance={instance} map=643 player=12 state={state} x=150.40 y=933.70 z=-489.10"
+
+
+class HarnessKillTest(unittest.TestCase):
+    """`dojo killat` (PM 2026-12-24, #795 I-3): a death the harness made is never a bot's. A run it touched has neither
+    lines nor a record to judge, unless the caller says it expects one."""
+
+    def paired(self, log, records=(7, 8), **kw):
+        return runs.pair(runs.spans(log, TOTT), [record(i, f"r{i}") for i in records], **kw)
+
+    def assert_struck(self, run, instance):
+        self.assertEqual((run.record, run.lines, run.no_lines, run.crashed),
+                         (None, [], KILLED.format(instance), False))
+
+    def assert_whole(self, run, instance):
+        self.assertEqual((run.record, run.lines, run.no_lines),
+                         (record(instance, f"r{instance}"), tott_span(instance), None))
+
+    def test_a_harness_line_takes_the_run_s_lines_and_record_and_no_other_run_s(self):
+        for state in ("placing", "strike", "failed"):
+            with self.subTest(state=state):
+                struck, other = self.paired(tott_span(7, (killat(7, state),)) + tott_span(8))
+                self.assert_struck(struck, 7)
+                self.assert_whole(other, 8)
+
+    def test_a_harness_line_outside_the_span_counts_too(self):
+        for log in ([killat(7), *tott_span(7), *tott_span(8)], [*tott_span(7), killat(7), *tott_span(8)],
+                    [*tott_span(7), *tott_span(8, (killat(7),))]):
+            with self.subTest(log=log):
+                struck, other = self.paired(log)
+                self.assert_struck(struck, 7)
+                self.assertIsNone(other.no_lines)
+
+    def test_a_split_a_broken_and_a_missing_span_hide_no_harness_line(self):
+        for name, log in {"split": [*tott_span(7), *tott_span(7), killat(7)],
+                          "broken": ["dojo_tott_open instance=7", killat(7)], "missing": [killat(7)]}.items():
+            with self.subTest(name):
+                self.assert_struck(self.paired(log, (7,))[0], 7)
+
+    def test_a_harness_line_without_a_usable_instance_may_be_any_run_s(self):
+        for line in ("dojo_killat map=643 player=12 state=strike", "dojo_killat instance=x player=12",
+                     "dojo_killat instance=0 player=12", "dojo_killat instance=7 instance=8 player=12"):
+            with self.subTest(line=line):
+                for run, instance in zip(self.paired([*tott_span(7), line, *tott_span(8)]), (7, 8)):
+                    self.assert_struck(run, instance)
+
+    def test_a_torn_or_glued_harness_line_may_be_any_run_s(self):
+        """Cut inside its number, instance 78 reads as 7 (#808's review, M-2). Only a line that is whole up to a known
+        state is taken at its word."""
+        whole = killat(78)
+        cut = whole.index("instance=78") + len("instance=7")
+        for name, line in {"cut inside the number": whole[:cut], "cut after the number": whole[:cut + 1],
+                           "cut inside the state": whole[:whole.index("strike") + 3],
+                           "an unknown state": killat(78, "sleeping"), "glued to a line's end": "pool=900" + whole,
+                           "a line glued to it": whole.replace("dojo_killat ", "dojo_killatdojo_brc_pool "),
+                           "two of them": whole + " " + killat(7), "nothing but the word": "x_dojo_killat",
+                           "a second one torn at once": whole + " dojo_killat", "glued so": whole + "dojo_killat",
+                           "torn after its map": whole + " dojo_killat map=643"}.items():
+            with self.subTest(name):
+                for run, instance in zip(self.paired([*tott_span(7), line, *tott_span(8)]), (7, 8)):
+                    self.assert_struck(run, instance)
+        struck, other = self.paired([*tott_span(7), "2026-12-24 20:00:00 " + killat(7), *tott_span(8)])
+        self.assert_struck(struck, 7)
+        self.assert_whole(other, 8)
+
+    def test_a_record_that_names_no_instance_may_be_the_struck_one(self):
+        nameless, = runs.pair(runs.spans([*tott_span(7), killat(7)], TOTT), [{"runId": "r1"}])
+        self.assertEqual((nameless.record, nameless.no_lines), (None, "record: no instance, the harness killed a member"))
+        nameless, = runs.pair(runs.spans(tott_span(7), TOTT), [{"runId": "r1"}])
+        self.assertEqual((nameless.record, nameless.no_lines), ({"runId": "r1"}, "record: no instance"))
+
+    def test_a_caller_that_expects_a_harness_kill_reads_the_run_as_it_is(self):
+        log = tott_span(7, (killat(7),))
+        run, = self.paired(log, (7,), killat_expected=True)
+        self.assertEqual((run.record, run.lines, run.no_lines), (record(7, "r7"), log, None))
+
+    def test_the_shared_record_reader_gives_the_reason_not_a_missing_record(self):
+        run, = self.paired(tott_span(7, (killat(7),)), (7,))
+        with self.assertRaisesRegex(gates.Malformed, KILLED.format(7)):
+            gates.read_record(run)
+        self.assertIsNone(gates.read_record(gates.Run(record=None, lines=[], crashed=True)))
+        with self.assertRaisesRegex(gates.Malformed, "record: missing"):
+            gates.read_record(gates.Run(record=None, lines=[]))
+
+    def test_the_reason_is_counted_without_its_instance(self):
+        found = self.paired([*tott_span(7, (killat(7),)), *tott_span(8, (killat(8),))])
+        self.assertEqual(runs.reason_counts(found), {"the harness killed a member": 2})
+
+
 if __name__ == "__main__":
     unittest.main()
