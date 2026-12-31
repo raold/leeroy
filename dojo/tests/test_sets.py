@@ -5831,6 +5831,16 @@ class SetsTest(unittest.TestCase):
         self.in_world.discard(55795)
         self.refused_again(report, "item_template lacks .*: 55795")
 
+    def test_a_checksum_nobody_knows_on_either_side_is_not_the_run_s(self):
+        self.stonecore()
+        report = self.run_sets()
+        state = self.state(report)
+        del state["rows"], self.rows["item_template"]
+        (Path(report["out"]) / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.table = dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.in_world.add(55795)
+        self.refused_again(report, "item_template has changed since the run began, and .* 55795")
+
     # G1's counts and the files they came from
 
     def refused_uncounted(self, pattern):
