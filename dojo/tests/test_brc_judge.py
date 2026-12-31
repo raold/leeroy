@@ -281,12 +281,11 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(verdict("C1", set_82=[run(killed=4) for _ in range(10)]), "no data")
 
     def test_c1_leaves_a_run_out_only_if_its_lines_say_too_that_it_was_no_clear(self):
-        """PM, 2026-12-31 (review of #884, M4): a record without a clear beside lines with five kills, or the other way
+        """PM, 2026-12-31 (review of #884, M4): five kills in its record beside fewer in its lines, or the other way
         round, is unread. A breach in it still counts, where the record says that it was a clear."""
         cut = [x if "boss=karsh event=done" not in x else x[:-9] for x in lines()]
         early = ended("obsidius", raz_area2=1)
-        for name, over in (("four kills", {"killed": 4}), ("over the limit", {"duration": brc.CLEAR_LIMIT_S + 1}),
-                           ("a person's", {"manual": True}), ("a clear", {**early, "killed": 5}),
+        for name, over in (("four kills", {"killed": 4}), ("a clear", {**early, "killed": 5}),
                            ("a damaged encounter line", {"log": cut}),
                            ("a damaged encounter line, no clear", {"log": cut, "killed": 4})):
             for mech in ({}, {"raz_area2": 0}):
@@ -298,6 +297,21 @@ class ChecklistTest(unittest.TestCase):
                     clear = name in ("a clear", "a damaged encounter line")
                     self.assertEqual(got.verdict, "fail" if mech and clear else "no data", got.detail)
         self.assertEqual(verdict("C1", set_82=mixed(early, 1)), "pass")
+
+    def test_c1_reads_a_run_with_five_kills_in_its_record_and_its_lines_whatever_its_time(self):
+        """PM, 2026-12-31: over the limit it is no clear for G2, but its data is whole. So is that of a run that a
+        person steered."""
+        slow = {"duration": brc.CLEAR_LIMIT_S + 1}
+        for name, over in (("slow", slow), ("a person's", {"manual": True})):
+            for mech, want in (({}, "pass"), ({"raz_stall_near": 1}, "fail"), ({"raz_area2": 0}, "fail"),
+                               ({"raz_near_samples": 2}, "no data")):
+                with self.subTest(run=name, mech=mech):
+                    got = gates(set_82=mixed({**over, "mech": mech}, 1))["C1"]
+                    self.assertEqual(got.verdict, want, got.detail)
+                    self.assertIn("cleared in 9/10 runs (needs 9)", got.detail)
+        # It is no clear, so it doesn't count toward the nine: two of them leave C1 without a pass, as before.
+        self.assertEqual(verdict("C1", set_82=mixed(slow, 2)), "no data")
+        self.assertEqual(verdict("C1", set_82=mixed({**slow, "mech": {"raz_stall_near": 1}}, 2)), "fail")
 
     def test_c2_karsh_stacks(self):
         for stacks, count, want in ((4, 2, "pass"), (4, 3, "fail"), (6, 10, "pass"), (5, 10, "pass")):
