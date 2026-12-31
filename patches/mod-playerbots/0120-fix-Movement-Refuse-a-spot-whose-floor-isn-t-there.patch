@@ -16,7 +16,10 @@ went 680yd down to her camp slot, before the fight and in it.
   spot is in water. Every path on the mesh is taken as before, and so is a
   straight line to a floor that is there, or the way back up from under it.
 - The bot's own height counts because a step towards somebody in the air
-  ends in the air, over the floor the bot stands on.
+  ends in the air, over the floor the bot stands on. It counts only while
+  the search has found no floor: a bot that lies on the terrain under the
+  dungeon would otherwise take that terrain, the shorter way, instead of
+  the way back up.
 - MeshTile: only where the map has a mesh does "the path uses no mesh" say
   something about the spot. With pathfinding off (the Eye of Eternity) or
   without the spot's tile (the Lich King's platform) every path is a
@@ -25,17 +28,17 @@ went 680yd down to her camp slot, before the fight and in it.
   floor, MoveTo answers false and the bot stays where it is.
 - Such a refusal is logged, once a minute for a bot and a door.
 ---
- src/Ai/Base/Actions/MovementActions.cpp | 39 ++++++++++++++++++++++---
+ src/Ai/Base/Actions/MovementActions.cpp | 40 ++++++++++++++++++++++---
  src/Ai/Base/Actions/MovementActions.h   |  1 +
  src/Ai/Base/Value/LastMovementValue.h   |  1 +
- src/Util/MeshTile.cpp                   | 26 +++++++++++++++++
+ src/Util/MeshTile.cpp                   | 26 ++++++++++++++++
  src/Util/MeshTile.h                     | 20 +++++++++++++
- 5 files changed, 83 insertions(+), 4 deletions(-)
+ 5 files changed, 84 insertions(+), 4 deletions(-)
  create mode 100644 src/Util/MeshTile.cpp
  create mode 100644 src/Util/MeshTile.h
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 1517c9e5..187b2bf9 100644
+index 1517c9e5..333d6e4f 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -13,6 +13,7 @@
@@ -46,7 +49,7 @@ index 1517c9e5..187b2bf9 100644
  #include "MotionMaster.h"
  #include "MoveSplineInitArgs.h"
  #include "MovementGenerator.h"
-@@ -1773,13 +1774,28 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1773,13 +1774,29 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      Movement::PointsArray result = gen.GetPath();
      float min_length = gen.getPathLength();
      int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE;
@@ -54,12 +57,13 @@ index 1517c9e5..187b2bf9 100644
 +    // Where the mesh has a hole, a player's path is a straight line that counts as normal, and where the floor has a gap
 +    // the height found is that of the next ground below, down to the terrain under a dungeon. Such ground is not the
 +    // floor of the spot asked for. It has to lie below the bot as well: a step towards somebody in the air ends in the
-+    // air, over the floor the bot stands on. In water it lies deep and the straight line is the true way.
++    // air, over the floor the bot stands on. Not once a floor is found, though: for a bot that lies on that terrain it
++    // would win as the shorter way. In water it lies deep and the straight line is the true way.
 +    float const mostBelow = 3.0f;
 +    auto noFloor = [&](PathGenerator const& path, float floor)
 +    {
 +        return (path.GetPathType() & PATHFIND_NOT_USING_PATH) && z - floor > mostBelow &&
-+               bot->GetPositionZ() - floor > mostBelow && MeshTile::IsAt(bot->GetMap(), x, y, z) &&
++               (found || bot->GetPositionZ() - floor > mostBelow) && MeshTile::IsAt(bot->GetMap(), x, y, z) &&
 +               !bot->GetMap()->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight());
 +    };
 +    float const firstZ = tempZ;
@@ -77,7 +81,7 @@ index 1517c9e5..187b2bf9 100644
      {
          modified_z = tempZ;
          found = true;
-@@ -1794,7 +1810,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1794,7 +1811,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
          }
          PathGenerator gen(bot);
          gen.CalculatePath(x, y, tempZ);
@@ -86,7 +90,7 @@ index 1517c9e5..187b2bf9 100644
          {
              found = true;
              min_length = gen.getPathLength();
-@@ -1811,7 +1827,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1811,7 +1828,7 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
          }
          PathGenerator gen(bot);
          gen.CalculatePath(x, y, tempZ);
@@ -95,7 +99,7 @@ index 1517c9e5..187b2bf9 100644
          {
              found = true;
              min_length = gen.getPathLength();
-@@ -1819,6 +1835,8 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1819,6 +1836,8 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
              modified_z = tempZ;
          }
      }
@@ -104,7 +108,7 @@ index 1517c9e5..187b2bf9 100644
      if (!found && normal_only)
      {
          modified_z = INVALID_HEIGHT;
-@@ -1831,6 +1849,19 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1831,6 +1850,19 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  
