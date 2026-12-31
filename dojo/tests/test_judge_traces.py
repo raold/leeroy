@@ -732,7 +732,8 @@ class TornTest(EarlyRuns, unittest.TestCase):
                    "dojo_vp_island", "dojo_vp_port", "dojo_vp_land", "vp_slipstream", "vp_catch", "vp_catch_noisland",
                    "vp_relocate", "vp_save")},
                **{name: why for name, why in VortexPinnacleTest.QUIET.items() if why == STIMULUS}},
-        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_xp": XP, "dojo_tjs_stim": STIMULUS,
+        "tjs": {"dojo_tjs_mech": COUNTS, "dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
+                "dojo_tjs_xp": XP + ", once a story was told",
                 **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
                                  "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
                                  "tjs_spawns_missing"), STOPPED)}}
@@ -953,7 +954,7 @@ class TempleTest(TraceCase):
     QUIET = {"dojo_tjs_open": CREATED, "dojo_tjs_stim": STIMULUS,
              "dojo_tjs_mech": "one line of counts, which the bars on late bosses read themselves",
              "dojo_tjs_hit": "a mob by its entry: EntryTest puts each boss's in",
-             "dojo_tjs_xp": "at the end of every run, wherever that was; only G10 reads it",
+             "dojo_tjs_xp": "at the end of every run that told a story, wherever that was; only G10 reads it",
              **dict.fromkeys(("tjs_body_changed", "tjs_deadline", "tjs_entered", "tjs_left_instance",
                               "tjs_objects_missing", "tjs_script_missing", "tjs_script_unresolved",
                               "tjs_spawns_missing"), STOPPED)}
