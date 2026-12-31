@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 import test_ac_release
@@ -48,6 +49,10 @@ class ImportTest(test_ac_release.Installation):
         self.script, self.out = load(), self.root.parent / "release"
         self.core = self.root / "azerothcore-wotlk"
         self.repos = {name: self.core / "modules" / name for name in MODULES}
+        self.scratch = self.root.parent / "scratch"
+        self.scratch.mkdir()
+        self.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
+        tempfile.tempdir = str(self.scratch)
 
     def lay_out(self):
         self.install_runner()
@@ -133,7 +138,9 @@ class ImportTest(test_ac_release.Installation):
         self.assertEqual(record["patches"], {name: ["0002-step.patch"] for name in MODULES})
         for name in ("0002-step.patch", "modules/mod-leeroy: 1 added, 1 changed, 1 deleted"):
             self.assertIn(name, said)
-        self.assertEqual([path.name for path in self.out.iterdir() if path.is_dir()], [])
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["import.json", "modules.json"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.refused("there already", self.rehearse(rc=1))
 
     def test_the_owner_s_edits_don_t_get_into_a_rehearsal(self):
         self.rehearse()
@@ -203,6 +210,16 @@ class ImportTest(test_ac_release.Installation):
         only = self.publish({**self.patches(2), "dojo/judge.py": "x\n"}, parent=f"{self.native}~1")
         self.refused("no merge", self.rehearse(only, rc=1))
 
+    def test_a_merge_with_a_file_that_live_has_already_isn_t_named(self):
+        """Its pick would be empty, but ac-release.sh refuses the file itself."""
+        self.write(self.root / "scripts/tool.sh", "tool\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "By hand")
+        self.live = self.git("rev-parse", "HEAD")
+        self.rehearse(self.publish({"scripts/tool.sh": "tool\n", "modules/mod-leeroy/src/more.cpp": "more\n"},
+                                   parent=self.build))
+        self.assertEqual(self.record()["merge"], self.native)
+
     # The import
 
     def test_the_import_is_the_build_s_in_four_folders_alone(self):
@@ -261,7 +278,9 @@ class ImportTest(test_ac_release.Installation):
         self.rehearsed()
         self.run_it("import")
         self.write(self.root / "mind/app.py", "the owner's\n")
+        head = self.git("rev-parse", "HEAD")
         self.refused("isn't clean", self.run_it("undo", rc=1))
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.git("commit", "-qam", "Somebody's")
         head = self.git("rev-parse", "HEAD")
         self.refused("moved since", self.run_it("undo", rc=1))
