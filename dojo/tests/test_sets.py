@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from instance_lines import pulls_of
 from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, tjs, tott
 from leeroy_dojo.realm.layout import LayoutError
 from test_realm import running_worlds
@@ -2496,9 +2497,10 @@ class SetsTest(unittest.TestCase):
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual(again["stimuli_report"], "20261222_130000-brc-stim-later")
 
-    G8_LINES = [dict(name=name, observation=dict(lines=[f"dojo_brc_stim name={name} obsidius_attackable=1 engaged=1 "
-                                                          "forced=0"]))
-                for name in ("wipe", "restart")]
+    G8 = dict(stimuli=[dict(name=name, token=name, observation=dict(lines=lines)) for name, lines in (
+                  ("wipe", ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=0"]), ("restart-prep", []),
+                  ("restart", ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"]))],
+              instances={name: dict(pulls=pulls_of("brc")[name], shows=[]) for name in ("wipe", "restart-prep", "restart")})
 
     def test_a_run_judged_before_any_stim_report_takes_the_first_one_made_since(self):
         """An audit's find (2026-12-24): the first judgment kept "none" too, so G8, G9 and G11 read no data for good.
@@ -2509,13 +2511,13 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.verdicts(report)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertNotIn("judged_with", self.state_of(report))
         self.assertTrue(report["stimuli_report"].startswith("none found"), report["stimuli_report"])
-        self.stim("20261222_130000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
-        self.stim("20261222_140000", "foreign", source="other", stimuli=self.G8_LINES)
+        self.stim("20261222_130000", "aborted", error="worldserver exited", **self.G8)
+        self.stim("20261222_140000", "foreign", source="other", **self.G8)
         again = sets.rejudge(self.layout, self.table, out)
         self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertTrue(again["stimuli_report"].startswith("none found"), again["stimuli_report"])
         self.assertNotIn("judged_with", self.state_of(report))
-        self.stim("20261222_150000", "since", stimuli=self.G8_LINES)
+        self.stim("20261222_150000", "since", **self.G8)
         again = sets.rejudge(self.layout, self.table, out)
         self.assertEqual(self.verdicts(again)["G8"][0], "pass")
         self.assertEqual(again["stimuli_report"], "20261222_150000-brc-stim-since")
@@ -5088,8 +5090,8 @@ class SetsTest(unittest.TestCase):
                 self.setUp()
                 self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
                 report = self.run_sets()
-                self.held_stim(left, reason="wow+memory", stimuli=self.G8_LINES)
-                self.stim("20261222_103000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
+                self.held_stim(left, reason="wow+memory", **self.G8)
+                self.stim("20261222_103000", "aborted", error="worldserver exited", **self.G8)
                 again = sets.rejudge(self.layout, self.table, Path(report["out"]))
                 self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
                 self.assertFalse(again["ok"])
@@ -5099,7 +5101,7 @@ class SetsTest(unittest.TestCase):
                                  [("brc-stim-sound", None),
                                   ("brc-stim-held", self.listed((self.HELD, None, None), reason="wow+memory")),
                                   ("brc-stim-aborted", None)])
-                self.stim("20261222_110000", "since", stimuli=self.G8_LINES)
+                self.stim("20261222_110000", "since", **self.G8)
                 again = sets.rejudge(self.layout, self.table, Path(report["out"]))
                 self.assertEqual(self.verdicts(again)["G8"][0], "pass")
                 self.assertEqual(again["stimuli_report"], "20261222_110000-brc-stim-since")

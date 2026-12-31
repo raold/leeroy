@@ -8,12 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from instance_lines import PULLED, opened, whole
 from leeroy_dojo.realm import brc, brc_stim, sets, stim
 from test_brc_stim import INSTANCE, LINES, FakeNative, RunHarness
 
 TAGS = ("dojo_brc_stim", "dojo_brc_step", "brc_encounter")
 OWN = LINES["wipe"][0]
 WORD = "1,12,1,0,5404003,5404009"
+WIPED = opened("brc", 1, "obsidius", "obsidius")  # what the runner reads of the wipe's own instance, log_tags or not
 
 
 def mark(token, at):
@@ -28,24 +30,22 @@ class OptionsTest(RunHarness):
         self.logs = {}  # each boot's Server.log, edited by `edit` before it is kept
         self.edit = lambda session, lines: lines
 
-    def keep_logs(self, layout, out, started_at):
-        """The boot's Server.log: every stimulus between its marks, with a line of the instance's before its own."""
-        kept = super().keep_logs(layout, out, started_at)
+    def server_log(self, session, entered):
+        """The boot's Server.log: every stimulus between its marks, with a line of the instance's before its own and all
+        of its observer's behind them."""
         lines = ["World initialized", "brc_encounter boss=corla event=wipe"]
         for text in self.native.sent[self.logged:]:
             words = text.split()
             if words[:3] != ["dojo", "brc", "start"]:
                 continue
             key = words[3] if words[3] == "restart" else " ".join([words[3]] + words[5:])
+            name, arg, instance = entered.pop(0)
             lines += [mark(words[4], "start"), f"brc_encounter boss={words[3]} event=engage", "a line of no tag",
                       "xbrc_encounter is another word", *self.native.lines[key], mark(words[4], "end"),
-                      "brc_encounter boss=late event=done"]
+                      "brc_encounter boss=late event=done",
+                      *whole("brc", instance, *PULLED["brc"][name, None if name == "restart" else arg])]
         self.logged = len(self.native.sent)
-        lines = self.edit(Path(out).name, lines)
-        if lines is None:
-            return {}
-        (Path(out) / "Server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return kept
+        return self.edit(session, lines)
 
     def run_with(self, **options):
         def judge(stimuli):
@@ -62,15 +62,17 @@ class OptionsTest(RunHarness):
         self.edit = lambda session, lines: [line for line in lines if "dojo_stim_mark" not in line]
         report = self.run_with()
         self.assertTrue(report["ok"], report)
-        self.assertEqual(self.judged[0]["wipe"], [OWN])
+        self.assertEqual(self.judged[0]["wipe"], [OWN, *WIPED])
         self.assertEqual({key for c in report["stimuli"] for key in c}, {"name", "arg", "token", "observation"})
 
     def test_the_instances_lines_stand_among_the_stimuluss_own_in_the_logs_order(self):
         report = self.run_with(log_tags=TAGS)
         self.assertTrue(report["ok"], report)
-        self.assertEqual(self.judged[0]["wipe"], ["brc_encounter boss=wipe event=engage", OWN])
-        self.assertEqual(self.judged[0]["restart"], ["brc_encounter boss=restart event=engage", *LINES["restart"]])
-        self.assertEqual(self.judged[0]["restart-prep"], ["brc_encounter boss=restart-prep event=engage"])
+        self.assertEqual(self.judged[0]["wipe"], ["brc_encounter boss=wipe event=engage", OWN, *WIPED])
+        self.assertEqual(self.judged[0]["restart"], ["brc_encounter boss=restart event=engage", *LINES["restart"],
+                                                     *opened("brc", INSTANCE, "obsidius")])
+        self.assertEqual(self.judged[0]["restart-prep"], ["brc_encounter boss=restart-prep event=engage",
+                                                          *opened("brc", INSTANCE)])
 
     def test_a_missing_or_doubled_mark_voids_the_stimulus(self):
         def without(at):

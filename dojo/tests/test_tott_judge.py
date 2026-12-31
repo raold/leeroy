@@ -5,6 +5,7 @@ import re
 import unittest
 
 import dc_way
+from instance_lines import told
 from leeroy_dojo.realm import gates as shared
 from leeroy_dojo.realm import tott
 
@@ -134,7 +135,7 @@ COUNTS = {"entries": 40, "guids": 300, "spells": 120}
 def gates(set_82=None, set_80=None, stimuli=None, boot=BOOT, ids=IDS, counts=COUNTS):
     return {g.name: g for g in tott.judge(set_82 if set_82 is not None else [run() for _ in range(10)],
                                           set_80 if set_80 is not None else five(),
-                                          STIMULI if stimuli is None else stimuli, boot, ids, counts)}
+                                          told("tott", STIMULI if stimuli is None else stimuli), boot, ids, counts)}
 
 
 def verdict(name, **kw):
@@ -143,7 +144,7 @@ def verdict(name, **kw):
 
 class EveryGateTest(unittest.TestCase):
     def test_good_runs_pass_every_bar_in_order(self):
-        got = tott.judge([run() for _ in range(10)], five(), STIMULI, BOOT, IDS, COUNTS)
+        got = tott.judge([run() for _ in range(10)], five(), told("tott", STIMULI), BOOT, IDS, COUNTS)
         self.assertEqual([g.name for g in got], list(tott.ORDER))
         self.assertEqual(list(tott.ORDER), [f"G{i}" for i in range(1, 13)] + [f"C{i}" for i in range(1, 8)])
         want = {name: "report" if name in ("C6", "C7") else "pass" for name in tott.ORDER}
@@ -673,6 +674,19 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict(name, set_82=mixed(blind, 10)), "pass" if name == "G2" else "no data")
                 if name != "G2":
                     self.assertEqual(verdict(name, set_82=mixed({"mech": {field: None, **bad}}, 10)), "fail")
+
+    def test_a_clean_kill_whose_casts_can_t_be_read_is_unread(self):
+        """PM, 2026-12-31: eight others don't stand in for it. What fails without it still does."""
+        for field, bad in (("geyser_casts", {"geyser_hits": 1}), ("fissure_casts", {"fissure_streak_s_max": 3}),
+                           ("absorb_casts", {"absorb_heal_pct": "5.00"})):
+            with self.subTest(field=field):
+                for blind in (1, 2, 3):
+                    got = gates(set_82=mixed({"mech": {field: None}}, blind))["G7"]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn(f"{blind} clean with the casts not read", got.detail)
+                for blind in (1, 7):
+                    lost = [run(mech={field: None}) for _ in range(blind)] + [run(mech=bad) for _ in range(3)]
+                    self.assertEqual(verdict("G7", set_82=lost + [run() for _ in range(7 - blind)]), "fail")
 
     def test_a_door_4_that_never_opened_fails_c3_whatever_the_corruption_readings(self):
         self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0, "corruptions_read": 0}}, 1)), "fail")
@@ -1638,7 +1652,7 @@ class StimulusTest(unittest.TestCase):
                 self.assertEqual(verdict(name, stimuli={**STIMULI, **lines_}), want)
 
     def test_the_stimulus_gates_alone_are_judge_s(self):
-        alone = {g.name: g for g in tott.stimulus_gates(STIMULI)}
+        alone = {g.name: g for g in tott.stimulus_gates(told("tott", STIMULI))}
         g = gates()
         self.assertEqual(sorted(alone), ["C3-S4", "G10", "G11", "G8", "G9"])
         for name in ("G8", "G9", "G10", "G11"):

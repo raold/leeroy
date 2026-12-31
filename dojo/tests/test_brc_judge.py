@@ -6,6 +6,7 @@ import re
 import unittest
 
 import dc_way
+from instance_lines import told
 from leeroy_dojo.realm import brc
 
 KILL_MS = {"romogg": 60000, "corla": 55000, "karsh": 70000, "beauty": 50000, "obsidius": 65000}
@@ -104,7 +105,8 @@ def five():
 def gates(set_82=None, set_80=None, stimuli=None, boot=BOOT, ids=IDS, named=()):
     return {g.name: g for g in brc.judge(set_82 if set_82 is not None else [run() for _ in range(10)],
                                          set_80 if set_80 is not None else five(),
-                                         STIMULI if stimuli is None else stimuli, boot, ids, *([named] if named else []))}
+                                         told("brc", STIMULI if stimuli is None else stimuli), boot, ids,
+                                         *([named] if named else []))}
 
 
 def verdict(name, **kw):
@@ -1258,7 +1260,7 @@ class StimuliTest(unittest.TestCase):
 
     def test_the_stimulus_gates_alone_are_judge_s(self):
         """The stimulus runner judges G8, G9, G10 and C8 from its lines alone, exactly as judge() does."""
-        alone = brc.stimulus_gates(STIMULI)
+        alone = brc.stimulus_gates(told("brc", STIMULI))
         self.assertEqual([g.name for g in alone], ["G8", "G9", "G10", "C8"])
         whole = gates()
         for g in alone:
