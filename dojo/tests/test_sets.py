@@ -5944,6 +5944,24 @@ class SetsTest(unittest.TestCase):
                 missing.assert_not_called()
                 self.assertNotIn("items", state)
 
+    def test_lines_that_other_runs_show_go_to_the_judge_by_name(self):
+        """PM, 2026-12-31: its places are taken by S5 and the items, which not every judge gets."""
+        for prepare, places in ((lambda: None, 5), (self.stonecore, 7)):
+            with self.subTest(places=places):
+                self.setUp()
+                prepare()
+                calls = []
+
+                def judge(*args, calls=calls, **kw):
+                    calls.append((len(args), kw))
+                    return [gates.Gate("G1", "pass", "x")]
+                self.table = dataclasses.replace(self.table, judge=judge, shown_by=lambda folders, source: (
+                    ["a line"], [dict(folder=folder) for folder in folders]))
+                out = Path(self.run_sets()["out"])
+                report = sets.rejudge(self.layout, self.table, out, shown_by=("other",))
+                self.assertEqual(calls, [(places, {}), (places, dict(named=["a line"]))])
+                self.assertEqual(report["shown_by"], [dict(folder="other")])
+
     def test_plans_start_under_dungeon_clear_s_own_name(self):
         self.stonecore()
         self.run_sets()
