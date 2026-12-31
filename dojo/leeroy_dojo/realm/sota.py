@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -924,6 +925,17 @@ def _case(layout, spec, size, out, log):
     return case
 
 
+def _save_source(out, source):
+    """source.json, whole or not at all: which build a run was that is killed before its report. A run that can't write
+    it plays nothing."""
+    written = out / "source.json.tmp"
+    with written.open("w", encoding="utf-8") as kept:
+        kept.write(json.dumps(dict(kind="dojo-sota-source", source=source), indent=2) + "\n")
+        kept.flush()
+        os.fsync(kept.fileno())  # on the disk first, so that a power loss leaves no half of it
+    os.replace(written, out / "source.json")
+
+
 def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=False, switch_off=True, led=True,
         log=print):
     cases = plan(size=size, matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe,
@@ -948,6 +960,7 @@ def run(layout, *, size=15, matches=3, negative=True, ab_baseline=True, probe=Fa
     offline._fixture_accounts(layout, log)
     out = layout.data / "runs" / (time.strftime("%Y%m%d_%H%M%S") + "-sota-" + uuid.uuid4().hex[:8])
     out.mkdir(parents=True, exist_ok=False)
+    _save_source(out, source)
     report = dict(kind="dojo-sota-acceptance", format=1, ok=False, source=source, preflight=preflight, size=size,
                   matches=matches, negative=negative, ab_baseline=ab_baseline, probe=probe, switch_off=switch_off,
                   led=led,

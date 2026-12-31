@@ -7,6 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
+import dc_way
 from leeroy_dojo.realm import gates, tjs
 
 TJS_SOURCES = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
@@ -570,11 +571,11 @@ def run_lines(variant="suns", kill_ms=None, boss_deaths=None, wipes=(), tank=2.5
     return out + list(extra)
 
 
-def set_run(variant="suns", killed=12, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
+def set_run(variant="suns", killed=None, duration=2400, deaths=0, level=86, record=True, manual=False, crashed=False,
             log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tjs"}
+        **dc_way.ended("tjs", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "tjs"}
     return gates.Run(record=rec, lines=log if log is not None else run_lines(variant, **log_kw), manual=manual,
                    crashed=crashed)
 
@@ -1441,10 +1442,27 @@ class StuckGuardTest(unittest.TestCase):
                            ({"burst": 0}, "fail")):
             self.assertEqual(verdict_of("C5", a=set_a({3: {"mech": over}})), want, over)
 
-    def stuck_mari(self, **mech):
-        """A run whose last Mari pull never reached DONE, the other three bosses done."""
-        fields = {"done_mask": 14, "waters": 4} | na_of("mari", fought=True) | mech
-        return judged(a=set_a({3: {"log": unkilled(run_lines("suns", mech=fields), "mari")}}))["C5"]
+    def stuck_mari(self, wiped=True, **mech):
+        """A run whose last Mari pull never reached DONE, Lorewalker done, and so no courtyard. It wiped, or the run was
+        stopped in it."""
+        shut = {k: v for k, v in AT_COURTYARD["mech"].items() if k not in AT_MARI["mech"] or not k.startswith("door_")}
+        fields = shut | {"done_mask": 2, "waters": 4} | na_of("mari", fought=True) | mech
+        lines = run_lines("suns", skip=("liu", "sha"), mech=fields)
+        if wiped:
+            at = next(i for i, line in enumerate(lines) if line.startswith("tjs_encounter boss=mari event=done"))
+            lines.insert(at, enc("mari", "wipe", 150000, 0, 5))
+        lines = unkilled(lines, "mari")
+        return judged(a=set_a({3: {"log": lines, "record": set_run(skip=AT_MARI["skip"]).record}}))["C5"]
+
+    def test_a_run_that_was_stopped_in_her_pull_is_not_left_out(self):
+        """PM, 2026-12-31 (review of #884, I1): no line tells the end of it. A stuck bubble still fails."""
+        for mech in (dict(burst=1, burst_end_to_bubble_gone_ms=300, bubble_gone_seen=1), dict(waters=3, burst=0)):
+            with self.subTest(mech=mech):
+                self.assertEqual(self.stuck_mari(**mech).verdict, "pass")
+                gate = self.stuck_mari(wiped=False, **mech)
+                self.assertEqual(gate.verdict, "no data")
+                self.assertIn("run 4 may not be left out: no line tells the end of mari's pull", gate.detail)
+        self.assertEqual(self.stuck_mari(wiped=False, burst=0, water4_to_burst_ms=7001).verdict, "fail")
 
     def test_mari_stuck_without_her_bubble_burst_fails(self):
         """A12 (review C1): the last Mari pull saw the fourth water die and no Bubble Burst; past 7 s, read long to

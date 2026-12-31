@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,13 +19,12 @@ import sys
 import tempfile
 
 SCRIPTS = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("ac_release_native", SCRIPTS / "ac-release-native.py")
-native = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = native
-spec.loader.exec_module(native)
-Refused = native.Refused
+sys.path.insert(0, str(SCRIPTS))
+from release_checks import numbers  # noqa: E402
+from release_checks.approvals import Refused  # noqa: E402
+from release_checks.sets import COMMIT, MAIN, _on_main_line  # noqa: E402
 
-FOLDERS = ("modules/mod-leeroy", *(f"patches/{module}" for module in native.IMPORTED))
+FOLDERS = ("modules/mod-leeroy", *(f"patches/{module}" for module in numbers.IMPORTED))
 VERIFY = ".github/workflows/verify.yml"  # where a commit pins the bases that its series were checked on
 PIN = "VERIFY_UPSTREAM_{}_REF"
 RECORD, JOURNAL = "import.json", "modules.json"
@@ -99,7 +97,7 @@ def _bases(root: Path, build: str, core: str) -> list[str]:
     if (at := _commit(checkout, "HEAD")) != core:
         bad.append(f"core: live is at {at[:8]}, the judged build ran on {core[:8]}")
     pins = _git(root, "show", f"{build}:{VERIFY}")
-    for module in native.IMPORTED:
+    for module in numbers.IMPORTED:
         name = PIN.format(module.removeprefix("mod-").replace("-", "_").upper())
         found = set(re.findall(rf"^\s*{name}: ([0-9a-f]{{40}})\s*$", pins, re.M))
         if len(found) != 1:
@@ -125,7 +123,7 @@ def _helper(root: Path, name: str, *args: str) -> None:
 def _merge(root: Path, clone: Path, live: str, build: str, plan: Path) -> str:
     """The commit to name to ac-release.sh: main's newest one up to the build that changes the four folders alone, so
     that it is allowed there, and that it finds already on the branch."""
-    main = _commit(root, native.MAIN)
+    main = _commit(root, MAIN)
     for commit in _git(root, "rev-list", "--first-parent", f"{live}..{build}").split():
         names = _git(root, "diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-only", "-z", f"{commit}^1",
                      commit).split("\0")[:-1]
@@ -144,7 +142,7 @@ def rehearse(root: Path, out: Path, build: str, core: str) -> dict:
     if (out / RECORD).exists():
         raise Refused([f"{out / RECORD} is there already: another rehearsal needs another folder"])
     live, branch = _commit(root, "HEAD"), _branch(root)
-    if not native._on_main_line(root, build):
+    if not _on_main_line(root, build):
         raise Refused([f"{build[:9]} is not on origin/main's first-parent line"])
     if bad := _bases(root, build, core):
         raise Refused(bad)
@@ -158,7 +156,7 @@ def rehearse(root: Path, out: Path, build: str, core: str) -> dict:
         _git(clone, "merge", "--quiet", "--ff-only", _write(clone, live, build))
         _helper(root, "ac-release-patches.py", "prepare", str(root / "azerothcore-wotlk/modules"),
                 str(clone / "patches"), str(journal))
-        patches = native.check_journal(clone, journal, build, live)
+        patches = numbers.check_journal(clone, journal, build, live)
         planned = {module["name"]: module for module in json.loads(journal.read_text(encoding="utf-8"))["modules"]}
         record = dict(version=1, branch=branch, live=live, build=build, tree=_tree(clone, "HEAD"),
                       merge=_merge(root, clone, live, build, Path(temporary) / "plan.json"), patches=patches,
@@ -184,7 +182,7 @@ def rehearse(root: Path, out: Path, build: str, core: str) -> dict:
 def _rehearsed(out: Path) -> dict:
     try:
         record = json.loads((out / RECORD).read_text(encoding="utf-8"))
-        if record["version"] != 1 or not all(native.COMMIT.fullmatch(record[key]) for key in ("live", "build", "tree")):
+        if record["version"] != 1 or not all(COMMIT.fullmatch(record[key]) for key in ("live", "build", "tree")):
             raise ValueError("not in its form")
         return dict(record, branch=str(record["branch"]))
     except (OSError, ValueError, KeyError, TypeError) as error:

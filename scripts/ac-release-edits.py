@@ -105,7 +105,7 @@ def _read(out: Path) -> dict:
     try:
         record = json.loads((out / RECORD).read_text(encoding="utf-8"))
         files = [(row["path"], row["state"], row["sha"], row["index"]) for row in record["files"]]
-        if record["version"] != 1 or not release.native.COMMIT.fullmatch(record["head"]) or not isinstance(files, list):
+        if record["version"] != 1 or not release.COMMIT.fullmatch(record["head"]) or not isinstance(files, list):
             raise ValueError("not in its form")
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Refused([f"no edits that can be read in {out} ({type(error).__name__})"]) from error

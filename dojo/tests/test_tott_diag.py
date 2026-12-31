@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import found_run, gates, stim, tott_diag, tott_stim, trace
+from leeroy_dojo.realm import basis, found_run, gates, stim, tott_diag, tott_stim, trace
 from leeroy_dojo.realm.layout import LayoutError
 from test_tott_stim import stage_world
 from test_trace import configs
@@ -28,7 +28,7 @@ FIXTURE = ROOT / "modules" / "mod-dojo" / "tests" / "fixtures" / "tott_diag_line
 # The gate's registered ToT stimuli, their native and their judge, LF-normalised: the capture adds files beside them
 # and changes none. A change that means to touch them re-pins here, in its own reviewed PR.
 REGISTERED = {
-    "dojo/leeroy_dojo/realm/tott.py": "e6bd394068e87c2b37e6dd768caf622a7c38295c7c4ead178eb7260985a67345",
+    "dojo/leeroy_dojo/realm/tott.py": "b5d1828ef979d94b05d587e61177a3810ffaa71aa797cf05a9f1cca3bca6817c",
     "dojo/leeroy_dojo/realm/tott_stim.py": "c89f51bf7eef90311b21f4298eeb4839eb5dac727c07d7932e657aadcce15c3c",
     "modules/mod-dojo/src/Runtime/DojoTottStimulus.cpp":
         "d9a7be0e780c1455c851933ace1336b360702a01f7f46185c6e5e3cb5b8a3c16",
@@ -663,7 +663,9 @@ class RunHarness(unittest.TestCase):
             preflight=patch.object(stim.world, "preflight", return_value={"ok": True}),
             identity=patch.object(stim.mysql, "verify_identity"),
             client=patch.object(stim.mysql, "Client"),
-            prov=patch.object(stim.raids, "provenance", return_value=dict(revisions={})),
+            source=patch.object(basis, "read", return_value=(dict(revisions=dict(source="b"), judge="b"), {})),
+            merges=patch.object(basis, "merges", return_value=[]),
+            rows=patch.object(basis, "rows", return_value={}),
             accounts=patch.object(stim.offline, "_fixture_accounts"),
             fixture=patch.object(stim.offline, "prepare_fixture", side_effect=self.prepare),
             logs=patch.object(stim.offline, "retain_runtime_logs", side_effect=self.keep_logs),

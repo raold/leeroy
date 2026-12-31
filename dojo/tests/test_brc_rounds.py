@@ -883,6 +883,14 @@ class SessionTest(Base):
         self.source = dict(self.source, worldserver_sha256="b")
         self.refused("what changed: the worldserver, modules/mod_dungeon_clear.conf$", only=("corla",))
 
+    def test_other_rows_and_another_judge_are_named_as_what_changed(self):
+        self.source = dict(revisions="a", configs={}, judge="a")
+        self.play(only=("corla",))
+        for judge, creature, said in (("a", "9", "the world's rows"), ("b", "1", "the judge's commit")):
+            with self.subTest(said):
+                self.source["judge"], self.rows["creature"] = judge, creature
+                self.refused(f"what changed: {said}$", only=("corla",))
+
     def test_a_reason_without_anything_to_explain_is_refused(self):
         self.refused("--reason", reason="because")
 
