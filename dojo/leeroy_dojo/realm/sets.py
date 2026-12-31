@@ -91,8 +91,8 @@ from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
-from .stim import (CLEARED_FILE, LEEROY, STAMP, VOID_FILE, entered, label_of, missing_rows, sql_path, stimuli_of,
-                   undated, unjudged)
+from .stim import (CLEARED_FILE, LEEROY, STAMP, VOID_FILE, entered, label_of, missing_rows, read_hits, sql_path,
+                   stimuli_of, undated, unjudged)
 
 HARD_CAP_S = 3600  # brc-dojo-gate 2c: a run past it is stopped and marked manual
 POLL_S = 30
@@ -175,6 +175,8 @@ class Sets:
     judge: Callable  # (set A, set B, stimuli, boots, ids) -> [Gate]; with s5_runs S5 comes after B, and items last
     cleared: Callable  # (run) -> True for a clear, False or None otherwise: G10 reads S5's xp from a clear only
     stim_gates: Callable  # (stimuli) -> [Gate] from their lines alone: a fail counts until there is a new build
+    hits: tuple  # each spell the judge or observer counts as a hit, () where none: one that can hit nobody in the dojo
+    #              world is refused before the first boot, for its bar would read none and pass (stim.read_hits)
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
     world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number tells, one each
@@ -210,13 +212,20 @@ def _brc_shown(folders, source) -> tuple[list[str], list[dict]]:
     return brc_control.shown_by(folders, source)
 
 
+def own_on_each(spell) -> tuple:
+    """The world's row by which each caster of `spell` puts its own on a target (SPELL_ATTR0_CU_SINGLE_AURA_STACK). It
+    tells a dungeon's rows of 2026-12-31 from the older ones, which have the same ids."""
+    return "spell_custom_attr", (("spell_id", spell), ("attributes", 0x00400000))
+
+
 # Round 3's parties (PM 2026-12-24): rounds 1 and 2 ran 1 to 15, and their fixes were built from those deaths.
 BRC = Sets(key="brc", label="BRC", overlay="dungeon-gate",
            specs=(SetSpec("A", 82, 245, 17, 10), SetSpec("B", 80, 232, 27, 5), SetSpec("S5", 81, 245, 16, 1)),
            tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
            stim_kind="dojo-brc-stim", xp_lines=brc.xp_lines, judge=brc.judge, cleared=brc.cleared,
-           stim_gates=brc.stimulus_gates, instance=brc.INSTANCE,
-           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"), shown_by=_brc_shown)
+           stim_gates=brc.stimulus_gates, instance=brc.INSTANCE, hits=brc.COUNTED_HITS,
+           clears=(brc.CLEARS_82, brc.CLEARS_80), runless=("G1", "G8", "G9", "C8"), shown_by=_brc_shown,
+           world_rows=(own_on_each(76189),))  # Obsidius's Crepuscular Veil
 
 
 def _tott_judge(set_82, set_80, stimuli, boots, load_ids, named=()) -> list:
@@ -231,7 +240,9 @@ TOTT = Sets(key="tott", label="ToT", overlay="dungeon-gate",
             slugs=("throne-of-the-tides", "throne-of-the-tides-creatures"),
             stim_kind="dojo-tott-stim", xp_lines=tott.xp_lines, judge=_tott_judge, cleared=tott.cleared,
             stim_gates=tott.stimulus_gates, instance=tott.INSTANCE,
-            clears=(tott.CLEARS_82, tott.CLEARS_80), runless=("G1", "G8", "G9", "G11"))
+            hits=(75700, 76085),  # as in tott_stim: that file and tott.py stay as registered (test_tott_diag)
+            clears=(tott.CLEARS_82, tott.CLEARS_80), runless=("G1", "G8", "G9", "G11"),
+            world_rows=(own_on_each(83561),))  # Ozumat's Blight
 
 
 def _tjs_judge(set_86, set_85, stimuli, boots, load_ids, named=()) -> list:
@@ -281,7 +292,7 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            tags=("dojo_tjs_open", "dojo_tjs_mech"),
            slugs=("temple-of-the-jade-serpent", "temple-of-the-jade-serpent-creatures"),
            stim_kind="dojo-tjs-stim", xp_lines=None, judge=_tjs_judge, cleared=tjs.cleared,
-           stim_gates=tjs.stimulus_gates, instance=tjs.INSTANCE,
+           stim_gates=tjs.stimulus_gates, instance=tjs.INSTANCE, hits=tjs.COUNTED_HITS,
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
                        ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))),
@@ -298,20 +309,19 @@ def _stonecore_judge(set_84, set_82, clear_83, stimuli, boots, load_ids, items, 
 
 # Its seeds were registered on 2026-12-22 and none had been played by 2026-12-31. Once a run has begun they are spent:
 # say so here then (PM, 2026-12-31). C9-S9 and C9-S8 of STIM_GATES are parts of C9 and no gates of the judge's: in
-# runless they do nothing. The third row the world must have tells the rows of 2026-12-31 from those of 12-24, which
-# have the same ids: a spell of which each caster puts its own on a target (SPELL_ATTR0_CU_SINGLE_AURA_STACK).
+# runless they do nothing.
 STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
                  specs=(SetSpec("A", 84, 245, 1, 10), SetSpec("B", 82, 232, 11, 5), SetSpec("S5", 83, 245, 16, 1)),
                  tags=(stonecore.OPEN_TAG, stonecore.MECH_TAG), slugs=("stonecore", "stonecore-creatures"),
                  stim_kind="dojo-sc-stim", xp_lines=None, judge=_stonecore_judge, cleared=stonecore.cleared,
-                 stim_gates=stonecore.stimulus_gates, instance=stonecore.INSTANCE,
+                 stim_gates=stonecore.stimulus_gates, instance=stonecore.INSTANCE, hits=stonecore.COUNTED_HITS,
                  clears=(stonecore.CLEARS_84, stonecore.CLEARS_82),
                  runless=("G1", *stonecore.STIM_GATES), token="stonecore", s5_runs=True,
                  item_ids=tuple(item for loot in stonecore.LOOT.values() for item in loot),
                  counted=stonecore.LOAD_FILES,
                  world_rows=(("map_dbc", (("ID", 725),)),
                              ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
-                             ("spell_custom_attr", (("spell_id", 78859), ("attributes", 0x00400000)))))
+                             own_on_each(78859)))
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
@@ -1860,6 +1870,19 @@ def _refuse_other_limit(layout) -> None:
                           f"{runs.PAUSE_GRACE_S}; 'realm provision' puts it back")
 
 
+def refuse_unloaded(layout, table: Sets, paths, layers) -> None:
+    """Refuse a dojo world that lacks a row of the table's --sql-out files, any id of theirs or one of the rows that no
+    id tells (`world_rows`), or in which a spell counted as a hit can hit nobody."""
+    if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
+        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
+                          + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
+    if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
+        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: " + ", ".join(absent)
+                          + "; sql-load them first")
+    if why := read_hits(layout, table.label, table.hits, paths, layers)[0]:
+        raise LayoutError(why)
+
+
 def check(layout, table: Sets) -> Checked:
     """Every check before the first boot, on a stopped realm; the first one that fails refuses the run."""
     if why := refusal(layout, table):
@@ -1875,12 +1898,7 @@ def check(layout, table: Sets) -> Checked:
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
     source, rows = basis.read(layout)
-    if gaps := missing_rows(layout, ids.by_source(paths, layers=layers)):
-        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
-                          + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
-    if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
-        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: " + ", ".join(absent)
-                          + "; sql-load them first")
+    refuse_unloaded(layout, table, paths, layers)
     if table.item_ids:
         _all_there(table, missing_items(layout, table.item_ids))
     return Checked(load_ids, preflight, source, ids.fingerprints(paths + layers), _cap(layout), rows)

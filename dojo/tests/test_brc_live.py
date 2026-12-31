@@ -748,6 +748,13 @@ class SessionTest(Base):
             with self.subTest(refusal):
                 self.refused(refusal)
 
+    def test_a_world_that_lacks_what_blackrock_s_table_asks_for_refuses(self):
+        """The rows and the hits are the sets' own check, whichever table a reading plays."""
+        with patch.object(sets, "refuse_unloaded", side_effect=LayoutError("the mark of 76189")) as asked:
+            for name in brc_live.READINGS:
+                self.refused("the mark of 76189", name)
+        self.assertEqual({call.args[1].key for call in asked.call_args_list}, {"brc"})
+
     def test_a_reading_comes_after_a_finished_run_of_the_sets_of_its_own_build(self):
         """PM, 2026-12-31 (M3): A and B, every seed of theirs. S5 is no part of it."""
         shutil.rmtree(self.sets_ran())

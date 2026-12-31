@@ -183,25 +183,30 @@ def hit_layers(layout, d) -> tuple[str | None, dict[str, str]]:
     if d.hits is None:
         return (f"the {d.label} stimuli's table names no hit spells: give Dungeon.hits each spell the judge or the "
                 "observer counts as a hit, or () where none does"), {}
-    if not d.hits:
+    return read_hits(layout, d.label, d.hits, [sql_path(layout, slug) for slug in d.slugs],
+                     [sql_path(layout, slug) for slug in d.spell_slugs])
+
+
+def read_hits(layout, label, hits, paths, layers) -> tuple[str | None, dict[str, str]]:
+    """`hit_layers` for these spells over these --sql-out files, those of `layers` read through G1's tables only: the
+    sets ask it too."""
+    if not hits:
         return None, {}
     try:
-        layers, harmless = ids.hit_spells(
-            [sql_path(layout, slug) for slug in d.slugs], [sql_path(layout, slug) for slug in d.spell_slugs],
-            frozenset(d.hits), Path(layout.assets) / "dbc" / ids.SPELL_DBC)
+        read, harmless = ids.hit_spells(paths, layers, frozenset(hits), Path(layout.assets) / "dbc" / ids.SPELL_DBC)
     except ids.SqlOutError as error:
         return str(error), {}
     if harmless:
-        return (f"the {d.label} judge or observer counts hits of spells that do no damage in the dojo world: "
+        return (f"the {label} judge or observer counts hits of spells that do no damage in the dojo world: "
                 + ", ".join(f"{spell} {why}" for spell, why in harmless.items())
                 + "; count the spell that does the damage"), {}
-    original = sorted(spell for spell, layer in layers.items() if layer == ids.SPELL_DBC)
+    original = sorted(spell for spell, layer in read.items() if layer == ids.SPELL_DBC)
     lacking = missing_rows(layout, {("spell_dbc", "ID"): frozenset(original)}) if original else {}
     if own := len(original) - sum(lacking.values()):
-        return (f"the dojo world's spell_dbc holds {own} row{'s' * (own != 1)} for the {d.label} hit spells read from "
+        return (f"the dojo world's spell_dbc holds {own} row{'s' * (own != 1)} for the {label} hit spells read from "
                 f"{ids.SPELL_DBC} ({', '.join(map(str, original))}), which none of its --sql-out files gives: that row "
                 "is what the world has"), {}
-    return None, {str(spell): layer for spell, layer in sorted(layers.items())}
+    return None, {str(spell): layer for spell, layer in sorted(read.items())}
 
 
 def deadline_s(d, name, arg):

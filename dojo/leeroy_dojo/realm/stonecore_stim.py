@@ -69,7 +69,7 @@ DUNGEON = Dungeon(key="sc", label="Stonecore", sessions=(FIRST_BOOT, SECOND_BOOT
                         "printed after the gates too; G10 comes from S5's clear at level 83 in the sets",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=CORE_PINS, deadlines=DEADLINES,
                   slugs=SLUGS, presence_gap_s=PRESENCE_GAP_S, live_guards=True,
-                  hits=tuple(sorted(stonecore.HIT_SPELLS)))
+                  hits=stonecore.COUNTED_HITS)
 
 # C9's lines: the name, its stimulus, the one field shown (or None: the line), what it should say and who reads that.
 READINGS = (("S9", "azil-evade", None, "evades=1 fixture_alive=1", "C9-S9 reads these two"),

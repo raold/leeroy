@@ -196,6 +196,9 @@ NOT_COUNTED = ("flicker_max_10s was never above 0 in this build: its count over 
 ACCEPTED = "accepted as an exception (PM, 2026-12-31)"  # and that is said where it passes all the same
 UNBEAMED_S, SLOW_RUNS = 15, 2
 RAZ_NEAR_S = 3  # C1: the one recorded kill of Rom'ogg with a reading beside Raz had 4 s of it
+# The spells its observer counts as hits: Magma Blast, Berserker Charge, Little Big Flame Breath, Heat Wave, Karsh's
+# Cleave, which is the original game's, and the Skullcracker's blow, which 75543 triggers.
+COUNTED_HITS = (76070, 76030, 76665, 75851, 15284, 75428)
 # Any line that tells of a player hit by the Skullcracker's blow (75428), glued to other text or not.
 SKULL_HIT = re.compile(r"brc_(?:skull_hit(?:\s|$)|skull_landed .*\b(?:hits|killed)=[1-9]|"
                        r"romogg .*\bskull_hits=[1-9]|death .*\bspell:75428\b)")

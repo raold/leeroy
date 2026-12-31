@@ -154,6 +154,7 @@ WELL_DAMAGE = 79249
 # none (the gate audit's stonecore-1).
 HIT_SPELLS = {81828: "corborus", 80800: "slabhide", 80807: "slabhide", 78807: "ozruk", 78903: "ozruk", 79021: "azil",
               WELL_DAMAGE: "azil", 79358: "azil"}
+COUNTED_HITS = tuple(sorted(HIT_SPELLS))
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"sc_encounter": "boss event ms", "dojo_sc_fight": "boss pull result ms", "dojo_sc_loot": "boss credit",
          "dojo_sc_reentry": "boss victim", "dojo_sc_door": "entry pull state", "dojo_sc_gone": "entry guid",

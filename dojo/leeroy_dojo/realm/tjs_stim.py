@@ -51,7 +51,7 @@ DUNGEON = Dungeon(key="tjs", label="TJS", sessions=(FIRST_BOOT, SECOND_BOOT), se
                         "clause, C4 and C8 at S5",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP, NEAR_TELEPORT),
                   deadlines=DEADLINES, slugs=SLUGS, spell_slugs=SPELL_SLUGS, counts=(TRIGGERS,), names_ends=True,
-                  hits=tuple(sorted(set(tjs.HIT_SPELLS) - {0} | {tjs.NOTHINGNESS})))  # 0 is the Sha's melee
+                  hits=tjs.COUNTED_HITS)
 
 
 def run(layout, log=print):
