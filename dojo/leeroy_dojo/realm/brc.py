@@ -705,14 +705,19 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_romogg, lambda p, early: _Parsed.of(p.run, early))
     b = [_Parsed.of(r) for r in set_80]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
-    gates = {"G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
-             "G3": _clears("G3", b, SET_80, CLEARS_80),
-             "G4": _set_gate("G4", a, ("encounter",), _fight_length),
-             "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc", BOSSES),
-             "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-             "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
-             "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli)}
-    gates.update(_checklist(a, most, a + b))
+
+    def gates_of(a, b):
+        return {
+            "G1": _load(boot, ids), "G2": _clears("G2", a, SET_82, CLEARS_82),
+            "G3": _clears("G3", b, SET_80, CLEARS_80),
+            "G4": _set_gate("G4", a, ("encounter",), _fight_length),
+            "G5": g.ends(_set_gate("G5", a, ("record", "encounter"), _deaths, True), a, "brc", BOSSES),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+            "G7": _late_gate("G7", a, ("encounter", "mech"), lambda rs, unread: _mechanics(rs, unread, most)),
+            "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "C8": _puppy(stimuli),
+            **_checklist(a, most, a + b),
+        }
+    gates = g.after_regroups(gates_of, (a, b), ENTRIES)
     return [gates[n] for n in ORDER]
 
 

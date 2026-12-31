@@ -1406,22 +1406,25 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
     a = [_Parsed.of(r, i, True) for i, r in enumerate(set_86, 1)]
     b = [_Parsed.of(r, i) for i, r in enumerate(set_85, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
-    gates = {
-        "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
-        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim), True),
-        "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],
-        "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _suns, True),
-        "C1": _set_gate("C1", a, ("encounter", "mech"), _doors(stim), True),
-        "C2": _set_gate("C2", a, ("mech",), _liu_summon(stim), True),
-        "C3": _set_gate("C3", a, ("encounter", "fight", "mech"), _credit, True),
-        "C4": _set_gate("C4", a, ("encounter", "mech"), _figment_count(stim), True),
-        "C5": _set_gate("C5", a, ("encounter", "mech"), _stuck, True),
-        "C6": _set_gate("C6", a, ("mech",), _waters, True),
-        "C7": _amounts(a),
-        "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
-    }
+
+    def gates_of(a, b):
+        return {
+            "G1": g.load(boot, ids, counts, MAP, LABEL),
+            "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
+            "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
+            "G5": _set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+            "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim), True),
+            "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],
+            "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _suns, True),
+            "C1": _set_gate("C1", a, ("encounter", "mech"), _doors(stim), True),
+            "C2": _set_gate("C2", a, ("mech",), _liu_summon(stim), True),
+            "C3": _set_gate("C3", a, ("encounter", "fight", "mech"), _credit, True),
+            "C4": _set_gate("C4", a, ("encounter", "mech"), _figment_count(stim), True),
+            "C5": _set_gate("C5", a, ("encounter", "mech"), _stuck, True),
+            "C6": _set_gate("C6", a, ("mech",), _waters, True),
+            "C7": _amounts(a),
+            "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
+        }
+    gates = g.after_regroups(gates_of, (a, b), ENTRIES)
     return [gates[n] for n in ORDER]

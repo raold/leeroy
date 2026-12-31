@@ -1033,23 +1033,26 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
     most = g.seen(a + b, stimuli, lambda line: _mech([line]))
-    gates = {
-        "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
-        "G4": _set_gate("G4", a, ("encounter",),
-                        lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott",
-                     BOSSES),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
-                        lambda rs, unread: _mechanics(rs, unread, most), True),
-        "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
-        "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
-        "C1": _set_gate("C1", a, ("mech",), _door1, True),
-        "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
-        "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stimuli), True),
-        "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
-        "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
-        "C6": _flat(a), "C7": _reach_seen(a),
-    }
+
+    def gates_of(a, b):
+        return {
+            "G1": g.load(boot, ids, counts, MAP, LABEL),
+            "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
+            "G4": _set_gate("G4", a, ("encounter",),
+                            lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
+            "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a,
+                         "tott", BOSSES),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
+            "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"),
+                            lambda rs, unread: _mechanics(rs, unread, most), True),
+            "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
+            "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
+            "C1": _set_gate("C1", a, ("mech",), _door1, True),
+            "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
+            "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stimuli), True),
+            "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
+            "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
+            "C6": _flat(a), "C7": _reach_seen(a),
+        }
+    gates = g.after_regroups(gates_of, (a, b), ENTRIES)
     return [gates[n] for n in ORDER]

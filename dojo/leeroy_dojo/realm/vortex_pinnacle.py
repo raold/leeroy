@@ -1542,19 +1542,22 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     named = replace(ids, guids=ids.guids | SPAWN_GROUPS)  # the spawn groups are the judge's own, beside the rows' ids
     sizes = counts and counts | {"guids": counts.get("guids", 0) + len(SPAWN_GROUPS)}
-    gates = {
-        "G1": g.load(boot, named, sizes, MAP, LABEL),
-        "G2": _clears("G2", a, SET_84, CLEARS_84), "G3": _clears("G3", b, SET_82, CLEARS_82),
-        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths), a, "vp", BOSSES),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
-        "G7": _mechanics(a),
-        "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
-        "C1": _over_both("C1", a, b, _legs, _stood),
-        "C2": _both(_over_both("C2", a, b, lambda runs: _catches(runs, stimuli), lambda _: []), stim["C2"]),
-        "C3": _both(_gales(a), stim["C3"]), "C4": stim["C4"], "C5": _over_both("C5", a, b, _summons, _summons_read),
-        "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, lambda runs: _trash(runs, stimuli), _killed),
-        "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),
-        "C9": stim["C9"], "C10": _crossings(a, b, stimuli), "W": _watch(a + b),
-    }
+
+    def gates_of(a, b, c):
+        return {
+            "G1": g.load(boot, named, sizes, MAP, LABEL),
+            "G2": _clears("G2", a, SET_84, CLEARS_84), "G3": _clears("G3", b, SET_82, CLEARS_82),
+            "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length),
+            "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths), a, "vp", BOSSES),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
+            "G7": _mechanics(a),
+            "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
+            "C1": _over_both("C1", a, b, _legs, _stood),
+            "C2": _both(_over_both("C2", a, b, lambda runs: _catches(runs, stimuli), lambda _: []), stim["C2"]),
+            "C3": _both(_gales(a), stim["C3"]), "C4": stim["C4"], "C5": _over_both("C5", a, b, _summons, _summons_read),
+            "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, lambda runs: _trash(runs, stimuli), _killed),
+            "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),
+            "C9": stim["C9"], "C10": _crossings(a, b, stimuli), "W": _watch(a + b),
+        }
+    gates = g.after_regroups(gates_of, (a, b, c), ENTRIES)
     return [gates[n] for n in ORDER]

@@ -1266,25 +1266,28 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
     c = [_Parsed.of(r, i) for i, r in enumerate(clear_83, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     most = _seen(a + b + c, stimuli)
-    gates = {
-        "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),
-        "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
-        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
-                     "sc", BOSSES),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
-                                            lambda read, unread: _mechanics(read, unread, most), True), a),
-        "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
-        "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
-        "C3": _set_gate("C3", a, ("encounter", "fight", "door"), _walls, True),
-        "C4": _stricter(lambda r: _followers(r, most), a),
-        "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
-        "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
-        "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"),
-                                            lambda read, unread: _evades(read, unread, most), True), a),
-        "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
-        "W": _watch(a, stimuli),
-    }
+
+    def gates_of(a, b, c):
+        return {
+            "G1": g.load(boot, ids, counts, MAP, LABEL),
+            "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),
+            "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
+            "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
+            "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
+                         "sc", BOSSES),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+            "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
+                                                lambda read, unread: _mechanics(read, unread, most), True), a),
+            "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
+            "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
+            "C3": _set_gate("C3", a, ("encounter", "fight", "door"), _walls, True),
+            "C4": _stricter(lambda r: _followers(r, most), a),
+            "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
+            "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
+            "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"),
+                                                lambda read, unread: _evades(read, unread, most), True), a),
+            "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
+            "W": _watch(a, stimuli),
+        }
+    gates = g.after_regroups(gates_of, (a, b, c), ENTRIES)
     return [gates[n] for n in ORDER]
