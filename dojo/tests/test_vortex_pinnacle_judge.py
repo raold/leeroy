@@ -39,10 +39,39 @@ def fallback(guid, trigger=30005, reason="stuck"):
 
 def wipe(boss, **over):
     """S1 (Ertan), S2 (Altairus) and S3 (Asaad, inside a Supremacy of the Storm)."""
-    base = {"boss": boss, "into_ms": 26000, "in_supremacy": 1 if boss == "asaad" else "na",
+    base = {"boss": boss, "by": "blow", "into_ms": 26000, "in_supremacy": 1 if boss == "asaad" else "na",
             "supremacy_hits": 3 if boss == "asaad" else "na", "back_ms": 21000, "back_dist": "1.50",
             "attackable": 1, "forced": 0, "killed": 1, "summon_alive_before_max": 0, "alive_max": 1}
     return stim("wipe", **(base | over))
+
+
+def left(boss, into_ms, **over):
+    """The wipe line of a boss who left his fight before anybody died: nobody made the wipe, and he was never home."""
+    asaad = {"in_supremacy": 0, "supremacy_hits": 0} if boss == "asaad" else {}
+    return wipe(boss, **({"by": "na", "into_ms": into_ms, "back_ms": "na", "back_dist": "na", "attackable": 0,
+                          "killed": 0, "alive_max": 0} | asaad | over))
+
+
+def end(boss, number=1, result="kill"):
+    """The observer's line at a pull's end; nobody sampled an unknown one."""
+    seen = "hp_pct=na alive=na" if result == "unknown" else "hp_pct=0.50 alive=5"
+    return f"dojo_vp_end boss={boss} pull={number} result={result} ms=26000 {seen}"
+
+
+def pull(boss, number=1, result="kill"):
+    """One pull of a stimulus: the instance's two lines and the observer's."""
+    return [enc(boss, "engage"), enc(boss, "done" if result == "kill" else "wipe", 26000), end(boss, number, result)]
+
+
+# The bosses each stimulus pulls in its own span, in order, the clears before a boss left out; S5's pulls are its prep's
+PULLS = {"wipe": [(b, n, r) for b in BOSSES for n, r in ((1, "wipe"), (2, "kill"))],
+         "quickkill": [(b, 1, "kill") for b in BOSSES], "restart-prep": [("ertan", 1, "kill")],
+         "box": [("ertan", 1, "kill"), ("altairus", 1, "kill")], "gale": [("ertan", 1, "kill")],
+         "followers": [("ertan", 1, "kill")], "reentry": [("asaad", 1, "wipe"), ("asaad", 2, "kill")]}
+
+
+def pulls(name):
+    return [line for one in PULLS.get(name, ()) for line in pull(*one)]
 
 
 HELD = {"ertan": "86292", "altairus": "88282,88350", "asaad": "87474"}
@@ -96,12 +125,18 @@ def box(trigger, path, vias=("box",), by=None, lands=None, **over):
 BOXES = [(t, p) for t in (6477, 6652, 6663) for p in ("client", "poll")]
 
 
-def clean():
+def own_lines():
+    """What each stimulus and the instance write in a clean run, the pulls' lines left out."""
     return {"wipe": [wipe(b) for b in BOSSES], "quickkill": [quickkill(b) for b in BOSSES],
-            "restart": [slip(30004, 9), restart("ertan"), slip(30005, 9), restart("altairus")],
+            "restart": [slip(30004, 9), restart("ertan"), slip(30005, 9), restart("altairus")], "restart-prep": [],
             "box": [line for t, p in BOXES for line in box(t, p)], "gale": [gale()],
             "reentry": [step("reentry", "wipe"), *back_in(), reentry()], "reentry-dc": ["[DC:Tank] queued"],
             "followers": [slip(30004, 9, "blocked"), followers()]}
+
+
+def clean(**over):
+    """Clean stimuli, each with its pulls' lines; over: a stimulus -> its own lines instead."""
+    return {name: pulls(name) + list(lines) for name, lines in (own_lines() | over).items()}
 
 
 def verdicts(stimuli):
@@ -118,12 +153,11 @@ class StimulusGatesTest(unittest.TestCase):
         self.assertEqual(verdicts({}), {name: "no data" for name in vp.STIM_GATES})
 
     def test_a_malformed_line_or_another_stimulus_s_is_no_data_for_its_gate(self):
-        self.assertEqual(verdicts(clean() | {"followers": [followers(on_b="x")]})["C9"], "no data")
-        self.assertEqual(verdicts(clean() | {"gale": [followers()]})["C3"], "no data")
+        self.assertEqual(verdicts(clean(followers=[followers(on_b="x")]))["C9"], "no data")
+        self.assertEqual(verdicts(clean(gale=[followers()]))["C3"], "no data")
 
     def test_verdicts_carry_no_line_text_and_no_name(self):
-        for g in vp.stimulus_gates(clean() | {"wipe": [wipe("ertan", back_ms=99999)],
-                                              "reentry-dc": [fallback(101)]}):
+        for g in vp.stimulus_gates(clean(wipe=[wipe("ertan", back_ms=99999)], **{"reentry-dc": [fallback(101)]})):
             self.assertNotIn("dojo_vp_", g.detail)
             self.assertNotIn("Tank", g.detail)
 
@@ -132,7 +166,7 @@ class StimStepTest(unittest.TestCase):
     """R11: a step that never completes names itself; its gate is no data unless another part of it fails."""
 
     def g8(self, *lines):
-        return {g.name: g for g in vp.stimulus_gates(clean() | {"wipe": list(lines)})}["G8"]
+        return {g.name: g for g in vp.stimulus_gates(clean(wipe=lines))}["G8"]
 
     def test_a_timed_out_step_is_named_and_leaves_its_gate_no_data(self):
         got = self.g8(step("wipe", "pull", "timeout"), *clean()["wipe"])
@@ -155,7 +189,7 @@ class G8Test(unittest.TestCase):
     def g8(self, **over):
         """over: a boss -> its wipe line's own fields, or None to leave the line out."""
         lines = [wipe(b, **(over.get(b) or {})) for b in BOSSES if over.get(b, {}) is not None]
-        return verdicts(clean() | {"wipe": lines})["G8"]
+        return verdicts(clean(wipe=lines))["G8"]
 
     def test_each_reading_at_its_edge(self):
         for boss in BOSSES:
@@ -178,7 +212,7 @@ class G8Test(unittest.TestCase):
         self.assertEqual(self.g8(asaad=dict(into_ms=20000)), "pass")
         self.assertEqual(self.g8(asaad=dict(into_ms=19999)), "no data")
         self.assertEqual(self.g8(asaad=dict(in_supremacy=0)), "no data")
-        self.assertEqual(self.g8(asaad=dict(in_supremacy=0, killed=0)), "no data")
+        self.assertEqual(self.g8(asaad=dict(in_supremacy=0, alive_max=2)), "no data")
         self.assertEqual(self.g8(ertan=dict(into_ms=3000)), "pass")  # S1 and S2 have no such rule
 
     def test_s3_s_supremacy_hits_somebody(self):
@@ -197,9 +231,9 @@ class G8Test(unittest.TestCase):
 
     def test_one_s3_wipe_that_hit_somebody_is_enough(self):
         lines = [wipe("ertan"), wipe("altairus"), wipe("asaad"), wipe("asaad", supremacy_hits=0)]
-        self.assertEqual(verdicts(clean() | {"wipe": lines})["G8"], "pass")
+        self.assertEqual(verdicts(clean(wipe=lines))["G8"], "pass")
         lines[-1] = wipe("asaad", supremacy_hits=0, alive_max=2)
-        self.assertEqual(verdicts(clean() | {"wipe": lines})["G8"], "fail")
+        self.assertEqual(verdicts(clean(wipe=lines))["G8"], "fail")
 
     def test_a_boss_that_never_comes_home_fails_never_no_data(self):
         """Rule B: what never happened is written na, and na fails."""
@@ -210,9 +244,9 @@ class G8Test(unittest.TestCase):
 
     def test_a_forced_pull_is_printed_and_judges_nothing(self):
         """Rule G."""
-        got = {g.name: g for g in vp.stimulus_gates(clean() | {
-            "wipe": [wipe("ertan"), wipe("altairus", forced=1), wipe("asaad")],
-            "quickkill": [quickkill("ertan", forced=1), quickkill("altairus"), quickkill("asaad", forced=1)]})}
+        got = {g.name: g for g in vp.stimulus_gates(clean(
+            wipe=[wipe("ertan"), wipe("altairus", forced=1), wipe("asaad")],
+            quickkill=[quickkill("ertan", forced=1), quickkill("altairus"), quickkill("asaad", forced=1)]))}
         self.assertEqual((got["G8"].verdict, got["G9"].verdict), ("pass", "pass"))
         self.assertIn("forced pulls: altairus", got["G8"].detail)
         self.assertIn("forced pulls: ertan, asaad", got["G9"].detail)
@@ -222,13 +256,187 @@ class G8Test(unittest.TestCase):
         self.assertEqual(self.g8(asaad=dict(in_supremacy="na")), "no data")
 
 
+    def test_asaad_s_own_fault_fails_whatever_wipe_it_was(self):
+        """A boss who leaves, fights unseen by his instance or can't be killed is at fault himself: S1 and S2 fail by
+        such a line, and so does S3, before anybody asks for 20 s and a Supremacy."""
+        for case, line in (("he leaves at 8 s", left("asaad", 8000)),
+                           ("he leaves at 25 s, outside a Supremacy", left("asaad", 25000)),
+                           ("he fights unseen", left("asaad", 0)),
+                           ("never home after a wipe at 8 s", wipe("asaad", into_ms=8000, back_ms="na")),
+                           ("not killed after a wipe at 8 s", wipe("asaad", into_ms=8000, killed=0))):
+            with self.subTest(case=case):
+                self.assertEqual(verdicts(clean(wipe=[wipe("ertan"), wipe("altairus"), line]))["G8"], "fail")
+                self.assertEqual(verdicts(clean(wipe=[*own_lines()["wipe"], line]))["G8"], "fail")
+
+    def test_an_early_wipe_of_asaad_s_that_ends_well_stays_no_data(self):
+        for over in ({}, dict(by="boss"), dict(back_ms=40001), dict(attackable=0)):
+            with self.subTest(over=over):
+                self.assertEqual(self.g8(asaad=dict(into_ms=8000, in_supremacy=0, supremacy_hits=0) | over), "no data")
+
+    def test_who_made_the_wipe_is_printed_and_judges_nothing(self):
+        got = {g.name: g for g in vp.stimulus_gates(clean(
+            wipe=[wipe("ertan"), wipe("altairus", by="boss"), wipe("asaad", by="na")]))}["G8"]
+        self.assertEqual(got.verdict, "pass")
+        self.assertIn("wiped by: ertan blow, altairus boss, asaad na", got.detail)
+
+    def test_a_wipe_line_must_say_who_made_it(self):
+        self.assertEqual(self.g8(altairus=dict(by="trash")), "no data")
+        lines = [line.replace(" by=blow", "") for line in own_lines()["wipe"]]
+        self.assertEqual(verdicts(clean(wipe=lines))["G8"], "no data")
+
+
+class StimPullsTest(unittest.TestCase):
+    """A pull without its end line is unknown, never a pass. In a stimulus's lines each engage is paired with the next
+    end line of its own boss, before he is pulled again; they are never counted."""
+    GATES = {"wipe": "G8", "quickkill": "G9", "restart-prep": "G11", "box": "C2", "gale": "C3", "reentry": "C4",
+             "followers": "C9"}
+
+    def judged(self, name, lines, **own):
+        """The stimulus's gate with these lines for its pulls, before its own."""
+        stimuli = clean(**own)
+        stimuli[name] = [*lines, *(own_lines() | own)[name]]
+        return {g.name: g for g in vp.stimulus_gates(stimuli)}[self.GATES[name]]
+
+    def test_an_engage_without_an_end_line(self):
+        for name in self.GATES:
+            for i, line in enumerate(pulls(name)):
+                if not line.startswith("dojo_vp_end"):
+                    continue
+                with self.subTest(name=name, line=i):
+                    got = self.judged(name, pulls(name)[:i] + pulls(name)[i + 1:])
+                    self.assertEqual(got.verdict, "no data")
+                    self.assertIn("has no end line", got.detail)
+
+    def test_an_end_line_of_another_boss(self):
+        for name in self.GATES:
+            boss, number, result = PULLS[name][-1]
+            other = BOSSES[BOSSES.index(boss) - 1]
+            with self.subTest(name=name):
+                got = self.judged(name, [*pulls(name)[:-1], end(other, number, result)])
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(f"{boss}'s pull {number} has no end line", got.detail)
+
+    def test_pull_reset_pull_again_in_one_span(self):
+        first, second = pull("ertan", 1, "reset"), pull("ertan", 2)
+        self.assertEqual(self.judged("followers", first + second).verdict, "pass")
+        for lines, number in ((first[:-1] + second, 1), (first + second[:-1], 2)):
+            with self.subTest(missing=number):
+                got = self.judged("followers", lines)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(f"ertan's pull {number} has no end line", got.detail)
+
+    def test_the_lines_are_paired_in_their_order_never_counted(self):
+        first, second = pull("ertan", 1, "reset"), pull("ertan", 2)
+        got = self.judged("followers", [*first[:-1], *second[:-1], first[-1], second[-1]])
+        self.assertEqual(got.verdict, "no data")
+        self.assertIn("ertan's pull 1 has no end line", got.detail)
+
+    def test_an_end_line_without_a_pull_before_it(self):
+        """Its engage is lost, and with it whatever else that pull wrote."""
+        for lines in (pull("ertan") + [end("ertan", 2)], [end("ertan")] + pull("ertan")):
+            got = self.judged("followers", lines)
+            self.assertEqual(got.verdict, "no data")
+            self.assertIn("an end line of ertan's without a pull", got.detail)
+
+    def test_an_end_line_s_own_number_tells_of_a_pull_lost_whole(self):
+        """A boss's pulls are numbered from 1 in each instance, and one stimulus's lines may be several instances'."""
+        lines = pulls("wipe")
+        for lost, said in ((lines[3:], "ertan's pull 2 comes after none"),
+                           (pull("ertan") + pull("ertan", 3), "ertan's pull 3 comes after pull 1")):
+            with self.subTest(said=said):
+                got = self.judged("wipe", lost)
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(said, got.detail)
+        self.assertEqual(self.judged("wipe", lines + pull("ertan") + lines).verdict, "pass")
+
+    def test_a_pull_open_in_the_restart_s_own_lines(self):
+        restarts = own_lines()["restart"]
+        got = {g.name: g for g in vp.stimulus_gates(clean(restart=[*pull("altairus")[:-1], *restarts]))}["G11"]
+        self.assertEqual(got.verdict, "no data")
+        self.assertIn("restart: altairus's pull 1 has no end line", got.detail)
+
+    def test_two_bosses_pulls_may_overlap(self):
+        a, b = pull("ertan"), pull("altairus")
+        self.assertEqual(self.judged("box", [a[0], b[0], a[1], b[1], b[2], a[2]]).verdict, "pass")
+
+    def test_an_end_line_that_says_unknown_says_nothing(self):
+        for name in self.GATES:
+            with self.subTest(name=name):
+                boss, number, result = PULLS[name][-1]
+                got = self.judged(name, [*pulls(name)[:-1], end(boss, number, "unknown")])
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(f"the end line of {boss}'s pull {number} says unknown", got.detail)
+        for result in ("wipe", "reset", "lost"):
+            self.assertEqual(self.judged("followers", pull("ertan", 1, result)).verdict, "pass", result)
+
+    def test_a_stimulus_without_any_pull_shows_nothing(self):
+        """Every one of them pulls a boss, S5 in its prep: no line of a pull is a log without its words."""
+        for name in self.GATES:
+            with self.subTest(name=name):
+                got = self.judged(name, [])
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn("no pull", got.detail)
+
+    def test_a_line_out_of_the_contract_is_no_data(self):
+        good = pull("ertan")
+        for bad in (end("ertan").replace("result=kill", "result=won"), end("ertan").replace(" alive=5", ""),
+                    end("ertan").replace("hp_pct=0.50", "hp_pct=x"), end("ertan").replace("pull=1", "pull=0"),
+                    end("ertan").replace("boss=ertan", "boss=slabhide")):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.judged("followers", [*good[:-1], bad]).verdict, "no data")
+        self.assertEqual(self.judged("followers", [good[0].replace("alive=5", "alive=x"), *good]).verdict, "no data")
+
+    def test_a_known_fail_stands_beside_a_pull_without_its_end(self):
+        for name, own in (("wipe", [wipe("ertan", alive_max=2)]), ("quickkill", [quickkill("ertan", auras_left=86292)]),
+                          ("box", box(6477, "poll", caught_ms=9000)), ("gale", [gale(island="a")]),
+                          ("reentry", [step("reentry", "wipe"), *back_in(), reentry(killed=0)]),
+                          ("followers", [slip(30004, 9, "blocked"), followers(on_b=2)])):
+            with self.subTest(name=name):
+                self.assertEqual(self.judged(name, pulls(name)[:-1], **{name: own}).verdict, "fail")
+        restarts = [slip(30004, 9), restart("ertan", trash_up=1), slip(30005, 9), restart("altairus")]
+        self.assertEqual(self.judged("restart-prep", pulls("restart-prep")[:-1], restart=restarts).verdict, "fail")
+
+
+class PrintedOnlyTest(unittest.TestCase):
+    """Review of #879, I2: a field that is printed and never judged is read on its own. One that can't be read takes a
+    pass away, and hides nothing that its line fails."""
+    LINES = {"wipe": lambda **own: [wipe("ertan", **own), wipe("altairus"), wipe("asaad")],
+             "quickkill": lambda **own: [quickkill("ertan", **own), quickkill("altairus"), quickkill("asaad")],
+             "gale": lambda **own: [gale(**own)]}
+    CASES = (("G8", "wipe", "by", dict(alive_max=2)), ("G8", "wipe", "by", dict(killed=0)),
+             ("G8", "wipe", "by", dict(back_ms="na")), ("G8", "wipe", "forced", dict(alive_max=2)),
+             ("G9", "quickkill", "forced", dict(auras_left=86292)), ("C3", "gale", "phase", dict(island="a")))
+
+    def judged(self, name, field, put, own):
+        first, *rest = self.LINES[name](**own)
+        torn = re.sub(rf" {field}=\S*", put, first)
+        self.assertNotEqual(torn, first)
+        return {g.name: g for g in vp.stimulus_gates(clean(**{name: [torn, *rest]}))}
+
+    def test_it_takes_a_pass_away_and_leaves_a_fail(self):
+        for gate, name, field, fault in self.CASES:
+            for put in ("", f" {field}=", f" {field}=x"):
+                for own, want in (({}, "no data"), (fault, "fail")):
+                    with self.subTest(name=name, field=field, put=put, own=own):
+                        got = self.judged(name, field, put, own)[gate]
+                        self.assertEqual(got.verdict, want, got.detail)
+                        self.assertIn(f"{name}: {field} can't be read", got.detail)
+
+    def test_a_judged_field_that_cannot_be_read_still_takes_the_whole_stimulus(self):
+        for gate, name, field in (("G8", "wipe", "alive_max"), ("G9", "quickkill", "held"), ("C3", "gale", "hit")):
+            with self.subTest(name=name, field=field):
+                got = self.judged(name, field, f" {field}=x", {})[gate]
+                self.assertEqual(got.verdict, "no data")
+                self.assertIn(f"bad {field}", got.detail)
+
+
 class G9Test(unittest.TestCase):
     """S4 (addendum 9, P1 and P2): one kill of each boss on a tick the fixture holds every entry of the boss's list,
     within 60 s of the pull; one second later no player holds any of them."""
 
     def g9(self, **over):
         lines = [quickkill(b, **(over.get(b) or {})) for b in BOSSES if over.get(b, {}) is not None]
-        return verdicts(clean() | {"quickkill": lines})["G9"]
+        return verdicts(clean(quickkill=lines))["G9"]
 
     def test_the_lists(self):
         self.assertEqual(vp.PLAYER_AURAS, {"ertan": ((86292,),), "altairus": ((88282, 88286), (88350,)),
@@ -260,8 +468,8 @@ class G9Test(unittest.TestCase):
         for boss in BOSSES:
             self.assertEqual(self.g9(**{boss: None}), "no data", boss)
         for extra in (quickkill("ertan"), quickkill("ertan", held="")):
-            lines = clean()["quickkill"] + [extra]
-            self.assertEqual(verdicts(clean() | {"quickkill": lines})["G9"], "no data")
+            lines = own_lines()["quickkill"] + [extra]
+            self.assertEqual(verdicts(clean(quickkill=lines))["G9"], "no data")
 
     def test_an_aura_left_fails_whatever_else_is_missing(self):
         self.assertEqual(self.g9(ertan=None, asaad=dict(auras_left="87474")), "fail")
@@ -280,7 +488,7 @@ class G11Test(unittest.TestCase):
         lines = [slip(t, 9, v) for t, v in slips]
         lines += [restart(p, **over) for p, over in (("ertan", ertan or {}), ("altairus", altairus or {}))
                   if over is not False and over != "none"]
-        return verdicts(clean() | {"restart": lines})["G11"]
+        return verdicts(clean(restart=lines))["G11"]
 
     def test_each_reading(self):
         self.assertEqual(self.g11(), "pass")
@@ -332,7 +540,7 @@ class S10Test(unittest.TestCase):
 
     def c2(self, change=None, drop=None, extra=()):
         lines = [line for t, p in BOXES if (t, p) != drop for line in box(t, p, **((change or {}).get((t, p), {})))]
-        return verdicts(clean() | {"box": lines + list(extra)})["C2"]
+        return verdicts(clean(box=lines + list(extra)))["C2"]
 
     def test_each_reading_in_each_of_the_six(self):
         for key in BOXES:
@@ -361,9 +569,9 @@ class S10Test(unittest.TestCase):
                 self.assertEqual(self.c2({key: dict(lands="b" if key[0] == 6477 else "a")}), "fail")
 
     def test_a_catch_belongs_to_the_placement_it_came_before(self):
-        lines = clean()["box"]
+        lines = own_lines()["box"]
         late = lines[1:2] + lines[:1] + lines[2:]  # the first placement's catch only after its line
-        self.assertEqual(verdicts(clean() | {"box": late})["C2"], "fail")
+        self.assertEqual(verdicts(clean(box=late))["C2"], "fail")
 
     def test_a_client_s_catch_comes_inside_the_forge_s_own_call(self):
         """The trigger's script answers true whatever it did, and half a second later the poll would catch them."""
@@ -408,7 +616,7 @@ class S8Test(unittest.TestCase):
     """C3's S8 (addendum 9, P4): a bot hit by an unquieted gale and over the void is caught to L1 within 10 s."""
 
     def c3(self, *rows):
-        return {g.name: g for g in vp.stimulus_gates(clean() | {"gale": list(rows)})}["C3"]
+        return {g.name: g for g in vp.stimulus_gates(clean(gale=rows))}["C3"]
 
     def test_each_reading(self):
         self.assertEqual(self.c3(gale(caught_ms=10000, dist="5.00")).verdict, "pass")
@@ -445,7 +653,7 @@ class C4Test(unittest.TestCase):
 
     def c4(self, lines=None, dc=("[DC:Tank] queued",), **over):
         base = [step("reentry", "wipe"), *back_in(), reentry(**over)] if lines is None else lines
-        stimuli = clean() | {"reentry": base}
+        stimuli = clean(reentry=base)
         if dc is None:
             stimuli.pop("reentry-dc")
         else:
@@ -483,7 +691,7 @@ class C9Test(unittest.TestCase):
     """S7: on the first try no bot teleports or changes island; after Ertan's death all four are on B within 30 s."""
 
     def c9(self, tried=(slip(30004, 9, "blocked"),), **over):
-        return verdicts(clean() | {"followers": [*tried, followers(**over)]})["C9"]
+        return verdicts(clean(followers=[*tried, followers(**over)]))["C9"]
 
     def test_bots_that_stand_in_the_consumed_box_pass(self):
         self.assertEqual(self.c9(box_bots=4), "pass")
@@ -517,8 +725,8 @@ class C9Test(unittest.TestCase):
         self.assertEqual(self.c9(box_bots=1), "pass")
         self.assertEqual(self.c9(box_bots=0), "no data")
         self.assertEqual(self.c9(box_bots=0, on_b=3), "fail")
-        lines = [*clean()["followers"][:1], followers(box_bots=3)]
-        got = {g.name: g for g in vp.stimulus_gates(clean() | {"followers": lines})}["C9"]
+        lines = [*own_lines()["followers"][:1], followers(box_bots=3)]
+        got = {g.name: g for g in vp.stimulus_gates(clean(followers=lines))}["C9"]
         self.assertIn("3 bots in the box", got.detail)
 
     def test_a_party_of_another_size_is_not_the_registered_stimulus(self):
@@ -545,6 +753,7 @@ LOOT = {"ertan": (55830, 55831, 55832, 55833, 55834), "altairus": (55835, 55838,
 GOOD_LOOT = {"ertan": "55830", "altairus": "55835", "asaad": "55842,55853"}
 GOLDS = ("dojo_vp_gold entry=45912 summon=0 copper=5000 items=",
          "dojo_vp_gold entry=45915 summon=0 copper=11000 items=33470")
+BREATH = ("dojo_vp_hit spell=88308 victim=101 role=tank src=43873 ms=21000 pct=14.00",)
 LEG = {30004: ("l1", "b"), 30007: ("l1", "b"), 30005: ("l2", "c"), 30008: ("l2", "c"), 30006: ("arrival", "a")}
 
 
@@ -603,11 +812,12 @@ def xp_line(member, **over):
 
 
 def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=(), encounter=True, legs=None,
-              arrive=None, currents_lines=None, loot=None, golds=GOLDS, hits=(), xp=(), at=None):
+              arrive=None, currents_lines=None, loot=None, golds=GOLDS, hits=(), xp=(), at=None, breaths=("kill",)):
     """One run's Server.log span in order: the open line, everyone on A, then for each boss its pulls, its kill's lines
     and the party's crossing. `at` puts lines at a point: "a" (before Ertan's pull), "ertan" (after his done, before
     the leg), "b" (after the leg, before Altairus's pull), "altairus", "c", "end" (before the mech line). A skipped
-    boss is never killed, its kill fields read na, and nobody goes on past it."""
+    boss is never killed, its kill fields read na, and nobody goes on past it. `breaths` names the pulls of Altairus's,
+    his wipe or his kill, in which a finished breath's hit is written."""
     kill, at = {**KILL_MS, **(kill_ms or {})}, at or {}
     out = ["dojo_vp_open instance=7", *(arrive if arrive is not None else [island(m, "a") for m in PARTY]),
            *at.get("a", ())]
@@ -615,7 +825,8 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
     for boss in BOSSES:
         if boss in wipes:
             if encounter:
-                out += [enc(boss, "engage"), enc(boss, "wipe", 40000, 0, 5)]
+                out += [enc(boss, "engage"), *(BREATH if boss == "altairus" and "wipe" in breaths else ()),
+                        enc(boss, "wipe", 40000, 0, 5)]
             out.append(f"dojo_vp_fight boss={boss} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00")
         if boss in skip:
             continue
@@ -623,7 +834,8 @@ def run_lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, ski
         rate = tank.get(boss, 2.5) if isinstance(tank, dict) else tank
         pull = 2 if boss in wipes else 1
         if encounter:
-            out += [enc(boss, "engage"), enc(boss, "done", kill[boss], 5 - d, d)]
+            out += [enc(boss, "engage"), *(BREATH if boss == "altairus" and "kill" in breaths else ()),
+                    enc(boss, "done", kill[boss], 5 - d, d)]
         out += [f"dojo_vp_fight boss={boss} pull={pull} result=kill ms={kill[boss]} tank_loss_pct_s={rate:.2f}",
                 f"dojo_vp_loot boss={boss} items={(loot or {}).get(boss, GOOD_LOOT[boss])} credit=5"]
         if boss == "altairus":
@@ -727,7 +939,7 @@ class SetsEveryGateTest(unittest.TestCase):
         self.assertEqual([(g.name, g.verdict) for g in got if g.name != "W"], [(n, "pass") for n in vp.ORDER[:-1]])
 
     def test_the_stimulus_gates_are_the_same_gates_inside_the_judge(self):
-        stimuli = clean() | {"followers": [followers(on_b=2)]}
+        stimuli = clean(followers=[followers(on_b=2)])
         stim_gates = {g.name: g for g in vp.stimulus_gates(stimuli)}
         got = judged(stimuli=stimuli)
         for name in ("G8", "G9", "G11", "C4", "C9"):
@@ -738,8 +950,8 @@ class SetsEveryGateTest(unittest.TestCase):
         for gate, name, bad in (("C2", "box", box(6477, "poll", caught_ms=9000)),
                                 ("C3", "gale", [gale(island="a")])):
             with self.subTest(gate=gate):
-                self.assertEqual(verdict_of(gate, stimuli=clean() | {name: []}), "no data")
-                self.assertEqual(verdict_of(gate, stimuli=clean() | {name: bad}), "fail")
+                self.assertEqual(verdict_of(gate, stimuli=clean(**{name: []})), "no data")
+                self.assertEqual(verdict_of(gate, stimuli=clean(**{name: bad})), "fail")
 
     def test_g1_reads_the_boot_log(self):
         bad = gates.Boot(lines=BOOT.lines, errors=("ERROR: map 657 failed to load",))
@@ -925,6 +1137,69 @@ class MechanicsTest(GateCase):
         broken = dict(mech={"alt_breath_done": 0, "alt_breath_others": 1})
         rest = every_index(dict(mech={"alt_breath_done": 0}), range(3, 10))
         self.assertEqual(verdict_of("G7", a=set_a(every_index(broken, (0, 1, 2)) | rest)), "fail")
+
+    def test_a_finished_breath_must_have_been_recorded(self):
+        """Every clause of the row wants a low number, so the hit hook has to show that it writes at all. Only the kill
+        without the line is unread, exactly as one below its floors."""
+        got = self.check("pass", 2, breaths=())
+        self.assertIn("run A1: 5 finished breaths, no 88308 hit in the kill's pull", got.detail)
+        self.assertIn("8 of 10 kills read", got.detail)
+        self.assertIn("7 of 10 kills read", self.check("no data", 3, breaths=()).detail)
+        self.assertIn("0 of 10 kills read", self.check("no data", 10, breaths=()).detail)
+
+    def test_one_finished_breath_of_the_set_must_have_been_recorded(self):
+        """Review of #879, I1: a party that kicks nearly every breath leaves so few finished ones that a dead hook
+        would cost no more than the two kills the row can spare."""
+        none, silent = dict(mech={"alt_breath_done": 0}, breaths=()), dict(breaths=())
+        for finished in range(11):
+            with self.subTest(finished=finished):
+                got = judged(a=set_a(every_index(none, range(10)) | every_index(silent, range(finished))))["G7"]
+                self.assertEqual(got.verdict, "no data", got.detail)
+        two = every_index(none, range(10)) | {0: silent, 1: silent}
+        self.assertIn("no finished breath's 88308 hit in any kill of the set", judged(a=set_a(two))["G7"].detail)
+        self.assertEqual(verdict_of("G7", a=set_a(two | {2: {}})), "pass")
+        broken = dict(mech={"alt_breath_done": 0, "alt_breath_others": 1}, breaths=())
+        runs = every_index(none, range(10)) | every_index(broken, range(3)) | {9: silent}
+        self.assertEqual(verdict_of("G7", a=set_a(runs)), "fail")
+
+    def test_a_hit_without_a_finished_breath_is_no_proof(self):
+        """The two are counted by two hooks: a line where none finished contradicts its mech line."""
+        runs = every_index(dict(mech={"alt_breath_done": 0}), range(10)) | every_index(dict(breaths=()), (0, 1))
+        self.assertEqual(verdict_of("G7", a=set_a(runs)), "no data")
+
+    def test_only_a_hit_inside_the_kill_s_own_pull_counts(self):
+        earlier = dict(wipes=("altairus",), breaths=("wipe",))
+        self.assertIn("run A1: 5 finished", self.check("pass", 2, **earlier).detail)
+        self.assertNotIn("finished", self.check("pass", 2, wipes=("altairus",), breaths=("wipe", "kill")).detail)
+        self.check("no data", 3, **earlier)
+        self.check("no data", 3, breaths=(), at={"altairus": BREATH})
+        self.check("no data", 3, breaths=(), at={"b": BREATH})
+
+    def test_another_spell_s_hit_or_a_torn_one_records_no_breath(self):
+        for bad in (BREATH[0].replace("88308", "88357"), BREATH[0].replace("role=tank", "role=pet")):
+            log = [bad if line in BREATH else line for line in run_lines()]
+            self.check("no data", 3, log=log)
+
+    def test_a_torn_hit_hides_no_good_one_of_the_same_pull(self):
+        torn = BREATH[0].replace("role=tank", "role=pet")
+        log = [x for line in run_lines() for x in ((torn, line) if line in BREATH else (line,))]
+        got = self.check("pass", 2, log=log)
+        self.assertNotIn("no 88308 hit", got.detail)
+
+    def test_a_kill_without_a_finished_breath_owes_no_line(self):
+        got = self.check("pass", 9, breaths=(), mech={"alt_breath_done": 0})
+        self.assertNotIn("88308 hit", got.detail)
+
+    def test_a_broken_clause_fails_without_the_line_too(self):
+        for clause in ("alt_blast_hits", "alt_breath_others"):
+            got = self.check("fail", 3, breaths=(), mech={clause: 1})
+            self.assertIn("10 of 10 kills read", got.detail)
+
+    def test_every_row_says_how_many_kills_were_read(self):
+        got = self.check("pass", 2, mech={"asa_fields": 0})
+        self.assertEqual(got.detail.count("10 of 10 kills read"), 2)
+        self.assertEqual(got.detail.count("8 of 10 kills read"), 1)
+        self.assertIn("9 of 9 kills read", self.check("pass", 1, skip=("asaad",)).detail)
 
     def test_a_run_without_the_kill_counts_against_its_row(self):
         self.check("pass", 2, skip=("asaad",))
@@ -1294,7 +1569,7 @@ class TrashTest(GateCase):
         mech = None if late is None else dict(trash_dead_end=90 + late)
         restarts = {"restart": [slip(30004, 9), restart("ertan", **s5), slip(30005, 9), restart("altairus", **s5)]}
         return judged(a=set_a(mech=mech), b=set_b(mech=mech),
-                      stimuli=clean() | (restarts if stimuli is None else stimuli))["C7"]
+                      stimuli=clean(**(restarts if stimuli is None else stimuli)))["C7"]
 
     def test_the_dead_at_the_end_are_never_fewer_than_at_the_dones(self):
         """27, 26 and 37 were dead at the three dones: fewer at the end is a log that contradicts itself."""
@@ -1463,9 +1738,9 @@ class CrossingsTest(GateCase):
 
     def test_never_live_early_needs_a_slipstream_that_turned_someone_away(self):
         """Rule A: S7's blocked line shows it, or one in a run."""
-        untried = clean() | {"followers": [followers()]}
+        untried = clean(followers=[followers()])
         self.assertEqual(verdict_of("C10", stimuli=untried), "no data")
-        let_in = clean() | {"followers": [slip(30004, 9), followers()]}
+        let_in = clean(followers=[slip(30004, 9), followers()])
         self.assertEqual(verdict_of("C10", stimuli=let_in), "no data")
         tried = set_a({4: dict(at={"a": [slip(30004, 101, "blocked")]})})
         self.assertEqual(verdict_of("C10", stimuli=untried, a=tried), "pass")
@@ -1672,8 +1947,8 @@ class SoundMaskTest(unittest.TestCase):
     @staticmethod
     def lost(boss, mech):
         """A run that killed all three, with every line of this one lost."""
-        return dict(log=[x for x in run_lines(mech=mech, currents_lines=() if boss == "altairus" else None)
-                         if f"boss={boss}" not in x])
+        his = dict(currents_lines=(), breaths=()) if boss == "altairus" else {}
+        return dict(log=[x for x in run_lines(mech=mech, **his) if f"boss={boss}" not in x])
 
     def test_a_done_mask_that_cannot_be_true_tells_nothing(self):
         for boss, names in self.BARS.items():
