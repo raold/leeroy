@@ -972,6 +972,21 @@ class BootTest(JudgedCase):
         self.goes_on()
         self.refused("s2/boot-Errors.log", change=self.boot(lambda data: None, "s2"))
 
+    def test_a_boot_that_the_judge_never_read_refuses_if_a_run_was_begun_in_it(self):
+        """The judge leaves out a session that says it never booted. One that says nothing about it is read."""
+        for booted in (False, None, ...):
+            with self.subTest(booted=booted):
+                self.setUp()
+                self.play(SETS, None, self.state)
+                ran = json.loads((self.runs / SETS / "state.json").read_text(encoding="utf-8"))["sessions"]
+                said = dict(ran[0], booted=booted)
+                self.state["sessions"] = [{k: v for k, v in said.items() if v is not ...}, ran[1]]
+                if booted is ...:
+                    self.goes_on()
+                    continue
+                self.report.update(boots=1, not_booted=1)
+                self.refused(f"REFUSED: {SETS}: its state says that s1 never booted, and a run was begun in it")
+
     def test_a_state_that_counted_no_lines_refuses(self):
         self.play(SETS, None, self.state)
         ran = json.loads((self.runs / SETS / "state.json").read_text(encoding="utf-8"))["sessions"]
@@ -1137,6 +1152,19 @@ class OtherRunTest(JudgedCase):
                 self.assertIn(f"{EARLIER} is another build's, and its {name}.json can't be read", self.goes_on())
                 (run / f"{name}.json").unlink()
                 self.assertNotIn("can't be read", self.goes_on())  # it never wrote one
+
+    def test_the_line_of_a_run_that_can_t_be_read_names_what_it_lost_too(self):
+        """Else whoever signs it never sees that (PM, 2026-12-31)."""
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        for report, more in (({}, dict(state=dict(source=other))), ({}, dict(state=...)), (dict(source=other), {})):
+            with self.subTest(report=[*report], more=[*more]):
+                self.setUp()
+                self.other(report={**self.lost("G2", "G7"), **report}, **more)
+                self.refused(rf"set_run: no signed line for {EARLIER} \w{{64}} unread,G2,G7 \(")
+                self.approvals = [self.line(EARLIER, "unread")]
+                self.refused(f"set_run: no signed line for {EARLIER}")
+                self.approvals = [self.line(EARLIER, "unread,G2,G7")]
+                self.goes_on()
 
     def test_a_state_of_another_build_beside_this_one_s_report_is_unread(self):
         """Either of the two may be the wrong one."""
