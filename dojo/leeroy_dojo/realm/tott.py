@@ -86,8 +86,8 @@ is Neptulon's gossip).
         at an Ozumat kill, one for each member alive without Tidal Surge at the last reading before his beaten blow,
         whom surge_all=0 stands on. lacking: how many such lines there are; spirit: Spirit of Redemption, so dead
         but for the core. From that reading, back: the member's last death in the pull, and the raise after
-        it; on: the surge's return, and the blow as it landed. na: not seen. The judge reads no value of it yet: that
-        it stands there shows the kill
+        it; on: the surge's return, and the blow as it landed. na: not seen. With them G7 tells a kill that missed the
+        surge only as after a raise (_surge_excused); that a line stands there shows the kill
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's
@@ -270,6 +270,11 @@ ENSLAVE_WHY = ("half", "timer", "died", "left", "charm_gone", "ghursha_dead", "r
 ENSLAVE_END = {"player": "count", "ms": "count", "hp": "rate", "why": ENSLAVE_WHY}
 ENSLAVE_CUT = ("died", "left", "ghursha_dead", "reset")  # nobody could still break it
 FLAT = {"spell": "count", "amount": "int"}
+SURGE_TAG = "dojo_tott_surge"
+SURGE = {"pull": "count1", "lacking": "count1", "player": "count", "spirit": "flag", "died_ms": "count|na",
+         "raised_ms": "count|na", "renewed_ms": "count|na", "blow_ms": "count|na"}
+SURGE_RENEW_MS = 500  # the script gives Tidal Surge back every 500 ms
+SURGE_GAP_MS = 750    # and a raise is at most that and 250 ms, a step of the server's, before it or the blow
 STIM_TAG = "dojo_tott_stim"
 STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag"},
         "restart": {"ulthok_summoned": "flag", "engaged": "flag", "forced": "flag"},
@@ -667,6 +672,48 @@ def _enslaves(runs: list[_Parsed], unread: int):
     return (True if counted and not blank and not unread else None), detail
 
 
+def _surge_excused(p: _Parsed) -> bool:
+    """Whether a kill with surge_all=0 missed Tidal Surge only as after a raise (PM, 2026-12-25): the script gives it
+    back at its next renewal, and the last reading before the blow can fall between the two. There are as many whole
+    lines as each says, one a member. Those in Spirit of Redemption are dead but for the core and drop out. At most one
+    is left, who died in this pull, was raised before the reading, and had the surge or the blow within SURGE_RENEW_MS
+    of it and SURGE_GAP_MS of the raise. A run with any line that can't be read excuses nothing."""
+    if p.bad or p.torn:
+        return False
+    try:
+        rows = _rows(p.run.lines, SURGE_TAG, SURGE)
+    except Malformed:
+        return False
+    if not rows or len({r["player"] for r in rows}) != len(rows) or any(
+            r["lacking"] != len(rows) or r["pull"] != p.kills["ozumat"]["pull"] for r in rows):
+        return False
+    living = [r for r in rows if not r["spirit"]]
+    if len(living) > 1:
+        return False
+    for r in living:
+        ends = [ms for ms in (r["renewed_ms"], r["blow_ms"]) if ms is not None]
+        if r["died_ms"] is None or r["raised_ms"] is None or r["raised_ms"] > r["died_ms"] or not ends:
+            return False
+        if min(ends) > SURGE_RENEW_MS or r["raised_ms"] + min(ends) > SURGE_GAP_MS:
+            return False
+    return True
+
+
+def _ozumat_end(runs: list[_Parsed], unread: int):
+    """G7 at Ozumat's end. A kill that _surge_excused is no miss for the surge and no reading of it either: it leaves
+    the bar without data, for a person to read (PM, 2026-12-31). The rest of such a kill is judged as any other's."""
+    def rest(p):
+        return _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3
+
+    excused = [p for p in _killed(runs, "ozumat") if _m(p, "surge_all") == 0 and rest(p) and _surge_excused(p)]
+    out = {id(p) for p in excused}
+    verdict, detail = _every_kill([p for p in runs if id(p) not in out], "ozumat",
+                                  lambda p: rest(p) and _m(p, "surge_all") == 1,
+                                  "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread + len(excused))
+    return verdict, detail + "".join(f"; run {p.number}: Tidal Surge missing only as after a raise or in Spirit of "
+                                     f"Redemption, for a person to read" for p in excused)
+
+
 def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
     """G7. `most`: what the build's lines show of each count (gate rule H)."""
     most = most or {}
@@ -691,9 +738,7 @@ def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
         _enslaves_timed(runs, unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
-        _every_kill(runs, "ozumat",
-                    lambda p: _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3 and _m(p, "surge_all") == 1,
-                    "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread),
+        _ozumat_end(runs, unread),
         _enslaves(runs, unread),
         _reached(runs, "nazjar", "ghursha", "ozumat"),
     ]

@@ -2093,8 +2093,18 @@ two. `died_ms` and `raised_ms` say how long before that reading the member last 
 it, `renewed_ms` and `blow_ms` how long after it the surge came back and the blow landed (timed as it lands, in this
 line only). Each is `na` when it was not seen; a 0 is the reading's own world update. `lacking` is how many such lines
 the kill has, so that a lost one shows. `spirit=1` is a priest in Spirit of Redemption: dead, though the core has them
-alive for its time, with no raise to see. The judge reads no value of the line yet, so such a kill still misses G7's
-bar; that it stands there shows the kill.
+alive for its time, with no raise to see.
+
+A kill with `surge_all=0` fails G7, but for one case (PM, 2026-12-25 and 12-31): the surge was missing only as after a
+raise. Then the kill is neither a miss nor a reading, G7 has no data, and a person reads the kill; Neptulon and the
+sappers are judged in it as in any other. The kill's own lines have to show all of this, or the fail stays:
+
+- as many whole lines as their `lacking` says, one a member, and no other line of the run damaged;
+- without those with `spirit=1`, who are excused as they are, at most one member;
+- who died in this pull and was raised before the reading (`died_ms` and `raised_ms` read);
+- whose surge came back, or whom the blow found, within 500 ms of the reading (`renewed_ms` or `blow_ms`), the script's
+  renewal;
+- and with `raised_ms` plus the smaller of the two at most 750 ms: that renewal and 250 ms for a step of the server's.
 
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
