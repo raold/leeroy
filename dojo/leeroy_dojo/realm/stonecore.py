@@ -62,6 +62,7 @@ would have seen one."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 import statistics
 from collections import Counter
@@ -170,6 +171,7 @@ HIT_COUNTS = {81828: "corb_charge_hits", 80800: "slab_fissure_hits", 80807: "sla
               78807: "ozr_shatter_hits", 78903: "ozr_slam_nontank_hits", 79021: "azil_shard_hits",
               WELL_DAMAGE: "azil_well_streak_s_max"}
 NON_TANKS = frozenset((80807, 78903))
+COUNTERS = (*HIT_COUNTS.values(), "fol_deaths", "azil_evades")  # behind bars that pass on a 0
 DEVOUT_FOLLOWER = 42428  # the pack's before Azil, and her own summons
 # C2 under rule E: what dungeon-clear's record and a line name only in a run that got to Slabhide (she, Ozruk, Azil,
 # their summons and stalkers, the followers), and the record's bossesKilled before her intro, which counts objectives
@@ -426,7 +428,10 @@ def _c9_s9(stimuli: dict) -> Gate:
     rows, why = _stim(stimuli, "azil-evade")
     ok, detail = _each(rows, why, lambda r: r["fixture_alive"] == 1 and (r["evades"] or 0) >= 1,
                        "S9: an evade counted as the fixture leaves her fight alive")
-    return g.gate("C9-S9", [(ok or None, detail)])
+    parts = [(ok or None, detail)]
+    if not all(g.whole_line(line, STIM_TAG) for line in stimuli.get("azil-evade", []) if STIM_TAG in line):
+        parts.append((None, "a line of S9 is not whole"))
+    return g.gate("C9-S9", parts)
 
 
 def _c9_s8(stimuli: dict) -> Gate:
@@ -901,17 +906,33 @@ def _stricter(build, runs: list[_Parsed]) -> Gate:
     return Gate(gate.name, "fail", other.detail + "".join(f"; run {p.number}: {p.bad['mech']}" for p in suspects))
 
 
-def _seen(runs: list[_Parsed], stimuli: dict) -> dict[str, float]:
+def shows(line: str) -> dict[str, float]:
+    """What a whole mech or hit line shows to be above 0 (gate rule H). The tank's own Sand Blast or Ground Slam shows
+    nothing by itself."""
+    with contextlib.suppress(Malformed):
+        if g.whole_line(line, MECH_TAG):
+            row, = _rows([line], MECH_TAG, {**MECH, **MECH_LATER})
+            return {name: row[name] for name in COUNTERS if row[name]}
+        if g.whole_line(line, HIT_TAG):
+            hit, = _rows([line], HIT_TAG, HIT)
+            if hit["spell"] in HIT_COUNTS and not (hit["spell"] in NON_TANKS and hit["role"] == "tank"):
+                return {HIT_COUNTS[hit["spell"]]: 1}
+    return {}
+
+
+INSTANCE = g.Instance(tags=(OPEN_TAG, MECH_TAG), shows=shows)  # its observer writes no line at the end of a pull
+
+
+def _seen(runs: list[_Parsed], stimuli: dict, named=()) -> dict[str, float]:
     """The most that this build's lines show of each count (gate rule H): a mech line's own, and 1 for a hit line of the
-    very spell or for S9's evade. The tank's own Sand Blast or Ground Slam shows its non-tank count once a line of
-    another role shows that roles are told apart."""
-    most = g.seen(runs, stimuli, lambda line: _mech([line]))
+    very spell or for S9's evade; and what each of `named` shows, lines of the stimuli's instances. A stimulus's line
+    has to be whole. The tank's own Sand Blast or Ground Slam shows its non-tank count once a line of another role shows
+    that roles are told apart."""
+    most = g.seen(runs, stimuli, shows, named)
     hits = [h for p in runs if "hit" not in p.bad for h in p.hits]
-    for line in (x for lines in stimuli.values() for x in lines):
-        try:
+    for line in (x for lines in stimuli.values() for x in lines if g.whole_line(x, HIT_TAG)):
+        with contextlib.suppress(Malformed):
             hits += _rows([line], HIT_TAG, HIT)
-        except Malformed:
-            continue
     roles = any(h["role"] != "tank" for h in hits)
     for h in hits:
         if h["spell"] in HIT_COUNTS and (roles or h["spell"] not in NON_TANKS):
@@ -1350,14 +1371,15 @@ def _watch(runs: list[_Parsed], stimuli: dict) -> Gate:
 
 def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: dict[str, list[str]],
           boot: Boot | tuple[Boot, ...] | None, ids: LoadIds, counts: dict[str, int] | None = None,
-          items: frozenset[int] | None = None) -> list[Gate]:
+          items: frozenset[int] | None = None, named=()) -> list[Gate]:
     """Every gate, in ORDER. `counts` are the installed rows' sizes the dry runs printed (G1); `items` the loot ids
-    the dojo realm's item_template holds (C8), None when not read."""
+    the dojo realm's item_template holds (C8), None when not read. `named`: whole lines of the stimuli's instances,
+    which only show that a counter counts."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_84, 1)]
     b = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
     c = [_Parsed.of(r, i) for i, r in enumerate(clear_83, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
-    most = _seen(a + b + c, stimuli)
+    most = _seen(a + b + c, stimuli, named)
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),

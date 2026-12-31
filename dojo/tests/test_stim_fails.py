@@ -15,14 +15,17 @@ from unittest.mock import patch
 
 import test_brc_judge
 import test_sets
+import test_stim_instances
 import test_stonecore_judge
 import test_tjs_judge
 import test_tott_judge
 import test_vortex_pinnacle_judge
+from instance_lines import pulls_of
 from leeroy_dojo.realm import brc, brc_stim, cli, gates, sets, stonecore, tjs, tjs_stim, tott_stim, vortex_pinnacle
 from leeroy_dojo.realm.layout import LayoutError
 
-GOOD = {name: lines for name, lines in test_brc_judge.STIMULI.items() if name != "xp"}  # S5 writes the xp lines
+# S5 writes the xp lines, and restart-prep none.
+GOOD = {name: lines for name, lines in test_brc_judge.STIMULI.items() if name != "xp"} | {"restart-prep": []}
 G8_FAIL = dict(wipe=["dojo_brc_stim name=wipe obsidius_attackable=0 engaged=0 forced=1"])
 C8_FAIL = dict(puppy=["dojo_brc_stim name=puppy beauty_out=0 pulls=2"])
 ENDINGS = ("whole", "error", "killed", "cut short")
@@ -82,12 +85,15 @@ class StimFailsTest(Fixture):
         self.judged.append(dict(stimuli=stimuli))
         return [gates.Gate(name, "pass", "judged") for name in brc.ORDER]
 
-    def put(self, at, name, ending="whole", lines=None, void=False, unreadable=False, **extra):
+    def put(self, at, name, ending="whole", lines=None, void=False, unreadable=False, pulls=None, **extra):
         """A stimulus run of `at` o'clock, whose files say so too: finished, ended with an error, killed before its
-        report, or killed as it wrote it. Its lines are good ones but for `lines`; a stimulus of None never ran."""
+        report, or killed as it wrote it. Its lines are good ones but for `lines`; a stimulus of None never ran. Its
+        instances show every pull's end but for `pulls`; False is a report from before they were read."""
         folder = self.root / "data/runs" / f"20261222_{at:02}0000-brc-stim-{name}"
-        cases = [dict(name=stimulus, observation=dict(lines=said))
+        cases = [dict(name=stimulus, token=stimulus, observation=dict(lines=said))
                  for stimulus, said in {**GOOD, **(lines or {})}.items() if said is not None]
+        its = {stimulus: dict(pulls=said, shows=[]) for stimulus, said in {**pulls_of("brc"), **(pulls or {})}.items()}
+        extra |= {} if pulls is False else dict(instances=its)
         self.stim(f"20261222_{at:02}0000", name, stimuli=cases, **extra,
                   **(dict(error="RA timed out") if ending == "error" else {}))
         report = folder / "report.json"
@@ -508,6 +514,167 @@ class StimFailsTest(Fixture):
                 self.assertEqual(self.verdicts(self.rejudged(out))["G8"][0], now)
                 self.put(11, "since")
                 self.assertEqual(self.verdicts(self.rejudged(out))["G8"][0], later)
+
+    LACKS_AN_END = dict(restart=pulls_of("brc")["restart"][:1])
+
+    def test_no_set_starts_while_the_stimuli_lack_a_line_of_a_pull_that_a_gate_needs(self):
+        """Review of #904, I2 (PM, 2026-12-31): the sets' first judgment keeps the stimuli's report for good, and by
+        rule F no stimulus runs once they have begun. So what would leave a gate without data is asked for before."""
+        gate = dict(wipe="G8", restart="G8", quickkill="G9", puppy="C8") | {"restart-prep": "G8"}
+        for stimulus, lines in pulls_of("brc").items():
+            for i, line in enumerate(lines):
+                with self.subTest(stimulus=stimulus, line=line):
+                    self.setUp()
+                    short = self.put(10, "short", pulls={stimulus: lines[:i] + lines[i + 1:]})
+                    boss = re.search(r"boss=(\w+)", line)
+                    why = f"{boss[1]}'s pull has no end line" if boss else "its instance's log was not read"
+                    self.starts_nothing(rf"{short} lacks lines that the judge needs: {gate[stimulus]} "
+                                        rf"\(([^)]*; )?{stimulus}: {why}(; [^)]*)?\); all stimuli run again before the "
+                                        "Test sets start$")
+                    self.put(11, "again")
+                    self.assertTrue(self.run_sets()["ok"])
+
+    def test_the_refusal_asks_what_the_judge_asks(self):
+        """By the same function: what it finds is refused in its very words, and the judge reads the same."""
+        said = "a word that only this test has"
+        self.table = dataclasses.replace(self.table, judge=brc.judge, specs=sets.BRC.specs)
+        self.put(10, "sound")
+        with patch.object(gates, "_no_ends", return_value=[said]):
+            self.starts_nothing(rf"needs: G8 \(wipe: {said}; restart-prep: {said}; restart: {said}\), "
+                                rf"G9 \(quickkill: {said}\), C8 \(puppy: {said}\); all stimuli run again ")
+        out = self.run_sets()["out"]
+        with patch.object(gates, "_no_ends", return_value=[said]):
+            verdict, detail = self.verdicts(self.rejudged(out))["G8"]
+        self.assertEqual((verdict, detail.count(said)), ("no data", 3))
+
+    def test_every_table_with_end_lines_refuses_and_names_the_stimulus_and_its_gates(self):
+        for key, clean in test_stim_instances.GOOD.items():
+            shipped, pulls = sets.TABLES[key], pulls_of(key)
+            self.table = dataclasses.replace(self.table, label=shipped.label, stim_gates=shipped.stim_gates,
+                                             instance=shipped.instance)
+            for name in (None, *pulls):
+                with self.subTest(key, stimulus=name):
+                    self.no_folders()
+                    cases = [dict(name=stimulus, token=stimulus, observation=dict(lines=lines))
+                             for stimulus, lines in {**dict.fromkeys(pulls, []), **clean()}.items() if stimulus != "xp"]
+                    its = {stimulus: dict(pulls=[] if stimulus == name else lines, shows=[])
+                           for stimulus, lines in pulls.items()}
+                    self.stim("20261222_100000", "x", stimuli=cases, instances=its)
+                    source = dict(self.source, rows_sha256=sets.basis.digest(self.rows))
+                    why = sets._wait_for_stimuli(self.layout, self.table, dict(source=source, rows=self.rows))
+                    if name is None:
+                        self.assertIsNone(why)
+                        continue
+                    want = {gate.partition("-")[0] for gate in test_stim_instances.FEEDS[key][name]}
+                    said = re.findall(rf"(\w+) \({name}: its instance's log was not read", why or "")
+                    self.assertEqual({*said}, want)
+                    self.assertIn(f"before the {shipped.label} sets start", why)
+
+    def test_a_stimulus_run_from_before_its_instances_were_read_is_refused_in_plain_words(self):
+        old = self.put(10, "old", pulls=False)
+        self.starts_nothing(rf"{old}.* is from before the runner read what the stimuli's own instances wrote "
+                            r"\(its report has no `instances`\).* G8 \(wipe: its instance's log was not read; .*G9 \(.*"
+                            "all stimuli run again before the Test sets start$")
+
+    def test_sets_under_way_are_never_refused_for_it(self):
+        """Rule F would leave them no way out: the gate has no data, and a judgment says so."""
+        for held in (False, True):
+            with self.subTest(held=held):
+                self.setUp()
+                self.table = dataclasses.replace(self.table, judge=brc.judge, specs=sets.BRC.specs)
+                self.live = [None, "owner online"]
+                if held:
+                    self.hold("tp-1+")
+                report = self.run_sets()
+                self.assertEqual((len(self.state_of(report)["runs"]), len(self.state_of(report).get("voids", []))),
+                                 (0, 1) if held else (1, 0))
+                short = self.put(11, "short", pulls=self.LACKS_AN_END)
+                self.live = []
+                report = self.run_sets(resume=Path(report["out"]))
+                self.assertEqual((report["paused"], report["left"], report["stimuli_report"]), (None, {}, short))
+                self.assertEqual(self.verdicts(report)["G8"][0], "no data")
+                self.assertEqual(self.verdicts(self.rejudged(report["out"]))["G8"][0], "no data")
+
+    def test_sets_that_began_no_run_wait_for_the_stimuli_and_are_judged_with_the_last_ones(self):
+        """A run that paused before its first boot, whatever stimuli it had then: only a judgment keeps their report."""
+        for first in (None, "sound"):
+            with self.subTest(first=first):
+                self.setUp()
+                self.table = dataclasses.replace(self.table, judge=brc.judge, specs=sets.BRC.specs)
+                if first:
+                    self.put(9, first)
+                self.live = ["owner online"]
+                report = self.run_sets()
+                self.assertEqual((report["paused"], self.state_of(report)["runs"]), ("owner online", []))
+                short = self.put(10, "short", pulls=self.LACKS_AN_END)
+                for _ in range(2):
+                    report = self.run_sets(resume=Path(report["out"]))
+                    self.assertRegex(str(report["paused"]), rf"{short}.* G8 \(restart: .*all stimuli run again before")
+                    self.assertEqual(self.starts(), [])
+                again = self.put(11, "again")
+                report = self.run_sets(resume=Path(report["out"]))
+                self.assertEqual((report["paused"], report["stimuli_report"]), (None, again))
+                self.assertEqual(self.verdicts(report)["G8"][0], "pass")
+
+    def test_other_sets_of_the_build_that_have_begun_lift_it_and_partial_ones_do_not(self):
+        """Partial sets release nothing, so the stimuli may still run after them. Sets under another configuration or
+        binary have stimuli of their own, so those of this one may run too."""
+        def another(source):
+            mine, self.source = self.source, source
+            self.run_sets()
+            self.source = mine
+
+        def unread():
+            out = Path(self.run_sets()["out"])
+            (out / "state.json").write_text("{", encoding="utf-8")
+
+        def waiting():
+            self.live = ["owner online"]
+            self.run_sets()
+        for how, before, starts in (("whole", self.run_sets, True),
+                                    ("partial", lambda: self.run_sets(seeds={"A": 1}), False),
+                                    ("another build's", lambda: another(built(commit="c9")), False),
+                                    ("another configuration's", lambda: another(built("other")), False),
+                                    ("another binary's", lambda: another(built(binary="b2")), False),
+                                    ("not to be read", unread, False), ("none begun", waiting, False)):
+            with self.subTest(how):
+                self.setUp()
+                self.source = built()
+                before()
+                self.put(11, "short", pulls=self.LACKS_AN_END, source=built())
+                if starts:
+                    self.assertTrue(self.run_sets()["ok"])
+                else:
+                    self.starts_nothing(r"G8 \(restart: obsidius's pull has no end line\); all stimuli run again ")
+
+    def test_a_partial_run_waits_for_it_too_and_goes_on_once_it_has_begun(self):
+        short = self.put(10, "short", pulls=self.LACKS_AN_END)
+        with self.assertRaisesRegex(LayoutError, rf"{short}.* G8 \(restart: "):
+            self.run_sets(seeds={"A": 2})
+        self.no_folders()
+        self.live = [None, "owner online"]
+        report = self.run_sets(seeds={"A": 2})
+        self.put(10, "short", pulls=self.LACKS_AN_END)
+        report = self.run_sets(resume=Path(report["out"]))
+        self.assertEqual((report["paused"], report["left"]), (None, {}))
+
+    def test_a_stimulus_that_failed_its_gate_is_refused_as_a_fail_alone(self):
+        """It lacks nothing that running it again could mend, also with a pull's end missing beside it."""
+        bad = self.put(10, "bad", lines=G8_FAIL, pulls=dict(self.LACKS_AN_END, puppy=[]))
+        with self.assertRaisesRegex(LayoutError, f"^a stimulus of this build failed: {bad}: G8 ") as refused:
+            self.run_sets()
+        self.assertNotIn("all stimuli run again", str(refused.exception))
+
+    def test_a_count_at_0_in_the_stimuli_or_a_gate_without_data_for_another_reason_holds_no_sets(self):
+        """A control run or the sets themselves may still show the count. Of a gate that has no data anyway the judge
+        asks for no end."""
+        zeros = test_brc_judge.mech_line().replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")
+        self.assertNotIn("skull_hits", brc.INSTANCE.shows(zeros))
+        self.put(10, "zeros", pulls=dict(wipe=[*pulls_of("brc")["wipe"], zeros]))
+        self.assertTrue(self.run_sets()["ok"])
+        self.no_folders()
+        self.put(10, "no line", lines=dict(wipe=[]), pulls=dict(wipe=[]))
+        self.assertTrue(self.run_sets()["ok"])
 
     def test_the_failing_lines_of_a_run_the_guard_held_are_listed_and_not_counted(self):
         """So are those of a run whose guard file leaves open whether it was held."""
