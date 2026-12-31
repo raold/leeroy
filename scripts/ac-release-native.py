@@ -212,7 +212,8 @@ def check_strand(runs) -> list[str]:
             return [f"strand: {folder.name} can't be read ({type(error).__name__})"]
 
     def passed(report):
-        return report.get("kind") == "dojo-sota-acceptance" and (report.get("ok"), report.get("stopped")) == (True, True)
+        return (report.get("kind") == "dojo-sota-acceptance" and report.get("ok") is True
+                and report.get("stopped") is True)
 
     def full(shape):
         return shape[0] == 15 and shape[1] >= 3 and shape[2:] == (True, True, False, True, True)
