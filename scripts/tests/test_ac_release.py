@@ -17,7 +17,9 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 BASH = os.environ.get("AC_RELEASE_TEST_BASH", "bash")
 
 
-class ReleaseTests(unittest.TestCase):
+class Installation(unittest.TestCase):
+    """A made-up installation; its servers, databases and builds are stand-ins."""
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="leeroy-release-tests-")
@@ -280,6 +282,8 @@ exit "${FAIL_CONSOLE:-0}"
         with closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute("SELECT value FROM marker").fetchall(), [("original",)])
 
+
+class ReleaseTests(Installation):
     def test_dry_run_is_readonly(self):
         before = self.db.read_bytes()
         output = self.run_release("--dry-run", self.merge, self.single)
