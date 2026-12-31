@@ -161,6 +161,42 @@ def test_explicit_equals_data_argument_is_recognized(rig):
     assert control.matches(row, python, base, data)
 
 
+def test_models_names_only_the_mind_s_own_still_loaded_ones(tmp_path):
+    """`ac-mind.py models`, for ac-server.sh stop: one line, and nothing is asked but /api/ps."""
+    (tmp_path / "mind.toml").write_text(
+        '[models]\nlive = "chat:q4"\nreflection = "think:q4"\nembedding = "emb"\n', encoding="utf-8")
+    rows, asked = [], []
+
+    class Admin:  # anything but loaded() fails the test
+        def __init__(self, url, *, timeout):
+            asked.append((url, timeout))
+
+        async def loaded(self):
+            return rows
+    assert control.still_loaded(tmp_path, Admin) is None
+    rows[:] = [{"name": "someone/else:7b", "size": 9, "size_vram": 9}]
+    assert control.still_loaded(tmp_path, Admin) is None
+    rows += [{"name": "chat:q4", "size": 17_000_000_000, "size_vram": 16_900_000_000},
+             {"name": "emb:latest", "size": 700_000_000, "size_vram": 0}]
+    assert control.still_loaded(tmp_path, Admin) == (
+        "mind: still loaded in Ollama: chat:q4 (16.9 GB on the GPU), emb:latest (0.0 GB on the GPU)")
+    assert asked[-1][1] <= 5
+
+
+def test_models_says_so_when_ollama_does_not_answer(tmp_path):
+    from leeroy_mind.llm.client import LLMError
+    (tmp_path / "mind.toml").write_text("", encoding="utf-8")
+
+    class Down:
+        def __init__(self, url, *, timeout):
+            pass
+
+        async def loaded(self):
+            raise LLMError("/api/ps: a private path")
+    assert control.still_loaded(tmp_path, Down) == (
+        "mind: Ollama did not answer; whether a model is still loaded is unknown")
+
+
 def test_a_checkout_whose_lifecycle_will_not_load_fails_in_one_line(tmp_path):
     """The script imports this checkout's leeroy_mind.lifecycle as it loads. When that fails it
     says so in its one-line form, never with a traceback (as before the module moved)."""
