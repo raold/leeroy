@@ -881,6 +881,7 @@ class WorldSettingsTest(unittest.TestCase):
     """What one world gets through its environment, where the core looks before its files (#828's review, C-1; Blackrock's
     control runs)."""
     STEEP, PLANS = "DungeonClear.SteepPass", "Playerbots.ApplyInstanceStrategies"
+    PAUSE = "DungeonClear.TestRun.PauseGraceS"
     BOTH = {STEEP: 0, PLANS: 0}
 
     def setUp(self):
@@ -935,15 +936,18 @@ class WorldSettingsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"AC_DUNGEON_CLEAR_STEEP_PASS": "9", "AC_RATE_HEALTH": "9"}):
             for settings, added in ((None, {}), ({self.STEEP: 0}, {"AC_DUNGEON_CLEAR_STEEP_PASS": "0"}),
                                     (self.BOTH, {"AC_DUNGEON_CLEAR_STEEP_PASS": "0",
-                                                 "AC_PLAYERBOTS_APPLY_INSTANCE_STRATEGIES": "0"})):
+                                                 "AC_PLAYERBOTS_APPLY_INSTANCE_STRATEGIES": "0"}),
+                                    ({self.PAUSE: 300}, {"AC_DUNGEON_CLEAR_TEST_RUN_PAUSE_GRACE_S": "300"})):
                 self.assertEqual(self.started(settings=settings), added)
                 self.ends()
 
     def test_no_other_setting_and_no_other_value_is_taken(self):
-        """Each entry of the table says which values it takes; these two are only ever switched off."""
+        """Each entry of the table says which values it takes: two are only ever switched off, and the patrol scenarios'
+        pause limit is 300."""
         for settings in ({"DungeonClear.RestManaPct": 0}, {self.STEEP: "0"}, {self.STEEP: 1}, {self.STEEP: False},
                          {self.STEEP: 0.0}, {self.STEEP: None}, {self.PLANS: 1}, {self.STEEP: 0, "Rate.Health": 0},
-                         {self.STEEP.lower(): 0}):
+                         {self.STEEP.lower(): 0}, {self.PAUSE: 0}, {self.PAUSE: 60}, {self.PAUSE: 301},
+                         {self.PAUSE: "300"}, {self.PAUSE: 300.0}, {self.STEEP: 300}):
             with self.subTest(settings):
                 self.assertRegex(self.refusal(self.started, settings=settings), "no world takes .* through its environment")
                 self.assertIsNone(self.env)
@@ -1059,7 +1063,8 @@ class WorldSettingsTest(unittest.TestCase):
                 out += char.upper() + "_" * bool(border)
             return f"AC_{out}"
         self.assertEqual(named("Playerbots.Rate2b"), "AC_PLAYERBOTS_RATE_2_B")
-        self.assertEqual({key: name for key, (name, _) in world.FROM_ENV.items()}, {key: named(key) for key in self.BOTH})
+        self.assertEqual({key: name for key, (name, _) in world.FROM_ENV.items()},
+                         {key: named(key) for key in (*self.BOTH, self.PAUSE)})
 
     def test_nothing_that_joins_a_running_world_takes_one_with_settings(self):
         """The two that can: they measure stock behaviour, on the realm's own files."""

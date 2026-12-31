@@ -96,6 +96,12 @@ def add_parser(sub) -> None:
     diag.add_argument("--follow-again", action="store_true", help="with --resume: run the follower check once more, "
                       "where its only run read \"no data\"; a pass or a fail is final")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
+    from .patrolrez_run import CASES as PATROL_CASES
+    patrol = cmds.add_parser("patrolrez", help="a death beside Rom'ogg's round: the hold, the raises and the regroup of "
+                             "dungeon-clear 0048, one case per run")
+    patrol.add_argument("--only", action="append", choices=PATROL_CASES, help="run only these cases")
+    patrol.add_argument("--go-on", metavar="REASON", help="go on after a crash or another stop for a person: what was "
+                        "found; the report prints it")
     from .brc_rounds import NAMES as ROUNDS, PLANS as ROUND_PLANS
     rounds = cmds.add_parser("brc-rounds", help="the registered rounds on a new Blackrock Caverns build, before its "
                              "sets: which seeds, and when each ends, is one table in the code",
@@ -473,6 +479,11 @@ def run(args: argparse.Namespace) -> int:
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
+        elif command == "patrolrez":
+            from . import patrolrez_run
+            report = patrolrez_run.run(layout, only=tuple(args.only) if args.only else None, go_on=args.go_on)
+            print(patrolrez_run.text(report), end="")
+            return 0 if report["ok"] else 1
         elif command == "brc-rounds":
             from . import brc_diag, brc_rounds
             if args.report:
