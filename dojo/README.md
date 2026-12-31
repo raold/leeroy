@@ -2106,6 +2106,9 @@ sappers are judged in it as in any other. The kill's own lines have to show all 
   renewal;
 - and with `raised_ms` plus the smaller of the two at most 750 ms: that renewal and 250 ms for a step of the server's.
 
+A kill with `surge_all=1` and any `dojo_tott_surge` line contradicts itself, for both come from the same reading: G7 has
+no data then either.
+
 Beside the script's own Enslave lines it writes one `dojo_tott_enslave` line as the aura goes: the fewest living free
 non-healers there were, and how often one of them had the member as its attack target. Every boss pull also ends in one
 `dojo_tott_end` line (kill, wipe, reset, lost or unknown, its time, the boss's last health while it fought and the

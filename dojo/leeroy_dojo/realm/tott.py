@@ -701,17 +701,22 @@ def _surge_excused(p: _Parsed) -> bool:
 
 def _ozumat_end(runs: list[_Parsed], unread: int):
     """G7 at Ozumat's end. A kill that _surge_excused is no miss for the surge and no reading of it either: it leaves
-    the bar without data, for a person to read (PM, 2026-12-31). The rest of such a kill is judged as any other's."""
+    the bar without data, for a person to read (PM, 2026-12-31). Nor is one with surge_all=1 and a line that a member
+    lacked it: both come from one reading and have to agree (gate rule H). The rest of such a kill is judged as any
+    other's."""
     def rest(p):
         return _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3
 
-    excused = [p for p in _killed(runs, "ozumat") if _m(p, "surge_all") == 0 and rest(p) and _surge_excused(p)]
-    out = {id(p) for p in excused}
+    kills = [p for p in _killed(runs, "ozumat") if rest(p)]
+    excused = [p for p in kills if _m(p, "surge_all") == 0 and _surge_excused(p)]
+    split = [p for p in kills if _m(p, "surge_all") == 1 and any(SURGE_TAG in line for line in p.run.lines)]
+    out = {id(p) for p in excused + split}
     verdict, detail = _every_kill([p for p in runs if id(p) not in out], "ozumat",
                                   lambda p: rest(p) and _m(p, "surge_all") == 1,
-                                  "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread + len(excused))
+                                  "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread + len(out))
     return verdict, detail + "".join(f"; run {p.number}: Tidal Surge missing only as after a raise or in Spirit of "
-                                     f"Redemption, for a person to read" for p in excused)
+                                     f"Redemption, for a person to read" for p in excused) + "".join(
+        f"; run {p.number}: surge_all=1 beside a {SURGE_TAG} line" for p in split)
 
 
 def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
