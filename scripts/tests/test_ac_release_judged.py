@@ -9,7 +9,6 @@ import io
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 import types
 import unittest
@@ -73,12 +72,10 @@ class MadeUpMachine:
                 return rows
         raise AssertionError(query)
 
-    def script(self, name, *args, log=None):
-        done = subprocess.run([BASH, (self.root / "scripts" / name).as_posix(), *args], cwd=self.root, text=True,
-                              env={**self.case.env, **self.env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if log:
-            log.write_text(done.stdout, encoding="utf-8")
-        return done.returncode, done.stdout
+    script, bash = records.part("machine").Machine.script, BASH  # the real one: its log grows as a script speaks
+
+    def _env(self):
+        return {**self.case.env, **self.env}
 
     def mysql_runs(self):
         return False
