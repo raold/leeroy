@@ -32,7 +32,7 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
     files, run, signed = approvals.Files(), Path(run).resolve(), Path(signed)
     if (found := files.sha(run / "report.json")) != digest:
         raise Refused([f"report.json has the sha256 {found}, not {digest}"])
-    report = files.json(run / "report.json")
+    report = files.record(run / "report.json")
     if not isinstance(report, dict):
         raise Refused(["report.json holds no report"])
     mine = sets.check(files, Path(repo), run, report, build, dungeon)

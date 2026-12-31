@@ -311,7 +311,7 @@ def _stimuli(files: Files, run: Path, key: str, build: str, used: str, realm: Pa
 
 def _read(files: Files, path: Path) -> dict | None:
     try:
-        said = files.json(path)
+        said = files.record(path)
     except (OSError, ValueError):
         return None
     return said if isinstance(said, dict) else None
@@ -324,7 +324,7 @@ def _twice(files: Files, run: Path, key: str) -> list[str]:
     for folder in sorted({run, *run.parent.glob(f"*-{key}-stim-*"), *run.parent.glob(f"*-{key}-sets-*")}):
         for name in READ:
             try:
-                files.json(folder / name)
+                files.record(folder / name)
             except Twice as error:
                 bad.append(f"{folder.name}/{name}: {error}")
             except (OSError, ValueError):

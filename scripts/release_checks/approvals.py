@@ -84,7 +84,7 @@ class Files:
             self.read(path)
         return self.shas[path]
 
-    def json(self, path: Path):
+    def record(self, path: Path):
         return json.loads(self.read(path), object_pairs_hook=_once)
 
     def unchanged(self) -> None:

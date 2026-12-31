@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+import os
 import shutil
 import unittest
 from unittest import mock
@@ -96,7 +97,9 @@ class ReportTest(JudgedCase):
                 self.answer()
                 (self.runs / SETS / "report.json").write_text(text, encoding="utf-8")
                 self.argv[self.argv.index("--sha") + 1] = sha(self.runs / SETS / "report.json")
-                self.assertEqual(self.command(self.argv)[0], 1)
+                code, said = self.command(self.argv)
+                self.assertEqual(code, 1)
+                self.assertRegex(said, f"{SETS}/report.json: it can't be read whole")
 
     def test_every_reason_is_named_at_once(self):
         self.report.update(ok=False, paused="x")
@@ -137,6 +140,36 @@ class ReportTest(JudgedCase):
         for run in runs[:3]:
             run["record"].update(completed=False, result="wiped", bossesKilled=4)
         self.refused("gates: G2 pass, .*again.* fail")
+
+    def test_the_counts_beside_the_verdicts_are_the_judge_s_too(self):
+        """M17."""
+        for name, value in (("crashed", 1), ("manual", 9), ("boots", 0), ("crashed", ...)):
+            with self.subTest(name=name, value=value):
+                self.setUp()
+                self.report[name] = value
+                self.refused(f"{name}: {'missing' if value is ... else value}, .*again gives {2 * (name == 'boots')}")
+
+    def test_the_passes_rest_on_the_stimulus_run_itself(self):
+        """Not on the copy of its lines that the state keeps, which anything may have changed since (I16)."""
+        path = self.runs / STIM / "report.json"
+        said = json.loads(path.read_text(encoding="utf-8"))
+        said["stimuli"] = [case for case in said["stimuli"] if case["name"] != "wipe"]
+        path.write_text(json.dumps(said), encoding="utf-8")
+        self.refused("gates: G8 pass, .*again gives G8 no data")
+
+    def test_the_state_was_judged_with_the_stimulus_run_that_the_report_names(self):
+        self.stim(OLDER)
+        for kept in (dict(stimuli_report=OLDER, stimuli=LINES), None):
+            with self.subTest(kept=kept and OLDER):
+                self.state["judged_with"] = kept
+                self.refused(f"state.json: it was judged with {kept and OLDER}, and the report names {STIM}")
+
+    def test_lines_of_other_runs_that_the_judge_was_shown_are_named(self):
+        """Without them the second judgment gives another verdict, as if somebody had changed one (M16)."""
+        shown = "20261220_170000-brc-control-eeeeeeee"
+        self.report["shown_by"] = [dict(folder=shown, counters={}, nothing=[], differs=[], logs={},
+                                        worldserver_sha256="4" * 64)]
+        self.refused(f"shown_by: .*{shown}")
 
     def test_a_judge_that_can_t_judge_the_folder_again_refuses(self):
         for change, words in ((lambda: (self.sql / "blackrock-caverns.sql").unlink(), "judge, again: "),
@@ -357,6 +390,29 @@ class HeldTest(JudgedCase):
         self.report["voids"] = [dict(plan="tp-1", set="A", seed=17, void="game")]
         self.goes_on()
 
+    def test_an_attempt_that_the_guard_held_counts_for_nothing(self):
+        """The judge takes it out before it judges; a state that still has it among its runs was changed (I16)."""
+        self.hold(SETS, "tp-1")
+        voids = [dict(plan="tp-1", set="A", seed=17, void="game"), dict(plan="tp-A-17", set="A", seed=17, void="game")]
+        self.report["voids"] = voids
+        self.refused("state.json: tp-A-17 still counts, and the report says that the guard held it")
+        self.setUp()
+        self.state["faults"] = [dict(set="A", seed=17, plan="tp-0", why="its group never came")]
+        path = self.runs / SETS / "guard-void.json"
+        self.hold(SETS, "tp-1")
+        self.report.update(voids=[*voids[:1], dict(plan="tp-0", set="A", seed=17, void="game")], faults=1)
+        path.write_text(path.read_text(encoding="utf-8").replace('"tp-1"', '"tp-0"'), encoding="utf-8")
+        self.refused("judge, again: .*the guard held tp-0, and the state doesn't say so")
+
+    def test_a_guard_s_file_of_another_set_run_is_asked_too(self):
+        """M14."""
+        report, state = self.passed(self.source)
+        self.play(EARLIER, dict(report, attempts=[]), state, sessions=1, minutes=10)
+        self.goes_on()
+        self.hold(EARLIER, text=json.dumps(dict(void=5)))
+        del self.report["attempts"]
+        self.refused(f"{EARLIER}/guard-void.json: not a list of holds")
+
     def test_a_guard_s_file_nobody_can_read_refuses(self):
         for folder in (SETS, STIM):
             with self.subTest(folder=folder):
@@ -466,8 +522,10 @@ class StimulusTest(JudgedCase):
 
     def test_the_last_stimulus_run_can_be_read(self):
         self.answer()
-        self.refused(f"{STIM}: its report can't be read",
-                     change=lambda: (self.runs / STIM / "report.json").write_text("{", encoding="utf-8"))
+        path = self.runs / STIM / "report.json"
+        self.refused(f"{STIM}/report.json: it can't be read whole",
+                     change=lambda: path.write_text("{", encoding="utf-8"))
+        self.refused(f"{STIM}: its report.json is missing", change=path.unlink)
 
     def test_merges_that_nobody_can_tell_are_not_none(self):
         """The judge's own code says so where git can't answer, and the report then lists none."""
@@ -486,6 +544,17 @@ class StimulusTest(JudgedCase):
         self.stim(OLDER, dict(LINES, restart=[FAILS]), source=other)
         self.goes_on()  # another build's
 
+    def test_a_cut_report_never_hides_what_its_own_judge_had_failed(self):
+        """What it kept as it went stood in for it, and that says nothing of a gate (C10)."""
+        self.stim(OLDER, ok=False, gates=[dict(name="G8", verdict="fail", detail="restart: not attackable")])
+        folder = self.runs / OLDER
+        (folder / "progress.json").write_text(json.dumps(dict(
+            kind="dojo-brc-stim", source=self.source, rows=self.report["rows"], stimuli=[])), encoding="utf-8")
+        self.refused(f"failing stimulus line, G8 in {OLDER}")
+        text = (folder / "report.json").read_text(encoding="utf-8")
+        (folder / "report.json").write_text(text[:-40], encoding="utf-8")
+        self.refused(f"{OLDER}/report.json: it can't be read whole")
+
     def test_a_run_whose_lines_nobody_could_read_needs_a_person_s_clearing(self):
         self.stim(OLDER, stimuli=[dict(name="wipe", void="its marks are missing",
                                        observation=dict(lines=LINES["wipe"]))])
@@ -500,7 +569,7 @@ class StimulusTest(JudgedCase):
         for text in ("{", "[]", ""):
             with self.subTest(text=text):
                 (self.runs / OLDER / "cleared.json").write_text(text, encoding="utf-8")
-                self.refused(f"{OLDER}: its cleared.json can't be read")
+                self.refused(f"{OLDER}/cleared.json: it can't be read whole")
 
     def test_the_judge_s_own_code_is_asked_and_what_it_can_t_say_refuses(self):
         """Never this checkout's: a judge whose reader raises refuses here too. An error read as "no failing line"."""
@@ -635,13 +704,13 @@ class WorldTest(JudgedCase):
     def test_a_stimulus_run_nobody_can_read_hides_no_crash(self):
         """Unless its folder says that it was another build's."""
         self.stim(OLDER, ends=(CRASHED, ENDED))
+        self.refused(f"crash: no signed line for .*{OLDER}")
         report = self.runs / OLDER / "report.json"
         report.write_text("{", encoding="utf-8")
-        self.refused(f"crash: no signed line for .*{OLDER}")
+        self.refused(f"{OLDER}/report.json: it can't be read whole")
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
         (self.runs / OLDER / "progress.json").write_text(json.dumps(dict(
             kind="dojo-brc-stim", source=other, rows={"creature": "1"}, stimuli=[])), encoding="utf-8")
-        self.assertNotIn("crash", self.answer()[1])
         del self.report["attempts"]  # the judge finds none of its there now
         self.assertIn(f"{OLDER} is another build's, and its report.json can't be read", self.goes_on())
 
@@ -652,6 +721,20 @@ class WorldTest(JudgedCase):
                 self.setUp()
                 (self.realm.logs / name).write_text(CRASHED, encoding="utf-8")
                 self.refused(f"nobody knows when the world of {name} began")
+
+    def test_a_boot_that_was_refused_had_no_world(self):
+        """The runner keeps its session all the same, without a Server.log (I18)."""
+        gone = dict(ok=False, error="fg_game: busy at the 14400 s cap", gates=[dict(name="G8", verdict="no data")])
+        for ends, logs, more in (((), {"before-restart": {"Ticks.log": "0" * 64}}, dict(stimuli=[])),
+                                 ((ENDED,), {"after-restart": {}}, {})):
+            with self.subTest(ends=len(ends)):
+                self.setUp()
+                self.stim(OLDER, ends=ends, **gone, **more)
+                path = self.runs / OLDER / "report.json"
+                said = json.loads(path.read_text(encoding="utf-8"))
+                said["native_logs"].update(logs)
+                path.write_text(json.dumps(said), encoding="utf-8")
+                self.goes_on()
 
     def test_a_crash_after_the_stimuli_s_report_is_asked_too(self):
         """Somebody started that world by hand, and it is none of the run's own."""
@@ -718,6 +801,40 @@ class WorldTest(JudgedCase):
             (self.realm.logs / "worldserver-20261220_120100.out").unlink()
             self.realm.world("12:30")
         self.refused("s1: no output of its world", change=change)
+
+    def test_a_start_that_was_held_for_a_game_still_has_its_world(self):
+        """Up to four hours. The world came up before the session's first run (I17)."""
+        for minutes in (9, 45):
+            with self.subTest(minutes=minutes):
+                self.setUp()
+                self.waits[SETS, 1] = minutes
+                self.goes_on()
+
+    def test_a_world_that_began_after_the_first_run_is_not_the_session_s(self):
+        """However soon (M15)."""
+        def change():
+            (self.realm.logs / "worldserver-20261220_120100.out").unlink()
+            self.realm.world("12:08", minutes=40)
+        self.refused("s1: no output of its world", change=change)
+
+    def test_the_guard_watched_the_world_that_the_runs_were_played_in(self):
+        """Somebody had started another one while the session's own start was held."""
+        self.waits[SETS, 1] = 45
+        self.guard = WATCHED.replace("14:00:00", "12:30:00") + WATCHED.replace("10:00:00", "12:59:00")
+        self.refused("the guard's watch over claude-brc's worldserver-20261220_124600.out",
+                     change=lambda: self.realm.world("12:20"))
+
+    def test_a_session_without_a_run_s_start_is_asked_for_a_world_that_began_soon(self):
+        """Without any run nothing rests on its world, and how it ended is asked all the same."""
+        report, state = self.passed(self.source)
+        for runs, on in (([dict(run, record=None) for run in state["runs"]], False), ([], True)):
+            with self.subTest(runs=len(runs)):
+                self.setUp()
+                self.waits[EARLIER, 1] = 20
+                self.play(EARLIER, dict(report, ok=False, attempts=[]), dict(state, runs=runs), sessions=1, minutes=10)
+                self.approvals = [
+                    lambda: f"set_run {EARLIER} {sha(self.runs / EARLIER / 'report.json')} none its bots never came"]
+                self.goes_on() if on else self.refused(f"{EARLIER}: s1: no output of its world")
 
     def test_sets_without_any_world_refuse(self):
         def none():
@@ -889,22 +1006,26 @@ class OtherRunTest(JudgedCase):
                 self.approvals = [self.line(EARLIER, "none")]
                 self.goes_on()
 
-    def test_a_run_nobody_can_read_needs_one_too(self):
-        def cut(name):
-            def change(run):
-                (run / name).write_text("{", encoding="utf-8")
-            return change
-        for report, state, change, digest in ((..., None, None, "none"), (None, ..., None, None),
-                                              (None, None, cut("report.json"), None),
-                                              (None, None, cut("state.json"), None), (..., ..., None, "none")):
-            with self.subTest(report=report, state=state, change=change):
+    def test_a_run_that_left_no_report_or_no_state_needs_one_too(self):
+        for report, state, digest in ((..., None, "none"), (None, ..., None), (..., ..., "none")):
+            with self.subTest(report=report, state=state):
                 self.setUp()
-                run = self.other(report=report, state=state)
-                if change:
-                    change(run)
+                self.other(report=report, state=state)
                 self.refused(rf"set_run: no signed line for {EARLIER} {digest or '[0-9a-f]{64}'} unread \(")
                 self.approvals = [self.line(EARLIER, "unread", digest)]
                 self.goes_on()
+
+    def test_one_whose_entries_nobody_can_read_refuses(self):
+        for report, state in ((dict(gates=["x"]), None), (dict(voids=5), None), (None, dict(sessions=["x"])),
+                              (None, dict(runs=5))):
+            with self.subTest(report=report, state=state):
+                self.setUp()
+                self.other()
+                for name, more in (("report", report), ("state", state)):
+                    path = self.runs / EARLIER / f"{name}.json"
+                    path.write_text(json.dumps(dict(json.loads(path.read_text(encoding="utf-8")), **(more or {}))),
+                                    encoding="utf-8")
+                self.refused(f"{EARLIER}: an entry of its report.json or its state.json can't be read")
 
     def test_another_build_s_run_with_a_record_nobody_can_read_is_named(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
@@ -1009,6 +1130,116 @@ class OtherRunTest(JudgedCase):
         self.goes_on()
 
 
+class DamagedTest(JudgedCase):
+    """A file that is there and can't be read whole refuses with its name, whoever would have read it. Three times a
+    caller had gone on without one (PM, 2026-12-31). So no list here says which files there are: a yes says what it
+    rests on, and each of those is damaged."""
+    OTHERS = "20261220_080000-brc-stim-dddddddd"
+    CUTS = dict(cut=lambda data: data[:len(data) // 2], empty=lambda data: b"")
+    WRONG = dict(CUTS, twice=lambda data: data.replace(b"{", b'{"by": 1, "by": 2, ', 1), null=lambda data: b"null",
+                 a_list=lambda data: b"[]")
+
+    def setUp(self):
+        """Every kind of a run's folder, with every record that may lie in it."""
+        super().setUp()
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        self.stim(OLDER)
+        self.stim(self.OTHERS, source=other)
+        report, state = self.passed(self.source)
+        self.play(EARLIER, dict(report, attempts=[]), state, sessions=1, minutes=10)
+        for folder in (STIM, OLDER, self.OTHERS, SETS, EARLIER):
+            lies = {"guard-void": dict(rule="r", unreadable=[], void=[]), "guard-notes": dict(unreadable=[], void=[])}
+            if "-stim-" in folder:
+                lies["cleared"] = dict(run=folder, reason="the log's own count", by="PM")
+                lies["progress"] = dict(kind="dojo-brc-stim", source=other if folder == self.OTHERS else self.source,
+                                        rows=self.report["rows"], stimuli=[])
+            else:
+                lies["report.20261220_140000"] = dict(ok=False, gates=[dict(name="G2", verdict="fail")])
+            (self.runs / folder).mkdir(exist_ok=True)
+            for name, said in lies.items():
+                path = self.runs / folder / f"{name}.json"
+                path.write_text(json.dumps(said), encoding="utf-8")
+                records.dated(path, began(folder))
+
+    def rests_on(self):
+        """Every file that a yes rests on."""
+        files, found = records.part("approvals").Files, []
+
+        def unchanged(looked, asked=files.unchanged):
+            found.extend(looked.shas)
+            asked(looked)
+        with mock.patch.object(files, "unchanged", unchanged):
+            self.goes_on()
+        return sorted(found)
+
+    def damaged(self, path, damage):
+        """What the command says with this file damaged, or None if that changes nothing in it."""
+        kept, times = path.read_bytes(), path.stat()
+        if (data := damage(kept)) == kept:
+            return None
+        path.write_bytes(data)
+        os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+        argv = [*self.argv]
+        if path == self.runs / SETS / "report.json":
+            argv[argv.index("--sha") + 1] = sha(path)
+        try:
+            return self.command(argv)
+        finally:
+            path.write_bytes(kept)
+            os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+    def test_every_record_that_is_there_refuses_with_its_name(self):
+        rests = [path for path in self.rests_on() if path.suffix == ".json"]
+        there = sorted(path for folder in self.runs.glob("*-brc-*") for path in folder.glob("*.json"))
+        self.assertEqual(rests, there)
+        self.assertEqual(len(there), 25)
+        for path in there:
+            folder, name = path.parent.name, path.name
+            for how, damage in self.WRONG.items():
+                with self.subTest(folder=folder, name=name, how=how):
+                    code, said = self.damaged(path, damage)
+                    if folder == self.OTHERS:
+                        self.assertEqual(code, 0, said)
+                        self.assertIn(f"{folder} is another build's, and its {name} can't be read", said)
+                    else:
+                        self.assertEqual(code, 1, said)
+                        self.assertRegex(said, f"REFUSED: {folder}/{name}: it can't be read whole")
+
+    def test_so_does_every_other_file_that_a_yes_rests_on(self):
+        rests = [path for path in self.rests_on() if path.suffix != ".json"]
+        names = {path.name for path in rests}
+        self.assertLessEqual({"Server.log", "boot-Server.log", "boot-Errors.log", "blackrock-caverns.sql",
+                              "blackrock-caverns-creatures.sql", "covered.txt", "approvals.txt",
+                              "worldserver-20261220_120100.out"}, names)
+        for path in rests:
+            for how, damage in self.CUTS.items():
+                with self.subTest(folder=path.parent.name, name=path.name, how=how):
+                    if (answer := self.damaged(path, damage)) is not None:
+                        self.assertEqual(answer[0], 1, answer[1])
+
+    def test_a_record_that_only_the_judge_s_own_code_reads_refuses(self):
+        """A later judge may read one that nothing here knows of yet."""
+        code = self.repo / "dojo" / "leeroy_dojo" / "realm" / "sets.py"
+        kept = code.read_text(encoding="utf-8")
+        try:
+            more = "\n\nof = judge\n\n\ndef judge(layout, table, out, *rest):\n" \
+                   "    (out / 'readings.json').read_text()\n    return of(layout, table, out, *rest)\n"
+            other = self.commit(kept + more, "dojo/leeroy_dojo/realm/sets.py", title="a judge that reads more")
+            git(self.repo, "update-ref", "refs/remotes/origin/main", other)
+            self.source["judge"] = self.report["judged_by"] = other
+            self.approvals = [f"merges 901 {self.merged} it only adds a line"]
+            self.report["merges"] = [dict(number=901, commit=self.merged, title="Both sides", sides="both")]
+            for folder in (STIM, OLDER):
+                path = self.runs / folder / "report.json"
+                said = json.loads(path.read_text(encoding="utf-8"))
+                path.write_text(json.dumps(dict(said, source=self.source)), encoding="utf-8")
+            (self.runs / SETS / "readings.json").write_text("{}", encoding="utf-8")
+            self.refused(f"judge: its own code also read {SETS}/readings.json, and nothing here looked at it")
+        finally:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
+            code.write_text(kept, encoding="utf-8")
+
+
 class WordsTest(JudgedCase):
     """What the PM reads, before a signature and after it."""
 
@@ -1041,15 +1272,12 @@ class WordsTest(JudgedCase):
             dict(session="s1", when="under A seed 17", at="2026-12-20 12:30:00", log="x", reason="read the dump")]
 
         def earlier():
-            for name, text in (("report.20261220_140000.json", json.dumps(dict(ok=False, gates=[
-                    dict(name="G2", verdict="fail"), dict(name="G3", verdict="pass")]))),
-                               ("report.20261220_141500.json", "{")):
-                (self.runs / SETS / name).write_text(text, encoding="utf-8")
+            (self.runs / SETS / "report.20261220_140000.json").write_text(json.dumps(dict(ok=False, gates=[
+                dict(name="G2", verdict="fail"), dict(name="G3", verdict="pass")])), encoding="utf-8")
         said = self.goes_on(change=earlier)
         for words in (rf"stimuli {OLDER} {sha(self.runs / OLDER / 'report.json')} older",
                       f"cleared {OLDER}: the log's own count", "world ended under A seed 17.*: read the dump",
-                      "held A 17 tp-1: game", rf"earlier report {SETS}/report.20261220_140000.json \w{{64}} .*G2 fail",
-                      rf"earlier report {SETS}/report.20261220_141500.json \w{{64}} .*can't be read"):
+                      "held A 17 tp-1: game", rf"earlier report {SETS}/report.20261220_140000.json \w{{64}} .*G2 fail"):
             self.assertRegex(said, words)
 
 

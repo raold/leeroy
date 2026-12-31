@@ -154,8 +154,10 @@ class FileTest(ApprovalCase):
     def test_a_file_that_was_not_there_and_is_later_refuses(self):
         """The guard may note a hold in the meantime (M12)."""
         files, path = self.approvals.Files(), self.root / "guard-void.json"
-        with self.assertRaises(FileNotFoundError):
-            files.json(path)
+        try:
+            self.assertIsNone(files.record(path))
+        except FileNotFoundError:
+            self.fail("what isn't there is an answer")
         files.unchanged()
         path.write_text("{}", encoding="utf-8")
         with self.assertRaises(self.approvals.Refused) as caught:
@@ -177,20 +179,30 @@ class FileTest(ApprovalCase):
         with self.assertRaises(self.approvals.Refused):
             files.unchanged()
 
-    def test_a_key_that_is_there_twice_refuses(self):
-        """The last one would win, also over `"ok": false` (M2)."""
-        path = self.root / "report.json"
-        for text, on in (('{"ok": true, "gates": [{"name": "G1"}, {"name": "G2"}]}', True),
-                         ('{"ok": false, "ok": true}', False),
-                         ('{"gates": [{"verdict": "fail", "verdict": "pass"}]}', False)):
+    def test_a_record_that_is_there_and_can_t_be_read_whole_refuses_with_its_name(self):
+        """Of a key that is there twice the last one would win, also over `"ok": false` (M2)."""
+        path = self.root / "20261220_120000-brc-sets-aaaaaaaa" / "report.json"
+        path.parent.mkdir()
+        for text in ('{"ok": true, "gates": [{"name": "G1"}, {"name": "G2"}]}', '\ufeff{"ok": true}'):
+            path.write_text(text, encoding="utf-8")
+            self.assertIs(self.approvals.Files().record(path)["ok"], True)
+        for text, why in (('{"ok": false, "ok": true}', "twice"), ("", "JSONDecodeError"), ("null", "no record"),
+                          ('{"gates": [{"verdict": "fail", "verdict": "pass"}]}', "twice"), ("[]", "no record"),
+                          ('{"ok": tr', "JSONDecodeError"), ('"ok"', "no record"), (b'{"ok": "\xff"}', "UnicodeDecode"),
+                          (None, "Error")):
             with self.subTest(text=text):
-                path.write_text(text, encoding="utf-8")
-                files = self.approvals.Files()
-                if on:
-                    self.assertIs(files.json(path)["ok"], True)
+                path.unlink()
+                if text is None:
+                    path.mkdir()  # nobody can read a folder
                 else:
-                    with self.assertRaisesRegex(self.approvals.Twice, "twice"):
-                        files.json(path)
+                    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+                try:
+                    said = self.approvals.Files().record(path)
+                except self.approvals.Refused as error:
+                    [said] = error.reasons
+                except (OSError, ValueError) as error:
+                    said = repr(error)
+                self.assertRegex(str(said), rf"^{path.parent.name}/report.json: it can't be read whole \(.*{why}")
 
 
 if __name__ == "__main__":
