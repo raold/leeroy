@@ -9,9 +9,9 @@ instance chooses, as it does on live. It is one plan, never tried again by itsel
 A seed below FIRST_SEED belongs to a registered plan and is refused, so that a typed number can't use one up.
 
 A lost run is a result. There is none, and the report's `ok` is false, when the owner is in the game, the plan launched
-no run, the world ended by itself or did not stop, the machine's guard held the run, the group wore or rested otherwise
-than asked, or dungeon-clear's record can't be read whole. A record that is there is read all the same, beside the
-reason.
+no run or its group never stood ready, the world ended by itself or did not stop, the machine's guard held the run, the
+group wore or rested otherwise than asked, or dungeon-clear's record can't be read whole. A record of a run that was
+played is read all the same, beside the reason.
 
 The folder is `<data>/runs/<stamp>-<key>-full-<id>`, with report.txt, report.json, state.json in the sets' form (the
 guard reads it) and the session's native logs. Its name and kind are neither the sets' nor a stimulus's, so none takes
@@ -129,7 +129,9 @@ def run(layout, table: sets.Sets, seed: int, log=print) -> dict:
                 report["void"] = held["void"]
         except sets.VoidsUnread as error:
             say("error", str(error))
-        if entry.get("record"):
+        if failed := sets.setup_failure(entry.get("record")):
+            say("error", f"its group never stood ready ({failed['setupStage']}: {failed['failReason']})")
+        elif entry.get("record"):
             try:
                 report["run"] = read(entry["record"])
             except (KeyError, TypeError, ValueError) as error:

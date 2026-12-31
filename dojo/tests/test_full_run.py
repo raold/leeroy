@@ -163,6 +163,19 @@ class FullRunTest(Fixture):
         self.assertEqual(self.state_of(report)["runs"], [])
         self.assertEqual(len(self.starts()), 1)  # it plays one plan and never tries again by itself
 
+    def test_a_group_that_never_stood_ready_played_no_run(self):
+        """Its record is whole and names no boss; at a late stage the sets count it as lost, but nobody played."""
+        for stage in (test_sets.LOGIN, test_sets.DEAD):
+            with self.subTest(stage=stage[0]):
+                self.setUp()
+                self.dc.rested["tp-1"] = dict(LOST, deaths=[], bossRoster=[], bossTimeline=[], statusTimeline=[],
+                                              bossesTotal=0)
+                self.dc.setup, self.dc.stages = {101: [[]]}, {101: stage}
+                report = self.play()
+                self.assertEqual((report["ok"], report["run"]), (False, None))
+                self.assertIn(f"its group never stood ready ({stage[0]}: {stage[1]})", report["error"])
+                self.assertIn("no result", full_run.text(report).splitlines()[1])
+
     def test_a_run_past_the_runner_s_own_limit_says_so(self):
         self.dc.hang = {101}
         report = self.play()
