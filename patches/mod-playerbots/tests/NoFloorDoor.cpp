@@ -646,6 +646,38 @@ void AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader()
     s.bot.x = 19.0f;
     check(!s.Follow(15.0f, 0.0f, TERRAIN) && steps.empty(), "beside its leader it stays");
 }
+
+// A leader over the gap, on the way across or falling: its own place has no floor either. The follower stays where it is
+// and asks again on its next turn.
+void AFollowerDoesNotGoAfterALeaderOverAHole()
+{
+    Scene s;
+    hole = [](float x, float) { return x > 4.0f && x < 40.0f; };
+    s.ai.master = &s.leader;
+    s.leader.x = 20.0f;
+    for (float z : { FLOOR, FLOOR - 14.0f, FLOOR - 100.0f, FLOOR - 400.0f })
+    {
+        s.leader.z = z;
+        check(!s.Follow(18.5f, 0.0f, TERRAIN) && steps.empty(), "it stays while the leader has no floor");
+    }
+    s.leader.x = 50.0f;
+    s.leader.z = FLOOR;
+    check(s.Follow(48.5f, 0.0f, FLOOR) && steps.size() == 1 && steps[0].x == 48.5f && steps[0].z == FLOOR,
+          "it follows once the leader stands on a floor again");
+}
+
+// A leader who lies on the terrain under the dungeon already: the follower goes down to them, as it always did, or the
+// group would stay parted.
+void AFollowerGoesDownToALeaderOnTheTerrain()
+{
+    Scene s;
+    hole = [](float x, float) { return x > 4.0f && x < 40.0f; };
+    s.ai.master = &s.leader;
+    s.leader.x = 20.0f;
+    s.leader.z = TERRAIN;
+    check(s.Follow(18.5f, 0.0f, TERRAIN) && steps.size() == 1, "it goes to the leader");
+    check(steps[0].x == 18.5f && steps[0].z == TERRAIN && said.empty(), "to its place beside them, down there");
+}
 }  // namespace
 
 int main()
@@ -659,6 +691,8 @@ int main()
     ADropOnPurposeGoesOnWorking();
     AFollowerGoesDownToItsLeader();
     AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader();
+    AFollowerDoesNotGoAfterALeaderOverAHole();
+    AFollowerGoesDownToALeaderOnTheTerrain();
     std::cout << "no floor door tests passed\n";
     return 0;
 }
