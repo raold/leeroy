@@ -64,7 +64,7 @@ READINGS = {r.name: r for r in (
 WAITS, GOES_ON = "the release waits", "the release goes on, with a note on the beams for the owner"
 LOSSES = 3
 SHORT_OF_MANA, MANA_HELD = "lost with too little mana", "no pull was lost with too little mana"
-LOW_MANA_PCT = 15  # Playerbots.LowMana: from there on the bots themselves call a member's mana low
+LOW_MANA = "Playerbots.LowMana"  # the percentage from which on the bots themselves call a member's mana low
 CLASH, NO_CLASH = "places to read for a clash", "no line of a clash"
 EMPTY = "empty: no proof that mod-leeroy's rules were on for all four bots"
 CAME_TO = dict(kill="won", wipe="lost", reset="lost", lost="lost")
@@ -110,9 +110,9 @@ def _healer(reading: dict) -> float | None:
     return next((m["mana"] for m in reading["members"] if m["role"] == "h" and m["hp"]), None)
 
 
-def mana(lines) -> list[dict]:
+def mana(lines, low: int) -> list[dict]:
     """The healer's mana in each boss pull with an end line: as it began and the lowest before the first death. `short`:
-    a loss before whose first death it had fallen below LOW_MANA_PCT; None where no line tells."""
+    a loss before whose first death it had fallen below `low` %; None where no line tells."""
     found = []
     for boss in brc.BOSSES:
         for end in brc_diag._ends(lines, boss):
@@ -123,7 +123,7 @@ def mana(lines) -> list[dict]:
             engage = next((left for at, left in told if at == "engage"), None)
             lowest = min((left for _, left in told), default=None)
             lost = CAME_TO.get(end["result"]) == "lost"
-            short = lost and (None if lowest is None else lowest < LOW_MANA_PCT)
+            short = lost and (None if lowest is None else lowest < low)
             found.append(dict(boss=boss, pull=end["pull"], result=end["result"], ms=end["ms"], engage=engage, lowest=lowest,
                               short=short))
     return found
@@ -175,6 +175,13 @@ def settings(layout) -> dict[str, str]:
         values = read_conf(layout.configs / name)
         found.update({key: values.get(key, "not set").strip('"') for key in sorted(keys)})
     return found
+
+
+def low_mana(layout) -> int:
+    value = read_conf(layout.configs / "modules/playerbots.conf").get(LOW_MANA, "")
+    if not value.isdigit():
+        raise LayoutError(f"the realm's playerbots.conf gives {LOW_MANA} no number, and the reading goes by it")
+    return int(value)
 
 
 def table(layout, reading: Reading) -> sets.Sets:
@@ -241,15 +248,15 @@ def _refuse_played(layout, reading: Reading, source) -> None:
                               "--reason")
 
 
-def _resumed(out: Path, reading: Reading, checked: sets.Checked, live: dict, reason: str | None) -> dict:
+def _resumed(out: Path, reading: Reading, checked: sets.Checked, live: dict, low: int | None, reason: str | None) -> dict:
     try:
         state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise LayoutError(f"{out.name} can't be read ({type(error).__name__})") from error
     if (state.get("kind"), state.get("reading")) != (KIND, reading.name):
         raise LayoutError(f"{out.name} holds no {reading.name} reading")
-    if (state["source"], state["sql"], state["live"]) != (checked.source, checked.sql, live):
-        raise LayoutError(f"the build, its rows or live's settings changed since {out.name} began")
+    if (state["source"], state["sql"], state["live"], state["low_mana"]) != (checked.source, checked.sql, live, low):
+        raise LayoutError(f"the build, its rows or its settings changed since {out.name} began")
     if not (reason := (reason or "").strip()):
         raise LayoutError("a reading goes on only with --reason \"...\": why the last call ended, in a person's words")
     if sets._unexplained(out, state):
@@ -450,9 +457,10 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
     reading = READINGS[name]
     checked = check(layout, reading)
     live = settings(layout) if reading.overlay == LIKE_LIVE else {}
+    low = low_mana(layout) if live else None
     if resume:
         out = Path(resume)
-        state = _resumed(out, reading, checked, live, reason)
+        state = _resumed(out, reading, checked, live, low, reason)
     else:
         if reason:
             raise LayoutError("--reason says why a reading goes on, and this one begins")
@@ -460,7 +468,7 @@ def run(layout, name: str, resume=None, reason: str | None = None, log=print) ->
         out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-brc-live-{name}-{uuid.uuid4().hex[:8]}"
         out.mkdir(parents=True)
         state = dict(kind=KIND, format=1, reading=name, source=checked.source, sql=checked.sql, overlay=reading.overlay,
-                     live=live, sessions=[], runs=[], faults=[], inflight=None, resumed=[], guests=[])
+                     live=live, low_mana=low, sessions=[], runs=[], faults=[], inflight=None, resumed=[], guests=[])
     sets._save(out, state)
     sessions = sets.Sessions(layout, out, state, LABEL, log)
     player = Player(layout, reading, out, state, sessions, log)
@@ -530,7 +538,7 @@ def _try(reading: Reading, out: Path, state: dict, entry: dict, older: set) -> d
             why += ["her first pull has no end line that can be read"] * (read["came_to"] is None and not why)
             found.update(read, came_to=None if why else read["came_to"])
         else:
-            found["pulls"] = mana(lines)
+            found["pulls"] = mana(lines, state["low_mana"])
     except gates.Malformed as error:  # its message names fields alone
         why.append(f"an unreadable line ({error})")
         found.update(dict(proven=False, found=[], unproven=[]) if reading.owner else {} if reading.scenario else dict(pulls=[]))
@@ -544,10 +552,12 @@ def _answer(reading: Reading, tries: list[dict], left: list[int]) -> str | None:
         if places := sum(len(t["found"]) for t in tries):
             return f"{places} {CLASH}"
         return None if left else EMPTY if not all(t["proven"] for t in tries) else None if any(t["why"] for t in tries) else NO_CLASH
-    pulls = [(t["seed"], p) for t in tries for p in t["pulls"]]
-    if short := [f"seed {seed} {p['boss']}" for seed, p in pulls if p["short"]]:
-        return f"{SHORT_OF_MANA}: {', '.join(short)}"
-    return None if left or any(t["why"] for t in tries) or any(p["short"] is None for _, p in pulls) else MANA_HELD
+    pulls = [(p["short"], f"seed {t['seed']} {p['boss']} pull {p['pull']}") for t in tries for p in t["pulls"]]
+    unread = ", ".join(name for short, name in pulls if short is None)
+    beside = f" (not known for {unread})" if unread else ""
+    if short := ", ".join(name for short, name in pulls if short):
+        return f"{SHORT_OF_MANA}: {short}, so live gets the judged rest settings at the release{beside}"
+    return None if left or any(t["why"] for t in tries) else MANA_HELD + beside
 
 
 def write(out) -> dict:
@@ -560,7 +570,7 @@ def write(out) -> dict:
     tries = [_try(reading, out, state, entry, older) for entry in state["runs"] if entry["plan"] not in held]
     left = _left(reading, out, state)
     report = dict(kind=KIND, format=1, notice=NOTICE, reading=reading.name, about=reading.about, dungeon=DUNGEON, out=str(out),
-                  source=state["source"], overlay=state["overlay"], live=state["live"], tries=tries, left=left,
+                  source=state["source"], overlay=state["overlay"], live=state["live"], low_mana=state["low_mana"], tries=tries, left=left,
                   answer=_answer(reading, tries, left), held=[v["seed"] for v in held.values()], resumed=state["resumed"],
                   guests=state["guests"], world_ended=state.get("world_ended", []), paused=None)
     report.update(state.get("ended", {}))
@@ -594,6 +604,7 @@ def text(report: dict) -> str:
     out = [f"{report['reading']}: {report['about']}. {report['answer'] or 'No answer yet'}.", report["notice"], report["out"]]
     if report["live"]:
         out.append("Like live meant, that day: " + "; ".join(f"{k} = {v}" for k, v in report["live"].items()))
+        out.append(f"A healer's mana is low below {LOW_MANA} = {report['low_mana']} %, by the realm's own config")
     out += [f"Stopped: {report[k]}" for k in ("error", "paused", "shutdown_error") if report.get(k)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
     if report["guests"]:

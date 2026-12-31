@@ -422,10 +422,10 @@ class SessionTest(Base):
         self.assertIn("Playerbots.LowMana = 90", text)
 
     def test_a_config_without_the_bots_threshold_is_refused(self):
-        for name in ("modules/playerbots.conf",):
-            for line in ("", "Playerbots.LowMana = low\n"):
-                with patch.dict(LIKE_LIVE, {name: LIKE_LIVE[name].replace("Playerbots.LowMana = 15\n", line)}):
-                    self.refused("Playerbots.LowMana", "like-live")
+        name = "modules/playerbots.conf"
+        for line in ("", "Playerbots.LowMana = low\n"):
+            with patch.dict(LIKE_LIVE, {name: LIKE_LIVE[name].replace("Playerbots.LowMana = 15\n", line)}):
+                self.refused("Playerbots.LowMana", "like-live")
 
     def test_a_plan_that_never_launched_has_not_spent_its_seed(self):
         self.realm.refuse[("brc", 66)] = 1
