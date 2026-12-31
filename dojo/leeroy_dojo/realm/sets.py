@@ -44,8 +44,9 @@ logs not written since the session began are none, and a session whose world wro
 native logs, kept before the next boot overwrites them, even when the stop fails, and at resume when the runner died
 before it kept them. Before the first boot: the table's `--sql-out` files
 (`<data>/sql/<slug>.sql`, and its layers' read through G1's tables) give G1's ids, and every entry, guid and spell of
-them must be in the dojo world, as must the table's `world_rows` (a layer's rows no G1 number names); after each
-boot, the add-class pool must hold POOL_NEED characters of every class on the driver's side (Alliance).
+them must be in the dojo world, as must the table's `world_rows` (rows no G1 number names, or tells from older
+ones); after each boot, the add-class pool must hold POOL_NEED characters of every class on the driver's side
+(Alliance).
 
 The judge runs once every set is done, from the run's directory alone (`rejudge`): each session's Server.log cut into
 spans by the table's tags and paired with its runs' records, the boots, G1's ids, the stimuli of the newest stim report
@@ -175,7 +176,7 @@ class Sets:
     stim_gates: Callable  # (stimuli) -> [Gate] from their lines alone: a fail counts until there is a new build
     variants: Callable | None = None  # (spec, seed) -> the variant `.dojo <key> force` names before the seed's plan
     layers: tuple = ()  # slugs of positional-DBC --sql-out files the dojo world loaded, read through G1's tables only
-    world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number names, one each
+    world_rows: tuple = ()  # (table, ((column, value), ...)): rows of the dojo world no G1 number tells, one each
     party: Callable | None = None  # (spec, seed, the record's comp) -> why it breaks the set's party rule, or None
     clears: tuple = ()  # the clears set A and set B need, its judge's constants; proof has nothing to stop by without
     runless: tuple = ()  # the gates over no set's runs, only the boot logs and the stimuli (_reads)
@@ -293,7 +294,9 @@ def _stonecore_judge(set_84, set_82, clear_83, stimuli, boots, load_ids, items) 
 
 
 # Its seeds were registered on 2026-12-22 and none had been played by 2026-12-31. Once a run has begun they are spent:
-# say so here then (PM, 2026-12-31).
+# say so here then (PM, 2026-12-31). C9-S9 and C9-S8 of STIM_GATES are parts of C9 and no gates of the judge's: in
+# runless they do nothing. The third row the world must have tells the rows of 2026-12-31 from those of 12-24, which
+# have the same ids: a spell of which each caster puts its own on a target (SPELL_ATTR0_CU_SINGLE_AURA_STACK).
 STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
                  specs=(SetSpec("A", 84, 245, 1, 10), SetSpec("B", 82, 232, 11, 5), SetSpec("S5", 83, 245, 16, 1)),
                  tags=(stonecore.OPEN_TAG, stonecore.MECH_TAG), slugs=("stonecore", "stonecore-creatures"),
@@ -301,7 +304,10 @@ STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
                  stim_gates=stonecore.stimulus_gates, clears=(stonecore.CLEARS_84, stonecore.CLEARS_82),
                  runless=("G1", *stonecore.STIM_GATES), token="stonecore", s5_runs=True,
                  item_ids=tuple(item for loot in stonecore.LOOT.values() for item in loot),
-                 counted=stonecore.LOAD_FILES)
+                 counted=stonecore.LOAD_FILES,
+                 world_rows=(("map_dbc", (("ID", 725),)),
+                             ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
+                             ("spell_custom_attr", (("spell_id", 78859), ("attributes", 0x00400000)))))
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
@@ -1387,7 +1393,7 @@ def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = 
     """Each run of the state, the void ones too, with its record and its own lines. A void run's record takes its span
     of the log, so that no other run is given it; so does the record of a run that crashed all the same (`unsaved`), and
     the judges get that run as any crashed one, without either. A run the harness killed a member in is neither manual
-    nor crashed: the judges call both a run that did not clear."""
+    nor crashed: the judges call both a run that did not clear. Nor do they get its part of DungeonClear.log."""
     found = []
     for session in state["sessions"]:
         name = session["name"]
@@ -1400,7 +1406,8 @@ def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = 
         taken += [(r, runs.unrecorded(spans, records)) for r in mine if r["record"] is None]
         parts = dc_spans(log.with_name("DungeonClear.log"), [r["plan"] for r in mine])
         for r, run in taken:
-            run.dc_lines, run.no_dc_lines = parts[r["plan"]]
+            struck = run.record is None and not run.crashed
+            run.dc_lines, run.no_dc_lines = (None, run.no_lines) if struck else parts[r["plan"]]
             run.manual = r["manual"] and (run.record is not None or run.crashed)
         found += taken
     return found
@@ -1833,7 +1840,7 @@ def check(layout, table: Sets) -> Checked:
         raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: "
                           + ", ".join(f"{k} {v}" for k, v in sorted(gaps.items())) + "; sql-load them first")
     if table.world_rows and (absent := missing_world_rows(layout, table.world_rows)):
-        raise LayoutError(f"the dojo world lacks rows of the {table.label} layers: " + ", ".join(absent)
+        raise LayoutError(f"the dojo world lacks rows of the {table.label} --sql-out files: " + ", ".join(absent)
                           + "; sql-load them first")
     if table.item_ids:
         _all_there(table, missing_items(layout, table.item_ids))

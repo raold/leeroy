@@ -676,7 +676,7 @@ class StonecoreIntroTest(unittest.TestCase):
                 ("the END line is cut", (launch, fired, done, sent, end[:11]), "no END line"),
                 ("the launch line is lost", (fired, done, sent, end), "no launch line"),
                 ("no log", None, "no DungeonClear.log"),
-                ("cut before its colon", (launch, fired, done, sent.partition(":")[0], end), unread),
+                ("cut before its colon", (launch, fired, done, sent.partition(": ")[0], end), unread),
                 ("cut behind its first word", (launch, fired, done, sent.partition(" 77")[0], end), unread),
                 ("a damaged number", (launch, fired, done, sent.replace("77", "7\ufffd"), end), unread),
                 ("behind hook 76's", (launch, fired, done + sent, end), "hook 77 fired"),

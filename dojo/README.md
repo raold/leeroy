@@ -2842,6 +2842,9 @@ The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A
   it doesn't know, so no kill would show C8 that one is missing. `state.json` keeps the ids (`items`), and every
   judgment goes by them: no boot runs on other rows than the first (`rows`). If the list in the code has grown since,
   `--judge` asks for the ids again, but only while `item_template` still has the run's checksum; else it refuses.
+- **The rows in the world.** The rows of 2026-12-24 have the same ids as those of 12-31, so no id tells them apart. The
+  start therefore also asks for one of the eight `spell_custom_attr` rows that are new, and for the map's own two
+  (`map_dbc` and `instance_template` 725).
 - **G1's counts belong to files.** `stonecore.LOAD_COUNTS` holds the sizes, `stonecore.LOAD_FILES` the sha256 of each
   `--sql-out` file they were taken from. On other files neither a run nor a `--judge` starts, so rows staged anew can't
   be judged by old counts. When they are, take the hashes from the files in `<data>/sql` and the sizes from
@@ -2850,7 +2853,9 @@ The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A
 Each run of every table also gets its own part of `DungeonClear.log` (`sets.dc_spans`), from its plan's launch line
 through its END line. The Stonecore's judge names from it an intro hook that fired and was never done (C1, C2 and the
 watch line W). A run without one has none, and W says why: `no launch line`, `no END line` (its world died) or
-`no DungeonClear.log`.
+`no DungeonClear.log`. Such a run, or one with a hook line that can't be read, is no proof for C2 that it ended before
+Slabhide. A run that counts for nothing, because the harness killed a member in it or it ran under another pause limit,
+hands its part to no judge.
 
 Each seed is its own one-run plan, `.dc test plan start brc total=1 concurrent=1 level=L ilvl=I quality=epic seed=S`.
 Dungeon-clear seeds a plan's launches `seedBase + launched`, so seed S alone is the registered plan's run S, comp

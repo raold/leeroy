@@ -1933,7 +1933,7 @@ class WatchTest(unittest.TestCase):
         unread = "run 1: a hook line that can't be read"
         for damage, lines, said in (("behind another", (fired, done + sent), "run 1: stall=hook77"),
                                     ("done behind it", (fired + done, sent + moved), "every fired hook done"),
-                                    ("cut", (fired, done, sent.partition(":")[0]), unread),
+                                    ("cut", (fired, done, sent.partition(": ")[0]), unread),
                                     ("a damaged number", (fired, done, sent.replace("77", "7\ufffd")), unread),
                                     ("its end cut", (fired, done.partition(" done")[0], sent, moved),
                                      f"run 1: stall=hook76; {unread}")):
