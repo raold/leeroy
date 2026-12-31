@@ -213,6 +213,9 @@ def wait_job(layout: Layout, timeout: float = 180) -> tuple[str, str]:
 
 
 def run(layout: Layout, manifest: dict, stop_after: bool = True, log=print) -> dict:
+    joins = world.running(layout)
+    if joins and (why := world.given_text(layout)):
+        raise world.WorldError(f"the realm acceptance joins no world with settings of its own{why}")
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_dir = layout.data / "runs" / f"{stamp}-realm-acceptance"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -222,11 +225,9 @@ def run(layout: Layout, manifest: dict, stop_after: bool = True, log=print) -> d
     report["mysql"] = mysql.verify_identity(layout, root)
     report["live_before"] = live_fingerprint(layout)
     started = False
-    if not world.running(layout):
+    if not joins:
         world.start(layout, log=log)
         started = True
-    elif why := world.given_text(layout):
-        raise world.WorldError(f"the realm acceptance joins no world with settings of its own{why}")
     pid = world.pid(layout)
     report["worker_pid"] = pid
     names = [a["name"] for a in manifest["actors"]]

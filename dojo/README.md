@@ -1399,7 +1399,8 @@ alive at every paid kill.
   before, and one whole `dojo_brc_romogg` line of the build with `run_bots` and `stuck_bots` above 0, from the same places
   as above. Those take the same way in, so that line shows Go and Stuck told apart on it; without one C5 has no data. The
   count over ten seconds is shown by the native unit tests alone (`BrcFlicker...`), and C5's line says so until the
-  counter has been above 0 once in the build.
+  counter has been above 0 once in the build. Where C5 passes, that line also says "accepted as an exception (PM,
+  2026-12-31)".
 - G5 passes only if each run's lines agree (`gates.ends`): the script's wipe lines with the observer's fight lines per
   boss, the engages with the ends, the members missing at a kill with its deaths, and a pull in which the whole group
   died (`dojo_brc_death`'s `alive=0`) with a fight line of that pull.
@@ -3305,10 +3306,11 @@ that wants one says something (rule H). It starts one world with two settings of
 - **The settings** are `Playerbots.ApplyInstanceStrategies = 0` and `DungeonClear.SteepPass = 0`. They reach that one
   world through its environment, where the core looks before it reads its files, so no config and no fingerprint changes
   and the next start is the ordinary realm again. `world.start` takes only the names in `world.FROM_ENV`, each with the
-  values listed there. Every start writes what it gave, nothing too, before the world runs: into
-  `worldserver.settings.json` beside the PID record and into `worldserver-<start>.settings.json` beside that world's
-  output. The sets, the diagnosis, the rounds, the readings, the stimuli, the Strand and the acceptances that join a
-  world refuse a running one that was started with any, and one that doesn't say; a restart of the world clears both.
+  values listed there. Every start writes what it gave, nothing too, before the world runs, and then the world's PID with
+  it: into `worldserver.settings.json` beside the PID record and into `worldserver-<start>.settings.json` beside that
+  world's output. The sets, the diagnosis, the rounds, the readings, the stimuli, the Strand and the acceptances that join
+  a world refuse a running one that was started with any, and one of which nobody knows: without that note, or with the
+  note of another PID than the record's. A restart of the world clears both.
 - **A control run is no win, no loss and no seed of a round or a set, and no bar reads it.** Its folder is a kind of its
   own, `<data>/runs/<stamp>-brc-control-<id>`, with `control-report.txt` and `.json`.
 - **A try shows its counter** only if its own whole mech line has it above 0 and the logs prove that the settings were

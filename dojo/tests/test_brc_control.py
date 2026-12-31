@@ -407,6 +407,9 @@ class SessionTest(Played):
         out = Path(self.play()["out"])
         moved = out.rename(runs / "20261231_000000-old")
         self.refused(f"{moved.name}: go on there")
+        state = self.state_of(dict(out=moved))
+        self.write(dict(out=moved), "state.json", dict(state, kind=None))
+        self.refused(f"{moved.name} can't be read")
         moved.rename(self.root / "elsewhere")
         for name, file, text in (("20261231_000001-old", "state.json", '{"kind": "dojo-brc-control", "source": {'),
                                  ("20261231_000001-old", "control-report.json", "{}")):
@@ -417,7 +420,7 @@ class SessionTest(Played):
                 self.refused(f"{folder.name} can't be read")
                 (folder / file).unlink()
                 folder.rmdir()
-        (runs / "notes.txt").write_text("dojo-brc-control", encoding="utf-8")
+        (runs / "20261231_000002-brc-control-old.zip").write_text("a file, no folder", encoding="utf-8")
         for n, (name, text) in enumerate((("brc-control-aaaaaaaa", '{"kind": "dojo-brc-rounds", "source": null}'), ("old", "{"),
                                           ("old", '{"kind": null}'), ("old", "[]"), ("old", '{"kind": "dojo-brc-stim"}'))):
             folder = runs / f"20261231_00001{n}-{name}"  # another tool's, or nobody's

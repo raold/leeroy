@@ -161,12 +161,13 @@ def port_listening(port: int, host: str = "127.0.0.1") -> bool:
 
 
 def pid_alive(pid: int, image: str = "") -> bool:
+    """`image`, the program's file name, tells a process from another program that Windows gave the same number."""
     if pid <= 0:
         return False
     if os.name == "nt":
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True,
                              text=True).stdout
-        return f'"{pid}"' in out
+        return f'"{pid}"' in out and out.lower().lstrip().startswith(f'"{image.lower()}"' if image else "")
     try:
         os.kill(pid, 0)
     except OSError:

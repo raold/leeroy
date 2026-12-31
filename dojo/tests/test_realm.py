@@ -731,6 +731,17 @@ class WorldTest(unittest.TestCase):
                 self.fail(str(error))
         self.assertFalse(record.exists())
 
+    def test_a_shutdown_ends_though_another_program_has_the_number_by_then(self):
+        candidate, record = self.stopped_layout()
+        for ports, wait in (([True, False], world.stop), ([False], control.wait_stopped)):
+            said = []
+            with self.subTest(wait.__name__), mock.patch.object(mysql, "port_listening", side_effect=ports), \
+                    mock.patch.object(mysql, "pid_alive", side_effect=lambda pid, image="": pid == 4242 and not image), \
+                    mock.patch.object(world, "ra"), mock.patch.object(world.time, "sleep", side_effect=AssertionError("it waits")):
+                record.write_text("4242\n", encoding="ascii")
+                wait(candidate, log=said.append)
+                self.assertEqual(said[-1], "worldserver stopped")
+
     def test_a_live_pid_answers_running_without_touching_ra(self):
         # The core serves RA one session at a time: a port probe while a session is held waits in its backlog.
         candidate, _ = self.stopped_layout()

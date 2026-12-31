@@ -168,19 +168,27 @@ class Sessions(brc_diag.Sessions):
 
 
 def _others(layout, out: Path, source) -> list[tuple[str, list[str]]]:
-    """The other folders of control runs that launched one on these commits, each with what it differs in. One that can't
+    """The other folders of control runs that launched one on these commits, each with what it differs in. What a folder
+    is stands in its state.json, whatever it is called now, as with the rounds. One that looks like control runs and can't
     be read is refused: nobody knows which seeds it played."""
     found = []
-    for folder in sorted((Path(layout.data) / "runs").glob("*-brc-control-*")):
-        if folder.resolve() == out.resolve():
+    for folder in sorted((Path(layout.data) / "runs").glob("*")):
+        if not folder.is_dir() or folder.resolve() == out.resolve():
             continue
+        looks = "-brc-control-" in folder.name or (folder / "control-report.json").exists()
         try:
-            state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
-            if not state["source"]["revisions"]:
-                raise ValueError("no commits")
+            written = (folder / "state.json").read_bytes().decode("utf-8", errors="replace")
+            looks = looks or KIND in written
+            state = json.loads(written)
+            if state["kind"] not in (None, KIND):
+                continue  # another tool's
+            if state["kind"] is None or not state["source"]["revisions"]:
+                raise ValueError("no kind or no commits")
             if sets._same_build(state["source"], source) and (state["runs"] or state["inflight"]):
                 found.append((folder.name, [] if state["source"] == source else sets._differs(state["source"], source)))
         except (OSError, ValueError, LookupError, TypeError) as error:
+            if not looks:
+                continue
             raise LayoutError(f"{folder.name} can't be read ({type(error).__name__}), so nobody knows which seeds this "
                               "build has played") from error
     return found
@@ -353,7 +361,7 @@ def shown_by(folders, source) -> tuple[list[str], list[dict]]:
                 lines += _given(folder, state, game, said)
         except LayoutError:
             raise
-        except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, StopIteration) as error:
             raise LayoutError(f"--shown-by {folder.name}: it can't be read ({type(error).__name__})") from error
         told.append(said)
     return lines, told
