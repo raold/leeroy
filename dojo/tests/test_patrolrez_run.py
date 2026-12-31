@@ -852,6 +852,27 @@ class CrashTest(SessionTest):
                 self.assertIn("the guard held it: wow", report["attempts"][0]["detail"])
                 self.assertIn("contact with him after 5.0 s", report["attempts"][0]["detail"])
 
+    def test_of_two_holds_of_an_attempt_the_first_one_s_time_counts(self):
+        """Break O6. The contact comes at second 5."""
+        def hold(held_s):
+            at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((lines_of.DIED + 2 * HOUR) / 1000 + held_s))
+            return dict(hold=held_s, instance="x", reason="wow", at=at, tries=[
+                dict(plan="tp-2", set="R1", seed=1, state="launched")])
+        for one, two, verdicts in ((4, 9, ["no data", "pass"]), (9, 4, ["no data", "pass"]), (6, 9, ["fail"])):
+            with self.subTest(one=one, two=two):
+                self.setUp()
+                self.realm.plays = {"R1": ["fail"]}
+
+                def poll():
+                    self.realm.tick()
+                    [out] = (self.root / "data/runs").iterdir()
+                    if self.realm.plans.get("tp-2", {}).get("over"):
+                        (out / "guard-void.json").write_text(json.dumps(dict(format=1, unreadable=[], void=[
+                            hold(one), hold(two)])), encoding="utf-8")
+                self.clock.on_sleep = poll
+                report = self.scenarios(only=("R1",))
+                self.assertEqual([v for _, v in self.cases(report)], verdicts, report["attempts"])
+
     def test_a_hold_named_later_takes_a_pass_back(self):
         def poll():
             self.realm.tick()
@@ -1101,6 +1122,57 @@ class CutOffTest(SessionTest):
         self.assertIn("R1: a person looks at it first", report.get("error", "no error"))
         self.assertIn("contact with him after 5.0 s", report["attempts"][0]["detail"])
 
+    def stops_in_the_wait_for_its_end(self, how):
+        """A session that is over while R1's END line is awaited; its report."""
+        if how == "no END":
+            self.realm.plays = {"R1": ["noend"]}
+            return self.scenarios(only=("R1",))
+        self.realm.plays, drain, plans = {"R1": ["fail"]}, sets._drain, []
+
+        def interrupted(*args):
+            plans.append(args)
+            if len(plans) > 1:  # the read-back's was the first
+                raise KeyboardInterrupt
+            return drain(*args)
+        with patch.object(sets, "_drain", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            self.scenarios(only=("R1",))
+        [report] = (self.root / "data/runs").glob("*/patrolrez-report.json")
+        return json.loads(report.read_text(encoding="utf-8"))
+
+    def test_a_run_that_is_no_measurement_stays_one_whatever_ends_the_wait_for_its_end(self):
+        """Review round 3, I-3. Its logs show a contact at second 5."""
+        def gear():
+            return self.dressed(lambda *_: dict(average=196.0, lowest=193.0, looted=0, above=0, members=[]))
+
+        def limit():
+            def poll():
+                self.realm.tick()
+                self.realm.said = 60 if len(self.realm.plans) > 1 else None
+            self.clock.on_sleep = poll
+            return contextlib.nullcontext()
+        for how in ("no END", "Ctrl+C"):
+            for name, spoil, why in (("gear", gear, "196"), ("limit", limit, "60")):
+                with self.subTest(how, name=name):
+                    self.setUp()
+                    with spoil():
+                        report = self.stops_in_the_wait_for_its_end(how)
+                    self.assertEqual(self.cases(report), [("R1", "no data")])
+                    self.assertIn(why, report["attempts"][0]["detail"])
+                    self.clock.on_sleep, self.realm.said = self.realm.tick, None
+                    with self.assertRaisesRegex(LayoutError, f"R1: a person looks at it first.*{why}.*--go-on"):
+                        self.scenarios(only=("R1",))
+                    self.assertEqual(self.cases(self.scenarios(only=("R1",), go_on="read")), [("R1", "pass")])
+
+    def test_a_run_whose_setup_failed_is_none_either(self):
+        """A plain fault: the case runs again, and nobody is asked."""
+        fault = patch.object(sets, "setup_fault", side_effect=lambda record: (
+            "the run's setup failed" if record["planId"] == "tp-2" else None))
+        with fault:
+            report = self.stops_in_the_wait_for_its_end("no END")
+            self.assertEqual(self.cases(report), [("R1", "no data")])
+            self.assertIn("the run's setup failed", report["attempts"][0]["detail"])
+            self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
+
     def test_logs_that_are_missing_go_to_a_person_who_is_told_which(self):
         for name in ("Server.log", "DungeonClear.log"):
             for how, spoil in (("gone", Path.unlink), ("empty", lambda path: path.write_text("", encoding="utf-8"))):
@@ -1308,6 +1380,7 @@ class EarlierTest(SessionTest):
                 ("ask", ("runs", 2, "result", "ask"), (None, KeyError)),
                 ("crashed", ("runs", 2, "result", "crashed"), (None, "no", KeyError)),
                 ("detail", ("runs", 2, "result", "detail"), (None, "", KeyError)),
+                ("fault", ("runs", 2, "fault"), (None, "blue", [], ["blue"], ["", True], ["blue", 1], [None, True])),
                 ("world_ended", ("world_ended",), (None, "x", [None], [{}], [dict(
                     when="at R1", at="now", log="x", plan=None, session="s1", reason=None)]))):
             for value in values:
