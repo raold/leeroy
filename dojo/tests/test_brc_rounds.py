@@ -555,6 +555,7 @@ class SessionTest(Base):
         for ruling in ("none", "lost"):
             ruled = self.rules(report, "corla", (1,), ruling)
             self.assertEqual((ruled["may_start"], ruled["because"]), ("no", [crash]))
+            self.assertNotIn("outside a try", brc_rounds.text(ruled).splitlines()[0])
 
     def test_a_hang_under_a_try_goes_to_the_pm_too(self):
         self.realm.plays[("brc-corla", 1)] = "wipe"
