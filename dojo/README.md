@@ -3435,6 +3435,19 @@ in the file is checked on each load whether a layout names it or not.
 test, the first phase of the Blackrock Caverns gate. The armed worker still
 refuses a scenario at any cap but 80. A layout that switches overlays needs
 `provision --configs-only` before its next start.
+`like-live` and `dungeon-gate-lab` belong to the readings between a dungeon's
+sets and its release, never to a judged run: `realm sets` refuses both.
+`like-live` is `dungeon-gate` with mod-leeroy on for the synthetic guild and a
+named list of keys (`conf.LIVE_KEYS`) that no one types in: each entry says
+`"from": "live"`, `provision` reads the value from the live install's own config
+file at that moment, and the preflight reads it there again, so a realm fails
+once live has changed until it is provisioned again. A key that stands in live's
+file not at all or twice is refused. No other overlay may read live or set
+`MapUpdate.Threads`, and never an identity, a port or a secret comes from there.
+`dungeon-gate-lab` is `dungeon-gate` with the gear quality the plans ask for by
+name, for dungeon-clear's lab, which can't name one. The lab's scenarios are in
+`dojo/lab`; a world finds them by `DC_LAB_DIR`, never in the module's checkout,
+since a file added there makes it dirty and no run starts on a dirty checkout.
 `brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
 in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
 overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but

@@ -125,8 +125,9 @@ class LikeLiveRulesTest(unittest.TestCase):
         files = rules_data()["overlays"]
         lab, gate = files[LAB]["files"], files[GATE]["files"]
         self.assertEqual(lab[BOTS].pop(QUALITY)["value"], "4")
-        value = lambda files: {n: {k: e["value"] for k, e in entries.items()} for n, entries in files.items()}  # noqa: E731
-        self.assertEqual(value(lab), value(gate))
+        lab, gate = ({name: {key: entry["value"] for key, entry in entries.items()} for name, entries in files.items()}
+                     for files in (lab, gate))
+        self.assertEqual(lab, gate)
         self.assertEqual(conf.load_rules(RULES, LAB)[BOTS].training[QUALITY], "4")
 
     def test_without_a_live_install_to_read_it_is_refused(self):
@@ -159,6 +160,9 @@ class LikeLiveProvisionTest(unittest.TestCase):
     def setUp(self):
         self.s = Synthetic()
         self.addCleanup(self.s.close)
+        for name in (WORLD, BOTS):
+            with (self.s.live_configs / name).open("a", encoding="utf-8") as file:
+                file.writelines(f'{key} = "{value}"\n' for key, value in LIVE_VALUES[name].items())
         self.live(CLEAR, f"{MANA} = 0\n{HEALTH} = 0\n{SMART} = 1\n")
         self.live(LEEROY, "Leeroy.Enable = 1\nLeeroy.HumanGuid = 2002\nLeeroy.GuildId = 9\nLeeroy.Bridge.Port = 7878\n")
 
@@ -175,6 +179,7 @@ class LikeLiveProvisionTest(unittest.TestCase):
                             json.dumps({"raid_acceptance": True, "offline_acceptance": True}))):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+        (lay.configs / name).parent.mkdir(parents=True, exist_ok=True)
         with mock.patch.object(mysql, "read_client_cnf", return_value={"password": "fixture-only"}), \
                 mock.patch.object(mysql, "Client", return_value=FakeDojoDb()), \
                 mock.patch.object(mysql, "verify_identity", return_value=None), \

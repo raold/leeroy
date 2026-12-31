@@ -262,7 +262,7 @@ class RulesTest(unittest.TestCase):
                   ("modules/playerbots.conf", "Playerbots.CommandServerPort", "8888"))
         overlays = json.loads(RULES.read_text(encoding="utf-8"))["overlays"]
         for overlay in (None, *overlays):
-            rules = conf.load_rules(RULES, overlay)
+            rules = conf.load_rules(RULES, overlay, lambda name, key: "4")
             for name, key, other in pinned:
                 with self.subTest(overlay=overlay, key=key):
                     dist = f"{key} = {other}\n"
@@ -275,7 +275,7 @@ class RulesTest(unittest.TestCase):
         what else ran at that moment (PM ruling 2026-12-24). Server.log itself, which the judges read, gets no prefix."""
         for overlay in (None, *json.loads(RULES.read_text(encoding="utf-8"))["overlays"]):
             with self.subTest(overlay=overlay):
-                world = conf.load_rules(RULES, overlay)["worldserver.conf"].training
+                world = conf.load_rules(RULES, overlay, lambda name, key: "4")["worldserver.conf"].training
                 self.assertEqual(world.get("RecordUpdateTimeDiffInterval"), "1")
                 kind, level, flags, name, mode = world["Appender.Ticks"].split(",")
                 # AppenderFile: type 2; flag 1 is the time before each line; "a" keeps the earlier seeds over a restart.
