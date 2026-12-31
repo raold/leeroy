@@ -54,8 +54,8 @@ of the same build, if that run is sound (the first one a judgment finds is kept;
 clear only, at the cap the run began under (a table without S5 reads its xp in set A's own lines). A table with
 `s5_runs` gives its judge S5's runs whole, and the ids of its loot last: each had its row in the dojo world's
 item_template before the first boot, or nothing started. Every run has its part of DungeonClear.log (`dc_spans`), or the
-reason why not. A table whose counts for G1 are bound to the files they were taken from (`counted`) neither runs nor is
-judged on other files (PM, 2026-12-31). state.json keeps the
+reason why not, and of Playerbots.log (`bot_lines`), or none. A table whose counts for G1 are bound to the files they
+were taken from (`counted`) neither runs nor is judged on other files (PM, 2026-12-31). state.json keeps the
 run's records (written whole or not at all); report.json keeps ids and counts, each fault and failed setup with its
 cause (`failed_setups`: the stage and the reason in dungeon-clear's words), and every other attempt of the build
 (`attempts`), so that a stimulus or a set repeated until it passed is seen. No report is overwritten: the one before it
@@ -87,7 +87,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import (basis, brc, gates, gear, ids, mysql, offline, presence, provision, rest, runs, stonecore, tjs, tott,
-               trace, world)
+               trace, vortex_pinnacle, world)
 from .found_run import SWITCH_ON
 from .layout import LayoutError, read_conf
 from .ra import RaError
@@ -126,6 +126,7 @@ LEDGERS = ("DC_TESTRUNS_FILE", "DC_TESTPLANS_FILE")  # dungeon-clear's overrides
 CLASSES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 ALLIANCE = (1, 3, 4, 7, 11)  # playerbots' PrepareAddclassCache
 POOL_NEED = 2
+BOTS_LOG = "Playerbots.log"  # begun anew by each world
 POOL_TRIES = 10  # a fresh realm's first boot may still be writing the pool: counted again POOL_RETRY_S apart
 POOL_RETRY_S = 30
 RUN_END = ("stopped", "preflight", "sessions")  # what a report says of a run's end that its state.json does not
@@ -320,7 +321,32 @@ STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
                  world_rows=(("map_dbc", (("ID", 725),)),
                              ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
                              own_on_each(78859)))
-TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE}
+
+
+def _vp_judge(set_84, set_82, clear_83, stimuli, boots, load_ids, items) -> list:
+    """vortex_pinnacle.judge at G1's pinned counts."""
+    return vortex_pinnacle.judge(set_84, set_82, clear_83, stimuli, boots, load_ids, vortex_pinnacle.LOAD_COUNTS, items)
+
+
+# Its seeds were registered on 2026-12-24 and none has been played: say so here once a run has begun. Its judge calls
+# S5, the clear at 83, S6. C2 and C3 read the sets, too, so they aren't runless. When its rows are staged (slot g), they
+# get a row of their own in world_rows if one of their spells has the mark of own_on_each.
+VORTEX_PINNACLE = Sets(key="vp", label="Vortex Pinnacle", overlay="dungeon-gate",
+                       specs=(SetSpec("A", 84, 245, 1, 10), SetSpec("B", 82, 232, 11, 5),
+                              SetSpec("S5", 83, 245, 16, 1)),
+                       tags=(vortex_pinnacle.OPEN_TAG, vortex_pinnacle.MECH_TAG),
+                       slugs=("vortex-pinnacle", "vortex-pinnacle-creatures"),
+                       stim_kind="dojo-vp-stim", xp_lines=None, judge=_vp_judge, cleared=vortex_pinnacle.cleared,
+                       stim_gates=vortex_pinnacle.stimulus_gates, hits=vortex_pinnacle.COUNTED_HITS,
+                       clears=(vortex_pinnacle.CLEARS_84, vortex_pinnacle.CLEARS_82),
+                       runless=("G1", *(gate for gate in vortex_pinnacle.STIM_GATES if gate not in ("C2", "C3"))),
+                       token="vortex-pinnacle", s5_runs=True,
+                       item_ids=tuple(item for loot in vortex_pinnacle.LOOT.values() for item in loot),
+                       counted=vortex_pinnacle.LOAD_FILES,
+                       world_rows=(("map_dbc", (("ID", vortex_pinnacle.MAP),)),
+                                   ("instance_template", (("map", vortex_pinnacle.MAP),
+                                                          ("script", "instance_vortex_pinnacle")))))
+TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE, "vp": VORTEX_PINNACLE}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
 PULLTRACE = "dungeon-gate-pulltrace"
@@ -688,6 +714,21 @@ def dc_spans(path: Path, plans) -> dict[str, tuple[tuple[str, ...] | None, str |
         elif ended in began and found[ended][0] is None:
             found[ended] = tuple(lines[began[ended]:at + 1]), None
     return found
+
+
+def _bots_size(layout) -> int:
+    path = Path(layout.logs) / BOTS_LOG
+    return path.stat().st_size if path.is_file() else 0
+
+
+def bot_lines(path: Path, part) -> tuple[str, ...] | None:
+    """A run's part of a Playerbots.log, from its size before the run's plan was sent to its size after the run: the log
+    has no times and names no plan. None when the part isn't known or the log doesn't hold all of it."""
+    if part is None or not path.is_file() or path.stat().st_size < part[1]:
+        return None
+    with path.open("rb") as log:
+        log.seek(part[0])
+        return tuple(log.read(part[1] - part[0]).decode("utf-8", errors="replace").splitlines())
 
 
 def _dc_log(layout) -> tuple[Path, ...]:
@@ -1405,7 +1446,7 @@ def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = 
     """Each run of the state, the void ones too, with its record and its own lines. A void run's record takes its span
     of the log, so that no other run is given it; so does the record of a run that crashed all the same (`unsaved`), and
     the judges get that run as any crashed one, without either. A run the harness killed a member in is neither manual
-    nor crashed: the judges call both a run that did not clear. Nor do they get its part of DungeonClear.log."""
+    nor crashed: the judges call both a run that did not clear. Nor do they get its part of the other two logs."""
     found = []
     for session in state["sessions"]:
         name = session["name"]
@@ -1420,6 +1461,7 @@ def _paired(out: Path, state: dict, table: Sets, live: dict[str, Path] | None = 
         for r, run in taken:
             struck = run.record is None and not run.crashed
             run.dc_lines, run.no_dc_lines = (None, run.no_lines) if struck else parts[r["plan"]]
+            run.bot_lines = None if struck else bot_lines(log.with_name(BOTS_LOG), r.get("bots"))
             run.manual = r["manual"] and (run.record is not None or run.crashed)
         found += taken
     return found
@@ -2123,6 +2165,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
                 report["paused"] = stopped
                 break
             entry: dict = {}
+            bots_from = _bots_size(layout)
 
             def started(its_plan, spec=spec, seed=seed):
                 nonlocal plan
@@ -2180,7 +2223,7 @@ def run(layout, table: Sets, only=None, resume=None, seeds=None, mode=None, reas
             faults_in_row = 0
             sessions.last_plan = result["plan"]
             gone = result.pop("world_gone")
-            entry.update(result)
+            entry.update(result, bots=[bots_from, _bots_size(layout)])
             entry.pop("pending")
             _save(out, state)
             if gone:

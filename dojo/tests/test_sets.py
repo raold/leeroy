@@ -1168,7 +1168,8 @@ class SetsTest(unittest.TestCase):
     def test_a_set_s_run_keeps_the_fields_it_had(self):
         report = self.run_sets()
         [first, *_] = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))["runs"]
-        self.assertEqual(set(first), {"set", "seed", "session", "plan", "run", "record", "gear", "manual", "crashed"})
+        self.assertEqual(set(first), {"set", "seed", "session", "plan", "run", "record", "gear", "manual", "crashed",
+                                      "bots"})
 
     def test_the_caller_knows_the_hook_s_reason_before_the_stop(self):
         self.dc.hang, told = {1}, []

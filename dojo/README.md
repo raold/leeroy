@@ -2829,6 +2829,15 @@ ids lack `instance_temple_of_the_jade_serpent`), and its clear is `tjs.cleared`.
   script). Both are fingerprinted with the slugs, so re-staging either (a spell `--revise-scale`, say) refuses
   `--resume` and `--judge`.
 
+The Vortex Pinnacle's table (`sets.VORTEX_PINNACLE`, `--dungeon vp`) has the Stonecore's shape, described below: A (10
+runs at level 84, ilvl 245, seeds 1-10), B (5 at level 82, ilvl 232, seeds 11-15) and S5, the clear at level 83 (ilvl
+245, seed 16) that its judge calls S6. dungeon-clear calls the dungeon `vortex-pinnacle`. Its rows aren't staged yet, so
+`vortex_pinnacle.LOAD_COUNTS` and `LOAD_FILES` are empty, and nothing starts until they hold the counts and hashes. Its
+watch line also counts what the bots logged (`vp_radius_fallback`, `vp_hazard_step reason=least_bad`): each run of every
+table gets its part of `Playerbots.log`, cut by the log's size before its plan was sent and after the run (`bots` in
+state.json), since the log has no times and names no plan. A run from before that, or one whose log is gone or shorter,
+has none, and the watch line says so.
+
 The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A (10 runs at level 84, ilvl 245, seeds
 1-10), B (5 at level 82, ilvl 232, seeds 11-15) and S5 (one at level 83, ilvl 245, seed 16). Its spans run from
 `dojo_sc_open` to `dojo_sc_mech`, its slugs are `stonecore` and `stonecore-creatures`, its stimuli come from a
