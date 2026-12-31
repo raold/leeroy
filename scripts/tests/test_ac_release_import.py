@@ -14,26 +14,40 @@ import unittest
 import test_ac_release
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-SCRIPT = SCRIPTS / "ac-release-import.py"
 MODULES = {"mod-playerbots": "PLAYERBOTS", "mod-dungeon-clear": "DUNGEON_CLEAR",
            "mod-individual-progression": "INDIVIDUAL_PROGRESSION"}
 FOLDERS = ("modules/mod-leeroy", *(f"patches/{name}" for name in MODULES))
 
 
-def load():
-    """The script as a module, or None while there is none: each test then fails by itself."""
-    if not SCRIPT.is_file():
+def load(name):
+    """A script as a module, or None while there is none: each test then fails by itself."""
+    path = SCRIPTS / f"{name}.py"
+    if not path.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("ac_release_import", SCRIPT)
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-class ImportTest(test_ac_release.Installation):
+def dist(*lines):
+    return "\n".join(("# What each key does.", "[worldserver]", *lines)) + "\n"
+
+
+class Judged(test_ac_release.Installation):
     """Live has each module's first patch. Main went on: a native merge, one that also brings the dojo, which is the
-    judged build, and a native one that no set has judged."""
+    judged build, and a native one that no set has judged. The second patches and mod-leeroy bring new keys."""
+
+    CONF = {"mod-playerbots": "playerbots", "mod-dungeon-clear": "mod_dungeon_clear",
+            "mod-individual-progression": "individualProgression"}
+    KEYS = {"mod-playerbots": ["Playerbots.Old = 1", "Playerbots.New = 1", "Playerbots.Later = 1"],
+            "mod-dungeon-clear": ["DungeonClear.SmartRest = 0\nDungeonClear.RestManaPct = 0\n"
+                                  "DungeonClear.RestHealthPct = 55", 'DungeonClear.Way = "a b"',
+                                  "DungeonClear.Later = 1"],
+            "mod-individual-progression": ["IndividualProgression.Old = 1"]}
+    RULES = json.dumps({"overlays": {"dungeon-gate": {"files": {"modules/mod_dungeon_clear.conf": {
+        "DungeonClear.RestManaPct": {"value": "65", "why": "judged so"}}}}}})
 
     @classmethod
     def setUpClass(cls):
@@ -46,7 +60,7 @@ class ImportTest(test_ac_release.Installation):
 
     def setUp(self):
         super().setUp()
-        self.script, self.out = load(), self.root.parent / "release"
+        self.script, self.out = load("ac-release-import"), self.root.parent / "release"
         self.core = self.root / "azerothcore-wotlk"
         self.repos = {name: self.core / "modules" / name for name in MODULES}
         self.scratch = self.root.parent / "scratch"
@@ -61,7 +75,9 @@ class ImportTest(test_ac_release.Installation):
         for name in MODULES:
             repo, head = self.module(name)
             self.git_at(repo, "update-ref", "refs/remotes/origin/master", head)
-            self.series_of[name] = self.series(repo, [{"payload.txt": f"{word}\n"} for word in ("one", "two", "three")])
+            self.series_of[name] = self.series(repo, [
+                {"payload.txt": f"{word}\n", f"conf/{self.CONF[name]}.conf.dist": dist(*self.KEYS[name][:number])}
+                for number, word in enumerate(("one", "two", "three"), 1)])
             self.install(repo, name, 1)
             self.repos[name] = repo
         self.git_at(self.core, "init", "-q", "-b", "Playerbot")
@@ -70,6 +86,7 @@ class ImportTest(test_ac_release.Installation):
         self.pins = {name: self.git_at(repo, "rev-parse", "origin/master") for name, repo in self.repos.items()}
         first = {**self.patches(1), "modules/mod-leeroy/src/kept.cpp": "kept\n",
                  "modules/mod-leeroy/src/gone.cpp": "gone\n", "modules/mod-leeroy/src/changed.cpp": "old\n",
+                 "modules/mod-leeroy/conf/mod_leeroy.conf.dist": dist("Leeroy.Old = 1"),
                  "README.md": "live's own\n"}
         for name, text in first.items():
             self.write(self.root / name, text)
@@ -79,8 +96,11 @@ class ImportTest(test_ac_release.Installation):
         self.publish({**first, "README.md": "main's\n", ".github/workflows/verify.yml": self.verify()},
                      message="What main had")
         self.native = self.publish({**self.patches(2), "modules/mod-leeroy/src/changed.cpp": "new\n",
+                                    "modules/mod-leeroy/conf/mod_leeroy.conf.dist": dist("Leeroy.Old = 1",
+                                                                                         "Leeroy.BridgeToken = t0p"),
                                     "modules/mod-leeroy/src/gone.cpp": None}, message="Native")
         self.build = self.publish({"modules/mod-leeroy/src/added.cpp": "added\n",
+                                   "scripts/dojo/training-rules.json": self.RULES,
                                    "dojo/judge.py": "judge\n"}, message="Native, with the dojo")
         self.later = self.publish({**self.patches(3), "modules/mod-leeroy/src/later.cpp": "later\n"},
                                   message="Not judged")
@@ -111,10 +131,11 @@ class ImportTest(test_ac_release.Installation):
 
     def rehearsed(self):
         """The notes of a rehearsal, for the tests of what comes after it: it takes seconds, and they are the same."""
-        if not (kept := getattr(type(self), "kept", None)):
+        if not getattr(type(self), "kept", None):
             self.rehearse()
-            type(self).kept = kept = (self.out / "import.json").read_text(encoding="utf-8")
-        self.write(self.out / "import.json", kept)
+            type(self).kept = {path.name: path.read_text(encoding="utf-8") for path in self.out.iterdir()}
+        for name, text in self.kept.items():
+            self.write(self.out / name, text)
 
     def refused(self, words, said):
         self.assertRegex(said, f"REFUSED: .*{words}")
@@ -123,8 +144,11 @@ class ImportTest(test_ac_release.Installation):
         return json.loads((self.out / "import.json").read_text(encoding="utf-8"))
 
     def differ(self, one, other, *paths):
+        """The files in which two commits differ."""
         return self.git("diff", "--name-only", one, other, "--", *paths).split()
 
+
+class ImportTest(Judged):
     # The rehearsal
 
     def test_a_rehearsal_names_what_comes_and_changes_nothing(self):
@@ -136,7 +160,7 @@ class ImportTest(test_ac_release.Installation):
         record = self.record()
         self.assertEqual((record["live"], record["build"], record["merge"]), (self.live, self.build, self.native))
         self.assertEqual(record["patches"], {name: ["0002-step.patch"] for name in MODULES})
-        for name in ("0002-step.patch", "modules/mod-leeroy: 1 added, 1 changed, 1 deleted"):
+        for name in ("0002-step.patch", "modules/mod-leeroy: 1 added, 2 changed, 1 deleted"):
             self.assertIn(name, said)
         self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["import.json", "modules.json"])
         self.assertEqual(list(self.scratch.iterdir()), [])
