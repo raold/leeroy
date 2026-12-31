@@ -51,6 +51,25 @@ std::string EncounterLine(std::string_view boss, std::string_view event, std::ui
     return line;
 }
 
+std::string EngagedLine(std::string_view boss, bool player, bool playersOwn, std::uint32_t entry)
+{
+    std::string line = "tjs_engaged boss=";
+    line += boss;
+    line += player ? " by=player" : playersOwn ? " by=pet" : " by=creature";
+    line += " entry=" + std::to_string(entry);
+    return line;
+}
+
+bool WarriorLeaves(bool alive, bool leaving)
+{
+    return alive && !leaving;
+}
+
+bool BurstAgain(bool alive, bool engaged, bool beaten, bool washing)
+{
+    return alive && engaged && !beaten && !washing;
+}
+
 bool LiuDue(std::uint32_t courtyardKills)
 {
     return courtyardKills >= LiuAfterKills;
@@ -141,6 +160,57 @@ std::uint64_t Killer(std::uint64_t lootRecipient, std::vector<std::uint64_t> con
 std::uint32_t FigmentCount(std::vector<bool> const& membersAlive)
 {
     return static_cast<std::uint32_t>(std::count(membersAlive.begin(), membersAlive.end(), true));
+}
+
+void BoundsWave::Begin(std::uint32_t figmentsMade)
+{
+    ++current;
+    made = figmentsMade;
+    dead = 0;
+    open = true;
+    up = false;
+}
+
+bool BoundsWave::AuraUp()
+{
+    up = open;
+    return EndsNow();
+}
+
+bool BoundsWave::FigmentDied(std::uint32_t generation)
+{
+    if (!open || generation != current)
+        return false;
+
+    ++dead;
+    return EndsNow();
+}
+
+bool BoundsWave::AuraGone()
+{
+    bool const wasUp = up;
+    Clear();
+    return wasUp;
+}
+
+void BoundsWave::Clear()
+{
+    open = false;
+    up = false;
+}
+
+bool BoundsWave::EndsNow()
+{
+    if (!up || !made || dead < made)
+        return false;
+
+    Clear();
+    return true;
+}
+
+std::uint32_t BoundsWave::Generation() const
+{
+    return current;
 }
 
 bool OutOfPool(float z)

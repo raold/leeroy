@@ -15,15 +15,15 @@ from leeroy_dojo.realm import fggame, mysql, world
 
 
 class FakeRun:
-    def __init__(self, returncode=0, stdout="", raises=None):
-        self.returncode, self.stdout, self.raises = returncode, stdout, raises
+    def __init__(self, returncode=0, stdout="", raises=None, stderr=""):
+        self.returncode, self.stdout, self.raises, self.stderr = returncode, stdout, raises, stderr
         self.calls = []
 
     def __call__(self, argv, **kw):
         self.calls.append((list(argv), kw))
         if self.raises is not None:
             raise self.raises
-        return SimpleNamespace(returncode=self.returncode, stdout=self.stdout, stderr="")
+        return SimpleNamespace(returncode=self.returncode, stdout=self.stdout, stderr=self.stderr)
 
 
 class GuardTest(unittest.TestCase):
@@ -73,6 +73,29 @@ class GuardTest(unittest.TestCase):
             with self.subTest(stdout=stdout, code=code):
                 self.assertIn("fg_game", fggame.now(self.script, run=FakeRun(returncode=code, stdout=stdout)))
 
+    def test_only_a_process_the_check_names_is_a_game(self):
+        """Second look at the unread lines, I2 and m8: the check answers "1" too when it can't read the process list,
+        and only its stderr tells the two apart. The sets let a stimulus go that a game stopped, so anything else, a
+        change in the check's wording too, stops the run as an answer it did not give."""
+        game = "12:00:00 busy: game 007FirstLight 8.1 GB\n"
+        for said in (game, "12:00:00 busy: library foo 2.4 GB; unknown bar 4.5 GB\n",
+                     "12:00:00 busy: unknown foo 4.5 GB (path hidden)\n"):
+            with self.subTest(said=said):
+                self.assertEqual(fggame.now(self.script, run=FakeRun(stdout="1\n", stderr=said)), fggame.BUSY)
+        silent = [dict(stdout="1\n", stderr=said) for said in (
+            "12:00:00 busy: process list failed\n", "12:00:00 busy: process list failed (unknown error)\n",
+            "12:00:00 busy: \n", "12:00:00 free\n", "", None)]
+        silent += [dict(returncode=1, stdout="1\n", stderr=game), dict(returncode=1, stdout="0\n", stderr=game),
+                   dict(stdout="", stderr=game), dict(stdout="busy\n", stderr=game), dict(raises=OSError("no python")),
+                   dict(raises=subprocess.TimeoutExpired("x", 1))]
+        for how in silent:
+            with self.subTest(how=how):
+                why = fggame.now(self.script, run=FakeRun(**how))
+                self.assertRegex(why or "", "^fg_game: ")
+                self.assertNotEqual(why, fggame.BUSY)
+        for script in (None, Path(self.temp.name) / "missing.py"):
+            self.assertNotIn(fggame.now(script, run=FakeRun(stdout="1\n", stderr=game)), (None, fggame.BUSY))
+
 
 class WorldStartHoldTest(unittest.TestCase):
     """The PM's ruling (2026-12-23, Q4): every world boot holds on the check in world.start, after preflight and
@@ -83,7 +106,11 @@ class WorldStartHoldTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        self.lay = SimpleNamespace(logs=root, runtime=root, ports={"ra": 1})
+        # The trace refusal runs before the hold and fails closed: the realm's configs exist, untraced.
+        (root / "configs/modules").mkdir(parents=True)
+        (root / "configs/worldserver.conf").write_text("", encoding="utf-8")
+        (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
+        self.lay = SimpleNamespace(logs=root, runtime=root, ports={"ra": 1}, configs=root / "configs")
         self.order = []
         patches = [
             mock.patch.object(world, "preflight", side_effect=lambda _: self.order.append("preflight")),

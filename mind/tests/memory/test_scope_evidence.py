@@ -2,7 +2,9 @@
 
 Every text here is invented filler. The break cases are those of the 2026-11-17 review of the
 lesson walk: a stored-open memory that reaches scoped evidence only through other memories."""
+import itertools
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -646,37 +648,78 @@ def test_what_rests_on_a_memory_is_read_through_the_index(cast):
     assert "kind=? AND dst=?" in plan and "SCAN c" not in plan
 
 
-def test_a_hub_with_2500_dependants_costs_a_write_milliseconds(cast):
+@pytest.mark.parametrize("wall", ["real", "loaded"])
+def test_a_hub_with_2500_dependants_costs_a_write_few_steps_and_calls(cast, monkeypatch, wall):
     """An insert on it, a raise of it and an ask for secrecy under it, each inside the mind's own
-    transaction (review-372 P1: 6.5 s, 42 s and 17 s on the live copy with the planner's order)."""
+    transaction (review-372 P1: 6.5 s, 42 s and 17 s on the live copy with the planner's order).
+    Counted, not timed: SQLite's virtual-machine steps on the mind's connection and the Python and
+    C calls around them, both deterministic, where wall time is what a loaded runner stretches
+    (#744). "loaded" is a runner whose wall clock shows each write taking 0.67 s, as CI's did on
+    #735, and guards that the clock no longer matters.
+
+    Measured on Python 3.14.10 (sys.version_info) and SQLite 3.50.4 (sqlite3.sqlite_version), whose
+    interpreter and planner the counts follow:
+    - steps: the insert 700 and the plain line 100, against 2500 (fewer than the dependants); the
+      raise 215,200 and the ask 407,800, about 90 and 160 a dependant, against 1000 a dependant.
+      Review-372's order (the cite index outside, a pass over its 52,501 rows for each dependant)
+      runs the raise 656,730,200, 262 times its bound;
+    - calls: the insert 378 to 432 (the first in a process fills caches), the raise 3 and the line
+      27, against 2500; the ask 49,296, about 20 a dependant, against 50 a dependant (2.5 times).
+    A failure after a Python or SQLite upgrade, or a refactor of these writes, is a question about
+    these bounds before it is about the code."""
     import time
+    if wall == "loaded":
+        monkeypatch.setattr(time, "perf_counter", itertools.count(0, 0.6715).__next__)
     whisper = line(cast, "whisper", HUMAN, 101)
     thread = cast.open_thread(f"whisper:{HUMAN}:101", 0)
     cast.set_thread([whisper], thread)
     hub, rest = checked_hub(cast, 2500, f"chat:{whisper}")
     assert stored(cast, rest[0]) == ("private", HUMAN)
+    n, step = len(rest), 100
 
-    def timed(step):
-        started = time.perf_counter()
-        step()
-        return time.perf_counter() - started
-    took = timed(lambda: cast.insert_memory(make_mem(owner=101, evidence=(ref(hub),))))
-    assert took < 0.25, took
-    took = timed(lambda: cast.conn.execute(
+    def work(write):
+        """What `write` costs, deterministically: the virtual-machine steps it runs on the mind's
+        connection (to within `step`), and the Python and C calls it makes outside them."""
+        count = {"steps": 0, "calls": 0}
+        def tick():
+            count["steps"] += step
+            return 0
+        def called(frame, event, arg):
+            if event == "c_call" or (event == "call" and frame.f_code is not tick.__code__):
+                count["calls"] += 1
+        profiler = sys.getprofile()
+        cast.conn.set_progress_handler(tick, step)
+        sys.setprofile(called)
+        try:
+            write()
+        finally:
+            sys.setprofile(profiler)
+            cast.conn.set_progress_handler(None, step)
+        return count["steps"], count["calls"]
+    # A write that walks nothing under the hub costs fewer steps and calls than the hub has
+    # dependants; one that unchecks each of them, a bounded number a dependant (the docstring has
+    # the counts). The steps judge the SQL and, through the rows written, the commit; the calls the
+    # Python around it.
+    steps, calls = work(lambda: cast.insert_memory(make_mem(owner=101, evidence=(ref(hub),))))
+    assert steps < n, steps
+    assert calls < n, calls
+    steps, calls = work(lambda: cast.conn.execute(
         "UPDATE memory SET scope_with = 0 WHERE id = ?", (hub,)))
-    assert took < 0.25, took
+    assert steps < n * 1000, steps
+    assert calls < n, calls
     assert scopes.pending_count(cast.conn) == 2501
     scopes.night(cast.conn, now=cast.clock.now())
     cast.conn.commit()
     ask = line(cast, "whisper", HUMAN, 101, ASK)
-    took = timed(lambda: cast.set_thread([ask], thread))
-    assert took < 0.25, took
+    steps, calls = work(lambda: cast.set_thread([ask], thread))
+    assert steps < n * 1000, steps
+    assert calls < n * 50, calls
     # the write settled its bounded share; the rest waits, unchecked, and reads strict
     assert stored(cast, hub) == ("secret", 0) and 0 < scopes.pending_count(cast.conn) <= 2500
     assert effective(cast, rest[-1]) == ("secret", 0)
-    took = timed(lambda: line(cast, "whisper", HUMAN, 101))
-    assert took < 0.25, took
-
+    steps, calls = work(lambda: line(cast, "whisper", HUMAN, 101))
+    assert steps < n, steps
+    assert calls < n, calls
 
 def test_a_budget_is_never_stored_as_a_scope(cast):
     """More unchecked memories under a new one than a read works through: the writer stores

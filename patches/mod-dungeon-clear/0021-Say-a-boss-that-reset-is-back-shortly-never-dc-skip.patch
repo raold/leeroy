@@ -1,0 +1,596 @@
+From 7122e51f96b20bf3ed6af4bedba93507db1b4bae Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:30:37 -0500
+Subject: [PATCH] Say a boss that reset is back shortly, never 'dc skip'
+
+---
+ .../DungeonClear/Action/DcActionShared.cpp    |   9 +
+ .../DungeonClear/Action/DcActionShared.h      |   6 +
+ .../DungeonClear/Action/DcAdvanceAction.cpp   |  12 +-
+ .../DungeonClear/Action/DcEngageActions.cpp   |   3 +-
+ .../Action/DungeonClearChatActions.cpp        |  17 +-
+ .../Dungeon/DungeonClear/Util/DcSeenBosses.h  |  54 +++++
+ .../Dungeon/DungeonClear/Util/DcTargeting.cpp |   3 +-
+ .../Value/DungeonClearStateValues.h           |  23 +-
+ .../Value/NextDungeonBossValue.cpp            |  10 +
+ src/TestRun/DcDiagSnapshot.cpp                |   8 +-
+ t/TestBossOrdering.cpp                        | 214 ++++++++++++++++++
+ 11 files changed, 333 insertions(+), 26 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp
+index 6b1d795..8736911 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp
+@@ -367,6 +367,15 @@ namespace DcActionShared
+         }
+     }
+ 
++    bool StallBossNotSpawned(PlayerbotAI* botAI, uint32 entry, std::string const& name)
++    {
++        DcSeenBosses::Map const& seen =
++            botAI->GetAiObjectContext()->GetValue<DcSeenBosses::Map&>(DcKey::SeenBosses)->Get();
++        bool const resetBack = DcSeenBosses::ResetBack(seen, entry, getMSTime());
++        StallDungeonClear(botAI, DcSeenBosses::NotSpawnedStall(name, resetBack));
++        return resetBack;
++    }
++
+ 
+     void StallDungeonClearForDoor(PlayerbotAI* botAI, std::string const& reason)
+     {
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.h b/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.h
+index ab9b76b..9987b72 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.h
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcActionShared.h
+@@ -163,6 +163,12 @@ namespace DcActionShared
+     // read, announced once per reason change.
+     void StallDungeonClear(PlayerbotAI* botAI, std::string const& reason);
+ 
++    // The stall for a boss that is not on the map. A boss seen alive in this
++    // instance within DcSeenBosses::kResetBackMs reset (despawned at evade): the
++    // stall says it is back shortly and never offers `dc skip`. Otherwise the
++    // skip advice. Returns whether it read as a reset.
++    bool StallBossNotSpawned(PlayerbotAI* botAI, uint32 entry, std::string const& name);
++
+     // StallDungeonClear for the door-blocked action: the reason is marked as the
+     // door's, so the blocking-door value clears it the moment it stops naming a
+     // door (see DcApproachState::doorOwnsStallReason).
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
+index e387fdb..2b0dc63 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp
+@@ -844,7 +844,9 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::TryBetweenPullsRest(A
+ }
+ 
+ // If this boss has no live spawn at all (and not even a corpse), stall so the
+-// player can `dc skip` instead of being forced to re-enable the mode. Bosses
++// player can `dc skip` instead of being forced to re-enable the mode — unless
++// it was seen alive within DcSeenBosses::kResetBackMs: it reset, and the stall
++// says it is back shortly and offers no skip (StallBossNotSpawned). Bosses
+ // that legitimately despawn after kill are handled by the
+ // InstanceScript::GetBossState probe in NextDungeonBossValue — they never reach
+ // here.
+@@ -878,12 +880,12 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::TryBossNotPresentStal
+         float const distToBoss = bot->GetDistance(next->x, next->y, next->z);
+         if (distToBoss <= DC_BOSS_GRID_LOADED_RANGE)
+         {
++            bool const resetBack = StallBossNotSpawned(botAI, next->entry, next->name);
+             LOG_INFO("playerbots.dungeonclear",
+                      "[DC:{}] {} not in creature store at {:.0f}yd (<={:.0f}, grid "
+-                     "loaded) -> stalling: genuinely not spawned",
+-                     bot->GetName(), next->name, distToBoss, DC_BOSS_GRID_LOADED_RANGE);
+-            StallDungeonClear(botAI,
+-                "Can't reach " + next->name + ": not spawned on this map. Use 'dc skip' to move to the next boss.");
++                     "loaded) -> stalling: {}",
++                     bot->GetName(), next->name, distToBoss, DC_BOSS_GRID_LOADED_RANGE,
++                     resetBack ? "seen alive, reset" : "genuinely not spawned");
+             return Step::ReturnFalse;
+         }
+         LOG_DEBUG("playerbots.dungeonclear",
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 55dd841..775cccc 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -1007,8 +1007,7 @@ bool DungeonClearEngageBossAction::Execute(Event event)
+         // non-null and we engage normally.
+         if (DcTargeting::HasPendingSummonEvent(bot, context, next->entry))
+             return false;
+-        StallDungeonClear(botAI,
+-            "Can't reach " + next->name + ": not spawned on this map. Use 'dc skip' to move to the next boss.");
++        StallBossNotSpawned(botAI, next->entry, next->name);
+         return false;
+     }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
+index b85f29d..e270b63 100755
+--- a/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp
+@@ -20,6 +20,7 @@
+ #include "ObjectGuid.h"
+ #include "Player.h"
+ #include "InstanceScript.h"
++#include "Timer.h"
+ #include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
+@@ -388,7 +389,9 @@ bool DcOnAction::Execute(Event event)
+     DcRun::Of(context).selectedBossEntry = 0u;
+     context->GetValue<std::unordered_set<uint32>&>(DcKey::Skipped)->Get().clear();
+     context->GetValue<std::unordered_set<uint32>&>(DcKey::ClearedAnchors)->Get().clear();
+-    context->GetValue<std::unordered_set<uint32>&>(DcKey::SeenBosses)->Get().clear();
++    // SeenBosses stays: a boss seen alive in this instance that despawned at
++    // evade (the wipe this `dc on` follows) must still read as a reset, back
++    // shortly. A new instance clears it (ResetCompletionLatchesForNewInstance).
+     context->GetValue<std::unordered_set<uint32>&>(DcKey::SeenDueEvents)->Get().clear();
+     context->GetValue<std::map<ObjectGuid, uint32>&>(DcKey::LootSkip)->Get().clear();
+     // Fresh approach FSM: clears every stuck/recovery counter, the pursuit/dead-
+@@ -660,7 +663,7 @@ bool DcBossesAction::Execute(Event event)
+ 
+     auto const& skipped = AI_VALUE(std::unordered_set<uint32>&, DcKey::Skipped);
+     auto const& cleared = AI_VALUE(std::unordered_set<uint32>&, DcKey::ClearedAnchors);
+-    auto& seen = AI_VALUE(std::unordered_set<uint32>&, DcKey::SeenBosses);
++    auto& seen = AI_VALUE(DcSeenBosses::Map&, DcKey::SeenBosses);
+ 
+     // The completed-encounter mask is the authoritative "the group killed it"
+     // signal: Map::UpdateEncounterState (driven from KillRewarder) flips bit
+@@ -844,12 +847,14 @@ bool DcBossesAction::Execute(Event event)
+         // disappearance reads as "missing" rather than an unreached boss whose
+         // grid simply hasn't loaded yet.
+         if (liveOnMap)
+-            seen.insert(info.entry);
++            DcSeenBosses::SawAlive(seen, info.entry, getMSTime());
+ 
+         // alive   — in zone and the group has not killed it
+         // dead    — the group has killed it (kill mask, or a corpse on the floor
+         //           for the brief window before the mask flips)
+-        // missing — was seen alive earlier, is now gone, and was not killed
++        // missing — was seen alive earlier, is now gone, and was not killed (its
++        //           grid loaded: a re-entered saved instance's unloaded grid
++        //           is unreached, not missing)
+         // skipped — user/AI chose to pass it by (only while it's still alive)
+         std::string statusStr;
+         if (killed || corpseOnMap)
+@@ -858,10 +863,10 @@ bool DcBossesAction::Execute(Event event)
+             statusStr = "skipped";
+         else if (liveOnMap)
+             statusStr = "alive";
+-        else if (seen.count(info.entry))
++        else if (DcSeenBosses::ReadsMissing(seen, info.entry, bot->GetMap()->IsGridLoaded(info.x, info.y)))
+             statusStr = "missing";
+         else
+-            statusStr = "alive";  // exists in the instance, grid not yet loaded
++            statusStr = "alive";  // exists in the instance, grid not (or no longer) loaded
+         if (statusStr == "dead" || statusStr == "skipped")
+             passedBossRows.insert(info.entry);
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h b/src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h
+new file mode 100644
+index 0000000..3417c49
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h
+@@ -0,0 +1,54 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCSEENBOSSES_H
++#define _PLAYERBOT_DCSEENBOSSES_H
++
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++
++// The bosses seen alive in this instance, each with the last time (getMSTime) it was seen so.
++//
++// A boss seen alive that is now gone from the map, its encounter not done, reset: a boss that wins despawns at
++// evade and stands at its post again after its respawn delay (20 s for the core's hard-reset bosses, 30 s for the
++// ported ones, Onyxia's 1 min, Zul'jin's 2 min the longest). For kResetBackMs after it was last seen alive, the
++// not-spawned stall says it is back shortly and never offers `dc skip`, which would pass over a live boss. Past
++// that bound (a kill that gave no credit, a corpse that decayed) the skip advice comes back.
++namespace DcSeenBosses
++{
++    // Above the longest despawn-at-evade respawn a boss has (Zul'jin's 2 min).
++    inline constexpr std::uint32_t kResetBackMs = 180 * 1000;
++
++    using Map = std::unordered_map<std::uint32_t, std::uint32_t>;  // boss entry -> last seen alive, getMSTime ms
++
++    // The last time, never the first: the bound runs from the fight, not from when its grid first loaded.
++    inline void SawAlive(Map& seen, std::uint32_t entry, std::uint32_t nowMs) { seen[entry] = nowMs; }
++
++    // Seen alive in this instance, last at most kResetBackMs ago. getMSTime wraps every ~49.7 days; the uint32
++    // difference wraps with it.
++    inline bool ResetBack(Map const& seen, std::uint32_t entry, std::uint32_t nowMs)
++    {
++        auto const it = seen.find(entry);
++        return it != seen.end() && static_cast<std::uint32_t>(nowMs - it->second) <= kResetBackMs;
++    }
++
++    inline std::string NotSpawnedStall(std::string const& name, bool resetBack)
++    {
++        if (resetBack)
++            return name + " reset; back shortly.";
++        return "Can't reach " + name + ": not spawned on this map. Use 'dc skip' to move to the next boss.";
++    }
++
++    // The panel's and the report's "missing": seen alive in this instance and gone, its grid loaded. A saved instance
++    // re-entered after its map unloaded keeps its id and so its seen bosses; one whose grid has not loaded again is
++    // unreached, not missing.
++    inline bool ReadsMissing(Map const& seen, std::uint32_t entry, bool gridLoaded)
++    {
++        return gridLoaded && seen.count(entry) != 0;
++    }
++}
++
++#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+index 8502e46..62b9ede 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp
+@@ -63,6 +63,7 @@
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
+ #include "Ai/Dungeon/DungeonClear/DcPullContext.h"
+@@ -1242,7 +1243,7 @@ bool DcTargeting::ResetCompletionLatchesForNewInstance(Player* bot, AiObjectCont
+ 
+     clearedSet.clear();
+     skippedSet.clear();
+-    context->GetValue<std::unordered_set<uint32>&>(DcKey::SeenBosses)->Get().clear();
++    context->GetValue<DcSeenBosses::Map&>(DcKey::SeenBosses)->Get().clear();
+     context->GetValue<std::unordered_set<uint32>&>(DcKey::SeenDueEvents)->Get().clear();
+     context->GetValue<uint32>(DcKey::StickyBoss)->Set(0u);
+     DcRun::Of(context).selectedBossEntry = 0u;
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearStateValues.h b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearStateValues.h
+index 8c50a77..5df5f54 100755
+--- a/src/Ai/Dungeon/DungeonClear/Value/DungeonClearStateValues.h
++++ b/src/Ai/Dungeon/DungeonClear/Value/DungeonClearStateValues.h
+@@ -20,6 +20,7 @@
+ #include "Ai/Dungeon/DungeonClear/DcRunState.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPartyWideChain.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
+@@ -102,26 +103,32 @@ private:
+     std::unordered_set<uint32> data;
+ };
+ 
+-// Boss entries that have been observed alive on the map at least once during
+-// the current run. This is what lets the status report tell a boss that "was
+-// alive and is now gone" (missing) apart from one we simply haven't reached
++// Boss entries observed alive on the map in this instance, each with the last
++// time (getMSTime) it was. This is what lets the status report tell a boss that
++// "was alive and is now gone" (missing) apart from one we simply haven't reached
+ // yet — a boss in a far grid that has never loaded looks identical to a
+ // vanished one (neither is in the creature store), so without a memory of what
+ // we've actually seen alive, every unreached boss would falsely read as
+-// missing. Populated by DcBossesAction whenever a boss is found alive; cleared
+-// on `dc on` alongside the skipped set so a fresh run starts with a clean slate.
+-class DungeonClearSeenBossesValue : public ManualSetValue<std::unordered_set<uint32>&>
++// missing. It is also what lets the not-spawned stall say a boss that reset is
++// back shortly instead of offering `dc skip` (DcSeenBosses.h). Populated by
++// NextDungeonBossValue's liveness pass and by DcBossesAction whenever a boss is
++// found alive. Kept across `dc on`, so a boss that despawned at evade after a
++// wipe still reads as seen when the run is turned back on; cleared on a new
++// instance (DcTargeting::ResetCompletionLatchesForNewInstance). A saved
++// instance re-entered after its map unloaded keeps its id and so this memory,
++// so "missing" also needs the boss's grid loaded (DcSeenBosses::ReadsMissing).
++class DungeonClearSeenBossesValue : public ManualSetValue<DcSeenBosses::Map&>
+ {
+ public:
+     DungeonClearSeenBossesValue(PlayerbotAI* botAI)
+-        : ManualSetValue<std::unordered_set<uint32>&>(botAI, data, DcKey::SeenBosses)
++        : ManualSetValue<DcSeenBosses::Map&>(botAI, data, DcKey::SeenBosses)
+     {
+     }
+ 
+     void Reset() override { data.clear(); }
+ 
+ private:
+-    std::unordered_set<uint32> data;
++    DcSeenBosses::Map data;
+ };
+ 
+ // Conditional events (DungeonEventRegistry) that have been observed DUE (their
+diff --git a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
+index 7455996..2a1879a 100755
+--- a/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp
+@@ -16,6 +16,7 @@
+ #include "InstanceScript.h"
+ #include "Log.h"
+ #include "Map.h"
++#include "Timer.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcAnchorDone.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
+@@ -127,6 +128,15 @@ std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate()
+         wantedEntries.insert(info.entry);
+     std::unordered_map<uint32, BossLiveState> const liveness = BuildLiveness(map, wantedEntries);
+ 
++    // Every boss alive now is seen alive now: the not-spawned stall reads it to
++    // tell a boss that reset (despawned at evade, back shortly) from one that is
++    // genuinely absent. Kept across `dc on`, cleared on a new instance (above).
++    DcSeenBosses::Map& seen = AI_VALUE(DcSeenBosses::Map&, DcKey::SeenBosses);
++    uint32 const now = getMSTime();
++    for (auto const& [entry, state] : liveness)
++        if (state.alive)
++            DcSeenBosses::SawAlive(seen, entry, now);
++
+     // TERMINAL BOSS = WING COMPLETE. A wing chosen per run (Blackrock Spire) ends
+     // at its last boss: once Overlord Wyrmthalak is down an LBRS run is finished,
+     // whatever else in the wing was skipped or never reachable — it must not go
+diff --git a/src/TestRun/DcDiagSnapshot.cpp b/src/TestRun/DcDiagSnapshot.cpp
+index 3f9a2bd..0700259 100644
+--- a/src/TestRun/DcDiagSnapshot.cpp
++++ b/src/TestRun/DcDiagSnapshot.cpp
+@@ -36,6 +36,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcEngageGeometry.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcTickMemo.h"
+@@ -456,8 +457,7 @@ namespace DcDiag
+             AI_VALUE(std::unordered_set<uint32>&, DcKey::ClearedAnchors);
+         std::unordered_set<std::uint32_t> const& skipped =
+             AI_VALUE(std::unordered_set<uint32>&, DcKey::Skipped);
+-        std::unordered_set<std::uint32_t> const& seen =
+-            AI_VALUE(std::unordered_set<uint32>&, DcKey::SeenBosses);
++        DcSeenBosses::Map const& seen = AI_VALUE(DcSeenBosses::Map&, DcKey::SeenBosses);
+         snap.clearedAnchors = static_cast<std::uint32_t>(cleared.size());
+         snap.skippedCount = static_cast<std::uint32_t>(skipped.size());
+         snap.chainFalls = DcRun::Of(context).chainFalls;
+@@ -702,10 +702,10 @@ namespace DcDiag
+                 b.status = "alive";
+             else if (DcTargeting::IsCreaturePresentOnMap(tank, info.entry))
+                 b.status = "dead";  // corpse on the map, completion not latched yet
+-            else if (seen.count(info.entry))
++            else if (DcSeenBosses::ReadsMissing(seen, info.entry, tank->GetMap()->IsGridLoaded(info.x, info.y)))
+                 b.status = "missing";
+             else
+-                b.status = "alive";  // never seen: grid most likely not loaded
++                b.status = "alive";  // never seen, or its grid not loaded: unreached
+ 
+             snap.roster.push_back(std::move(b));
+         }
+diff --git a/t/TestBossOrdering.cpp b/t/TestBossOrdering.cpp
+index f44bc6f..7f50de4 100644
+--- a/t/TestBossOrdering.cpp
++++ b/t/TestBossOrdering.cpp
+@@ -5,11 +5,17 @@
+ 
+ #include "gtest/gtest.h"
+ 
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
+ #include <optional>
++#include <sstream>
++#include <string>
+ #include <vector>
+ 
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSeenBosses.h"
+ 
+ // Golden table for the boss-ordering kernel behind two shipped regressions
+ // (mid-list kill backtracking to boss #1; same-index siblings stranded).
+@@ -143,3 +149,211 @@ TEST(DcBossOrderingTest, AdvanceUsesOrderKeyNotRawEncounterIndex)
+     ASSERT_TRUE(pick.has_value());
+     EXPECT_EQ(pick->entry, 100u) << "advance must key on BossOrderKey, not encounterIndex";
+ }
++
++// What dc says about a boss that is not on the map. A boss seen alive in this instance and gone since, its encounter
++// not done, reset: it despawned at evade and stands at its post again after its respawn delay (Zul'jin's 2 min the
++// longest). For kResetBackMs after it was last seen alive, the stall says so and never offers `dc skip`, which would
++// pass over a live boss; past that, or for a boss never seen alive, the skip advice stands.
++namespace
++{
++    constexpr std::uint32_t kAzil = 42333;
++    constexpr std::uint32_t kOzruk = 42188;
++
++    std::filesystem::path SeenRoot()
++    {
++        return std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
++    }
++
++    std::string SeenFile(std::filesystem::path const& path)
++    {
++        std::ifstream in(path, std::ios::binary);
++        std::ostringstream text;
++        text << in.rdbuf();
++        return text.str();
++    }
++
++    std::string SeenSource(char const* relative) { return SeenFile(SeenRoot() / relative); }
++
++    // The code without its comments.
++    std::string SeenCode(std::string const& source)
++    {
++        std::string out;
++        for (std::size_t i = 0; i < source.size(); ++i)
++        {
++            if (source.compare(i, 2, "//") == 0)
++                i = source.find('\n', i) == std::string::npos ? source.size() : source.find('\n', i) - 1;
++            else if (source.compare(i, 2, "/*") == 0)
++                i = source.find("*/", i) == std::string::npos ? source.size() : source.find("*/", i) + 1;
++            else
++                out += source[i];
++        }
++        return out;
++    }
++
++    // A function's body: from its signature to its closing brace, in column 0 unless the function is indented (a
++    // namespace's, as DcActionShared's: "\n    }\n").
++    std::string SeenBlock(std::string const& code, char const* signature, char const* close = "\n}")
++    {
++        std::size_t const begin = code.find(signature);
++        if (begin == std::string::npos)
++            return {};
++        std::size_t const end = code.find(close, begin);
++        return code.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
++    }
++
++    // The text with every run of whitespace one space.
++    std::string Squeezed(std::string const& text)
++    {
++        std::string out;
++        for (char const c : text)
++        {
++            bool const space = c == ' ' || c == '\n' || c == '\r' || c == '\t';
++            if (!space)
++                out += c;
++            else if (!out.empty() && out.back() != ' ')
++                out += ' ';
++        }
++        return out;
++    }
++
++    std::size_t Count(std::string const& text, char const* part)
++    {
++        std::size_t n = 0;
++        for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
++            ++n;
++        return n;
++    }
++
++    bool Has(std::string const& text, char const* part) { return text.find(part) != std::string::npos; }
++}
++
++TEST(DcSeenBossesTest, ABossSeenAliveWithinTheBoundReadsAsAReset)
++{
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 1000);
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000));
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + 30 * 1000));
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + DcSeenBosses::kResetBackMs));
++    std::string const said = DcSeenBosses::NotSpawnedStall("Azil", DcSeenBosses::ResetBack(seen, kAzil, 31000));
++    EXPECT_EQ(said, "Azil reset; back shortly.");
++    EXPECT_FALSE(Has(said, "dc skip"));
++}
++
++TEST(DcSeenBossesTest, TheTimeKeptIsTheLastSeenAliveNotTheFirst)
++{
++    // First seen as its grid loads, fought for minutes, then a wipe despawns him: the bound runs from the fight.
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 1000);
++    DcSeenBosses::SawAlive(seen, kAzil, 1000 + 600 * 1000);
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + 600 * 1000 + 30 * 1000));
++}
++
++TEST(DcSeenBossesTest, PastTheBoundTheSkipAdviceComesBack)
++{
++    EXPECT_EQ(DcSeenBosses::kResetBackMs, 180u * 1000u);
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 1000);
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, 1000 + DcSeenBosses::kResetBackMs + 1));
++    std::string const said =
++        DcSeenBosses::NotSpawnedStall("Azil", DcSeenBosses::ResetBack(seen, kAzil, 1000 + 600 * 1000));
++    EXPECT_EQ(said, "Can't reach Azil: not spawned on this map. Use 'dc skip' to move to the next boss.");
++}
++
++TEST(DcSeenBossesTest, ABossNeverSeenAliveKeepsTheSkipAdvice)
++{
++    DcSeenBosses::Map seen;
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, 5000));
++    DcSeenBosses::SawAlive(seen, kOzruk, 5000);
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, 5000));
++    EXPECT_TRUE(Has(DcSeenBosses::NotSpawnedStall("Azil", DcSeenBosses::ResetBack(seen, kAzil, 5000)),
++                    "Use 'dc skip'"));
++}
++
++TEST(DcSeenBossesTest, TheBoundHoldsAcrossTheClockWrap)
++{
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 0xFFFFFFFFu - 1000u);
++    EXPECT_TRUE(DcSeenBosses::ResetBack(seen, kAzil, 2000));
++    EXPECT_FALSE(DcSeenBosses::ResetBack(seen, kAzil, DcSeenBosses::kResetBackMs));
++}
++
++TEST(DcSeenBossesTest, TheSeenTimesAreKeptAcrossDcOnAndClearedOnANewInstance)
++{
++    std::string const on = SeenBlock(
++        SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp")),
++        "bool DcOnAction::Execute(");
++    ASSERT_FALSE(on.empty());
++    EXPECT_FALSE(Has(on, "DcKey::SeenBosses")) << "`dc on` must keep the bosses seen alive in this instance";
++
++    std::string const fresh = SeenBlock(
++        SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Util/DcTargeting.cpp")),
++        "bool DcTargeting::ResetCompletionLatchesForNewInstance(");
++    ASSERT_FALSE(fresh.empty());
++    EXPECT_TRUE(Has(fresh, "GetValue<DcSeenBosses::Map&>(DcKey::SeenBosses)->Get().clear();"));
++}
++
++TEST(DcSeenBossesTest, TheOnlySeenBossesClearIsTheNewInstanceReset)
++{
++    // A clear on the wipe's way back (DisableDungeonClear, `dc off`, the rez recovery, a helper `dc on` calls) would
++    // undo the feature for every wipe: the one clear in src/ is ResetCompletionLatchesForNewInstance's.
++    std::size_t clears = 0;
++    std::string where;
++    for (auto const& entry : std::filesystem::recursive_directory_iterator(SeenRoot() / "src"))
++    {
++        std::string const ext = entry.path().extension().string();
++        if (!entry.is_regular_file() || (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".inl"))
++            continue;
++        std::string const code = SeenCode(SeenFile(entry.path()));
++        std::size_t const here = Count(code, "SeenBosses)->Get().clear()") + Count(code, "SeenBosses)->Reset()")
++                                 + Count(code, "DcKey::SeenBosses).clear()");
++        clears += here;
++        if (here)
++            where += entry.path().filename().string() + " ";
++    }
++    EXPECT_EQ(clears, 1u) << where;
++    EXPECT_EQ(where, "DcTargeting.cpp ");
++}
++
++TEST(DcSeenBossesTest, TheNextBossPassRecordsAndBothStallsAsk)
++{
++    std::string const next = SeenBlock(
++        SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Value/NextDungeonBossValue.cpp")),
++        "std::optional<DungeonBossInfo> NextDungeonBossValue::Calculate(");
++    EXPECT_TRUE(Has(Squeezed(next), "if (state.alive) DcSeenBosses::SawAlive(seen, entry, now);"))
++        << "only a boss alive now is recorded, never a corpse";
++
++    std::string const stall = SeenBlock(SeenCode(SeenSource("src/Ai/Dungeon/DungeonClear/Action/DcActionShared.cpp")),
++                                        "bool StallBossNotSpawned(", "\n    }\n");
++    ASSERT_FALSE(stall.empty());
++    EXPECT_FALSE(Has(stall, "StallDungeonClearForDoor")) << "the block ends at its own closing brace";
++    EXPECT_TRUE(Has(stall, "DcSeenBosses::ResetBack(seen, entry, getMSTime())"));
++    EXPECT_TRUE(Has(stall, "DcSeenBosses::NotSpawnedStall(name, resetBack)"));
++
++    for (char const* file : {"src/Ai/Dungeon/DungeonClear/Action/DcAdvanceAction.cpp",
++                             "src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp"})
++    {
++        std::string const code = SeenCode(SeenSource(file));
++        EXPECT_TRUE(Has(code, "StallBossNotSpawned(botAI, next->entry, next->name)")) << file;
++        EXPECT_FALSE(Has(code, "not spawned on this map")) << file;
++    }
++}
++
++TEST(DcSeenBossesTest, ABossSeenWhoseGridIsNotLoadedIsNotMissing)
++{
++    // A saved instance re-entered after its map unloaded keeps its id, so the bosses seen alive before stay seen;
++    // until a boss's grid loads again it is unreached, not missing (the panel and the report alike).
++    DcSeenBosses::Map seen;
++    DcSeenBosses::SawAlive(seen, kAzil, 1000);
++    EXPECT_TRUE(DcSeenBosses::ReadsMissing(seen, kAzil, true));
++    EXPECT_FALSE(DcSeenBosses::ReadsMissing(seen, kAzil, false));
++    EXPECT_FALSE(DcSeenBosses::ReadsMissing(seen, kOzruk, true));
++
++    for (char const* file : {"src/Ai/Dungeon/DungeonClear/Action/DungeonClearChatActions.cpp",
++                             "src/TestRun/DcDiagSnapshot.cpp"})
++    {
++        std::string const code = SeenCode(SeenSource(file));
++        EXPECT_TRUE(Has(code, "DcSeenBosses::ReadsMissing(seen, info.entry,")) << file;
++        EXPECT_TRUE(Has(code, "GetMap()->IsGridLoaded(info.x, info.y))")) << file;
++        EXPECT_FALSE(Has(code, "seen.count(info.entry)")) << file;
++    }
++}

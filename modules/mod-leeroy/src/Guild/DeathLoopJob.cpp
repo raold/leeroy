@@ -1,12 +1,12 @@
 // This file is part of leeroy (mod-leeroy), released under the GNU GPL v2. See LICENSE.
 #include "DeathLoopJob.h"
 #include "GuildPorts.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyDeathLoopPolicy.h"
 #include "LeeroyOfflineRaidPolicy.h"
 #include "Realm/RealmModule.h"
 #include "Training/TrainingCommands.h"
 #include "OfflineRaidJob.h"
-#include "Config.h"
 #include "DBCStores.h"
 #include "Log.h"
 #include "Map.h"
@@ -39,7 +39,7 @@ void Refused(std::uint32_t guid, std::string const& reason)
 
 void ReloadDeathLoop()
 {
-    enabled = sConfigMgr->GetOption<bool>("Leeroy.CastDeathLoop.Enable", true);
+    enabled = FeatureOn("Leeroy.CastDeathLoop.Enable", true);
     // Reload never resets deaths, the rolling budget or per-member cooldowns.
     untilPass = 0;
 }

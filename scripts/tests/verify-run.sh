@@ -406,7 +406,80 @@ commit "$ip" "Rewrite the Onyxia notes"
 git -C "$ip" push --quiet "$scratch/upstream-ip.git" master:master --force
 VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION="$scratch/upstream-ip.git" run --ci --only patches main; expect 1
 has 'FAIL patches: mod-individual-progression: the series (1) no longer applies to upstream master'
-unset VERIFY_UPSTREAM_PLAYERBOTS
+leftovers
+g "$leeroy" checkout --quiet main
+
+# mod-dungeon-clear: a test file in t/ that mod-dungeon-clear.cmake does not list in dungeon_clear_tests is never
+# compiled, so its failure can never show (dc 0006's room test, and #760's first commit). Each one is named.
+dc="$scratch/dc-work"
+git init --quiet --initial-branch=master "$dc"
+mkdir -p "$dc/t"
+cat > "$dc/mod-dungeon-clear.cmake" <<'EOF'
+if (BUILD_TESTING)
+    function(define_dungeon_clear_tests)
+        add_executable(dungeon_clear_tests
+            "${MOD_PATH}/t/TestIcecrownRoom.cpp"
+            "${MOD_PATH}/t/NavHarness.cpp"
+        )
+        target_link_libraries(dungeon_clear_tests game gtest_main)
+    endfunction()
+endif()
+EOF
+printf 'TEST(IcecrownRoom, Stands) {}\n' > "$dc/t/TestIcecrownRoom.cpp"
+printf 'int Harness() { return 0; }\n' > "$dc/t/NavHarness.cpp"
+printf 'int main() { return 0; }\n' > "$dc/t/LabRescore.cpp"  # a tool, not a test: it need not be listed
+commit "$dc" upstream
+git clone --quiet --bare "$dc" "$scratch/upstream-dc.git"
+g "$leeroy" checkout --quiet -b dc-series
+mkdir -p "$leeroy/patches/mod-dungeon-clear"
+export VERIFY_UPSTREAM_DUNGEON_CLEAR="$scratch/upstream-dc.git"
+dc_check() {  # dc_check MESSAGE: the edits in $dc as the series' one entry, then the check
+    commit "$dc" "$1"
+    rm -f "$leeroy"/patches/mod-dungeon-clear/*.patch
+    g "$dc" format-patch --quiet -1 -o "$leeroy/patches/mod-dungeon-clear" HEAD
+    commit "$leeroy" "$1"
+    run --ci --only patches main
+    g "$dc" reset --quiet --soft HEAD~1
+}
+dc_list() { sed -i "/NavHarness.cpp/i\\            $1" "$dc/mod-dungeon-clear.cmake"; }
+
+# The listed TestIcecrownRoom.cpp does not vouch for TestIcecrown.cpp: only the whole name counts.
+printf 'TEST(Icecrown, Fails) { FAIL(); }\n' > "$dc/t/TestIcecrown.cpp"
+printf 'TEST(Room, Fails) { FAIL(); }\n' > "$dc/t/TestRoom.cpp"
+dc_check "Add two tests, list neither"; expect 1
+has 'FAIL patches: mod-dungeon-clear: 2 test file(s) not listed in dungeon_clear_tests (mod-dungeon-clear.cmake), so never compiled: t/TestIcecrown.cpp t/TestRoom.cpp'
+lacks 'LabRescore'
+leftovers
+dc_list '"${MOD_PATH}/t/TestIcecrown.cpp"'
+dc_check "List one of them"; expect 1
+has 'so never compiled: t/TestRoom.cpp'
+lacks 't/TestIcecrown.cpp'
+# A name in a comment, or outside the test target, compiles nothing.
+dc_list '# "${MOD_PATH}/t/TestRoom.cpp"'
+printf 'set_source_files_properties("${MOD_PATH}/t/TestRoom.cpp" PROPERTIES COMPILE_OPTIONS "-O0")\n' >> "$dc/mod-dungeon-clear.cmake"
+dc_check "Name the other in a comment and outside the target"; expect 1
+has 'so never compiled: t/TestRoom.cpp'
+dc_list '"${MOD_PATH}/t/TestRoom.cpp"'
+dc_check "List both"; expect 0
+has 'ok   patches: mod-dungeon-clear: 1 patch(es) apply to upstream master; all 3 test files in t/ listed in dungeon_clear_tests'
+# A file is a test by its TEST( lines too, whatever its name (upstream's replay_decisions.cpp and replay_pull.cpp).
+printf '#include "Rez.h"\n\n  TEST_F(Rez, Fails) { FAIL(); }\n' > "$dc/t/replay_rez.cpp"
+dc_check "Add a test under another name"; expect 1
+has '1 test file(s) not listed in dungeon_clear_tests (mod-dungeon-clear.cmake), so never compiled: t/replay_rez.cpp'
+dc_list '"${MOD_PATH}/t/replay_rez.cpp"'
+dc_check "List it"; expect 0
+has 'all 4 test files in t/ listed in dungeon_clear_tests'
+# A list under another name is not found, and then nothing counts as listed.
+sed -i 's/dungeon_clear_tests$/dungeon_clear_suite/' "$dc/mod-dungeon-clear.cmake"
+dc_check "Rename the test target"; expect 1
+has '4 test file(s) not listed in dungeon_clear_tests (mod-dungeon-clear.cmake), so never compiled: t/TestIcecrown.cpp t/TestIcecrownRoom.cpp t/TestRoom.cpp t/replay_rez.cpp'
+sed -i 's/dungeon_clear_suite$/dungeon_clear_tests/' "$dc/mod-dungeon-clear.cmake"
+# With the tests moved out of t/ there is nothing to compare, which is no pass.
+mkdir "$dc/tests"
+mv "$dc"/t/Test*.cpp "$dc/t/replay_rez.cpp" "$dc/tests/"
+dc_check "Move the tests"; expect 1
+has 'FAIL patches: mod-dungeon-clear: no test file found in t/'
+unset VERIFY_UPSTREAM_PLAYERBOTS VERIFY_UPSTREAM_DUNGEON_CLEAR
 leftovers
 g "$leeroy" checkout --quiet main
 

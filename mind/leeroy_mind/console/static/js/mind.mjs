@@ -1,5 +1,6 @@
-import { $, api, arr, clear, el, emit, hhmm, obj, on, post, refused, setText, str } from "./core.mjs";
+import { $, api, arr, clear, el, emit, hhmm, obj, on, oneRead, post, refused, setText, str } from "./core.mjs";
 import { S } from "./state.mjs";
+import { newerStrip, voiceProcess } from "./resilience.mjs";
 import { gameWords, mindClass, setPill } from "./strip.mjs";
 import { registerTab } from "./tabs.mjs";
 import { serverRows } from "./gameserver.mjs";
@@ -7,7 +8,7 @@ import { serverRows } from "./gameserver.mjs";
 // -- the mind tab ---------------------------------------------------------------------------------
 
 var HEALTH_MS = 5000;
-var healthTimer = null, healthBusy = false, lastHealth = null;
+var healthTimer = null, lastHealth = null;
 
 function bytes(n) {
   if (typeof n !== "number") { return "-"; }
@@ -30,10 +31,13 @@ function renderMind() {
   serviceButtons("mind", { start: ok && (m.state === "stopped" || m.state === "crashed"),
                            restart: ok && m.state === "running",
                            stop: ok && (m.state === "running" || m.state === "starting") });
-  var v = S.status.voice, hv = lastHealth ? obj(lastHealth.voice) : {};
-  var up = v.service || hv.lock === true;
+  // The voice process's facts (its lock, its pid) come from the health reply drawn last, judged by the relay state
+  // read with them: voiceProcess drops them when they were read before a stop the strip now shows. Ports and detail
+  // stay from the reply.
+  var v = S.status.voice, hv = lastHealth ? obj(lastHealth.voice) : {}, vp = voiceProcess(S.status, lastHealth);
+  var up = vp.up;
   setPill("w-state", up ? "ok" : "", up ? "running" : "stopped", "");
-  setText("w-proc", hv.pid ? "pid " + hv.pid : up ? "running" : "none");
+  setText("w-proc", vp.pid ? "pid " + vp.pid : up ? "running" : "none");
   setText("w-ports", hv.ui_port ? "page " + hv.ui_port + ", mind " + hv.mind_port : "-");
   setText("w-link", !v.service ? "-" : v.link ? "the mind is connected" : "the mind is not connected");
   var vok = !svc.voice && !busy;
@@ -108,18 +112,19 @@ function renderHealth(h) {
   });
   renderLog("h-errors", arr(h.errors));
   renderLog("h-log", arr(h.log));
-  if (h.strip) { S.status = h.strip; emit("status", h.strip); }
+  if (h.strip && newerStrip(S.status, h.strip)) { S.status = h.strip; emit("status", h.strip); }
   renderMind();
 }
 function pollHealth() {
-  if (healthBusy || S.tab !== "mind") { return; }
-  healthBusy = true;
-  api("/api/health", { poll: true }).then(function (r) {
+  if (S.tab !== "mind") { return; }
+  readHealth();
+}
+var readHealth = oneRead(null, function () {
+  return api("/api/health", { poll: true }).then(function (r) {
     if (refused(r) || !r.ok) { return null; }
     return r.json();
-  }).then(function (h) { if (h) { renderHealth(h); } }, function () { /* the strip says it */ })
-    .then(function () { healthBusy = false; });
-}
+  }).then(function (h) { if (h) { renderHealth(h); } }, function () { /* the strip says it */ });
+});
 
 var pending = null, confirmReturn = null;
 function closeConfirm() {

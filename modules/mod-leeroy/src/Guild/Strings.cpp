@@ -2,6 +2,7 @@
 
 #include "Strings.h"
 #include "MemberDungeonJob.h"
+#include "LeeroyConfigSwitch.h"
 #include "LeeroyOwnerFight.h"
 #include "Realm/DayPlans.h"
 #include "GuildAdd.h"
@@ -16,7 +17,6 @@
 #include "Realm/RealmPorts.h"
 
 #include "AiObjectContext.h"
-#include "Config.h"
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "FishingAction.h"
@@ -744,8 +744,8 @@ bool StringStayHeld(std::uint32_t guid)
 
 void ReloadStrings()
 {
-    enabled = sConfigMgr->GetOption<bool>("Leeroy.Strings.Enable", true);
-    invitesOn = sConfigMgr->GetOption<bool>("Leeroy.Invites.Enable", true);
+    enabled = FeatureOn("Leeroy.Strings.Enable", true);
+    invitesOn = FeatureOn("Leeroy.Invites.Enable", true);
 }
 
 void RegisterStringsHandler()

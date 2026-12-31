@@ -23,12 +23,13 @@ enum class Kind : uint8_t
     QuickKill,    // S3: one boss killed within 5 s of its moment
     Wipe,         // S1 (Corborus) and S2 (Slabhide): the forced wipe, the boss back, then a kill
     AzilWipe,     // S8: the forced wipe 20 s into Azil's phase 2, her back, then a kill
+    AzilEvade,    // S9: the fixture leaves Azil's fight alive, her evade and her back, no kill
     Softlock,     // S7: the fixture in 6070's box before Corborus's intro, then a clear
     RestartPrep,  // S4's first half: the event played to its point, the fixture logged out inside
     Restart,      // S4's second half, after the worldserver restarted: back in that instance, read at once
     Teleport      // S6: the teleporter after Slabhide, the fixture and three playerbots
 };
-char const* KindName(Kind kind);  // quickkill, wipe, azil-wipe, softlock, restart-prep, restart, teleport
+char const* KindName(Kind kind);  // quickkill, wipe, azil-wipe, azil-evade, softlock, restart-prep, restart, teleport
 
 struct Start
 {
@@ -156,6 +157,7 @@ enum class Step : uint8_t
     QuickKill,      // S3's reading
     Wipe,           // S1's and S2's reading
     AzilWipe,       // S8's reading
+    AzilEvade,      // S9's reading
     Box,            // S7: into 6070's box, its trigger sent, then the hold
     Prep,           // S4: the fixture logged out inside
     Read,           // S4: the restart's reading
@@ -168,13 +170,15 @@ struct PlanStep
     Stonecore::Boss boss = Stonecore::Boss::Corborus;  // Clear's, QuickKill's and Wipe's
 };
 std::vector<PlanStep> PlanOf(Start const& start);
-// corborus-intro, slabhide-intro, clear-<boss>, quickkill-<boss>, wipe-<boss>, azil-wipe, box, prep, read, party, fire
+// corborus-intro, slabhide-intro, clear-<boss>, quickkill-<boss>, wipe-<boss>, azil-wipe, azil-evade, box, prep, read,
+// party, fire
 std::string StepWord(PlanStep const& step);
 
 // S8: the fixture dies this long into Azil's phase 2 (P9), read from the tick Earth Fury's shield is first seen, which
 // is never before it began.
 inline constexpr uint64_t IntoPhase2Ms = 20000;
-// S1, S2 and S8: the watch after the wipe runs past the judge's 40 s, so a late return reads long, never no data.
+// S1, S2 and S8: the watch after the wipe runs past the judge's 40 s, so a late return reads long, never no data. S9's
+// watch, from the fixture leaving her fight, is as long.
 inline constexpr uint64_t BackWatchMs = 60000;
 // S7: the hold in 6070's box before Corborus's intro; Slabhide's intro, if let through, moves her at once.
 inline constexpr uint64_t HoldMs = 10000;
@@ -197,6 +201,31 @@ private:
     uint32_t _progressMax = 0;
     std::optional<uint64_t> _corborusMs;
     std::optional<uint64_t> _slabhideMs;
+};
+
+// S4: the reading of a boss that never came back after the restart (the audit's rule B: what the stimulus tests
+// went wrong, so its line is written). Its distance is past G11's bar and it is not attackable; M5's path is unread.
+inline constexpr float NotBackYards = 9999.0f;
+Stonecore::RestartStim NotBack(Stonecore::Intro point, bool doorOpen);
+
+// S8: the fixture's own health, sampled each world tick before the stimulus refills it: his maximum at the first
+// sample, his lowest since, and whether he died. The first sample comes before any refill, so what he then lacks was
+// lost before the fight and is not his lowest. A dead fixture samples 0. The stimulus's own wipe ends the watch.
+class FixtureWatch
+{
+public:
+    void Sample(uint32_t health, uint32_t maxHealth);
+    void Wiped();
+    uint32_t MaxHp() const;
+    uint32_t MinHp() const;
+    bool Died() const;
+
+private:
+    bool _sampled = false;
+    bool _wiped = false;
+    bool _died = false;
+    uint32_t _maxHp = 0;
+    uint32_t _minHp = 0;
 };
 }
 

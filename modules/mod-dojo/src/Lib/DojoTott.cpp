@@ -2,7 +2,10 @@
 
 #include "DojoTott.h"
 
+#include "DojoTjs.h"
+
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace Dojo::Tott
@@ -10,6 +13,7 @@ namespace Dojo::Tott
 namespace
 {
 constexpr std::array<char const*, BossCount> BossNames = { "nazjar", "ulthok", "ghursha", "ozumat" };
+constexpr std::array<char const*, 5> ResultNames = { "kill", "wipe", "reset", "lost", "unknown" };
 
 // Each Dark Fissure ticks each second as its own caster. A player's streak is the larger of two readings, each a run of
 // hits within this of the one before: one fissure's ticks on him, which one clock's jitter cannot cut, and the whole
@@ -65,6 +69,14 @@ std::string FormatFight(FightLine const& line)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond);
 }
 
+std::string FormatEnd(EndLine const& line)
+{
+    return "dojo_tott_end instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " boss=" + BossName(line.boss) + " result=" + ResultNames[static_cast<std::size_t>(line.result)] +
+           " ms=" + std::to_string(line.ms) + " boss_pct=" + (line.bossPct ? Rate(*line.bossPct) : "na") +
+           " alive=" + (line.alive ? std::to_string(*line.alive) : "na");
+}
+
 std::string FormatNeptulon(uint32_t pull, bool kill, uint32_t minPct)
 {
     return "dojo_tott_neptulon pull=" + std::to_string(pull) + " result=" + (kill ? "kill" : "wipe") +
@@ -90,20 +102,40 @@ std::string FormatFlat(uint32_t spell, int32_t amount)
     return "dojo_tott_flat spell=" + std::to_string(spell) + " amount=" + std::to_string(amount);
 }
 
-std::string FormatXpStim(uint32_t level, uint32_t gained, uint32_t needed)
+std::string FormatEnslave(EnslaveLine const& line)
 {
-    return "dojo_tott_stim name=xp level=" + std::to_string(level) + " gained=" + std::to_string(gained) +
-           " needed=" + std::to_string(needed);
+    return "dojo_tott_enslave player=" + std::to_string(line.player) + " free_min=" + std::to_string(line.freeMin) +
+           " looks=" + std::to_string(line.looks) + " on=" + std::to_string(line.on) + " of=" + std::to_string(line.of);
 }
 
-std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2)
+std::string FormatSurge(SurgeLine const& line)
 {
-    return "dojo_tott_stim name=wipe gossip_back_ms=" + std::to_string(gossipBackMs) + " phase2=" + Bit(phase2);
+    auto const ms = [](std::optional<uint64_t> const& value) { return value ? std::to_string(*value) : "na"; };
+    return "dojo_tott_surge pull=" + std::to_string(line.pull) + " lacking=" + std::to_string(line.lacking) +
+           " player=" + std::to_string(line.player) + " spirit=" + Bit(line.spirit) +
+           " died_ms=" + ms(line.diedMs) + " raised_ms=" + ms(line.raisedMs) + " renewed_ms=" + ms(line.renewedMs) +
+           " blow_ms=" + ms(line.blowMs);
 }
 
-std::string FormatRestartStim(bool ulthokSummoned, bool engaged)
+std::string FormatXpStim(uint32_t member, uint32_t level, uint32_t gained, std::optional<uint32_t> gained5,
+                         uint32_t needed, uint32_t missed, uint32_t payingKills)
 {
-    return "dojo_tott_stim name=restart ulthok_summoned=" + Bit(ulthokSummoned) + " engaged=" + Bit(engaged);
+    return "dojo_tott_stim name=xp member=" + std::to_string(member) + " level=" + std::to_string(level) +
+           " gained=" + std::to_string(gained) + " gained5=" + (gained5 ? std::to_string(*gained5) : "na") +
+           " needed=" + std::to_string(needed) + " missed=" + std::to_string(missed) +
+           " paying_kills=" + std::to_string(payingKills);
+}
+
+std::string FormatWipeStim(uint32_t gossipBackMs, bool phase2, bool leftOver)
+{
+    return "dojo_tott_stim name=wipe gossip_back_ms=" + std::to_string(gossipBackMs) + " phase2=" + Bit(phase2) +
+           " left_over=" + Bit(leftOver);
+}
+
+std::string FormatRestartStim(bool ulthokSummoned, bool engaged, bool forced)
+{
+    return "dojo_tott_stim name=restart ulthok_summoned=" + Bit(ulthokSummoned) + " engaged=" + Bit(engaged) +
+           " forced=" + Bit(forced);
 }
 
 std::string FormatQuickKillStim(Boss boss, uint32_t killMs, uint32_t aurasLeft)
@@ -123,16 +155,73 @@ std::string FormatElevatorStim(uint32_t members, uint32_t reached, uint32_t slow
            " slowest_ms=" + std::to_string(slowestMs);
 }
 
+std::string FormatRegen(RegenUnit unit, uint64_t maxHealth, uint64_t half, uint64_t after, uint64_t ms)
+{
+    return std::string("dojo_tott_regen unit=") + (unit == RegenUnit::Sapper ? "sapper" : "ozumat") +
+           " max=" + std::to_string(maxHealth) + " half=" + std::to_string(half) + " after=" + std::to_string(after) +
+           " ms=" + std::to_string(ms);
+}
+
+std::string FormatTrash(uint32_t instance, TrashEvent event, TrashMob const& mob, uint64_t ms)
+{
+    static constexpr std::array<char const*, 3> Events = { "join", "died", "left" };
+    return "dojo_tott_trash instance=" + std::to_string(instance) +
+           " event=" + Events[static_cast<std::size_t>(event)] + " entry=" + std::to_string(mob.entry) +
+           " spawn=" + std::to_string(mob.spawn) + " ms=" + std::to_string(ms);
+}
+
+std::string TrashWatch::Line(TrashEvent event, TrashMob const& mob, uint64_t nowMs) const
+{
+    return FormatTrash(instance, event, mob, Since(openedMs, nowMs));
+}
+
+std::vector<std::string> TrashWatch::Joined(uint64_t guid, TrashMob const& mob, uint64_t nowMs)
+{
+    if (!fighting.emplace(guid, mob).second)
+        return {};
+    return { Line(TrashEvent::Join, mob, nowMs) };
+}
+
+std::vector<std::string> TrashWatch::Died(uint64_t guid, uint64_t nowMs)
+{
+    auto const known = fighting.find(guid);
+    if (known == fighting.end())
+        return {};
+    std::vector<std::string> const lines = { Line(TrashEvent::Died, known->second, nowMs) };
+    fighting.erase(known);
+    return lines;
+}
+
+std::vector<std::string> TrashWatch::Read(std::map<uint64_t, TrashMob> const& seen, uint64_t nowMs)
+{
+    std::vector<std::string> lines;
+    for (auto it = fighting.begin(); it != fighting.end();)
+    {
+        if (seen.count(it->first) != 0)
+        {
+            ++it;
+            continue;
+        }
+        lines.push_back(Line(TrashEvent::Left, it->second, nowMs));
+        it = fighting.erase(it);
+    }
+    for (auto const& [guid, mob] : seen)
+        for (std::string& line : Joined(guid, mob, nowMs))
+            lines.push_back(std::move(line));
+    return lines;
+}
+
 void Run::Engage(Boss boss, uint64_t nowMs)
 {
     pulls.Engage(boss, nowMs);
     open[Index(boss)] = true;
     counts[Index(boss)] = PullCounts{};
+    counts[Index(boss)].engaged = nowMs;
     if (boss == Boss::Ulthok)
         ulthokEngaged = true;
 }
 
-std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs)
+std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, uint64_t nowMs, bool left)
 {
     std::vector<std::string> lines;
     open[Index(boss)] = false;
@@ -142,6 +231,37 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
         lines.push_back(FormatFight(*line));
     if (boss == Boss::Ozumat && line)
         lines.push_back(FormatNeptulon(line->pull, kill, c.neptulonMinPct));
+    if (boss == Boss::Ozumat && line && kill)
+        for (auto const& [player, member] : c.unsurged)
+        {
+            auto const before = [&c](std::optional<uint64_t> const& at) {
+                return at ? std::optional<uint64_t>(Since(*at, c.surgeRead)) : std::nullopt;
+            };
+            auto const after = [&c](std::optional<uint64_t> const& at) {
+                return at ? std::optional<uint64_t>(Since(c.surgeRead, *at)) : std::nullopt;
+            };
+            SurgeLine surge;
+            surge.pull = line->pull;
+            surge.lacking = static_cast<uint32_t>(c.unsurged.size());
+            surge.player = player;
+            surge.spirit = member.spirit;
+            surge.diedMs = before(member.fall.died);
+            surge.raisedMs = before(member.fall.raised);
+            surge.renewedMs = after(member.renewed);
+            surge.blowMs = after(c.struck);
+            lines.push_back(FormatSurge(surge));
+        }
+    if (line)
+    {
+        std::optional<uint32_t> const alive = sample.alive ? sample.alive : lastAlive;
+        PullResult const result = kill ? PullResult::Kill : left ? PullResult::Lost : !alive ? PullResult::Unknown
+                                : *alive == 0 ? PullResult::Wipe : PullResult::Reset;
+        if (c.wiped && !kill)  // the encounter may stay on until the party, raised, has left
+            lines.push_back(FormatEnd({ instance, line->pull, boss, PullResult::Wipe,
+                                        left ? Since(c.engaged, c.wiped->ms) : line->ms, c.wiped->bossPct, 0u }));
+        else
+            lines.push_back(FormatEnd({ instance, line->pull, boss, result, line->ms, c.bossPct, alive }));
+    }
     if (boss == Boss::Ghursha)
     {
         // Errs long: from his death, or the second before a wipe was seen, to the first second a player is seen free.
@@ -154,16 +274,19 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
     {
         case Boss::Nazjar:
             mech.Set(MechId::NazjarShields, c.shields);
+            mech.Set(MechId::GeyserCasts, c.geyserCasts);
             mech.Set(MechId::GeyserHits, c.geyserHits);
             mech.Set(MechId::ShockInterrupts, c.shockKicks);
             break;
         case Boss::Ulthok:
             ulthokDone = true;
+            mech.Set(MechId::FissureCasts, c.fissureCasts);
             mech.Set(MechId::FissureStreakSMax, c.fissureMax);
             break;
         case Boss::Ghursha:
             mech.Set(MechId::ErunakReleasePct, c.releasePct);
             mech.Flag(MechId::ErunakFriendly, sample.erunakFriendly);
+            mech.Set(MechId::AbsorbCasts, c.absorbCasts);
             mech.SetRate(MechId::AbsorbHealPct, c.absorbPct);
             mech.Set(MechId::AgonyInterrupts, c.agonyKicks);
             break;
@@ -183,6 +306,22 @@ std::vector<std::string> Run::End(Boss boss, bool kill, Sample const& sample, ui
     return lines;
 }
 
+void Run::Baseline(std::array<uint8_t, BossCount> const& states, uint32_t progress, uint64_t nowMs)
+{
+    if (lastRead)
+        return;
+    watch.Start(states);
+    lastStates = states;
+    StartAt(progress);
+    lastRead = nowMs;
+}
+
+void Run::StartAt(uint32_t progress)
+{
+    defenseBefore = progress >= Id::DefenseSystemUsed;
+    ulthokBefore = progress >= Id::UlthokArrived;
+}
+
 std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs)
 {
     std::vector<std::string> lines;
@@ -195,6 +334,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             Engage(boss, nowMs);
             continue;
         }
+        if (boss == Boss::Ghursha)  // the last look before his end was seen: by now his script may have let them go
+            mech.Add(MechId::CharmedAtEnd, static_cast<uint32_t>(lastCharmed.size()));
         std::vector<std::string> const ended = End(boss, event == BossEvent::Kill, sample, nowMs);
         lines.insert(lines.end(), ended.begin(), ended.end());
     }
@@ -205,14 +346,10 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
 
 void Run::Read(Sample const& sample, uint64_t nowMs)
 {
-    bool const first = !started;
     bool useSeen = false;
     started = true;
-    if (first)
-    {
-        defenseBefore = sample.progress >= Id::DefenseSystemUsed;
-        ulthokBefore = sample.progress >= Id::UlthokArrived;
-    }
+    if (!lastRead)
+        StartAt(sample.progress);
     else
     {
         if (!defenseBefore && !defenseAt && sample.progress >= Id::DefenseSystemUsed)
@@ -231,6 +368,10 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
     if (defenseAt && !ulthokSeen && sample.stalled && (!wasStalled || useSeen))  // a stall already on counts too
         mech.Add(MechId::StallsBeforeUlthok);
     wasStalled = sample.stalled;
+    if (sample.stalled)
+        mech.Add(MechId::StallSamples);
+    if (defenseAt && !ulthokSeen && sample.stallRead)
+        mech.Add(MechId::BeforeUlthokSamples);
 
     if (sample.progress >= Id::FirstInvaders && (!ulthokEngaged || ulthokDone))
     {
@@ -264,6 +405,8 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
         mech.Set(MechId::Door4AfterMs, Ms(Since(*fourthSentryAt, nowMs)));
         lastCorruptions = sample.corruptions;
     }
+    else if (!sample.door4Open)
+        mech.Raise(MechId::CorruptionsBeforeMax, static_cast<uint32_t>(sample.corruptions.size()));
     lastDoor4Open = sample.door4Open;
 
     if (charmFrom)
@@ -278,11 +421,33 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
             }
     }
 
-    if (Open(Boss::Ghursha) && Of(Boss::Ghursha).releasePending)
+    lastCharmed = sample.charmed;
+    lastNonHealers = sample.nonHealers;
+    for (auto& [player, hold] : enslaved)
     {
-        Of(Boss::Ghursha).releasePending = false;
-        Of(Boss::Ghursha).releasePct = NearestPct(sample.erunakHealth, sample.erunakMaxHealth);
+        CountFree(hold);
+        if (Since(hold.since, nowMs) < EnslaveLookFromMs)
+            continue;
+        uint32_t looked = 0;
+        for (auto const& [member, target] : lastNonHealers)
+            if (!enslaved.count(member))
+            {
+                ++looked;
+                hold.line.on += target == player ? 1 : 0;
+            }
+        hold.line.of += looked;
+        hold.line.looks += looked ? 1 : 0;
     }
+
+    for (std::size_t i = 0; i < BossCount; ++i)
+    {
+        if (open[i] && sample.bossPct[i])
+            counts[i].bossPct = sample.bossPct[i];
+        if (open[i] && sample.alive == 0u && !counts[i].wiped)
+            counts[i].wiped = PullCounts::Wipe{ nowMs, counts[i].bossPct };
+    }
+    if (sample.alive)
+        lastAlive = sample.alive;
 
     if (Open(Boss::Ozumat))
     {
@@ -296,6 +461,15 @@ void Run::Read(Sample const& sample, uint64_t nowMs)
             c.neptulonMinPct = std::min(c.neptulonMinPct, neptulon);
             c.neptulonAlive = sample.neptulonAlive;
             c.surgeAll = sample.surgeAll;
+            c.unsurged.clear();
+            for (uint64_t player : sample.unsurged)
+            {
+                auto const fall = c.falls.find(player);
+                c.unsurged[player].fall = fall == c.falls.end() ? PullCounts::Fall{} : fall->second;
+                c.unsurged[player].spirit = sample.spirits.count(player) > 0;
+            }
+            c.surgeRead = nowMs;
+            c.struck.reset();
             if (sample.ozumatAttackable)
                 c.dealers = sample.dealers;
         }
@@ -320,6 +494,16 @@ void Run::Cast(uint32_t casterEntry, uint32_t spell)
 {
     if (casterEntry == Id::Nazjar && spell == Id::WaterspoutShield && Open(Boss::Nazjar))
         ++Of(Boss::Nazjar).shields;
+}
+
+void Run::CastBegun(uint32_t spell)
+{
+    if (spell == Id::GeyserEruption && Open(Boss::Nazjar))
+        ++Of(Boss::Nazjar).geyserCasts;
+    else if (spell == Id::FissureDamage && Open(Boss::Ulthok))
+        ++Of(Boss::Ulthok).fissureCasts;
+    else if (spell == Id::AbsorbMagic && Open(Boss::Ghursha))
+        ++Of(Boss::Ghursha).absorbCasts;
 }
 
 void Run::Interrupted(uint32_t casterEntry, uint32_t spell)
@@ -381,6 +565,12 @@ void Run::Damage(uint64_t attacker, uint32_t victimEntry)
         Of(Boss::Ozumat).hitters.insert(attacker);
 }
 
+void Run::Struck(uint32_t health, uint32_t damage, uint64_t nowMs)
+{
+    if (Open(Boss::Ozumat) && !Of(Boss::Ozumat).struck && health == uint64_t(damage) + 1)
+        Of(Boss::Ozumat).struck = nowMs;
+}
+
 std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stacks,
                                           std::vector<int32_t> const& amounts, uint64_t nowMs)
 {
@@ -388,7 +578,20 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
     if (!who.IsPlayer() || closed)
         return lines;
     if (spell == Id::Enslave)
-        enslaved.try_emplace(who.guid, nowMs);
+        if (auto const [it, fresh] = enslaved.try_emplace(who.guid); fresh)
+        {
+            it->second.since = nowMs;
+            it->second.line.player = who.guid;
+            it->second.line.freeMin = std::numeric_limits<uint32_t>::max();
+            for (auto& [player, hold] : enslaved)  // the others have one fewer to free them too
+                CountFree(hold);
+        }
+    if (spell == Id::TidalSurge && Open(Boss::Ozumat) && !Of(Boss::Ozumat).struck)
+    {
+        PullCounts& c = Of(Boss::Ozumat);
+        if (auto const it = c.unsurged.find(who.guid); it != c.unsurged.end() && !it->second.renewed)
+            it->second.renewed = nowMs;
+    }
     if (stacks <= 1 && std::find(FlatSpells.begin(), FlatSpells.end(), spell) != FlatSpells.end())
         for (int32_t amount : amounts)
             if (flats.emplace(spell, amount).second)
@@ -396,19 +599,22 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
     return lines;
 }
 
-void Run::AuraRemoved(Who who, uint32_t spell, uint64_t nowMs)
+std::vector<std::string> Run::AuraRemoved(Who who, uint32_t spell, uint64_t nowMs, uint32_t health,
+                                          uint32_t maxHealth)
 {
     if (spell == Id::ErunakHeld && who.entry == Id::Erunak && Open(Boss::Ghursha) && Of(Boss::Ghursha).releasePct == 0)
-        Of(Boss::Ghursha).releasePending = true;
+        Of(Boss::Ghursha).releasePct = NearestPct(health, maxHealth);
     if (spell == Id::UnrelentingAgony && who.entry == Id::Ghursha)
         agonyEnded = nowMs;
     if (spell != Id::Enslave || !who.IsPlayer())
-        return;
+        return {};
     auto const it = enslaved.find(who.guid);
     if (it == enslaved.end())
-        return;
-    EnslaveEnded(Ms(Since(it->second, nowMs)), ghurshaUpdateMs);
+        return {};
+    EnslaveEnded(Ms(Since(it->second.since, nowMs)), ghurshaUpdateMs);
+    std::string const line = FormatEnslave(it->second.line);
     enslaved.erase(it);
+    return { line };
 }
 
 void Run::EnslaveEnded(uint32_t ms, uint32_t updateMs)
@@ -421,6 +627,11 @@ void Run::EnslaveEnded(uint32_t ms, uint32_t updateMs)
 
 void Run::Died(Who who, uint64_t nowMs)
 {
+    if (who.IsPlayer() && lastNonHealers.erase(who.guid))
+        for (auto& [player, hold] : enslaved)
+            CountFree(hold);
+    if (who.IsPlayer() && Open(Boss::Ozumat))
+        Of(Boss::Ozumat).falls[who.guid] = { nowMs, std::nullopt };
     if (who.entry == Id::Sapper && Open(Boss::Ozumat))
         ++Of(Boss::Ozumat).sappers;
     if (who.entry == Id::Neptulon && Open(Boss::Ozumat) && !Of(Boss::Ozumat).blow)
@@ -434,24 +645,61 @@ void Run::Died(Who who, uint64_t nowMs)
     mech.Flag(MechId::Sentry4Dead, true);
 }
 
+void Run::Raised(uint64_t player, uint64_t nowMs)
+{
+    if (Open(Boss::Ozumat))
+        Of(Boss::Ozumat).falls[player].raised = nowMs;
+}
+
 void Run::Entered(uint64_t player, uint32_t level, uint32_t needed, uint32_t cap)
 {
     if (!closed)
-        entrants.emplace(player, Entrant{ level, needed, cap, 0 });
+        entrants.emplace(player, Entrant{ level, needed, cap, 0, static_cast<uint32_t>(paid.size()) });
 }
 
-void Run::XpGained(uint64_t player, uint32_t amount)
+void Run::KillRate(uint64_t player, double xpRate)
 {
+    if (auto const it = entrants.find(player); it != entrants.end())
+        it->second.rate = xpRate;
+}
+
+void Run::XpGained(uint64_t player, uint32_t amount, uint64_t victim, std::set<uint64_t> const& living, uint64_t nowMs)
+{
+    if (closed)
+        return;
+    if (paid.emplace(victim, nowMs).second)  // the kill's first payment stands for it
+        for (auto& [entered, entrant] : entrants)
+            entrant.missed += living.count(entered) ? 0 : 1;
     auto const it = entrants.find(player);
-    if (!closed && it != entrants.end())
-        it->second.gained += amount;
+    if (it == entrants.end())
+        return;
+    Entrant& entrant = it->second;
+    entrant.gained += amount;
+    std::optional<double> const five = entrant.rate ? Tjs::Gained5(amount, *entrant.rate) : std::nullopt;
+    entrant.rate.reset();  // one kill's rate pays its one amount
+    if (!five)
+        entrant.gained5.reset();
+    else if (entrant.gained5)
+        *entrant.gained5 += *five;
 }
 
-void Run::CloseEnslaves(uint64_t nowMs)
+std::vector<std::string> Run::CloseEnslaves(uint64_t nowMs)
 {
-    for (auto const& [player, since] : enslaved)
-        EnslaveEnded(Ms(Since(since, nowMs)), 0);  // the run ended it, not his update
+    std::vector<std::string> lines;
+    for (auto const& [player, hold] : enslaved)
+    {
+        EnslaveEnded(Ms(Since(hold.since, nowMs)), 0);  // the run ended it, not his update
+        lines.push_back(FormatEnslave(hold.line));
+    }
     enslaved.clear();
+    return lines;
+}
+
+void Run::CountFree(Hold& hold) const
+{
+    auto const free = std::count_if(lastNonHealers.begin(), lastNonHealers.end(),
+                                    [this](auto const& member) { return enslaved.count(member.first) == 0; });
+    hold.line.freeMin = std::min(hold.line.freeMin, static_cast<uint32_t>(free));
 }
 
 std::vector<std::string> Run::Close(std::array<uint8_t, BossCount> const& states, Sample const& sample, uint64_t nowMs)
@@ -472,17 +720,29 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
     for (std::size_t i = 0; i < BossCount; ++i)
         if (open[i])
         {
-            std::vector<std::string> const lost = End(static_cast<Boss>(i), false, Sample{}, nowMs);
+            std::vector<std::string> const lost = End(static_cast<Boss>(i), false, Sample{}, nowMs, true);
             lines.insert(lines.end(), lost.begin(), lost.end());
         }
     closed = true;
     if (charmFrom && !charmWatch.empty())  // still charmed as the run closes: read to its close
         mech.Raise(MechId::CharmAfterMsMax, Ms(Since(*charmFrom, nowMs)));
     charmWatch.clear();
-    CloseEnslaves(nowMs);
+    std::vector<std::string> const held = CloseEnslaves(nowMs);
+    lines.insert(lines.end(), held.begin(), held.end());
+    uint32_t member = 0;
     for (auto const& [player, entrant] : entrants)
+    {
+        ++member;
         if (entrant.level == XpStimLevel && entrant.level < entrant.cap)
-            lines.push_back(FormatXpStim(entrant.level, Ms(entrant.gained), entrant.needed));
+        {
+            std::optional<uint32_t> five;
+            if (entrant.gained5)
+                five = static_cast<uint32_t>(
+                    std::min(std::round(*entrant.gained5), double(std::numeric_limits<uint32_t>::max())));
+            lines.push_back(FormatXpStim(member, entrant.level, Ms(entrant.gained), five, entrant.needed,
+                                         entrant.missed, static_cast<uint32_t>(paid.size())));
+        }
+    }
     uint32_t mask = 0;
     for (std::size_t i = 0; i < BossCount; ++i)
         if (lastStates[i] == Encounter::Done)

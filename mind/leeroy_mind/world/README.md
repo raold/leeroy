@@ -4,9 +4,9 @@ All switches default on. An invalid `[world]` table disables the extension.
 
 ```toml
 [world]
-enabled = false
-realm = false
-selfies = false
+enabled = true
+realm = true
+selfies = true
 world_per_night = 12
 world_selfies_per_night = 10
 ```

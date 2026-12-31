@@ -23,6 +23,24 @@ export class Backoff {
   }
 }
 
+// A status strip carries its console's epoch (one per console process) and the sequence of that console's latest
+// push. A reply's strip (the Mind tab's health) is taken when its read begins, so it can land after a newer push:
+// within one epoch a lower sequence is older and must not put the older strip back. Another epoch is a restarted
+// console, whose sequence started again, so its strip always applies; so does one without an order.
+export function newerStrip(held, next) {
+  if (!held || !next || held.epoch !== next.epoch) { return true; }
+  return !(typeof held.seq === "number" && typeof next.seq === "number" && next.seq < held.seq);
+}
+
+// The Mind tab's voice row: a health reply's lock and pid were read together with its relay state (voice.service).
+// Read with the relay up while the strip shown now says down, they predate the stop and are dropped. Nothing else
+// in a reply ages out, so a push about anything else never takes the lock (a service starting holds it unlinked).
+export function voiceProcess(status, health) {
+  var v = (status && status.voice) || {}, hv = (health && health.voice) || {};
+  var gone = hv.service === true && v.service === false;
+  return { up: v.service === true || (!gone && hv.lock === true), pid: (!gone && hv.pid) || null };
+}
+
 // Recent per-view conveniences. Refreshing an entry makes it the newest; eviction
 // does not retain its value elsewhere or allocate another timer/listener.
 export class BoundedMap extends Map {

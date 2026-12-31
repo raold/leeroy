@@ -141,9 +141,11 @@ enum class MechId : std::size_t
     FolDeaths,
     FolWipe,
     AzilPreEngageHits,
+    AzilEvades,  // the run's: the core ends her pull before the evade's hook
     CorbSubmerges,
     CorbCharges,
     CorbChargeHits,
+    CorbBorers,
     SummonsAlive5sCorborus,
     ReentriesCorborus,
     SlabAir,
@@ -151,6 +153,7 @@ enum class MechId : std::size_t
     SlabFissureHits,
     SlabSandblasts,
     SlabSandblastNontankHits,
+    SlabStalactites,
     WallsClosedMs,
     WallsOpenAfterMs,
     SummonsAlive5sSlabhide,
@@ -167,23 +170,26 @@ enum class MechId : std::size_t
     AzilShardHits,
     AzilWells,
     AzilWellStreakSMax,
-    AzilEvades,
     AzilLandMs,
     AzilP3MeleeHits,
     SummonsAlive5sAzil,
     ReentriesAzil,
+    AzilFollowersMax,  // these two: the most alive at one sample of her pull, so C5's count of them can count (rule H)
+    AzilWellsMax,
     Count
 };
 
 inline constexpr std::array<char const*, std::size_t(MechId::Count)> MechNames = {
     "done_mask", "intro_order_ok", "millhouse_gone_10s", "last_group_party_kills", "fol_engaged", "fol_deaths",
-    "fol_wipe", "azil_pre_engage_hits",
-    "corb_submerges", "corb_charges", "corb_charge_hits", "summons_alive_5s_corborus", "reentries_corborus",
+    "fol_wipe", "azil_pre_engage_hits", "azil_evades",
+    "corb_submerges", "corb_charges", "corb_charge_hits", "corb_borers", "summons_alive_5s_corborus",
+    "reentries_corborus",
     "slab_air", "slab_fissures", "slab_fissure_hits", "slab_sandblasts", "slab_sandblast_nontank_hits",
-    "walls_closed_ms", "walls_open_after_ms", "summons_alive_5s_slabhide", "reentries_slabhide",
+    "slab_stalactites", "walls_closed_ms", "walls_open_after_ms", "summons_alive_5s_slabhide", "reentries_slabhide",
     "ozr_shatters", "ozr_shatter_hits", "ozr_slams", "ozr_slam_nontank_hits", "reentries_ozruk", "deadband_s",
     "azil_grips", "azil_grip_interrupts", "azil_shards", "azil_shard_hits", "azil_wells", "azil_well_streak_s_max",
-    "azil_evades", "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil", "reentries_azil"
+    "azil_land_ms", "azil_p3_melee_hits", "summons_alive_5s_azil", "reentries_azil", "azil_followers_max",
+    "azil_wells_max"
 };
 static_assert(
     [] {
@@ -300,13 +306,32 @@ struct AzilWipeStim
     float backDist = 0.0f;
     bool attackable = false;
     bool killed = false;
+    uint32_t fixtureMaxHp = 0;  // the fixture's maximum health at the start, his lowest up to the stimulus's wipe
+    uint32_t fixtureMinHp = 0;
+    bool fixtureDied = false;  // before that wipe: the stimulus's own fault, so nothing else on the line is read
+    // azil_evades at the end of the watch after the wipe: 0 expected, a full party death is no evade; na before that
+    // watch ended, or with no open run.
+    std::optional<uint32_t> evades;
 };
 std::string FormatAzilWipeStim(AzilWipeStim const& wipe);
+// S9: Azil's evade from a fixture who left her fight alive, the one case azil_evades (C9) counts, so a 0 there can be
+// told from a count that never rises (gate rule H).
+struct AzilEvadeStim
+{
+    std::optional<uint32_t> evades;  // azil_evades so far: 1 expected; na with no open run
+    bool fixtureAlive = false;       // on every tick; if not, that is the stimulus's own fault and nothing else is read
+    uint32_t backMs = 0;             // since he left her fight
+    float backDist = 0.0f;
+    bool attackable = false;
+    bool backFull = false;           // back with full health
+};
+std::string FormatAzilEvadeStim(AzilEvadeStim const& evade);
 // S6: the party in Slabhide's room after the teleporter (Q5's pair), and the three's start: its navmesh path length
 // and straight distance from the fixture (r2 N-1, report-only).
 std::string FormatTeleportStim(uint32_t members, uint32_t inRoom, uint32_t lastMs, float pathYd, float straightYd);
-// R11: one stimulus step, done or timed out.
-std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok);
+// R11: one stimulus step, done or timed out, with whether any pull of it was forced (the audit's rule G: printed in
+// its gate's detail, never a bar).
+std::string FormatStep(std::string_view stimulus, std::string_view step, bool ok, bool forced);
 }  // namespace Dojo::Stonecore
 
 #endif

@@ -40,6 +40,18 @@ test('switchboard uses boolean words and spells out unmet needs and restart', ()
   assert.match(output,/restart to apply/); assert.match(output,/blocklist missing/);
 });
 
+test("a native row says what the server makes of a value it can't read", async () => {
+  const { nativeState } = await import("../../../leeroy_mind/console/static/js/opsmodel.mjs");
+  for (const configured of ["on", "off", "unset", "unknown"]) {
+    assert.equal(nativeState({ configured }), "configured " + configured + " · running state unknown");
+  }
+  const said = reads => nativeState({ configured: "invalid", invalid_reads: reads });
+  assert.equal(said("on"), "configured invalid, so ON: it is a guard, correct the value · running state unknown");
+  assert.equal(said("off"), "configured invalid, so off · running state unknown");
+  assert.equal(said("default"), "configured invalid, so its compiled default · running state unknown");
+  assert.equal(nativeState({ configured: "invalid" }), "configured invalid · running state unknown");
+});
+
 test("a switch row says on, off, invalid, unknown or its number", async () => {
   const { switchState, lines } = await import("../../../leeroy_mind/console/static/js/opsmodel.mjs");
   assert.equal(switchState({ state: "on" }), "on");

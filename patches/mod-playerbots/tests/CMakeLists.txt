@@ -81,6 +81,9 @@ endforeach()
 extract_method("${items}" "void RandomItemMgr::BuildCacheEquipNew()" EquipBuildCacheEquipNew)
 # Patch 0091: a bot's charter signature goes past the packet scripts first; no other packet of its does.
 extract_method("${bot}/PlayerbotMgr.cpp" "void PlayerbotHolder::HandleBotPackets(" BotHandlePackets)
+# Patch 0102: a bot answers a ready check with the state byte alone, as the client does.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/ReadyCheckAction.cpp" "static void SendReadyConfirm("
+    SendReadyConfirm)
 add_executable(rocket_pack_test RocketPack.cpp)
 target_include_directories(rocket_pack_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(hazard_exit_tick_test HazardExitTick.cpp)
@@ -98,6 +101,8 @@ target_include_directories(equipment_level_cap_test PRIVATE "${CMAKE_CURRENT_BIN
 set_target_properties(equipment_level_cap_test PROPERTIES CXX_STANDARD 20)  # unordered_set::contains
 add_executable(bot_petition_sign_test BotPetitionSign.cpp)
 target_include_directories(bot_petition_sign_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(ready_check_answer_test ReadyCheckAnswer.cpp)
+target_include_directories(ready_check_answer_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0092: Blackrock Caverns' bot rules live in their own header.
 add_executable(brc_rules_test BrcRules.cpp)
 target_include_directories(brc_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/BRC")
@@ -135,11 +140,24 @@ extract_method("${brc}/BRCActions.cpp" "bool BrcAttackChainsOfWoeAction::Execute
 extract_method("${brc}/BRCActions.cpp" "bool BrcChainRangedAction::Execute(Event /*event*/)" BrcChainRangedExecute)
 extract_method("${brc}/BRCScripts.cpp" "class BrcChainsOfWoeSpellListenerScript : public AllSpellScript"
     BrcChainsOfWoeListener)
+# Patch 0104: the attack on a chain sends the bot's pets there, with playerbots' own pet order.
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/EncounterHelpers.cpp" "bool IsControllableMinion(Unit* unit)"
+    BrcIsControllableMinion)
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/EncounterHelpers.cpp"
+    "bool CommandPetAttack(Creature* pet, Unit* target)" BrcCommandPetAttack)
 add_executable(brc_chain_wiring_test BrcChainWiring.cpp)
 target_include_directories(brc_chain_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# ... and a damage dealer on a chain fires its held boosts there, between its hits.
+extract_method("${brc}/BRCTriggers.cpp" "Unit* BrcChainToBurst(PlayerbotAI*" BrcChainToBurst)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcChainBurstTrigger::IsActive()" BrcChainBurstTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcChainBurstAction::Execute(Event /*event*/)" BrcChainBurstExecute)
+add_executable(brc_chain_burst_test BrcChainBurst.cpp)
+target_include_directories(brc_chain_burst_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0100: The Skullcracker's escape, searched once per bot per cast, and its priority over every other action.
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Caster CasterOf(Creature* romogg)" BrcCasterOf)
 extract_method("${brc}/BRCTriggers.cpp" "bool InLavaOrSlime(Player* bot, G3D::Vector3 const& point)" BrcInLavaOrSlime)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::EscapePath WayOnFloor(Player* bot, PathGenerator& path,"
+    BrcWayOnFloor)
 extract_method("${brc}/BRCTriggers.cpp"
     "BrcRules::EscapePath PathTo(Player* bot, PathGenerator& path, BrcRules::Point spot)" BrcPathTo)
 extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Escape SearchEscape(Player* bot, Creature* romogg, uint32 cast)"
@@ -157,10 +175,133 @@ extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerSpellListenerScript
     BrcSkullcrackerSpellListener)
 extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerRootListenerScript : public UnitScript"
     BrcSkullcrackerRootListener)
+# Patch 0108: a free bot keeps running. The two checks that refuse a repeated order are playerbots' own.
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsCharge(Player*" BrcHoldsCharge)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerRunAgain(Player*" BrcSkullcrackerRunAgain)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerRunOrdered(Player*" BrcSkullcrackerRunOrdered)
+extract_method("${brc}/BRCTriggers.cpp" "bool FreeInBlast(Player*" BrcFreeInBlast)
+extract_method("${brc}/BRCTriggers.cpp" "bool CountsAtBlow(AuraEffect const*" BrcCountsAtBlow)
+extract_method("${brc}/BRCTriggers.cpp" "bool ImmuneToBlow(Player*" BrcImmuneToBlow)
+extract_method("${brc}/BRCTriggers.cpp" "bool ImmuneToThisBlow(Player*" BrcImmuneToThisBlow)
+extract_method("${brc}/BRCTriggers.cpp" "std::optional<CurrentSpellTypes> CastOf(Player*" BrcCastOf)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcSkullcrackerWake(Player*" BrcSkullcrackerWake)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsDuplicateMove(float x, float y, float z)" BrcIsDuplicateMove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "bool MovementAction::IsWaitingForLastMove(MovementPriority priority)" BrcIsWaitingForLastMove)
 add_executable(brc_escape_wiring_test BrcEscapeWiring.cpp)
 target_include_directories(brc_escape_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 add_executable(brc_escape_priority_test BrcEscapePriority.cpp)
 target_compile_definitions(brc_escape_priority_test PRIVATE PLAYERBOTS_SOURCE_DIR="${PLAYERBOTS_SOURCE}")
+# Patch 0105: Corla's beam posts held in turns, the pure ledger on a simulated fight and the wiring around it.
+# Patch 0115: what a member uses against The Skullcracker when it cannot get out of its reach.
+add_executable(brc_defenses_test BrcDefenses.cpp)
+target_include_directories(brc_defenses_test PRIVATE "${brc}")
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::Defense DefenseOf(SpellInfo const*" BrcDefenseOf)
+extract_method("${brc}/BRCTriggers.cpp" "std::vector<BrcRules::Defense> ReadyDefenses(Player*" BrcReadyDefenses)
+extract_method("${brc}/BRCTriggers.cpp" "bool GameAllows(Player*" BrcGameAllows)
+extract_method("${brc}/BRCTriggers.cpp" "struct BlowScene" BrcBlowScene)
+extract_method("${brc}/BRCTriggers.cpp" "BlowScene WhoIsHit(Player*" BrcWhoIsHit)
+extract_method("${brc}/BRCTriggers.cpp" "bool LeapsOut(Player*" BrcLeapsOut)
+extract_method("${brc}/BRCTriggers.cpp" "bool OnlyReplaces(SpellInfo const*" BrcOnlyReplaces)
+extract_method("${brc}/BRCTriggers.cpp" "bool DoesItsWork(BrcRules::Defense const&" BrcDoesItsWork)
+extract_method("${brc}/BRCTriggers.cpp" "bool DeflectsAtBlow(Player*" BrcDeflectsAtBlow)
+extract_method("${brc}/BRCTriggers.cpp" "bool ActsNow(Player*" BrcActsNow)
+extract_method("${brc}/BRCTriggers.cpp" "BrcDefensePlan BrcPlanDefense(Player*" BrcPlanDefense)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcDeflectsBlow(Player*" BrcDeflectsBlow)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcDefenseUsed(Player*" BrcDefenseUsed)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcCutCastsForDefense(Creature*" BrcCutCastsForDefense)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcBlowComes(Creature*" BrcBlowComes)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcBlowLanded(Creature*" BrcBlowLanded)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcSkullcrackerDefenseTrigger::IsActive()" BrcDefenseTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcSkullcrackerDefenseAction::Execute(Event /*event*/)" BrcDefenseExecute)
+extract_method("${brc}/BRCScripts.cpp" "class BrcSkullcrackerDefenseListenerScript : public AllSpellScript"
+    BrcDefenseListener)
+# How long a bot stood after its root dropped.
+extract_method("${brc}/BRCTriggers.cpp" "void BrcRootEnded(Player*" BrcRootEnded)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcWatchFirstStep(Player*" BrcWatchFirstStep)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcLogFirstSteps(Creature*" BrcLogFirstSteps)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcChainDied(Unit*" BrcChainDied)
+extract_method("${brc}/BRCScripts.cpp" "class BrcFirstStepListenerScript : public UnitScript" BrcFirstStepListener)
+add_executable(brc_defense_wiring_test BrcDefenseWiring.cpp)
+target_include_directories(brc_defense_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+
+# Patch 0116: the healer hits Rom'ogg's chain while nobody attacks the group. The chain and the healer's guard are
+# patch 0098's, extracted above.
+add_executable(brc_chain_healer_test BrcChainHealer.cpp)
+target_include_directories(brc_chain_healer_test PRIVATE "${brc}")
+set(brc_chain_healer "${brc}/BRCChainHealer.cpp")
+extract_method("${brc_chain_healer}" "struct ChainHealerView" BrcChainHealerView)
+extract_method("${brc_chain_healer}" "ChainHealerView ViewOf(Player*" BrcChainHealerViewOf)
+extract_method("${brc_chain_healer}" "bool BrcChainHealerTrigger::IsActive()" BrcChainHealerTrigger)
+extract_method("${brc_chain_healer}" "bool BrcChainHealerAction::Execute(Event /*event*/)" BrcChainHealerExecute)
+extract_method("${brc_chain_healer}" "void CutChainHealers(Player*" BrcCutChainHealers)
+extract_method("${brc_chain_healer}" "void ChainHealerCast(Player*" BrcChainHealerCast)
+extract_method("${brc_chain_healer}" "void LogChainHealers(Creature*" BrcLogChainHealers)
+extract_method("${brc_chain_healer}" "class BrcChainHealerSpellListenerScript : public AllSpellScript"
+    BrcChainHealerSpellListener)
+extract_method("${brc_chain_healer}" "class BrcChainHealerDamageListenerScript : public UnitScript"
+    BrcChainHealerDamageListener)
+# The blow's spell by the source's own number: the test has its own to compare.
+file(READ "${brc_chain_healer}" chain_healer_text)
+string(REGEX MATCH "constexpr uint32 SKULLCRACKER_LANDS = [0-9]+" skullcracker_lands "${chain_healer_text}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/BrcChainHealerBlow.inc" "${skullcracker_lands};\n")
+add_executable(brc_chain_healer_wiring_test BrcChainHealerWiring.cpp)
+target_include_directories(brc_chain_healer_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+
+add_executable(brc_beam_turns_test BrcBeamTurns.cpp)
+target_include_directories(brc_beam_turns_test PRIVATE "${brc}")
+extract_method("${brc}/BRCTriggers.cpp" "bool FreeSpot(Player* bot, BrcRules::Point wanted, float z, Position& to)"
+    BrcBeamFreeSpot)
+extract_method("${brc}/BRCTriggers.cpp"
+    "bool FirstFreeSpot(Player* bot, std::vector<BrcRules::Point> const& spots, float z, Position& to)"
+    BrcBeamFirstFreeSpot)
+extract_method("${brc}/BRCTriggers.cpp" "int StacksOf(Unit* unit, uint32 spellId)" BrcBeamStacksOf)
+extract_method("${brc}/BRCTriggers.cpp" "std::vector<Beam> Beams(Creature* corla)" BrcBeamBeams)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::BeamLine LineOf(Beam const& beam)" BrcBeamLineOf)
+extract_method("${brc}/BRCTriggers.cpp"
+    "std::vector<BrcRules::BeamMember> PostMembers(Player* bot, Creature* corla)" BrcBeamPostMembers)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::BeamTurns& PostsNow(Player* bot, Creature* corla," BrcBeamPostsNow)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan BeamEscape(Player* bot," BrcBeamEscape)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan BeamLeavePlan(" BrcBeamLeavePlan)
+foreach(method BeamMove HoldsBeamPost WaitsOutEvolution HoldsBeamCasts)
+    extract_method("${brc}/BRCTriggers.cpp" "bool Brc${method}(Player* bot" Brc${method})
+endforeach()
+extract_method("${brc}/BRCTriggers.cpp" "void BrcCutBeamCasts(Unit* fed)" BrcCutBeamCasts)
+extract_method("${brc}/BRCMultipliers.cpp" "float BrcBeamCastMultiplier::GetValue("
+    BrcBeamCastMultiplier)
+extract_method("${brc}/BRCScripts.cpp" "class BrcEvolutionSpellListenerScript : public AllSpellScript"
+    BrcEvolutionListener)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeamWay(Player* bot, Position const& to, float& yards, char const*& why)"
+    BrcBeamWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcBeamNoWay(Player* bot, Position const& to, char const* why)"
+    BrcBeamNoWay)
+extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
+add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
+target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
+# that takes a bot off one.
+extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionType type)" BrcGatherExclusions)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "Unit* TargetValue::FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions)" BrcFindTarget)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnKneelingZealot(Player* bot, Unit* target)" BrcOnKneelingZealot)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcLeaveZealotTrigger::IsActive()" BrcLeaveZealotTrigger)
+extract_method("${brc}/BRCActions.cpp" "bool BrcLeaveZealotAction::Execute(Event /*event*/)" BrcLeaveZealotExecute)
+add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
+target_include_directories(brc_zealot_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0114: Beauty's spread, the choice of a spot without game objects and then its wiring.
+add_executable(brc_beauty_spread_test BrcBeautySpread.cpp)
+target_include_directories(brc_beauty_spread_test PRIVATE "${brc}")
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcBeautyCrowded(Player* bot)" BrcBeautyCrowded)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::SpreadScene BrcBeautyScene(" BrcBeautyScene)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcFreeSpot(Player* bot, BrcRules::Point spot, Position& to)"
+    BrcBeautyFreeSpot)
+extract_method("${brc}/BRCActions.cpp" "bool BrcMovementAction::MoveToSpot(Position const& to)" BrcMoveToSpot)
+extract_method("${brc}/BRCActions.cpp" "bool BrcBeautySpreadAction::Execute(Event /*event*/)" BrcBeautySpreadExecute)
+add_executable(brc_beauty_wiring_test BrcBeautyWiring.cpp)
+target_include_directories(brc_beauty_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0094: Throne of the Tides' bot rules, the same way.
 add_executable(tott_rules_test TottRules.cpp)
 target_include_directories(tott_rules_test PRIVATE "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
@@ -186,6 +327,56 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
 add_executable(tott_elevator_test TottElevator.cpp)
 target_include_directories(tott_elevator_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0119: ... and that it goes up before it rests, by the strategy's own hook into a rest under way.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottRestsAbove(Player*" TottRestsAbove)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp"
+    "bool TottMayClimb(Player*" TottMayClimb)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTMultipliers.cpp"
+    "float TottRestMultiplier::GetValue(" TottRestMultiplier)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
+    "bool CataDungeonTottStrategy::EndsRest()" TottEndsRest)
+add_executable(tott_rest_test TottRest.cpp)
+target_include_directories(tott_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0120: a spot whose floor isn't there is refused, at every height the search looks at.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorSearch)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "void MovementAction::SayNoFloor("
+    NoFloorSay)
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/MeshTile.cpp" "bool MeshTile::IsAt(" NoFloorMeshTile)
+add_executable(no_floor_test NoFloor.cpp)
+target_include_directories(no_floor_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0121: no move takes a bot down through the floor, with the real way from "flee" to MoveTo's door, and the turn
+# after it.
+set(movement "${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp")
+extract_method("${movement}" "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorDoorSearch)
+extract_method("${movement}" "void MovementAction::SayNoFloor(" NoFloorDoorSay)
+extract_method("${movement}" "bool MovementAction::GoesThroughFloor(" NoFloorDoorThrough)
+extract_method("${movement}" "bool MovementAction::MoveTo(uint32 mapId, float x" NoFloorDoorMoveTo)
+extract_method("${movement}" "bool MovementAction::Move(float angle, float distance)" NoFloorDoorMove)
+extract_method("${movement}" "bool MovementAction::MoveAway(" NoFloorDoorMoveAway)
+extract_method("${movement}" "bool FleeAction::Execute(" NoFloorDoorFlee)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "bool FollowAction::GoToPlace("
+    NoFloorDoorFollow)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "void KeepOffHazards(" NoFloorDoorHazards)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Raid/SSC/SSCActions.cpp"
+    "bool FathomLordKarathressDropToGroundAfterCycloneAction::Execute(" NoFloorDoorCyclone)
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "bool Engine::DoNextAction(" NoFloorDoorTurn)
+add_executable(no_floor_door_test NoFloorDoor.cpp)
+target_include_directories(no_floor_door_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::EndRestEarly()" EndRestEarly)
+add_executable(end_rest_test EndRest.cpp)
+target_include_directories(end_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# The wait has to end before UpdateAI asks it, and the strategy has to say that it may and hold food and drink.
+string(FIND "${update_ai}" "    EndRestEarly();\n    if (!CanUpdateAI())" end_rest)
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h" tott_strategy_header)
+string(FIND "${tott_strategy_header}" "bool MayEndRest() const override { return true; }" tott_may_end_rest)
+file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp" tott_strategy)
+string(FIND "${tott_strategy}" "multipliers.push_back(new TottRestMultiplier(botAI, climb));" tott_rest_multiplier)
+if(end_rest LESS 0 OR tott_may_end_rest LESS 0 OR tott_rest_multiplier LESS 0)
+    message(FATAL_ERROR "Throne of the Tides' rest above is not wired: UpdateAI, MayEndRest or TottRestMultiplier")
+endif()
 # ... and the magic a bot already has under way at Ghur'sha when Absorb Magic comes up, with the hold on its pets
 # and guardians.
 set(tott_triggers "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp")
@@ -249,6 +440,11 @@ target_include_directories(sota_plan_test PRIVATE "${sota}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sota_plan_test PRIVATE -Wall -Wextra -Werror)
 endif()
+# Patch 0117: how one of our switches is read. A value the core can't read as a boolean means off.
+extract_method("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp" "static bool SwitchOption(std::string const&"
+    SwitchOption)
+add_executable(config_switch_test ConfigSwitch.cpp)
+target_include_directories(config_switch_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0096: Playerbots.SotaTactics is read as text and judged by Sota::TacticsOn (TestSwitch), so an unrecognised
 # value switches the tactics off and a missing key keeps the compiled default, on (AGENTS.md: invalid means off).
 set(config_cpp "${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp")
@@ -724,7 +920,191 @@ extract_method("${sc}/STONECOREStrategy.cpp" "void CataDungeonStonecoreStrategy:
     ScwTargetExclusions)
 add_executable(stonecore_world_test StonecoreWorld.cpp)
 target_include_directories(stonecore_world_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${sc}")
+# Patch 0101: The Vortex Pinnacle's strategy (cata-vortex-pinnacle). Its pure rules, compiled from
+# VORTEXPINNACLERules.h ...
+set(vp "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/VORTEXPINNACLE")
+add_executable(vortex_pinnacle_rules_test VortexPinnacleRules.cpp)
+target_include_directories(vortex_pinnacle_rules_test PRIVATE "${vp}")
+# ... the position multiplier, with where it predicts a stock follow or reach move ends ...
+extract_method("${vp}/VORTEXPINNACLEMultipliers.cpp" "float VpPositionMultiplier::GetValue(" VpPositionMultiplier)
+extract_method("${vp}/VORTEXPINNACLEMultipliers.cpp" "bool MoveEnd(" VpMoveEnd)
+add_executable(vortex_pinnacle_position_multiplier_test VortexPinnaclePositionMultiplier.cpp)
+target_include_directories(vortex_pinnacle_position_multiplier_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${vp}")
+# ... and the encounter wiring: the five hazard scans, the boss and the tank, the cache, the stop for a keep-out that
+# just came up, the follow end, the star, the drag, the gale's shooter, the exclusions, the listener and the actions.
+set(vpt "${vp}/VORTEXPINNACLETriggers.cpp")
+extract_method("${vpt}" "VortexPinnacleRules::Point PointOf(WorldObject const*" VpwPointOfObject)
+extract_method("${vpt}" "VortexPinnacleRules::Point PointOf(Position const&" VpwPointOfPosition)
+extract_method("${vpt}" "bool FirstReport(" VpwFirstReport)
+extract_method("${vpt}" "float EffectRadius(" VpwEffectRadius)
+extract_method("${vpt}" "float SpellRadius(" VpwSpellRadius)
+extract_method("${vpt}" "float EffectValue(" VpwEffectValue)
+extract_method("${vpt}" "float TriggeredRadius(" VpwTriggeredRadius)
+extract_method("${vpt}" "float ConeArc(" VpwConeArc)
+extract_method("${vpt}" "bool Casting(" VpwCasting)
+extract_method("${vpt}" "bool MidCast(" VpwMidCast)
+extract_method("${vpt}" "std::pair<uint32, uint64> SharedKey(" VpwSharedKey)
+extract_method("${vpt}" "VortexPinnacleRules::Point AimOf(" VpwAimOf)
+extract_method("${vpt}" "VortexPinnacleRules::Zone VortexZone(" VpwVortexZone)
+extract_method("${vpt}" "bool StormsEdgeNow(" VpwStormsEdgeNow)
+extract_method("${vpt}" "void ErtanHazards(" VpwErtanHazards)
+extract_method("${vpt}" "void AltairusHazards(" VpwAltairusHazards)
+extract_method("${vpt}" "void AsaadHazards(" VpwAsaadHazards)
+extract_method("${vpt}" "void DragonHazards(" VpwDragonHazards)
+extract_method("${vpt}" "void GaleHazards(" VpwGaleHazards)
+extract_method("${vpt}" "bool GaleShot(" VpwGaleShots)
+extract_method("${vpt}" "std::string ReadyShot(" VpwReadyShot)
+extract_method("${vpt}" "Creature* VpBoss(" VpwBoss)
+extract_method("${vpt}" "bool VpTank(" VpwTank)
+extract_method("${vpt}" "VortexPinnacleRules::Hazards VpLiveHazards(" VpwLiveHazards)
+extract_method("${vpt}" "VortexPinnacleRules::Hazards VpHazardsNow(" VpwHazardsNow)
+extract_method("${vpt}" "bool VpInHazard(" VpwInHazard)
+extract_method("${vpt}" "bool VpStopsForHazard(" VpwStopsForHazard)
+extract_method("${vpt}" "uint64 VpHazardKey(" VpwHazardKey)
+extract_method("${vpt}" "bool VpFollowEnd(" VpwFollowEnd)
+extract_method("${vpt}" "Creature* VpStarToAttack(" VpwStarToAttack)
+extract_method("${vpt}" "bool VpDragSpot(" VpwDragSpot)
+extract_method("${vpt}" "Creature* VpGaleToShoot(" VpwGaleToShoot)
+extract_method("${vpt}" "void VpNoteGaleShot(" VpwNoteGaleShot)
+set(vpa "${vp}/VORTEXPINNACLEActions.cpp")
+extract_method("${vpa}" "bool VpMovementAction::WalkEnd(" VpwWalkEnd)
+extract_method("${vpa}" "bool VpMovementAction::MovePathed(" VpwMovePathed)
+extract_method("${vpa}" "bool VpLeaveHazardAction::Execute(" VpwLeaveHazard)
+extract_method("${vpa}" "bool VpLeaveHazardAction::StepLeastBad(" VpwStepLeastBad)
+extract_method("${vpa}" "bool VpDragDragonAction::Execute(" VpwDragDragon)
+extract_method("${vpa}" "bool VpAttackSkyfallStarAction::Execute(" VpwAttackStar)
+extract_method("${vpa}" "bool VpShootGaleAction::Execute(" VpwShootGale)
+extract_method("${vp}/VORTEXPINNACLEStrategy.cpp" "void CataDungeonVortexPinnacleStrategy::AppendTargetExclusions("
+    VpwTargetExclusions)
+extract_method("${vp}/VORTEXPINNACLEScripts.cpp" "class VpSpellListenerScript : public AllSpellScript" VpwListener)
+add_executable(vortex_pinnacle_world_test VortexPinnacleWorld.cpp)
+target_include_directories(vortex_pinnacle_world_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${vp}")
+# Patch 0103: "invalid target" yields to an encounter's forced target, so Ghur'sha's enslaved member stays the target.
+set(values "${PLAYERBOTS_SOURCE}/src/Ai/Base/Value")
+extract_method("${values}/PvpValues.cpp" "bool IsUnavailableCombatTarget(Player const* player, Unit const* target)"
+    ForcedUnavailable)
+extract_method("${values}/AttackersValue.cpp" "bool AttackersValue::IsPossibleTarget(" ForcedPossibleTarget)
+extract_method("${values}/AttackersValue.cpp" "bool AttackersValue::IsValidTarget(" ForcedValidTarget)
+extract_method("${values}/InvalidTargetValue.cpp" "bool InvalidTargetValue::Calculate()" ForcedInvalidTarget)
+add_executable(invalid_target_forced_test InvalidTargetForced.cpp)
+target_include_directories(invalid_target_forced_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# ... the value that asks the strategies, and the answer Throne of the Tides' strategy gives it ...
+extract_method("${values}/TargetValue.cpp" "Unit* EncounterForcedTargetValue::Calculate()" ForcedValue)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp" "bool Attackable(Player* bot, Unit* unit)"
+    ForcedAttackable)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTTriggers.cpp" "Player* TottEnslavedMember(Player* bot)"
+    ForcedTottEnslavedMember)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
+    "Unit* CataDungeonTottStrategy::GetForcedTarget()" ForcedTottStrategy)
+add_executable(tott_forced_member_test TottForcedMember.cpp)
+target_include_directories(tott_forced_member_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and the wiring between them. A value nobody registers, or a flag an engine never collects, leaves the rule off
+# with nothing said.
+function(require_text source text)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+    file(READ "${source}" content)
+    string(FIND "${content}" "${text}" at)
+    if(at LESS 0)
+        message(FATAL_ERROR "Missing from ${source}: ${text}")
+    endif()
+endfunction()
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/ValueContext.h"
+    "creators[\"encounter forced target\"] = &ValueContext::encounter_forced_target;")
+# No check interval behind the name: the value is worked out anew on every read.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.h"
+    "const name = \"encounter forced target\")\n        : UnitCalculatedValue(botAI, name)\n")
+foreach(engine Engine ReactionEngine)
+    require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/${engine}.cpp"
+        "hasForcedTarget |= strategy->HasForcedTarget();")
+endforeach()
+require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_COMBAT]->HasForcedTarget()")
+# Patch 0119's flag, without which no bot that already sits is ever asked.
+require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "mayEndRest |= strategy->MayEndRest();")
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
+    "bool HasForcedTarget() const override { return true; }")
+# Patch 0121: the two actions that follow a leader carry its mark, down to a lift too.
+foreach(follow FollowActions ChatShortcutActions)
+    require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/${follow}.h"
+        "bool FollowsLeaderDown() const override { return true; }")
+endforeach()
+# Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerKeepRunning = SwitchOption(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerKeepRunning = 1\n")
+# ... and patch 0109's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerQuickestWay = SwitchOption(\"Playerbots.BrcSkullcrackerQuickestWay\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerQuickestWay = 1\n")
+# ... and patch 0112's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSpareKneelingZealots = SwitchOption(\"Playerbots.BrcSpareKneelingZealots\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
+# Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
+require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
+    "FindTankTargetSmartStrategy strategy(botAI);\n    return FindTarget(&strategy, exclusions);")
+foreach(pick Tank Dps)
+    file(READ "${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/${pick}TargetValue.cpp" content)
+    if(content MATCHES "FindTarget\\(&strategy\\)")
+        message(FATAL_ERROR "A pick in ${pick}TargetValue.cpp asks no strategy which units are no target")
+    endif()
+endforeach()
+# So is patch 0114's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcBeautySpreadNearTank = SwitchOption(\"Playerbots.BrcBeautySpreadNearTank\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcBeautySpreadNearTank = 1\n")
+# ... and patch 0115's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcSkullcrackerDefenses = SwitchOption(\"Playerbots.BrcSkullcrackerDefenses\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSkullcrackerDefenses = 1\n")
+# And patch 0116's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcChainHealer = SwitchOption(\"Playerbots.BrcChainHealer\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcChainHealer = 1\n")
+# Patch 0107: a bot follows its master through a portal. The decision itself is tested in the module (tests/).
+set(base "${PLAYERBOTS_SOURCE}/src/Ai/Base")
+extract_method("${base}/Trigger/WorldPacketTrigger.h" "class AreaTriggerPacketTrigger : public WorldPacketTrigger"
+    PortalPacketClass)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::ExternalEvent(" PortalPacketEvent)
+extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketTrigger::Reset()" PortalPacketReset)
+extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPacketHandlerStrategy::InitTriggers("
+    PortalStrategy)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
+extract_method("${base}/Trigger/WithinAreaTrigger.cpp" "bool WithinAreaTrigger::IsActive()" PortalTrigger)
+extract_method("${base}/Actions/FoodActions.cpp" "bool UseItemAction::WalksToPortal()" PortalWalks)
+extract_method("${base}/Actions/FoodActions.cpp" "bool DrinkAction::isUseful()" PortalDrink)
+extract_method("${base}/Actions/FoodActions.cpp" "bool EatAction::isUseful()" PortalEat)
+extract_method("${base}/Actions/TeleportAction.cpp" "bool TeleportAction::Execute(Event /*event*/)" PortalTeleport)
+# Whether the bot stands in the trigger is the core's to say, asked as its own handler asks. No second box check.
+file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_asks REGEX "IsInAreaTriggerRadius\\(at, 0\\.0f\\)")
+list(LENGTH portal_asks portal_ask_count)
+file(STRINGS "${base}/Actions/AreaTriggerAction.cpp" portal_box REGEX "(->|\\.)(radius|length|width|height|orientation)")
+file(STRINGS "${base}/Trigger/WithinAreaTrigger.cpp" portal_old_box REGEX "(->|\\.)(radius|length|width|height|orientation)")
+if(NOT portal_ask_count EQUAL 1 OR portal_box OR portal_old_box)
+    message(FATAL_ERROR "The portal's box is the core's alone: ${portal_asks} ${portal_box} ${portal_old_box}")
+endif()
+# The strategy's nodes run in the test; what its names stand for is only read here.
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"area trigger\"] = &WorldPacketTriggerContext::area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* area_trigger(PlayerbotAI* botAI) { return new AreaTriggerPacketTrigger(botAI); }")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "creators[\"within area trigger\"] = &WorldPacketTriggerContext::within_area_trigger;")
+require_text("${base}/WorldPacketTriggerContext.h"
+    "* within_area_trigger(PlayerbotAI* botAI) { return new WithinAreaTrigger(botAI); }")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
+require_text("${base}/WorldPacketActionContext.h"
+    "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
+add_executable(portal_wiring_test PortalWiring.cpp)
+target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
 enable_testing()
+add_test(NAME config_switch_test COMMAND config_switch_test)
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
 add_test(NAME hazard_exit_tick_test COMMAND hazard_exit_tick_test)
 add_test(NAME level_up_upkeep_test COMMAND level_up_upkeep_test)
@@ -733,17 +1113,32 @@ add_test(NAME rpg_pvp_stuck_test COMMAND rpg_pvp_stuck_test)
 add_test(NAME add_bot_connected_test COMMAND add_bot_connected_test)
 add_test(NAME equipment_level_cap_test COMMAND equipment_level_cap_test)
 add_test(NAME bot_petition_sign_test COMMAND bot_petition_sign_test)
+add_test(NAME ready_check_answer_test COMMAND ready_check_answer_test)
 add_test(NAME brc_rules_test COMMAND brc_rules_test)
 add_test(NAME brc_healer_guard_test COMMAND brc_healer_guard_test)
 add_test(NAME brc_position_multiplier_test COMMAND brc_position_multiplier_test)
 add_test(NAME brc_action_names_test COMMAND brc_action_names_test)
 add_test(NAME brc_chain_wiring_test COMMAND brc_chain_wiring_test)
+add_test(NAME brc_chain_burst_test COMMAND brc_chain_burst_test)
+add_test(NAME brc_chain_healer_test COMMAND brc_chain_healer_test)
+add_test(NAME brc_chain_healer_wiring_test COMMAND brc_chain_healer_wiring_test)
 add_test(NAME brc_escape_wiring_test COMMAND brc_escape_wiring_test)
 add_test(NAME brc_escape_priority_test COMMAND brc_escape_priority_test)
+add_test(NAME brc_defenses_test COMMAND brc_defenses_test)
+add_test(NAME brc_defense_wiring_test COMMAND brc_defense_wiring_test)
+add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
+add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
+add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
+add_test(NAME brc_beauty_spread_test COMMAND brc_beauty_spread_test)
+add_test(NAME brc_beauty_wiring_test COMMAND brc_beauty_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)
 add_test(NAME tott_position_multiplier_test COMMAND tott_position_multiplier_test)
 add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
+add_test(NAME tott_rest_test COMMAND tott_rest_test)
+add_test(NAME end_rest_test COMMAND end_rest_test)
+add_test(NAME no_floor_test COMMAND no_floor_test)
+add_test(NAME no_floor_door_test COMMAND no_floor_door_test)
 add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)
@@ -757,3 +1152,9 @@ add_test(NAME stonecore_rules_test COMMAND stonecore_rules_test)
 add_test(NAME stonecore_position_multiplier_test COMMAND stonecore_position_multiplier_test)
 add_test(NAME stonecore_bulwark_test COMMAND stonecore_bulwark_test)
 add_test(NAME stonecore_world_test COMMAND stonecore_world_test)
+add_test(NAME vortex_pinnacle_rules_test COMMAND vortex_pinnacle_rules_test)
+add_test(NAME vortex_pinnacle_position_multiplier_test COMMAND vortex_pinnacle_position_multiplier_test)
+add_test(NAME vortex_pinnacle_world_test COMMAND vortex_pinnacle_world_test)
+add_test(NAME invalid_target_forced_test COMMAND invalid_target_forced_test)
+add_test(NAME tott_forced_member_test COMMAND tott_forced_member_test)
+add_test(NAME portal_wiring_test COMMAND portal_wiring_test)

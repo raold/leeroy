@@ -34,6 +34,13 @@ export function switchState(r) {
   if (r.state === 'number') { return typeof r.value === 'number' ? String(r.value) : 'unknown'; }
   return r.state === 'on' ? 'on' : 'off';
 }
+// A native row of an installed module file. An invalid value is off, but for a guard's (on) and stock playerbots'.
+const INVALID_READS = { on: ", so ON: it is a guard, correct the value", off: ", so off",
+  default: ", so its compiled default" };
+export function nativeState(r) {
+  const reads = r.configured === "invalid" ? INVALID_READS[r.invalid_reads] || "" : "";
+  return "configured " + r.configured + reads + " · running state unknown";
+}
 export function lines(name, value) {
   const p = obj(value), out = [];
   if (panelWords(p)) { return [panelWords(p)]; }

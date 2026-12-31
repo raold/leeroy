@@ -16,8 +16,8 @@ using Dungeon::InstanceId;
 using Dungeon::ValidToken;
 using Dungeon::Words;
 
-constexpr Kind Kinds[] = { Kind::QuickKill, Kind::Wipe,    Kind::AzilWipe, Kind::Softlock,
-                           Kind::RestartPrep, Kind::Restart, Kind::Teleport };
+constexpr Kind Kinds[] = { Kind::QuickKill, Kind::Wipe,        Kind::AzilWipe, Kind::AzilEvade,
+                           Kind::Softlock,  Kind::RestartPrep, Kind::Restart,  Kind::Teleport };
 
 Parsed Refuse(char const* why)
 {
@@ -34,6 +34,7 @@ char const* KindName(Kind kind)
         case Kind::QuickKill: return "quickkill";
         case Kind::Wipe: return "wipe";
         case Kind::AzilWipe: return "azil-wipe";
+        case Kind::AzilEvade: return "azil-evade";
         case Kind::Softlock: return "softlock";
         case Kind::RestartPrep: return "restart-prep";
         case Kind::Restart: return "restart";
@@ -205,6 +206,9 @@ std::vector<PlanStep> PlanOf(Start const& start)
         case Kind::AzilWipe:
             plan.push_back({ Step::AzilWipe, Boss::Azil });
             break;
+        case Kind::AzilEvade:
+            plan.push_back({ Step::AzilEvade, Boss::Azil });
+            break;
         case Kind::Softlock:
             plan.push_back({ Step::Box, Boss::Slabhide });
             append(toSlabhide);
@@ -239,6 +243,7 @@ std::string StepWord(PlanStep const& step)
         case Step::QuickKill: return "quickkill-" + boss;
         case Step::Wipe: return "wipe-" + boss;
         case Step::AzilWipe: return "azil-wipe";
+        case Step::AzilEvade: return "azil-evade";
         case Step::Box: return "box";
         case Step::Prep: return "prep";
         case Step::Read: return "read";
@@ -280,4 +285,39 @@ bool SoftlockWatch::OrderOk() const
 {
     return _corborusMs && _slabhideMs && *_corborusMs < *_slabhideMs;
 }
+
+Stonecore::RestartStim NotBack(Stonecore::Intro point, bool doorOpen)
+{
+    Stonecore::RestartStim restart;
+    restart.point = point;
+    restart.bossDist = NotBackYards;
+    restart.doorOpen = doorOpen;
+    return restart;
+}
+
+void FixtureWatch::Sample(uint32_t health, uint32_t maxHealth)
+{
+    if (_wiped)
+        return;
+    if (!_sampled)
+    {
+        _sampled = true;
+        _maxHp = _minHp = maxHealth;
+    }
+    else
+        _minHp = std::min(_minHp, health);
+    if (health == 0)
+    {
+        _died = true;
+        _minHp = 0;
+    }
+}
+
+void FixtureWatch::Wiped() { _wiped = true; }
+
+uint32_t FixtureWatch::MaxHp() const { return _maxHp; }
+
+uint32_t FixtureWatch::MinHp() const { return _minHp; }
+
+bool FixtureWatch::Died() const { return _died; }
 }

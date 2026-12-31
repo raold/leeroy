@@ -135,7 +135,130 @@ class VariedLLM(FakeLLM):
         return vectors
 
 
-def test_whole_server_day(tmp_path, monkeypatch):
+def at_hour(hours, minutes=0):
+    """A time of the rehearsal: hours from START's midnight (32 is 08:00 on day two)."""
+    return START.replace(hour=0,minute=0).timestamp()+hours*3600+minutes*60
+
+
+class ClockDriver:
+    """The rehearsals' fake clock. Each step of `step` seconds is held while a Discord turn works on
+    real read workers or the low model slot rather than asleep on the clock, for at most one real-time
+    `budget`: else the steps stretch every conversation with the CPU's load, so MAX_LIVE turns starts
+    away and the phase band measures the machine, not the rate. A DM opener's turn holds the clock
+    past that while it works (asleep on the clock, typing say, it still advances), since its 120 s
+    deadline (DISCORD_DEADLINE_S) on this clock covers generation, review and any rewrite, and the day
+    has one opener slot (#740); after `bound` budgets the run fails loudly, naming the opener's path.
+    `budgets` counts the budgets spent with Discord work still pending.
+    watch() also records the DM opener's path (#740: the desk's gaps, the planner's picks, the openers
+    admitted and their drops) for describe(), so a missing opener names where it was lost."""
+
+    def __init__(self, clock, *, budget=1.0, bound=60):
+        self.clock, self.budget, self.bound = clock, budget, bound
+        self.sleeping, self.budgets, self.held_most = set(), 0, 0
+        self.app = self.llm = self.on_opener = None
+        self.openers = set()  # the tasks of admitted server:dm openers
+        self.trace = {'gaps': [], 'picks': [], 'admitted': [], 'drops': []}
+        self._spent = asyncio.Event()
+        clock_sleep = clock.sleep
+        async def tracked_sleep(s):
+            task = asyncio.current_task()
+            self.sleeping.add(task)
+            try:
+                await clock_sleep(s)
+            finally:
+                self.sleeping.discard(task)
+        clock.sleep = tracked_sleep
+
+    def _at(self):
+        return self.clock.local().strftime('%d %H:%M:%S')
+
+    def watch(self, app, llm, monkeypatch):
+        self.app, self.llm = app, llm
+        speak = app.engine.speak_meta
+        async def speak_meta(turn, meta, *args, **kwargs):
+            if getattr(meta, 'why', None) != 'server:dm':
+                return await speak(turn, meta, *args, **kwargs)
+            self.trace['admitted'].append((self._at(), turn.speaker))
+            self.openers.add(asyncio.current_task())
+            if self.on_opener is not None:
+                await self.on_opener(turn, meta)
+            drops = len(self.trace['drops'])
+            try:
+                lines = await speak(turn, meta, *args, **kwargs)
+            except BaseException as error:  # its class only, never its text
+                self.trace['drops'].append((self._at(), turn.speaker, f'raised {type(error).__name__}'))
+                raise
+            if not lines and len(self.trace['drops']) == drops:  # the GPU gate's pause, say
+                self.trace['drops'].append((self._at(), turn.speaker, 'no line'))
+            return lines
+        monkeypatch.setattr(app.engine, 'speak_meta', speak_meta)
+        drop = app.engine._drop
+        def dropped(turn, meta, reason, *args, **kwargs):
+            if getattr(meta, 'why', None) == 'server:dm':
+                self.trace['drops'].append((self._at(), turn.speaker, reason))
+            return drop(turn, meta, reason, *args, **kwargs)
+        monkeypatch.setattr(app.engine, '_drop', dropped)
+        planner = app.server.dms._planner
+        start = planner.start
+        def picked(now, candidates, **kwargs):
+            guid = start(now, candidates, **kwargs)
+            self.trace['picks'].append((self._at(), len(candidates), guid))
+            return guid
+        monkeypatch.setattr(planner, 'start', picked)
+        gap = app.server.dms._gap
+        def drawn(local):
+            value = gap(local)
+            self.trace['gaps'].append((self._at(), f'{value:.0f}'))
+            return value
+        monkeypatch.setattr(app.server.dms, '_gap', drawn)
+
+    def describe(self):
+        t = self.trace
+        return (f"openers={self.llm.openers if self.llm is not None else '-'} dm gaps={t['gaps']} "
+                f"picks={t['picks']} admitted={t['admitted']} dm drops={t['drops']} budgets={self.budgets} "
+                f"longest opener hold={self.held_most}")
+
+    def discord_work(self):
+        return any(is_discord(turn.channel) and job not in self.sleeping and not job.done()
+                   for job,turn in list(self.app.engine._current.items()))
+
+    def waiting_opener(self):
+        """An admitted DM opener's task still working through its turn (composing, the low slot, review,
+        a rewrite) and not asleep on the clock, or None."""
+        for task in list(self.openers):
+            if task.done():
+                self.openers.discard(task)
+            elif task not in self.sleeping and task in self.app.engine._current:
+                return task
+        return None
+
+    async def budgets_spent(self, n):
+        target = self.budgets + n
+        while self.budgets < target:
+            self._spent.clear()
+            await self._spent.wait()
+
+    async def to(self, target, step=10):
+        while self.clock.now()<target:
+            held, spent = time.monotonic(), 0
+            while self.discord_work():
+                if time.monotonic()-held >= (spent+1)*self.budget:
+                    spent += 1
+                    self.budgets += 1
+                    self._spent.set()
+                    if self.waiting_opener() is None:
+                        break
+                    self.held_most = max(self.held_most, spent)
+                    if spent >= self.bound:
+                        raise AssertionError(f'a DM opener held the clock {spent} real-time budgets of '
+                                             f'{self.budget} s without finishing its turn: {self.describe()}')
+                await asyncio.sleep(.002)
+            await self.clock.advance(min(step,target-self.clock.now()),step)
+            # Real SQLite read workers and the loopback dispatcher must settle.
+            await asyncio.sleep(.001)
+
+
+def rehearsal_patches(monkeypatch):
     monkeypatch.setattr(wiring, 'GpuArbiter', FakeArbiter)
     # A tiny invented roster cannot cover every region/shift. Hold availability
     # constant so the phase band measures the clock/rate rather than staffing.
@@ -143,6 +266,69 @@ def test_whole_server_day(tmp_path, monkeypatch):
         monkeypatch.setattr(mod, 'presence_of', lambda *a, **k: Presence('online',False,0))
     from leeroy_mind.discord import talk
     monkeypatch.setattr(talk, 'presence_of', lambda *a, **k: Presence('online',False,0))
+
+
+async def rehearsal_app(tmp_path, monkeypatch, clock):
+    """The rehearsal's mind, not started: the invented cast in game and on Discord, the server on, the
+    server's and the DM desk's draws at their means, no game bursts and a fake night. Returns
+    (app, bridge, port, llm, nights)."""
+    cast = [dict(guid=g,name=n,race=r,**{'class':c},gender=0,level=80,
+                 rank=1 if g in OFFICERS else 3,online=True,map=0,zone=0,spec_tab=-1)
+            for g,(n,r,c) in TEST_CAST.items()]
+    bridge = FakeBridge([dict(type='hello',server='mod-leeroy',version='0.1.0',
+                              guild_id=21,human_guid=0,ts=int(START.timestamp()*1000))], cast=cast)
+    port = await bridge.start()
+    conf = tmp_path/'mind.toml'
+    # [server] channel_topics off: its daily room per channel would end the starts this
+    # measures once the three stocked channels fill (test_channel_topics_* cover the switch)
+    conf.write_text(off(f'[bridge]\nport={port}\n[server]\nenabled=true\nchannel_topics=false\n'
+                    '[guards]\nenabled=true\n[claims]\nenabled=true\n'
+                    '[talk]\nchattiness=4\nopeners_per_hour=0\n'), encoding='utf-8')
+    store = Store(open_migrated(tmp_path/'mind.db'),clock=clock)
+    people = seed_test_cast(store)
+    for guid in OFFICERS:
+        p = people[guid]
+        save_persona(store,replace(p,play=replace(p.play,guild_role='officer')),
+                     source='seed',ts=clock.now(),race=RACES[TEST_CAST[guid][1]],
+                     class_name=CLASSES[TEST_CAST[guid][2]])
+    for guid in TEST_CAST:
+        store.put_relationship(Relationship(guid,HUMAN,affinity=65))
+    store.set_meta('human_guid','1')
+    store.upsert_cast([Member(guid=1,name='Testmage',race=10,class_=8,gender=0,level=80,
+                              rank=0,online=False,map=0,zone=0,spec_tab=-1)],clock.now())
+    store.put_relationship(Relationship(105,102,affinity=-40))
+    store.close()
+    llm = VariedLLM()
+    cfg = load_config(conf)
+    llm.set_models({cfg.models.live,cfg.models.embedding,cfg.models.reflection})
+    app = MindApp(cfg,tmp_path,llm=llm,clock=clock,rng_seed=53)
+    app.server.engine.rng = MeanGapRandom(19)
+    # The DM openers' clock as well, else the day's opener slots are whatever the app seed's
+    # split stream draws. At the mean the gap drawn at 08:00 lands in his play, the one drawn
+    # at his logout past midnight (where the new day draws again) and midnight's in the quiet
+    # window: the day's one slot is 08:00 on day two.
+    app.server.dms.rng = MeanGapRandom(23)
+    # Game autonomous chatter has separate pace tests; keep this rehearsal's
+    # bridge output attributable to the explicit turns under observation.
+    async def no_game_bursts(now):
+        pass
+    monkeypatch.setattr(app.engine,'tick',no_game_bursts)
+    # The fake night exercises the production scheduler's persisted pause/resume.
+    nights = []
+    async def night(key, window):
+        nights.append(('start',key,clock.local().isoformat()))
+        try:
+            await clock.sleep(60 if clock.local().hour == 7 else 2.5*3600)
+        except asyncio.CancelledError:
+            nights.append(('pause',key,clock.local().isoformat()))
+            raise
+        nights.append(('done',key,clock.local().isoformat()))
+    app.night_scheduler.run_night = night
+    return app, bridge, port, llm, nights
+
+
+def test_whole_server_day(tmp_path, monkeypatch):
+    rehearsal_patches(monkeypatch)
     observed_snapshot = runtime.snapshot
     async def stocked(app, now, *, include_seeds=False):
         snap = await observed_snapshot(app, now, include_seeds=include_seeds)
@@ -167,47 +353,8 @@ def test_whole_server_day(tmp_path, monkeypatch):
 
     async def go():
         clock = FakeClock(START, yields=64)
-        # The tasks asleep on the fake clock: a Discord turn not among them is working on real read
-        # workers and the low model slot, which a 10 s step does not wait for (see advance_to).
-        sleeping, clock_sleep = set(), clock.sleep
-        async def tracked_sleep(s):
-            task = asyncio.current_task()
-            sleeping.add(task)
-            try:
-                await clock_sleep(s)
-            finally:
-                sleeping.discard(task)
-        clock.sleep = tracked_sleep
-        cast = [dict(guid=g,name=n,race=r,**{'class':c},gender=0,level=80,
-                     rank=1 if g in OFFICERS else 3,online=True,map=0,zone=0,spec_tab=-1)
-                for g,(n,r,c) in TEST_CAST.items()]
-        bridge = FakeBridge([dict(type='hello',server='mod-leeroy',version='0.1.0',
-                                  guild_id=21,human_guid=0,ts=int(START.timestamp()*1000))], cast=cast)
-        port = await bridge.start()
-        conf = tmp_path/'mind.toml'
-        # [server] channel_topics off: its daily room per channel would end the starts this
-        # measures once the three stocked channels fill (test_channel_topics_* cover the switch)
-        conf.write_text(off(f'[bridge]\nport={port}\n[server]\nenabled=true\nchannel_topics=false\n'
-                        '[guards]\nenabled=true\n[claims]\nenabled=true\n'
-                        '[talk]\nchattiness=4\nopeners_per_hour=0\n'), encoding='utf-8')
-        store = Store(open_migrated(tmp_path/'mind.db'),clock=clock)
-        people = seed_test_cast(store)
-        for guid in OFFICERS:
-            p = people[guid]
-            save_persona(store,replace(p,play=replace(p.play,guild_role='officer')),
-                         source='seed',ts=clock.now(),race=RACES[TEST_CAST[guid][1]],
-                         class_name=CLASSES[TEST_CAST[guid][2]])
-        for guid in TEST_CAST:
-            store.put_relationship(Relationship(guid,HUMAN,affinity=65))
-        store.set_meta('human_guid','1')
-        store.upsert_cast([Member(guid=1,name='Testmage',race=10,class_=8,gender=0,level=80,
-                                  rank=0,online=False,map=0,zone=0,spec_tab=-1)],clock.now())
-        store.put_relationship(Relationship(105,102,affinity=-40))
-        store.close()
-        llm = VariedLLM()
-        cfg = load_config(conf)
-        llm.set_models({cfg.models.live,cfg.models.embedding,cfg.models.reflection})
-        app = MindApp(cfg,tmp_path,llm=llm,clock=clock,rng_seed=53)
+        driver = ClockDriver(clock)
+        app, bridge, port, llm, nights = await rehearsal_app(tmp_path, monkeypatch, clock)
         verdicts=[]
         original_check=app.engine.live_review.check
         async def measured_check(turn,meta,text):
@@ -216,28 +363,6 @@ def test_whole_server_day(tmp_path, monkeypatch):
                 verdicts.append(verdict)
             return verdict
         monkeypatch.setattr(app.engine.live_review,'check',measured_check)
-        app.server.engine.rng = MeanGapRandom(19)
-        # The DM openers' clock as well, else the day's opener slots are whatever the app seed's
-        # split stream draws. At the mean the gap drawn at 08:00 lands in his play, the one drawn
-        # at his logout past midnight (where the new day draws again) and midnight's in the quiet
-        # window: the day's one slot is 08:00 on day two.
-        app.server.dms.rng = MeanGapRandom(23)
-        # Game autonomous chatter has separate pace tests; keep this rehearsal's
-        # bridge output attributable to the explicit turns under observation.
-        async def no_game_bursts(now):
-            pass
-        monkeypatch.setattr(app.engine,'tick',no_game_bursts)
-        # The fake night exercises the production scheduler's persisted pause/resume.
-        nights = []
-        async def night(key, window):
-            nights.append(('start',key,clock.local().isoformat()))
-            try:
-                await clock.sleep(60 if clock.local().hour == 7 else 2.5*3600)
-            except asyncio.CancelledError:
-                nights.append(('pause',key,clock.local().isoformat()))
-                raise
-            nights.append(('done',key,clock.local().isoformat()))
-        app.night_scheduler.run_night = night
         starts = []
         queued = []
         original_queue = app.engine._queue
@@ -251,24 +376,11 @@ def test_whole_server_day(tmp_path, monkeypatch):
                 starts.append((c.started,c.channel,tuple(c.cast),len(c.messages),c.reason))
             original_finish(c)
         app.server.engine._finished = finish
+        driver.watch(app, llm, monkeypatch)
         task = asyncio.create_task(app.run())
         held_tasks = []
-        def discord_work():
-            return any(is_discord(turn.channel) and job not in sleeping and not job.done()
-                       for job,turn in list(app.engine._current.items()))
         async def advance_to(hours, minutes=0, *, step=10):
-            target = START.replace(hour=0,minute=0).timestamp()+hours*3600+minutes*60
-            while clock.now()<target:
-                # Hold the clock (at most 1 s of real time a step) while a Discord turn composes or
-                # is reviewed. Else the steps outrun its 120 s deadline (a DM opener dropped
-                # "expired") and stretch every conversation with the CPU's load, so MAX_LIVE turns
-                # starts away and the phase band measures the machine, not the rate.
-                held = time.monotonic()
-                while discord_work() and time.monotonic()-held < 1:
-                    await asyncio.sleep(.002)
-                await clock.advance(min(step,target-clock.now()),step)
-                # Real SQLite read workers and the loopback dispatcher must settle.
-                await asyncio.sleep(.001)
+            await driver.to(at_hour(hours, minutes), step)
         try:
             await until(lambda: app.hello is not None)
             await until(lambda: (tmp_path/'control.json').exists())
@@ -363,7 +475,7 @@ def test_whole_server_day(tmp_path, monkeypatch):
             result['nights'] = nights
             result['starts'] = starts
             result['counts'] = {day:counts(app.store,day) for day in ('2026-11-12','2026-11-13')}
-            assert llm.openers and sum(c['dms'] for c in result['counts'].values()) > 0
+            assert llm.openers and sum(c['dms'] for c in result['counts'].values()) > 0, driver.describe()
             rows = app.store.conn.execute('SELECT channel,author,ts,reply_to FROM discord_message WHERE origin="mind"').fetchall()
             result['messages'] = len(rows)
             result['guards'] = guard_rates(verdicts)
@@ -424,6 +536,62 @@ def test_whole_server_day(tmp_path, monkeypatch):
     for phase,n in expected.items():
         assert .6*n <= phase_counts[phase] <= 1.4*n, result
 
+
+
+def test_a_dm_opener_waiting_on_the_low_slot_keeps_its_deadline(tmp_path, monkeypatch):
+    """#740, forced: the DM opener's generation waits on the low model slot (one BACKGROUND or
+    EXTRACTION job at a time) with its 120 s deadline (DISCORD_DEADLINE_S) on the fake clock. A hog
+    holds that slot for 13 of the driver's real-time budgets, longer than the deadline's twelve 10 s
+    steps. The driver must hold the clock while the opener waits, or the opener expires before the
+    model is asked, as test_whole_server_day's day-two opener did on a loaded runner (openers == 0)."""
+    rehearsal_patches(monkeypatch)
+
+    async def go():
+        clock = FakeClock(START, yields=64)
+        driver = ClockDriver(clock, budget=.05, bound=600)
+        app, bridge, port, llm, nights = await rehearsal_app(tmp_path, monkeypatch, clock)
+        async def no_channel_starts(now):  # only the hog and the opener use the low slot
+            pass
+        monkeypatch.setattr(app.server.engine, 'tick', no_channel_starts)
+        gate, entered, held = asyncio.Event(), asyncio.Event(), []
+        async def hog(_llm):
+            entered.set()
+            await gate.wait()
+        async def release_after_budgets():
+            await entered.wait()
+            await driver.budgets_spent(13)
+            gate.set()
+        async def on_opener(turn, meta):
+            if not held:  # the first opener: the hog takes the low slot ahead of its generation
+                held.append(asyncio.create_task(app.scheduler.submit(Priority.BACKGROUND, hog)))
+                held.append(asyncio.create_task(release_after_budgets()))
+                await asyncio.wait_for(entered.wait(), 10)
+        driver.on_opener = on_opener
+        driver.watch(app, llm, monkeypatch)
+        task = asyncio.create_task(app.run())
+        try:
+            await until(lambda: app.hello is not None)
+            await driver.to(at_hour(7, 59))
+            await driver.to(at_hour(8))
+            await app.server.lease.handback()
+            assert app.server.lease.ready() and 'server' in app.arbiter.holders
+            desk = app.server.dms
+            desk._day, desk._next_at, desk._was_in_game = clock.local().date().isoformat(), clock.now(), False
+            await driver.to(at_hour(8, 10))
+            assert held and gate.is_set(), driver.describe()
+            assert llm.openers == 1, driver.describe()
+            assert not [d for d in driver.trace['drops'] if d[2] == 'expired'], driver.describe()
+            assert driver.held_most >= 13, driver.describe()  # the clock waited out the hog in one hold
+        finally:
+            gate.set()
+            for t in held:
+                t.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+            await app.stop()
+            await asyncio.wait_for(task, 15)
+            await bridge.stop()
+
+    run(go())
 
 def test_synthetic_guard_classification_per_check(store):
     """Deliberate clean/failing pairs exercise classification, not measured rates."""

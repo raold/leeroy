@@ -1,8 +1,8 @@
 # Standalone draft guards
 
 `review(GuardStores, Draft) -> Verdict` performs bounded reads and comparisons.
-It never sends, writes, migrates, logs text or invokes a model. The opt-in talk
-adapter in `talk/awareness.py` calls it before delivery. Disabled configuration
+It never sends, writes, migrates, logs text or invokes a model. The talk adapter
+(`[guards] enabled`, on by default) in `talk/awareness.py` calls it before delivery. Disabled configuration
 returns `send` before touching any input or store.
 
 The rules reuse the single-candidate helpers in `eval.talk`: token shingles and

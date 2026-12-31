@@ -23,7 +23,9 @@ run nothing else.
                        folder, the path looked up exactly as packaged; anything else is 404)
     GET  /api/state    the strip, the voice mirror, the text feed (null when mind.db could not be
                        read for it), the 32 rooms, the guild mood and the control rules; the
-                       strip's `typing` is who is typing, from the mind's status (Comms' dots)
+                       strip's `typing` is who is typing, from the mind's status (Comms' dots);
+                       every strip carries `epoch` (this console process) and `seq` (its latest
+                       push's number), so a page can drop a reply older than a push it holds
     GET  /api/events   the same as a first `snapshot` event, then `status`, `voice`, `chat`
                        (a repeated id replaces the line), `chat_gone` and `control` events (server-sent events, a comment every 15 s)
     GET  /api/health   the Mind tab: processes, lock, links, Ollama's resident models, GPU,
@@ -157,6 +159,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import sqlite3
 import time
 from contextlib import suppress
@@ -467,6 +470,10 @@ class ConsoleApp:
         self.bridge: bool | None = None
         self.game = status.GameView(status.UNKNOWN, "not checked yet")
         self._strip: dict = {}
+        # The strip's order: a reply's strip (the Mind tab's health; /api/state) is taken when its read begins and
+        # can land after a newer push. One epoch per console process, since a restart starts the sequence again.
+        self._strip_epoch = secrets.token_hex(8)
+        self._strip_seq = 0
         self._typing: list[dict] = []  # who is typing, from the mind's status (_read_typing)
         self._mind_snapshot, self._mind_snapshot_at = None, float('-inf')
         self._gpu_state = {'paused': False, 'since': None, 'loaded': [], 'holders': [],
@@ -508,7 +515,7 @@ class ConsoleApp:
                          "since": self.game.since},
                 "voice": {"enabled": self.s.voice_enabled, "service": voice_up, "link": link},
                 "control": self.controls.describe(), "typing": self._typing, "gpu": self._gpu_view(),
-                "render": self._render_view()}
+                "render": self._render_view(), "epoch": self._strip_epoch, "seq": self._strip_seq}
 
     def _probe(self, force: bool) -> None:
         """Worker thread. A probe of a free mind.lock takes it for a moment, and a mind starting
@@ -603,14 +610,15 @@ class ConsoleApp:
         return typing_entries(reply.get("typing")) if self.game.state == status.IN_GAME or discord else []
 
     def _publish_status(self) -> None:
-        """A changed strip goes out; an age that moved alone is no news (the page counts on from
-        the age it was given)."""
+        """A changed strip goes out with the next sequence number; an age that moved alone is no news
+        (the page counts on from the age it was given)."""
         strip = self.strip()
-        news = {**strip, "typing": [{k: v for k, v in e.items() if k != "age"}
-                                    for e in strip["typing"]]}
+        news = {**strip, "seq": None, "typing": [{k: v for k, v in e.items() if k != "age"}
+                                                 for e in strip["typing"]]}
         if news != self._strip:
             self._strip = news
-            self.broadcast("status", strip)
+            self._strip_seq += 1
+            self.broadcast("status", {**strip, "seq": self._strip_seq})
 
     async def _status_loop(self) -> None:
         while True:
@@ -784,6 +792,7 @@ class ConsoleApp:
 
     def _voice_event(self, msg: dict) -> None:
         if msg.get("type") == "link":
+            self._voice_lock = None  # a stop or start the console did not run: the next health read probes the lock
             self._publish_status()
             if not msg.get("up"):
                 self.broadcast("voice", {"type": "down"})
@@ -889,14 +898,17 @@ class ConsoleApp:
         if self.controls.busy is not None:
             voice["detail"] = "not read while a start, restart or stop runs"
         elif self.voice is not None and self.voice.missing() is None:
-            now = self._monotonic()
-            if self._voice_lock is None or now - self._voice_lock[1] >= VOICE_LOCK_S:
+            # One read of the cached reading: the loop clears it on a link change. A "held" reading is not reused
+            # while the link is down (the service closes its socket before it releases the lock, and a probe can be
+            # out when the link drops), so a service on its way out is probed again at each read.
+            now, read = self._monotonic(), self._voice_lock
+            if read is None or now - read[1] >= VOICE_LOCK_S or (read[0] is not None and not voice["service"]):
                 try:
-                    self._voice_lock = (self.voice.held(), now)
+                    read = self._voice_lock = (self.voice.held(), now)
                 except Exception as e:
                     voice["detail"] = f"lock not read ({type(e).__name__})"
-            if self._voice_lock is not None and not voice["detail"]:
-                pid = self._voice_lock[0]
+            if read is not None and not voice["detail"]:
+                pid = read[0]
                 voice["pid"] = pid or None
                 voice["lock"] = pid is not None
         else:
@@ -1117,6 +1129,7 @@ class ConsoleApp:
         errors = self.follower.view().errors
         health = await asyncio.to_thread(self._health, tail, errors)
         health["endpoint"] = await asyncio.to_thread(self._endpoint_found)
+        self._publish_status()  # a change not yet pushed gets its number, so an equal seq means the same strip
         health["strip"] = self.strip()
         mind = await self._mind_status()
         game = mind.get("world") if mind["ok"] else None
