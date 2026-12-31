@@ -115,9 +115,38 @@ def regrouped(ms):
                   "the party starts again at the Blackrock Caverns entrance, the dead at 50% health and mana, wait 60s")
 
 
+def came(ms, how="walk", who="member"):
+    """What the party did as Rom'ogg came into the fight; one line a fight (a real one, 2026-12-31)."""
+    return dc(ms, f"[DC:Tanka] round-join from={how} who={who} how=noticed dist=19.6 spot_round=12.0 notice=20.0 trash=left")
+
+
+def rescue(ms, dead="Tanka", by="Priesta"):
+    return dc(ms, f"[DC:Tanka] post-combat rez: holding the run \u2014 {dead} died \u2014 {by} is coming to resurrect them.")
+
+
+def joins(dc_lines):
+    """The lines with dungeon-clear's `round-join` behind the first contact, unless one is among them."""
+    found = list(dc_lines)
+    first = next((n for n, line in enumerate(found) if patrolrez.CONTACT.search(line) and line.startswith("20")), None)
+    if first is not None and not any("round-join" in line for line in found):
+        found.insert(first + 1, found[first][:20] + came(0)[20:])
+    return found
+
+
 def judge(name, lines, dc_lines=(), rec=None, running=True, **more):
-    """The judge on a log that names the run's instance, as dungeon-clear's does."""
-    return patrolrez.judge(name, lines, [*([dc(-60000, RAN)] if running else []), *dc_lines], rec, **more)
+    """The judge on a log that names the run's instance and what the party did at the first contact, as dungeon-clear's
+    does."""
+    return patrolrez.judge(name, lines, [*([dc(-60000, RAN)] if running else []), *joins(dc_lines)], rec, **more)
+
+
+def off(yd, down=0.0, at=WAIT):
+    """A place that far from where the others stand."""
+    return at[0] + yd, at[1], at[2] - down, at[3]
+
+
+def away(player, yd, since=0, **where):
+    """`more` of a case in which one member stands apart."""
+    return lambda p, s: dict(at=off(yd, **where)) if p == player and s >= since else {}
 
 
 class Case:
@@ -201,8 +230,9 @@ class JudgeTest(unittest.TestCase):
         self.judged("no data", case, (), "victim_player")
 
     def test_the_first_contact_counts_up_to_the_last_second(self):
-        self.judged("fail", Case(), [contact(240000, "Magea")])
-        self.judged("pass", Case(seconds=245), [contact(241000, "Magea")])
+        # Since 2026-12-31 a contact this late is broken by a member who stands apart, no longer by whose it was.
+        self.judged("fail", Case(more=away(MAGE, 40.0)), [contact(240000, "Magea")])
+        self.judged("pass", Case(seconds=245, more=away(MAGE, 40.0)), [contact(241000, "Magea")])
         self.judged("fail", Case(), [contact(60000)], "contact with him after 60.0 s")  # as the last one stands outside
         self.judged("pass", Case(), [contact(61000)])
 
@@ -834,13 +864,12 @@ class RegroupTest(unittest.TestCase):
 
     def test_the_party_goes_on_by_itself(self):
         self.judged("fail", self.case(pull=999, seconds=610), "point 6", dc_lines=[regrouped(39500)])
-        self.judged("fail", self.case(), "point 6",
-                    dc_lines=[regrouped(39500), contact(200000, "Magea")])  # not its tank
-        # Review I-5: the first line in the log's order, not whoever has one within the second.
-        for names, wanted in ((("Magea", "Tanka"), "fail"), (("Tanka", "Magea"), "pass")):
-            self.judged(wanted, self.case(), dc_lines=[regrouped(39500), *(contact(200000, name) for name in names)])
-        self.judged("fail", self.case(), "point 6",
-                    dc_lines=[regrouped(39500), contact(200000, "Magea"), contact(201000)])
+        # Since 2026-12-31 whoever is noticed first may begin it, if all five are alive and together (PM).
+        for names in (("Magea",), ("Magea", "Tanka"), ("Tanka", "Magea")):
+            lines = [regrouped(39500), *(contact(200000, name) for name in names)]
+            self.judged("pass", self.case(), dc_lines=lines)
+            self.judged("fail", self.case(away(MAGE, 36.01, at=ENTRANCE)), "point 6: one 36.0 yd from the tank",
+                        dc_lines=lines)
         for at, wanted in ((399, "pass"), (400, "fail")):  # the wait is over at second 99
             self.judged(wanted, self.case(pull=at, seconds=at + 5), dc_lines=[regrouped(39500), contact(at * 1000)])
         dead = dict(alive=0, hp=0.0)
@@ -984,12 +1013,13 @@ class LinesThatAgreeTest(unittest.TestCase):
                 self.asks(self.r4(fight, regrouped(39500), *lines), "dungeon-clear's log")
         self.fails(self.r4(case(pull=999, seconds=410), regrouped(39500), contact(401000)), "point 6: the pull came")
         waits = contact(60000)[:70]  # one that was cut in the wait is not the pull after it
-        self.fails(self.r4(case(pull=999, seconds=410), regrouped(39500), waits, contact(200000, "Magea")),
-                   "point 6: not the tank's own pull", ask=True)
-        holds = case(pull=999, seconds=410)
+        apart = away(MAGE, 40.0, at=ENTRANCE)  # since 2026-12-31 what breaks it, no longer whose it was
+        self.fails(self.r4(case(apart, pull=999, seconds=410), regrouped(39500), waits, contact(200000, "Magea")),
+                   "point 6: one 40.0 yd from the tank", ask=True)
+        holds = case(apart, pull=999, seconds=410)
         holds.lines = [boss(200000, PRIEST, case="R4") if line == boss(200000, case="R4") else line
                        for line in holds.lines]
-        self.fails(self.r4(holds, regrouped(39500), waits), "point 6: not the tank's own pull", ask=True)
+        self.fails(self.r4(holds, regrouped(39500), waits), "point 6: one 40.0 yd from the tank", ask=True)
         def dies(pull):
             return case(lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s >= 97 else {}, pull=pull, seconds=410)
         piece = dc(95000, "[DC:Tanka] waiting"), contact(105000)[24:]  # the pull it may hide comes after the wait
@@ -1188,12 +1218,23 @@ class LinesThatAgreeTest(unittest.TestCase):
         self.assertNotIn("own pull", torn.detail)
 
     def test_undated_a_contact_counts_for_four_minutes_after_the_order(self):
-        """The order came two seconds before the watch."""
+        """The order came two seconds before the watch. Nobody is raised: 30 s after all stood outside, others may."""
         undated = CutShortTest().undated
-        self.fails(self.r1(undated(), contact(238000, "Priesta")), "240.0 s after the blow was ordered", ask=True)
-        self.asks(self.r1(undated(), contact(239000, "Priesta")), "watch")
-        r4 = undated(name="R4", seconds=310)
+        self.fails(self.r1(undated(up=None), contact(238000, "Priesta")), "240.0 s after the blow was ordered", ask=True)
+        self.asks(self.r1(undated(up=None), contact(239000, "Priesta")), "watch")
+        r4 = undated(name="R4", seconds=310, up=None)
         self.fails(self.r4(r4, contact(300000, "Priesta")), "302.0 s after the blow was ordered", ask=True)
+
+    def test_undated_a_contact_is_broken_only_while_no_other_than_the_tank_may_begin(self):
+        """All stood outside after 60 s of the watch, so at the latest 60 s after the order plus what lies between."""
+        undated = CutShortTest().undated
+        self.fails(self.r1(undated(), contact(87000, "Priesta")), "89.0 s after the blow was ordered", ask=True)
+        self.asks(self.r1(undated(), contact(88000, "Priesta")), "watch")
+        self.asks(self.r1(lost(undated(more=lambda p, s: dict(at=BODY) if p == PRIEST and s < 60 else {}, up=30),
+                               PRIEST, (30,)), contact(60000, "Magea")), "watch")
+        ends = undated(up=None, seconds=50, end=None)  # nobody knows what came after the last reading
+        self.fails(self.r1(ends, contact(77000, "Priesta")), "79.0 s after the blow was ordered", ask=True)
+        self.asks(self.r1(ends, contact(78000, "Priesta")), "watch")
 
     def test_a_record_nobody_can_use_goes_to_a_person(self):
         """The log would name the party and shows a contact broken: nobody may pass that over."""
@@ -1242,6 +1283,133 @@ class LinesThatAgreeTest(unittest.TestCase):
                 self.fails(self.r4(case(), *lines, pull, regroups=self.ONCE * 2), "point 1: 2 regroups in the record")
         self.fails(self.cut_off("R4", case(), *later, pull), "point 1: 2 regroup lines")
         self.asks(self.cut_off("R4", case(), *same, pull), "2 regroup lines")
+
+
+class TogetherTest(unittest.TestCase):
+    """The gate's I-1 since 2026-12-31 (PM, before any case had run). In 21 tries of that night the tank made the first
+    contact 6 times: Rom'ogg walks his round and goes for whoever is next. All five were alive each time, and nobody on
+    the floor stood more than 29.1 yd from the tank."""
+
+    def said(self, wanted, case, *dc_lines, words=(), name="R1", rec=None):
+        got = judge(name, case.lines, dc_lines, rec or record())
+        self.assertEqual((got.verdict, got.ask), wanted, got.detail)
+        for word in words:
+            self.assertIn(word, got.detail)
+        return got
+
+    def passes(self, case, *dc_lines, **more):
+        return self.said(("pass", False), case, *dc_lines, **more)
+
+    def fails(self, case, *dc_lines, **more):
+        return self.said(("fail", False), case, *dc_lines, **more)
+
+    def asks(self, case, *dc_lines, **more):
+        return self.said(("no data", True), case, *dc_lines, **more)
+
+    def test_for_thirty_seconds_only_the_tanks_own_pull_passes(self):
+        """All stand outside after 60 s."""
+        for line in (contact(89000, "Magea"), joined(89000)):
+            self.fails(Case(), line, words=("contact with him after 89.0 s", "not the tank's own pull"))
+        for line in (contact(90000, "Magea"), joined(90000), contact(90000), contact(89000)):
+            self.passes(Case(), line)
+        self.fails(Case(victim=lambda s: PRIEST if s == 89 else 0))
+        self.passes(Case(victim=lambda s: PRIEST if s == 90 else 0), came(90000))
+
+    def test_after_them_all_five_are_alive_and_together(self):
+        for who in ("Tanka", "Magea"):
+            with self.subTest(who):
+                self.passes(Case(more=away(MAGE, 36.0)), contact(90000, who))
+                self.fails(Case(more=away(MAGE, 36.01)), contact(90000, who),
+                           words=("contact with him after 90.0 s: one 36.0 yd from the tank",))
+                self.fails(Case(more=lambda p, s: dict(alive=0, hp=0.0) if p == MAGE and s > 70 else {}),
+                           contact(90000, who), words=("contact with him after 90.0 s: 1 dead",))
+        self.passes(Case(more=away(MAGE, 36.01)), contact(89000))
+        self.passes(Case(more=away(MAGE, 40.0, since=91)), contact(90000, "Magea"))
+        self.fails(Case(more=away(TANK, 40.0, since=61)), contact(90000, "Magea"), words=("40.0 yd from the tank",))
+
+    def test_one_who_sank_under_the_floor_is_not_beside_the_tank(self):
+        """Round 4, seed 36: the healer 28 yd under the floor, 23 yd from the tank by the map alone."""
+        self.fails(Case(more=away(PRIEST, 23.0, down=28.0)), contact(90000, "Magea"), words=("36.2 yd from the tank",))
+
+    def test_a_party_that_rested_or_looted_goes_to_a_person(self):
+        """0048 is there so that nobody settles down in his way, and all five close together would hide just that."""
+        for how, wanted in (("walk", self.passes), ("fight", self.passes), ("rest", self.asks), ("loot", self.asks)):
+            with self.subTest(how):
+                wanted(Case(), contact(95000, "Magea"), came(95000, how))
+                wanted(Case(), contact(95000), came(96000, how))
+        got = self.asks(Case(), contact(95000, "Magea"), came(95000, "rest"))
+        for word in ("contact with him after 95.0 s", "from=rest", f"player {MAGE}"):
+            self.assertIn(word, got.detail)
+        self.passes(Case(), contact(80000), came(80000, "rest"))  # the tank's own pull of the first 30 s
+        self.fails(Case(more=away(MAGE, 40.0)), contact(95000, "Magea"), came(95000, "rest"))
+        self.fails(Case(), contact(80000, "Magea"), came(80000, "rest"))
+
+    def test_without_its_line_nobody_knows_what_the_party_did(self):
+        for name, line in (("another fight's", came(105000)), ("one before", came(85000)), ("cut", came(95000)[:44]),
+                           ("cut behind its word", came(95000)[:60]), ("unknown", came(95000, "sleep"))):
+            with self.subTest(name):
+                self.asks(Case(), contact(95000, "Magea"), line, words=("round-join",))
+        self.asks(Case(), contact(95000, "Magea"), came(95000), came(95000, "rest"), words=("from=rest",))
+
+    def test_where_a_line_is_missing_nobody_knows_how_far_they_stood(self):
+        far = away(MAGE, 40.0)
+        self.asks(lost(Case(), MAGE, (95,)), contact(95000, "Magea"), words=("from the tank",))
+        self.asks(lost(Case(), TANK, (95,)), contact(95000, "Magea"), words=("from the tank",))
+        self.asks(lost(Case(more=far), MAGE, (95,)), contact(95000, "Magea"))
+        self.fails(lost(Case(more=far), PRIEST, (95,)), contact(95000, "Magea"), words=("40.0 yd from the tank",))
+
+    def test_a_missing_line_may_hide_when_the_thirty_seconds_began(self):
+        """The priest is seen outside after 60 s, and nobody saw them after 41 s: then all five stood outside perhaps."""
+        def case(far=0.0):
+            def more(p, s):
+                return dict(at=BODY) if p == PRIEST and s < 60 else dict(at=off(far)) if p == MAGE and s >= 60 else {}
+            return lost(Case(up=40, more=more), PRIEST, (41,))
+        self.fails(case(), contact(70000, "Magea"), words=("not the tank's own pull",))
+        self.asks(case(), contact(75000, "Magea"), words=("lacks a line",))
+        self.passes(case(), contact(75000))
+        self.fails(case(40.0), contact(75000, "Magea"), words=("40.0 yd from the tank",))
+        self.asks(case(40.0), contact(75000))
+        self.passes(case(), contact(90000, "Magea"))
+
+    def test_r4_by_the_same_rule(self):
+        once = dict(name="R4", rec=record(regroups=[dict(t=100, entry=39665, name="Rom'ogg Bonecrusher")]))
+        case, line = RegroupTest().case, regrouped(39500)
+        self.passes(case(), line, contact(200000, "Magea"), **once)
+        self.passes(case(), line, joined(200000), **once)
+        self.asks(case(), line, contact(200000), came(200000, "rest"), words=("from=rest",), **once)
+        self.asks(case(), line, contact(200000, "Magea"), came(150000), words=("round-join",), **once)
+        self.fails(case(away(MAGE, 40.0, at=ENTRANCE)), line, contact(200000), came(200000, "rest"),
+                   words=("point 6: one 40.0 yd",), **once)
+        for who in ("Tanka", "Magea"):
+            self.fails(case(), line, contact(98000, who), words=("point 5",), **once)
+
+    def test_the_reader_sees_every_contact(self):
+        got = self.passes(Case(more=away(MAGE, 12.0)), rescue(3000), contact(80000), contact(82000, "Magea"),
+                          contact(83000, "Priesta"), joined(84000), joined(85000, "Magea", of="Tanka"))
+        for word in (f"contact after 80.0 s: player {TANK}, the tank and the raised one, 0.0 yd from the tank",
+                     f"contact after 82.0 s: player {MAGE}, 12.0 yd from the tank",
+                     f"contact after 83.0 s: player {PRIEST}, the raiser, 0.0 yd from the tank",
+                     "contact after 84.0 s: a pet", f"contact after 85.0 s: player {MAGE}, 12.0 yd from the tank"):
+            self.assertIn(word, got.detail)
+        for name in NAMES.values():
+            self.assertNotIn(name, got.detail)
+        got = self.fails(Case(), rescue(3000), contact(62000, "Priesta"))
+        self.assertIn(f"contact after 62.0 s: player {PRIEST}, the raiser, 0.0 yd from the tank", got.detail)
+        self.assertIn("? yd from the tank", self.passes(lost(Case(), MAGE, (82,)), contact(80000),
+                                                       contact(82000, "Magea")).detail)
+
+    def test_a_pass_says_whether_it_was_a_raise_from_outside(self):
+        """At least one of R1 to R3 has to end by one (PM): a regroup shows nothing of dungeon-clear 0047."""
+        once = [dict(t=60, entry=39665, name="Rom'ogg Bonecrusher")]
+        there = Case(more=lambda p, s: dict(at=ENTRANCE) if s >= 60 else {})
+        for name, case, lines, regroups, raised in (("a raise", Case(), (), [], True),
+                                                    ("a regroup", there, (regrouped(59500),), once, False),
+                                                    ("one in the record alone", there, (), once, False),
+                                                    ("one in the log alone", there, (regrouped(59500),), [], False)):
+            with self.subTest(name):
+                got = self.passes(case, *lines, rec=record(regroups=regroups))
+                self.assertIs(getattr(got, "raised", None), raised, got.detail)
+        self.assertIs(getattr(self.fails(Case(up=None)), "raised", None), False)
 
 
 class HisRoundTest(unittest.TestCase):
