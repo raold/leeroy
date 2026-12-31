@@ -561,6 +561,25 @@ if ($resolved.build) {
     }
 }
 
+# The one overlay that takes keys from the live install's own configs, and which: never an identity, a port or a secret
+# (conf.LIKE_LIVE and conf.LIVE_KEYS hold the same). Each is read again here, so a realm provisioned before live changed
+# fails until it is provisioned again.
+$DojoLikeLive = 'like-live'
+$DojoLiveKeys = [System.Collections.Hashtable]::new(@{
+    'worldserver.conf' = @('MapUpdate.Threads')
+    'modules/playerbots.conf' = @('Playerbots.BotCheats', 'Playerbots.AutoGearQualityLimit', 'Playerbots.AutoGreaterBlessings')
+    'modules/mod_dungeon_clear.conf' = @('DungeonClear.RestManaPct', 'DungeonClear.RestHealthPct', 'DungeonClear.SmartRest')
+}, [System.StringComparer]::Ordinal)
+# One key's value in the live install's own file, or why it is not known. The core takes the first of two lines, a
+# compiled-in default for none, and knows a key by its exact case.
+function Read-DojoLiveKey([string] $File, [string] $Key) {
+    $path = if ($prod.configs) { "$($prod.configs)/$File" } else { $null }
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return @{ why = "cannot read the live install's $File" } }
+    $found = @([System.IO.File]::ReadAllLines($path) | Where-Object { $_ -cmatch "^\s*$([regex]::Escape($Key))\s*=" })
+    if ($found.Count -ne 1) { return @{ why = "the live install's $File has $Key $($found.Count) times" } }
+    return @{ value = (Read-DojoConf $path)[$Key] }
+}
+
 # --- configuration target ---
 
 $trainingConf = @{}
@@ -594,7 +613,9 @@ if ($configs) {
                     Add-DojoCheck 'ok' 'config LogsDir' $logs
                 }
             }
-            if ($trainingConf.ContainsKey('MapUpdate.Threads') -and $trainingConf['MapUpdate.Threads'] -ne '0') {
+            # Under the like-live overlay the rules below hold them to live's own number.
+            if ($trainingConf.ContainsKey('MapUpdate.Threads') -and $trainingConf['MapUpdate.Threads'] -ne '0' -and
+                (Get-DojoValue $DojoLayout 'rules_overlay') -cne $DojoLikeLive) {
                 Add-DojoCheck 'FAIL' 'config MapUpdate.Threads' "is $($trainingConf['MapUpdate.Threads']); the first worker needs 0 (D11)"
             }
             # The core's updater writes its mysql option file (with the training password) into TempDir, or the
@@ -686,16 +707,29 @@ if ($null -ne $overlayName) {
                         $fileIsolation = $extraSpec.isolation
                         $fileFills = $extraSpec.fills
                     }
+                    $fileLive = @(if ($overlayName -ceq $DojoLikeLive -and $DojoLiveKeys.ContainsKey($file)) { $DojoLiveKeys[$file] } else { @() })
                     $fileValues = @{}
                     foreach ($key in $overlayEntries.Keys) {
                         $overlayEntry = $overlayEntries[$key]
                         $overlayWhy = if ($overlayEntry -is [System.Collections.IDictionary]) { [string] (Get-DojoValue $overlayEntry 'why') } else { '' }
                         if ($key -in $fileIsolation) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file is an isolation key, checked apart")
-                        } elseif ($null -ne $extraSpec -and $extraSpec.ContainsKey('allowed') -and $key -cnotin $extraSpec.allowed) {
+                        } elseif ($null -ne $extraSpec -and $extraSpec.ContainsKey('allowed') -and $key -cnotin $extraSpec.allowed -and $key -cnotin $fileLive) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file is no key an overlay may set")
                         } elseif ($overlayEntry -isnot [System.Collections.IDictionary] -or [string]::IsNullOrWhiteSpace($overlayWhy)) {
                             $overlayProblems.Add("overlay '$overlayName': $key in $file needs a value and a reason")
+                        } elseif ($key -cin $fileLive) {
+                            if ($overlayEntry.Contains('value') -or $overlayEntry.Contains('fill') -or [string] (Get-DojoValue $overlayEntry 'from') -cne 'live') {
+                                $overlayProblems.Add("overlay '$overlayName': $key in $file must be read from live, never typed in")
+                            } else {
+                                $overlayLive = Read-DojoLiveKey $file $key
+                                if ($overlayLive.ContainsKey('why')) { $overlayProblems.Add("overlay '$overlayName': $($overlayLive.why)") }
+                                else { $fileValues[$key] = [string] $overlayLive.value }
+                            }
+                        } elseif ($overlayEntry.Contains('from')) {
+                            $overlayProblems.Add("overlay '$overlayName': $key in $file is not read from live")
+                        } elseif ($key -ceq 'MapUpdate.Threads') {
+                            $overlayProblems.Add("overlay '$overlayName': only $DojoLikeLive sets $key")
                         } elseif ($fileFills.ContainsKey($key)) {
                             if ($overlayEntry.Contains('value') -or [string] (Get-DojoValue $overlayEntry 'fill') -cne $fileFills[$key]) {
                                 $overlayProblems.Add("overlay '$overlayName': $key in $file must be filled, from '$($fileFills[$key])'")
