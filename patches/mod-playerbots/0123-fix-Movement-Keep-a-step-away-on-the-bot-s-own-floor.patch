@@ -1,6 +1,6 @@
-From ba2590b9c322189c6c7ef2eb11e666b7b4c58c6d Mon Sep 17 00:00:00 2001
+From 59514751eed017182c5b20c3e278730bac963825 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Thu, 31 Dec 2026 07:16:11 -0500
+Date: Thu, 31 Dec 2026 07:30:14 -0500
 Subject: [PATCH] fix(Movement): Keep a step away on the bot's own floor
 
 At Ozumat a hunter stepped back from an enemy and off the platform, 7yd down
@@ -703,7 +703,7 @@ index a00a0876a5f9b5aad71e2e1aadff82ad61bc54cc..b536145504747e47f5e8fa4e95dbf01a
  {
      std::ostringstream out;
 diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
-index c7ecc6d9f894367307ff1e480d2694cc7d4d027b..e11755673b1b0ebdc8e6fee591d080ea2f179338 100644
+index c7ecc6d9f894367307ff1e480d2694cc7d4d027b..c2a38ea027ab06426e464ccf58749e7a3c6bccfd 100644
 --- a/src/Bot/PlayerbotAI.h
 +++ b/src/Bot/PlayerbotAI.h
 @@ -435,6 +435,7 @@ public:
@@ -714,12 +714,12 @@ index c7ecc6d9f894367307ff1e480d2694cc7d4d027b..e11755673b1b0ebdc8e6fee591d080ea
      void EvaluateHealerDpsStrategy();
      bool ContainsStrategy(StrategyType type);
      bool HasStrategy(std::string const name, BotState type);
-@@ -696,6 +697,8 @@ protected:
-     Position jumpDestination = Position();
-     uint32 nextTransportCheck = 0;
-     bool spellInterruptRequested = false;
+@@ -692,6 +693,8 @@ protected:
+     time_t allowActiveCheckTimer[MAX_ACTIVITY_TYPE];
+     ReactionEngine* reactionEngine = nullptr;
+     bool inCombat = false;
 +    uint32 lowerFloorAskedMs = 0;  // when the bot was last looked for on a floor below its leader's
 +    uint32 lowerFloorSaidMs = 0;   // and when that was last logged
- };
- 
- #endif
+     BotCheatMask cheatMask = BotCheatMask::none;
+     Position jumpDestination = Position();
+     uint32 nextTransportCheck = 0;
