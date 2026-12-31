@@ -195,6 +195,17 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
     return {GroupRezStep::None, 0, block};
 }
 
+std::uint32_t DecideGroupRezBeside(GroupRezBeside const&, std::vector<GroupRezFallen> const&,
+    std::optional<std::uint64_t>&, std::uint64_t, std::uint64_t)
+{
+    return 999; // red: nobody's guid
+}
+
+bool GroupRezOnFloor(float, float)
+{
+    return false; // red
+}
+
 bool GroupRezMayWalk(GroupRezWay const& way)
 {
     float const step = 3.0f; // a step or a slope in the floor

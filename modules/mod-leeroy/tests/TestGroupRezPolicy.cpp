@@ -494,3 +494,181 @@ LEEROY_TEST(GroupRez_BothWaysAskWhetherTheyMayBeWalked)
     CHECK(asks.find("way.end = path.GetPath().empty() ? z : path.GetPath().back().z;") != std::string::npos);
     CHECK(asks.find("return GroupRezMayWalk(way);") != std::string::npos);
 }
+
+// -- A dead bot stands up beside him ------------------------------------------------------------------------------------
+
+namespace
+{
+constexpr std::uint32_t kPriest = 2, kPaladin = 3, kMage = 5, kRogue = 7;
+GroupRezBeside There() { GroupRezBeside his; his.here = true; return his; }
+GroupRezFallen Fallen(std::uint32_t guid)
+{
+    GroupRezFallen f;
+    f.guid = guid; f.rezzer = guid == kPriest || guid == kPaladin;
+    return f;
+}
+GroupRezFallen Ghost(std::uint32_t guid) { auto f = Fallen(guid); f.ghost = true; return f; }
+
+// He stands there in quiet from 0; who stands up at `at`?
+std::uint32_t Beside(std::vector<GroupRezFallen> const& fallen, std::uint64_t at = kRelease,
+    GroupRezBeside const& his = There(), std::uint64_t quiet = kRelease)
+{
+    std::optional<std::uint64_t> since;
+    DecideGroupRezBeside(There(), fallen, since, 0, quiet);
+    return DecideGroupRezBeside(his, fallen, since, at, quiet);
+}
+}
+
+LEEROY_TEST(GroupRezBeside_TheDeadHealerStandsUpAfterAMinuteOfQuiet)
+{
+    CHECK_EQ(Beside({Fallen(kPriest)}), kPriest);
+    CHECK_EQ(Beside({Fallen(kPriest)}, kRelease - 1), 0u);
+    CHECK_EQ(Beside({}), 0u);
+    CHECK_EQ(Beside({Fallen(kPriest)}, 10 * kRelease, There(), 0), 0u); // ReleaseSeconds = 0: never
+}
+
+LEEROY_TEST(GroupRezBeside_OneRezzerStandsUpAndRaisesTheOthersItself)
+{
+    CHECK_EQ(Beside({Fallen(kMage), Fallen(kPaladin), Fallen(kPriest)}), kPriest); // the lowest guid of the two
+    auto his = There();
+    his.rezzer = true; // it stands there now, or is still on its way in
+    CHECK_EQ(Beside({Fallen(kMage), Fallen(kPaladin)}, kRelease + 1000, his), 0u);
+}
+
+LEEROY_TEST(GroupRezBeside_WithNoRezzerAmongThemAllStandUpOneAtATime)
+{
+    std::optional<std::uint64_t> since;
+    CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kMage), Fallen(kRogue)}, since, 0, kRelease), 0u);
+    CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kMage), Fallen(kRogue)}, since, kRelease, kRelease), kMage);
+    CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kRogue)}, since, kRelease + 1000, kRelease), kRogue);
+}
+
+LEEROY_TEST(GroupRezBeside_TheReleasedAllStandUpWhoeverLives)
+{
+    // The whole group died, he released (theirs go with his) and walked back in.
+    CHECK_EQ(Beside({Ghost(kMage), Ghost(kPriest), Ghost(kRogue)}), kPriest);
+    auto his = There();
+    his.rezzer = true; // no rez is cast on a ghost
+    CHECK_EQ(Beside({Ghost(kMage), Ghost(kRogue)}, kRelease + 1000, his), kMage);
+    CHECK_EQ(Beside({Ghost(kRogue), Fallen(kMage)}, kRelease + 2000, his), kRogue); // the mage is the rezzer's
+    CHECK_EQ(Beside({Fallen(kMage), Ghost(kPriest)}), kPriest); // a released rezzer is the rezzer for who lies there
+}
+
+LEEROY_TEST(GroupRezBeside_AFightRestartsTheClockAndSoDoesHisLeaving)
+{
+    for (int const which : {0, 1})
+    {
+        auto away = There();
+        (which ? away.here : away.fight) = !which;
+        std::optional<std::uint64_t> since;
+        DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, 0, kRelease);
+        CHECK_EQ(DecideGroupRezBeside(away, {Fallen(kPriest)}, since, 50000, kRelease), 0u);
+        CHECK(!since);
+        CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, 51000, kRelease), 0u);
+        CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, 51000 + kRelease - 1, kRelease), 0u);
+        CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, 51000 + kRelease, kRelease), kPriest);
+    }
+}
+
+LEEROY_TEST(GroupRezBeside_WhileHeIsBusyItWaitsButTheClockRuns)
+{
+    auto busy = There();
+    busy.busy = true; // he casts, rides a lift, is being teleported
+    std::optional<std::uint64_t> since;
+    DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, 0, kRelease);
+    CHECK_EQ(DecideGroupRezBeside(busy, {Fallen(kPriest)}, since, kRelease, kRelease), 0u);
+    CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, kRelease + 1000, kRelease), kPriest);
+}
+
+LEEROY_TEST(GroupRezBeside_ANewDeathStartsItsOwnMinute)
+{
+    std::optional<std::uint64_t> since;
+    CHECK_EQ(DecideGroupRezBeside(There(), {}, since, 0, kRelease), 0u);
+    CHECK_EQ(DecideGroupRezBeside(There(), {}, since, 5 * kRelease, kRelease), 0u);
+    CHECK_EQ(DecideGroupRezBeside(There(), {Fallen(kPriest)}, since, 5 * kRelease + 1000, kRelease), 0u);
+}
+
+LEEROY_TEST(GroupRezBeside_ARezzersOwnSoulstoneOrAnkhGoesFirstForThreeMinutes)
+{
+    auto ankh = Fallen(kPriest);
+    ankh.selfRes = true;
+    CHECK_EQ(Beside({ankh}, kGroupRezSelfResMs - 1), 0u);
+    CHECK_EQ(Beside({ankh, Fallen(kPaladin), Fallen(kMage)}, kGroupRezSelfResMs - 1), 0u); // it raises them all
+    CHECK_EQ(Beside({ankh}, kGroupRezSelfResMs), kPriest); // held back for good: #746 may do that
+    auto stone = Fallen(kMage);
+    stone.selfRes = true; // it can raise nobody, so nobody waits for it
+    CHECK_EQ(Beside({stone, Fallen(kPriest)}), kPriest);
+    CHECK_EQ(Beside({stone, Fallen(kRogue)}), kRogue);
+    CHECK_EQ(Beside({stone}), 0u);
+    CHECK_EQ(Beside({stone}, kGroupRezSelfResMs), kMage);
+}
+
+LEEROY_TEST(GroupRezBeside_ARezUnderWayIsWaitedFor)
+{
+    auto waiting = Fallen(kMage);
+    waiting.waiting = true; // his own rez on it, say
+    CHECK_EQ(Beside({waiting, Fallen(kPriest)}), 0u);
+}
+
+LEEROY_TEST(GroupRezBeside_WhomTheRealmOrTrainingOwnsIsLeftAlone)
+{
+    auto owned = Fallen(kPriest);
+    owned.fenced = true;
+    CHECK_EQ(Beside({owned}), 0u);
+    CHECK_EQ(Beside({owned, Fallen(kMage)}), kMage); // nor does it count as the rezzer the others wait for
+    owned.selfRes = owned.waiting = true;
+    CHECK_EQ(Beside({owned, Fallen(kMage)}), kMage);
+}
+
+LEEROY_TEST(GroupRezBeside_AFloorIsTheGroundWithinThreeYards)
+{
+    CHECK(GroupRezOnFloor(191.4f, 191.4f));
+    CHECK(GroupRezOnFloor(191.4f, 188.4f));
+    CHECK(GroupRezOnFloor(191.4f, 191.9f));   // a step up
+    CHECK(!GroupRezOnFloor(191.4f, 188.3f));
+    CHECK(!GroupRezOnFloor(191.4f, -489.1f)); // the terrain under a gap in Blackrock's floor
+    CHECK(!GroupRezOnFloor(191.4f, -200000.0f)); // no ground at all (VMAP_INVALID_HEIGHT_VALUE)
+    CHECK(!GroupRezOnFloor(-199998.0f, -200000.0f));
+}
+
+// The job's part, as text: what it reads for the rule above, and how the one it names is raised.
+LEEROY_TEST(GroupRezBeside_TheJobReadsAndRaisesAsTheRuleSays)
+{
+    std::ifstream in(LEEROY_SOURCE "/Guild/GroupRezJob.cpp");
+    std::string const text{std::istreambuf_iterator<char>(in), {}};
+    auto const has = [](std::string const& part, char const* what) { return part.find(what) != std::string::npos; };
+    auto const body = [&](std::string const& from)
+    {
+        auto const at = text.find(from);
+        return at == std::string::npos ? std::string() : text.substr(at, text.find("\n}", at) - at);
+    };
+    CHECK(has(body("void ReloadGroupRez("), "besideOwner = FeatureOn(\"Leeroy.GroupRez.RaiseBesideOwner\", true);"));
+    CHECK(has(body("void TickGroupRez("), "RaiseBeside(owner, members, now);"));
+
+    std::string const his = body("GroupRezBeside HisCopy(");
+    CHECK(has(his, "his.here = owner->IsAlive() && owner->GetMap()->IsNonRaidDungeon();"));
+    CHECK(has(his, "owner->IsInCombat()"));
+    CHECK(has(his, "instance->IsEncounterInProgress()"));
+    CHECK(has(his, "AnyEngaged(member, [](Unit*) { return true; })"));
+    for (char const* what : {"owner->IsNonMeleeSpellCast(false)", "owner->GetTransport()", "owner->GetVehicle()",
+             "owner->IsInFlight()", "owner->IsBeingTeleported()", "!Grounded(owner)"})
+        CHECK(has(his, what));
+    CHECK(has(his, "member->IsBeingTeleported()")); // a rezzer raised a second ago is still on its way in
+
+    std::string const fallen = body("std::vector<GroupRezFallen> FallenIn(");
+    CHECK(has(fallen, "map->GetCorpseByPlayer(bot->GetGUID())")); // released: its body in this very copy
+    CHECK(has(fallen, "bot->GetMap() == map"));
+
+    std::string const spot = body("std::optional<HazardPoint> SpotBeside(");
+    CHECK(has(spot, "GroupRezOnFloor("));
+    CHECK(has(spot, "MayWalk(owner, path, x, y, z)"));
+    CHECK(has(body("bool Grounded("), "GroupRezOnFloor(")); // one kind of floor, not two
+
+    std::string const raise = body("void RaiseBeside(");
+    auto const enter = raise.find("GuildAddMayEnter(bot, owner)");
+    auto const up = raise.find("bot->ResurrectPlayer(kGroupRezBesidePart, false);");
+    auto const go = raise.find("bot->TeleportTo(");
+    CHECK(enter != std::string::npos && up != std::string::npos && go != std::string::npos);
+    CHECK(enter < up && up < go); // never raised outside for a copy it may not enter
+    CHECK(has(raise, "group_rez_beside_owner guid={} body_map={} quiet_ms={} ghost={}"));
+}
