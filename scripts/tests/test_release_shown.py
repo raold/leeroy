@@ -176,8 +176,7 @@ class ShownTest(JudgedCase):
                 gate["verdict"] = "no data"
         said = self.refused("gates: G7 no data")
         self.assertRegex(said, "after every `--resume` comes `realm sets --judge .*--shown-by.* judge's checkout")
-        for name in ("stopped", "preflight", "sessions"):
-            self.report.pop(name)
+        self.report.update(stopped=..., preflight=..., sessions=...)
         self.assertRegex(self.refused("only `--resume` writes how the run ended"),
                          "after every `--resume` comes `realm sets --judge .*--shown-by.* judge's checkout")
 

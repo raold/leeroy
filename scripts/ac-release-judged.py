@@ -7,7 +7,7 @@ does the whole release and takes itself back if a step fails before the new serv
 end prints how each step stands.
 
 It is started from a checkout of main, never from the live one, whose own scripts it uses. The client's patches are in
-place before it starts: it looks at them three times, copies none, and its way back leaves them."""
+place before it starts: it looks at them four times, copies none, and its way back leaves them."""
 from __future__ import annotations
 
 import argparse
@@ -93,16 +93,20 @@ class Release:
 
     # before anything changes
 
-    def judge(self) -> None:
+    def _asked(self) -> dict:
+        """What the release rests on, as everything that says so is now."""
         args = self.args
         self.client_fits()
         yes = native.check_report(self.root, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
         print("\n".join([*yes.rests, *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
         report = json.loads((Path(args.run) / "report.json").read_text(encoding="utf-8"))
-        self.notes.keep("judged", dict(
+        return dict(
             build=args.build, core=report["source"]["revisions"]["core"], judge=report["source"]["judge"],
             sql=report["sql"], data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
-            dungeon=args.dungeon, bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used)))
+            bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon)
+
+    def judge(self) -> None:
+        self.notes.keep("judged", self._asked())
 
     def rehearse(self) -> None:
         judged = self.notes.kept("judged")
@@ -122,7 +126,7 @@ class Release:
         raise Refused(["no finished green ci run on main at or after the build"])
 
     def client(self) -> list[str]:
-        """What stands against the client's own patches. The rows' installer compares S with the rows at every `--go`, so
+        """What stands against the client's own patches. The rows' installer compares S with the rows at each `--go`, so
         an old one would stop the release in its middle."""
         bad = []
         for name, file, sha, command in (map(patch.get, machines.PATCH) for patch in self.machine.patches):
@@ -228,7 +232,7 @@ class Release:
             "CharacterDatabaseInfo", "SELECT map, COUNT(*) FROM characters WHERE online <> 0 AND map IN "
                                      f"({', '.join(maps)}) GROUP BY map")}
 
-    def stop(self) -> None:
+    def _wait_for_those_inside(self) -> None:
         end = self.machine.now() + INSIDE_S
         while inside := self._inside():
             said = ", ".join(f"{count} on map {map_id}" for map_id, count in sorted(inside.items()))
@@ -238,6 +242,13 @@ class Release:
             if self.machine.now() >= end:
                 raise Refused([f"inside after {INSIDE_S // 60} minutes: {said}"])
             self.wait(30)
+
+    def stop(self) -> None:
+        self._wait_for_those_inside()
+        print("Everything that the release rests on, once more:")
+        if self._asked() != self.notes.kept("judged"):
+            raise Refused(["the signed lines allow something else than at the start, so the plan isn't theirs"])
+        self._wait_for_those_inside()  # the question took a while
         print("The gate, right before the stop:")
         if found := gate.look(self.machine):
             raise Refused([f"gate: {why}" for why in found])
@@ -356,7 +367,8 @@ class Release:
             Step("import", "put the build's native folders onto the release branch", "git revert", self.bring,
                  self.take_back),
             Step("dry run", "ac-release.sh --native --dry-run", NOTHING, self.dry_run),
-            Step("stop", "wait until nobody stands in a dungeon, look at the gate, stop the servers and the mind",
+            Step("stop", "wait until nobody stands in a dungeon, read the report, the runs and the signed lines once "
+                 "more, look at the gate, stop the servers and the mind",
                  "they start last, on everything that was there before", self.stop),
             Step("configs", "write the planned configs", "the files from before", self.configs, self.configs_back),
             Step("rows", "put the dungeon's rows in",

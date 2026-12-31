@@ -72,10 +72,10 @@ def _once(pairs: list[tuple[str, object]]) -> dict:
     return found
 
 
-def _whole(data: bytes) -> dict:
-    """The record that this is. Raises for one that is cut, has a key twice or is something else."""
-    if not isinstance(said := json.loads(data, object_pairs_hook=_once), dict):
-        raise ValueError("it holds no record")
+def _whole(data: bytes, kind: type = dict):
+    """The record that this is, or the list. Raises for one that is cut, has a key twice or is something else."""
+    if not isinstance(said := json.loads(data, object_pairs_hook=_once), kind):
+        raise ValueError(f"it holds no {'record' if kind is dict else kind.__name__}")
     return said
 
 
@@ -103,12 +103,12 @@ class Files:
             self.read(path)
         return self.shas[path]
 
-    def record(self, path: Path) -> dict | None:
+    def record(self, path: Path, kind: type = dict):
         """A run's record, or None if it isn't there: what that means its caller says. One that is there and can't be
         read whole refuses here, with its name, so that no caller can forget to (PM, 2026-12-31): cut, empty, with a
         key twice, or something else than a record."""
         try:
-            return _whole(self.read(path))
+            return _whole(self.read(path), kind)
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as error:
