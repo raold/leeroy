@@ -103,7 +103,7 @@ index e9e48812..4c808c5b 100644
  
  #endif
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 486355f5..52671d7d 100644
+index 187b2bf9..6ca3f755 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
 @@ -209,6 +209,10 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
@@ -117,7 +117,7 @@ index 486355f5..52671d7d 100644
  
      bool generatePath = !bot->IsFlying() && !bot->isSwimming();
      bool disableMoveSplinePath =
-@@ -1848,6 +1852,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+@@ -1849,6 +1853,38 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
      return result;
  }
  
@@ -148,7 +148,7 @@ index 486355f5..52671d7d 100644
 +    if (!(spot.GetPathType() & PATHFIND_NOT_USING_PATH))
 +        return false;
 +
-+    SayNoFloor("drop", AI_VALUE(LastMovement&, "last movement").noFloorSpotSaidMs, x, y, z,
++    SayNoFloor("drop", AI_VALUE(LastMovement&, "last movement").noFloorDropSaidMs, x, y, z,
 +               bot->GetMapHeight(x, y, bot->GetPositionZ()));
 +    return true;
 +}

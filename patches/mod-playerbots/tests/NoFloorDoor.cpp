@@ -637,6 +637,39 @@ void ADropOnPurposeGoesOnWorking()
     check(steps.size() == 1 && steps[0].z == FLOOR && said.empty(), "ends on the floor");
 }
 
+// Corla's ramp (patch 0118): from (589.2,952.0) a bot is ordered to the west beam post itself, as an exact waypoint. The
+// places are those of the bot that walked it on 2026-12-31, and the top of the ramp.
+void TheWayDownCorlasRampStaysOpen()
+{
+    struct Place
+    {
+        float x;
+        float y;
+        float z;
+    };
+    Place const post{ 562.4f, 980.1f, 155.4f };
+    Scene s;
+    hole = [&](float x, float y) { return std::hypot(x - post.x, y - post.y) > 3.0f; };
+    for (Place const& at : { Place{ 592.4f, 937.8f, 163.1f }, Place{ 589.7f, 945.8f, 160.6f },
+                             Place{ 589.2f, 952.0f, 157.8f }, Place{ 587.1f, 958.2f, 155.7f },
+                             Place{ 576.3f, 967.0f, 155.3f }, Place{ 565.4f, 975.9f, 155.4f } })
+    {
+        s.bot.x = at.x;
+        s.bot.y = at.y;
+        s.bot.z = at.z;
+        check(s.To(post.x, post.y, post.z, true) && steps.size() == 1, "down the ramp to the post");
+        check(steps[0].x == post.x && steps[0].y == post.y, "to the post itself");
+    }
+    check(pathsBuilt == 0 && tilesAsked == 0 && said.empty(), "whatever the mesh is like where the bot stands");
+    // Without a whole way the bot goes where the straight line ends, at the ramp's edge. The floor under it has the
+    // mesh.
+    hole = [](float, float) { return false; };
+    s.bot.x = 589.7f;
+    s.bot.y = 945.8f;
+    s.bot.z = 160.6f;
+    check(s.To(586.5f, 945.8f, 155.4f, true) && pathsBuilt == 1, "off the ramp's edge to the floor below");
+}
+
 // A lift has no mesh. Whoever follows a leader who rides one down goes there.
 void AFollowerGoesDownToItsLeader()
 {
@@ -712,6 +745,7 @@ int main()
              &MapsWithoutTheMeshAndWaterStayOpen,
              &EachDoorHasItsOwnClock,
              &ADropOnPurposeGoesOnWorking,
+             &TheWayDownCorlasRampStaysOpen,
              &AFollowerGoesDownToItsLeader,
              &AFollowerWithoutAFloorAtItsPlaceGoesToItsLeader,
              &AFollowerDoesNotGoAfterALeaderOverAHole,

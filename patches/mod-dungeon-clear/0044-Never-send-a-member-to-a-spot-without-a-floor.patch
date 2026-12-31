@@ -96,7 +96,7 @@ index 462c1225..b1289596 100644
                          float const stepped = camp.GetExactDist(&next);
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFloor.h b/src/Ai/Dungeon/DungeonClear/Util/DcFloor.h
 new file mode 100644
-index 00000000..0a72b465
+index 00000000..94605ca5
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcFloor.h
 @@ -0,0 +1,40 @@
@@ -125,7 +125,7 @@ index 00000000..0a72b465
 +    struct Probe
 +    {
 +        bool route = false;   // the generator gave a way, and both ends lie near the mesh
-+        bool onMesh = false;  // the way uses the mesh, or the map has none
++        bool onMesh = false;  // the way uses the mesh, or there is none at its end
 +        float asked = 0.0f;   // the end's height
 +        float ground = 0.0f;  // the ground the core finds there
 +    };
@@ -142,7 +142,7 @@ index 00000000..0a72b465
 +#endif
 diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFloorLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcFloorLive.cpp
 new file mode 100644
-index 00000000..b310b473
+index 00000000..730bda29
 --- /dev/null
 +++ b/src/Ai/Dungeon/DungeonClear/Util/DcFloorLive.cpp
 @@ -0,0 +1,46 @@
@@ -153,8 +153,8 @@ index 00000000..b310b473
 +
 +#include "DcFloorLive.h"
 +
-+#include "DisableMgr.h"
 +#include "Map.h"
++#include "MeshTile.h"
 +#include "PathGenerator.h"
 +#include "Player.h"
 +#include "Position.h"
@@ -185,7 +185,7 @@ index 00000000..b310b473
 +    G3D::Vector3 const& end = probe.GetActualEndPosition();
 +    DcFloor::Probe found;
 +    found.route = !(type & (PATHFIND_NOPATH | PATHFIND_FARFROMPOLY));
-+    found.onMesh = !(type & PATHFIND_NOT_USING_PATH) || !DisableMgr::IsPathfindingEnabled(bot->GetMap());
++    found.onMesh = !(type & PATHFIND_NOT_USING_PATH) || !MeshTile::IsAt(bot->GetMap(), end.x, end.y, end.z);
 +    found.asked = end.z;
 +    found.ground = bot->GetMapHeight(end.x, end.y, end.z);
 +    if (!DcFloor::Takes(found, [&] { return InWater(bot, end.x, end.y, end.z); }))
