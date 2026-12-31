@@ -92,14 +92,20 @@ class LivesTest(RunningCase):
         self.machine.hidden, self.machine.script = True, {60: dict(hidden=False)}
         self.assertEqual(self.up(), 12)
 
-    def test_a_server_that_never_answers_is_dead_after_ten_minutes(self):
-        for change in (dict(pid=None), dict(mute=True), dict(hidden=True)):
+    def test_a_server_that_isn_t_there_after_ten_minutes_is_dead_and_one_that_can_t_be_seen_isn_t(self):
+        """Only a clear look takes a release back."""
+        for change, dead in ((dict(pid=None), True), (dict(mute=True), False), (dict(hidden=True), False)):
             with self.subTest(change=change):
                 self.setUp()
                 vars(self.machine).update(change)
-                with self.assertRaisesRegex(self.dead, "10 minutes"):
+                with self.assertRaisesRegex(self.refused, "the new server .*10 minutes") as raised:
                     self.up()
+                self.assertEqual(isinstance(raised.exception, self.dead), dead)
                 self.assertAlmostEqual(self.machine.clock, START + 600, delta=20)
+
+    def test_the_old_server_is_called_the_old_one(self):
+        self.does(self.made.up, self.machine, self.machine.wait, "the old server")
+        self.assertIn("the old server answers", self.said)
 
     def test_it_has_to_stay_the_same_process_for_fifteen_minutes(self):
         self.stays()

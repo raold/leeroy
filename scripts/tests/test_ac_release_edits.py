@@ -246,6 +246,34 @@ class EditsTest(unittest.TestCase):
                     if words == "mind/other":
                         shutil.move(self.root / words, Path(self.temp.name) / "moved")
 
+    @unittest.skipUnless(os.name == "nt", "only Windows has junctions")
+    def test_a_file_behind_a_junction_refuses(self):
+        """It would come back as a folder of its own, and what it led to would no longer be what the checkout shows."""
+        import _winapi
+        self.put(self.root.parent / "elsewhere/source.txt", b"the only copy\n")
+        _winapi.CreateJunction(str(self.root.parent / "elsewhere"), str(self.root / "mind/link"))
+        before = self.state()
+        self.refused("mind/link/source.txt: a link", "aside")
+        self.assertEqual(self.state(), before)
+
+    def test_a_file_that_is_saved_as_the_stash_is_made_is_named(self):
+        """The copies hold the one from before, so only the stash has it."""
+        for name, data in (("mind/app.py", b"one\r\nmine\nmore\n"), ("mind/new file \u00fc.py", b"newer\r\n")):
+            with self.subTest(name=name):
+                shutil.rmtree(self.root, onexc=lambda does, path, _: (os.chmod(path, 0o700), does(path)))
+                self.setUp()
+                self.edit()
+                git = self.script._git
+
+                def saves(repo, *args, **kw):
+                    if args[:2] == ("stash", "push"):
+                        self.put(self.root / name, data)
+                    return git(repo, *args, **kw)
+                self.script._git = saves
+                self.refused(f"{name} was saved as git stash cleared the checkout: only stash [0-9a-f]{{9}} has it",
+                             "aside")
+                self.script._git = git
+
     def test_edits_during_the_copying_stop_it(self):
         self.edit()
         self.assertIsNotNone(self.script, "there is no such script")

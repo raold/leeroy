@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import types
@@ -54,13 +55,13 @@ class MadeUpMachine:
         return self.case.actions().splitlines()
 
     def servers(self):
-        done = [line for line in self.actions() if line in ("server start", "server stop", "mind restart")]
-        servers = [line for line in done if line != "mind restart"]
+        done = [line for line in self.actions() if line in ("server start", "server stop", "mind restart", "mind stop")]
+        servers = [line for line in done if not line.startswith("mind")]
         up = not servers or servers[-1] == "server start"
         if up and self.dead_after is not None and "server start" in done and self.clock > self.dead_after:
             return dict(auth=1, world=None, mind=2)
-        return {name: number + len(done) if up else None for name, number in
-                dict(auth=100, world=200, mind=300).items()}
+        return {name: number + len(done) if up and (name != "mind" or done[-1:] != ["mind stop"]) else None
+                for name, number in dict(auth=100, world=200, mind=300).items()}
 
     def players(self):
         return 0
@@ -81,6 +82,12 @@ class MadeUpMachine:
 
     def mysql_runs(self):
         return False
+
+    def restart_console(self):
+        self.case.write(self.root / "actions.log", self.case.actions() + "the guild console again\n")
+
+    def stop_mind(self):
+        self.case.write(self.root / "actions.log", self.case.actions() + "mind stop\n")
 
     def restart_mind(self):
         self.case.write(self.root / "actions.log", self.case.actions() + "mind restart\n")
@@ -127,7 +134,8 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         self.yes = types.SimpleNamespace(used={}, rests=["sets: passed"], judged_rest=False)
         self.found, self.shut = [], []
         self.patch(self.judged.native, "check_report", lambda *_: self.yes)
-        self.patch(self.judged.gate, "look", lambda *_: self.shut)
+        self.looks = []
+        self.patch(self.judged.gate, "look", lambda *_, **how: self.looks.append(how) or self.shut)
         self.patch(self.judged.gate, "twice", lambda *_: None)
         self.patch(self.judged.running, "look", lambda *_: self.found)
 
@@ -178,7 +186,8 @@ class GoTest(ReleaseCase):
         said = self.run_()
         done = [line for line in self.machine.actions() if not line.startswith("console")]
         self.assertEqual(done, ["backup pre-brc", "server stop", "server stop", "build jobs=4", "migrate",
-                                "server start", "started binary: new binary", "health", "mind restart"], done)
+                                "server start", "started binary: new binary", "health", "mind restart",
+                                "the guild console again"], done)
         for name, repo in self.repos.items():
             self.assertEqual((repo / "payload.txt").read_text(), "two\n", name)
         self.assertEqual(self.in_world(), [MAP, CREATURES])
@@ -282,6 +291,16 @@ class BackTest(ReleaseCase):
         self.run_(refuses="dumps: acore_world: its dump isn't whole")
         self.untouched(restarted=False)
 
+    def test_a_whole_dump_is_kept_when_later_ones_push_the_others_out(self):
+        """ac-backup.sh deletes all but its newest five, by their names."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.release.dump()
+        [folder] = (self.root / "db_backup").iterdir()
+        self.assertEqual((folder.name, self.release.notes.kept("dumps")), ("pre-brc_20261231_070000-keep", str(folder)))
+        its = re.search(r"grep -E '(.*)'", (Path(__file__).parents[1] / "ac-backup.sh").read_text(encoding="utf-8"))[1]
+        self.assertRegex("db_backup/pre-brc_20261231_070000/", its)
+        self.assertNotRegex(f"db_backup/{folder.name}/", its)
+
     def test_a_gate_that_shuts_before_the_stop_leaves_the_servers_up(self):
         self.shut = ["owner: the account is logged in"]
         self.run_(refuses="stop: gate: owner: the account is logged in")
@@ -333,6 +352,28 @@ class BackTest(ReleaseCase):
                 self.run_(refuses=f"stop: inside after 15 minutes: {words}")
                 self.untouched(restarted=False)
                 self.doCleanups()
+
+    def test_bots_in_battlegrounds_and_arenas_stand_in_no_dungeon(self):
+        """`instance_template` lists these too. The list is the core's own, and on live hundreds of bots queue."""
+        listed = ("30 33 34 36 43 44 47 48 70 90 109 129 169 189 209 229 230 249 269 289 309 329 349 389 409 429 469 489 "
+                  "509 529 531 532 533 534 540 542 543 544 545 546 547 548 550 552 553 554 555 556 557 558 559 560 562 "
+                  "564 565 566 568 572 574 575 576 578 580 585 595 599 600 601 602 603 604 607 608 615 616 619 624 628 "
+                  "631 632 649 650 658 668 724").split()
+        there = {**{name: "80" for name in "30 489 529 559 562 566 572 607 628".split()}, "571": "776"}
+        sql = self.machine.sql
+
+        def asks(database, query):
+            if "instance_template" in query:
+                return [[name] for name in listed]
+            if "COUNT(*)" in query:
+                asked = re.search(r"IN \((.*?)\)", query)[1].split(", ")
+                self.assertEqual(set(listed) - set(asked), set(there) - {"571"})
+                return [[name, there[name]] for name in asked if name in there]
+            return sql(database, query)
+        self.machine.sql = asks
+        self.assertEqual(self.release._inside(), {})
+        there["533"] = "10"
+        self.assertEqual(self.release._inside(), {533: 10})
 
     def test_bots_elsewhere_than_here_may_be_signed(self):
         self.machine.inside = [["533", "10"]]
@@ -394,7 +435,9 @@ class BackTest(ReleaseCase):
         self.run_("back", refuses="gate: owner")
         self.assertEqual(self.in_world(), [MAP, CREATURES])
         self.shut = []
-        self.assertRegex(self.run_("back"), "The owner HAS been in the game(.|\n)*the client's patches stay")
+        self.assertRegex(self.run_("back"), "The owner HAS been in the game(.|\n)*the client's patches stay(.|\n)*"
+                                            "the old server answers")
+        self.assertEqual(self.machine.actions()[-2:], ["started binary: old binary", "the guild console again"])
         self.assertEqual((self.client / "patch-S.MPQ").read_text(), "the client's S\n")
         self.untouched(restarted=True)
         self.assertEqual(self.run_("back").strip(), "nothing to take back")

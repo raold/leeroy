@@ -44,6 +44,7 @@ class MachineCase(unittest.TestCase):
     def run_(self, argv, **kw):
         """The next made-up answer: its exit code and what it prints."""
         self.asked.append([str(arg) for arg in argv])
+        self.how = kw
         if (file := next((arg.split("=", 1)[1] for arg in self.asked[-1] if arg.startswith("--defaults-extra-file=")),
                          None)):
             self.credentials = Path(file).read_text(encoding="utf-8")
@@ -177,6 +178,7 @@ class ServersTest(MachineCase):
         asked, = self.asked
         self.assertEqual((asked[0], Path(asked[1]), asked[2]),
                          (self.said["bash"], self.root / "scripts" / "ac-server.sh", "status"))
+        self.assertEqual((self.how.get("env") or {}).get("AC_ROOT"), self.root.as_posix())  # whatever the shell has set
         self.answers = [(0, "    authserver.exe     stopped\r\n    worldserver.exe    stopped (1 of another copy)\r\n"
                             "    mind stopped\r\n")]
         self.assertEqual(self.machine.servers(), dict(auth=None, world=None, mind=None))
@@ -280,6 +282,26 @@ class DoesTest(MachineCase):
                 with self.assertRaisesRegex(records.part("approvals").Refused, words):
                     self.machine.restart_mind()
 
+    def test_the_guild_console_starts_again_or_somebody_is_told(self):
+        """It read its page and its files when it was started, and that was without the owner's edits."""
+        whole = [["schtasks", does, "/TN", "leeroy-console"] for does in ("/Query", "/End", "/Run")]
+        for answers, asked, said in (([(0, ""), (1, ""), (0, "")], whole, "the guild console runs again"),
+                                     ([(0, ""), (0, ""), (1, "")], whole, "start the task leeroy-console by hand"),
+                                     ([(1, "")], whole[:1], "there is no task leeroy-console")):
+            with self.subTest(said=said):
+                self.asked, self.answers = [], answers
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.machine.restart_console()
+                self.assertEqual(self.asked, asked)
+                self.assertIn(said, out.getvalue())
+
+    def test_the_mind_alone_can_be_stopped(self):
+        self.answers = [(0, "")]
+        self.machine.stop_mind()
+        self.assertEqual((Path(self.asked[0][1]).name, self.asked[0][2]), ("ac-mind.py", "stop"))
+        self.answers = [(1, "")]
+        self.assertRaisesRegex(records.part("approvals").Refused, "stop ended with 1", self.machine.stop_mind)
+
     def test_main_s_whole_ci_runs_are_asked_for(self):
         self.answers = [(0, '[{"headSha": "abc"}, {"headSha": "def"}]')]
         self.assertEqual(self.machine.green(), ["abc", "def"])
@@ -295,6 +317,8 @@ class HoldersTest(MachineCase):
         asked, = self.asked
         self.assertEqual(Path(asked[0]), self.root / "mind" / ".venv" / "Scripts" / "python.exe")
         self.assertEqual([Path(arg) for arg in asked[-2:]], [self.root / "mind", self.root / "mind-data"])
+        self.assertNotIn("train", " ".join(asked))  # a watchdog beside the sets reads command lines
+        self.assertIn("mind_link", self.how.get("input") or "")
 
     def test_any_other_answer_raises(self):
         for answer in ((1, ""), (0, ""), (0, "null"), (0, '"human"'), (0, "[1]"), (0, "{}")):
