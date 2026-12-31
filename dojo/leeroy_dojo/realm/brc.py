@@ -711,7 +711,7 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed]) -> dict[str
 
 
 def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
-          ids: LoadIds) -> list[Gate]:
+          ids: LoadIds, named=()) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `boot` is the
     boot log from the world's start to the first run and its error and warning lines (None when there is no boot
     log), or the sets' every boot as a tuple (gates.load); a log that never reached World Initialized is no data."""

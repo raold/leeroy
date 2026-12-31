@@ -1567,7 +1567,11 @@ def _out_of_date(layout, table: Sets, out: Path) -> str:
     return f". The report.json on disk is out of date; {'; '.join(why)}" if why else ""
 
 
-def rejudge(layout, table: Sets, out: Path, log=print) -> dict:
+def shown_text(report: dict) -> list[str]:
+    return []
+
+
+def rejudge(layout, table: Sets, out: Path, log=print, shown_by=()) -> dict:
     """Judge a finished run again from its directory alone; the report is written beside it, and the one before it is
     kept. A refusal leaves the old report as it was, and says so when it is out of date."""
     try:
