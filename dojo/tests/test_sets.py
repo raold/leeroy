@@ -2686,7 +2686,7 @@ class SetsTest(unittest.TestCase):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     @staticmethod
-    def rewrite_report(out, drop=(), **fields):
+    def rewrite_report(out, /, drop=(), **fields):
         path = out / "report.json"
         report = dict(json.loads(path.read_text(encoding="utf-8")), **fields)
         path.write_text(json.dumps({k: v for k, v in report.items() if k not in drop}), encoding="utf-8")
