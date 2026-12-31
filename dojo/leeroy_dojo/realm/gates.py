@@ -766,7 +766,8 @@ class Instance:
     end: str = ""  # the line that ends each boss pull
     fields: dict = field(default_factory=dict)  # that line's
     bosses: tuple[str, ...] = ()
-    engaged: dict = field(default_factory=dict)  # by name, for each stimulus of it the boss of every pull it makes
+    engaged: dict = field(default_factory=dict)  # by name, for each stimulus of it the boss of every pull asked for
+    left: dict = field(default_factory=dict)  # by name, the boss whose pull there ends as the fixture leaves (_left)
     reads: dict = field(default_factory=dict)  # by gate, the stimuli it is judged from
 
 
@@ -774,27 +775,51 @@ def ended(bars: list[Gate], stimuli: dict, own: Instance) -> list[Gate]:
     """A stimulus's reading counts once the observer saw every boss pull that it made (PM, 2026-12-31): a gate passes
     with the first line of each instance of its stimuli, which says that the log was read, and an end line of each pull
     there, a boss killed on the way included. Without them the gate has no data. It never fails for it, and how a pull
-    ended is not judged: one of under a second may end as lost (A31)."""
+    ended is not judged: one of under a second may end as lost (A31). Only where an earlier pull of the boss may go
+    unseen does an end have to say whose it is (_left)."""
     out = []
     for bar in bars:
         lacks = [f"{name}: {why}" for name in own.reads.get(bar.name, ()) if bar.verdict == "pass"
-                 for why in _no_ends(stimuli.get(name) or [], own, own.engaged[name])]
+                 for why in (*_no_ends(stimuli.get(name) or [], own, own.engaged[name]),
+                             *_left(stimuli.get(name) or [], own, own.left.get(name)))]
         out.append(Gate(bar.name, "no data", "; ".join([bar.detail, *lacks])) if lacks else bar)
     return out
 
 
-def _no_ends(lines: list[str], own: Instance, cases: tuple) -> list[str]:
-    """What these stimuli's instances lack, each stimulus matched with one of its own: the ones with the most pulls
-    first, and each with the instance that lacks the least of it."""
+def _ends(lines: list[str], own: Instance) -> tuple[list[int], list[dict]]:
+    """The instances that these lines open, and the whole end lines of theirs."""
     def read(tag, schema):
         for line in lines:
             with contextlib.suppress(Malformed):
                 yield from ((line, row) for row in rows([line], tag, schema, own.bosses))
 
-    pulls = {row["instance"]: set() for _, row in read(own.tags[0], {"instance": "count1"})}
-    for line, row in read(own.end, own.fields):
-        if whole_line(line, own.end) and row["instance"] in pulls:
-            pulls[row["instance"]].add((row["boss"], row["pull"]))
+    opened = [row["instance"] for _, row in read(own.tags[0], {"instance": "count1"})]
+    return opened, [row for line, row in read(own.end, own.fields)
+                    if whole_line(line, own.end) and row["instance"] in opened]
+
+
+def _left(lines: list[str], own: Instance, boss: str | None) -> list[str]:
+    """What is wrong with the ends of a stimulus that pulls this boss more than once, an earlier pull too short to be
+    seen for sure. The observer numbers the pulls that it saw, so the last one is the pull that was played out, and that
+    one alone ends as lost: the party left in it. An earlier one's end may be missing, but only if the numbers don't say
+    that it was seen, and every end line that is there has to be whole."""
+    if not boss:
+        return []
+    ends = _ends(lines, own)[1]
+    his = sorted((row["pull"], row["result"]) for row in ends if row["boss"] == boss)
+    if len(ends) < sum(own.end in line for line in lines):
+        return ["an end line is not whole"]
+    if [pull for pull, _ in his] != [*range(1, len(his) + 1)]:
+        return [f"an end line of {boss}'s pulls is missing or there twice"]
+    return [f"{boss}'s pull that the fixture left in has no end line"] if his and his[-1][1] != "lost" else []
+
+
+def _no_ends(lines: list[str], own: Instance, cases: tuple) -> list[str]:
+    """What these stimuli's instances lack, each stimulus matched with one of its own: the ones with the most pulls
+    first, and each with the instance that lacks the least of it."""
+    opened, ends = _ends(lines, own)
+    pulls = {instance: {(row["boss"], row["pull"]) for row in ends if row["instance"] == instance}
+             for instance in opened}
 
     def lacks(instance, made):
         return Counter(made) - Counter(boss for boss, _ in pulls[instance])

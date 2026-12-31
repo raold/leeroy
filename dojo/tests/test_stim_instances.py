@@ -93,8 +93,8 @@ class EndLinesTest(unittest.TestCase):
                     self.assertEqual(judged(key, pulls, **{name: lines})[gate].verdict, "fail")
 
     def test_how_a_pull_ended_is_never_judged(self):
-        """A31: a pull that lasts under a second may end as lost, a quick kill's too. Only of Blackrock's wipe is the end
-        that says lost asked for (BlackrockWipeTest)."""
+        """A31: a pull that lasts under a second may end as lost, a quick kill's too. Only of Blackrock's wipe is the
+        end that says lost asked for (BlackrockWipeTest)."""
         for key in GOOD:
             for result in ("kill", "wipe", "reset", "lost", "unknown"):
                 pulls = {name: lines if name in LEFT.get(key, {}) else
@@ -104,8 +104,8 @@ class EndLinesTest(unittest.TestCase):
                     self.assertEqual(set(verdicts(judged(key, pulls)).values()), {"pass"})
 
     def test_a_line_that_is_not_whole_or_not_this_pull_s_is_no_end(self):
-        """The second pull of the wipe's boss. The same line twice is one pull; another instance's or another boss's says
-        nothing of this one."""
+        """The second pull of the wipe's boss. The same line twice is one pull; another instance's or another boss's
+        says nothing of this one."""
         for key, boss, another in (("brc", "obsidius", "karsh"), ("tott", "ozumat", "ulthok"), ("tjs", "liu", "sha")):
             first, second = end_line(key, 1, boss, 1, "wipe"), end_line(key, 1, boss, 2)
             for other in (first, *damaged(second), second.replace("instance=1", "instance=9"),
@@ -158,12 +158,12 @@ class EndLinesTest(unittest.TestCase):
 
 
 class BlackrockWipeTest(unittest.TestCase):
-    """S1 pulls Obsidius twice, but its first pull can't be asked for: the fixture dies as soon as he has engaged, 11 to 39
-    ms in the six recorded runs, and the observer reads once a second. What is asked for is the end of the pull that is
-    played out (PM, 2026-12-31). The observer numbers the pulls that it saw, so that one is his first or his second; it
-    ends as the fixture leaves, and only such an end reads lost."""
+    """S1 pulls Obsidius twice, but its first pull can't be asked for: the fixture dies as soon as he has engaged, 11 to
+    39 ms in the six recorded runs, and the observer reads once a second. What is asked for is the end of the pull that
+    is played out (PM, 2026-12-31). The observer numbers the pulls that it saw, so that one is his first or his second;
+    it ends as the fixture leaves, and only such an end reads lost."""
     WIPED, PLAYED = end_line("brc", 1, "obsidius", 1, "wipe"), end_line("brc", 1, "obsidius", 2)
-    ALONE = "dojo_brc_end instance=1 pull=1 boss=obsidius result=lost ms=0 boss_pct=na alive=na raz=0"  # a recorded run's
+    ALONE = "dojo_brc_end instance=1 pull=1 boss=obsidius result=lost ms=0 boss_pct=na alive=na raz=0"  # as recorded
 
     def g8(self, *ends):
         got = judged("brc", {**pulls_of("brc"), "wipe": [OPENS["brc"].format(1), *ends]})

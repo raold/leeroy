@@ -1786,7 +1786,12 @@ keeps it in the report's `instances` by the stimulus's token:
   of a boot name, or lines that are no whole span), one that pulls no boss included. It is never a fail or an error of
   the run, it hides no fail, and it takes no other gate's reading away. The observers count a pull that began before
   their first reading since #833 and #834, so an older build's stimuli have no data here, as has a report from before
-  this reading. The Stonecore's observer writes no such line, and its gates ask for none.
+  this reading. The Stonecore's observer writes no such line, and its gates ask for none. Blackrock's wipe is asked for
+  only one end of its two. Its first pull can't be seen for sure: the fixture dies as soon as Obsidius has engaged, 11
+  to 39 ms in the six recorded runs, and the observer reads once a second. The end that has to be there is that of the
+  second pull, which is played out: Obsidius's last one there, with `result=lost`, which only the pull that the party
+  leaves in gets. The first pull's may be missing, unless the numbers of the pulls say that it was seen, and every end
+  line there has to be whole.
 - **`shows`**: the whole lines that show a count above 0 (rule H): the mech line that closes the instance, Blackrock's
   Rom'ogg lines and the Jade Serpent's and the Stonecore's hit lines. When the sets are judged, they show that a counter
   counts, as a line of the sets would, but only from the stimulus run that the sets are judged with, on the very same

@@ -50,8 +50,8 @@ Round 0's Rom'ogg lines (`dojo_brc_chain`, `dojo_brc_romogg`, `dojo_brc_skull`, 
 reads their numbers, only that a hit is told of (rule H, below), and a span carries them like any other line. So are
 round 3's (`dojo_brc_stage`, `dojo_brc_state`, `dojo_brc_trash`, `dojo_brc_end`, `dojo_brc_follow`, `dojo_brc_beam`,
 registered 2026-12-24 before theirs); C4 prints the late returns of the last. None of their numbers is judged, but that
-they were written tells how far a run got (rule E, below), and a stimulus's gate asks for an end line of each pull that
-it makes (INSTANCE).
+they were written tells how far a run got (rule E, below), and a stimulus's gate asks for the end lines of its pulls
+(INSTANCE).
 
 The record needs `bossesKilled` and `durationS` (non-negative integers) and `deaths` (a list, or a non-negative
 integer); its `stallAtEnd` is dungeon-clear's stall reason as the run ended, empty without one. The mobs that it names
@@ -585,12 +585,15 @@ def shows(line: str) -> dict[str, float]:
     return told_apart([line]) or {}
 
 
-# S1 pulls Obsidius twice, S3 each boss once, S2 Obsidius after the restart; its prep and S4 fight no boss to an end.
+# S3 pulls each boss once, S2 Obsidius after the restart; its prep and S4 fight no boss to an end. S1 pulls Obsidius
+# twice, but one end is asked for, the second pull's, in which the fixture leaves: the first can't be seen for sure, as
+# the fixture dies as soon as he has engaged (11 to 39 ms in the six recorded runs) and the observer reads once a second.
 INSTANCE = g.Instance(
     tags=("dojo_brc_pool", "dojo_brc_mech"), shows=shows, end="dojo_brc_end", fields={**g.PULL_END, "raz": "count"},
     bosses=BOSSES,
-    engaged={"wipe": (("obsidius", "obsidius"),), "quickkill": tuple((boss,) for boss in BOSSES), "puppy": ((),),
+    engaged={"wipe": (("obsidius",),), "quickkill": tuple((boss,) for boss in BOSSES), "puppy": ((),),
             "restart-prep": ((),), "restart": (("obsidius",),)},
+    left={"wipe": "obsidius"},
     reads={"G8": ("wipe", "restart-prep", "restart"), "G9": ("quickkill",), "C8": ("puppy",)})
 
 
