@@ -1628,6 +1628,11 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   (an opening stretch of 15.4 s can read 0 to 14900). A hitch of the server of a second or more also reads `taken`,
   with nobody in the beam. It has no
   `boss=` field, for the same reason as the chain window's lines below.
+- `dojo_brc_roar` (2026-12-30, before any build with it), one for each Terrifying Roar (76028) of Beauty's, as it goes
+  off: `ms` from her engage, by the clock of her `dojo_brc_state` lines, and `tank` and `heal`, whether her fear was on
+  that member then (`na` when it is dead or not there). A roar that nobody was feared by has its line too. The fear
+  lasts 4 s, less when it is dispelled, which the line doesn't tell. It has no `boss=` field, as the line above, but
+  it is written in her pull alone, so the judge takes it as a sign that the run got to her.
 - `dojo_brc_window` (2026-12-25, before any build with it), every 500 ms while one of Rom'ogg's chains is up or The
   Skullcracker is being cast: `ms` from his engage, `chains` up, `casting`, `camp_yd`, how far dungeon-clear's tank is
   from the camp it set last (3D; `na` when it is dead or has none), and `m`, each living member as

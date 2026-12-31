@@ -711,6 +711,24 @@ struct UnbeamedLine
 };
 std::string FormatUnbeamed(UnbeamedLine const& line);
 
+// One of Beauty's Terrifying Roars as it went off, and whether her tank and healer had its fear then. none: that member
+// is dead or not there (written na).
+struct RoarMember
+{
+    Role role;
+    bool alive;
+    bool feared;
+};
+struct RoarLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    uint64_t ms;  // from her engage
+    std::optional<bool> tank;
+    std::optional<bool> healer;
+};
+std::string FormatRoar(RoarLine const& line);
+
 // A trash mob's way into a pull, the first of these that holds.
 enum class JoinReason : uint8_t
 {
@@ -931,6 +949,8 @@ public:
     // dojo_brc_karsh). A spell's damage worked out on a member (before absorbs), with its caster:
     void LaterSpellHit(uint32_t spell, uint64_t caster, Role role, uint64_t victim, uint32_t rawDamage);
     void MemberAura(uint32_t spell, Role role, uint32_t stacks);  // an aura applied or stacked on a member
+    // Beauty's roar has gone off in her open pull, its fears on: its line.
+    std::vector<std::string> Roared(std::vector<RoarMember> const& members, uint64_t nowMs);
     // A hit with damage worked out on a shadow by a member or its pet (role: the owner's), one per attacker, shadow and
     // game-time ms, since a player's swing works out two damage parts: a bound on the procs that can turn a shadow, not
     // their count, since it takes misses too, and several hits by one attacker on one shadow in one tick count once.

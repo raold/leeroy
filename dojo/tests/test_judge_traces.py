@@ -103,6 +103,7 @@ class BlackrockTest(TraceCase):
            "dojo_brc_stage": ("karsh", "dojo_brc_stage instance=7 from=brc-karsh"),
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
+           "dojo_brc_roar": ("beauty", "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0"),
            "dojo_brc_obsidius": ("obsidius", "dojo_brc_obsidius instance=7 pull=1 twitchy_t=0")}
     ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
@@ -428,8 +429,8 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             "by_role case clock end end_cause ended ending engine evade event floor_band hazard intro island "
             "kick mode move name path plan raz reason result role spot state step unit variant why",
         "a yes or no":
-            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half held hostile in_danger "
-            "in_reach killed live los on past post range rooted sel shield spirit summon",
+            "alive burst_on_chain charmed cut died died_in_cast early engaged feared half heal held hostile in_danger "
+            "in_reach killed live los on past post range rooted sel shield spirit summon tank",
         "a time":
             "after after_ms at at_ms back_ms blow_ms channel_end_ms died_ms end_ms first_d_ms first_h_ms first_t_ms "
             "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms s since_shield_ms "
