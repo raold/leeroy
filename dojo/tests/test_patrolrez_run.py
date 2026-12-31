@@ -1445,6 +1445,33 @@ class EarlierTest(SessionTest):
         with self.assertRaisesRegex(LayoutError, folder.name):
             self.scenarios()
 
+    def test_a_folder_under_another_name_is_not_passed_over(self):
+        """What a folder is stands in its state.json, as with the rounds: under a new name a fail would be forgotten."""
+        self.realm.plays = {"R1": ["fail"]}
+        out = Path(self.scenarios(only=("R1",))["out"])
+        away = out.rename(out.with_name("old-" + out.name.replace("patrolrez", "patrol")))
+        torn = (away / "state.json").read_text(encoding="utf-8")[:60]
+        for text in (None, torn):
+            with self.subTest(text):
+                if text is not None:
+                    (away / "state.json").write_text(text, encoding="utf-8")
+                refusal = "it started"
+                try:
+                    self.scenarios(only=("R1",), go_on="read")
+                except LayoutError as error:
+                    refusal = str(error)
+                self.assertRegex(refusal, rf"{away.name} .*another name.*<stamp>-patrolrez-<id>")
+
+    def test_another_tool_s_folder_is_none_of_the_scenarios_whatever_it_says(self):
+        runs = self.root / "data/runs"
+        for name, text in (("20231114_120000-brc-sets-0badf00d", '{"kind": "dojo-brc-sets", "faults": ["dojo-patrolrez"]}'),
+                           ("20231114_120001-sota-0badf00d", "{"), ("20231114_120002-x", None), ("notes", "[]")):
+            (runs / name).mkdir()
+            if text is not None:
+                (runs / name / "state.json").write_text(text, encoding="utf-8")
+        (runs / "a file").write_text("dojo-patrolrez", encoding="utf-8")
+        self.assertEqual(self.cases(self.scenarios(only=("R1",))), [("R1", "pass")])
+
 
 class CliTest(unittest.TestCase):
     def test_the_command(self):
