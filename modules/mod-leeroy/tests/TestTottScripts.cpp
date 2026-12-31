@@ -228,7 +228,7 @@ LEEROY_TEST(TottScripts_BlightsShareOneMark)
     CHECK(Before(after, "mark->ModStackAmount(_stacks);", "mark->GetEffect(EFFECT_0)->SetPeriodicTimer(_timer);"));
 
     std::string const hooks = Block(spell, "void Register() override");
-    for (char const* hook : { "OnObjectAreaTargetSelect += ", "EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);",
+    for (char const* hook : { "OnObjectAreaTargetSelect += ", "EFFECT_0,\n            TARGET_UNIT_SRC_AREA_ENEMY);",
         "BeforeHit += BeforeSpellHitFn(spell_ozumat_blight_puddle::Remember);",
         "AfterHit += SpellHitFn(spell_ozumat_blight_puddle::Carry);" })
         CHECK(hooks.find(hook) != std::string::npos);
