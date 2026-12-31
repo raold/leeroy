@@ -77,19 +77,27 @@ class Synthetic:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+def note_text(pid, **settings):
+    """What a start leaves of its world: the PID and the settings."""
+    return json.dumps(dict(pid=pid, settings=settings))
+
+
 def running_worlds(lay):
     """Writes down each thing that a running world can have been started with, where its start writes it, and yields what a
     runner has to say as it refuses that world."""
-    note = Path(lay.run_dir) / world.GIVEN
+    note, record = Path(lay.run_dir) / world.GIVEN, Path(lay.run_dir) / "worldserver.pid"
     note.parent.mkdir(parents=True, exist_ok=True)
-    for text, said in ((None, "stopped.*nobody knows what the running world was started with.*a restart"),
-                       ("{", "stopped.*nobody knows what the running world was started with.*a restart"),
-                       ('{"DungeonClear.SteepPass": 0}', "stopped.*was started with DungeonClear.SteepPass = 0 in its env"),
-                       ("{}", "stopped dedicated dojo realm$")):
+    record.write_text("4242", encoding="ascii")
+    nobody = "stopped.*nobody knows what the running world was started with.*a restart"
+    for text, said in ((None, nobody), ("{", nobody), (note_text(4141), nobody),
+                       (note_text(4242, **{"DungeonClear.SteepPass": 0}),
+                        "stopped.*was started with DungeonClear.SteepPass = 0 in its env"),
+                       (note_text(4242), "stopped dedicated dojo realm$")):
         note.unlink(missing_ok=True)
         if text is not None:
             note.write_text(text, encoding="utf-8")
         yield said
+    record.unlink()
 
 
 class LayoutTest(unittest.TestCase):
@@ -697,15 +705,49 @@ class WorldTest(unittest.TestCase):
             world.stop(candidate, log=lambda _: None)
         self.assertFalse(record.exists())
         with mock.patch.object(mysql, "port_listening", return_value=False), \
-                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid: pid == 4242):
+                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid, image="": pid == 4242):
             self.assertFalse(world.running(candidate))
+
+    def test_a_number_that_windows_gave_to_another_program_is_no_worldserver(self):
+        """Review M1 on #897: a world crashed, its PID record stayed, and Windows gave the number again."""
+        rows = {4242: '"worldserver.exe","4242","Console","1","1,234,567 K"', 4343: '"chrome.exe","4343","Console","1","4,242 K"'}
+
+        def tasklist(args, **_):
+            return mock.Mock(stdout=rows.get(int(args[2].split()[-1]), "INFO: No tasks are running which match the "
+                                                                       "specified criteria.") + "\r\n")
+        with mock.patch.object(mysql.os, "name", "nt"), mock.patch.object(mysql.subprocess, "run", side_effect=tasklist):
+            found = {pid: (mysql.pid_alive(pid), mysql.pid_alive(pid, "worldserver.exe"), mysql.pid_alive(pid, "WorldServer.exe"))
+                     for pid in (4242, 4343, 4444, 0)}
+        self.assertEqual(found, {4242: (True,) * 3, 4343: (True, False, False), 4444: (False,) * 3, 0: (False,) * 3})
+
+    def test_a_record_whose_number_another_program_has_holds_nothing_back(self):
+        candidate, record = self.stopped_layout()
+        with mock.patch.object(mysql, "port_listening", return_value=False), \
+                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid, image="": pid == 4242 and not image):
+            self.assertFalse(world.running(candidate))
+            try:
+                world.stop(candidate, log=lambda _: None)
+            except world.WorldError as error:
+                self.fail(str(error))
+        self.assertFalse(record.exists())
+
+    def test_a_shutdown_ends_though_another_program_has_the_number_by_then(self):
+        candidate, record = self.stopped_layout()
+        for ports, wait in (([True, False], world.stop), ([False], control.wait_stopped)):
+            said = []
+            with self.subTest(wait.__name__), mock.patch.object(mysql, "port_listening", side_effect=ports), \
+                    mock.patch.object(mysql, "pid_alive", side_effect=lambda pid, image="": pid == 4242 and not image), \
+                    mock.patch.object(world, "ra"), mock.patch.object(world.time, "sleep", side_effect=AssertionError("it waits")):
+                record.write_text("4242\n", encoding="ascii")
+                wait(candidate, log=said.append)
+                self.assertEqual(said[-1], "worldserver stopped")
 
     def test_a_live_pid_answers_running_without_touching_ra(self):
         # The core serves RA one session at a time: a port probe while a session is held waits in its backlog.
         candidate, _ = self.stopped_layout()
         no_socket = AssertionError("running() opened a socket while the PID was alive")
         with mock.patch.object(mysql, "port_listening", return_value=True) as probe, \
-                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid: pid == 4242), \
+                mock.patch.object(mysql, "pid_alive", side_effect=lambda pid, image="": pid == 4242), \
                 mock.patch("socket.socket", side_effect=no_socket), \
                 mock.patch("socket.create_connection", side_effect=no_socket):
             self.assertTrue(world.running(candidate))
@@ -786,7 +828,7 @@ class WorldTest(unittest.TestCase):
         candidate, record = self.stopped_layout()
         with mock.patch.object(mysql, "port_listening", return_value=False), \
                 mock.patch.object(mysql, "pid_alive", return_value=True):
-            with self.assertRaisesRegex(world.WorldError, "RA is closed"):
+            with self.assertRaisesRegex(world.WorldError, r"pid 4242 .*run/worldserver\.pid.* RA is closed"):
                 world.stop(candidate, log=lambda _: None)
         self.assertEqual(record.read_text(encoding="ascii"), "4242\n")
 
@@ -847,13 +889,15 @@ class WorldSettingsTest(unittest.TestCase):
         self.layout = synthetic.load()
         self.layout.run_dir.mkdir(parents=True)
         self.note = self.layout.run_dir / world.GIVEN
-        self.env, self.at_spawn, self.alive = None, None, set()
+        self.record = self.layout.run_dir / "worldserver.pid"
+        self.env, self.at_spawn, self.pids = None, None, iter(range(4242, 4300))
+        self.alive, self.others = set(), set()  # worldservers, and other programs
         for target, name, stub in (
                 (world, "preflight", lambda _: {}), (world.trace, "refusal", lambda _: None),
                 (world.fggame, "watch", lambda *_: None), (world, "_require_mysql", lambda _: None),
                 (world, "_ports_free", lambda _: None), (world, "link_exe_configs", lambda *_, **__: None),
                 (world, "worldserver_args", lambda _: ["x"]), (mysql, "spawn_detached", self.spawn),
-                (mysql, "pid_alive", lambda pid: pid in self.alive),
+                (mysql, "pid_alive", lambda pid, image="": pid in self.alive or not image and pid in self.others),
                 (mysql, "port_listening", lambda _: self.env is not None), (world, "ra", mock.MagicMock())):
             patch = mock.patch.object(target, name, stub)
             patch.start()
@@ -863,7 +907,17 @@ class WorldSettingsTest(unittest.TestCase):
         beside = stdout.with_name(stdout.name.removesuffix(".out") + ".settings.json")
         self.env, self.at_spawn = env, [json.loads(path.read_text(encoding="utf-8")) if path.is_file() else "no file"
                                         for path in (self.note, beside)]
-        return 4242
+        self.beside, pid = beside, next(self.pids)
+        self.record.write_text(f"{pid}\n", encoding="ascii")  # as the worldserver does
+        self.alive = {pid}
+        return pid
+
+    def ends(self):
+        """The world is gone, and what it left stays: a crash."""
+        self.env, self.alive = None, set()
+
+    def noted(self):
+        return [json.loads(path.read_text(encoding="utf-8")) for path in (self.note, self.beside)]
 
     def started(self, **settings):
         world.start(self.layout, log=lambda _: None, **settings)
@@ -879,10 +933,11 @@ class WorldSettingsTest(unittest.TestCase):
 
     def test_only_the_named_settings_are_added_to_a_clean_environment(self):
         with mock.patch.dict(os.environ, {"AC_DUNGEON_CLEAR_STEEP_PASS": "9", "AC_RATE_HEALTH": "9"}):
-            self.assertEqual(self.started(), {})
-            self.assertEqual(self.started(settings={self.STEEP: 0}), {"AC_DUNGEON_CLEAR_STEEP_PASS": "0"})
-            self.assertEqual(self.started(settings=self.BOTH), {"AC_DUNGEON_CLEAR_STEEP_PASS": "0",
-                                                                "AC_PLAYERBOTS_APPLY_INSTANCE_STRATEGIES": "0"})
+            for settings, added in ((None, {}), ({self.STEEP: 0}, {"AC_DUNGEON_CLEAR_STEEP_PASS": "0"}),
+                                    (self.BOTH, {"AC_DUNGEON_CLEAR_STEEP_PASS": "0",
+                                                 "AC_PLAYERBOTS_APPLY_INSTANCE_STRATEGIES": "0"})):
+                self.assertEqual(self.started(settings=settings), added)
+                self.ends()
 
     def test_no_other_setting_and_no_other_value_is_taken(self):
         """Each entry of the table says which values it takes; these two are only ever switched off."""
@@ -895,17 +950,19 @@ class WorldSettingsTest(unittest.TestCase):
 
     def test_what_a_world_was_given_is_written_down_before_it_runs(self):
         """In the run folder for whoever finds the world running, and beside that world's own output for later."""
-        self.started(settings=self.BOTH)
-        self.assertEqual((self.at_spawn, world.given(self.layout)), ([self.BOTH] * 2, self.BOTH))
-        self.started()  # the next one, which gets nothing: that is written down as well
-        self.assertEqual((self.at_spawn, world.given(self.layout)), ([{}, {}], {}))
+        for pid, settings in ((4242, self.BOTH), (4243, {})):  # the next one gets nothing: that is written down as well
+            self.ends()
+            self.started(settings=settings)
+            self.assertEqual(self.at_spawn, [dict(pid=None, settings=settings)] * 2)
+            self.assertEqual((self.noted(), world.given(self.layout)), ([dict(pid=pid, settings=settings)] * 2, settings))
         self.assertEqual(world.given_text(self.layout), "")
 
     def test_a_running_world_without_a_note_is_one_of_which_nobody_knows(self):
         """One that older code started, before this was written down, or one started by hand. Every start of today writes
         its note first, so none of its worlds reads so; and a note that can't be read is not an empty one."""
         self.started(settings=self.BOTH)
-        for text in (None, "", "{", "[]", "null", "0", '{"DungeonClear.SteepPass": '):
+        for text in (None, "", "{", "[]", "null", "0", '{"DungeonClear.SteepPass": ', "{}", '{"DungeonClear.SteepPass": 0}',
+                     '{"pid": 4242}', '{"pid": 4242, "settings": null}', '{"pid": 4242, "settings": []}', '{"settings": {}}'):
             with self.subTest(text):
                 self.note.unlink(missing_ok=True)
                 if text is not None:
@@ -915,26 +972,77 @@ class WorldSettingsTest(unittest.TestCase):
                                            "a restart of the world clears that")
                 self.note.write_text("{}", encoding="utf-8")
 
+    def test_a_note_of_another_world_says_nothing_of_the_one_that_runs(self):
+        """Review M2 on #897: a world of `world.start` crashed and left its note, then somebody started one by hand."""
+        self.started()
+        self.assertEqual(world.given_text(self.layout), "")
+        for whose in ("4555\n", "", None):
+            with self.subTest(whose):
+                self.record.unlink(missing_ok=True)
+                if whose is not None:
+                    self.record.write_text(whose, encoding="ascii")
+                self.assertRegex(world.given_text(self.layout), "worldserver.settings.json.*4242.*worldserver.pid.*nobody knows")
+        self.record.write_text("4242", encoding="ascii")
+        for pid in (None, 0, "4242", 4242.0, True):  # null: its runner ended between the start and the PID
+            with self.subTest(pid=pid):
+                self.note.write_text(note_text(pid), encoding="utf-8")
+                self.assertRegex(world.given_text(self.layout), "nobody knows")
+        self.record.unlink()
+        self.note.write_text(note_text(0), encoding="utf-8")  # no record reads as 0
+        self.assertRegex(world.given_text(self.layout), "nobody knows")
+
+    def test_a_start_a_stop_and_a_start_again_go_as_before(self):
+        for clean in (True, False):  # a world that crashed leaves its record and its note
+            with self.subTest(clean=clean):
+                for settings in (self.BOTH, {}, self.BOTH):
+                    self.started(settings=settings)
+                    self.assertEqual((world.running(self.layout), world.given(self.layout)), (True, settings))
+                    self.ends()
+                    if clean:
+                        world.stop(self.layout, log=lambda _: None)
+                        self.assertEqual((self.note.exists(), self.record.exists()), (False, False))
+                    self.assertFalse(world.running(self.layout))
+
+    def test_a_record_whose_number_another_program_has_keeps_no_world_from_starting(self):
+        self.record.write_text("999", encoding="ascii")
+        self.others = {999}
+        self.assertEqual(self.refusal(self.started), "it was taken")
+        self.assertEqual(world.given(self.layout), {})
+
+    def test_a_note_that_does_not_take_the_pid_ends_no_start(self):
+        """The world runs by then. Nobody knows what it got, so what would join it refuses."""
+        spawn = self.spawn
+
+        def spoiled(*args, **kw):
+            pid = spawn(*args, **kw)
+            self.note.unlink()
+            self.note.mkdir()
+            return pid
+        with mock.patch.object(mysql, "spawn_detached", spoiled):
+            try:
+                self.started()
+            except OSError as error:
+                self.fail(str(error))
+        self.assertRegex(world.given_text(self.layout), "nobody knows")
+
     def test_the_note_goes_with_the_world_it_was_written_for(self):
         """What starts next without writing one must not be read by it."""
         self.started()
-        (self.layout.run_dir / "worldserver.pid").write_text("4242", encoding="ascii")
-        self.env = None  # it is down
+        self.ends()
         world.stop(self.layout, log=lambda _: None)
         self.assertRegex(world.given_text(self.layout), "nobody knows")
 
     def test_no_start_writes_over_the_note_of_a_world_that_is_still_coming_up(self):
         """Its ports are closed until it has loaded, so the check of the ports lets a second start through."""
         self.started(settings=self.BOTH)
-        (self.layout.run_dir / "worldserver.pid").write_text("4242", encoding="ascii")
-        self.env, self.alive = None, {4242}
-        self.assertRegex(self.refusal(self.started), "4242")
+        self.env = None
+        self.assertRegex(self.refusal(self.started), r"4242.*run/worldserver\.pid")
         self.assertEqual((self.env, world.given(self.layout)), (None, self.BOTH))
 
     def test_the_status_says_it_and_never_fails_over_it(self):
         self.assertEqual(world.status(self.layout), dict(running=False, pid=0, settings={}))  # and needs no note
         self.started(settings=self.BOTH)
-        self.assertEqual(world.status(self.layout), dict(running=True, pid=0, settings=self.BOTH))
+        self.assertEqual(world.status(self.layout), dict(running=True, pid=4242, settings=self.BOTH))
         self.note.unlink(missing_ok=True)
         self.assertRegex(str(world.status(self.layout)["settings"]), "nobody knows")
 
@@ -955,8 +1063,9 @@ class WorldSettingsTest(unittest.TestCase):
 
     def test_nothing_that_joins_a_running_world_takes_one_with_settings(self):
         """The two that can: they measure stock behaviour, on the realm's own files."""
-        for text, said in ((json.dumps(self.BOTH), f"{re.escape(self.STEEP)} = 0"), (None, "nobody knows"),
-                           ("{}", "it joined that world")):
+        self.record.write_text("4242", encoding="ascii")
+        for text, said in ((note_text(4242, **self.BOTH), f"{re.escape(self.STEEP)} = 0"), (None, "nobody knows"),
+                           (note_text(4141), "nobody knows"), (note_text(4242), "it joined that world")):
             self.note.unlink(missing_ok=True)
             if text is not None:
                 self.note.write_text(text, encoding="utf-8")
@@ -966,6 +1075,9 @@ class WorldSettingsTest(unittest.TestCase):
                         mock.patch.object(acceptance, "live_fingerprint", return_value={}), \
                         mock.patch.object(acceptance, "fixture_guids", side_effect=world.WorldError("it joined that world")):
                     self.assertRegex(self.refusal(module.run, self.layout, dict(id="x", actors=[]), log=lambda _: None), said)
+                    folders = [folder.name for folder in (self.layout.data / "runs").glob("*")]
+                    if "joined" not in said:  # review M3 on #897: it is asked before anything is written
+                        self.assertEqual(folders, [])
 
 
 class SideEffectsTest(unittest.TestCase):

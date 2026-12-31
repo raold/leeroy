@@ -190,6 +190,7 @@ ROMOGG = {"instance": "count", "pull": "count1", "result": ("kill", "wipe"), "ms
           **dict.fromkeys(("chain_bots", "run_bots", "stuck_bots"), "count|na"), "danger_yd": "count"}
 NOT_COUNTED = ("flicker_max_10s was never above 0 in this build: its count over ten seconds is shown only by the native "
                "unit tests (BrcFlicker...), in no world")
+ACCEPTED = "accepted as an exception (PM, 2026-12-31)"  # and that is said where it passes all the same
 UNBEAMED_S, SLOW_RUNS = 15, 2
 RAZ_NEAR_S = 3  # C1: the one recorded kill of Rom'ogg with a reading beside Raz had 4 s of it
 # Any line that tells of a player hit by the Skullcracker's blow (75428), glued to other text or not.
@@ -716,7 +717,7 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict 
                                           "0")])]
     gates["C5"] = _set_gate("C5", runs, ("mech",), flicker)
     if not most.get("flicker_max_10s"):
-        gates["C5"].detail += f"; {NOT_COUNTED}"
+        gates["C5"].detail += f"; {NOT_COUNTED}" + (f"; {ACCEPTED}" if gates["C5"].verdict == "pass" else "")
 
     problem = _problem(runs, SET_82, ("flat",))
     if problem:

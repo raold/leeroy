@@ -14,6 +14,7 @@ from .provision import link_exe_configs, ra_credentials
 from .ra import RaClient, RaError, RaTimeout
 
 PREFLIGHT = "scripts/dojo/preflight.ps1"
+WORLDSERVER = "worldserver.exe"
 GIVEN = "worldserver.settings.json"  # beside the PID record: what the world's start put into its environment
 # The settings one world may be started with: each one's name in the environment, where the core looks before it reads its
 # files (IniKeyToEnvVarKey in its Config.cpp), and the values it takes. The realm's files stay as they were provisioned.
@@ -52,8 +53,9 @@ def child_env(settings: dict[str, int] | None = None) -> dict[str, str]:
 
 
 def given(layout: Layout) -> dict[str, int]:
-    """The settings the running world got through its environment. Every start writes them down, none as well, so a
-    running world without that note was started by older code or by hand, and nobody knows (PM, 2026-12-31)."""
+    """The settings the running world got through its environment. Every start writes them down with that world's PID,
+    none as well, so a running world without that note, or with another world's, was started by older code or by hand, and
+    nobody knows (PM, 2026-12-31)."""
     path = Path(layout.run_dir) / GIVEN
     unknown = "nobody knows what the running world was started with; a restart of the world clears that"
     try:
@@ -62,9 +64,14 @@ def given(layout: Layout) -> dict[str, int]:
         raise WorldError(f"there is no {norm(path)}, so {unknown}") from None
     except (OSError, ValueError):
         found = None
-    if not isinstance(found, dict):
+    if not isinstance(found, dict) or not isinstance(found.get("settings"), dict):
         raise WorldError(f"{norm(path)} can't be read, so {unknown}")
-    return found
+    its, up = found.get("pid"), pid(layout)
+    its = its if type(its) is int else 0
+    if its != up or not up:
+        raise WorldError(f"{norm(path)} is of worldserver pid {its or 'none'} and {norm(_record(layout))} says "
+                         f"{up or 'none'}, so {unknown}")
+    return found["settings"]
 
 
 def given_text(layout: Layout) -> str:
@@ -118,7 +125,7 @@ def preflight(layout: Layout) -> dict:
 
 
 def worldserver_args(layout: Layout, dry_run: bool = False) -> list[str]:
-    exe = layout.bin / "worldserver.exe"
+    exe = layout.bin / WORLDSERVER
     if not exe.is_file():
         raise WorldError(f"no staged {exe}; run realm provision first")
     conf = layout.configs / "worldserver.conf"
@@ -191,11 +198,22 @@ def dry_run_verdict(server_log: Path, code: int) -> tuple[bool, str]:
     return False, "no completion line in Server.log"
 
 
+def _record(layout: Layout) -> Path:
+    """The file that the worldserver writes its PID into (`PidFile`)."""
+    return Path(layout.run_dir) / "worldserver.pid"
+
+
 def pid(layout: Layout) -> int:
     try:
-        return int((layout.run_dir / "worldserver.pid").read_text(encoding="ascii").strip())
+        return int(_record(layout).read_text(encoding="ascii").strip())
     except (OSError, ValueError):
         return 0
+
+
+def alive(number: int) -> bool:
+    """Whether that process runs and is a worldserver: a world that crashed leaves its PID record, and Windows gives the
+    number to another program."""
+    return mysql.pid_alive(number, WORLDSERVER)
 
 
 class RaHeld:
@@ -224,7 +242,7 @@ class _HeldRa(RaClient):
 
 def running(layout: Layout) -> bool:
     """A live PID answers without RA: a port probe while an RA session is held waits in the one-session backlog."""
-    if mysql.pid_alive(pid(layout)):
+    if alive(pid(layout)):
         return True
     listening = mysql.port_listening(layout.ports["ra"])
     if listening and RaHeld.sessions:  # a port nothing listens on queues nothing
@@ -246,7 +264,7 @@ def _clean_stopped(layout: Layout, stopped_pid: int) -> None:
     if current and current != stopped_pid:
         raise WorldError("worldserver PID record changed during shutdown")
     if stopped_pid > 0 and current == stopped_pid:
-        (layout.run_dir / "worldserver.pid").unlink(missing_ok=True)
+        _record(layout).unlink(missing_ok=True)
     (layout.run_dir / GIVEN).unlink(missing_ok=True)
     clean_tmp(layout)
 
@@ -259,7 +277,7 @@ def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = F
     default fggame.watch on its configured script); a busy or unknown hold refuses it before anything runs. `ready`,
     the caller's last check, runs after the hold and right before the boot; its error refuses the boot (the guarded
     stimuli read the live realm there again, r1 M-4). `settings` go into this one world's environment (child_env) and are
-    written down before it runs: where `given` reads them, and beside the world's own output."""
+    written down before it runs, and again with its PID: where `given` reads them, and beside the world's own output."""
     env = child_env(settings)
     preflight(layout)
     if not trace_ok and (why := trace.refusal(layout)):
@@ -272,15 +290,21 @@ def start(layout: Layout, timeout: float = 900, log=print, *, trace_ok: bool = F
         ready()
     _require_mysql(layout)
     _ports_free(layout)
-    if (up := pid(layout)) and mysql.pid_alive(up):  # its ports are closed until it has loaded
-        raise WorldError(f"worldserver pid {up} of {norm(layout.run_dir)} still runs")
+    if (up := pid(layout)) and alive(up):  # its ports are closed until it has loaded
+        raise WorldError(f"worldserver pid {up} of {norm(_record(layout))} still runs")
     link_exe_configs(layout, log=log)
     stdout = layout.logs / f"worldserver-{time.strftime('%Y%m%d_%H%M%S')}.out"
     args = worldserver_args(layout)
-    for note in (stdout.with_suffix(".settings.json"), Path(layout.run_dir) / GIVEN):
+    notes = (stdout.with_suffix(".settings.json"), Path(layout.run_dir) / GIVEN)
+    for note in notes:
         note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text(json.dumps(settings or {}), encoding="utf-8")
+        note.write_text(json.dumps(dict(pid=None, settings=settings or {})), encoding="utf-8")
     p = mysql.spawn_detached(args, cwd=layout.runtime, stdout=stdout, env=env)
+    for note in notes:
+        try:
+            note.write_text(json.dumps(dict(pid=p, settings=settings or {})), encoding="utf-8")
+        except OSError as error:  # the world runs by now, and without its PID there the note is one that says nothing
+            log(f"{norm(note)} did not take the worldserver's pid ({type(error).__name__})")
     log(f"started worldserver pid {p}; waiting for RA on 127.0.0.1:{layout.ports['ra']}")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -308,8 +332,8 @@ def stop(layout: Layout, timeout: float = 180, log=print) -> None:
     """Asks the worldserver to shut down through RA (saving players), then waits for the process to exit."""
     p = pid(layout)
     if not mysql.port_listening(layout.ports["ra"]):
-        if mysql.pid_alive(p):
-            raise WorldError(f"worldserver pid {p} runs but RA is closed; stop it by hand")
+        if alive(p):
+            raise WorldError(f"worldserver pid {p} of {norm(_record(layout))} runs but RA is closed; stop it by hand")
         _clean_stopped(layout, p)
         log("not running")
         return
@@ -317,7 +341,7 @@ def stop(layout: Layout, timeout: float = 180, log=print) -> None:
         log(client.command("server shutdown 1") or "shutdown requested")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not mysql.pid_alive(p) and not mysql.port_listening(layout.ports["ra"]):
+        if not alive(p) and not mysql.port_listening(layout.ports["ra"]):
             _clean_stopped(layout, p)
             log("worldserver stopped")
             return

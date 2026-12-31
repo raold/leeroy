@@ -12,7 +12,8 @@ from leeroy_dojo.realm import gates, stonecore
 
 FIXTURE = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "tests" / "fixtures" / "sc_lines.jsonl"
 RUN_H = Path(__file__).resolve().parents[2] / "modules" / "mod-dojo" / "src" / "Lib" / "DojoStonecoreRun.h"
-# Counts that show a bar's own count could have counted (gate rule H). The judge has no floor on them yet.
+# Counts that show a bar's own count could have counted (gate rule H). The judge reads them apart from its schemas, so
+# a line without them stays good for the rest: C5 needs azil_followers_max and C9-S8 the evades. No bar reads the wells.
 EXPOSURE = {"mech": {"azil_followers_max": "count|na", "azil_wells_max": "count|na"},
             "azil-wipe": {"evades": "count|na"}}
 TAGS = {"open": (stonecore.OPEN_TAG, stonecore.OPEN), "fight": (stonecore.FIGHT_TAG, stonecore.FIGHT),
