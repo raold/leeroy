@@ -651,11 +651,15 @@ class StrandTest(unittest.TestCase):
             "ok", "stopped", "negative", "ab_baseline", "probe", "switch_off", "led")]
         for text in damaged:
             with self.subTest(text=text[:200]):
-                self.assertRegex(" ".join(self.strand(*self.WHOLE, text)), "20261220_040000-sota-0+4 can't be read")
+                self.assertRegex(" ".join(self.strand(*self.WHOLE, text)),
+                                 "no signed line for 20261220_040000-sota-0+4 .it can't be read")
         both = " ".join(self.strand("{", *self.WHOLE, "{"))
         self.assertRegex(both, "20261220_000000.*20261220_050000")
         (self.runs / "20261220_050000-sota-00000005" / "report.json").unlink()
-        self.assertTrue(release.check_strand(self.runs, STRAND_SOURCE["revisions"])[0])
+        self.approvals.write_text("", encoding="utf-8")
+        needs = release.check_strand(self.runs, STRAND_SOURCE["revisions"])[1]
+        self.assertRegex(" ".join(release._signed(needs, self.approvals)[1]),
+                         "20261220_050000-sota-0+5 .it can't be read: FileNotFoundError")
 
 
 class SeriesTest(unittest.TestCase):

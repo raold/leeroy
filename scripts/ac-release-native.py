@@ -75,6 +75,11 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+def _on_main_line(repo: Path, commit: str) -> bool:
+    """Whether it was main itself once, not only a commit of a branch that was merged."""
+    return commit in _git(repo, "rev-list", "--first-parent", MAIN).stdout.decode("ascii", "replace").split()
+
+
 def _on_main(repo: Path, commit: str) -> bool:
     return _git(repo, "merge-base", "--is-ancestor", commit, MAIN).returncode == 0
 
@@ -254,25 +259,54 @@ class StrandRun(NamedTuple):
     parts: tuple  # its AB baseline, no-strand control, switch-off control and led case: whether each was in it
     passed: bool
     lost: bool  # a match of it is over that the bots lost
-    broke: str | None  # the error that it ended on
-    booted: bool  # whether that error can be a world's
+    broke: str | None  # the error that it ended on, or the matches in it that nobody can judge
+    booted: bool  # whether that can be a world's doing
+
+
+def _revisions(record: dict) -> dict:
+    """The commits that a record of a run names, each of them clean."""
+    said = record["source"]["revisions"]
+    if not all(COMMIT.fullmatch(said[name]) for name in {"source", "core", "playerbots", *said}):
+        raise ValueError("no clean commits")
+    return said
 
 
 def _strand_run(folder: Path, before: str) -> StrandRun:
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
     parts = tuple(report[part] for part in ("ab_baseline", "negative", "switch_off", "led"))
-    if (report["kind"] != "dojo-sota-acceptance" or not COMMIT.fullmatch(report["source"]["revisions"]["source"])
+    _revisions(report)
+    if (report["kind"] != "dojo-sota-acceptance"
             or any(type(report[count]) is not int for count in ("size", "matches"))
-            or any(type(flag) is not bool for flag in (*parts, report["probe"], report["ok"], report["stopped"]))):
+            or any(type(flag) is not bool for flag in (*parts, report["probe"], report["ok"], report["stopped"]))
+            or any(type(case[what]) is not list for case in report["cases"]
+                   for what in ("plumbing_problems", "behavior_problems"))):
         raise ValueError("no report of Strand's test")
     said = [f"{name}: {report[name]}" for name in ("error", "shutdown_error") if name in report]
     if not report["stopped"]:
         said.append("its world did not stop")
+    said += [f"nobody can judge {case['name']}" for case in report["cases"] if case["plumbing_problems"]]
     broke = "; ".join(said) or None
     lost = any(case["behavior_problems"] for case in report["cases"])
     return StrandRun(folder.name, before, report["source"], report["size"], report["matches"], report["probe"], parts,
                      report["ok"] and broke is None and not lost, lost, broke,
                      len(said) != 1 or not str(report.get("error")).startswith(NO_BOOT))
+
+
+def _another_build(folder: Path, builds: list[dict], proof: Path) -> str | None:
+    """What this evidence lacks to show that a run without a readable report was none of these builds'. It is a record
+    in the run's own folder, and none there may name one of them. A folder that doesn't show its build is this
+    build's."""
+    named = {}
+    for path in folder.glob("*.json"):
+        try:
+            named[path.name] = _revisions(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    others = [name for name, said in named.items()
+              if all(any(build.get(part, said[part]) != said[part] for part in said) for build in builds)]
+    if proof.resolve().parent == folder.resolve() and proof.name in others and len(others) == len(named):
+        return None
+    return "a record in its own folder that names another build's commits"
 
 
 def _no_crash(run: StrandRun, proof: Path) -> str | None:
@@ -294,28 +328,35 @@ def check_strand(runs: Path, judged: dict) -> tuple[list[str], dict[tuple[str, .
     """Why Strand's registered test is no pass (sota-dojo-gate.md, D2), what a signed line can allow, and the commit
     that it ran on. `judged`: the commits of the judged dungeon's build. The build is the last full run's: its last
     probe, its last 7v7 and the last two full runs each passed, and so did every shorter run of the kind since then. A
-    run of the build that ended on an error is none, once a person signs that it was plumbing; but one in which the bots
-    had lost a match by then is a lost run all the same."""
-    bad, needs, found = [], {}, []
+    run of the build that ended on an error, or with a match that nobody can judge, is none, once a person signs that it
+    was plumbing; but if the bots lost another match in it, it is a lost run all the same. A run whose report can't be
+    read refuses, unless a person signs that a record in its folder shows another build."""
+    bad, needs, found, unread = [], {}, [], {}
     folders = sorted(runs.glob("*-sota-*"))
     for folder, after in zip(folders, [*(later.name[:15] for later in folders[1:]), "9"]):
         try:
             found.append(_strand_run(folder, after))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            bad.append(f"strand: {folder.name} can't be read ({type(error).__name__})")
+            unread[folder] = type(error).__name__
 
     def full(run):
         return run.size == 15 and run.matches >= 3 and all(run.parts) and not run.probe
     counted = [run for run in found if run.broke is None or run.lost]
     pair = [run for run in counted if full(run)][-2:]
+    builds = [judged, *(run.source["revisions"] for run in pair[-1:])]
+    needs = {("strand", folder.name): Need(f"it can't be read: {what}", proves=partial(_another_build, folder, builds))
+             for folder, what in unread.items()}
     if not pair:
-        return [*bad, "strand: no full run"], needs, None
+        return ["strand: no full run"], needs, None
     source = pair[-1].source
+    if source["revisions"]["core"] != judged.get("core"):
+        bad.append(f"strand: its core {source['revisions']['core'][:8]} is not the judged build's, "
+                   f"{str(judged.get('core'))[:8]}")
     if any(run.source["revisions"] != source["revisions"] for run in pair):
         bad.append("strand: the last two full runs are of two builds")
     for run in found:
         if run.broke is not None and run.source["revisions"] == source["revisions"]:
-            needs["strand", run.name] = Need(f"it ended on {run.broke}", proves=partial(_no_crash, run))
+            needs["strand", run.name] = Need(run.broke, proves=partial(_no_crash, run))
     for what, size, registered, count in (
             ("probe", lambda run: run.probe, lambda run: True, 1),
             ("7v7", lambda run: run.size == 7 and run.matches >= 1, lambda run: all(run.parts[1:]), 1),
@@ -341,8 +382,8 @@ def check_series(repo: Path, strand: str, build: str) -> tuple[list[str], dict[t
     """T3 of Strand's gate: its build, one of main's, had the playerbots and dungeon-clear patches of the judged one, by
     content and in the same order. The reasons against it, and the patches that a signed line can allow, each with its
     content, so that no line serves for another version. The dojo's own series, in patches/dojo, isn't read."""
-    if not _on_main(repo, strand):
-        return [f"strand: {strand[:8]} is not on origin/main"], {}
+    if not _on_main_line(repo, strand):
+        return [f"strand: {strand[:8]} is not on origin/main's first-parent line"], {}
     bad, needs = [], {}
     for module in ("mod-playerbots", "mod-dungeon-clear"):
         ran, judged = (_series(repo, commit, module) for commit in (strand, build))
