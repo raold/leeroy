@@ -103,11 +103,11 @@ class BlackrockTest(TraceCase):
            "dojo_brc_stage": ("karsh", "dojo_brc_stage instance=7 from=brc-karsh"),
            "dojo_brc_karsh": ("karsh", "dojo_brc_karsh instance=7 pull=1 heatwave_hits=2"),
            "dojo_brc_beauty": ("beauty", "dojo_brc_beauty instance=7 pull=1 splash_hits=3"),
+           "dojo_brc_roar": ("beauty", "dojo_brc_roar instance=7 pull=1 ms=36012 tank=1 heal=0"),
            "dojo_brc_obsidius": ("obsidius", "dojo_brc_obsidius instance=7 pull=1 twitchy_t=0")}
     ROMOGG = "of Rom'ogg's pull: he is the first, and only his kill puts a run into one of his bars"
     QUIET = {"dojo_brc_mech": "one line of counts, sorted below", "dojo_brc_pool": CREATED,
              "dojo_brc_follow": "the `dojo brcfollow` command's, never a set's run", "dojo_brc_stim": STIMULUS,
-             "dojo_brc_roar": "whom Beauty's roar feared, for the reading of her tries: no judge reads it",
              **dict.fromkeys(("dojo_brc_chain", "dojo_brc_window", "dojo_brc_spill", "dojo_brc_skull",
                               "dojo_brc_skull_hit", "dojo_brc_skull_landed"), ROMOGG),
              **dict.fromkeys(("brc_body_changed", "brc_deadline", "brc_entrance_missing", "brc_left_instance",
