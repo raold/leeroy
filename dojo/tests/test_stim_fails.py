@@ -90,7 +90,7 @@ class StimFailsTest(Fixture):
         report, or killed as it wrote it. Its lines are good ones but for `lines`; a stimulus of None never ran. Its
         instances show every pull's end but for `pulls`; False is a report from before they were read."""
         folder = self.root / "data/runs" / f"20261222_{at:02}0000-brc-stim-{name}"
-        cases = [dict(name=stimulus, token=stimulus, observation=dict(lines=said))
+        cases = [dict(name=stimulus, token=stimulus, observation=dict(lines=said, cleanup=True))
                  for stimulus, said in {**GOOD, **(lines or {})}.items() if said is not None]
         its = {stimulus: dict(pulls=said, shows=[]) for stimulus, said in {**pulls_of("brc"), **(pulls or {})}.items()}
         extra |= {} if pulls is False else dict(instances=its)
@@ -616,9 +616,9 @@ class StimFailsTest(Fixture):
                 self.assertEqual((report["paused"], report["stimuli_report"]), (None, again))
                 self.assertEqual(self.verdicts(report)["G8"][0], "pass")
 
-    def test_other_sets_of_the_build_that_have_begun_lift_it_and_partial_ones_do_not(self):
-        """Partial sets release nothing, so the stimuli may still run after them. Sets under another configuration or
-        binary have stimuli of their own, so those of this one may run too."""
+    def test_new_sets_wait_for_it_whatever_other_sets_have_begun(self):
+        """Review of #904, R1 (PM, 2026-12-31): others could only begin on whole stimuli, so the gap came after them and
+        the release check refuses them anyway. The new ones start once the stimuli are whole."""
         def another(source):
             mine, self.source = self.source, source
             self.run_sets()
@@ -631,21 +631,195 @@ class StimFailsTest(Fixture):
         def waiting():
             self.live = ["owner online"]
             self.run_sets()
-        for how, before, starts in (("whole", self.run_sets, True),
-                                    ("partial", lambda: self.run_sets(seeds={"A": 1}), False),
-                                    ("another build's", lambda: another(built(commit="c9")), False),
-                                    ("another configuration's", lambda: another(built("other")), False),
-                                    ("another binary's", lambda: another(built(binary="b2")), False),
-                                    ("not to be read", unread, False), ("none begun", waiting, False)):
+        for how, before in (("whole", self.run_sets), ("partial", lambda: self.run_sets(seeds={"A": 1})),
+                            ("another build's", lambda: another(built(commit="c9"))),
+                            ("another configuration's", lambda: another(built("other"))),
+                            ("another binary's", lambda: another(built(binary="b2"))),
+                            ("not to be read", unread), ("none begun", waiting)):
+            for since in (False, True):  # the stimuli ran before the other sets, or since they began
+                with self.subTest(how, since=since):
+                    self.setUp()
+                    self.source = built()
+                    if since:
+                        self.now("20261222_100000")
+                    before()
+                    self.now("20261222_120000")
+                    self.put(11, "short", pulls=self.LACKS_AN_END, source=built())
+                    self.starts_nothing(r"G8 \(restart: obsidius's pull has no end line\); all stimuli run again ")
+                    self.put(12, "again", source=built())
+                    self.assertTrue(self.run_sets()["ok"])
+
+    def now(self, stamp):
+        self.clock.strftime = lambda *_: stamp
+
+    COST = "a stimulus run takes counted sets of the same commit their ground, and the release check refuses them then: "
+
+    def cost(self):
+        """The set folders that the refusal of new sets names as those a stimulus run would cost."""
+        with self.assertRaises(LayoutError) as refused:
+            self.run_sets()
+        said = str(refused.exception).split(self.COST)
+        return said[1].split(" (gate rule F)")[0].split(", ") if len(said) == 2 else said[1:]
+
+    def test_the_refusal_names_the_counted_sets_that_a_stimulus_run_would_cost(self):
+        """Review of #904, R2 (PM, 2026-12-31): the release check goes by the source commit alone, so sets under other
+        configs, whose own stimuli were whole, are lost with the stimuli that these sets ask for."""
+        other, revisions = built("other"), dict(source="c1", core="another")
+
+        def edited(**fields):
+            report = self.run_sets()
+            path = Path(report["out"]) / "state.json"
+            path.write_text(json.dumps(dict(self.state_of(report), **fields)), encoding="utf-8")
+            return report
+
+        def waiting():
+            self.live = ["owner online"]
+            return self.run_sets()
+        held = dict(runs=[], voids=[dict(set="A", seed=1)])
+        for how, source, sets_of, named in (
+                ("another configuration's", built(), self.run_sets, True),
+                ("another binary's", built("other", binary="b2"), self.run_sets, True),
+                ("a later Python's", dict(other, judge="c9"), self.run_sets, True),
+                ("of other core commits", dict(other, revisions=revisions), self.run_sets, True),
+                ("on the same source", other, self.run_sets, True),
+                ("another commit's", built("other", commit="c9"), self.run_sets, False),
+                ("partial", built(), lambda: self.run_sets(seeds={"A": 1}), False),
+                ("none begun", built(), waiting, False), ("only held", built(), lambda: edited(**held), False),
+                ("of no known build", built(), lambda: edited(source=None), False)):
+            with self.subTest(how):
+                self.setUp()
+                self.put(8, "short", pulls=self.LACKS_AN_END, source=other)
+                self.source = source
+                with patch.object(sets, "_wait_for_stimuli", return_value=None):  # as if on whole ones of their own
+                    folder = Path(sets_of()["out"]).name
+                self.source = other
+                self.assertEqual(self.cost(), [folder] * named)
+
+    def test_it_names_every_one_and_none_that_a_stimulus_run_has_cost_already(self):
+        self.source = built()
+        self.put(8, "sound", source=built())
+        self.now("20261222_083000")
+        lost = Path(self.run_sets()["out"]).name
+        self.put(9, "since", source=built("third"))
+        self.now("20261222_120000")
+        counted = sorted(Path(self.run_sets()["out"]).name for _ in range(2))
+        self.source = built("other")
+        self.put(7, "short", pulls=self.LACKS_AN_END, source=built("other"))
+        self.assertEqual(self.cost(), counted)
+        self.assertNotIn(lost, counted)
+
+    def test_every_refusal_that_asks_for_the_stimuli_again_says_what_that_costs(self):
+        """The last run is not sound, or none ran from this Python; not one that asks for a new build or for the clock."""
+        for how, put, named in (
+                ("unsound", lambda: self.put(10, "bad", "error", source=self.source), True),
+                ("held", lambda: self.put(10, "bad", void=True, source=self.source), True),
+                ("not ok", lambda: self.put(10, "bad", ok=False, source=self.source), True),
+                ("none from this Python", lambda: None, True),
+                ("failed", lambda: self.put(10, "bad", lines=G8_FAIL, source=self.source), False),
+                ("ahead", lambda: self.put(13, "bad", "error", source=self.source), False)):
             with self.subTest(how):
                 self.setUp()
                 self.source = built()
-                before()
-                self.put(11, "short", pulls=self.LACKS_AN_END, source=built())
-                if starts:
-                    self.assertTrue(self.run_sets()["ok"])
-                else:
-                    self.starts_nothing(r"G8 \(restart: obsidius's pull has no end line\); all stimuli run again ")
+                counted = Path(self.run_sets()["out"]).name
+                self.source = dict(built("other"), judge="c9")
+                put()
+                self.assertEqual(self.cost(), [counted] * named)
+
+    NEW_SETS = ("; the release check takes no sets that were started before their stimuli, so new sets have to be started "
+                "after them (gate rule F)")
+
+    def test_a_set_folder_that_waits_for_the_stimuli_is_told_that_new_sets_have_to_be_started(self):
+        """Review of #904, R3 (PM, 2026-12-31): the release check compares the folders' times. A partial run releases
+        nothing, and a run without a folder yet starts after the stimuli anyway."""
+        for how, spoil in (("gap", lambda: self.put(10, "bad", pulls=self.LACKS_AN_END)),
+                           ("not ok", lambda: self.put(10, "bad", ok=False)),
+                           ("held", lambda: self.put(10, "bad", void=True))):
+            for seeds, live, said in ((None, ["owner online"], True), ({"A": 2}, ["owner online"], False),
+                                      (None, [None, "owner online"], how == "held")):
+                with self.subTest(how, seeds=seeds, begun=len(live) == 2):
+                    self.setUp()
+                    self.live = live
+                    report = self.run_sets(seeds=seeds)
+                    spoil()
+                    out = Path(report["out"])
+                    paused = self.run_sets(resume=out / ".." / out.name)["paused"] or ""
+                    self.assertEqual(paused.endswith(self.NEW_SETS), said, paused)
+                    self.assertNotIn(self.COST, paused)  # these sets themselves are none of those
+        self.no_folders()
+        self.put(10, "bad", ok=False)
+        with self.assertRaises(LayoutError) as refused:
+            self.run_sets()
+        self.assertNotIn(self.NEW_SETS, str(refused.exception))
+
+    def not_ok(self, at, name, *cases, **fields):
+        """A finished stimulus run that did not pass (stim.passed): its report's fields, and what each case has else."""
+        folder = self.put(at, name, **dict(dict(ok=False, stopped=True), **fields))
+        path = self.root / "data/runs" / folder / "report.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        for case, more in zip(report["stimuli"], cases):
+            case.update(more, observation=dict(case["observation"], **more.get("observation", {})))
+        path.write_text(json.dumps(report), encoding="utf-8")
+        os.utime(path, (1.7e9 + at, 1.7e9 + at))
+        return folder
+
+    def test_no_set_starts_on_stimuli_that_did_not_pass_and_the_refusal_says_why(self):
+        """Review of #904, R4 (PM, 2026-12-31): the release check asks `ok` of the run that the passes rest on."""
+        no_data = dict(name="G8", verdict="no data", detail="no wipe stimulus")
+        for how, cases, fields, why in (
+                ("a gate", (), dict(gates=[dict(name="G9", verdict="pass", detail="x"), no_data]),
+                 r"G8 no data \(no wipe stimulus\)"),
+                ("two gates", (), dict(gates=[no_data, dict(name="C8", verdict="no data", detail="")]),
+                 r"G8 no data \(no wipe stimulus\); C8 no data \(no detail\)"),
+                ("a stimulus", (dict(arg=6, observation=dict(failure="lucky_missing")),), {}, "wipe-6: lucky_missing"),
+                ("no cleanup", (dict(observation=dict(cleanup=False)),), {}, "wipe: its cleanup did not pass"),
+                ("both", (dict(observation=dict(failure="lucky_missing", cleanup=None)),), {},
+                 "wipe: lucky_missing, its cleanup did not pass"),
+                ("the runner's guard", (dict(void="a game runs", by_guard=True),), {}, "wipe: void, a game runs"),
+                ("the world", (), dict(stopped=False), "its world was not seen down"),
+                ("nothing else", (), {}, "its report says ok: False"),
+                ("no ok", (), dict(ok=None), "its report says ok: None"),
+                ("a word", (), dict(ok="true"), "its report says ok: true")):
+            for seeds in (None, {"A": 1}):
+                with self.subTest(how, seeds=seeds):
+                    self.setUp()
+                    bad = self.not_ok(10, "bad", *cases, **fields)
+                    with self.assertRaisesRegex(LayoutError, rf"^the last stimulus run {bad} did not pass: {why}; all "
+                                                             "stimuli run again before the Test sets start$"):
+                        self.run_sets(seeds=seeds)
+                    self.assertEqual((self.starts(), self.set_folders()), ([], []))
+                    self.put(11, "again")
+                    self.assertEqual(self.run_sets(seeds=seeds)["left"], {})
+
+    def test_a_gap_and_another_reason_are_both_named(self):
+        self.not_ok(10, "bad", dict(observation=dict(failure="lucky_missing")), pulls=self.LACKS_AN_END)
+        self.starts_nothing(r"brc-stim-bad lacks lines that the judge needs: G8 \(restart: obsidius's pull has no end "
+                            "line\\) and did not pass: wipe: lucky_missing; all stimuli run again before the Test sets "
+                            "start$")
+
+    def test_such_a_report_that_can_t_be_read_and_that_a_person_cleared_is_refused_too(self):
+        for fields in (dict(gates=["x"]), dict(gates=[dict(name="G8")]), dict(gates=[dict(verdict="no data")]),
+                       dict(gates=None)):
+            with self.subTest(**fields):
+                self.setUp()
+                self.clear(self.not_ok(10, "bad", **fields))
+                self.starts_nothing("^the last stimulus run .*-brc-stim-bad did not pass: its report can't be read "
+                                    r"\((Type|Key)Error\); all stimuli run again before the Test sets start$")
+
+    def test_sets_under_way_and_a_judgment_never_ask_whether_the_stimuli_passed(self):
+        for held in (False, True):
+            with self.subTest(held=held):
+                self.setUp()
+                self.live = [None, "owner online"]
+                if held:
+                    self.hold("tp-1+")
+                report = self.run_sets()
+                self.assertEqual(len(self.starts()), 1)
+                bad = self.not_ok(11, "bad", dict(observation=dict(failure="lucky_missing")))
+                self.live = []
+                report = self.run_sets(resume=Path(report["out"]))
+                self.assertEqual((report["paused"], report["left"], report["stimuli_report"]), (None, {}, bad))
+                self.assertTrue(report["ok"])
+                self.assertTrue(self.rejudged(report["out"])["ok"])
 
     def test_a_partial_run_waits_for_it_too_and_goes_on_once_it_has_begun(self):
         short = self.put(10, "short", pulls=self.LACKS_AN_END)
@@ -660,21 +834,23 @@ class StimFailsTest(Fixture):
 
     def test_a_stimulus_that_failed_its_gate_is_refused_as_a_fail_alone(self):
         """It lacks nothing that running it again could mend, also with a pull's end missing beside it."""
-        bad = self.put(10, "bad", lines=G8_FAIL, pulls=dict(self.LACKS_AN_END, puppy=[]))
+        bad = self.put(10, "bad", lines=G8_FAIL, pulls=dict(self.LACKS_AN_END, puppy=[]), ok=False)
         with self.assertRaisesRegex(LayoutError, f"^a stimulus of this build failed: {bad}: G8 ") as refused:
             self.run_sets()
         self.assertNotIn("all stimuli run again", str(refused.exception))
 
-    def test_a_count_at_0_in_the_stimuli_or_a_gate_without_data_for_another_reason_holds_no_sets(self):
-        """A control run or the sets themselves may still show the count. Of a gate that has no data anyway the judge
-        asks for no end."""
+    def test_a_count_at_0_in_the_stimuli_holds_no_sets(self):
+        """A control run or the sets themselves may still show the count."""
         zeros = test_brc_judge.mech_line().replace("dojo_brc_mech ", "dojo_brc_mech instance=1 ")
         self.assertNotIn("skull_hits", brc.INSTANCE.shows(zeros))
         self.put(10, "zeros", pulls=dict(wipe=[*pulls_of("brc")["wipe"], zeros]))
         self.assertTrue(self.run_sets()["ok"])
-        self.no_folders()
-        self.put(10, "no line", lines=dict(wipe=[]), pulls=dict(wipe=[]))
-        self.assertTrue(self.run_sets()["ok"])
+
+    def test_of_a_gate_that_has_no_data_anyway_the_judge_asks_for_no_end(self):
+        said = "no wipe stimulus"
+        self.put(10, "bad", lines=dict(wipe=[]), pulls=dict(wipe=[]), ok=False,
+                 gates=[dict(name="G8", verdict="no data", detail=said)])
+        self.starts_nothing(rf"^the last stimulus run .*-brc-stim-bad did not pass: G8 no data \({said}\); all stimuli ")
 
     def test_the_failing_lines_of_a_run_the_guard_held_are_listed_and_not_counted(self):
         """So are those of a run whose guard file leaves open whether it was held."""

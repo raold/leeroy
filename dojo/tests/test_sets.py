@@ -2133,7 +2133,7 @@ class SetsTest(unittest.TestCase):
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
         source = source if isinstance(source, dict) else built(source)
-        report = dict(dict(kind=kind, source=source, stimuli=stimuli, gates=[]), **extra)  # stim.run writes all four
+        report = dict(dict(kind=kind, source=source, stimuli=stimuli, gates=[], ok=True), **extra)  # as stim.run's
         (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
         self.date(d / "report.json")
 
