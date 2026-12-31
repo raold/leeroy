@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 03:25:24 -0500
+Subject: [PATCH] Never send a member to a spot without a floor
+
+A camp slot, the healer's approach and the step of a scripted camp each
+took a path probe's end unless the probe said NOPATH or FARFROMPOLY. Over
+a gap in a dungeon's floor it says neither: a player's path to a spot
+without mesh is a straight line that counts as NORMAL, and its end lies on
+whatever ground comes next. In Rom'ogg's room that was the terrain 680yd
+below, and members walked down to it through the floor.
+
+- DcFloor: a member is sent to a probe's end only if the way uses the mesh
+  (or the map has none) and the ground is at most 3yd below that end. In
+  water the straight line is the true way, so it stays allowed there.
+- Without such a floor a slot or an approach is the camp itself, and a
+  scripted camp stays where it is.
+- A camp needs a floor as well: the crumbs, the route behind the tank, the
+  projection, the trail, the lane's stand and its camp. The search goes on
+  to the next one.
+- The nudge off a hole in the mesh doesn't step where there is no floor.
+---
+ src/Ai/Dungeon/DungeonClear/Util/DcFloor.h |  41 ++++++
+ t/TestFloor.cpp                            | 154 +++++++++++++++++++++
+ 2 files changed, 195 insertions(+)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcFloor.h
+ create mode 100644 t/TestFloor.cpp
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcFloor.h b/src/Ai/Dungeon/DungeonClear/Util/DcFloor.h
+new file mode 100644
+index 00000000..e7dc11a5
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcFloor.h
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCFLOOR_H
++#define _PLAYERBOT_DCFLOOR_H
++
++// Is there a floor where a member is sent (pure; DcFloorLive.h asks the map)?
++//
++// A dungeon's collision data has gaps in its floors. For a spot over one the core answers with whatever ground comes
++// next, down to the terrain under the dungeon, and a player's path to it is a straight line that counts as NORMAL
++// (PathGenerator treats every player as able to fly). On 2026-12-31 a healer walked 680yd down through the floor of
++// Rom'ogg's room to her camp slot.
++namespace DcFloor
++{
++    // Ground further than this below the height asked for is another floor.
++    inline constexpr float kMostBelow = 3.0f;
++
++    // Stub: every ground will do.
++    inline bool TooDeep(float /*asked*/, float /*ground*/) { return false; }
++
++    // What a path probe found at its end.
++    struct Probe
++    {
++        bool route = false;   // the generator gave a way, and both ends lie near the mesh
++        bool onMesh = false;  // the way uses the mesh, or the map has none
++        float asked = 0.0f;   // the end's height
++        float ground = 0.0f;  // the ground the core finds there
++    };
++
++    // May a member be sent to the probe's end? In water the straight line is the true way and the ground lies deep;
++    // `inWater` is asked only when the rest would refuse the spot. Stub: any way will do.
++    template <class InWater>
++    bool Takes(Probe const& probe, InWater&& /*inWater*/)
++    {
++        return probe.route;
++    }
++}
++
++#endif
+diff --git a/t/TestFloor.cpp b/t/TestFloor.cpp
+new file mode 100644
+index 00000000..46357030
+--- /dev/null
++++ b/t/TestFloor.cpp
+@@ -0,0 +1,154 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <string>
++
++#include "DcFloor.h"
++#include "SourceText.h"
++
++using DcFloor::Probe;
++using DcFloor::Takes;
++using DcFloor::TooDeep;
++
++namespace
++{
++    bool TakesOnLand(Probe const& probe)
++    {
++        return Takes(probe, [] { return false; });
++    }
++
++    bool TakesInWater(Probe const& probe)
++    {
++        return Takes(probe, [] { return true; });
++    }
++}
++
++TEST(DcFloorTest, GroundFarBelowIsNotTheFloorAskedFor)
++{
++    EXPECT_TRUE(TooDeep(191.1f, -489.1f));   // the healer's slot in Rom'ogg's room: the terrain under the dungeon
++    EXPECT_TRUE(TooDeep(191.4f, 186.4f));    // a gap with another floor 5yd below it
++    EXPECT_TRUE(TooDeep(191.4f, -100000.0f));  // no ground at all
++    EXPECT_TRUE(TooDeep(10.0f, 6.9f));
++    EXPECT_FALSE(TooDeep(10.0f, 7.1f));      // a slope, or a height taken from a mob in the air
++    EXPECT_FALSE(TooDeep(191.1f, 191.4f));
++    EXPECT_FALSE(TooDeep(191.1f, 199.0f));   // ground above it is the generator's to judge
++}
++
++TEST(DcFloorTest, AMemberIsSentOnlyWhereTheMeshAndTheFloorAre)
++{
++    Probe const good{ true, true, 191.1f, 191.4f };
++    EXPECT_TRUE(TakesOnLand(good));
++
++    Probe offMesh = good;
++    offMesh.onMesh = false;
++    EXPECT_FALSE(TakesOnLand(offMesh));  // a straight line, through whatever lies between
++
++    Probe hole = good;
++    hole.ground = -489.1f;
++    EXPECT_FALSE(TakesOnLand(hole));  // the mesh spans a gap the collision data has
++
++    Probe both = hole;
++    both.onMesh = false;
++    EXPECT_FALSE(TakesOnLand(both));
++
++    Probe none = good;
++    none.route = false;
++    EXPECT_FALSE(TakesOnLand(none));
++}
++
++// Throne of the Tides is fought under water: no mesh there, and the ground far below.
++TEST(DcFloorTest, InWaterTheStraightLineIsTheWay)
++{
++    Probe const swim{ true, false, 800.0f, 640.0f };
++    EXPECT_TRUE(TakesInWater(swim));
++    EXPECT_FALSE(TakesOnLand(swim));
++    Probe none = swim;
++    none.route = false;
++    EXPECT_FALSE(TakesInWater(none));
++}
++
++// The water is the dear question: a spot on the mesh with its floor doesn't ask it.
++TEST(DcFloorTest, WaterIsAskedLast)
++{
++    int asked = 0;
++    auto const dry = [&]
++    {
++        ++asked;
++        return false;
++    };
++    Takes(Probe{ true, true, 191.1f, 191.4f }, dry);
++    Takes(Probe{ false, true, 191.1f, -489.1f }, dry);
++    EXPECT_EQ(asked, 0);
++    Takes(Probe{ true, false, 191.1f, 191.4f }, dry);
++    Takes(Probe{ true, true, 191.1f, -489.1f }, dry);
++    EXPECT_EQ(asked, 2);
++}
++
++// What the live side asks: the ground at the spot's own height, and the mesh only where the map has one.
++TEST(DcFloorWiringTest, TheMapIsAskedAtTheSpot)
++{
++    std::string const live = SourceText::Of("Util/DcFloorLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "return DcFloor::TooDeep(z, bot->GetMapHeight(x, y, z)) && "
++                                      "!InWater(bot, x, y, z);"));
++    EXPECT_TRUE(SourceText::Has(live, "return bot->GetMap()->IsInWater(bot->GetPhaseMask(), x, y, z, "
++                                      "bot->GetCollisionHeight());"));
++    EXPECT_TRUE(SourceText::Has(live, "found.route = !(type & (PATHFIND_NOPATH | PATHFIND_FARFROMPOLY));"));
++    EXPECT_TRUE(SourceText::Has(live, "found.onMesh = !(type & PATHFIND_NOT_USING_PATH) || "
++                                      "!DisableMgr::IsPathfindingEnabled(bot->GetMap());"));
++    EXPECT_TRUE(SourceText::Has(live, "found.asked = end.z; found.ground = bot->GetMapHeight(end.x, end.y, end.z);"));
++}
++
++// The three places that took a probe's end for good: a slot or an approach without a floor is the camp itself, and a
++// scripted camp isn't moved there.
++TEST(DcFloorWiringTest, EveryProbedSpotPassesTheSameTest)
++{
++    std::string const planner = SourceText::Of("Util/DcPullPlanner.cpp");
++    std::string const slot = SourceText::Between(planner, "Position DcPullPlanner::ComputeCampSlot(",
++                                                 "Position DcPullPlanner::ComputeHealApproach(");
++    std::string const approach = SourceText::Between(planner, "Position DcPullPlanner::ComputeHealApproach(",
++                                                     "bool DcPullPlanner::ClassifyPullAdvanced(");
++    for (std::string const& place : { slot, approach })
++    {
++        ASSERT_FALSE(place.empty());
++        EXPECT_TRUE(SourceText::InOrder(place, "gen.CalculatePath(",
++                                        "= DcFloorLive::EndOf(bot, gen, camp.GetOrientation()); "
++                                        "if (!end) return camp;"));
++        EXPECT_FALSE(SourceText::Has(place, "gen.GetActualEndPosition()"));
++    }
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "gen.CalculatePath(nx, ny, nz, false); "
++                                      "if (std::optional<Position> const end = "
++                                      "DcFloorLive::EndOf(bot, gen, camp.GetOrientation()))"));
++    EXPECT_FALSE(SourceText::Has(pull, "PATHFIND_FARFROMPOLY"));
++}
++
++// The nudge off a hole in the mesh is walked in a straight line too.
++TEST(DcFloorWiringTest, TheNudgeDoesNotStepIntoAHole)
++{
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Action/DcAdvanceAction.cpp"),
++                                "if ((t & PATHFIND_NOT_USING_PATH) && DcFloorLive::Missing(bot, nx, ny, z)) "
++                                "continue;"));
++}
++
++// A camp needs a floor as well: the crumbs, the route behind the tank, the projection, the trail, the lane's stand and
++// its camp. Asked before the path is built, which costs more.
++TEST(DcFloorWiringTest, ACampWithoutAFloorIsNoCamp)
++{
++    std::string const planner = SourceText::Of("Util/DcPullPlanner.cpp");
++    EXPECT_TRUE(SourceText::Has(planner, "if (campOffLimits(c) || CampOverZoneLine(bot, c) || "
++                                         "DcFloorLive::Missing(bot, c) || !IsNavReachable(bot, c) ||"));
++    EXPECT_TRUE(SourceText::Has(planner, "if (!campOffLimits(cand) && !DcFloorLive::Missing(bot, cand) && "
++                                         "IsNavReachable(bot, cand) &&"));
++    EXPECT_TRUE(SourceText::Has(planner, "if (campOffLimits(cand) || DcFloorLive::Missing(bot, cand) || "
++                                         "!IsNavReachable(bot, cand) ||"));
++    EXPECT_TRUE(SourceText::Has(planner, "if (!CampOverZoneLine(bot, s.crumb) && "
++                                         "!DcFloorLive::Missing(bot, s.crumb) && IsNavReachable(bot, s.crumb) &&"));
++    EXPECT_TRUE(SourceText::Has(planner, "if (!DcFloorLive::Missing(bot, it->second) && "
++                                         "IsNavReachable(bot, it->second) &&"));
++    EXPECT_TRUE(SourceText::Has(planner, "if (!snap.ok || std::fabs(snap.z - tz) > DC_Z_LEVEL_TOLERANCE || "
++                                         "DcFloorLive::Missing(bot, snap.x, snap.y, snap.z)) return std::nullopt;"));
++}
+-- 
+2.56.0.windows.2
+

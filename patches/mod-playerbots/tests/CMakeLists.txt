@@ -339,6 +339,13 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
 add_executable(tott_rest_test TottRest.cpp)
 target_include_directories(tott_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0120: a spot whose floor isn't there is refused, at every height the search looks at.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorSearch)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "void MovementAction::SayNoFloor("
+    NoFloorSay)
+add_executable(no_floor_test NoFloor.cpp)
+target_include_directories(no_floor_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::EndRestEarly()" EndRestEarly)
 add_executable(end_rest_test EndRest.cpp)
 target_include_directories(end_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -1106,6 +1113,7 @@ add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
 add_test(NAME tott_rest_test COMMAND tott_rest_test)
 add_test(NAME end_rest_test COMMAND end_rest_test)
+add_test(NAME no_floor_test COMMAND no_floor_test)
 add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)

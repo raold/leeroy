@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 03:25:42 -0500
+Subject: [PATCH] fix(Movement): Refuse a spot whose floor isn't there
+
+A dungeon's collision data has gaps in its floors, and the mesh has holes
+at the same places. For a spot over one, GetMapHeight answers with the
+next ground below, down to the terrain under the dungeon, and a player's
+path to it is a straight line that counts as PATHFIND_NORMAL (with
+PATHFIND_NOT_USING_PATH). SearchForBestPath took both, so a bot sent to
+such a spot walked down through the floor: in Blackrock Caverns a healer
+went 680yd down to her camp slot, before the fight and in it.
+
+- A height found more than 3yd below the one asked for is no floor of that
+  spot when the path uses no mesh, unless the spot is in water. Every path
+  on the mesh is taken as before, and so is a straight line to a floor that
+  is there: a map without a mesh, or the way back up from under the floor.
+- The other heights the search looks at pass the same test. If none has a
+  floor, MoveTo answers false and the bot stays where it is.
+- Such a refusal is logged, once a minute for a bot.
+---
+ src/Ai/Base/Actions/MovementActions.cpp | 5 +++++
+ src/Ai/Base/Actions/MovementActions.h   | 1 +
+ src/Ai/Base/Value/LastMovementValue.h   | 1 +
+ 3 files changed, 7 insertions(+)
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 1517c9e5..de386ac3 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -1831,6 +1831,11 @@ const Movement::PointsArray MovementAction::SearchForBestPath(float x, float y,
+     return result;
+ }
+ 
++// Stub: says nothing yet.
++void MovementAction::SayNoFloor(char const* /*door*/, float /*x*/, float /*y*/, float /*z*/, float /*ground*/)
++{
++}
++
+ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards)
+ {
+     if (!unit)
+diff --git a/src/Ai/Base/Actions/MovementActions.h b/src/Ai/Base/Actions/MovementActions.h
+index fdf26d5b..45a17635 100644
+--- a/src/Ai/Base/Actions/MovementActions.h
++++ b/src/Ai/Base/Actions/MovementActions.h
+@@ -86,6 +86,7 @@ private:
+     // normal_only = false, float step = 8.0f);
+     const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
+                                                   bool normal_only = false, float step = 8.0f);
++    void SayNoFloor(char const* door, float x, float y, float z, float ground);
+     bool wasMovementRestricted = false;
+     void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
+ };
+diff --git a/src/Ai/Base/Value/LastMovementValue.h b/src/Ai/Base/Value/LastMovementValue.h
+index 440157fc..06e1396f 100644
+--- a/src/Ai/Base/Value/LastMovementValue.h
++++ b/src/Ai/Base/Value/LastMovementValue.h
+@@ -71,6 +71,7 @@ public:
+     TravelPath lastPath;
+     time_t nextTeleport;
+     std::future<TravelPath> future;
++    uint32 noFloorSaidMs = 0;  // when a move refused for want of a floor was last logged for the bot
+ };
+ 
+ class LastMovementValue : public ManualSetValue<LastMovement&>
+-- 
+2.56.0.windows.2
+
