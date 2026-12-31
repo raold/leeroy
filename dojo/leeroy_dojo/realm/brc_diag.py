@@ -1619,13 +1619,18 @@ def _blank(state: dict, out: Path, game: Diagnosis) -> dict:
                 paused=None)
 
 
+def still_held(state: dict) -> bool:
+    """Whether a run's runner still holds it, or was killed: its last try or its last session's logs aren't kept."""
+    return (state["inflight"] is not None or any("pending" in entry for entry in state["runs"])
+            or any("native_logs" not in session for session in state["sessions"][-1:]))
+
+
 def reread(out, game: Diagnosis = DIAGNOSIS) -> dict:
     """The report again from the run's directory alone, with the rulings and the guard's notes as they are now. Nothing
     starts, no realm is asked, and state.json stays as it is."""
     out = Path(out)
     state = _state(out, game)
-    if (state["inflight"] is not None or any("pending" in entry for entry in state["runs"])
-            or any("native_logs" not in session for session in state["sessions"][-1:])):
+    if still_held(state):
         raise LayoutError(f"the {game.noun} is not settled: its runner still holds it, or was killed. Then `realm "
                           "world-stop` ends its world, and --resume goes on")
     report = dict(_blank(state, out, game), sessions=len(state["sessions"]), **state.get("ended", {}))

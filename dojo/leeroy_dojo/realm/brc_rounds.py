@@ -19,6 +19,11 @@ one table here (PLANS), and nothing of it can be typed but the plan's name, whic
     beauty-again      as beauty, seeds 72-76
     full-again        as full, seed 58
 
+  r5-rows, for r5's build once the world has other rows, which change Obsidius most (PM, 2026-12-31). It starts only when
+  everything due in plan r5 is over on that build
+    obsidius-rows     his later start, seeds 82-86: all five. 4 or 5 wins: the full run; else stop, to the PM
+    full-rows         as full, seed 59, only where those five say so
+
 A folder plays one plan, and whatever is asked of its rounds is asked of that plan's alone. A round that isn't due is
 "not needed", by the rulings as they are when it is read. If it has run all the same, the PM reads it.
 
@@ -43,7 +48,7 @@ kind are neither the sets' nor a stimulus's, so `realm sets` never takes the run
 
 The report's first line answers whether the sets may start. "Yes" needs every round of the plan played that is due, the
 wins its table asks for, no early stop, no try that waits for a person, no crash or hang under one, and a full run that
-cleared the dungeon as a set counts it (PM, 2026-12-30): Karsh and Obsidius have no round of their own."""
+cleared the dungeon as a set counts it (PM, 2026-12-30): Karsh has no round of his own, and Obsidius only in r5-rows."""
 
 from __future__ import annotations
 
@@ -59,7 +64,9 @@ from .layout import LayoutError
 
 NOTICE = "These are the rounds before a build's sets, not a gate: no gate may read them."
 KIND = "dojo-brc-rounds"
-SCOPE = "This covers the rounds only: Karsh and Obsidius have none of their own on this build."
+SCOPE = "This covers the rounds only: Karsh and Obsidius have none of their own in this plan."
+SCOPES = {"r5-rows": "This covers Obsidius and one full run on new rows: Rom'ogg, Corla and Beauty had their rounds in plan "
+                     "r5, and Karsh has none."}
 
 ALL, THREE = "all its seeds", "three wins or three losses"
 ENOUGH = 3  # THREE's wins or losses
@@ -73,7 +80,8 @@ LABELS = {part.boss: part.label for part in brc_diag.PARTS}
 # Beside the judge's fields each has the last one that is read of it, without which the line was cut.
 LINES = {**brc.LINES, **{name: f"{brc.LINES.get(name, '')} {last}" for name, last in dict(
     dojo_brc_end="raz", dojo_brc_death="alive", dojo_brc_trash="reason", dojo_brc_beam="feared", dojo_brc_romogg="danger_yd",
-    dojo_brc_chain="cut_by", dojo_brc_beauty="runty_hit", dojo_brc_mech="karsh_plans").items()}}
+    dojo_brc_chain="cut_by", dojo_brc_beauty="runty_hit", dojo_brc_obsidius="veil_max_d",
+    dojo_brc_mech="karsh_plans").items()}}
 
 FOLDER = re.compile(r"-brc-(?:diag|rounds)-")  # a folder of either, by its name
 CHANGED = dict(worldserver_sha256="the worldserver", layout_sha256="the layout", rows_sha256="the world's rows",
@@ -104,6 +112,8 @@ ROUNDS = (Round("romogg-readings", "brc", "romogg", "Rom'ogg", "Rom'ogg, reading
           Round("full", "brc", "", "The full run", "The full run", (47,), ALL))
 AGAIN = Round("romogg-again", "brc", "romogg", "Rom'ogg", "Rom'ogg, again", tuple(range(48, 53)), ALL,
               ((4, MAY_START), (3, PLAY_ON), (0, STOP)))
+NEW_ROWS = Round("obsidius-rows", "brc-obsidius", "obsidius", "Obsidius", "Obsidius, new rows", tuple(range(82, 87)), ALL,
+                 ((4, PLAY_ON), (0, STOP)))
 PLANS = dict(r4=ROUNDS, r5=(
     AGAIN,
     Round("romogg-more", "brc", "romogg", "Rom'ogg", "Rom'ogg, five more", tuple(range(53, 58)), ALL,
@@ -111,6 +121,8 @@ PLANS = dict(r4=ROUNDS, r5=(
     Round("corla-again", "brc-corla", "corla", "Corla", "Corla, again", tuple(range(77, 82)), THREE),
     Round("beauty-again", "brc-beauty", "beauty", "Beauty", "Beauty, again", tuple(range(72, 77)), THREE),
     Round("full-again", "brc", "", "The full run", "The full run", (58,), ALL)))
+PLANS["r5-rows"] = (NEW_ROWS, Round("full-rows", "brc", "", "The full run", "The full run", (59,), ALL, (), NEW_ROWS))
+FOLLOWS = {"r5-rows": "r5"}  # it starts only once that plan is over on the same build, on other rows than that one's
 FIRST_PLAN = "r4"  # of a folder from before there were two, which names none
 BY_NAME = {part.name: part for plan in PLANS.values() for part in plan}
 NAMES = tuple(BY_NAME)
@@ -139,6 +151,11 @@ def _asked(part: Round) -> int:
     return len(part.seeds) + (_asked(part.after) if part.after else 0)
 
 
+def _said(part: Round, wins: int) -> str:
+    """What so many wins say."""
+    return next(said for least, said in part.answers if wins >= least)
+
+
 def answer(part: Round, tries) -> str | None:
     """The round's answer by `_counting`'s tries, or None: it gives none, or those that are not settled could still
     change it. Rom'ogg's wins lie between those there are and those plus every seed that is neither a win nor a loss."""
@@ -147,7 +164,7 @@ def answer(part: Round, tries) -> str | None:
         return WINS if wins >= ENOUGH else LOSSES if losses >= ENOUGH else None
     if not part.answers:
         return None
-    found = {next(said for least, said in part.answers if n >= least) for n in range(wins, _asked(part) - losses + 1)}
+    found = {_said(part, n) for n in range(wins, _asked(part) - losses + 1)}
     return found.pop() if len(found) == 1 else None
 
 
@@ -160,9 +177,10 @@ def _not_due(part: Round, tries: dict[str, list[Try]]) -> str | None:
     beside = {"to rule on": [t.seed for t in first if t.open],
               "counted as neither": [t.seed for t in first if not t.open and t.counted is None],
               "not played": sorted(set(part.after.seeds) - {t.seed for t in first})}
-    exactly = next(least for least, said in part.after.answers if said == PLAY_ON)
-    return (f"it plays only where {part.after.called} is settled at exactly {exactly} wins, and that has {wins} wins, "
-            f"{losses} losses" + "".join(f", {why}: {brc_diag._seeds(seeds)}" for why, seeds in beside.items() if seeds))
+    due = [str(n) for n in range(_asked(part.after) + 1) if _said(part.after, n) == PLAY_ON]
+    return (f"it plays only where {part.after.called} is settled at exactly {' or '.join(due)} wins, and that has "
+            f"{wins} wins, {losses} losses"
+            + "".join(f", {why}: {brc_diag._seeds(seeds)}" for why, seeds in beside.items() if seeds))
 
 
 def _launched_so(tries) -> list[Try]:
@@ -311,9 +329,7 @@ def _held(part: Round, tries: dict[str, list[Try]], left: list[str]) -> str | No
     count = f"{wins} wins, {losses} losses{' of both fives' if part.after else ''}"
     if (found := answer(part, counting)) is None:
         return f"{part.called} is undecided: {count}{rule}"
-    if found == PLAY_ON:  # the round after it has the answer
-        return None
-    if found not in (MAY_START, WINS):
+    if found not in (MAY_START, WINS, PLAY_ON):  # after PLAY_ON the round after it has the answer
         return f"{part.called}: {count}, {found}{rule}"
     return f"{part.called}: {found}{rule}" if rule else None
 
@@ -390,10 +406,10 @@ def full_report(out: Path, state: dict, t: Try) -> dict:
     return report
 
 
-def _full_held(full: dict | None) -> str | None:
+def _full_held(full: dict | None, not_due: str | None) -> str | None:
     """Why the full run keeps the sets from starting, or None."""
     if full is None:
-        return "the full run: not played"
+        return "the full run: not played" + (f", since {not_due}" if not_due else "")
     if full["problem"]:
         return f"the full run has no usable result: {full['problem']}, to the PM"
     if full["lost"]:  # wherever: nobody has seen what comes after it on this build (PM, 2026-12-30)
@@ -460,7 +476,7 @@ def text(report: dict) -> str:
     """The report for a reader. Its first line says whether the sets may start."""
     first = f"May the sets start? {report['may_start']}" + (f": {'; '.join(report['because'])}" if report["because"] else "")
     beside = f" ({'; '.join(report['beside'])})" if report["beside"] else ""
-    out = [f"{first}{beside}. {SCOPE}", report["notice"], "",
+    out = [f"{first}{beside}. {SCOPES.get(report['plan'], SCOPE)}", report["notice"], "",
            *brc_diag._session_text(report, GAMES[report["plan"]].label)]
     out += [f"Went on {r['at']}: {r['reason']}" for r in report["resumed"]]
     for before in report["played_before"]:
@@ -594,6 +610,35 @@ def _played(layout, out: Path, state: dict, parts) -> tuple[list[Older], list[Ol
     return same, other
 
 
+def _not_over(layout, plan: str, source: dict) -> str | None:
+    """Why the plan that another one follows isn't over on this build, or None (PM, 2026-12-31). Its newest folder decides,
+    by its own report as it reads now; nothing is written there. What its rounds said is a person's to weigh. But none may
+    still be due, or become it by a ruling: on other rows nobody can play it any more. And on the same rows the fresh seeds
+    would be spent for nothing."""
+    game, newest = GAMES[plan], None
+    for folder in sorted((Path(layout.data) / "runs").glob("*")):
+        if folder.is_dir() and (found := _launched(folder)) is not None and _game(found[1]) is game:
+            newest = (folder, found[1]) if sets._same_build(found[0], source) else newest
+    if newest is None:
+        return "no folder of that plan is there"
+    folder, state = newest
+    if brc_diag.still_held(state):
+        return f"{folder.name} is not settled: its runner still holds it, or was killed"
+    report = dict(state.get("ended", {}))
+    brc_diag._conclude(folder, state, game.parts, brc_diag.read_rulings(folder), report, game)
+    if not report["finished"]:
+        return f"{folder.name} isn't finished: {'; '.join(report['because'])}"
+    rounds = {told["round"]: told for told in report["rounds"]}
+    for part in game.parts:
+        first = rounds[part.after.name] if part.after else None
+        if first and first["answer"] is None and first["to_look_at"] and not first["stopped"]:
+            return (f"in {folder.name} a ruling on {first['label']}, {brc_diag._seeds(first['to_look_at'])} decides whether "
+                    f"{part.called} is due")
+    if state["source"].get("rows_sha256") == source.get("rows_sha256"):
+        return f"the world's rows are still those of {folder.name}"
+    return None
+
+
 class Rounds(brc_diag.Diagnosis):
     """One plan's rounds."""
     kind, noun = KIND, "folder of the rounds"
@@ -615,6 +660,8 @@ class Rounds(brc_diag.Diagnosis):
         if resumed and not reason:
             raise LayoutError("one call starts one world, so the rounds go on only with --reason \"...\": why the last call "
                               "ended, in a person's words")
+        if not resumed and (first := FOLLOWS.get(self.plan)) and (why := _not_over(layout, first, state["source"])):
+            raise LayoutError(f"plan {self.plan} starts only once plan {first} is over on this build, on other rows: {why}")
         same, other = _played(layout, out, state, parts)
         if same:
             raise LayoutError("this build has played these seeds: " + "; ".join(f"{o.what} in {o.folder.name}" for o in same)
@@ -652,14 +699,15 @@ class Rounds(brc_diag.Diagnosis):
 
     def findings(self, out: Path, state: dict, found: brc_diag.Found, ended: list[str], left: list[str]) -> dict:
         rounds = [_round_report(part, found.tries) for part in self.parts if part.boss]
-        ran = [t for part in self.parts if not part.boss for t in found.tries[part.name]]
+        whole = next(part for part in self.parts if not part.boss)
+        ran = found.tries[whole.name]
         full = full_report(out, state, ran[-1]) if ran else None
         if full is not None and found.unread:
             full["problem"] = found.unread
         held = [_held(part, found.tries, left) for part in self.parts if part.boss]
         because = [*ended, *dict.fromkeys(filter(None, held)),
                    *(why for part in self.parts for why in _went_down(part, found.tries[part.name])),
-                   *filter(None, [_full_held(full)])]
+                   *filter(None, [_full_held(full, _not_due(whole, found.tries))])]
         again = [f"{before['what']} had been played before on this build under another configuration or binary "
                  f"({before['folder']})" for before in state["played_before"]]
         faults = [f"{boss['label']} {why}" for boss in rounds for why in boss["faults"]]

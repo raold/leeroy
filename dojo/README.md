@@ -3218,6 +3218,21 @@ folder (`plan` in its `state.json`; one without it is `r4`), and another one typ
 | `beauty-again` | `brc-beauty` | 72-76 | three wins or three losses | which of the two |
 | `full-again` | the entrance, to the end | 58 | one run | none |
 
+`r5-rows`, for `r5`'s build once its world has other rows (PM, 2026-12-31): seven in `spell_custom_attr`, by which a mark
+that several casters stack on one member counts for all of them. They change Obsidius most, whose shadows' Crepuscular
+Veil is such a mark:
+
+| Round | Start | Seeds | Ends after | Answer |
+|---|---|---|---|---|
+| `obsidius-rows` | `brc-obsidius` | 82-86 | all five | 4 or 5 wins: the full run; 3 or fewer: stop, to the PM |
+| `full-rows` | the entrance, to the end | 59 | one run | none |
+
+`full-rows` plays only where the five before it say so. The plan starts only once `r5` is over: the newest folder of `r5`
+on the build is settled and finished, none of its rounds is left (`romogg-more` too, where it is due) or could still
+become due by a ruling, and the world's rows are others than that folder's. It doesn't ask what `r5`'s rounds said, and a
+resume doesn't ask for `r5` again. `r5` can't be resumed on the new rows, so everything of it has to be played before
+they are loaded.
+
 `romogg-more` plays only where the five before it are settled at exactly 3 wins. Then all five have to be won. With any
 other number, or a try among them that is open, disturbed or not played, it is "not needed", never "not played to the
 end", and the report says why. The rulings count as they are when the folder is read: one that turns 4 wins into 3 makes
@@ -3231,8 +3246,8 @@ go on for an hour. "No" names everything that is missing (PM, 2026-12-30):
 
 - a try that waits for a ruling, in Rom'ogg's readings too;
 - a crash or a hang under a try goes to the PM, also after the try was ruled or its boss has won his round;
-- a full run that is lost or has no usable result goes to the PM, wherever it was lost: Karsh and Obsidius have no round
-  of their own in either plan, so without a clear nobody has seen them on the build.
+- a full run that is lost or has no usable result goes to the PM, wherever it was lost: Karsh has no round of his own in
+  any plan and Obsidius only in `r5-rows`, so without a clear nobody has seen them on the build.
 
 The readers skip a line that is glued to other text as if it had never been written, and one that was cut off may lack a
 count. So a try with such a line in its run waits for a person, won or lost, and a full run with one has no usable result.
