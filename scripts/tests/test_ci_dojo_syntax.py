@@ -18,7 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 import dojo_syntax  # noqa: E402
 
-ON = ["-DDOJO_TRAINING_BUILD=1", "-DDOJO_RAID_ACCEPTANCE=1", "-DDOJO_OFFLINE_ACCEPTANCE=1"]
+TESTS = "-DPLAYERBOTS_INTEGRATION_TESTS"  # on every file of a build with the test scenarios
+ON = ["-DDOJO_TRAINING_BUILD=1", "-DDOJO_RAID_ACCEPTANCE=1", "-DDOJO_OFFLINE_ACCEPTANCE=1", TESTS]
+SCENARIO = "mod-playerbots/src/Test/TestRunner.cpp"
+SCENARIO_CODE = "#ifdef PLAYERBOTS_INTEGRATION_TESTS\nint scenario;\n#endif\n"
 GUARD = "#if DOJO_TRAINING_BUILD\n#if defined(DOJO_OFFLINE_ACCEPTANCE) && DOJO_OFFLINE_ACCEPTANCE\n"
 RUNTIME = "mod-dojo/src/Runtime/"
 HAZARD = "mod-leeroy/src/Guild/HazardJob.cpp"
@@ -40,8 +43,9 @@ with tempfile.NamedTemporaryFile("w", dir=LOG, delete=False, encoding="utf-8") a
     log.write(" ".join(args))
 code = 3 if "CRASH" in text else 0
 asked = re.search("#if (.*)\\n#error", text)  # the control file's own condition
-if asked and eval(re.sub("DOJO_[A-Z_]+", lambda n: str(f"-D{n[0]}=1" in args), asked[1]).replace("&&", "and")
-                  .replace("||", "or")):
+if asked and eval(re.sub("DOJO_[A-Z_]+", lambda n: str(f"-D{n[0]}=1" in args),
+                         re.sub(r"defined[(](\\w+)[)]", lambda n: str(f"-D{n[1]}" in args), asked[1]))
+                  .replace("&&", "and").replace("||", "or")):
     print(f"{source}:2:2: error: " + re.search("#error (.*)", text)[1], file=sys.stderr)
     code = BROKEN
 if "QUIET" in text:
@@ -80,7 +84,7 @@ class Case(unittest.TestCase):
         self.source("mod-leeroy/src/Bridge.cpp", "int bridge;\n")
         self.source("mod-playerbots/src/Bot/PlayerbotAI.cpp", "int ai;\n")
         self.source("mod-playerbots/src/Bot/Other.cpp", "int other;\n")
-        self.source("mod-playerbots/src/Test/TestRunner.cpp", "#ifdef PLAYERBOTS_INTEGRATION_TESTS\n")
+        self.source(SCENARIO, SCENARIO_CODE, [TESTS])
         floors = {name: 1 for name in dojo_syntax.FLOORS}
         self.enterContext(mock.patch.dict(dojo_syntax.FLOORS, floors))
         self.enterContext(mock.patch.object(dojo_syntax.shutil, "which", return_value=None))
@@ -119,7 +123,8 @@ class Case(unittest.TestCase):
         return sorted(Path(a).name for call in self.called() for a in call if a.endswith(".cpp") and "/modules/" in a)
 
 
-CHOSEN = ["DojoRaid.cpp", "DojoReset.cpp", "HazardJob.cpp", "LeeroyIntegrations.cpp", "PlayerbotAI.cpp"]
+CHOSEN = ["DojoRaid.cpp", "DojoReset.cpp", "HazardJob.cpp", "LeeroyIntegrations.cpp", "PlayerbotAI.cpp",
+          "TestRunner.cpp"]
 
 
 class Check(Case):
@@ -127,8 +132,8 @@ class Check(Case):
         code, out = self.run_it()
         self.assertEqual(self.compiled(), CHOSEN)
         self.assertEqual(code, 0, out)
-        self.assertIn("5 of 5 files", out)
-        self.assertEqual(len(self.called()), 6)  # and the control file
+        self.assertIn("6 of 6 files", out)
+        self.assertEqual(len(self.called()), 7)  # and the control file
         for words in self.called():
             with self.subTest(call=words):
                 self.assertIn("-fsyntax-only", words)
@@ -141,21 +146,28 @@ class Check(Case):
         code, out = self.run_it()
         self.assertEqual(code, 1)
         self.assertIn("::error file=modules/mod-dojo/src/Runtime/DojoRaid.cpp,line=3::no member named 'BAD'", out)
-        self.assertIn("4 of 5 files", out)
+        self.assertIn("5 of 6 files", out)
         self.assertEqual(self.compiled(), CHOSEN)  # the others are still read
+
+    def test_an_error_in_a_test_scenario_fails(self):
+        self.source(SCENARIO, SCENARIO_CODE.replace("int scenario;", "BAD"), [TESTS])
+        code, out = self.run_it()
+        self.assertEqual(code, 1)
+        self.assertIn("::error file=modules/mod-playerbots/src/Test/TestRunner.cpp,line=2::no member named 'BAD'", out)
+        self.assertIn("5 of 6 files", out)
 
     def test_a_compiler_that_fails_without_a_word_fails(self):
         self.source(RUNTIME + "DojoReset.cpp", "#if DOJO_TRAINING_BUILD\nCRASH\n#endif\n", ON[:1])
         code, out = self.run_it()
         self.assertEqual(code, 1)
         self.assertIn("DojoReset.cpp: exit code 3", out)
-        self.assertIn("4 of 5 files", out)
+        self.assertIn("5 of 6 files", out)
 
     def test_an_error_said_with_exit_code_0_fails(self):
         self.source(RUNTIME + "DojoRaid.cpp", GUARD + "QUIET\n", ON)
         code, out = self.run_it()
         self.assertEqual(code, 1)
-        self.assertIn("4 of 5 files", out)
+        self.assertIn("5 of 6 files", out)
 
     def test_warnings_are_counted_once_each_and_do_not_fail(self):
         self.source(RUNTIME + "DojoRaid.cpp", GUARD + "WARN\n", ON)
@@ -164,7 +176,7 @@ class Check(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("3 different warnings", out)  # the shared header's is the same one twice
         summary = (self.root / "summary.md").read_text(encoding="utf-8")
-        self.assertIn("5 of 5 files", summary)
+        self.assertIn("6 of 6 files", summary)
         self.assertIn("3 different warnings", summary)
 
 
@@ -176,12 +188,12 @@ class NeverGreenAndEmpty(Case):
             self.assertIn(text, out)
 
     def test_fewer_files_than_when_it_was_written(self):
-        for name, one_more in zip(dojo_syntax.FLOORS, (3, 2, 2, 2)):
+        for name, one_more in zip(dojo_syntax.FLOORS, (3, 2, 3, 2)):
             with self.subTest(rule=name), mock.patch.dict(dojo_syntax.FLOORS, {name: one_more}):
                 self.refused(name, f"at least {one_more}")
 
     def test_a_file_the_build_does_not_know(self):
-        for name in (RUNTIME + "DojoReset.cpp", HAZARD, "mod-playerbots/src/Bot/PlayerbotAI.cpp"):
+        for name in (RUNTIME + "DojoReset.cpp", HAZARD, "mod-playerbots/src/Bot/PlayerbotAI.cpp", SCENARIO):
             with self.subTest(file=name), mock.patch.dict(self.entries), \
                     mock.patch.dict(dojo_syntax.FLOORS, {rule: 0 for rule in dojo_syntax.FLOORS}):
                 del self.entries[name]
@@ -205,6 +217,18 @@ class NeverGreenAndEmpty(Case):
     def test_a_leeroy_switch_that_is_off(self):
         self.source(HAZARD, HAZARD_CODE, ["-DDOJO_RAID_ACCEPTANCE=0"])
         self.refused("HazardJob.cpp: DOJO_RAID_ACCEPTANCE is not 1 for it")
+
+    def test_a_scenario_without_its_switch(self):
+        self.source(SCENARIO, SCENARIO_CODE)  # it would compile, and be empty
+        self.refused("TestRunner.cpp: PLAYERBOTS_INTEGRATION_TESTS is not set for it")
+
+    def test_a_scenario_whose_switch_was_renamed_in_the_code_alone(self):
+        self.source(SCENARIO, SCENARIO_CODE.replace("INTEGRATION_TESTS", "SCENARIOS"), [TESTS])
+        self.refused("TestRunner.cpp: PLAYERBOTS_SCENARIOS is not set for it")
+
+    def test_a_switch_of_the_scenarios_in_a_file_the_series_changes(self):
+        self.source("mod-playerbots/src/Bot/PlayerbotAI.cpp", SCENARIO_CODE)
+        self.refused("PlayerbotAI.cpp: PLAYERBOTS_INTEGRATION_TESTS is not set for it")
 
     def test_a_switch_renamed_in_the_code_alone(self):
         self.source(RUNTIME + "DojoReset.cpp", "#if DOJO_TRAINING\nint reset;\n#endif\n", ON[:1])
@@ -272,8 +296,8 @@ class NeverGreenAndEmpty(Case):
                     "#if DOJO_TRAINING_BUILD\n#define DOJO_HAS_PLAN 1\n#endif\n#if DOJO_HAS_PLAN\n#endif\n", ON[:1])
         self.assertEqual(self.run_it()[0], 0)
 
-    def test_the_control_file_needs_all_three_switches(self):
-        for off in range(3):
+    def test_the_control_file_needs_every_switch(self):
+        for off in range(len(ON)):
             with self.subTest(off=ON[off]):
                 self.source(RUNTIME + "DojoRaid.cpp", "", ON[:off] + ON[off + 1:])
                 self.assertTrue(dojo_syntax.blind(self.entries[RUNTIME + "DojoRaid.cpp"]))
@@ -315,7 +339,7 @@ class Repository(unittest.TestCase):
                                                                    "OfflineRaidJob.cpp": ON[2:]}.get(path.name, [])
                    for path in core.rglob("*.cpp")}
         for name in dojo_syntax.series_files(series):
-            sources[core / "modules/mod-playerbots" / name] = []
+            sources[core / "modules/mod-playerbots" / name] = [TESTS]
         # Where an optional header can come from: the core, a patch series, or mod-leeroy itself.
         headers = {"SpellHistory.h", *(path.name for path in core.glob("modules/mod-leeroy/src/**/*.h"))}
         for patch in ROOT.glob("patches/mod-*/*.patch"):
@@ -347,8 +371,9 @@ class Workflow(unittest.TestCase):
         configure = self.step("Configure the dojo's training build")
         for text in ("in leeroy/patches/dojo/mod-playerbots/*.patch; do", 'am --3way "$GITHUB_WORKSPACE/$patch" ||',
                      "cmake -S core -B build-dojo ", "-DAC_ENABLE_DOJO=ON", "-DAC_DOJO_RAID_ACCEPTANCE=ON",
-                     "-DAC_DOJO_OFFLINE_ACCEPTANCE=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "mod-ollama-chat",
-                     "mod-transmog", "!cancelled() && steps.configure.outcome == 'success'"):
+                     "-DAC_DOJO_OFFLINE_ACCEPTANCE=ON", "-DPLAYERBOTS_INTEGRATION_TESTS=ON",
+                     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "mod-ollama-chat", "mod-transmog",
+                     "!cancelled() && steps.configure.outcome == 'success'"):
             self.assertIn(text, configure)
         self.assertIn("id: configure\n", self.step("Configure"))
         check = self.step("Check the dojo's training code for compile errors")

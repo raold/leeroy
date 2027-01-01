@@ -1,12 +1,18 @@
+import asyncio
 import importlib
+import logging
 import os
 import re
 import sqlite3
+import threading
 import time
+from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
 
 import sqlite_vec
+
+from leeroy_mind.logs import log
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 _MIGRATION_RE = re.compile(r"^(\d{4})_.*\.sql$")
@@ -21,8 +27,15 @@ DATA_STEPS = {"nightly": "leeroy_mind.memory.privacy:backfill_scopes",
               "scope_evidence": "leeroy_mind.memory.scopes:backfill"}
 
 
+SNAPSHOT_PAGES = 2000  # a step of the copy (8 MB, about 16 ms): how soon a stop ends it
+
+
 class EmbeddingMismatch(RuntimeError):
     pass
+
+
+class SnapshotStopped(RuntimeError):
+    """The copy was told to stop: there is no snapshot."""
 
 
 # SQLite's own error name to a code that is safe to log: never the message, which can quote a
@@ -154,7 +167,50 @@ def snapshot(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
     `now`, unix seconds, default the wall clock), then prune that label's snapshots to the
     newest `keep`: each label keeps its own, so a night of `start` snapshots never rotates out
     a `pre-golive` one. Other files in dir are never touched. Only committed data is copied,
-    so it is safe while a unit of work is open on `conn` or another writer is busy."""
+    so it is safe while a unit of work is open on `conn` or another writer is busy. A copy that
+    fails leaves nothing behind and prunes nothing."""
+    return _copy(_main_file(conn), dir, label, keep, now)
+
+
+async def snapshot_off_loop(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
+                            now: float | None = None) -> Path:
+    """snapshot() in a thread, so the loop goes on meanwhile. A cancel ends the copy at its next
+    step and is passed on once the thread is over: whoever cancelled may checkpoint or close the
+    database next, and a checkpoint waits for a copy that still reads."""
+    stop = threading.Event()
+    # Not a task (as to_thread would need here): a closing loop cancels every task, and this one
+    # would then count as done while its thread still copies.
+    work = asyncio.get_running_loop().run_in_executor(
+        None, _copy, _main_file(conn), dir, label, keep, now, stop)
+    try:
+        await asyncio.wait({work})
+    except asyncio.CancelledError:
+        stop.set()
+        while not work.done():
+            with suppress(asyncio.CancelledError):  # told again: the first is passed on below
+                await asyncio.wait({work})
+        error = work.exception()
+        if error is not None and not isinstance(error, SnapshotStopped):  # the caller only hears of the stop
+            log("snapshot_failed_while_stopped", level=logging.WARNING, label=label, code=error_code(error))
+        raise
+    return work.result()
+
+
+def _main_file(conn: sqlite3.Connection) -> Path:
+    return Path(conn.execute("PRAGMA database_list").fetchone()["file"])
+
+
+def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
+          stop: threading.Event | None = None) -> Path:
+    began = last_step = time.monotonic()
+
+    def step(status: int, *_) -> None:
+        nonlocal last_step
+        if stop is not None and stop.is_set():
+            raise SnapshotStopped(label)
+        if status != sqlite3.SQLITE_DONE:
+            last_step = time.monotonic()  # the next one's beginning
+
     dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.fromtimestamp(time.time() if now is None else now).strftime("%Y%m%d-%H%M%S")
     label = _LABEL_BAD.sub("_", label) or "snap"
@@ -164,21 +220,28 @@ def snapshot(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
         n += 1
         dest = dir / f"mind-{label}-{n}-{stamp}.db"
     tmp = dir / f"{dest.name}.partial"
-    # Back up through a separate read-only connection. Backing up `conn` itself deadlocks (the
+    # Back up through a separate read-only connection. Backing up the store's own deadlocks (the
     # backup retries on SQLITE_BUSY forever) when a unit of work has uncommitted writes on it.
-    main = conn.execute("PRAGMA database_list").fetchone()["file"]
-    src = sqlite3.connect(f"{Path(main).as_uri()}?mode=ro", uri=True, timeout=5.0)
-    out = sqlite3.connect(tmp)
     try:
-        src.backup(out)
+        with (closing(sqlite3.connect(f"{main.as_uri()}?mode=ro", uri=True, timeout=5.0,
+                                      autocommit=True)) as src,
+              closing(sqlite3.connect(tmp)) as out):
+            # One read transaction for all the steps. Without it a write between two of them
+            # starts the copy over, and a steady writer would keep it from ever ending.
+            src.execute("BEGIN")
+            src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            src.backup(out, pages=SNAPSHOT_PAGES, progress=step)
+            ended = time.monotonic()
+        os.replace(tmp, dest)
     except BaseException:
-        out.close()
-        src.close()
-        tmp.unlink(missing_ok=True)
+        for left in (tmp, Path(f"{tmp}-journal")):
+            with suppress(OSError):  # never in the way of why it failed
+                left.unlink(missing_ok=True)
         raise
-    out.close()
-    src.close()
-    os.replace(tmp, dest)
+    # The last step writes the whole copy out and cannot be stopped: a shutdown may wait for it.
+    # Without the label, which can be what somebody typed in the console.
+    log("snapshot_made", bytes=dest.stat().st_size, seconds=round(ended - began, 1),
+        last_step=round(ended - last_step, 1))
     _prune(dir, keep, label)
     return dest
 

@@ -32,9 +32,43 @@ ac_db_creds() {
     local conf="$AC_CONF/worldserver.conf"
     [ -f "$conf" ] || die "worldserver.conf not found at $conf"
     local line
-    line=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "$conf" | head -1 | sed 's/.*= *"//; s/"[[:space:]]*$//')
+    line=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "$conf" | head -1 | sed 's/^[^=]*=[[:space:]]*"//; s/"[[:space:]]*$//')
     [ -n "$line" ] || die "$key not found in $conf"
     IFS=';' read -r DB_HOST DB_PORT DB_USER DB_PASS DB_NAME <<< "$line"
+}
+
+# Writes the credentials of $1 (as ac_db_creds) to AC_CNF, an option file for a MySQL program's
+# --defaults-extra-file: every program of this user can read a command line. Only this user can
+# open the file, by its folder's access list: umask does nothing on Git Bash's mounts, and other
+# accounts may read the temp folder. The caller's EXIT trap runs ac_drop_cnf. Returns 1 when the
+# file cannot be written or closed to others.
+AC_CNF='' AC_CNF_DIR=''
+ac_mysql_cnf() {
+    local key value
+    AC_CNF_DIR=$(mktemp -d "${TMPDIR:-/tmp}/leeroy-mysql.XXXXXXXX") || return 1
+    if command -v cygpath >/dev/null 2>&1; then
+        AC_CNF_DIR=$(cygpath -m "$AC_CNF_DIR")
+        # S-1-3-4: whoever owns it, under any account name and in any language of Windows
+        if ! MSYS2_ARG_CONV_EXCL='*' icacls "$AC_CNF_DIR" /inheritance:r /grant:r '*S-1-3-4:(OI)(CI)F' >/dev/null 2>&1; then
+            warn "icacls could not close $AC_CNF_DIR to other accounts; no password was written"
+            return 1
+        fi
+    fi
+    AC_CNF="$AC_CNF_DIR/client.cnf"
+    (
+        ac_db_creds "$1"
+        printf '[client]\n'
+        for key in host port user password; do
+            case "$key" in host) value=$DB_HOST ;; port) value=$DB_PORT ;; user) value=$DB_USER ;; password) value=$DB_PASS ;; esac
+            value=${value//\\/\\\\}
+            value=${value//\"/\\\"}
+            printf '%s="%s"\n' "$key" "$value"
+        done
+    ) > "$AC_CNF"
+}
+ac_drop_cnf() {
+    [ -z "$AC_CNF_DIR" ] || rm -rf -- "$AC_CNF_DIR" || warn "delete $AC_CNF_DIR by hand: it holds a database password"
+    AC_CNF='' AC_CNF_DIR=''
 }
 
 # Every module directory that is a git repo.

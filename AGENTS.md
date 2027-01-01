@@ -142,6 +142,15 @@ install.
   and opens a `patch-drift` issue. A patch series is gated by `verify-observe`'s live-base step
   at `build.yml`'s pins. Do not flag the tip step's absence there or re-add it; a nightly tip
   failure means rebasing the series before the next `ac-update.sh` or core move.
+- Owner ruling 2027-01-01, "yes to all three", the second of them being: "May I change the GitHub
+  checks so that bot changes are tested against your server's version before they go in, and
+  against the original project's newest version only at night?" So on pull requests and pushes to
+  `main`, the four module jobs of `patches.yml` (`mod-playerbots`, `mod-ollama-chat`,
+  `mod-dungeon-clear`, `mod-individual-progression`) apply each series to the live install's base,
+  at the pin in `verify.yml` (mod-ollama-chat's: `build.yml`). The newest upstream is checked
+  nightly and by hand, and a nightly failure opens a `patch-drift` issue. Do not flag the newest
+  upstream's absence on a pull request or re-add it. Do flag a PR that takes a module, a test or a
+  lint out of these jobs, or gives them a base other than those pins.
 - Owner ruling 2026-12-24: on a pull request, `ci` may skip a suite when `scripts/ci/suites.py`
   lists none of the changed paths for it; a push to `main` runs every suite. Do not flag a suite
   skipped this way. Do flag a PR that takes a path out of that table, or removes a job's

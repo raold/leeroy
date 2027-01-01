@@ -1922,6 +1922,26 @@ class WatchTest(unittest.TestCase):
         self.assertIn("run 3: stall=hook76", detail)
         self.assertIn("run 4: no dc lines", detail)
 
+    def test_a_run_without_dc_lines_says_why_when_the_runner_knows(self):
+        runs = set_a(replace={3: dict(dc=None), 5: dict(dc=None)})
+        runs[3].no_dc_lines = "no END line"
+        self.assertIn("run 4: no dc lines (no END line); run 6: no dc lines;", judged(a=runs)["W"].detail)
+
+    def test_a_damaged_hook_line_is_not_one_that_was_done(self):
+        """Review of #735, M1: a hook's line behind another one counts, and one that can't be read is named."""
+        fired, done, sent, moved = DC_LINES
+        unread = "run 1: a hook line that can't be read"
+        for damage, lines, said in (("behind another", (fired, done + sent), "run 1: stall=hook77"),
+                                    ("done behind it", (fired + done, sent + moved), "every fired hook done"),
+                                    ("another hook", (*DC_LINES, fired.replace("76", "78")), "every fired hook done"),
+                                    ("cut", (fired, done, sent.partition(": ")[0]), unread),
+                                    ("a damaged number", (fired, done, sent.replace("77", "7\ufffd")), unread),
+                                    ("its end cut", (fired, done.partition(" done")[0], sent, moved),
+                                     f"run 1: stall=hook76; {unread}")):
+            with self.subTest(damage):
+                detail = judged(a=set_a(replace={0: dict(dc=lines)}))["W"].detail
+                self.assertIn(f"hooks 76 and 77: {said};", detail)
+
     def test_m5_is_read_from_the_first_restart(self):
         """r1 M-5 (the PM's ruling of 2026-12-23): S4 runs no dc resume, so M5 is the planned path PathGenerator gives
         from the restart to Corborus, named as such (report-only)."""

@@ -23,13 +23,10 @@ SESSIONS = ("before-restart", "after-restart")  # each boot's directory for its 
 STIMULUS_DEADLINE_S = 300  # the native stimulus's own 180 s, then its cleanup and the far teleport home
 
 DUNGEON = Dungeon(key="brc", label="BRC", sessions=(BEFORE_RESTART, (("restart", PREPARED),)), session_names=SESSIONS,
-                  gates=GATES, judge=brc.stimulus_gates,
+                  gates=GATES, judge=brc.stimulus_gates, instance=brc.INSTANCE,
                   scope="S1-S4: G8, G9 and C8; G10 comes from S5's clear at level 81 in the sets (brc.xp_lines)",
                   overlay=LEEROY_OVERLAY, deadline_s=STIMULUS_DEADLINE_S,
-                  slugs=("blackrock-caverns", "blackrock-caverns-creatures"),
-                  # Magma Blast, Berserker Charge, Little Big Flame Breath, Heat Wave, Karsh's Cleave, which is the
-                  # original game's, and the Skullcracker's blow, which 75543 triggers
-                  hits=(76070, 76030, 76665, 75851, 15284, 75428))
+                  slugs=("blackrock-caverns", "blackrock-caverns-creatures"), hits=brc.COUNTED_HITS)
 
 
 def run(layout, log=print):

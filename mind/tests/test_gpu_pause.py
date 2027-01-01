@@ -7,12 +7,16 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import run
+from leeroy_mind.app import MindApp
+from leeroy_mind.config import load_config
 from leeroy_mind.gpucontrol import KEY, GpuControl, arguments, since_value
 from leeroy_mind.llm.client import GpuPaused, OllamaClient
 from leeroy_mind.llm.pause import PauseGate
 from leeroy_mind.llm.scheduler import Priority
 from leeroy_mind.nightly.gpu import HttpOllamaAdmin
+from leeroy_mind.testing.fake_clock import FakeClock
 from selfies.fakes import known_offline, mind_app
+from shipped_off import off
 
 
 class Admin:
@@ -1079,6 +1083,19 @@ def test_pause_reads_residency_with_the_admin_timeout(tmp_path):
             assert seen == [None]  # the admin's own timeout, not the status strip's .5 s
             await gpucontrol.loaded(app.arbiter.admin)
             assert seen == [None, .5]
+        finally:
+            await app.stop()
+    run(go())
+
+
+def test_the_app_s_own_admin_has_the_gate_that_knows_its_late_loads(tmp_path):
+    """A pause and a clean stop wait for a load by it. Nothing is asked of Ollama here."""
+    async def go():
+        (tmp_path / 'mind.toml').write_text(off(''), encoding='utf-8')
+        app = MindApp(load_config(tmp_path / 'mind.toml'), tmp_path, llm=OllamaClient('http://127.0.0.1:1'),
+                      clock=FakeClock(datetime(2026, 11, 13, 12, tzinfo=timezone.utc)))
+        try:
+            assert isinstance(app.arbiter.admin, HttpOllamaAdmin) and app.arbiter.admin.gpu_gate is app.gpu.gate
         finally:
             await app.stop()
     run(go())

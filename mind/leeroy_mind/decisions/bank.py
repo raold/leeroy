@@ -27,6 +27,10 @@ FRESH_S = 60
 DISCOVER_EVERY_S = 900
 
 
+class BankRefused(discord.DiscordRefused):
+    """The bank no longer stands behind a post, so it is not made. An ordinary refusal, not a fault."""
+
+
 def members(app):
     return {g: m for g, m in app.world.members.items() if g != app.human_guid and m.rank and m.level >= 80}
 
@@ -439,14 +443,15 @@ def record_post(app, seed, speaker, message, now):
     """Same transaction as the officer's published words and exact factual block."""
     from leeroy_mind.server.seeds import mark_used
     if speaker != officer(app):
-        raise ValueError("bank_officer_changed")
+        raise BankRefused("bank_officer_changed")
     if seed.kind == "bank_request":
         ident = int(seed.key.split(":")[1])
         row = ledger.get(app.store.conn, ident)
         req = json.loads(row["value"])
-        if (not open_request(app.store.conn, req, row["proposed"], now) or req.get("officer") != speaker
+        if (row["status"] != "proposed"  # he overruled it, or it expired, while the officer wrote
+                or not open_request(app.store.conn, req, row["proposed"], now) or req.get("officer") != speaker
                 or req.get("guid") not in members(app)):
-            raise ValueError("bank_request_stale")
+            raise BankRefused("bank_request_stale")
         ledger.settle(app.store, ident, settled_by=speaker, message=message, now=now)
         rules = app.decisions.rules_for("bank")
         if "member_bank_mail" not in (rules.features or ()) or not getattr(getattr(app, "realm", None), "enabled", False):
@@ -455,7 +460,7 @@ def record_post(app, seed, speaker, message, now):
         key = "decisions:" + seed.key
         state = json.loads(app.store.get_meta(key))
         if state.get("message"):
-            raise ValueError("restock_already_posted")
+            raise BankRefused("restock_already_posted")
         state["message"] = message
         app.store.set_meta(key, json.dumps(state))
     mark_used(app.store, seed, now=now)

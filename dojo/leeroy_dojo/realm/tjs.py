@@ -26,7 +26,8 @@ Inputs per set run: its dc_testruns.jsonl record and the Server.log lines writte
                  evade=none|no_hostiles|boundary|sequence|no_path|other
         one per boss pull, after its fight line (PM 2026-12-24): how it ended (the whole party dead, the boss gone with
         members alive, the party gone, or nobody read who was alive), his health and distance from home as he last
-        fought, the living members, and the core's reason when he evaded. No gate reads it
+        fought, the living members, and the core's reason when he evaded. The sets' bars don't read it; a stimulus's
+        gate asks for one of each pull it makes (INSTANCE)
     dojo_tjs_hit spell=<count> victim=<count1> role=tank|healer|dps src=<count> ms=<count>
                  floor_band=wading|lower|dry|unknown pct=<rate>
         a hit of HIT_SPELLS (spell 0 is the Sha's melee) as a share of the victim's maximum health, for C7's report;
@@ -126,14 +127,15 @@ his death, or of him while no encounter line does. And so is one with any of the
 for nobody can say what it told (gates.torn; PM, 2026-12-30).
 
 A bar that passes with nobody hit needs proof that a hit would be counted (gate rule H, as A29 registered it on
-2026-12-24): one hit line of the row's own spells in either set for Hydrolance, Wash Away and Jade Fire (G7) and
-Corrupted Waters (C6), and for C6 another on dry floor in Mari's room. C5 reads a Liu kill only with her beaten line in
-its pull. Lines that say the same have to agree, or G5 has no data (gates.ends): the wipe lines and the fight lines'
-wipes, the engages and the ends, the members missing at a kill and its deaths, and the deaths that an event inside a
-pull tells of and those at its end. So do these rows' hit lines and their counts (PM, 2026-12-31): lines that show on
-their own what the row forbids fail it as the count would, whatever the count says, and lines that only say more than
-the count leave the run unread for that row. Mari's and Liu's are compared for a boss pulled once, as a line names no
-pull; the waters' always. Set B's dry hits are named beside C6, which judges set A alone.
+2026-12-24): one hit line of the row's own spells, in either set or in a stimulus of the same build (PM, 2026-12-31),
+for Hydrolance, Wash Away and Jade Fire (G7) and Corrupted Waters (C6), and for C6 another on dry floor in Mari's room.
+C5 reads a Liu kill only with her beaten line in its pull. Lines that say the same have to agree, or G5 has no data
+(gates.ends): the wipe lines and the fight lines' wipes, the engages and the ends, the members missing at a kill and its
+deaths, and the deaths that an event inside a pull tells of and those at its end. So do these rows' hit lines and their
+counts (PM, 2026-12-31): lines that show on their own what the row forbids fail it as the count would, whatever the
+count says, and lines that only say more than the count leave the run unread for that row. Mari's and Liu's are compared
+for a boss pulled once, as a line names no pull; the waters' always. Set B's dry hits are named beside C6, which judges
+set A alone.
 
 Every unread or excluded run is named by number. No data is never a pass (R1); a known fail beats no data: a count the
 unread runs could not rescue, a read run failing an every-run or every-kill bar, or one part of a bar failing while
@@ -144,6 +146,7 @@ no pull: a report, not a bar. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 import statistics
 from collections import Counter
@@ -395,10 +398,10 @@ def _figments(stimuli: dict, name: str, ok, label: str, needs=None) -> Gate:
 
 
 def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None = None) -> list[Gate]:
-    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines alone; `ended` only names, in a
-    verdict without a line, how that stimulus ended."""
+    """The stimulus runner's verdicts, in STIM_GATES' order, from the stimuli's lines and their instances' alone;
+    `ended` only names, in a verdict without a line, how that stimulus ended."""
     stimuli = {**stimuli, ENDED: ended or {}}
-    return [
+    return g.ended([
         _s7(stimuli), _bounds_end(stimuli), _g8(stimuli), _g9(stimuli), _g11(stimuli),
         _restart(stimuli, "C1-S2", lambda r: r["twin_open"] == 1 and r["exits_open"] == 1,
                  "every door open after the restart"),
@@ -406,7 +409,7 @@ def stimulus_gates(stimuli: dict[str, list[str]], ended: dict[str, str] | None =
         _figments(stimuli, "C4-S5", lambda r: r["figments_made"] == r["living"], "one figment per living member"),
         _figments(stimuli, "C8-S5", lambda r: r["touch_holders_max"] == 1, "one Touch holder at a time",
                   needs=lambda r: r["touch_applications"] >= 1),
-        _scroll_back(stimuli)]
+        _scroll_back(stimuli)], stimuli, INSTANCE)
 
 
 # The sets' judge: G1-G12 and C1-C8 over set A (ten runs at 86) and set B (five at 85).
@@ -462,8 +465,9 @@ CORRUPTED_WATERS = 115167
 NOTHINGNESS = 106228  # on the mechanics line (nothingness_hits) and in S5's own line, so no hit line may name it
 HIT_OF = {"hydrolance": "mari", "wash_away": "mari", "jade_fire": "liu", "wither_will": "sha", "sha_melee": "sha"}
 HIT_SPELLS = {s: HIT_OF[name] for name, ids in HIT_GROUPS for s in ids} | {CORRUPTED_WATERS: "mari"}
+COUNTED_HITS = tuple(sorted(set(HIT_SPELLS) - {0} | {NOTHINGNESS}))  # 0 is the Sha's melee
 # Gate rule H as A29 registered it before any set (PM, 2026-12-24): these rows pass with nobody hit, so a pass needs one
-# hit line of the row's own spells in either set. The observer writes it for a hit that it counted.
+# hit line of the row's own spells in either set or a stimulus. The observer writes it for a hit that it counted.
 HIT_ROWS = {label: dict(HIT_GROUPS)[name] for label, name in (
     ("Hydrolance", "hydrolance"), ("Wash Away", "wash_away"), ("Jade Fire", "jade_fire"))} | {
     "Corrupted Waters": (CORRUPTED_WATERS,)}
@@ -497,11 +501,45 @@ FIGHT = {"boss": "boss", "pull": "count1", "result": ("kill", "wipe"), "ms": "co
 OPEN_TAG = "dojo_tjs_open"
 OPEN = {"instance": "count", "forced": VARIANTS}
 END_TAG = "dojo_tjs_end"
-END = {"instance": "count", "pull": "count1", "boss": "boss", "result": ("kill", "wipe", "reset", "lost", "unknown"),
-       "ms": "count", "boss_pct": "rate|na", "alive": "count|na", "home_yd": "rate|na",
+END = {**g.PULL_END, "home_yd": "rate|na",
        "evade": ("none", "no_hostiles", "boundary", "sequence", "no_path", "other")}
 HIT = {"spell": "count", "victim": "count1", "role": ("tank", "healer", "dps"), "src": "count", "ms": "count",
        "floor_band": ("wading", "lower", "dry", "unknown"), "pct": "rate"}
+
+
+def _whole_hits(lines) -> list[dict]:
+    """Every whole hit line among these, of a spell that the contract names."""
+    hits = []
+    for line in lines:
+        if g.whole_line(line, "dojo_tjs_hit"):
+            with contextlib.suppress(Malformed):
+                hits += [h for h in _rows([line], "dojo_tjs_hit", HIT) if h["spell"] in HIT_SPELLS]
+    return hits
+
+
+def _dry(hits: list[dict]) -> bool:
+    return any(HIT_SPELLS[h["spell"]] == "mari" and h["floor_band"] == "dry" for h in hits)
+
+
+def shows(line: str) -> dict[str, float]:
+    """The HIT_ROWS that a whole hit line shows (gate rule H, A29), and C6's dry floor in Mari's room."""
+    hits = _whole_hits([line])
+    return {row: 1 for row, spells in HIT_ROWS.items() if any(h["spell"] in spells for h in hits)} | (
+        {"dry floor in Mari's room": 1} if _dry(hits) else {})
+
+
+# S1 pulls Liu twice; the Sha's quick kill, S5 and S7's part b kill her on the way to him; each case of the Scroll's
+# return pulls the Lorewalker twice; S2's prep kills Mari and him, and its restart fights nobody.
+INSTANCE = g.Instance(
+    tags=(OPEN_TAG, "dojo_tjs_mech"), shows=shows, end=END_TAG, fields=END, bosses=BOSSES,
+    engaged={"wipe": (("liu", "liu"),), "quickkill": (("mari",), ("lorewalker",), ("liu",), ("liu", "sha")),
+            "lorewalker-wipe": (("lorewalker", "lorewalker"),) * len(CASES), "s7": (("lorewalker",), ("liu", "sha")),
+            "restart-prep": (("mari", "lorewalker"),), "restart": ((),), "figments": (("liu", "sha"),),
+            "entrance": ((),)},
+    reads={"G7-S7": ("s7",), "G7-S5": ("figments",), "G8": ("wipe", "restart-prep", "restart", "lorewalker-wipe"),
+           "G9": ("quickkill",), "G11": ("entrance",), "C1-S2": ("restart-prep", "restart"),
+           "C2-S2": ("restart-prep", "restart"), "C4-S5": ("figments",), "C8-S5": ("figments",),
+           "C1-S4": ("lorewalker-wipe",)})
 XP = {"member": "count1", "level": "count", "gained": "count", "needed": "count1", "lib_elites_killed": "count",
       "variant": ("suns", "trial"), "gained5": "count", "dead_kills": "count", "paying_kills": "count"}
 MECH_FIELDS = (
@@ -1128,12 +1166,13 @@ def _counting(part, kills: list[_Parsed], *counts: str):
 
 
 def _shown(part, hits: list[dict], *rows: str):
-    """A part that passes with nobody hit needs a hit line of each of these HIT_ROWS (A29). A fail stays a fail."""
+    """A part that passes with nobody hit needs a hit line of each of these HIT_ROWS (A29), in a set's run or a
+    stimulus's instance. A fail stays a fail."""
     ok, detail = part
     never = [row for row in rows if not any(h["spell"] in HIT_ROWS[row] for h in hits)]
     if ok is not True or not never:
         return part
-    return None, detail + "".join(f"; no {row} hit line in either set" for row in never)
+    return None, detail + "".join(f"; no {row} hit line in either set or a stimulus" for row in never)
 
 
 def _mechanics(stim: dict[str, Gate], hits: list[dict]):
@@ -1486,7 +1525,7 @@ def _waters(hits: list[dict], other: list[_Parsed]):
     that ended before Mari never met her waters and is left out (rule E). A pass needs two proofs (A29): a hit of the
     waters shows that they are recorded, and one of any spell in Mari's room on dry floor that the floor reading knows
     it. The dry hits of `other`, set B, are named and judge nothing."""
-    dry = any(HIT_SPELLS[h["spell"]] == "mari" and h["floor_band"] == "dry" for h in hits)
+    dry = _dry(hits)
 
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
         gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
@@ -1501,7 +1540,7 @@ def _waters(hits: list[dict], other: list[_Parsed]):
             lambda p: _m(p, "waters_ticks") >= 1, lambda p: _most(p, "waters_hits_dry") == 0,
             "no Corrupted Waters hit on dry floor"), hits, "Corrupted Waters")
         if not dry and verdict is not False:
-            verdict, detail = None, f"{detail}; no hit line on dry floor in Mari's room in either set"
+            verdict, detail = None, f"{detail}; no hit line on dry floor in Mari's room in either set or a stimulus"
         lost, note = _broken(unread, waters_hits_dry=0)
         verdict, detail = False if lost else verdict, detail + note
         for p in other:
@@ -1553,14 +1592,15 @@ def _touch(stim: dict[str, Gate]):
 
 
 def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
-          ids: LoadIds, counts: dict[str, int] | None = None) -> list[Gate]:
+          ids: LoadIds, counts: dict[str, int] | None = None, named=()) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 86, five runs forcing the suns and five the trial) judges everything but G3;
     set B (level 85) judges G3 only. The stimulus gates are G8, G9 and G11, and clauses of G7, C1, C2, C4 and C8.
-    `counts` are the installed rows' sizes the dry runs printed (G1)."""
+    `counts` are the installed rows' sizes the dry runs printed (G1). `named`: whole lines of the stimuli's instances,
+    whose hits only show that hits are recorded (A29)."""
     a = [_Parsed.of(r, i, True) for i, r in enumerate(set_86, 1)]
     b = [_Parsed.of(r, i) for i, r in enumerate(set_85, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
-    hits = [h for p in a + b if "hit" not in p.bad for h in p.hits]
+    hits = [h for p in a + b if "hit" not in p.bad for h in p.hits] + _whole_hits(named)
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),

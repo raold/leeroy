@@ -249,14 +249,20 @@ class Judge:
         return out
 
     def _stimuli(self, stimuli, last) -> dict[str, list[str]]:
+        """Each stimulus's own lines emptied. Its instance's stay, as a clear's do: they only say that its pulls were
+        seen."""
         out = dict(stimuli)
-        for name, lines in stimuli.items():
+        own = getattr(self.module, "INSTANCE", None)
+        for name, said in stimuli.items():
+            its = [line for line in said if own and kind(line)[0] in (own.tags[0], own.end)]
+            lines = [line for line in said if line not in its]
+
             def unread(edits):
                 rows, why = self.module._stim({**stimuli, name: applied(lines, edits)}, name)
                 return [why] if rows is None else []
             if lines and not unread([]):
                 edits = empty(lines, unread)
-                out[name] = applied(lines, last(lines, unread, edits) if last else edits)
+                out[name] = applied(lines, last(lines, unread, edits) if last else edits) + its
         return out
 
 

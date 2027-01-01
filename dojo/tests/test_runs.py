@@ -3,7 +3,7 @@ open at `dojo_brc_pool` and Throne of the Tides' at `dojo_tott_open`, and both c
 
 import unittest
 
-from leeroy_dojo.realm import brc, brc_runs, gates, runs, stonecore, tjs, tott
+from leeroy_dojo.realm import brc, brc_runs, gates, runs, sets, stonecore, tjs, tott
 
 BRC = ("dojo_brc_pool", "dojo_brc_mech")
 TOTT = ("dojo_tott_open", "dojo_tott_mech")
@@ -130,6 +130,33 @@ KILLED = "instance {}: the harness killed a member"
 
 def killat(instance, state="strike"):
     return f"dojo_killat instance={instance} map=643 player=12 state={state} x=150.40 y=933.70 z=-489.10"
+
+
+class PauseLimitTest(unittest.TestCase):
+    """`realm patrolrez` runs under a longer pause limit than dungeon-clear's 60 s; no judged run may."""
+
+    def paired(self, limit, **kw):
+        records = [record(7) | dict(watchdog=dict(stallS=120, pauseGraceS=limit)), record(8, "r8")]
+        return runs.pair(runs.spans(tott_span(7) + tott_span(8), TOTT), records, **kw)
+
+    def test_a_run_under_another_pause_limit_has_nothing_to_judge(self):
+        for limit in (300, 59, 0, None, True, "60", 60.5):
+            with self.subTest(limit=limit):
+                run, other = self.paired(limit)
+                self.assertEqual((run.record, run.lines, run.no_lines, run.crashed, run.manual),
+                                 (None, [], f"instance 7: a pause limit of {limit} s, not 60", False, False))
+                self.assertEqual((other.record, other.lines), (record(8, "r8"), tott_span(8)))
+                for table in sets.TABLES.values():
+                    self.assertIsNone(table.cleared(run))
+
+    def test_the_registered_limit_and_an_older_build_s_record_read_as_before(self):
+        self.assertEqual(self.paired(60)[0].lines, tott_span(7))
+        for watchdog in ({}, {"watchdog": {}}, {"watchdog": None}):
+            [run] = runs.pair(runs.spans(tott_span(7), TOTT), [record(7) | watchdog])
+            self.assertEqual((run.record, run.lines), (record(7) | watchdog, tott_span(7)))
+
+    def test_a_scenario_reads_its_own_runs_as_they_are(self):
+        self.assertEqual(self.paired(300, killat_expected=True)[0].lines, tott_span(7))
 
 
 class HarnessKillTest(unittest.TestCase):

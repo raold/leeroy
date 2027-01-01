@@ -10,7 +10,7 @@ leaves the fixture saved in another with the four sentries dead. The third: S4's
 S6's elevator, last because its party and the fixture's PlayerbotMgr carry the most new cleanup: a failure there costs
 no other stimulus. A normal dungeon keeps one saved instance a character, so each prep has its own boot. G8, G9, G11
 and C3's S4 half are judged from their lines (tott.stimulus_gates); G10 is S5's clear at level 81 in the sets, whose xp
-lines tott.xp_lines takes from the runs.
+lines tott.xp_lines takes from the runs. Each of the others asks for the end lines of its stimuli's pulls too.
 
 S6 takes the elevator's up trigger as a client does. The fixture's session has no socket, so WorldSession::Update never
 reads its queue, and the native stimulus makes that loop's two in-world calls itself: CanPacketReceive, then the
@@ -57,7 +57,7 @@ BOSS_RESET = CorePin(path="src/server/game/AI/ScriptedAI/ScriptedCreature.cpp",
 DUNGEON = Dungeon(key="tott", label="ToT",
                   sessions=(FIRST_BOOT, (("restart", PREPARED), ("sentries-prep", None)),
                             (("sentries", PREPARED), ("elevator", None))),
-                  session_names=SESSIONS, gates=GATES, judge=tott.stimulus_gates,
+                  session_names=SESSIONS, gates=GATES, judge=tott.stimulus_gates, instance=tott.INSTANCE,
                   scope="S1-S4 and S6: G8, G9, G11 and C3's S4 half; G10 comes from S5's clear at level 81 in the "
                         "sets (tott.xp_lines)",
                   overlay=OVERLAY, deadline_s=STIMULUS_DEADLINE_S, core_pins=(RECEIVE_LOOP, BOSS_RESET),

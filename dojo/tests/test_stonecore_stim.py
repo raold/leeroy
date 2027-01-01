@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
+import instance_lines
 from leeroy_dojo.realm import brc_stim, fggame, found_run, sets, stim, stonecore, stonecore_stim, tjs_stim, tott_stim
 import test_brc_stim  # its harness by module: a TestCase imported by name would run here again
 import test_tjs_stim  # the same
@@ -269,8 +270,9 @@ class GuardedRunTest(unittest.TestCase):
     Driven through Blackrock Caverns' runner fakes with the guards turned on."""
 
     _brc = test_brc_stim.RunTest
-    setUp, prepare, presence, keep_logs, stop, ra, starts, rows = (
-        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.stop, _brc.ra, _brc.starts, _brc.rows)
+    setUp, prepare, presence, keep_logs, server_log, stop, ra, starts, rows = (
+        _brc.setUp, _brc.prepare, _brc.presence, _brc.keep_logs, _brc.server_log, _brc.stop, _brc.ra, _brc.starts,
+        _brc.rows)
     start = guarded_start
     GUARDED = replace(brc_stim.DUNGEON, presence_gap_s=300, live_guards=True)
 
@@ -468,13 +470,17 @@ class ScNative:
         self.fail = dict(fail)
         self.wrote = wrote
         self.sent = []
+        self.entered = []  # (name, argument, instance) of each stimulus since the last boot's logs were kept
         self.trial = None
 
     def command(self, text):
         self.sent.append(text)
         words = text.split()
         if text.startswith("dojo sc start "):
-            self.trial = dict(key=" ".join(words[3:4] + words[5:]), name=words[3], token=words[4], polls=0)
+            key, arg = " ".join(words[3:4] + words[5:]), words[5] if words[5:] else None
+            instance = PREPS.get(key) or (int(arg) if words[3] == "restart" else len(self.entered) + 1)
+            self.trial = dict(key=key, name=words[3], token=words[4], polls=0, instance=instance)
+            self.entered.append((words[3], arg, instance))
             return "dojo sc: started"
         if text == "dojo sc status":
             t = self.trial
@@ -484,9 +490,8 @@ class ScNative:
             if t["polls"] == 1:
                 return "dojo-sc " + json.dumps(out)
             key = t["key"]
-            facts = {"instance": PREPS[key]} if key in PREPS else {"instance": 70}
             return "dojo-sc " + json.dumps(out | dict(
-                state="done", failure=self.fail.get(key, ""), cleanup=True, facts=facts,
+                state="done", failure=self.fail.get(key, ""), cleanup=True, facts={"instance": t["instance"]},
                 lines=[] if key in self.fail and key not in self.wrote else self.lines[key]))
         return ""
 
@@ -499,6 +504,7 @@ class StonecoreRunTest(unittest.TestCase):
     _tjs = test_tjs_stim.RunTest
     stop, presence, keep_logs, ra, prepare = (_tjs.stop, _tjs.presence, _tjs.keep_logs, _tjs.ra, _tjs.prepare)
     start = guarded_start
+    inside = {}  # by instance, lines that its observer wrote between its first and its last
     ORDER = ([["quickkill", b] for b in stonecore.BOSSES]
              + [["wipe", "corborus"], ["wipe", "slabhide"], ["azil-wipe"], ["softlock"], ["azil-evade"],
                 ["restart-prep", "corborus"],
@@ -512,6 +518,9 @@ class StonecoreRunTest(unittest.TestCase):
         for p in (patch.object(stim.fggame, "now", return_value=None),
                   patch.object(stim.fggame, "script_path", return_value=Path("fg_game.py"))):
             p.start()  # stopped by the TJS setUp's patch.stopall
+
+    def server_log(self, entered):
+        return [line for _, _, i in entered for line in instance_lines.whole("sc", i, inside=self.inside.get(i, ()))]
 
     def report(self):
         report = stonecore_stim.run(self.layout, log=lambda _: None)
