@@ -353,6 +353,8 @@ class FullRunTest(SimpleCase):
         self.approvals = [f"crash {name} {sha(path)} the power went out here" for name, path in zip(
             (logs[0].name, f"{SETS}/s1/Server.log"), logs)]
         self.assertIn(f"  lost {SETS} A 19 tp-19-3: its world crashed", self.goes_on())
+        self.verdict()
+        self.assertIn(f"THE NORMAL TESTS FAILED, {SETS}: 1 of 3 full runs lost. ", self.goes_on())
 
     def test_one_without_a_record_whose_world_ended_in_order_is_a_lost_one(self):
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run(crashed=True)))

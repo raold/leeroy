@@ -1,11 +1,12 @@
 """The simpler rule for Blackrock Caverns, by one signed word of the PM's: the build's last stimuli passed, no world of
 the build crashed without a line that says why, and at least three full runs on its rows killed every boss before the
-restart test. The sets' verdict and the three readings aren't asked, and the yes says so.
+restart test. The sets' verdict and the three readings aren't asked, and the yes says so. Sets that failed are its first
+line, and each of their failed bars needs a line of its own (PM, 2027-01-01).
 
 Nobody has to name the full runs: every one that was played on the build is looked for, and a lost one needs a line of
-its own. Only those of rounds and sets count; one of a reading, or for a person to read, is named. A folder of a kind
-that isn't known here refuses, or the next new command would play full runs that nobody asks for. What counts as
-cleared is the judge's own code to say, as in the sets (`judge`).
+its own, also if the guard held it. Only those of rounds and sets count; one of a reading, or for a person to read, is
+named. A folder of a kind that isn't known here refuses, or the next new command would play full runs that nobody asks
+for. What counts as cleared is the judge's own code to say, as in the sets (`judge`).
 
 What this can't know: a run whose folder is gone, and one in the data folder of another realm."""
 from __future__ import annotations
@@ -28,11 +29,13 @@ KIND = re.compile(rf"{worlds.FOLDER.pattern}-(?:{DUNGEON}-(?:({'|'.join(COUNTED 
                   r"beside-.+)")
 # What dungeon-clear writes of a won run: of a plan's, and in its lab. There it is the scenario's goal, in the clash
 # Obsidius's death. `objective-killed` is a win of a scenario with an objective, and the clash has none (DcLabJob.cpp).
-WON, LAB_WON = "success", "goal"
+WON, LAB_WON, NEVER_BEGAN = "success", "goal", "setup_failed"
 STOPPED = "its runner stopped before it wrote down how it ended"
 REST = {"live-rest": beside.LIVE_REST, "judged-rest": beside.JUDGED_REST}  # the word behind `simple`
 WHY = "a release without the sets' verdict and without the three readings"
 LATER = "a later stimulus run, and the release has to name the last"
+ALL_THE_SAME = "why it may go live all the same"
+NO_DATA = "no data"  # what the judge says of a bar that nothing measured
 NOT_MEASURED = ("a person in the group at Corla", "mod-leeroy's rules in a boss fight", "a group at level 80")
 # Runs in the judge's own code: argv is its dojo/, the repository, the stimuli's folder and, as JSON, the names of the
 # folders beside it that full runs may have been played in, and of those on the build's rows.
@@ -218,10 +221,11 @@ def _open(state: dict) -> list[dict]:
 
 
 def _told(files: Files, folder: Path, state: dict, realm: Path) -> tuple[dict[str, dict], str]:
-    """What dungeon-clear itself wrote down of each run that its runner stopped under, by the plan: in its list in the
-    realm, or its lab's in the run's folder. That counts (PM, 2026-12-31). And a line of these that nobody can read:
-    it may be one of them, and an unknown end is a lost one."""
-    plans, found, torn = {entry["plan"] for entry in _open(state)}, {}, ""
+    """What dungeon-clear itself wrote down of each run that its runner stopped under, or took out for the guard
+    without a record, by the plan: in its list in the realm, or its lab's in the run's folder. That counts (PM,
+    2026-12-31). And a line of these that nobody can read: it may be one of them, and an unknown end is a lost one."""
+    held = [entry for entry in state.get("voids", []) if not entry.get("record")]
+    plans, found, torn = {entry["plan"] for entry in [*_open(state), *held]}, {}, ""
     for path, key in ((realm.parent / "dc_testruns.jsonl", "planId"),
                       (folder / "lab" / "labruns.jsonl", "batchId")) if plans else ():
         try:
@@ -235,6 +239,11 @@ def _told(files: Files, folder: Path, state: dict, realm: Path) -> tuple[dict[st
             except (ValueError, TypeError, AttributeError):
                 torn = torn or f"{path.name}: its line {n} can't be read"
     return found, torn
+
+
+def _plain(text: object) -> str:
+    """In one line, and in letters that any console prints."""
+    return " ".join(str(text or "").replace("\u2014", "-").split()).encode("ascii", "replace").decode()
 
 
 def _went(result: dict, record: dict) -> str:
@@ -270,18 +279,21 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
                     + ", which is Obsidius's death and no word of the other four" * won)
         elif own and result:
             text = _went(result, own)
+        elif own and entry not in stopped:  # the judge's code reads none that the runner took out for the guard
+            text = _went(dict(done=own.get("bossesKilled"), killed=own.get("bossesKilled"), seconds=own.get(
+                "durationS"), deaths=len(own.get("deaths") or [])), own)
         elif record:
-            text = (f"{STOPPED}, and dungeon-clear's own list says: {word}"
+            text = (f"{STOPPED}, and " * (entry in stopped) + f"dungeon-clear's own list says: {word}"
                     + "; nobody checked what its group wore and how it rested" * won)
         else:
             text = f"{STOPPED}, and {its.torn}" if entry in stopped and its.torn else "it left no record"
-        if why := " ".join(str(record.get("failReason") or "").replace("\u2014", "-").split()):
-            text += f"; {why.encode('ascii', 'replace').decode()}"  # any console prints that
+        if why := _plain(record.get("failReason")):
+            text += f"; {why}"
         if entry.get("manual"):
             text += ", stopped at the runner's own limit"
         full = Full("lost", names, text, name, level=record.get("level"), needs=("lost_run", name, plan))
         if plan in held or "void" in entry:
-            full = full._replace(what="held", needs=(),
+            full = full._replace(what="held", needs=full.needs if record and not won and word != NEVER_BEGAN else (),
                                  text=f"by the guard ({held.get(plan) or entry['void']}), {text}")
         elif entry in stopped and not record and not its.torn:
             full = full._replace(what="broken off", needs=(), text=STOPPED)
@@ -302,14 +314,14 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
         if entry in stopped or not parts[entry["set"]]:
             continue
         names, why = f"{name} {entry['set']} {entry['seed']} {entry.get('plan')}", str(entry.get("why"))
-        if "void" in entry:
-            found.append(Full("held", names, f"by the guard ({entry['void']}), {why}", name))
-        elif entry.get("result") == WON or "result" not in entry and (
+        if entry.get("result") == WON or "result" not in entry and (
                 "setupStage" in entry or not why.startswith("record: ")):  # only the record of a run says that
-            found.append(Full("no run", names, why, name))
+            full = Full("no run", names, why, name)
         else:
-            found.append(Full("lost", names, f"{why}; its result: {entry.get('result', 'not kept')}", name,
-                              needs=("lost_run", name, str(entry.get("plan")))))
+            full = Full("lost", names, f"{why}; its result: {entry.get('result', 'not kept')}", name,
+                        needs=("lost_run", name, str(entry.get("plan"))))
+        found.append(full._replace(what="held", text=f"by the guard ({entry['void']}), {full.text}")
+                     if "void" in entry else full)
     return found
 
 
@@ -361,6 +373,30 @@ def _verdict(files: Files, its: sets.Kept) -> str:
             if gate.get("verdict") not in sets.GOOD_GATES]
     return (f"sets {name} {files.sha(its.folder / 'report.json')}, whose verdict was NOT asked: "
             + (", ".join(lost) or ("no bar of it failed" if report.get("gates") else "it has no bar")))
+
+
+def _failed(its: sets.Kept, full: list[Full]) -> tuple[list[str], Needs]:
+    """What the sets' own report has against them: a line for the yes to begin with, and what each failed bar needs.
+    A bar without data didn't fail, so the yes only names it."""
+    name, report = its.folder.name, its.records.get("report.json")
+    if report is None:
+        return [], {}
+    bars = [(str(gate.get("name")), gate.get("verdict"), _plain(gate.get("detail")))
+            for gate in report.get("gates") or [] if gate.get("verdict") not in sets.GOOD_GATES]
+    failed = [bar for bar in bars if bar[1] != NO_DATA]
+    if report.get("ok") is True and not failed:
+        return [], {}
+    lost, held = sum(run.what == "lost" for run in full), sum(run.what == "held" and bool(run.needs) for run in full)
+    said = [what + ", ".join(names) for what, names in (
+        ("failed bars: ", [f"{bar} ({detail})" for bar, _, detail in failed]),
+        ("bars without data: ", [bar for bar, verdict, _ in bars if verdict == NO_DATA])) if names]
+    if lost or held:
+        said.append(f"{lost} of {sum(run.what in ('cleared', 'lost') for run in full)} full runs lost"
+                    + f", and {held} more that the guard held" * bool(held))
+    how = "; ".join(said) + ". Each failed bar and each lost run has its own signed line below."
+    return [f"THE NORMAL TESTS FAILED, {name}: {how if said else 'its report says no more than that.'}"], {
+        ("failed_bar", name, bar): Need(f"a bar of the sets that says {verdict}: {detail}", reason=ALL_THE_SAME)
+        for bar, verdict, detail in failed}
 
 
 def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon: str, signed: Path,
@@ -424,8 +460,14 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
         found.bad.append(f"full runs: {clears} cleared on this build and these rows before the restart test, and it "
                          f"takes {CLEARS}" + (f"; those of {' and '.join(going)}, which is still being played, aren't "
                                               "counted yet" if going else ""))
-    found.needs.update({full.needs: Need(f"a full run on this build and these rows that was lost: {full.text}",
-                                         reason="why it may go live all the same") for full in here if full.needs})
+    found.needs.update({full.needs: Need("a full run on this build and these rows that was lost"
+                                         f"{' and held ' if full.what == 'held' else ': '}{full.text}",
+                                         reason=ALL_THE_SAME) for full in here if full.needs})
+    elsewhere = {its.folder.name for its in played if its.elsewhere}
+    for its in (its for its in mine if f"-{DUNGEON}-sets-" in its.folder.name and its.folder.name not in elsewhere):
+        first, needs = _failed(its, runs.get(its.folder.name, []))
+        found.rests[:0] = first
+        found.needs.update(needs)
     found.needs["guard",] = worlds.watch([*watched, *(world for its in counted for world in its.own)])
     bars = ", ".join(str(gate["name"]) for gate in report.get("gates") or [])
     found.rests.extend([
