@@ -203,6 +203,16 @@ class ProveTest(ProofCase):
         self.before = self.files()
         self.assertFalse(self.prove("the way back leaves other map files: maps/left.map").exists())
 
+    def test_a_record_that_isn_t_as_before_is_no_proof(self):
+        """The next release reads it, and no dump shows it."""
+        script = self.installers / "package.py"
+        text = script.read_text(encoding="utf-8").replace(
+            'world["in"].remove(slug)\n', 'world["in"].remove(slug)\n            world["left"] = slug\n')
+        self.assertIn('world["left"]', text)
+        script.write_text(text, encoding="utf-8")
+        self.before = self.files()
+        self.assertFalse(self.prove("the way back leaves another record: patches/install/world.json$").exists())
+
     def test_a_dump_that_isn_t_whole_or_a_proof_that_is_there_refuses(self):
         self.put(self.dump / "acore_characters.sql", "INSERT")
         self.before = self.files()
@@ -334,13 +344,17 @@ class MysqlTest(unittest.TestCase):
         self.assertRegex(begins, "(?m)^DROP USER 'root'@'localhost';$")
 
     def test_a_server_that_isn_t_the_copy_gets_no_word_that_writes(self):
-        for where in ("3306\tC:\\ProgramData\\MySQL\\Data\\\n", f"3306\t{self.folder / 'data'}{os.sep}\n", ""):
-            with self.subTest(where=where):
+        for port, folder in (("3306", "C:\\ProgramData\\MySQL\\Data"), ("3306", None), (None, "C:\\Data"), (None, "")):
+            with self.subTest(port=port, folder=folder):
                 self.setUp()
-                self.where = where or "nothing"
+                its = self.folder / "data" if folder is None else folder  # None: the copy's own
+                self.where = f"{port or self.server.port}\t{its}{os.sep if its else ''}\n"
                 with self.assertRaisesRegex(self.refused, "isn't the copy"):
                     self.start()
                 self.assertFalse([argv for argv in self.ran[2:] if "@@port" not in argv[-1]])
+                with self.assertRaisesRegex(self.refused, "isn't the copy"):
+                    self.server.load("acore_world", self.folder / "begin.sql")
+                self.where = "nothing"
                 with self.assertRaisesRegex(self.refused, "isn't the copy"):
                     self.server.load("acore_world", self.folder / "begin.sql")
 

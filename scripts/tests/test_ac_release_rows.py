@@ -170,6 +170,13 @@ class GoTest(RowsCase):
         self.assertEqual(len(self.asked), 2)  # once more right before the stop
         self.assertEqual({path.name for path in (self.out / "rows").iterdir()}, set(self.yes.sql))
 
+    def test_the_look_compares_the_map_files_that_are_on_live_now(self):
+        self.run_()
+        played = self.looked[-1][1]
+        self.assertEqual(played.maps(), [])
+        (self.data / "maps/7250101.map").unlink()
+        self.assertEqual(played.maps(), ["maps/7250101.map: only the played map has it"])
+
     def test_check_changes_nothing(self):
         self.assertIn("the gate is open now", self.run_("check"))
         self.untouched(restarted=False)
@@ -311,7 +318,7 @@ class BackTest(RowsCase):
         self.change(online=False)
         self.machine.script("ac-server.sh", "start")  # as that refusal says, and then somebody forgets to stop them
         self.run_("back")
-        self.assertEqual(self.done()[-4:], ["server stop", "server start", "server stop", "server start"])
+        self.assertEqual(self.done(), ["backup pre-sc", *["server stop", "server start"] * 3])
         self.untouched(restarted=True)
 
     def test_a_start_that_fails_takes_it_back_only_if_no_server_runs(self):
@@ -323,6 +330,15 @@ class BackTest(RowsCase):
         self.run_(refuses="(?s)start: ac-server.sh start ended with 1.*nothing was taken back by itself")
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
         self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_a_start_that_leaves_no_server_takes_it_back_by_itself(self):
+        def script(name, *args, **how):
+            if (name, args) == ("ac-server.sh", ("start",)) and self.release.notes.steps().get("start") == "begun":
+                return 1, "no database"
+            return type(self.machine).script(self.machine, name, *args, **how)
+        self.machine.script = script
+        self.run_(refuses="(?s)start: ac-server.sh start ended with 1.*everything before it was taken back")
         self.untouched(restarted=True)
 
     def test_an_old_map_file_that_is_another_one_after_the_way_back_keeps_the_servers_down(self):
