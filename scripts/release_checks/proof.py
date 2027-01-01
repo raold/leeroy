@@ -22,7 +22,7 @@ from typing import Callable
 
 from . import tables
 from .approvals import again, Refused
-from .machine import BINARIES
+from .machine import BINARIES, DUMPS
 from .parts import Parts
 
 PROOF = "proof.json"
@@ -105,11 +105,8 @@ class Mysql:
             self._does("mysql.exe", "--default-character-set=utf8mb4", database, stdin=file)
 
     def dump(self, database: str, path: Path) -> None:
-        """With ac-backup.sh's own words, so that the same rows are the same text."""
         with path.open("wb") as file:
-            self._does("mysqldump.exe", "--single-transaction", "--routines", "--triggers", "--events",
-                       "--default-character-set=utf8mb4", database, stdout=file, stderr=subprocess.PIPE,
-                       capture_output=False)
+            self._does("mysqldump.exe", *DUMPS, database, stdout=file, stderr=subprocess.PIPE, capture_output=False)
 
     def stop(self) -> None:
         """Only the process that was started here. Whatever goes wrong with it, the proof's own word stands."""

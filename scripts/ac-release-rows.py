@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""The release of a dungeon whose build live runs already: rows, map files, settings, and no compiler.
+
+`prove` comes first, by itself: it puts everything into a copy of live's world and takes it out again, and no other
+command works without what it writes. `check` does what changes nothing and tells how the gate is. `go` does the whole
+release and takes itself back if a step fails before the new server runs, or if that server dies. `back` takes a
+release back from the notes in its folder, the newest release first, and `after` looks at the running server once more.
+
+The steps are those of ac-release-judged.py without its build, so the owner's edits, the checkout and worldserver.exe
+stay as they are. It is started from a checkout of main, never from the live one. The client's patches are in place
+before the proof: it copies none, and its way back leaves them."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+
+sys.dont_write_bytecode = True
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+from release_checks import boot, gate, machine as machines, maps, proof, running, tables  # noqa: E402
+from release_checks.approvals import Refused  # noqa: E402
+from release_checks.parts import Parts  # noqa: E402
+from release_checks.steps import Dead, FAILURES, Notes, Step, back, go  # noqa: E402
+
+if "ac_release_judged" not in sys.modules:
+    spec = importlib.util.spec_from_file_location("ac_release_judged", SCRIPTS / "ac-release-judged.py")
+    sys.modules["ac_release_judged"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules["ac_release_judged"])
+judged = sys.modules["ac_release_judged"]
+config, native = judged.config, judged.native
+
+BUSY = (*gate.COMPILERS, "msbuild.exe", "link.exe", "worldserver.exe", "wow.exe")
+WORLD = f"{proof.WORLD}.sql"
+
+
+class Release(judged.Release):
+    """The steps of a release without a build."""
+    def __init__(self, machine, out: Path, args: argparse.Namespace, wait=time.sleep):
+        super().__init__(machine, out, args, wait)
+        self.installers, self.live = subprocess.run, machine.binaries / "Data"
+        self.staged = [Path(part["data"]) for part in machine.rows["parts"] if part["data"]]
+
+    def _rows(self) -> Parts:
+        sql = self.notes.kept("judged")["sql"] if self.notes.holds("judged") else None
+        return Parts(self.machine.rows["parts"], sql, self.out / "rows", self.installers)
+
+    def command(self, name: str, out: Path) -> str:
+        return judged._line(sys.executable, SCRIPTS / "ac-release-rows.py", name, *["--go"] * (name in ("go", "back")),
+                            "--settings", Path(self.args.settings).absolute(), "--out", Path(out).absolute())
+
+    # before anything changes
+
+    def _held(self) -> None:
+        try:
+            super()._held()
+        except Refused as error:
+            raise Refused([error.reasons[0], "that is a release with a build, and its own script takes it back or "
+                           "brings only them home"]) from error
+
+    def _asked(self) -> dict:
+        args = self.args
+        self.client_fits()
+        self._rows().write()  # what the report's rows are compared with
+        yes = native.check_report(self.root, args.run, args.sha, Path(args.run).resolve().parent, args.approvals,
+                                  args.build, args.dungeon, sql_out=self.out / "rows", live=Path(args.live).resolve())
+        bad = proof.against(self.machine, Path(args.proof), yes.sql)
+        if yes.judged_rest:
+            bad += config.other_rest(self.root, args.build)
+        if bad:
+            raise Refused(bad)
+        print("\n".join([*yes.rests, f"the way back is proven: {args.proof}",
+                         *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
+        with Path(self.machine.worldserver).open("rb") as file:
+            exe = hashlib.file_digest(file, "sha256").hexdigest()
+        return dict(
+            build=args.build, judge=yes.judge, sql=yes.sql, exe=exe, live=str(Path(args.live).resolve()),
+            proof=str(Path(args.proof).resolve()), data=str(Path(args.run).resolve().parent.parent),
+            bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon)
+
+    def _proven(self) -> Path:
+        return Path(self.notes.kept("judged")["proof"])
+
+    def _maps(self, went_in: bool) -> list[str]:
+        return maps.against(Path(self.machine.rows["played"]), self.live, self.staged, self.map_id, went_in)
+
+    def rehearse(self) -> None:
+        if (free := shutil.disk_usage(self.root).free / 2 ** 30) < judged.FREE_GB:
+            raise Refused([f"{free:.0f} GB are free, not {judged.FREE_GB}"])
+        config.plan_open(self.root, self.out, self.args.settings)
+        self._rows().check(proof.read(self._proven())["known"])
+        if bad := self._maps(went_in=False):
+            raise Refused(bad)
+        self.notes.keep("maps before", found := maps.there(self.live, self.staged, self.map_id))
+        print(f"the map files are the played ones; live has {len(found)} of them already")
+
+    # the release
+
+    def dump(self) -> None:
+        super().dump()
+        if bad := proof.same_world(self._proven(), Path(self.notes.kept("dumps")) / WORLD):
+            raise Refused(bad)
+        print("  every table that this release changes is as it was at the proof")
+
+    def dumps_back(self) -> None:
+        if not self.notes.holds("since"):
+            return super().dumps_back()
+        print(f"  {Path(self.notes.kept('dumps')).name} keeps its name, so no script deletes it: a server ran on this "
+              "release, and somebody may still want a database from before")
+
+    def start_old(self) -> None:
+        if not all(self.machine.servers().values()):
+            self._script("ac-server.sh", "start")
+        running.up(self.machine, self.wait, "the old server")
+        self._all_run()
+
+    def _all_run(self) -> None:
+        if down := [name for name, pid in self.machine.servers().items() if not pid]:
+            raise Refused([f"{', '.join(down)} didn't start"])
+
+    def rows(self) -> None:
+        self.notes.keep("way back", self.command("back", self.out))
+        self.notes.keep("rows at", self.machine.now())  # by this a later release is known
+        super().rows()
+
+    def rows_back(self) -> None:
+        """A difference in the world is told: whoever played, and the server itself, may have written there. One in
+        the map files of before isn't: the server would run on it."""
+        if any(self.machine.servers().values()):  # somebody started them between two ways back
+            self._stopped()
+        super().rows_back()
+        was, now = self.notes.kept("maps before"), maps.there(self.live, self.staged, self.map_id)
+        if bad := [name for name, sha in was.items() if now.get(name) != sha]:
+            raise Refused([f"{name} isn't there as it was before" for name in bad])
+        if more := sorted(now.keys() - was.keys()):
+            print(f"  map files that stay, and nothing uses them: {', '.join(more)}")
+        try:
+            self._tell_the_world()
+        except FAILURES as error:
+            print(f"  whether live's world is as in the dump can't be said ({type(error).__name__})")
+
+    def _tell_the_world(self) -> None:
+        self.machine.dump("WorldDatabaseInfo", now := self.out / "world-after.sql")
+        other = tables.differ(tables.read(Path(self.notes.kept("dumps")) / WORLD), tables.read(now))
+        now.unlink()  # as big as the one from before
+        mine = proof.read(self._proven())["touched"]
+        print("  live's world is not as in the dump from before: " + ", ".join(
+            f"{name} ({how}{', and this release changes that table' * (name in mine)})" for name, how in other.items())
+            if other else "  live's world is as in the dump from before")
+
+    def newest(self) -> None:
+        """Two releases write the same line of a config and the same ledger, so the newest goes out first."""
+        if not self.notes.holds("rows at"):
+            return
+        for path in sorted((self.machine.data / "snapshots").glob("*/phases.json")):
+            other = Notes(path)
+            if (path.parent.resolve() != self.out.resolve() and other.holds("rows at")
+                    and other.steps().get("rows") in ("begun", "done")
+                    and other.kept("rows at") > self.notes.kept("rows at")):
+                raise Refused([f"{path.parent.name} came later and stands",
+                               f"first take that release back: {other.kept('way back')}"])
+
+    def start(self) -> None:
+        self.notes.keep("since", self.machine.now())
+        code, _ = self._live("ac-server.sh", "start")
+        if code:
+            raise (Refused if self.machine.servers()["world"] else Dead)([f"ac-server.sh start ended with {code}"])
+
+    def watch(self) -> None:
+        super().watch()
+        self._all_run()
+
+    def look(self) -> None:
+        kept, logs = self.notes.kept("judged"), self.machine.binaries
+        found = running.look(self.machine, running.Played(
+            since=self.notes.kept("since"), exe=kept["exe"],
+            keys=json.loads((self.out / config.PLAN).read_text(encoding="utf-8"))["keys"],
+            rows_left=self._rows().left, maps=lambda: self._maps(went_in=True), key=kept["dungeon"],
+            map_id=self.map_id,
+            boot=lambda: boot.against(self.root, kept["judge"], Path(kept["data"]), kept["dungeon"], self.map_id,
+                                      logs / "Server.log", logs / "Errors.log", self.out / "errors-before.log"),
+            health=lambda: self.machine.script("ac-health.sh")), running.PLAYED)
+        if found := found + [f"client: {why}" for why in self.client()]:
+            raise Refused(found)
+
+    def what_stays(self) -> None:
+        """What went in before the release, and who was last seen on a map that is gone again."""
+        for what in (f"the client's patches {', '.join(sorted(patch['name'] for patch in self.machine.patches))}",
+                     *self.machine.rows["stays"]):
+            print(f"  stays: {what}")
+        try:
+            if maps.files([self.live], self.map_id):
+                return
+            inside = [guid for guid, in self.machine.sql(
+                "CharacterDatabaseInfo", f"SELECT guid FROM characters WHERE map = {self.map_id}")]
+        except running.UNREADABLE as error:
+            return print(f"  who was last saved on map {self.map_id} can't be read ({type(error).__name__})")
+        if inside:
+            print(f"  {len(inside)} characters were last saved on map {self.map_id} ({', '.join(inside)}), which is "
+                  "gone again. By reading the code, not tried: the server moves them to their inn at their login")
+
+    def steps(self) -> list[Step]:
+        nothing = judged.NOTHING
+        return [
+            Step("report", "look at the client's patches, read the full runs' report, the signed lines and the proof "
+                 "of the way back", nothing, self.judge),
+            Step("rehearsal", "plan the configs on copies, ask for the installers' dry runs, compare the map files "
+                 "with the played ones", nothing, self.rehearse),
+            Step("gate", "look twice, five minutes apart: the owner is out of the game and the machine is free",
+                 nothing, self.gate),
+            Step("dumps", f"dump the four game databases; ac-backup.sh leaves its newest {judged.KEEP} sets or more, "
+                 "and this one gets a name that it never deletes",
+                 "the dumps stay, and last of all they get their old name back, unless the new server was started",
+                 self.dump, self.dumps_back),
+            Step("old server", "note that live's servers and its mind run", "start them, if they are down",
+                 self.running_now, self.start_old),
+            Step("stop", "wait until nobody stands in a dungeon, read the report, the signed lines and the proof once "
+                 "more, look at the gate, stop the servers and the mind",
+                 "they start last, on everything that was there before", self.stop),
+            Step("configs", "write the planned configs", "the files from before", self.configs, self.configs_back),
+            Step("rows", "put the dungeon's parts in, one after the other, with its map files",
+                 "the installers' own ways back, the last part first; the client's patches stay as they are", self.rows,
+                 self.rows_back),
+            Step("start", "start the servers and the mind", "stop them", self.start, self._stopped, new_server=True),
+            Step("server", "watch the new server for 15 minutes", nothing, self.watch, new_server=True),
+            Step("look", "compare the running server with the played one",
+                 "nothing by itself: the PM says what follows, and `back` takes the release back", self.look,
+                 new_server=True)]
+
+
+def _run(command: str, release: Release) -> None:
+    steps = release.steps()
+    if command == "after":
+        return release.look()
+    if command == "back":
+        release.alone()
+        release.newest()
+        now = release.machine.servers()
+        if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
+            raise Refused([f"gate: {why}" for why in found])
+        back(steps, release.notes)
+        return release.what_stays()
+    if command == "check":
+        steps = [*steps[:2], steps[2]._replace(does="look once, and tell", do=release.tell_the_gate)]
+    go(steps, release.notes)
+    if command == "go":
+        print("Done.")
+
+
+def _prove(machine, args: argparse.Namespace) -> None:
+    """Its MySQL is a heavy job, so it runs only while nothing else needs the machine."""
+    folder = gate._path(machine.client) + "\\"
+    if busy := sorted({f"{name} runs" for name, path in gate._programs(machine)
+                       if name in BUSY or path.startswith(folder)}):
+        raise Refused(busy)
+    args.out.mkdir(parents=True, exist_ok=True)
+    proof.prove(machine, args.dump, args.out)
+
+
+ABOUT = dict(
+    settings=(Path, "this machine's settings file for the dungeon"),
+    out=(Path, "the release's own folder, right in the mind's snapshots; the proof has another one"),
+    run=(Path, "the folder of the report"), sha=(str, "its report's sha256"), approvals=(Path, "the PM's signed lines"),
+    build=(str, "the judged build's commit"), dungeon=(str, "its key, sc for the Stonecore"),
+    live=(Path, "the folder of the release that put this build onto live"),
+    proof=(Path, "the folder that `prove` wrote"), dump=(Path, "a set of ac-backup.sh from after that release"))
+COMMANDS = dict(
+    prove=("try everything and its way back on a copy of live's world", ("dump",)),
+    check=("read, rehearse, tell how the gate is; changes nothing on live",
+           ("run", "sha", "approvals", "build", "dungeon", "live", "proof")),
+    go=("the release", ("run", "sha", "approvals", "build", "dungeon", "live", "proof")),
+    back=("take a release back", ()), after=("look at the running server once more", ()))
+
+
+def main(argv: list[str], wait=time.sleep) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, (about, asks) in COMMANDS.items():
+        command = commands.add_parser(name, help=about)
+        for argument in ("settings", "out", *asks):
+            kind, what = ABOUT[argument]
+            command.add_argument(f"--{argument}", required=True, type=kind, help=what)
+        if name in ("prove", "go", "back"):
+            command.add_argument("--go", action="store_true", required=True, help="nothing starts without it")
+    args, bad = parser.parse_args(argv), []
+    try:
+        machine = machines.read(args.settings, parts=True)
+        if args.out.resolve().parent != (machine.data / "snapshots").resolve():
+            raise Refused([f"{args.out} isn't right in the mind's snapshots: it holds copies of configs, and the next "
+                           "release looks there for this one"])
+        if SCRIPTS.is_relative_to(machine.root.resolve() / "scripts"):
+            raise Refused(["it was started in the live checkout, which changes under it"])
+        with judged.Lock(machine):
+            if args.command == "prove":
+                _prove(machine, args)
+                return 0
+            release = Release(machine, args.out, args, wait)
+            try:
+                _run(args.command, release)
+            except (Exception, KeyboardInterrupt) as error:
+                if not isinstance(error, (*FAILURES, KeyboardInterrupt)):
+                    traceback.print_exc()  # nobody expected it, but the way back has to stand there all the same
+                bad = judged._reasons(error)
+            release.end(bad)
+    except (*FAILURES, KeyboardInterrupt) as error:
+        bad = judged._reasons(error)
+        print("\n".join(f"REFUSED: {reason}" for reason in bad))
+    return int(bool(bad))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # a script's odd character must not end a release
+    raise SystemExit(main(sys.argv[1:]))

@@ -23,21 +23,33 @@ def files(roots: list[Path], map_id: int) -> dict[str, Path]:
                           if own.fullmatch(name := f"{kind}/{path.name}")})
     models = {model.decode() for name, path in found.items() if name.startswith("vmaps/")
               for model in MODEL.findall(path.read_bytes())}
-    for name in (f"vmaps/{model}.vmo" for model in models):
-        if there := [root / name for root in roots if (root / name).is_file()]:
-            found[name] = there[0]
-    return found
+    return found | _first(roots, {f"vmaps/{model}.vmo" for model in models})
 
 
-def against(played: Path, live: Path, staged: list[Path], map_id: int) -> list[str]:
+def _first(roots: list[Path], names) -> dict[str, Path]:
+    found = {name: [root / name for root in roots if (root / name).is_file()] for name in names}
+    return {name: there[0] for name, there in found.items() if there}
+
+
+def _brought(staged: list[Path]) -> set[str]:
+    """All that an installer copies. One that the map doesn't name goes in as well."""
+    return {path.relative_to(root).as_posix() for root in staged for path in root.rglob("*")
+            if path.is_file() and path.suffix.lower() not in LOGS}
+
+
+def there(live: Path, staged: list[Path], map_id: int) -> dict[str, str]:
+    """A hash of each file of the map, and of each that the staged ones would replace, as live has it now."""
+    names = files([live], map_id).keys() | files([*staged, live], map_id).keys() | _brought(staged)
+    return {name: _sha(path) for name, path in _first([live], names).items()}
+
+
+def against(played: Path, live: Path, staged: list[Path], map_id: int, went_in: bool = False) -> list[str]:
     """What differs between the map that was played and the one that live has once the staged files are in."""
     if gone := [root for root in (played, live, *staged) if not root.is_dir()]:
         raise Refused([f"{root} isn't there" for root in gone])
-    was, will = files([played], map_id), files([*staged, live], map_id)
-    for root in staged:  # one that the map doesn't name goes in as well
-        will.update({path.relative_to(root).as_posix(): path for path in root.rglob("*")
-                     if path.is_file() and path.suffix.lower() not in LOGS})
-    was.update({name: played / name for name in will.keys() - was.keys() if (played / name).is_file()})
+    was, will = (files(roots, map_id) | _first(roots, _brought(staged))
+                 for roots in ([played], [live] if went_in else [*staged, live]))
+    was |= _first([played], will.keys() - was.keys())
     if not was and not will:
         raise Refused([f"no file of map {map_id} is anywhere"])
     bad = []

@@ -267,10 +267,20 @@ class BackTest(RowsCase):
         self.untouched(restarted=True)
 
     def test_a_server_that_dies_takes_it_back_by_itself(self):
-        self.machine.dead_after = self.machine.clock + 300
+        self.machine.dead_after, start_old = self.machine.clock + 300, self.release.start_old
+
+        def another():  # it is the new one that dies
+            self.machine.dead_after = None
+            start_old()
+        self.release.start_old = another
         self.run_(refuses="(?s)server: .*is gone after.*everything before it was taken back")
-        self.machine.dead_after = None
         self.untouched(restarted=True)
+
+    def test_a_finding_of_the_look_leaves_the_new_server_to_the_pm(self):
+        self.found = ["rows: something"]
+        self.run_(refuses="(?s)look: rows: something.*nothing was taken back by itself")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.assertTrue(all(self.machine.servers().values()))
 
     def test_back_takes_everything_out_and_says_what_stays(self):
         self.run_()
@@ -356,6 +366,42 @@ class LaterTest(RowsCase):
         self.run_()
         self.run_("back")
         self.untouched(restarted=True)
+
+
+class MainTest(RowsCase):
+    """As somebody types it."""
+    def main(self, command, *more, out=None):
+        args = [command, "--settings", str(self.settings), "--out", str(out or self.out), *more]
+        if command == "go":
+            args += ["--run", str(self.args.run), "--sha", "s", "--approvals", "a", "--build", self.build, "--dungeon",
+                     "sc", "--live", str(self.brc), "--proof", str(self.proof)]
+        self.patch(self.judged.machines, "read", lambda *_, **how: self.machine if how == dict(parts=True) else None)
+        self.patch(self.rows, "Release", lambda *_: self.release)
+        with contextlib.redirect_stdout(io.StringIO()) as out_:
+            code = self.rows.main(args, self.machine.wait)
+        return code, out_.getvalue()
+
+    def test_a_bad_end_says_what_runs_and_how_to_take_it_back(self):
+        self.found = ["rows: something"]
+        code, said = self.main("go", "--go")
+        self.assertEqual(code, 1)
+        self.assertRegex(said, r"(?s)REFUSED: look: rows: something.*  rows: done\n.*runs now: auth \(pid \d+\)")
+        self.assertRegex(said, "To take it back: .+ac-release-rows.py'? back --go --settings .+ --out .+release-sc'?\n")
+        self.found = []
+        self.assertEqual(self.main("after")[0], 0)
+        code, said = self.main("back", "--go")
+        self.assertEqual((code, "REFUSED" in said, "To take it back" in said), (0, False, False))
+        self.untouched(restarted=True)
+
+    def test_it_runs_neither_elsewhere_nor_from_the_live_checkout_nor_twice(self):
+        code, said = self.main("after", out=self.root.parent / "elsewhere")
+        self.assertEqual((code, "isn't right in the mind's snapshots" in said), (1, True))
+        with self.judged.Lock(self.machine):
+            code, said = self.main("after")
+        self.assertEqual((code, "another run of this script holds the release" in said), (1, True))
+        self.patch(self.rows, "SCRIPTS", self.root.resolve() / "scripts")
+        code, said = self.main("after")
+        self.assertEqual((code, "started in the live checkout" in said), (1, True))
 
 
 class ProveTest(RowsCase):
