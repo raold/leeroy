@@ -37,7 +37,7 @@ class PartsTest(unittest.TestCase):
 
     def ask(self, what: str) -> str:
         """What it refused with; what the installers were asked is in `asked`, and what it answered in `answer`."""
-        self.world["asked"], self.answer = [], None
+        self.world["history"], self.answer = [], None
         (file := self.folder / "world.json").write_text(json.dumps(self.world), encoding="utf-8")
         parts = self.made.Parts(self.named, self.played, self.folder / "sql", self.run_)
         args = dict(take_out=[lambda: self.asking], check=[self.known]).get(what, [])
@@ -51,7 +51,7 @@ class PartsTest(unittest.TestCase):
         return "\n".join(why)
 
     def went(self) -> list[str]:
-        return [asked for asked in self.world["asked"] if "--go" in asked]
+        return [asked for asked in self.world["history"] if "--go" in asked]
 
     def nothing_in(self):
         world = self.world
@@ -186,7 +186,7 @@ class TakeOutTest(PartsTest):
         """Without its own words the same command takes out all that live had before this release."""
         self.ask("put")
         self.ask("take_out")
-        self.assertFalse([asked for asked in self.world["asked"] if asked.startswith("--rollback")])
+        self.assertFalse([asked for asked in self.world["history"] if asked.startswith("--rollback")])
 
     def test_what_was_put_in_before_one_failed_comes_out(self):
         for name in ("scale", "exit", MAP, CREATURES):

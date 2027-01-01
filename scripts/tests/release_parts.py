@@ -20,7 +20,7 @@ def leave(code=0, why=""):
     sys.exit(code)
 args = sys.argv[1:]
 go, back = "--go" in args, "--rollback" in args
-world["asked"].append(" ".join(a for a in args if not a.endswith(".sql")))
+world["history"].append(" ".join(a for a in args if not a.endswith(".sql")))
 def write(name):
     if "--sql-out" in args:
         Path(args[args.index("--sql-out") + 1]).write_bytes(world["sql"][name].encode())
@@ -205,7 +205,7 @@ def install(folder, files=0) -> dict:
     """The three scripts in this folder, and the world that they begin with."""
     for name, text in dict(package=PACKAGE, scale=SCALE, exit=EXIT).items():
         (folder / f"{name}.py").write_text(text, encoding="utf-8")
-    world = dict(asked=[], sql=dict(SQL), pending=None, conflicts=0, problems={}, kept=[], online=False, fails="",
+    world = dict(history=[], sql=dict(SQL), pending=None, conflicts=0, problems={}, kept=[], online=False, fails="",
                  cut="", live=False, lazy=False, mute=False, files={MAP: files} if files else {}, copied={}, shared=[],
                  changed=0, stuck=False, halfway="", needs={CREATURES: [MAP]}, map=MAP, scale=None, exit=False,
                  drift="", **{"in": [], "scale note": None, "exit note": None, "cut as": "waiting"})
