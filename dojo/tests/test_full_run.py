@@ -77,14 +77,15 @@ class FullRunTest(Fixture):
         self.assertEqual(report["run"], dict(
             cleared=False, result="wipe", why="party wiped to trash: Rock Borer", seconds=1330,
             bosses=[dict(name="Corborus", at=754), dict(name="Slabhide", at=None)], steps=[3, 6],
-            deaths=[dict(at=711, who="priest heal", by=""), dict(at=1329, who="rogue dps", by="Rock Borer")],
+            deaths=[dict(at=711, who="priest heal", fighting=""),
+                    dict(at=1329, who="rogue dps", fighting="Rock Borer")],
             last="En route to Slabhide.", stall="", tank=dict(map=725, x=1150.3, y=880.5, z=285.0)))
         self.assertEqual(full_run.text(report).splitlines()[1:], [
             f"Test full run, seed 101, level 82, item level 245: NOT cleared, 1 of 2 bosses, 22:10 ({report['out']})",
             "     Corborus: 12:34", "     Slabhide: not beaten", "     steps: 3 of 6",
             "     ended: wipe, party wiped to trash: Rock Borer", "     last: En route to Slabhide.",
             "     tank: map 725, 1150.3 880.5 285.0", "     deaths: 2", "       11:51 priest heal",
-            "       22:09 rogue dps, by Rock Borer"])
+            "       22:09 rogue dps, while fighting Rock Borer"])
 
     def test_a_cleared_run_says_so(self):
         self.dc.rested["tp-1"] = dict(WON)
@@ -102,9 +103,20 @@ class FullRunTest(Fixture):
         self.assertEqual((report["run"]["why"], report["run"]["stall"]), ("no path to Slabhide", "stood 300 s"))
         self.assertIn("     ended: disabled, no path to Slabhide, stood 300 s", full_run.text(report).splitlines())
 
-    def test_a_boss_the_roster_does_not_name_is_listed_too(self):
-        self.dc.rested["tp-1"] = dict(LOST, bossTimeline=[*KILLS, dict(t=800, entry=5, name="Millhouse", via="mask")])
-        self.assertEqual(self.play()["run"]["bosses"][-1], dict(name="Millhouse", at=800))
+    def test_a_kill_the_roster_does_not_know_is_listed_too(self):
+        """dungeon-clear writes it with no entry, as it does an objective; only its `via` tells the two apart."""
+        unknown = dict(t=800, entry=0, name="encounter #4", via="mask")
+        self.dc.rested["tp-1"] = dict(LOST, bossTimeline=[*KILLS, unknown])
+        report = self.play()
+        self.assertEqual(report["run"]["bosses"], [dict(name="Corborus", at=754), dict(name="Slabhide", at=None),
+                                                   dict(name="encounter #4", at=800)])
+        self.assertIn("     encounter #4: 13:20", full_run.text(report).splitlines())
+
+    def test_a_tank_that_was_not_found_has_no_spot(self):
+        self.dc.rested["tp-1"] = dict(LOST, finalTankPos=dict(map=0, x=0.0, y=0.0, z=0.0))
+        report = self.play()
+        self.assertIsNone(report["run"]["tank"])
+        self.assertIn("     tank: not found", full_run.text(report).splitlines())
 
     def test_a_seed_of_a_registered_plan_is_refused_before_anything_starts(self):
         for seed in (1, 58, 100):
@@ -195,6 +207,20 @@ class FullRunTest(Fixture):
         self.assertIn("gearQuality", report["error"])
         self.assertEqual(report["run"]["seconds"], 1330)
         self.assertIn(f"     error: {report['error']}", full_run.text(report).splitlines())
+        self.assertIn("no result (error), the record says: NOT cleared, 1 of 2 bosses, 22:10", self.head(report))
+
+    def test_ctrl_c_right_after_the_record_is_no_result_since_nobody_checked_the_group(self):
+        self.dc.blue, tick = {101}, self.dc.tick
+
+        def cut():
+            tick()
+            if self.dc.plans["tp-1"]["done"]:
+                raise KeyboardInterrupt
+        self.dc.tick = cut
+        report = self.cut_off()
+        self.assertEqual((report["ok"], report["error"]), (False, "cut off by Ctrl+C"))
+        self.assertEqual(report["run"]["seconds"], 1330)
+        self.assertIn("no result (error), the record says: NOT cleared,", self.head(report))
 
     def test_a_run_the_guard_held_is_void(self):
         self.held_at_end(dict(void=[dict(reason="wow", at="x", tries=[dict(plan="tp-1", set="A", seed=101,
@@ -202,6 +228,13 @@ class FullRunTest(Fixture):
         report = self.play()
         self.assertEqual((report["ok"], report["void"], report["run"]["result"]), (False, "wow", "wipe"))
         self.assertIn("     void: held by the machine's guard (wow)", full_run.text(report).splitlines())
+        self.assertIn("no result (void), the record says: NOT cleared, 1 of 2 bosses, 22:10", self.head(report))
+
+    def test_a_held_run_that_cleared_is_no_cleared_run(self):
+        self.dc.rested["tp-1"] = dict(WON)
+        self.held_at_end(dict(void=[dict(reason="wow", at="x", tries=[dict(plan="tp-1", set="A", seed=101,
+                                                                          state="launched")])]))
+        self.assertIn("item level 245: no result (void), the record says: cleared,", self.head(self.play()))
 
     def test_a_guard_s_file_nobody_can_read_leaves_the_run_open(self):
         self.held_at_end(dict(void="?"))
@@ -211,7 +244,9 @@ class FullRunTest(Fixture):
 
     def test_a_record_that_is_there_but_not_whole_is_never_a_result(self):
         for name, broken in (("bossTimeline", None), ("deaths", "3"), ("durationS", None), ("finalTankPos", {}),
-                             ("comp", [dict(role="heal")]), ("bossTimeline", [dict(t=1)])):
+                             ("comp", [dict(role="heal")]), ("bossTimeline", [dict(t=1)]),
+                             ("bossTimeline", [dict(KILLS[1], t=None)]), ("bossTimeline", [dict(KILLS[1], t="754")]),
+                             ("deaths", [dict(LOST["deaths"][0], t=None)])):
             with self.subTest(name=name, broken=broken):
                 self.setUp()
                 self.dc.rested["tp-1"] = {**LOST, name: broken}
@@ -220,6 +255,20 @@ class FullRunTest(Fixture):
                 self.assertIn("its record can't be read", report["error"])
                 [entry] = self.state_of(report)["runs"]
                 self.assertEqual(entry["record"][name], broken)  # kept for a person
+
+    def test_records_nobody_can_open_leave_a_report_that_says_so(self):
+        find, stopped = sets.find_record, []
+
+        def locked(layout, plan):
+            if not self.running:
+                stopped.append(plan)
+                raise PermissionError("dc_testruns.jsonl is locked")
+            return find(layout, plan)
+        with patch.object(sets, "find_record", side_effect=locked):
+            report = self.play()
+        self.assertEqual((report["ok"], report["run"], bool(stopped)), (False, None, True))
+        self.assertIn("dc_testruns.jsonl is locked", report["error"])
+        self.assertFalse(any("pending" in run for run in self.state_of(report)["runs"]))
 
     def test_a_stop_that_fails_is_no_clean_run(self):
         def refuse(layout, log=print):
@@ -231,31 +280,36 @@ class FullRunTest(Fixture):
         self.patches["stop"].start()
         self.assertEqual((report["ok"], report["run"]["result"]), (False, "wipe"))
         self.assertIn("no answer", report["shutdown_error"])
+        self.assertIn("no result (shutdown error), the record says: NOT cleared,", self.head(report))
 
     def test_ctrl_c_stops_the_world_and_writes_the_report(self):
         def cut():
             raise KeyboardInterrupt
         self.dc.tick = cut
-        with self.assertRaises(KeyboardInterrupt):
-            full_run.run(self.layout, self.table, 101, log=lambda _: None)
-        self.assertFalse(self.running)
-        [folder] = (self.root / "data/runs").iterdir()
-        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        report = self.cut_off()
         self.assertEqual((report["ok"], report["run"], report["error"]),
-                         (False, None, "dungeon-clear wrote no record of the run"))
+                         (False, None, "cut off by Ctrl+C; dungeon-clear wrote no record of the run"))
         self.assertFalse(any("pending" in run for run in self.state_of(report)["runs"]))
 
     def test_ctrl_c_before_the_launch_says_so_too(self):
         def cut():
             raise KeyboardInterrupt
         self.dc.idle, self.dc.tick = {101: 1}, cut
-        with self.assertRaises(KeyboardInterrupt):
-            full_run.run(self.layout, self.table, 101, log=lambda _: None)
-        [folder] = (self.root / "data/runs").iterdir()
-        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual((report["ok"], report["error"]), (False, "cut off before a run launched"))
+        report = self.cut_off()
+        self.assertEqual((report["ok"], report["error"]), (False, "cut off by Ctrl+C; no run launched"))
         [fault] = self.state_of(report)["faults"]
         self.assertEqual((fault["plan"], fault["why"]), ("tp-1", report["error"]))
+
+    def head(self, report):
+        return full_run.text(report).splitlines()[1]
+
+    def cut_off(self):
+        """The report of a run that Ctrl+C ends."""
+        with self.assertRaises(KeyboardInterrupt):
+            full_run.run(self.layout, self.table, 101, log=lambda _: None)
+        self.assertFalse(self.running)
+        [folder] = (self.root / "data/runs").iterdir()
+        return json.loads((folder / "report.json").read_text(encoding="utf-8"))
 
     def held_at_end(self, doc):
         """The guard's file, written while the run is under way."""
