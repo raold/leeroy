@@ -452,6 +452,17 @@ class FullRunTest(SimpleCase):
         self.assertIn(f"  held {SETS} A 19 tp-19-9: by the guard (game)", self.goes_on())
 
 
+    def test_a_part_that_nobody_here_knows_may_be_one(self):
+        """Wherever the runner wrote it down: a new part of the rounds or of a reading."""
+        new = dict(set="new-part", seed=19, session="s1", plan="tp-19-9", why="cut off before its launch")
+        for where, entries in (("runs", None), ("voids", [dict(new, void="game", record=None, manual=False)]),
+                               ("faults", [new]), ("faults", [dict(new, cut=True)]), ("inflight", new)):
+            with self.subTest(where=where):
+                self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), change=lambda state: state.update(
+                    {where: entries or [*state["runs"][:-1], dict(state["runs"][-1], set="new-part")]}))
+                self.refused(f"judge, results of {SETS}: .*nobody knows whether new-part is a full run")
+
+
 class EvidenceTest(SimpleCase):
     def test_an_error_about_the_dungeon_in_a_boot_refuses(self):
         self.errors = (*records.ERRORS, "Creature entry 39665 has no script")

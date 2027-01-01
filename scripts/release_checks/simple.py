@@ -50,7 +50,6 @@ source = report["source"]
 # Each part that a folder with full runs may hold, and whether it is one.
 parts = {part.name: not part.boss for part in brc_rounds.BY_NAME.values()} | {spec.name: True for spec in table.specs}
 parts |= {name: name != "corla-human" for name in brc_live.READINGS}
-lab = {name for name, of in brc_live.READINGS.items() if of.scenario}  # its record is none of a plan's
 def rows(folder, name):
     of = read(folder, name)
     return basis.digest(of["rows"]) == of["source"]["rows_sha256"]
@@ -60,7 +59,7 @@ def results(folder):
         if entry and entry["set"] not in parts:
             raise ValueError(f"nobody knows whether {entry['set']} is a full run")
     # A reading whose runner was stopped never wrote whether it had stopped the run itself.
-    runs = [dict(dict(manual=False), **entry) for entry in state["runs"] if entry["set"] not in lab]
+    runs = [dict(dict(manual=False), **entry) for entry in state["runs"]]
     for entry, its in sets._paired(folder, dict(state, runs=runs), table):
         if parts[entry["set"]]:
             of = brc._Parsed.of(its)
@@ -145,13 +144,12 @@ def _commits(files: Files, folder: Path) -> set[str]:
 def _since(files: Files, runs: Path, build: str) -> set[Path]:
     """Every run's folder that may be the build's, whatever was played in it: from its first one on. One before that
     which names no build is another's only if a run of another build came after it. One without a date in its name has
-    no place among them, so only its own word makes it another's."""
+    no place among them, so it is always looked at."""
     every = sorted(path for path in runs.iterdir() if path.is_dir())
     folders = [path for path in every if worlds.FOLDER.match(path.name)]
-    undated = {path for path in every if path not in folders and (not (of := _commits(files, path)) or build in of)}
     commits = [_commits(files, folder) for folder in folders]
     first = next((n for n, of in enumerate(commits) if build in of), len(folders))
-    return undated | set(folders[max((n + 1 for n in range(first) if commits[n]), default=0):])
+    return {*every} - {*folders[:max((n + 1 for n in range(first) if commits[n]), default=0)]}
 
 
 def _report(records: dict[str, dict]) -> dict | None:
