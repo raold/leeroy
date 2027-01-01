@@ -1,10 +1,141 @@
 # Raids and battlegrounds in a running world
 
-The offline jobs with dungeon-clear, vehicles, Strand of the Ancients, Yogg-Saron, the Living Poison hall and Valithria.
+Checks of raid fights and of one battleground, each in a world of the dojo's own with synthetic bots. A pass is a
+receipt for what its section names and for nothing more: none of these is a full raid, and none turns a feature on.
 
-## Running-world raid acceptance
+| `realm --layout <layout> ...` | What it checks |
+|---|---|
+| `raid-acceptance [--scenario <scenario>]` | [one mechanic with two bots](#single-mechanics), each beside a run with the answer switched off |
+| `offline-acceptance --target <target>` | [an offline raid's job with dungeon-clear](#offline-jobs-with-dungeon-clear): a route, a boss, a wipe and its recovery |
+| `vehicle-acceptance` | [the vehicles](#vehicle-mechanics) of Flame Leviathan and Malygos |
+| `sota-acceptance` | [Strand of the Ancients](#strand-of-the-ancients) |
+| `yogg-acceptance`, `gate-campaign --gate yogg` | [the teams in Yogg-Saron's brain](#yogg-brain-teams), once or as a campaign |
+| `poison-acceptance --case <case>` | [the Living Poison hall](living-poison.md) in Naxxramas, a file of its own |
+| `valithria-encounter` | [Valithria's healers and her adds](#valithria-encounter-the-healer-focus-and-her-adds) |
 
-### Offline jobs with dungeon-clear
+**How to read a result.** Each run's folder under `<data>/runs/` has a `report.json`. A problem of the run itself
+(plumbing: a receipt, a fixture or an observation is missing) is kept apart from a problem of the bots' behavior; either
+one is no pass. CI tests only the verdicts and the disabled build, so a green CI is no receipt: a raid release needs the
+run in a world.
+
+## Single mechanics
+
+The separate raid acceptance build exercises the real playerbots strategies, core encounter scripts and mod-leeroy
+hazard filter. It uses a dedicated dojo layout, MySQL instance, synthetic `DOJORAID` account and two fixture characters.
+It cannot adopt an already running worldserver. It does not use the live guild, mind, GPU, training lab or raid
+scheduler. Keep the arena's layout separate.
+
+The layout's isolated core must have `mod-playerbots`, `mod-dojo`, and
+`mod-leeroy` linked to the isolated source checkouts. Record a current production
+baseline with preflight, then apply the dojo controller patch on top of the
+candidate playerbots series. No other modules are admitted to this variant.
+Older production revisions lack `Playerbots.EnablePeriodicOnlineOffline`.
+The config checks allow that option to be absent from both files; when present,
+both the build's `.dist` and the runtime config must keep its reviewed value `0`.
+
+```powershell
+pwsh -NoProfile -File scripts/dojo/preflight.ps1 -Layout <raid-layout.json> -WriteProvenance
+pwsh -NoProfile -File scripts/dojo/configure.ps1 -Layout <raid-layout.json> -Variant training -RaidAcceptance -ApplyPatches
+pwsh -NoProfile -File scripts/dojo/build.ps1 -Layout <raid-layout.json> -Jobs 4
+cd dojo
+python -m leeroy_dojo realm --layout <raid-layout.json> db-init
+python -m leeroy_dojo realm --layout <raid-layout.json> db-start
+python -m leeroy_dojo realm --layout <raid-layout.json> provision
+python -m leeroy_dojo realm --layout <raid-layout.json> schema-build
+python -m leeroy_dojo realm --layout <raid-layout.json> accounts --fixture-account DOJORAID
+python -m leeroy_dojo realm --layout <raid-layout.json> raid-acceptance
+```
+
+Commit the candidate before configuring/building. The gate verifies clean source,
+core and playerbots revisions against both configure and successful link receipts,
+and hashes the staged worldserver against the linked artifact. Configure and build
+check clean trees before and after their work. An old,
+unattested or interrupted build forces a clean rebuild before it can supply a
+receipt; reverting a dirty experiment cannot certify its existing binary.
+Provision without
+an arena manifest; it disables `Leeroy.Enable` so no guild bridge starts.
+`AC_DOJO_RAID_ACCEPTANCE` defaults off and requires `AC_ENABLE_DOJO=ON`.
+
+| Scenario | Actual runtime assertion | Negative control |
+|---|---|---|
+| Valithria | At least two effective heals on her GUID, with stock healer strategies and a distant injured raid member competing for heal reach | Remove the ICC strategy; no effective dragon heals |
+| Twin Val'kyr | Light Essence acquired through the core interaction (SpellClick, or gossip on older cores), then Dark Essence in response to the core's Dark Touch spell | Disable Twin interactions; no essence acquired |
+| Living Poison | At least two completed hall crossings, real moving slimes present, no damage from them, sampled clearance above their 1.5-yard trigger radius | Disable the hazard group context; require a real poison hit |
+| Lich King: Terenas | At least two effective heals on the real Terenas in Frostmourne, with ordinary follow targeting a leader outside the room | Disable `LichKingMechanics`; require no effective Terenas healing |
+| Lich King: Defile | Actual exposure to a real Defile cast; leave its scaled radius within four seconds, remain outside and take no damage after a one-second escape grace | Disable `LichKingMechanics`; require real Defile damage |
+
+The default invocation keeps the original three scenarios. Select the Lich King
+probes explicitly with `raid-acceptance --scenario lk-terenas --scenario lk-defile`.
+The Terenas setup casts the actual Harvest Soul on the healer and observes its
+damage aura and native strangulate vehicle before the core teleports the actor.
+Both controls must then supply the existing room-exposure evidence; a direct
+teleport or manually summoned Terenas cannot establish this entry.
+The scripted outside anchor uses the stock `bear pve` talent template, native
+epic equipment capped at item level 245 and Dire Bear Form. It retains the same
+100,000-health reserve used by the other mechanic probes; all native damage and
+death checks remain active. The measured paladin is unchanged. The boss starts
+at the native intro's final platform point with its post-intro aggression, and
+every observation requires the anchor and boss to remain engaged. The receipt
+requires the anchor's actual armour/item-level preparation and continuous combat.
+
+(An ungeared anchor was once killed by a Shambling Horror, which failed the control without the measured healer's
+doing.)
+
+Lich King receipts retain the last 32 damage observations with sequence, actor,
+spell and current/maximum health counters: stage 0 is `OnDamage`, 1 is spell calculation and 2
+is periodic calculation. These precede final application and are not lethal-hit
+assertions. Separate native death callbacks retain the actual victim and killer
+entry, position and clock. Up to 64 aura IDs per actor accompany each snapshot,
+with the full count to expose truncation. On a failure during Harvest Soul or
+observation, `fixture_failure` preserves both actors' connection, life, world-removal,
+AI and teleport state, health, position, aura IDs and available boss state before
+cleanup resurrects or logs them out. It survives cleanup and resets at the next run.
+Native Lich King and Terenas snapshots also record engagement, combat, victim slot,
+health and current spell. A forced `IN_PROGRESS` boss state alone does not prove
+that the outside anchor actually engaged the native boss; inspect these facts when
+comparing control failures with later diagnostic runs.
+An empty death list alone cannot rule out a lost actor; use this terminal snapshot
+to distinguish a dead actor from one that is disconnected or leaving the world.
+None of these diagnostics changes a verdict or makes a failed control acceptable.
+Each selected scenario always runs both controls. These probes establish specific
+mechanics only; they do not certify an entire Lich King kill, heroic Frostmourne,
+Val'kyr rescue or spirit handling. Release acceptance requires passing campaign
+receipts for the intended encounter scope. Existing live enablement, adding these
+gates or passing their verdict tests does not establish that runtime evidence.
+
+Every normal case and negative control must pass. A missing boss, stalled bot,
+absent slimes, insufficient samples, login failure or unproved cleanup fails the
+gate. Poison samples more than 200 ms apart cannot certify a crossing. Controls
+prove sensitivity to these disabled behaviours, not detection of every possible
+raid regression. The scripted leader's ordinary AI is fenced; the measured bot
+keeps its stock AI. Valithria uses a holy paladin assigned to the dragon and a
+restoration druid reserved for the raid, held at 65% health beyond heal range;
+this exercises the stock heal-reach competitor without changing its thresholds.
+Fixture health/mana reserves are refilled during observation
+(never Valithria's HP, and never the recorded damage counters); these are
+mechanic integration checks, not DPS, healing throughput, full raid-clear or
+difficulty-parity claims. The initial suite uses 10-player normal difficulty.
+
+The training-only hazard seam supplies the synthetic owner and same-account members in place of the live guild roster.
+The real scan, reconciliation, playerbots movement callbacks and navmesh execute unchanged. Guild roster discovery and
+production scheduler integration are outside this gate. The filter serves only bots whose master is the owner, a game
+client: their AI takes a turn every `Playerbots.ReactDelay` (0.1 s). Under a bot master playerbots waits 1-3 s between
+turns out of combat (`GetReactDelay`), which no member of his group meets, so between teleports the Living Poison case
+holds its leader as a self-bot (its own master), which playerbots counts as a game client master; a self-bot's teleport
+waits for a client's acknowledgement, so the leader is an ordinary bot while it moves. Under a game client master
+playerbots also gives the combat engine `avoid aoe` (`Playerbots.AutoAvoidAoe`), which runs the hazard exit; the
+fixture's engines are built under a bot master, so the case adds it. A Sludge Belcher patrol pulls the leader into
+combat about 55 s in, so the crossing under way then is made in the combat engine. The negative control keeps a bot
+master and neither.
+
+Reports and polled native observations go under `<data>/runs/*-raids-*/`.
+`report.json` includes candidate revisions, binary/layout hashes, all selected case
+verdicts and shutdown confirmation. The native `OnHeal` hook counts the core's
+effective health gain; neither a requested heal nor an action success counts.
+`dojo raid status` reports the current token and observations; `dojo raid abort`
+requests fixture cleanup. A failed cleanup refuses further scenarios.
+
+## Offline jobs with dungeon-clear
 
 The separate `-OfflineAcceptance -RaidAcceptance -Variant training` build also
 admits an isolated `mod-dungeon-clear` checkout. Add its absolute path as
@@ -12,26 +143,19 @@ admits an isolated `mod-dungeon-clear` checkout. Add its absolute path as
 `ports.leeroy` to the layout. Preflight refuses live links; configure/build
 attest this fourth checkout alongside source, core and playerbots.
 
-`realm --layout <layout> offline-acceptance --target naxx-gothik-pass` tests
-the #476 route starting in Razuvious' room. Setup marks only Anub'Rekhan,
-Faerlina, Maexxna, Noth, Heigan, Loatheb and Razuvious done and restores
-ordinary bot strategies before measurement. These seven are fixture
-prerequisites, excluded from earned kill accounting. Setup kills their real
-creatures and Razuvious' two summoned understudies without player credit;
-setting only instance states would leave a live boss on the return route.
-The 45 explicitly listed trash spawns on the upper Military Quarter approach
-and ramp before Razuvious are also prepared dead, with their spawn IDs recorded.
-Leaving them fresh would require reclearing the prerequisite wing on the return
-route. The lower Gothik corridor and Construct Quarter remain fresh. Missing,
-changed or respawned prerequisite spawns fail setup or observation.
-Any prerequisite reactivation fails the gate. The real offline job
-must skip Gothik once and engage the real Patchwerk within 600 seconds;
-Gothik must remain undefeated. No movement, healing, attack or skip command
-is supplied during observation. The separate `naxx-gothik-pass-control`
-exhausts the candidate's existing pass allowance before the job's first tick;
-it must leave Gothik unskipped and terminate `dc_unreachable` through the
-ordinary five-minute route-stall hold. Both require cleanup and shutdown.
-Both refuse a candidate without #476. Neither proves a full Naxx clear.
+`realm --layout <layout> offline-acceptance --target naxx-gothik-pass` tests the route that passes Gothik, starting in
+Razuvious' room. Setup marks only Anub'Rekhan, Faerlina, Maexxna, Noth, Heigan, Loatheb and Razuvious done and restores
+ordinary bot strategies before measurement. These seven are fixture prerequisites, excluded from earned kill accounting.
+Setup kills their real creatures and Razuvious' two summoned understudies without player credit; setting only instance
+states would leave a live boss on the return route. The 45 explicitly listed trash spawns on the upper Military Quarter
+approach and ramp before Razuvious are also prepared dead, with their spawn IDs recorded. Leaving them fresh would
+require reclearing the prerequisite wing on the return route. The lower Gothik corridor and Construct Quarter remain
+fresh. Missing, changed or respawned prerequisite spawns fail setup or observation. Any prerequisite reactivation fails
+the gate. The real offline job must skip Gothik once and engage the real Patchwerk within 600 seconds; Gothik must
+remain undefeated. No movement, healing, attack or skip command is supplied during observation. The separate
+`naxx-gothik-pass-control` exhausts the candidate's existing pass allowance before the job's first tick; it must leave
+Gothik unskipped and terminate `dc_unreachable` through the ordinary five-minute route-stall hold. Both require cleanup
+and shutdown. Both refuse a candidate without that route. Neither proves a full Naxx clear.
 
 `realm --layout <layout> offline-acceptance --target toc-beasts` prepares a
 synthetic guild on `DOJORAID` and `RNDBOTDOJO`, using dungeon-clear's actual
@@ -125,36 +249,36 @@ latch, the stimulus needs him engaged, and nobody is in combat between the trigg
 not a natural event; dungeon-clear's kernel tests cover a latch ended by a wipe. The plain `toc-full` still refuses the
 stimulus.
 
-`--target icc-anchor-fall` and `--target icc-anchor-fall-dead` are #628's proof of dungeon-clear 0014 (never send the
-raid down to a tank that fell through the floor). Each is the `icc-deathwhisper` run with one token-scoped stimulus.
-The first time an observation shows the leader on the Lower Spire floor (x -215 to -118, z 34 to 37: past the entrance
-ramp, before the ramp up to Marrowgar), Marrowgar not started and all ten members alive, owned, pinned and out of
-combat, the driver sends `dojo offline drop-tank <token>` once (`drop-tank-dead` for the second target). The native
-admission rechecks all of it and its trial. `drop-tank` clears the motion of dc's elected leader tank and teleports it
-to D1's stop, (-135.7, 2217.8, -98.8), where dc's stuck-combat clear left the tank on 2026-12-17. `drop-tank-dead` does
-that to every tank bot of the raid, the run owner last, and once each has landed kills it there (no killer, so a PvE
-death) and declines a Soulstone or Ankh offer, so dc's anchor is the run owner's corpse. Nothing else is supplied. A
-refusal is retried while the observation says it is due and counted by code; 30 fail the run as plumbing, and a raid
-that leaves the hall without the drop fails it as `anchor_drop_never_applied`.
+`--target icc-anchor-fall` and `--target icc-anchor-fall-dead` prove dungeon-clear 0014 (never send the raid down to a
+tank that fell through the floor). Each is the `icc-deathwhisper` run with one token-scoped stimulus. The first time an
+observation shows the leader on the Lower Spire floor (x -215 to -118, z 34 to 37: past the entrance ramp, before the
+ramp up to Marrowgar), Marrowgar not started and all ten members alive, owned, pinned and out of combat, the driver
+sends `dojo offline drop-tank <token>` once (`drop-tank-dead` for the second target). The native admission rechecks all
+of it and its trial. `drop-tank` clears the motion of dc's elected leader tank and teleports it to D1's stop, (-135.7,
+2217.8, -98.8), where a stuck-combat clear once left a tank. `drop-tank-dead` does that to every tank bot of the raid,
+the run owner last, and once each has landed kills it there (no killer, so a PvE death) and declines a Soulstone or Ankh
+offer, so dc's anchor is the run owner's corpse. Nothing else is supplied. A refusal is retried while the observation
+says it is due and counted by code; 30 fail the run as plumbing, and a raid that leaves the hall without the drop fails
+it as `anchor_drop_never_applied`.
 
-The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance the
-drop was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest
-`run-instance transition`). A refusal counts only with `anchor_z` below 0, the anchor under the floor, so it is tied to
-the drop by position as well as by time. "On the floor" is z >= 20: every legitimate spot before Marrowgar is at z >=
-27.9 (trailing members are often still in the entrance corridor or on the ramp when the leader reaches the hall), and
-every spot under the floor is at z <= -59. `icc-anchor-fall` passes on Deathwhisper's kill with: exactly one
-`dc_stranded_anchor_refused map=631` for the dropped anchor with `alive=1 recovered=1` onto another member, within 240
-s of the drop; no `stranded-recovery: ... teleported to the tank` line after the drop; the tank back on the floor from
-2 s after that line; and every other living member on the floor from the drop until Marrowgar's state moves (or the
-job restarts or leaves the instance). The job's own time to the kill is reported against the clean runs' 1578 s and
-1524 s, not judged. `icc-anchor-fall-dead` passes with at least one refusal and every one a corpse hold for the run
-owner (`alive=0 recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. The dead
-target's observation ends when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after
-the drop, and the receipt says which (`anchor_window`), without judging it. These bars were fixed on 2026-12-17, before
-any receipt. Observations carry `anchor_drop` (trial, state, the dropped tanks, where they landed, kills, declined
-offers) and `guard`, true when the candidate's dungeon-clear has 0014's run
-state. A candidate without it never passes: its receipt is the baseline, with `baseline.fan_out_reproduced` true when
-every member the recovery could move was sent down to the anchor.
+The verdict is read after the run from its observations and this boot's DungeonClear.log lines for the instance the drop
+was made in (the job reports 0 until the raid enters; a fan-out line counts through its anchor's latest `run-instance
+transition`). A refusal counts only with `anchor_z` below 0, the anchor under the floor, so it is tied to the drop by
+position as well as by time. "On the floor" is z >= 20: every legitimate spot before Marrowgar is at z >= 27.9 (trailing
+members are often still in the entrance corridor or on the ramp when the leader reaches the hall), and every spot under
+the floor is at z <= -59. `icc-anchor-fall` passes on Deathwhisper's kill with: exactly one `dc_stranded_anchor_refused
+map=631` for the dropped anchor with `alive=1 recovered=1` onto another member, within 240 s of the drop; no
+`stranded-recovery: ... teleported to the tank` line after the drop; the tank back on the floor from 2 s after that
+line; and every other living member on the floor from the drop until Marrowgar's state moves (or the job restarts or
+leaves the instance). The job's own time to the kill is reported against the clean runs' 1578 s and 1524 s, not judged.
+`icc-anchor-fall-dead` passes with at least one refusal and every one a corpse hold for the run owner (`alive=0
+recovered=0 target=0`), the first within 240 s, no fan-out and every living member on the floor. The dead target's
+observation ends when the job's restart is back to running, the job ends, Deathwhisper is down, or 900 s after the drop,
+and the receipt says which (`anchor_window`), without judging it. These bars were fixed on 2026-12-17, before any
+receipt. Observations carry `anchor_drop` (trial, state, the dropped tanks, where they landed, kills, declined offers)
+and `guard`, true when the candidate's dungeon-clear has 0014's run state. A candidate without it never passes: its
+receipt is the baseline, with `baseline.fan_out_reproduced` true when every member the recovery could move was sent down
+to the anchor.
 
 `--target offline-native-stall` requests the ordinary ten-minute native stall
 limit and records a plateau by holding the ten owned synthetic bots through the
@@ -200,16 +324,14 @@ previous value during cleanup. Both the full Beasts target and the two Slime Poo
 cases accept the option. It never changes the runtime configuration files or a
 live feature switch.
 
-`--target icc-valithria-frontier` is a focused offline-driver check, separate from
-the full-route `icc-valithria` target. The real job must first admit the complete
-synthetic raid into a fresh instance. Before measurement, the fixture stops its
-driver, temporarily sets the actors' ordinary stay/passive strategies, selects the ten prior boss-state prerequisites without
-encounter credit, and places the raid together in Valithria's room. It then
-restores each actor's original strategies and resumes the ordinary driver. No healing, health writes,
-position changes or target completion are supplied by the fixture during
-measurement. Passing requires real raid heals, observed dragon health gain,
-native Valithria DONE, restored strategies, job cleanup and shutdown. The report
-labels this setup explicitly; it is not evidence of clearing the earlier bosses.
+`--target icc-valithria-frontier` is a focused offline-driver check, separate from the full-route `icc-valithria`
+target. The real job must first admit the complete synthetic raid into a fresh instance. Before measurement, the fixture
+stops its driver, temporarily sets the actors' ordinary stay/passive strategies, selects the ten prior boss-state
+prerequisites without encounter credit, and places the raid together in Valithria's room. It then restores each actor's
+original strategies and resumes the ordinary driver. No healing, health writes, position changes or target completion
+are supplied by the fixture during measurement. Passing requires real raid heals, observed dragon health gain, native
+Valithria DONE, restored strategies, job cleanup and shutdown. The report labels this setup explicitly; it is not
+evidence of clearing the earlier bosses.
 
 `--target icc-saurfang-intro` checks dc patch 0010 on the real offline job. After
 the job admits the synthetic raid into a fresh ICC instance, the fixture stops its
@@ -268,7 +390,7 @@ Do not edit a checkpoint or grant spells to make the check pass. These runs are
 features. Automatic random population remains disabled; only `RNDBOTDOJO` gets
 the type-1 account assignment that ordinary guild pinning requires.
 
-### Vehicle mechanics
+## Vehicle mechanics
 
 `realm --layout <layout> vehicle-acceptance` runs the Flame Leviathan and Malygos
 probes against the same synthetic checkpoint and OfflineAcceptance build.
@@ -322,7 +444,7 @@ Boarding waits for the map to finish removing the vehicle set retired by setup;
 the scripted human clicks the replacement on a subsequent map update. Measured
 boarding and combat retain the same cadence and effect requirements.
 
-### Strand of the Ancients
+## Strand of the Ancients
 
 `realm --layout <layout> sota-acceptance [--size 7|15] [--matches N] [--no-negative] [--no-switch-control] [--no-led]
 [--no-ab-baseline] [--probe]`
@@ -352,14 +474,14 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
 
 - **15v15, every round:**
   - nobody is at sea 15 s after the start, and at least 80% of the attackers are 100 yd from the docks at 90 s;
-  - at most a fifth of the attackers (3 of 15) reach the shore by a fallback teleport (`teleported_ashore`,
-    counted by the observer from `Player::TeleportTo`'s hook, not from the planner's own lines). Registered
-    2026-12-21 before any receipt run: without it, the at-sea bar would pass on the teleport alone. A fallback is
-    any teleport of a living attacker to the shore from a boat, docked or not, or from the sea: R9's straggler
-    teleport and the jump's own fallback when it finds no dry step (review r2, Codex P2 and N3). It counts for the
-    round whose clock it fell in: one in the warm-up, or on the tick that opens the round before the observer's first
-    sample, is carried into that round; one on the tick a round ends belongs to the next round's warm-up, never to
-    the round that ended (N7). The rules are `DojoSotaRules.h`'s, tested in `TestSotaRules.cpp`;
+  - at most a fifth of the attackers (3 of 15) reach the shore by a fallback teleport (`teleported_ashore`, counted by
+    the observer from `Player::TeleportTo`'s hook, not from the planner's own lines). Registered 2026-12-21 before any
+    receipt run: without it, the at-sea bar would pass on the teleport alone. A fallback is any teleport of a living
+    attacker to the shore from a boat, docked or not, or from the sea: the straggler teleport and the jump's own
+    fallback when it finds no dry step. It counts for the round whose clock it fell in: one in the warm-up, or on the
+    tick that opens the round before the observer's first sample, is carried into that round; one on the tick a round
+    ends belongs to the next round's warm-up, never to the round that ended. The rules are `DojoSotaRules.h`'s, tested
+    in `TestSotaRules.cpp`;
   - no non-healer defender is at the spawn at the start;
   - at least 3 beach demolishers are driven by 30 s, and an outer gate takes damage within 60 s;
   - an outer gate falls, and the graveyard behind the first one to fall is taken by 90 s after the fall (West
@@ -368,9 +490,9 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   - while a gate is under attack, 2 cannons are manned and a defender is posted.
 - **15v15, every match:** the defenders destroy a demolisher, round 2 swaps the sides, the match ends with a
   winner, nobody is in a vehicle or aboard a boat after the 10 s end grace, and the cleanup is proved.
-- **7v7 (the smoke):** nobody at sea, at most 1 of 7 teleported ashore, no stacking at the docks, one beach
-  demolisher, outer damage within 90 s, both rounds and a clean end. The gate, graveyard, relic and defence receipts, defenders at the spawn included,
-  are 15v15 only.
+- **7v7 (the smoke):** nobody at sea, at most 1 of 7 teleported ashore, no stacking at the docks, one beach demolisher,
+  outer damage within 90 s, both rounds and a clean end. The gate, graveyard, relic and defence receipts, defenders at
+  the spawn included, are 15v15 only.
 - **The no-`strand` control** (mode `negative`) strips `strand` from every fixture and must show the bug in round 1:
   attackers at sea or stacked, and no beach demolisher driven. A control that plays fails with "stock control did not
   show the bug". It keeps `battleground`, so it is not quite the state before the tactics.
@@ -385,23 +507,22 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   checks again; a missing key or any other value stops the run as it is, naming the switch and the fix,
   `realm provision --configs-only`. It is judged like the no-`strand` control and fails with "switch-off control
   did not show the bug".
-- **The led match** (`sa-led`, mode `led`, SotA only) exercises spec point 4. Dojomaster, mod-dojo's scripted human
-  (`DojoHuman`, account `DOJORAID`), takes the last Alliance slot, and the trial makes him the master of the first
+- **The led match** (`sa-led`, mode `led`, SotA only) has a bot with a human master. Dojomaster, mod-dojo's scripted
+  human (`DojoHuman`, account `DOJORAID`), takes the last Alliance slot, and the trial makes him the master of the first
   Alliance fixture. In the Alliance's attack warm-up the trial moves him to the start of the boat the bot is not on;
-  when the round goes live it puts him ashore at his boat's beach. It never moves the bot. Bars, registered
-  2026-12-21 before any receipt run:
-  - the led bot is ashore within 15 s of the start, as every attacker is (its boat work is the planner's, I-1);
+  when the round goes live it puts him ashore at his boat's beach. It never moves the bot. Bars, registered 2026-12-21
+  before any receipt run:
+  - the led bot is ashore within 15 s of the start, as every attacker is (its boat work is the planner's);
   - from 20 s after it is ashore (attacking) or after the start (defending), it is within 20 yd of him in at least
     80% of its samples, with at least 300 samples (60 s) a round;
   - it is never seated, never carries a seaforium charge and never casts an objective spell;
-  - every other round bar except the spread, the beach demolishers, the gates, the graveyards and the defence
-    (his side is one bot short and he holds the beach) still applies, the teleport share included.
-  Plumbing: Dojomaster joins, the bot attacks in exactly one round, he is put ashore in it, the bot's master
-  never changes, and as the round starts the bot and he are on different boats (`bot_boat` and `human_boat` in the
-  round's `led` receipts, review r2 N4; read at the round's first sample, the one his landing is taken from, or at
-  the warm-up's last if either is still between places, review r3). A party an interrupted case left him in comes
-  back with the checkpoint, so the led start has him leave it, as it resets his level, health and deserter; a
-  battleground or its queue still fails the case as `unclean_human` (N9).
+  - every other round bar except the spread, the beach demolishers, the gates, the graveyards and the defence (his side
+    is one bot short and he holds the beach) still applies, the teleport share included. Plumbing: Dojomaster joins, the
+    bot attacks in exactly one round, he is put ashore in it, the bot's master never changes, and as the round starts
+    the bot and he are on different boats (`bot_boat` and `human_boat` in the round's `led` receipts, read at the
+    round's first sample, the one his landing is taken from, or at the warm-up's last if either is still between
+    places). A party an interrupted case left him in comes back with the checkpoint, so the led start has him leave it,
+    as it resets his level, health and deserter; a battleground or its queue still fails the case as `unclean_human`.
 - **The AB baseline** needs at least 2 minutes of live match and a cleanup. Its 14 min cap may stop it before a
   side wins.
 - **The probe:** every planner route (`probe`, `Sota::ProbeRoutes`) is a `PATHFIND_NORMAL` path that reaches its
@@ -424,7 +545,7 @@ judged: the token, a type, the fixtures, a native failure, a single gap above 10
   after the cleanup, so its `Total` is divided by fixtures x the trial's `elapsed_ms`, the same window for SotA
   and AB. The worst positive match must be at most 1.25 x the AB baseline, and no `sota*` name may be among
   pmon's five most expensive. That ranking covers every metric type, with each name's stacks summed from
-  `pmon_total.json`. The reference is ruling R17's: a bar relative to a battleground the bots already play, with no
+  `pmon_total.json`. The reference is a bar relative to a battleground the bots already play, with no
   absolute budget, so a costly or a very cheap AB match weakens it in one direction; the top-five rule backs it up.
 
 `ok` needs every planned case, the series and the cost where they are enforced, and a stopped realm. A probe-only
@@ -454,7 +575,7 @@ Run notes:
   `--size 15 --matches 3` (sa-normal-1, sa-normal-2, sa-normal-3, sa-negative, sa-off, sa-led, ab-normal). The
   smoke runs both controls and the led case at 7v7.
 
-### Yogg brain teams
+## Yogg brain teams
 
 `realm --layout <layout> gate-campaign --gate yogg --runs 3` requires consecutive
 complete control/enabled pairs on the same committed source, built and staged
@@ -532,265 +653,34 @@ illusion. One successful wave does not certify the other two illusions, later
 waves, a complete kill, keeper variants or 25-player teams. Live enablement
 requires actual passing receipts for the required coverage.
 
-### Living Poison hall, dungeon-clear led
+## Valithria encounter: the healer focus and her adds
 
-`realm --layout <layout> poison-acceptance --case cross|rest|rez|rez-dc|rez-solo|clouds|follow|lead-cross` runs the production path that the single-bot
-`poison` case above cannot: the synthetic owner (`Dojomaster`, the guild's online human) leads a raid group of nine
-geared bots in Naxxramas (10-player normal) with the raid habits mod-leeroy gives a filled raid, mod-leeroy is enabled for the synthetic guild with its hazard job and
-group rez, Smart Rest is on (as the live install runs it) in the `rest` case only, and the elected tank leads with `dc on`, sent to every
-member as party chat sends it. The core's own lane table sends Living Poison (npc 16027) south from three points on the hall's north wall, one
-wave every 5 s in each lane, across the strip a clear walks, rests and rezzes in on its way from Patchwerk to
-Grobbulus (the owner's 2026-12-05 run met the slimes with dungeon-clear targeting Grobbulus, then Gluth). Everything up
-to Patchwerk is set DONE and Patchwerk killed as setup, never earned, so the clear's next boss is Grobbulus and its
-route is the lanes. The earlier gates used one bot behind a teleporting leader with no dungeon-clear and so never met the
-owner's 2026-12-05 live failure (5-12 `living_poison_minute hit_events` a minute with the hazard exit live).
-
-| Case | Stimulus, once `dc on` leads | Pass |
-|---|---|---|
-| `cross` | none: the party starts between the first two lane heads, the corridor's trash already dead, and the clear walks the lanes | no hit event, no death of any kind, every member reached the lanes' ends (y <= -3162) alive within 45 s of the leader (a 20 s food-cheat drink, the walk and a margin), judged from the fixture's per-member snapshot kept through cleanup |
-| `rest` | four members hurt to 30% and every caster drained to 5% mana, so Smart Rest latches the whole party halfway down a lane (120 s) | Smart Rest latched and its first rest held at least 10 s (two waves of every lane pass any point in 10 s; the stimulus' food-cheat recovery holds a real rest about 20 s); no hit, no death of any kind, and while that first rest holds at least 90% of member samples within 12 yd of where each member stood when it latched |
-| `rez` | one member killed where the party stands in the lane, then `dc off` | dungeon-clear was off once the body lay, no hit, no death beyond the staged one, the body is raised, and every rez group rez STARTED (prepare succeeded) had its caster outside each slime's 5 yd blast along its walk for the spell's own cast time; refused prepares and playerbots' own rez casts are counted and reported (refusals by reason). The set passes only if group rez started a cast in at least two thirds of its runs (2 of 3, 4 of 6) |
-| `rez-dc` | as `rez`, with dungeon-clear leading throughout | outcome only: no hit, no death beyond the staged one, the body is raised, whoever cast; every start is counted (dungeon-clear's own rez casts with its caster in a lane, 2026-12-20), none is judged |
-| `rez-solo` | the party waits on the clear's way out of the hall, about 66 yd from the rez case's body spot in the middle lane; that member is moved there and killed, then `dc off` | the `rez` rules, plus: group rez started at least one cast (`group_rez_exercised`), the body was up within 35 s of falling, and the raise is group rez's: a paired group rez start on the body whose cast completed at most 0.5 s after and at most 3 s before the raise |
-| `clouds` | the humanizer's urgent case, away from the lanes (see below): no clear; the party fights a summoned training dummy (31146) on the clear's way out of the hall, and Grobbulus's real poison cloud (16363) is set under every living member every 10 s, 8 times | no death, every exposure answered (each member left each cloud while its poison was on), 8 rounds placed with no summon refused, the cloud's poison seen and the fight kept up; no slime or `living_poison_minute` is needed |
-| `follow` | the humanizer's follow case, farther from the lanes (see below): no clear; the members take the owner's addN habits (stock follow under him, the arrow formation), and in Patchwerk's room he walks a leg of about 15 yd, stands 8 s and walks the next, 8 legs out and back | no death, members followed his legs (at most 2% of the starts from rest never moved before the next leg), all 8 legs walked, no fight and no slime within 70 yd of any member; no `living_poison_minute` is needed |
-| `lead-cross` | the owner's own lead (see below): no clear; the members take his addN habits and stand where the core's clamp toward him stops them against the trench's ledge, lane 1's slimes within 20 yd; he stands across the trench 10 s, then walks to (3050, -3136), unattackable | no hit, no death, at least 5 members against the ledge when the lead began, no member held still while stock follow wanted it to move more than 3 s in a row (nor by mod-leeroy's own `hold_max_ms`), every member within 10 yd of him within 15 s of his stop |
-
-Until 2026-12-20 the rez case kept dungeon-clear leading, and its own rez reached the body before group rez in nearly every run, so "rez 6/6" said little about group rez's start check; that case is `rez-dc` now, outcome only. `rez` sends `dc off` once the body lies, as `rez-solo` does, but keeps the party at the body, so playerbots' own rez (within 57 yd and in sight) can still win it: a run where group rez started no cast passes unexercised, and the set (gate and campaign) needs at least two thirds of its runs exercised. Each run reports `group_rez_starts`, `dc_rez_starts` and `group_rez_exercised`, and the gate and campaign lines say how many runs exercised group rez's start check, and how many `rez` needed. A start is group rez's when its `dojo_poison_rez_start` line is the latest earlier one with the caster guid, body guid and spell of group rez's own `group_rez_cast` line; a cast line without such a start, or a start that the log and the observation do not both carry, is a plumbing failure. Each start line also carries `slimes=` and `walking=`: the distinct live slimes the fixture judged it by, and how many of them were walking, to set beside mod-leeroy's `group_rez_scan` line for the same cast.
-
-`rez-solo` makes group rez the only rezzer, so its start check, lane bands and walk to a cast spot run in a world. Dungeon-clear's own rez is out with the clear: the fixture sends `dc off` the moment the body lies. That is the least invasive option because `DungeonClear.PostCombatRez = 0` would only make the clear switch itself off at the death too, through its death path and a config change, and the two end the same. Playerbots' own rez needs no switch: it only looks for a dead member within twice its `SpellDistance` (57 yd) and in sight, while group rez walks a rezzer in from up to 100 yd and holds its AI while it walks. So the party waits about 66 yd away, on the clear's own route out of the hall (the cross runs walked through it), and the owner stays within playerbots' 100 yd auto-release distance. The lanes, Patchwerk's death and the corridor are as in the other cases; the rezzer walks into the lanes to the body.
-The fixture reports `solo` (dc off, the nearest other rezzer's distance to the body when it fell, as playerbots measures its reach, and that reach), `raised_ms`, and for each start how far its caster walked from where it stood when the body fell and its distance to the body. The log counts carry each `group_rez_spot` line's yards. A run that did not isolate group rez is a plumbing failure, never a verdict on it: dc still on, a rezzer within the reach when the body fell, or any start that is not group rez's (a walker group rez released for a passing slime could still start its own rez). The 35 s bound is #544's dc-off hall replay's slowest raise (12 s, rezzers beside the body), plus the walk-in at the 7 yd/s run speed taken whole (66 yd, 10 s, since a cast spot can lie past the body), plus two lane waves (10 s) for a start refused for a passing slime, plus 3 s for group rez's 1 s pass, the walk-in hold and the accept. The raise is tied to the cast so that a body that came up another way (a corpse run, a self-rez) after an interrupted or refused group rez cast never passes: the fixture's clock moves once a world tick and a cast never ends before its prepared cast time out of combat (0.5 s early), and the dead bot accepts on its next AI tick (the receipts show 92-112 ms; 3 s covers a slow or held tick). The report carries `group_raise_lag_ms`. From core #28716 (in 020e207d) the core refuses a rez accept during the corpse-reclaim delay and playerbots #3116 holds the accept until it ends: at the stock `Death.CorpseReclaimDelay.PvE = 1` every body came up about 29 s after it fell, some 14 s after group rez's only cast had finished, and the case failed 0/3 (2026-12-17). The window stays as it is, because it is what ties the raise to the cast; the training rules set live's `PvE = 0` instead (no delay, so the accept follows the cast as on the old core), and a raise with no cast before it still fails.
-
-**The clouds case.** Codex asked (#603, thread 4901153582) for a running-world receipt of the humanizer's urgent delay
-on hazard exits, with competing stock strategies on, and no other case makes it act: Living Poison walks (its exit goes
-at once), and a mechanic the responder answers once it has landed never waits. A static ground zone with no landing
-deadline is where mod-leeroy's hazard exit waits the urgent delay (`HazardJob`'s `ExitWaits`). Grobbulus's poison cloud
-is such a zone, and the real one: npc 16363 with its own script, aura 28158 a second after it appears and Poison 28241
-on everything within a reach that grows from 2 yards (0.25 a second); stock's avoid aoe skips it (its radius is past
-`Playerbots.MaxAoeAvoidRadius`), so mod-leeroy's `LargeHazard` rule is what sees it. The setup is the other cases'
-(Patchwerk dead, the corridor clear); then the party stands on the clear's way out of the hall (the `rez-solo` spot,
-about 50 yards from the lanes' ends, where no slime comes), with no clear, attacks a summoned training dummy with
-playerbots' own attack (as mod-leeroy's dummy trials do) under mod-leeroy's raid habits, so stock combat strategies
-compete wherever a member fights. The hazard exit itself needs no fight (mod-leeroy adds the non-combat avoid aoe to
-every aware member, and healers in Naxxramas stay out of a fight with a dummy that hits nobody), so the case starts once
-every member is present, alive and within 20 yards of the spot (after 3 s); the shares of member ticks in combat and
-fighting the dummy are covariates in the receipt, never a gate. From 3 s and every 10 s, a cloud is set under every
-living member, 8 rounds; each goes after 8 s. The run loads no mechanic table: the responder would answer a landed
-cloud at once and never wait, and the case is about the hazard exit's own urgent path. Each exposure (one cloud under
-one member) times two things from the cloud's poison, sampled every world tick: the member's reaction, to its first move
-out of the cloud (a movement spline begun since the poison began whose destination lies outside the cloud's current
-reach, or a displacement that leaves it more than 0.5 yards farther from the cloud's centre: cue to first movement, as
-his own dodge is timed; a melee chasing the dummy or a caster's step that stays inside or closes in is not one, since
-the urgent delay holds only the move out), and its exit, to its first step out by the cloud's own hit test
-(`IsWithinDist3d` with no extra distance, as its spell script's target filter). The exit includes the walk to the edge;
-the fixture also keeps, for each exit, the exit less that walk at the member's run speed, an estimate of the reaction
-for runs whose world tick is too coarse. A member already moving out when the poison began has no reaction to time
-(`moving_at_start`, reported apart). Pure accounting in `DojoPoisonGeometry.h` (`CloudSample`, `CloudEnd`, `MovesOut`,
-`MovingOut`, `CloudMoveOf`, `CloudJudged`) with native tests. An exposure begun with the member inside ends answered (it
-stepped out), stayed (it never did and the cloud expired), lost (the cloud went early: raid AoE can kill it, no verdict)
-or died; one the member was already out of when the poison began is clear (no answer, so no 0 ms in the quantiles), and
-one whose poison never began is unstarted. Only the exposures begun inside and not lost count toward time inside, walks
-back in and reactions, so every ratio covers the same exposures. The observation's `clouds` block gives each member's
-exposures by outcome, how many began with it inside, its exits (each one, and their sum and sum of squares), its moves
-out (moved, still, moving out at the start, and each one), its exit estimates, its walks back in, its time inside and
-the poison's hits on it. The case fails when members stay in over 2% of the exposures (a channel such as Divine Hymn
-holds a member where it stands, and a hazard exit never interrupts a cast for a zone that stays); more than 2 clouds
-that never started their poison, a round short or a refused summon is plumbing.
-
-**The follow case.** H2's follow delay (`HumanizerFollowHolds`) never acted in `poison-cross`: 0 follow delays in every
-run of the 2026-12-14 windows, both sides. The members' master was the owner there (the world pass sampled them), but
-the delay has one door, mod-leeroy's hazard filter answering playerbots' own follow (`SafeFollowSpot`, from
-`FollowAction`'s formation spot, patch 0011), and the crossing never opens it: the fixture gives the members a filled
-raid's habits, which take stock `follow` away, and dungeon-clear walks them behind its tank with its own follow; the
-owner is set down beside the leader, never walks; and the delay stands down whenever a walking hazard is in the
-member's snapshot (`FollowWaits`), which every slime in the hall is. `follow` opens it. The members take his addN
-habits (mod-leeroy's own `RaidHabits`: him as master, stock follow, the arrow formation), there is no clear, and once
-the setup has killed Patchwerk the party is set down at the start of a walk through his room on the clear's own way
-(the cross runs walked it), every point of it at least 85 yards from each lane (`DojoPoisonGeometry.h`'s `WalkPoints`,
-with a native test: the hazard job's 70-yard scan plus the formation behind him). The owner, the fixture's player, is
-moved by the server as his client would move him (a run to each point): from 5 s he walks a leg of about 15 yards,
-stands 8 s once he is there and walks the next, 8 legs out and back. The run loads no mechanic table. Each leg times
-every member that stood at rest when he set out to the tick that first sees the member move (a new movement spline that
-ends more than half a yard from where it stood, or a displacement of more than half a yard; a facing turn, the
-humanizer's own nudge among them, is neither), twice: from the world tick of his first step (`setout_ms`), and from the
-member's own fall-behind (`fall_ms`), the last tick before that move on which stock follow's own test turned true (its
-formation spot, unfiltered, farther than the formation's stop: `GetDistance(spot) > GetMaxDistance()`, the test the
-humanizer's gate arms on). On the turnaround leg his reversed arrow sweeps a healer's spot back through it, so its gate
-re-arms; the start is timed from the last fall-behind. A member still walking in from the last leg is not timed
-(`moving`); one that never moved with its spot still beyond the stop at the leg's close is `still`; one whose spot came
-back inside the stop and stayed (or never left) is `arrived`, neither still nor timed; one that died is `lost`. A spot
-that comes back inside the stop resets the humanizer's gate, so no fall-behind stands until the next one: a move seen in
-between is no follow start (`fall_ms` -1, untimed, its outcome still counted). A member at rest but still beyond the
-stop when he sets out never reached its spot in the last leg, so its gate armed there: that start is `carried` (its
-fall-behind is the set-out; its spot coming back inside ends the carry). The tick that sees the move reads the world
-after it, so it never ends a hold or a carry. Each closed start also records what kept the member busy (bits for seated
-1, drinking 2 (a drink's aura, which a stand removes), casting 4, channelling 8): at its fall-behind (`busy_fall`) and
-over its hold (`busy_hold`, every kind seen on the ticks from its fall-behind up to, not including, the tick that sees
-its first move, or to the leg's close if it never moved; `busy_last_ms` the last such tick, -1 none). The move's own
-tick always reads free (moving clears a seat, and no cast-time spell is cast while moving), so it is never read. It also
-records the casts and channels begun in that hold (`casts`: spell and ms, the first 4; `cast_count`). Pure accounting in
-`DojoPoisonGeometry.h` (`FollowBegin`, `FollowSample`, `FollowEnd`, `FollowOwnMs`, `FollowBusy`, `FollowAtRest`,
-`FollowMoves`) with native tests. The observation's `follow` block gives the legs walked and each leg's walk, each
-member's starts by how they ended, its first moves from his set-out and a record of each start, and the member ticks in
-combat; each body's `last_action` is the tail of playerbots' action buffer (its newest entries). A walk short of 8 legs,
-a fight, a slime within 70 yards of a member, or no start from rest at all is plumbing; members that never followed over
-2% of the timed starts (arrived legs out) fail the case. A block from a build before the fall-behind fix (no records) is
-still read, from his set-out only.
-
-**The lead-cross case.** On 2026-12-19 the owner's party stood at the hall's ledge while the slimes walked (report
-`2026-12-19-naxx-poison-stuck`). Mod-leeroy's hazard filter answered playerbots' own follow with the bot's own spot
-because the navmesh cut every straight leg toward him: from a spot against a ledge, the core's raycast comes back
-`INCOMPLETE` on that whole ray. No other case can show this: dungeon-clear leads `cross`, `rest` and `rez-dc`, so follow
-never asks for the spot, and `follow` keeps 85 yards from every lane. In `lead-cross` the members take his addN habits
-(as in `follow`), with no clear. Once the setup has killed Patchwerk:
-- He is set down across the trench that runs the length of the hall east of the lanes' ends (`DojoPoisonGeometry.h`'s
-  `LedgeOwner`, (3116, -3188)). South of about x 3166 the navmesh does not join the trench to the floor in a straight
-  line: every raycast from the floor across it comes back `INCOMPLETE`, while the walk round to him goes through the
-  trench's south end (about 120 yards for 26 to 28 in a straight line). He is made unattackable for the case, so no
-  slime blows up on him: the real player dodges his own, and his party is what is judged.
-- Each member starts on the floor west of the trench (`LedgeStarts`, one row 1.5 yards apart) and is set down where
-  the core's own clamp from there toward him stops (`Map::CheckCollisionAndGetValidCoords`, as live's spot pickers
-  clamped the bots onto the ledge): on the trench's ledge, 9.5 to 18 yards from lane 1's walk, so its slimes engage
-  the filter's moving leg (20 yards). A clamp that fails, or lands within 7 yards of a lane's walk or out of every
-  lane's 20, fails the run (`lead_clamp_failed`, `lead_clamp_unsafe`).
-- The party is set down on its clamps only once a living slime walks lane 1 30 to 33 yards from its head, within 3
-  yards of its walk (`LedgeSlimeDue`): from there it comes within the moving leg's 20 yards of 7 to 9 of the 9 clamps
-  and still has at least 1.5 s of lane left. A fresh instance's spawner puts a slime on each lane every 5 s, the first
-  5 s after the instance loads, so a lead begun at once met no slime near the clamps. No such slime within 45 s fails
-  the run (`lead_slime_not_seen`). The lead block keeps the wait (`slime_wait_ms`), the slime's yards down lane 1
-  (`slime_along`) and the most living slimes seen at once (`slimes_seen`).
-- The lead begins on the first tick every member stands on its clamp. He stands across the trench 10 s
-  (`LeadStandMs`), with follow wanting every member on, then walks (the server's own movement, as in `follow`) to
-  (3050, -3136), on the hall's floor and beyond the hazard job's 70-yard scan of every lane. A path cut short is
-  walked on from where it ended, 3 walks in all.
-
-The fixture records:
-- `ledge_members`: how many members stood against the ledge when the lead began. A straight raycast 4 yards toward
-  the member's own follow spot (the filter's first candidate, the formation spot playerbots asks it about) came back
-  cut short.
-- `walk_ms`: when he first walked, in the lead (at least 10 s; -1 if he never did).
-- Each member's longest hold (`hold_max_ms`) and where it began. A tick is held when the member neither has a spline
-  nor moved since the last tick, while stock follow's own test wants it to move and nothing keeps it busy.
-- When each member first came within 10 yards of him after his stop (`near_ms`).
-- How long in the lead stock follow wanted each member on while the navmesh cut short the leg toward its follow spot
-  (`cut_ms`): the probe that counts the ledge members, taken every tick of the lead.
-- Each member's `track` of the whole lead (up to 110 s), one sample a second: where it stands, whether a spline runs
-  and where it goes, its motion type, what keeps it busy (FollowBusy's bits), stock follow's test (`away`), the
-  nearest living slime within 70 yards (`slime`, 2D yards, with the lane it walks, 1 to 3, or 0 off every lane) and how
-  many living slimes stand within the moving leg's 20 yards (`slimes_near`). It is for reading what moved or held the
-  party and plays no part in the verdict; the readout counts the members a slime was within 20 yards of in their first
-  sample (`slime_reach_members`).
-
-The case ends 3 s after every living member is near him, or 20 s after his stop. Pure accounting in
-`DojoPoisonGeometry.h` (`LeadHeld`, `LeadSample`, `LeadNear`) with native tests. The verdict also reads mod-leeroy's
-own `living_poison_routes` lines for the instance: the refused paths and their types (`path_rejected`,
-`rejected_types`) and the filter's holds (`waits`), which every build logs, and `hold_max_ms` with the held, yielded
-and skipped counts, which newer builds log. mod-leeroy writes those lines per minute on one timer for every instance,
-so the fixture flushes them at each edge of the lead (mod-leeroy's own `FlushHazardSummary`) and logs
-`dojo_poison_lead_mark map=533 instance=<id> at=begin|end` after each flush: the lines between one begin and one end
-mark count the lead alone, with no setup or cleanup in them. The readout keeps them as `routes_lead` beside the whole
-run's `routes`. An early flush changes no hold, since a member's hold clock lives outside the window. It is plumbing
-if:
-- the lead never began, or he never reached his stop;
-- fewer than 5 members stood against the ledge (the run met no navmesh refusal);
-- no member's `cut_ms` is above 0: the lead itself never met a navmesh refusal. mod-leeroy's routes lines are per
-  minute from its job's start, so they also count the placing before the lead; only the fixture's count scopes the
-  refusal to the lead (review r1fix M11);
-- mod-leeroy's own lines show no navmesh refusal: no path cut short (`path_rejected` with `PATHFIND_INCOMPLETE`, 4,
-  in `rejected_types`). The fixture's probe takes only the filter's first candidate, while the filter tries six, so the
-  filter's own lines must show the refusal too (review r1 I3);
-- on a build that logs `yielded`, its moving leg gave no walk back (`yielded` 0): the run never showed the fix's own
-  effect (the PM's bar for #659, 2026-12-20: both the cut and a yield, where a build can log one). A build from before
-  the yield counters, the red baseline, has only the cut to show;
-- or the lanes' rules are not met (a slime seen, `living_poison_minute` windows).
-
-It fails the candidate on:
-- any hit or death;
-- any member held more than 3 s in a row, by the fixture or by mod-leeroy's own `hold_max_ms`;
-- any member not within 10 yards of him within 15 s of his stop.
-
-The gate is a red baseline and then the candidate:
-- `poison-acceptance --case lead-cross --baseline --runs 1` on the baseline build passes only if every run is red
-  (`lead_red`):
-  - it met the hold: no plumbing problem, so a member's `cut_ms` is above 0 and mod-leeroy's lines show the refusal;
-  - no member died (a dead member is never near him, so a death is never red);
-  - mod-leeroy's filter held members itself (`waits` above 0), so the stillness is the filter's and not playerbots'
-    own;
-  - and it failed on a hold over the limit or on reaching him. A hit alone is no red.
-- then `poison-acceptance --case lead-cross` (3/3) on the candidate;
-- and, since the fix changes how the exit judges every walk under way (the rest of its path, review r1fix N1),
-  `cross`, `rest` and `rez-solo` at 3/3 each and `rez` with at least two thirds exercised, 0 hits, on the same candidate.
-
-fc56544b's own `mod-dojo` has no lead-cross fixture, so the baseline build is this case's `mod-dojo` and `dojo/`
-with `modules/mod-leeroy` exactly as at fc56544b, committed as one local commit (record its hash with the receipt).
-It compiles, since `RaidHabits` is there already. Its playerbots is the candidate's: the production series, then
-the dojo's own.
-
-It has not reproduced live's hold. The first layout (members against the ledge north-east of the trench, him beside
-them) ran twice on 2026-12-20 and met no hold: his path went round the trench's head, so the follow spots stayed on
-his trail and no leg was cut. This layout, with the clamp putting the members where live's spot pickers put them,
-ran four times the same day, each one plumbing: mod-leeroy logged no `living_poison_routes`, so its moving leg never
-engaged. The tracks show each member idle on its clamp for 1 to 3 s, then walking the long way round to its own
-unfiltered formation spot. The filter's snapshot did not see lane 1's slimes from the clamps, where live's did on
-2026-12-19, and why is still open. Until it is found, the fix is judged on `cross`, `rest`, `rez` and `rez-solo`,
-and on mod-leeroy's own hold counters live.
-
-The setup kills the corridor's trash only (a pure bounds rule, `DojoPoisonGeometry.h`, with its own native tests: no boss, Grobbulus and Gluth included, is ever killed, and the verdict requires exactly the intended encounters DONE afterwards). It sets the encounters before Patchwerk's wing DONE as `DojoNaxxPass` does (script indices 3-8 and 10) plus Gothik (11), so dc does not detour to him, and kills Patchwerk (0) as setup, with the completed-encounter mask 0x2ff (bits 0-7 and Patchwerk's 9); Thaddius (9) is not touched. With Patchwerk alive (the first receipt, 2026-12-10) dungeon-clear's target was Patchwerk, so the crossing did not match live. The fixture reads back that his spawn is loaded and no living Patchwerk is left (`patchwerk_dead`); a run without it is a plumbing failure. A rez's cast time is read from the spell's own `CalcCastTime`, since the prepare hook runs before the spell computes it.
-
-`poison-acceptance --case <case>` runs the case 3 times by default (`--runs N`) and the case passes only if every run passes; fewer than 3 runs is a sample, never a pass. `gate-campaign --gate poison-cross|poison-rest|poison-rez|poison-rez-dc|poison-rez-solo|poison-lead-cross` runs consecutive passes on one immutable candidate like the other gates.
-
-Every case but `clouds` and `follow` also needs a slime seen near the party, mod-leeroy's own `living_poison_minute` windows for the measured
-instance with hazard samples from aware bots, at least 20 samples and a continuous world tick; anything missing is a
-plumbing failure, not a pass. The report keeps the native counts (poison hit events and damage by slot, deaths with
-the killer entry, raised bodies, rez casts with their slime distance, exposure samples, spread, park fraction) and
-the log counts side by side. A build without the fix is expected to fail: its numbers are the baseline. Where the slimes are when the party arrives depends on the instance's timing, so one crossing can pass by luck:
-judge a candidate over several runs of each case. The whole
-Naxxramas clear is not claimed, and the cases are mechanic checks of the hall, not DPS or healing parity.
-
-### Valithria encounter: the healer focus and her adds
-
-`realm --layout <raid-layout.json> valithria-encounter [--run 10n:after] [--owner-buffs] ...`
-pulls the whole Valithria encounter with one fixed ten-player raid of synthetic
-bots on `DOJORAID`: a Discipline priest, a Holy paladin and a Restoration shaman
-(the 10-player healer template of the owner's guild fill, created in that order,
-so with no druid the priest is the reserved raid healer, as in the 2026-11-25
-10-heroic wipe), a Protection warrior and paladin, and a Fire mage, Marksmanship
-hunter, Affliction warlock, Combat rogue and Elemental shaman. The first run
-gears each with playerbots' own factory (its premade spec and glyphs, epic gear
-capped at item level 245) and later runs keep that gear; every run refills
-potions and reagents, clears the fixtures' Icecrown binds and fills the
-10-heroic door's achievement prerequisite. The mage leads as a self-bot, so the
-others have a game-client master as in his raids. In place of a cleared lower
-spire, the synthetic account gets the core's permission to skip an instance's
-required bosses (RBAC 13, isolated auth database only; without it an archmage
-that sees a raider before the pull starts the fight as a sequence break and
-ports everyone out), and the lower-spire states are also set in the tick of the
-pull. The raid zones in beside her and waits up to 15 s out of combat (the first
-heal on her ends the wait, as it starts the fight in a real raid); then the real
-combat trigger zones the raid in, every 3 s until the encounter is in progress.
-Nothing then heals, damages, moves, casts or writes health for anyone: the run
-ends at her own `DONE` (healed to full), a reset or wipe, or a 15-minute cap.
-The one thing the harness does for a fixture is what the owner's client does
-for him: the self-bot leader has no client, so the harness acknowledges his near
-teleports (his Blink). Playerbots leaves a self-bot's acknowledgement to its
-client, and while the leader waited every bot with him as master skipped its
-turn, so before this one Blink froze the whole raid for 30 s or until the wipe
-(`leader_teleport_acks` counts them; every pull up to the healer-focus proof of
-2026-11-25 ran with it).
-`before` pulls with `Playerbots.ValithriaHealerFocus` off and the adds handling
-off, `after` with the focus on and `Playerbots.ValithriaAdds` off (patch 0021
-alone), `adds` with both on (patch 0022's adds handling), `turns` like `adds`
-with `Playerbots.ValithriaPortalTurns` on (patch 0022's portal turns; every
-other mode runs with it off), and `noportals` like `after` with
-`Playerbots.ValithriaPortals` off; every switch is restored at cleanup. The
-default runs four: 10-player normal and heroic, each `after` (patch 0021) and
-`turns` (all of patch 0022).
-`two_in_dream_ms` and `none_on_her_ms` count the time with two or more healers
-in the dream and with no healer out of it in reach of her.
-`--owner-buffs` gives the fire-mage leader the owner's own auras (spells 6560,
-51040, 31750 and 23434: 200% haste, +3000 spell power, +50% spell crit) to
-approximate his raid; it is a separate variant and never replaces a plain run.
-A repeated run keeps its own files (`10h-adds`, `10h-adds-2`, ...).
+`realm --layout <raid-layout.json> valithria-encounter [--run 10n:after] [--owner-buffs] ...` pulls the whole Valithria
+encounter with one fixed ten-player raid of synthetic bots on `DOJORAID`: a Discipline priest, a Holy paladin and a
+Restoration shaman (the 10-player healer template of the owner's guild fill, created in that order, so with no druid the
+priest is the reserved raid healer), a Protection warrior and paladin, and a Fire mage, Marksmanship hunter, Affliction
+warlock, Combat rogue and Elemental shaman. The first run gears each with playerbots' own factory (its premade spec and
+glyphs, epic gear capped at item level 245) and later runs keep that gear; every run refills potions and reagents,
+clears the fixtures' Icecrown binds and fills the 10-heroic door's achievement prerequisite. The mage leads as a
+self-bot, so the others have a game-client master as in his raids. In place of a cleared lower spire, the synthetic
+account gets the core's permission to skip an instance's required bosses (RBAC 13, isolated auth database only; without
+it an archmage that sees a raider before the pull starts the fight as a sequence break and ports everyone out), and the
+lower-spire states are also set in the tick of the pull. The raid zones in beside her and waits up to 15 s out of combat
+(the first heal on her ends the wait, as it starts the fight in a real raid); then the real combat trigger zones the
+raid in, every 3 s until the encounter is in progress. Nothing then heals, damages, moves, casts or writes health for
+anyone: the run ends at her own `DONE` (healed to full), a reset or wipe, or a 15-minute cap. The one thing the harness
+does for a fixture is what the owner's client does for him: the self-bot leader has no client, so the harness
+acknowledges his near teleports (his Blink). Playerbots leaves a self-bot's acknowledgement to its client, and while the
+leader waited every bot with him as master skipped its turn, so before this one Blink froze the whole raid for 30 s or
+until the wipe (`leader_teleport_acks` counts them). `before` pulls with `Playerbots.ValithriaHealerFocus` off and the
+adds handling off, `after` with the focus on and `Playerbots.ValithriaAdds` off (patch 0021 alone), `adds` with both on
+(patch 0022's adds handling), `turns` like `adds` with `Playerbots.ValithriaPortalTurns` on (patch 0022's portal turns;
+every other mode runs with it off), and `noportals` like `after` with `Playerbots.ValithriaPortals` off; every switch is
+restored at cleanup. The default runs four: 10-player normal and heroic, each `after` (patch 0021) and `turns` (all of
+patch 0022). `two_in_dream_ms` and `none_on_her_ms` count the time with two or more healers in the dream and with no
+healer out of it in reach of her. `--owner-buffs` gives the fire-mage leader the owner's own auras (spells 6560, 51040,
+31750 and 23434: 200% haste, +3000 spell power, +50% spell crit) to approximate his raid; it is a separate variant and
+never replaces a plain run. A repeated run keeps its own files (`10h-adds`, `10h-adds-2`, ...).
 
 Each pull's `<data>/runs/*-valithria-*/` holds the polled trace (each poll also
 lists her living adds with position, health and victim, the raid's skull and
@@ -810,7 +700,3 @@ own `DONE` and full health. The live install runs `Playerbots.BotCheats` with
 `raid` (a taunt fixes the add on the tank); the dojo's configuration keeps stock
 rules, so the pull gives the ten fixtures that one cheat to match the live raid.
 It touches no healer's mana, health, cast or target.
-
-CI tests the verdict contract and the ordinary disabled build. A green unit test
-job is **not** a running-world acceptance receipt: the private extracted game
-assets and dedicated realm are required to run this gate before a raid release.

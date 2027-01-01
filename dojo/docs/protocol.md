@@ -1,6 +1,20 @@
 # From the native module to the worker
 
-The native module, control and execution, observations and episodes, the endpoint, the protocol, the transport, and the fake worker.
+How a learner sees and moves two bots: the native module in the worldserver, the control it takes of a bot, what an
+actor may know, what an episode is, and the protocol between the world and the program that decides. Two synthetic mages
+in an arena are its only scenario so far, and no learned policy drives a bot.
+
+| Command | What it does |
+|---|---|
+| `realm --layout <layout> control-acceptance --scenario <json>` | checks [control and execution](#external-control-and-execution) |
+| `realm --layout <layout> reset-acceptance --scenario <json> [--resets N]` | checks [the resets](#episodes-and-their-reset), 100 by default |
+| `realm --layout <layout> g1 --scenario <json> [--quick]` | plays [the diagnostic episodes](#diagnostic-episodes-and-g1) and writes the G1 report |
+| `replay <episode dir>` | [replays a recording](#diagnostic-episodes-and-g1) without a game client |
+| `protocol-smoke --fake` | [the whole protocol](#fake-worker-recorder-and-smoke) against a worker without a world |
+| `verify-episode <dir>` | checks a recording's chunks, hashes and footer |
+
+Each starts with `python -m leeroy_dojo`. **How to read a result:** an exit code of 0 is a pass; the run's folder under
+`<data root>/runs/` has the evidence. An aborted or incomplete episode is excluded, never a lost game.
 
 ## The native module
 
@@ -17,23 +31,19 @@ to the script loader, `mod-dojo.cmake` sets up the core's `modules` target,
 | `Dojo.Scenario.Manifest` | `""` | a scenario manifest by absolute path |
 | `Dojo.Scenario.Sha256` | `""` | its pinned hash; both or neither |
 
-The runtime (`src/Runtime`) reads them once at start and logs one line: `off`
-(`Dojo.Enable = 0`), `refused` (on, but a disabled build, a missing marker or
-instance, or scenario keys that are not an absolute path and a 64-digit
-lower-case hash; logged as an error) or `armed` (a training build with its
-training configuration). Off and refused start nothing and control no bot.
-Armed loads the pinned scenario (see below); once it is ready the endpoint
-opens (see *The endpoint* below), and the fixture actors move only through it
-and the console's `dojo` commands. A config reload is reported
-and never applied. `src/Lib` stays pure and is compiled into the core as well
-as into the standalone tests. The disabled variant compiles no fixture,
-arena, command or tick code at all.
+The runtime (`src/Runtime`) reads them once at start and logs one line: `off` (`Dojo.Enable = 0`), `refused` (on, but a
+disabled build, a missing marker or instance, or scenario keys that are not an absolute path and a 64-digit lower-case
+hash; logged as an error) or `armed` (a training build with its training configuration). Off and refused start nothing
+and control no bot. Armed loads [the pinned scenario](../README.md#scenarios-and-fixtures); once it is ready [the
+endpoint](#the-endpoint) opens, and the fixture actors move only through it and the console's `dojo` commands. A config
+reload is reported and never applied. `src/Lib` stays pure and is compiled into the core as well as into the standalone
+tests. The disabled variant compiles no fixture, arena, command or tick code at all.
 
 The build has two variants, chosen by the CMake option `AC_ENABLE_DOJO`
 (default `OFF`). Off is the disabled variant every core containing mod-dojo
 gets: it refuses `Dojo.Enable = 1`. `ON` is the training variant, which
 `mod-dojo.cmake` configures only when the core's other modules are absent or
-disabled (playerbots and dojo, D02). The switch reaches the runtime sources
+disabled (playerbots and dojo). The switch reaches the runtime sources
 alone as `DOJO_TRAINING_BUILD`, so flipping it recompiles only those, and they
 refuse to compile without it, which also catches a skipped `mod-dojo.cmake`.
 CI's `build` workflow builds the disabled variant and then checks the training
@@ -60,13 +70,11 @@ both refuse a difference.
 
 ### The playerbots hook
 
-The dojo's own change to mod-playerbots is an external-controller interface
-in `PlayerbotAI` (`src/Bot/PlayerbotAI.{h,cpp}`), shipped as a reviewed patch
-series in [`patches/dojo/mod-playerbots/`](../../patches/dojo/mod-playerbots)
-(never `patches/mod-playerbots/`, which `scripts/ac-snapshot.sh` owns). The
-same series also carries upstream's integration-test harness (0002 and 0003,
-see *Playerbots integration tests*). The interface is inert until a caller
-acquires a bot:
+The dojo's own change to mod-playerbots is an external-controller interface in `PlayerbotAI`
+(`src/Bot/PlayerbotAI.{h,cpp}`), shipped as a reviewed patch series in
+[`patches/dojo/mod-playerbots/`](../../patches/dojo/mod-playerbots) (never `patches/mod-playerbots/`, which
+`scripts/ac-snapshot.sh` owns). The same series also carries upstream's integration-test harness (0002 and 0003, see
+[the integration tests](integration-tests.md)). The interface is inert until a caller acquires a bot:
 
 - `AcquireExternalControl(owner)` returns an epoch, unique for the process's
   lifetime, or 0 for a self-bot, a bot with a game-client master or one that
@@ -114,7 +122,7 @@ guard check does. The nightly `patches` workflow applies the series on top of
 plan (Stay, Go or Stuck) that its public queries reduce to yes or no. 0005 adds `BrcPlanHook::Plans()`
 (`src/Ai/Dungeon/BRC/BRCPlanHook.h`), which remembers each bot's last plan of each kind and calls the observer a caller
 sets with the plan before and after whenever one changes; `BRCTriggers.cpp` notes the plan at all four places it reads
-one. Since 0105 the beam plan is Stay while a bot holds a post or walks to one, so its leaving is heard as a change too.
+one. The beam plan is Stay while a bot holds a post or walks to one, so its leaving is heard as a change too.
 The first plan after an observer is set, or after `Clear()`, is no change, and with no observer nothing is
 remembered or called. The gate's C5 counts Go/Stuck changes from it. Its tests are in
 `patches/dojo/mod-playerbots/tests` (the tracker, and a check that all four reads are noted), built against a checkout
@@ -164,26 +172,20 @@ Lance and Frost Nova only, 244 actions, SHA-256
 `60d4f7e4b05d7548bb142bb2e71e0a862809658470fd61dbe499fde86242712a`; the
 acceptance publishes it as `<data root>/manifests/actions-<scenario>.json`.
 
-Masks are a pure function of what the actor knows (`ActorKnowledge`, taken
-from its delayed observation; see below) and mask only what cannot succeed
-(D23); the noop never is. A wait (cooldown, global cooldown, a cast in
-progress) masks only when it outlasts the knowledge's age (the 100 ms
-perceptual delay), the command delay and the core's spell queue window
-together; mana only when one regeneration tick could not cover the cost; range
-only beyond a 3-yard slack. Facing with `keep`, roots, stuns and immunity
-are left to execution, and so is line of sight as a rule; but an enemy out of
-the actor's sight is not visible to it (see the observation below), so once
-that has been perceived its enemy-targeted actions are masked as `no visible
-enemy`, and a forced one is still the core's to refuse. Turning away
-while casting a front-facing spell is the one combination masked in every
-state. The knowledge read calls only getters, and the cost and range lookups
-pass no spell, so `ApplySpellMod` registers and drops no charge; `dojo
-control maskcheck` fingerprints both actors (selection, auras with stacks and
-charges, cooldowns, global cooldowns, the current spell, the spell queue,
-position, splines) before and after any number of queries. Both languages run
-the shared cases in `modules/mod-dojo/tests/fixtures/action_cases.json`.
+Masks are a pure function of what the actor knows (`ActorKnowledge`, taken from its delayed observation; see below) and
+mask only what cannot succeed; the noop never is. A wait (cooldown, global cooldown, a cast in progress) masks only when
+it outlasts the knowledge's age (the 100 ms perceptual delay), the command delay and the core's spell queue window
+together; mana only when one regeneration tick could not cover the cost; range only beyond a 3-yard slack. Facing with
+`keep`, roots, stuns and immunity are left to execution, and so is line of sight as a rule; but an enemy out of the
+actor's sight is not visible to it (see the observation below), so once that has been perceived its enemy-targeted
+actions are masked as `no visible enemy`, and a forced one is still the core's to refuse. Turning away while casting a
+front-facing spell is the one combination masked in every state. The knowledge read calls only getters, and the cost and
+range lookups pass no spell, so `ApplySpellMod` registers and drops no charge; `dojo control maskcheck` fingerprints
+both actors (selection, auras with stacks and charges, cooldowns, global cooldowns, the current spell, the spell queue,
+position, splines) before and after any number of queries. Both languages run the shared cases in
+`modules/mod-dojo/tests/fixtures/action_cases.json`.
 
-`DojoActionQueue` holds one pending command per actor (D30): it becomes due
+`DojoActionQueue` holds one pending command per actor: it becomes due
 150 ms after its input; a new command replaces a pending one that has not run
 and is recorded as superseding it; a noop keeps whatever is pending; an
 executing command is never superseded. Release, logout and shutdown drop the
@@ -215,7 +217,7 @@ stock actions are also logged to `Server.log` as `dojo-trace {json}` lines.
 | `dojo harness place\|mana\|restore\|los\|kill\|cooldowns\|disconnect` | acceptance set-up in the training arena, each traced as `harness`: placement, mana, the staging baseline, a line-of-sight probe, a death by the actor's own hand (no kill credit), clearing an actor's cooldowns and global cooldown (returns the time), and ending an actor's session as a dropped connection would |
 
 `python -m leeroy_dojo realm --layout <layout.json> control-acceptance
---scenario <json>` runs the plan's Task 6 acceptance and writes its evidence to
+--scenario <json>` runs the acceptance of control and execution and writes its evidence to
 `<data root>/runs/<stamp>-control-acceptance/`: owned idle actors produce
 nothing; a released actor resumes stock behaviour and stops when re-owned;
 mask queries change nothing; the global cooldown, insufficient mana, rooted
@@ -246,21 +248,16 @@ catalog and hash its canonical JSON
 | enemy | present, visible, age since last seen; health, mana and alive as last seen; its position relative to the actor's own; while visible, whether it faces the actor, its velocity, its cast bar, its effects (rooted, stunned, frozen, slowed) and whether it targets the actor; per kit spell a cooldown inferred only from uses the actor saw, with an unknown flag |
 | events | the four newest kit casts (started, completed, stopped) and deaths the actor saw, newest first: present, age, by self, kind, kit spell |
 
-Each world tick, after the maps have updated, the runtime
-(`src/Runtime/DojoObservation.*`) reads both actors' authoritative state with
-getters only and gives each actor a percept: itself, the enemy only while it
-is visible (in the map, detectable and in line of sight from eye height), and
-the cast starts, casts and interruptions its own session was told of whose
-caster it could see. The enemy's cooldowns, global cooldown, spell queue and
-pending command never enter a percept; neither does where it is while out of
-sight. A percept matures 100 ms after it was taken (the perceptual delay,
-D30), and only matured percepts update the actor's memory (the enemy last
-seen, its kit uses seen, recent events) and make its observation and mask
-knowledge at a decision, so any change reaches an actor no sooner than 100 ms
-later and a hidden one not at all. The delay is checked from timestamps, not
-by waiting, so it holds unchanged on simulation time. The authoritative state
-is kept as separate debug records and printed on separate console lines; it
-is never part of an observation.
+Each world tick, after the maps have updated, the runtime (`src/Runtime/DojoObservation.*`) reads both actors'
+authoritative state with getters only and gives each actor a percept: itself, the enemy only while it is visible (in the
+map, detectable and in line of sight from eye height), and the cast starts, casts and interruptions its own session was
+told of whose caster it could see. The enemy's cooldowns, global cooldown, spell queue and pending command never enter a
+percept; neither does where it is while out of sight. A percept matures 100 ms after it was taken (the perceptual
+delay), and only matured percepts update the actor's memory (the enemy last seen, its kit uses seen, recent events) and
+make its observation and mask knowledge at a decision, so any change reaches an actor no sooner than 100 ms later and a
+hidden one not at all. The delay is checked from timestamps, not by waiting, so it holds unchanged on simulation time.
+The authoritative state is kept as separate debug records and printed on separate console lines; it is never part of an
+observation.
 
 ### Episodes and their reset
 
@@ -296,7 +293,7 @@ stops, or the core ends the arena; the scenario's match limit ends it.
 | `dojo episode abort [reason]` / `fault <leave\|arena\|none>` | abort the episode (an abandoned reset's completion is then ignored); arm a one-shot teardown fault for the next reset |
 
 `python -m leeroy_dojo realm --layout <layout.json> reset-acceptance
---scenario <json> [--resets N]` runs the plan's Task 7 acceptance and writes
+--scenario <json> [--resets N]` runs the acceptance of the resets and writes
 `<data root>/runs/<stamp>-reset-acceptance/`: a reference reset straight after
 a worldserver restart, then N consecutive resets from idle, mid-combat, a
 death, a cast in progress, a root, a command inside its delay, a projectile
@@ -343,12 +340,12 @@ An episode has a mode. `console` is the console's `reset` and `decide`;
 `protocol` is the endpoint's reset and steps, which the console may then
 neither reset nor decide for (it may abort); `stock` is the native system
 baseline: `dojo episode stock` hands both actors of a running console episode
-back to stock playerbots for the rest of it (D25). The dojo still decides its
+back to stock playerbots for the rest of it. The dojo still decides its
 outcome, and both actors are owned again when it ends.
 
 ## The endpoint
 
-Once the scenario is ready, the worker opens the protocol below on
+Once the scenario is ready, the worker opens [the protocol](#protocol) on
 `127.0.0.1` with an ephemeral port (`src/Runtime/DojoEndpoint.*`) and writes
 a process receipt next to the worldserver's `PidFile`
 (`<runtime>/run/dojo-endpoint.json`: pid, host, port, scenario and its
@@ -356,7 +353,7 @@ hash). One controller at a time; the transport's io thread only frames and
 decodes lines, and everything else runs on the world thread, once per tick,
 after the episode's own update.
 
-This is milestone M1's realtime diagnostic controller, not a pauseable
+This is a realtime diagnostic controller, not a pauseable
 environment, and `hello` says so: `clock` is `{mode: realtime, paced: true,
 pauseable: false, decision_ms: 200, tick_ms, command_delay_ms: 150,
 perceptual_delay_ms: 100, spell_queue_ms: 400, time_limit_ms: 180000}` and
@@ -399,7 +396,7 @@ exactly, and the action names are the catalog's with `/` written as `.`
 
 ## Diagnostic episodes and G1
 
-`leeroy_dojo.policies` holds the controlled baselines (D25), each a
+`leeroy_dojo.policies` holds the controlled baselines, each a
 deterministic function of its seed, the episode and the observations and
 masks it is given, and never asking for a masked action: `noop`,
 `random_legal` (uniform over the open actions, SplitMix64 seeded by seed and
@@ -419,7 +416,7 @@ the header's policies to show that each one requests exactly what was
 recorded. An aborted or incomplete episode is reported as excluded.
 
 `python -m leeroy_dojo realm --layout <layout.json> g1 --scenario <json>
-[--quick]` runs the plan's Task 8 on the training realm and writes
+[--quick]` runs the diagnostic episodes on the training realm and writes
 `<data root>/runs/<stamp>-g1/`: frost_duelist against itself three times,
 random_legal against frost_duelist on both sides, both actors idle to the
 limit (a draw), both killed by the harness on one tick (simultaneous death),

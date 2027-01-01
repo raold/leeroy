@@ -1,15 +1,20 @@
 # The gate of the Stonecore
 
-Its stimuli.
+What a build has to show before the bots' Stonecore (map 725) may go live. The registered bars, every line and every
+rule for an unread run stand in the docstring of its judge, `realm/stonecore.py`. The sets run as
+[gates.md](gates.md#the-stonecores-sets) says; this page has its stimuli, whose common rules are in
+[stimuli.md](stimuli.md).
 
-### Stonecore gate: the stimuli
+| `realm --layout <layout> ...` | What it plays | What its result says |
+|---|---|---|
+| `sc-stim` | [the stimuli](#the-stimuli) S1-S4 and S6-S9 | G8, G9, G11, C2b, C5b, C7 and C9's two, C9-S9 and C9-S8 |
+| `sets --dungeon sc` | sets A, B and S5 | every bar |
 
-`realm --layout <layout> sc-stim` runs the gate's in-world stimuli S1-S4 and S6-S9 (G8, G9, G11, C2b, C5b, C7
-and C9's two, C9-S9 and C9-S8) through the same runner (`stonecore_stim.DUNGEON`), with the rules above: the
-OfflineAcceptance build, mod-leeroy off (its `instance_stonecore` is registered whatever `Leeroy.Enable` says), the
-human fixture Dojomaster with its GM mode off (the wipe check counts every player but game masters), and three
-playerbots from RNDBOTDOJO for S6 only. Each boot reads the live realm twice, 5 min apart, before it starts. Three
-boots:
+## The stimuli
+
+`sc-stim` runs by [the common rules](stimuli.md), with the human fixture, its GM mode off (the wipe check counts every
+player but game masters), and three playerbots for S6 only. Each boot reads the live realm twice, 5 min apart, before it
+starts. Three boots:
 
 - `first/`: `quickkill` for each boss (S3), `wipe` for `corborus` and `slabhide` (S1, S2), `azil-wipe` (S8),
   `softlock` (S7), `azil-evade` (S9), then `restart-prep corborus`, which leaves the fixture saved in 6076's box after
@@ -60,6 +65,8 @@ no verdict moves on it (G11 names `restart-prep`'s too).
   not moved within 5 s is the teleporter's fault, `teleport_not_taken` (its line, C7's FAIL); one that never reached
   the box is `fixture_not_at_trigger` (no data). S6 refuses a `SelfBotLevel` above 2 or `BotAutologin`.
 
+### C9's two verdicts
+
 `stonecore.stimulus_gates` judges the lines. Two of its verdicts are C9's, which takes both in as clauses:
 
 - `C9-S9` passes with at least one evade in every S9 line whose fixture lived (`fixture_alive=1`), and so shows that
@@ -72,6 +79,8 @@ no verdict moves on it (G11 names `restart-prep`'s too).
 
 `sc-stim` still prints S9's line and S8's `evades` after the gates, as they were written, each beside what it should
 say: no gate reads the rest of S9's line, her return. Reports go under `<data>/runs/*-sc-stim-*/`.
+
+### Azil's summons
 
 The mech line's `azil_followers_max` and `azil_wells_max` show that C5's count of Azil's summons can rise: the most of
 her summoned followers (42428) and Gravity Wells (42499) alive at one sample of her kill pull, from the list C5 reads
