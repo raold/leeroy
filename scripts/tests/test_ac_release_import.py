@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,7 @@ class Judged(test_ac_release.Installation):
         self.script, self.out = load("ac-release-import"), self.root.parent / "release"
         self.core = self.root / "azerothcore-wotlk"
         self.repos = {name: self.core / "modules" / name for name in MODULES}
+        self.ollama = self.core / "modules/mod-ollama-chat"
         self.scratch = self.root.parent / "scratch"
         self.scratch.mkdir()
         self.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
@@ -80,11 +82,18 @@ class Judged(test_ac_release.Installation):
                 for number, word in enumerate(("one", "two", "three"), 1)])
             self.install(repo, name, 1)
             self.repos[name] = repo
+        # No release brings a patch for this one: live has its whole series, and so has the build.
+        self.ollama, at = self.module("mod-ollama-chat")
+        self.git_at(self.ollama, "update-ref", "refs/remotes/origin/main", at)
+        self.series_of["mod-ollama-chat"] = self.series(self.ollama, [{"payload.txt": "one\n"}])
+        self.install(self.ollama, "mod-ollama-chat", 1)
+        ours = {".github/workflows/build.yml": f"        env:\n          OLLAMA_SHA: {at}\n",
+                **self.series_of.pop("mod-ollama-chat")}
         self.git_at(self.core, "init", "-q", "-b", "Playerbot")
         self.git_at(self.core, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q",
                     "--allow-empty", "-m", "Core")
         self.pins = {name: self.git_at(repo, "rev-parse", "origin/master") for name, repo in self.repos.items()}
-        first = {**self.patches(1), "modules/mod-leeroy/src/kept.cpp": "kept\n",
+        first = {**self.patches(1), **ours, "modules/mod-leeroy/src/kept.cpp": "kept\n",
                  "modules/mod-leeroy/src/gone.cpp": "gone\n", "modules/mod-leeroy/src/changed.cpp": "old\n",
                  "modules/mod-leeroy/conf/mod_leeroy.conf.dist": dist("Leeroy.Old = 1"),
                  "README.md": "live's own\n"}
@@ -108,6 +117,12 @@ class Judged(test_ac_release.Installation):
     def patches(self, number):
         """The three modules' patches with this number."""
         return {path: text for of in self.series_of.values() for path, text in of.items() if f"/{number:04d}-" in path}
+
+    def commit_at(self, repo, files):
+        for name, text in files.items():
+            self.write(repo / name, text)
+        self.git_at(repo, "add", "-A", *files)
+        self.git_at(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "By hand")
 
     def install(self, repo, name, number):
         mail = self.root.parent / f"{name}-{number}.patch"
@@ -171,6 +186,7 @@ class ImportTest(Judged):
         tree = self.record()["tree"]
         self.write(self.root / "mind/app.py", "the owner's\n")
         self.write(self.root / "modules/mod-leeroy/src/kept.cpp", "the owner's\n")
+        self.write(self.root / "modules/mod-leeroy/src/new.cpp", "the owner's\n")
         self.out = self.root.parent / "again"
         self.rehearse()
         self.assertEqual(self.record()["tree"], tree)
@@ -206,6 +222,8 @@ class ImportTest(Judged):
             with self.subTest(name):
                 build = self.publish({".github/workflows/verify.yml": self.verify(**{word: "d" * 40})})
                 self.refused(f"{name}.*dddddddd", self.rehearse(build, rc=1))
+        other = self.publish({".github/workflows/build.yml": f"env:\n  OLLAMA_SHA: {'e' * 40}\n"})
+        self.refused("mod-ollama-chat.*eeeeeeee", self.rehearse(other, rc=1))
         for pins in ("env:\n", f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF: {'d' * 39}\n",
                      f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF:\n"):
             with self.subTest(pins=pins):  # none, or one that was cut beside a whole one
@@ -221,6 +239,93 @@ class ImportTest(Judged):
     def test_a_module_that_isn_t_clean_refuses(self):
         self.write(self.repos["mod-dungeon-clear"] / "payload.txt", "somebody's\n")
         self.refused("mod-dungeon-clear: dirty_repository", self.rehearse(rc=1))
+
+    def test_what_was_committed_in_a_module_beside_the_series_refuses(self):
+        """It would go live, and no set has ever played it."""
+        for name, repo in {**self.repos, "mod-ollama-chat": self.ollama}.items():
+            with self.subTest(name):
+                head = self.git_at(repo, "rev-parse", "HEAD")
+                self.commit_at(repo, {"src/unjudged.cpp": "int unjudged;\n"})
+                said = self.rehearse(rc=1)
+                self.refused(f"{name}: after the release 1 file isn't the tested build's: src/unjudged.cpp$", said)
+                self.assertEqual(said.count("REFUSED"), 1)
+                self.assertFalse((self.out / "import.json").exists())
+                self.git_at(repo, "read-tree", "-u", "-m", "HEAD", head)
+                self.git_at(repo, "update-ref", "HEAD", head)
+        self.commit_at(self.repos["mod-dungeon-clear"], {f"src/{number:02d}.cpp": "x\n" for number in range(12)})
+        self.refused("mod-dungeon-clear: after the release 12 files aren't the tested build's: src/00.cpp, .*"
+                     "src/09.cpp and 2 more$", self.rehearse(rc=1))
+
+    def test_a_change_of_what_the_series_made_refuses(self):
+        self.commit_at(self.repos["mod-individual-progression"], {"conf/individualProgression.conf.dist": "mine\n"})
+        self.refused("mod-individual-progression", self.rehearse(rc=1))
+
+    def test_a_series_that_does_not_go_onto_its_base_is_named(self):
+        """Its first patch names a commit that live has, so nothing looks missing, but it says something else."""
+        name, head = "patches/mod-dungeon-clear/0001-step.patch", self.git_at(self.repos["mod-dungeon-clear"],
+                                                                              "rev-parse", "HEAD")
+        patch = f"From {head}{self.series_of['mod-dungeon-clear'][name][45:]}".replace("-base\n", "-another\n")
+        build = self.publish({name: patch}, parent=self.build)
+        self.refused("mod-dungeon-clear: the build's series doesn't go onto its base: 0001-step.patch fails$",
+                     self.rehearse(build, rc=1))
+        lacks = self.publish({"patches/mod-ollama-chat/0001-step.patch": None}, parent=self.build)
+        self.refused("mod-ollama-chat: no series in ", self.rehearse(lacks, rc=1))
+
+    def test_a_core_with_a_file_that_was_changed_refuses(self):
+        self.commit_at(self.core, {"src/main.cpp": "int main;\n", "data/sql/one.sql": "1\n"})
+        for name in ("src/main.cpp", "data/sql/one.sql"):
+            with self.subTest(name):
+                text = (self.core / name).read_text()
+                self.write(self.core / name, "changed\n")
+                self.refused(f"core: changed and not committed: {name}$", self.rehearse(rc=1))
+                self.git_at(self.core, "add", name)  # staged is no better
+                self.refused(f"core: changed and not committed: {name}$", self.rehearse(rc=1))
+                self.write(self.core / name, text)
+                self.git_at(self.core, "add", name)
+
+    def test_a_new_file_where_the_core_is_compiled_refuses(self):
+        """An ignored one too: the core ignores what lies in its own scripts/Custom, and compiles it."""
+        self.commit_at(self.core, {".gitignore": "/src/server/scripts/Custom/*\n/modules/*\n/conf/*\n"})
+        for name in ("src/server/game/new.cpp", "src/server/scripts/Custom/mine.cpp", "deps/new/new.c",
+                     "conf/config.cmake", "modules/loose.cmake", "modules/mod-new/src/new.cpp"):
+            with self.subTest(name):
+                self.write(self.core / name, "new\n")
+                seen = "modules/mod-new" if "mod-new" in name else name
+                self.refused(f"core: not committed, and the build would take it: {seen}$", self.rehearse(rc=1))
+                (self.core / name).unlink()
+                shutil.rmtree(self.core / "modules/mod-new", ignore_errors=True)
+        self.assertFalse((self.out / "import.json").exists())
+
+    def test_an_ignored_file_in_a_module_s_source_refuses(self):
+        for name, repo in (("mod-playerbots", self.repos["mod-playerbots"]), ("mod-ollama-chat", self.ollama),
+                           ("mod-leeroy", self.root / "modules/mod-leeroy")):
+            with self.subTest(name):
+                self.write(repo / "src/.gitignore", "*.local.cpp\n.gitignore\n")
+                self.write(repo / "src/mine.local.cpp", "mine\n")
+                self.refused(f"{name}: not committed, and the build would take it: .*src/mine.local.cpp",
+                             self.rehearse(rc=1))
+                (repo / "src/.gitignore").unlink()
+                (repo / "src/mine.local.cpp").unlink()
+
+    def test_an_edit_in_the_module_that_no_release_brings_refuses(self):
+        self.write(self.ollama / "payload.txt", "somebody's\n")
+        self.refused("mod-ollama-chat: changed and not committed: payload.txt", self.rehearse(rc=1))
+        self.write(self.ollama / "payload.txt", "one\n")
+        for name in ("mod-ollama-chat.cmake", "deps/new.h", "src/new.cpp"):
+            with self.subTest(name):
+                self.write(self.ollama / name, "somebody's\n")
+                self.refused(f"mod-ollama-chat: not committed, and the build would take it: {name}$",
+                             self.rehearse(rc=1))
+                (self.ollama / name).unlink()
+
+    def test_a_file_that_no_build_takes_is_only_named(self):
+        self.write(self.core / "CMakeSettings.json", "{}\n")
+        for name in ("mod-leeroy", "mod-transmog"):  # the link to ours, and one without a series of ours
+            self.write(self.core / "modules" / name / "src/its.cpp", "its\n")
+        self.write(self.ollama / "payload.txt", "one\n")  # written again, and the same
+        index = (self.ollama / ".git/index").read_bytes()
+        self.assertIn("in the core and not committed, where no build takes it: CMakeSettings.json\n", self.rehearse())
+        self.assertEqual((self.ollama / ".git/index").read_bytes(), index)
 
     def test_a_build_without_news_or_a_folder_refuses(self):
         lacks = self.publish({name: None for name in self.git("ls-tree", "-r", "--name-only", self.build, "--",
@@ -248,6 +353,12 @@ class ImportTest(Judged):
         self.assertEqual(self.record()["merge"], self.native)
 
     # The import
+
+    def test_what_came_into_the_core_after_the_rehearsal_refuses(self):
+        self.rehearsed()
+        self.write(self.core / "src/new.cpp", "new\n")
+        self.refused("core: not committed, and the build would take it: src/new.cpp", self.run_it("import", rc=1))
+        self.original()
 
     def test_the_import_is_the_build_s_in_four_folders_alone(self):
         self.rehearsed()

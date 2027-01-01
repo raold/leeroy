@@ -116,7 +116,8 @@ class Release:
         args = self.args
         self.client_fits()
         yes = native.check_report(self.root, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
-        print("\n".join([*yes.rests, *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
+        print("\n".join([*yes.rests, imported.untested(self.root),
+                         *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
         return dict(
             build=args.build, core=yes.core, judge=yes.judge, sql=yes.sql, strand_off=yes.strand_off,
             data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
@@ -546,7 +547,7 @@ def main(argv: list[str], wait=time.sleep) -> int:
                         ("after", "look at the running server once more")):
         command = commands.add_parser(name, help=about)
         for argument, kind, what in (("settings", Path, "this machine's settings file"),
-                                     ("out", Path, "the release's own folder below the mind's snapshots")):
+                                     ("out", Path, "the release's own folder, right in the mind's snapshots")):
             command.add_argument(f"--{argument}", required=True, type=kind, help=what)
         if name in ("check", "go"):
             for argument, kind, what in (
@@ -560,8 +561,9 @@ def main(argv: list[str], wait=time.sleep) -> int:
     args, bad = parser.parse_args(argv), []
     try:
         release = Release(machines.read(args.settings), args.out, args, wait)
-        if not release.out.resolve().is_relative_to((release.machine.data / "snapshots").resolve()):
-            raise Refused([f"{release.out} isn't below the mind's snapshots, and it holds copies of configs"])
+        if release.out.resolve().parent != (release.machine.data / "snapshots").resolve():
+            raise Refused([f"{release.out} isn't right in the mind's snapshots: it holds copies of configs, and the "
+                           "next release looks there for the owner's edits"])
         if SCRIPTS.is_relative_to(release.root.resolve() / "scripts"):
             raise Refused(["it was started in the live checkout, which changes under it"])
         with Lock(release.machine):

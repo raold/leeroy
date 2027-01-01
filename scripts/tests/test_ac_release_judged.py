@@ -210,7 +210,11 @@ class GoTest(ReleaseCase):
         self.assertEqual(said.count("the client's patches: all three are the noted ones"), 4)
 
     def test_check_changes_nothing(self):
-        self.run_("check")
+        for name in ("mod-transmog", "mod-ah-bot-plus"):
+            self.write(self.core / "modules" / name / "src/other.cpp", "other\n")
+        self.assertIn("not part of the tested build: mod-ah-bot-plus, mod-transmog (nothing to compare them with); "
+                      "mod-individual-progression, mod-ollama-chat (as the build has them, but its test world has "
+                      "neither)\n", self.run_("check"))
         self.untouched(restarted=False)
         self.assertEqual(self.machine.actions(), [])
         self.assertEqual(list(self.release.notes.steps()), ["report", "rehearsal", "gate"])
@@ -549,10 +553,12 @@ class MainTest(ReleaseCase):
                 self.assertEqual(self.ended, 2)
         self.untouched(restarted=False)
 
-    def test_its_folder_lies_below_the_mind_s_snapshots(self):
-        for out in (self.root.parent / "out", self.machine.data / "snapshots/../out"):
+    def test_its_folder_lies_right_in_the_mind_s_snapshots(self):
+        """In a deeper one the next release wouldn't find the owner's edits that an unfinished one holds."""
+        for out in (self.root.parent / "out", self.machine.data / "snapshots/../out", self.machine.data / "snapshots",
+                    self.machine.data / "snapshots/releases/brc"):
             with self.subTest(out=out):
-                self.assertIn("isn't below the mind's snapshots", self.main(out=out))
+                self.assertIn("isn't right in the mind's snapshots", self.main(out=out))
                 self.assertEqual(self.ended, 1)
                 self.assertFalse(out.exists())
 
