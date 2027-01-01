@@ -177,6 +177,7 @@ struct boss_corborus : public StonecoreBossAI
                     break;
                 case EVENT_CORBORUS_FACE_PLAYERS:
                     me->SetFacingTo(CorborusFacing);
+                    me->SetHomePosition(CorborusRespawnPos);  // not his tunnel: by it others tell whose room this is
                     me->RemoveUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
                     me->SetImmuneToPC(false);
 
