@@ -430,7 +430,7 @@ listener NewPlayerbotsScript > "$work/src/Bot/Hooks.cpp"
 new_patch "Listen under a new name"
 commit "$leeroy" "a series entry with an unknown listener"
 run --ci --only patches listeners; expect 1
-has "FAIL listeners: a module's script is not in the calendar's list"
+has "FAIL listeners: the modules' scripts could not be matched with the calendar's list"
 has "mod-playerbots/src/Bot/Hooks.cpp:1: NewPlayerbotsScript listens to sent packets and is not in the calendar's list"
 leftovers
 # A module update may change nothing but its pinned commit, and mod-ollama-chat's is read from build.yml.

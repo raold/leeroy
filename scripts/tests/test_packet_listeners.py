@@ -75,6 +75,17 @@ class ListenersTest(unittest.TestCase):
             with self.subTest(before):
                 self.refused(before + ' class B : public ServerScript { B() : ServerScript("NewScript") { } };', "NewScript")
 
+    def test_a_hook_or_a_name_that_is_commented_out_is_not_there(self):
+        code, out = self.run_tool(self.module("mod-made-up", """
+            class B : public ServerScript { B() : ServerScript("In", {
+                // SERVERHOOK_ON_PACKET_SENT,
+                SERVERHOOK_CAN_PACKET_RECEIVE}) { } };"""))
+        self.assertEqual((code, out), (0, "0 scripts listen to sent packets, all in the calendar's list\n"))
+        leeroy = self.leeroy(lambda text: text.replace('"PlayerbotsServerScript",', '// "PlayerbotsServerScript",\n'))
+        code, out = self.run_tool(self.module("mod-a", KNOWN), leeroy=leeroy)
+        self.assertEqual(code, 1, out)
+        self.assertIn("PlayerbotsServerScript listens to sent packets and is not in the calendar's list", out)
+
     def test_a_script_it_cannot_read_is_refused(self):
         for text in ('class B : public ServerScript { B(char const* n) : ServerScript(n, {SERVERHOOK_ON_PACKET_SENT}) { } };',
                      'class B : public ServerScript { B() : ServerScript("NewScript", kHooks) { } };',

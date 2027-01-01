@@ -285,7 +285,7 @@ check_listeners() {
     local -a paths=()
     for module in "$leeroy" "${modules_read[@]}"; do paths+=("$(native_path "$module")"); done
     if ! out="$(pyrun "$(native_path "$here/packet_listeners.py")" --leeroy "$(native_path "$leeroy")" "${paths[@]}")"; then
-        report FAIL listeners "a module's script is not in the calendar's list: the game server would refuse every calendar command. Read what it does with a packet, then add it in LeeroyRealmCalendar.cpp"
+        report FAIL listeners "the modules' scripts could not be matched with the calendar's list (LeeroyRealmCalendar.cpp). The game server refuses every calendar command while one is unknown: read what it does with a packet before you add it"
         indent <<<"$out"
     elif ((module_unread)); then
         report skip listeners "not every module could be read; of the others, $out"
