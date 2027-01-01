@@ -69,7 +69,7 @@ six small waves as it is heated again.
 Heroic has no such limit yet. There his Bound Flames come each time the armour runs out, and nobody has looked at whether
 the party can take them.
 
-## No Army of the Dead on a boss (0126)
+## No Army of the Dead (0126)
 
 The army is up to eight ghouls (24207) for 40 s. Each second every one of them taunts whatever stands within 15 yd
 (43263). The game spares only creatures with the boss flag in `type_flags`, and none of the five bosses here has it, so
@@ -77,9 +77,12 @@ the army takes them off the tank. At Karsh that means nobody walks him back into
 fights his armour ran out by itself and he stood off it for 10 to 25 s. Each of the three had a death knight. Whether
 the army was out then, those logs don't say; the dojo's log now names whoever he is on, a ghoul by its entry.
 
-So while one of the five is fighting within 100 yd of the bot, `BrcBurstMultiplier` holds "army of the dead" for every
-bot, the blood tank with low health included, on normal and heroic. On trash it stays allowed. An army called on trash
-less than 40 s before a boss still comes along; nothing stops that.
+So `BrcBurstMultiplier` holds "army of the dead" for every bot in the whole dungeon, the blood tank with low health
+included, on normal and heroic. A hold that only starts with the boss would come too late: 15 of 18 recorded pulls of
+Obsidius had a pack big enough for the army in the 44 s before him, and the ghouls stay for that long. They also draw
+packs on trash: in all four recorded sightings here, mobs still standing at their spawn 14 to 32 yd away went for a
+ghoul. (The log shows ghouls only in such cases, so it doesn't say how often that happens.) What it costs is one long
+cooldown on trash for unholy and frost. Left alone: an order by chat, and a player's own death knight.
 
 Nothing else the bots call taunts a boss here. By the spells' data three more could: Twin Howl (58857) of an enhancement
 shaman's Spirit Wolves and Taunt (53477) of a hunter's tanking pet, both of which playerbots switches off in a dungeon
