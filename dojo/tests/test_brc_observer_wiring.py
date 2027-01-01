@@ -250,6 +250,18 @@ class BrcObserverWiringTest(unittest.TestCase):
                                   r"zealot->IsAlive\(\) \? double\(zealot->GetHealthPct\(\)\) : 0\.0,\s*"
                                   r"SpotOf\(zealot\),\s*zealot->GetAuraCount\(Id::Evolution\) \}")
 
+    def test_whom_karsh_attacks_is_read_and_a_pet_is_no_member(self):
+        body = function_body(OBSERVER, "PullNow PullOf")
+        self.assertRegex(body, r"if \(boss && which == Boss::Karsh\)\n\s*now\.victim = VictimOf\(boss\);")
+        self.assertIn("std::optional<VictimNow> VictimOf(Creature* karsh)", OBSERVER)
+        self.assertEqual(words(function_body(OBSERVER, "std::optional<VictimNow> VictimOf")), words("""
+std::optional<VictimNow> VictimOf(Creature* karsh)
+{
+    Unit* victim = karsh->GetVictim();
+    if (!victim)
+        return std::nullopt;
+    return victim->IsPlayer() ? VictimNow{ victim->GetGUID().GetRawValue() } : VictimNow{};"""))
+
     def test_a_zealot_s_own_stack_comes_with_its_place(self):
         """The two posts are told apart by where their zealots kneel."""
         apply = method_body(class_body("BrcUnits"), "OnAuraApply")
@@ -308,6 +320,8 @@ class BrcObserverWiringTest(unittest.TestCase):
                     now.trash.push_back(mob.second);
                 if (boss && which == Boss::Corla)
                     now.zealots = ZealotsOf(boss);
+                if (boss && which == Boss::Karsh)
+                    now.victim = VictimOf(boss);
                 map->DoForAllPlayers([&](Player* player) {
                     MemberNow member{};
                     member.guid = player->GetGUID().GetRawValue();

@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -17,7 +18,9 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 BASH = os.environ.get("AC_RELEASE_TEST_BASH", "bash")
 
 
-class ReleaseTests(unittest.TestCase):
+class Installation(unittest.TestCase):
+    """A made-up installation; its servers, databases and builds are stand-ins."""
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="leeroy-release-tests-")
@@ -145,7 +148,8 @@ exit "${FAIL_HEALTH:-0}"
         return self.git_at(self.root, *args)
 
     def setUp(self):
-        self.root = Path(self.temp.name) / self._testMethodName / "install with spaces"
+        # Not the test's own name: with a long one git's object files are too long for Windows.
+        self.root = Path(tempfile.mkdtemp(prefix="", dir=self.temp.name)) / "install with spaces"
         shutil.copytree(self.template, self.root)
         self.bin = self.root / "build/bin/RelWithDebInfo"
         for name in ("worldserver.exe", "authserver.exe", "library.dll"):
@@ -282,6 +286,8 @@ exit "${FAIL_CONSOLE:-0}"
         with closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute("SELECT value FROM marker").fetchall(), [("original",)])
 
+
+class ReleaseTests(Installation):
     def test_dry_run_is_readonly(self):
         before = self.db.read_bytes()
         output = self.run_release("--dry-run", self.merge, self.single)
@@ -1121,6 +1127,16 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
         self.assertEqual(result.returncode, 0, result.stdout)
         self.module_original(repo, head)
         self.original()
+
+
+class SuiteTest(unittest.TestCase):
+    def test_ci_runs_every_file_of_these_tests(self):
+        """One that nobody names passes in silence."""
+        named = re.search(r"(?ms)^files=\((.*?)^\)", (SCRIPTS / "tests/ac-release.sh").read_text(encoding="utf-8"))[1]
+        steps = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        there = {path.name for path in (SCRIPTS / "tests").glob("test_*release*.py")}
+        self.assertEqual(there - {name for name in there if f"run: python3 scripts/tests/{name}" in steps},
+                         set(named.split()))
 
 
 if __name__ == "__main__":

@@ -2085,7 +2085,8 @@ DOJO_TEST(BrcRunKeepsEachBossCountersWhenPullsOverlap)
     CHECK(!lines.empty() && Fields(lines[0]).at("boss") == "karsh");
     lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 4000);
     CHECK(LineOf(lines, "dojo_brc_karsh") == "dojo_brc_karsh instance=77 pull=1 heatwave_hits=1 heatwave_nontank=1 "
-                                            "reheat_stacks=none cleave_nontank=0");
+                                            "reheat_stacks=none cleave_nontank=0 armour_ended_ms=none "
+                                            "cold_ms=none");
 }
 
 // Review M7 on #722: the observer checks a spell or aura against these before it takes the lock or a role.
@@ -2128,7 +2129,7 @@ DOJO_TEST(BrcRunCountsKarshsHeatInHisPullOnly)
             seen = true;
             CHECK(i > 0 && lines[i - 1].rfind("dojo_brc_fight", 0) == 0);
             CHECK_EQ(lines[i], std::string("dojo_brc_karsh instance=77 pull=1 heatwave_hits=3 heatwave_nontank=2 "
-                                           "reheat_stacks=3,5 cleave_nontank=0"));
+                                           "reheat_stacks=3,5 cleave_nontank=0 armour_ended_ms=none cold_ms=none"));
         }
     CHECK(seen);
     // After his pull: nothing more is counted, and the close writes no second line of his.
@@ -2141,6 +2142,50 @@ DOJO_TEST(BrcRunCountsKarshsHeatInHisPullOnly)
     after.LaterSpellHit(Id::HeatWave, K, Role::Dps, P2, 900);
     for (std::string const& line : after.Close(9000))
         CHECK(line.rfind("dojo_brc_karsh", 0) != 0);
+}
+
+// Patch 0125 lets his armour run out, so his line tells when it did and how long he then had none (PM, 2026-12-31).
+DOJO_TEST(BrcRunTellsWhenKarshsArmourRanOutAndForHowLong)
+{
+    Who const karsh = Creature(K, Id::Karsh);
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.AuraRemoved(karsh, Id::SuperheatedArmour, 3, true, 500);  // no pull open
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    KarshStacks(run, 1, 9, 5000);
+    run.AuraRemoved(karsh, Id::SuperheatedArmour, 9, true, 31000);
+    KarshStacks(run, 1, 5, 34200);                                       // the first of them at 35,200
+    run.AuraRemoved(Creature(Z1, Id::Zealot), Id::SuperheatedArmour, 5, true, 40000);  // never his
+    run.AuraRemoved(Player(P1), Id::SuperheatedArmour, 5, true, 40000);
+    run.AuraRemoved(karsh, Id::Evolution, 5, true, 40000);
+    run.AuraRemoved(karsh, Id::SuperheatedArmour, 5, true, 56200);
+    std::vector<std::string> lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 60000);  // still cold as it ends
+    std::map<std::string, std::string> his = Fields(LineOf(lines, "dojo_brc_karsh"));
+    CHECK_EQ(his["armour_ended_ms"], std::string("30000,55200"));
+    CHECK_EQ(his["cold_ms"], std::string("4200,3800"));
+    // The next pull has its own. An armour that his death takes away has not run out.
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 100000);
+    KarshStacks(run, 1, 5, 105000);
+    run.AuraRemoved(karsh, Id::SuperheatedArmour, 5, false, 120000);
+    lines = run.Tick(With(Boss::Karsh, Done), 0, false, 120100);
+    his = Fields(LineOf(lines, "dojo_brc_karsh"));
+    CHECK_EQ(his["armour_ended_ms"], std::string("none"));
+    CHECK_EQ(his["cold_ms"], std::string("none"));
+}
+
+DOJO_TEST(BrcStateTellsWhomKarshAttacks)
+{
+    auto const victim = [](Boss boss, std::optional<VictimNow> const& on) {
+        PullNow now{};
+        now.victim = on;
+        std::map<std::string, std::string> const fields =
+            Fields(FormatState({ Instance, 1, boss, 5000, At::Tick, now }));
+        return fields.count("victim") ? fields.at("victim") : std::string("no field");
+    };
+    CHECK_EQ(victim(Boss::Karsh, VictimNow{ 1003 }), std::string("1003"));
+    CHECK_EQ(victim(Boss::Karsh, VictimNow{}), std::string("other"));
+    CHECK_EQ(victim(Boss::Karsh, std::nullopt), std::string("none"));
+    CHECK_EQ(victim(Boss::Beauty, VictimNow{ 1003 }), std::string("no field"));
 }
 
 // Round 3's diagnosis (brc-diagnosis-session-design.md, approved 2026-12-24 before any run).
@@ -2385,6 +2430,8 @@ std::string FormatDiag(nlohmann::json const& c)
                                          Named<On>(m.at("on"), { "none", "boss", "chain", "trash" }),
                                          m.value("target", 0u),
                                          { m.at("x").get<float>(), m.at("y").get<float>(), m.at("z").get<float>() } });
+    if (nlohmann::json const victim = f.value("victim", nlohmann::json()); !victim.is_null())
+        now.victim = victim == "other" ? VictimNow{} : VictimNow{ victim.get<uint64_t>() };
     for (nlohmann::json const& z : f.value("zealots", nlohmann::json::array()))
         now.zealots.push_back(ZealotSeen{ z.at("guid").get<uint64_t>(), z.at("entry").get<uint32_t>(),
                                           z.at("hp").get<double>(),
@@ -2398,7 +2445,7 @@ std::string FormatDiag(nlohmann::json const& c)
 DOJO_TEST(BrcDiagnosisLinesMatchTheSharedFixture)
 {
     std::vector<nlohmann::json> const cases = LoadCases("brc_diag_lines.jsonl");
-    CHECK_EQ(cases.size(), std::size_t(22));
+    CHECK_EQ(cases.size(), std::size_t(24));
     for (nlohmann::json const& c : cases)
         CHECK_EQ(FormatDiag(c), c.at("line").get<std::string>());
 }

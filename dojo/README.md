@@ -1639,7 +1639,10 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
     tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
     s (`none` without one). Round 3 (registered 2026-12-24, before its run) adds `cleave_nontank`, his Cleave (15284)
-    hits on members not the tank.
+    hits on members not the tank. Since 2026-12-31 `armour_ended_ms`, when his armour ran out, in ms from his engage,
+    and `cold_ms`, how long he then had none (to the end of the fight where it wasn't heated again), two lists in the
+    same order, `none` if it never did. The tries' report (`realm diag`) tells each time with whom he was on by the
+    state lines. No bar reads them.
 
 Round 3's diagnosis (registered 2026-12-24, before any run) adds lines on how each pull went, for every boss. No gate
 reads them, and they change nothing the bots do. A run from the entrance differs only by them. Their fields and exact text
@@ -1660,7 +1663,8 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   in the order of `m`; it is a field of its own because a reader from before it wants eight parts in `m`. Corla's lines
   also have `zealots`, those she summoned (two, on heroic three), as guid/entry/health %/x/y/stacks (50284 kneels, 39987
   has evolved; the stacks are of its own Evolution). They leave with her, so her
-  `at=end` line shows them as last read while she fought.
+  `at=end` line shows them as last read while she fought. Karsh's lines since 2026-12-31 have `victim`, whom he attacks: a
+  member's guid, `other` (a pet, a guardian) or `none`.
 - `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
   `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
   own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the
@@ -3239,6 +3243,31 @@ not to look like one. `report.json` keeps ids and counts: the `--sql-out` files'
 crashed, manual, fault and not-booted counts, and the boots; only `failed_setups` holds dungeon-clear's own words.
 The gates are judged even when the last stop failed, but the run passes only with its world confirmed down and every
 attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
+
+### One full run
+
+`realm --layout <layout> full-run --dungeon <key> --seed <n>` plays one run of a dungeon of `realm sets`, from its
+entrance to its end, and writes down what happened (PM, 2026-12-31). It is for a person to read and never a gate: the
+report says so on its first line, and no gate takes its folder, `<data>/runs/<stamp>-<key>-full-<id>`, for a run of its
+own. **Never delete or rename that folder:** the release check takes its time as the border between two runs' worlds.
+- It runs behind the sets' own checks, so on a stopped realm under `dungeon-gate` with the dungeon's rows loaded, at the
+  level and gear of its set A. It asks for no stimuli, refuses no party and forces no story.
+- `LEEROY_DOJO_FG_GAME` has to name the check for a game in the foreground, as for every start of the world; without it
+  the start refuses. With it a start can wait hours for a game to end.
+- **A judged run that was broken off is resumed first** (`sets --resume`). Any start of the world overwrites the realm's
+  native logs, and that session's runs are then left without their lines.
+- Seeds start at 101 (`FIRST_SEED`). The lower ones belong to registered plans, and a new plan takes its seeds from
+  there too; a test compares it with every seed the code registers.
+- `report.txt`, also printed, and `report.json` say which bosses fell and when, who died and what the group was fighting
+  then, the time, why it ended, what the group did last and where the tank stood. Whoever they were fighting is often
+  not the one that killed them; dungeon-clear doesn't write down who did. `steps` counts dungeon-clear's bosses and
+  objectives together. The session's native logs lie beside them.
+- The command ends with 0 when there is a result, won or lost. With 1 there is none, and the report says why. A record
+  that is there is shown all the same, and its headline begins with "no result" and the kind of fault: a run that the
+  machine's guard held (`void`), a group in other gear or a run cut off by Ctrl+C (`error`), a world that didn't stop.
+- It plays one plan and never tries again by itself. After 60 minutes (`HARD_CAP_S`) it stops the run and reads what its
+  record holds by then. Ctrl+C stops the world and writes the report; a runner that is killed leaves its world running,
+  and `realm world-stop` ends it.
 
 ### The Blackrock Caverns diagnosis
 

@@ -518,6 +518,11 @@ struct ZealotSeen
     Spot at;
     uint32_t stacks;   // of its own Evolution
 };
+// Whom Karsh attacks: a member, or anything else (a pet, a guardian), which has no guid here.
+struct VictimNow
+{
+    std::optional<uint64_t> member;
+};
 struct PullNow
 {
     std::optional<double> bossPct;  // none: the boss is gone
@@ -526,6 +531,7 @@ struct PullNow
     std::vector<uint32_t> trash;    // the entries of the living trash in the fight
     std::vector<MemberNow> members;
     std::vector<ZealotSeen> zealots;  // Corla's
+    std::optional<VictimNow> victim;  // Karsh's; none: he attacks nobody
 };
 // A boss as the instance has it, and the pull's part that is his (no boss: it is gone). All five despawn on evade,
 // which leaves them dead at 0 health until that update is over: only a done state makes a dead boss's health a reading.
@@ -1017,7 +1023,7 @@ private:
     };
     void KeepKillPull(Boss boss);
     void CountEvolved(uint64_t zealot);
-    std::vector<std::string> LaterLines(Boss boss, uint32_t pull) const;
+    std::vector<std::string> LaterLines(Boss boss, FightLine const& line) const;
     // His chain lines, then his line, then each chain's spill line.
     std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);
     uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
@@ -1213,6 +1219,12 @@ private:
         uint32_t cleaveNonTank = 0;
         std::vector<uint32_t> reheats;  // each reheat's last stack
         std::optional<uint64_t> lastHeatMs;
+        struct Cold
+        {
+            uint64_t atMs;                   // from his engage
+            std::optional<uint64_t> lasted;  // none: not heated again yet
+        };
+        std::vector<Cold> cold;  // each time Karsh's armour ran out
     };
     std::array<LaterPull, BossCount> laterPulls{};
     // Beauty's puppies since her last pull ended. The reading as she is engaged starts the pull's own count; without
