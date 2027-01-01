@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 14:39:35 -0500
+Date: Fri, 1 Jan 2027 15:09:51 -0500
 Subject: [PATCH] fix(Portals): Follow the master through a teleporter that
  only a script opens
 
@@ -9,19 +9,20 @@ areatrigger_teleport row. A bot took them for a trigger like any other: it sent
 the packet from where it stood, the core dropped it, and the bot ran 720 yd on
 foot after its master.
 
-ScriptedPortals.h names the two and where they lead. A bot whose master stands
-within 40 yd of there walks to the teleporter and steps on it, as with any other
-portal (patch 0107). One that refused him is not walked to, nor is one that
-leads to where the bot already is.
+ScriptedPortals.h names the two and where they lead. A bot whose master is
+nearer to there than to the teleporter walks to it and steps on it, as with any
+other portal (patch 0107). The two are some 515 yd apart, so this holds for a bot
+that rests first, up to 27 s, while its master runs on. One that refused him is not
+walked to, nor is one that leads to where the bot already is.
 ---
- src/Ai/Base/Actions/AreaTriggerAction.cpp  | 20 ++++++++++++
+ src/Ai/Base/Actions/AreaTriggerAction.cpp  | 22 ++++++++++++++
  src/Ai/Base/Trigger/WorldPacketTrigger.cpp |  3 +-
- src/Ai/Base/Util/ScriptedPortals.h         | 38 ++++++++++++++++++++++
- 3 files changed, 60 insertions(+), 1 deletion(-)
+ src/Ai/Base/Util/ScriptedPortals.h         | 35 ++++++++++++++++++++++
+ 3 files changed, 59 insertions(+), 1 deletion(-)
  create mode 100644 src/Ai/Base/Util/ScriptedPortals.h
 
 diff --git a/src/Ai/Base/Actions/AreaTriggerAction.cpp b/src/Ai/Base/Actions/AreaTriggerAction.cpp
-index c41e2f41..fe5275f4 100644
+index c41e2f41..bb101a6f 100644
 --- a/src/Ai/Base/Actions/AreaTriggerAction.cpp
 +++ b/src/Ai/Base/Actions/AreaTriggerAction.cpp
 @@ -9,6 +9,7 @@
@@ -32,17 +33,19 @@ index c41e2f41..fe5275f4 100644
  #include "Transport.h"
  
  #include <algorithm>
-@@ -19,6 +20,22 @@ void LogPortalEnd(Player* bot, uint32 triggerId, PendingPortal const& portal)
+@@ -19,6 +20,24 @@ void LogPortalEnd(Player* bot, uint32 triggerId, PendingPortal const& portal)
          portal.Reason());
  }
  
-+// Patch 0129: whether a script took the master from this trigger to another place on the bot's map, and where to. A bot
-+// does nothing while he is being teleported, so he has arrived by the time it asks.
-+bool ScriptTookMaster(Player* bot, Player* master, uint32 triggerId, AreaTriggerTeleport& leads)
++// Patch 0129: whether a script took the master from this trigger to another place on the bot's map, and where to. The
++// script may refuse him, so his own place has to say it: he is nearer to where it leads than to the trigger. A bot that
++// eats or drinks asks up to 27 s later, and he may have run 190 yd by then; the two are some 515 yd apart. A bot does
++// nothing while he is being teleported, so he has arrived by the time it asks.
++bool ScriptTookMaster(Player* bot, Player* master, AreaTrigger const* at, AreaTriggerTeleport& leads)
 +{
-+    ScriptedPortal const* portal = FindScriptedPortal(triggerId);
++    ScriptedPortal const* portal = FindScriptedPortal(at->entry);
 +    if (!portal || !master || !master->IsInWorld() || master->GetMap() != bot->GetMap() ||
-+        master->GetDistance(portal->x, portal->y, portal->z) > SCRIPTED_PORTAL_ARRIVED)
++        !(master->GetDistance(portal->x, portal->y, portal->z) < master->GetDistance(at->x, at->y, at->z)))
 +        return false;
 +
 +    leads.target_mapId = bot->GetMapId();
@@ -55,12 +58,12 @@ index c41e2f41..fe5275f4 100644
  uint32 PortalAction::WalkTo(AreaTrigger const* at)
  {
      if (bot->IsSitState())
-@@ -56,6 +73,9 @@ bool ReachAreaTriggerAction::Execute(Event event)
+@@ -56,6 +75,9 @@ bool ReachAreaTriggerAction::Execute(Event event)
          return false;
  
      AreaTriggerTeleport const* target = sObjectMgr->GetAreaTriggerTeleport(triggerId);
 +    AreaTriggerTeleport scripted = {};
-+    if (!target && ScriptTookMaster(bot, botAI->GetMaster(), triggerId, scripted))
++    if (!target && ScriptTookMaster(bot, botAI->GetMaster(), at, scripted))
 +        target = &scripted;
      if (!target)
      {
@@ -88,10 +91,10 @@ index 6f11f9a4..3cfe16ea 100644
      if (portalWaits && (!portal || tick == portalTick))
 diff --git a/src/Ai/Base/Util/ScriptedPortals.h b/src/Ai/Base/Util/ScriptedPortals.h
 new file mode 100644
-index 00000000..37aeb61b
+index 00000000..32757896
 --- /dev/null
 +++ b/src/Ai/Base/Util/ScriptedPortals.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,35 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -113,15 +116,12 @@ index 00000000..37aeb61b
 +    float z;
 +};
 +
-+// A master this near to where one leads has gone through it. Its script may refuse him, and then he is far from there.
-+constexpr float SCRIPTED_PORTAL_ARRIVED = 40.0f;
-+
 +inline ScriptedPortal const* FindScriptedPortal(std::uint32_t trigger)
 +{
 +    // The Stonecore's two teleporters, which answer once Slabhide is dead (mod-leeroy, LeeroyStonecorePolicy.cpp).
 +    static constexpr ScriptedPortal portals[] = {
-+        { 30002, 1310.539f, 1230.38f, 247.286f },  // at the entrance, to Slabhide's room
-+        { 30003, 860.858f, 999.752f, 317.399f }    // there, back to the entrance
++        { 30003, 1310.539f, 1230.38f, 247.286f },  // at the entrance, to Slabhide's room
++        { 30002, 860.858f, 999.752f, 317.399f }    // there, back to the entrance
 +    };
 +    for (ScriptedPortal const& portal : portals)
 +        if (portal.trigger == trigger)
