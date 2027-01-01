@@ -238,27 +238,21 @@ int main()
     check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f, "nothing off the list waits out a chain");
     romoggEngaged = false;
 
-    // Patch 0126: the army's ghouls taunt whatever isn't flagged as a boss, and none of the five is. So no bot calls
-    // them while one of the five fights, whoever it is and whatever the chain does; on trash they stay allowed.
+    // Patch 0126: the army's ghouls taunt whatever isn't flagged as a boss, and none of the five is; on trash they wake
+    // the next pack. So no bot calls them in here, whoever fights and whatever the chain does.
     CastSpellAction army("army of the dead");
-    check(burst.GetValue(&army) == 1.0f, "no boss in the fight: the army may come");
-    for (uint32 five : { NPC_ROMOGG_BONECRUSHER, NPC_CORLA_HERALD_OF_TWILIGHT, NPC_KARSH_STEELBENDER, NPC_BEAUTY,
-                         NPC_ASCENDANT_LORD_OBSIDIUS })
+    for (bool const fights : { false, true })  // trash or nobody, then a boss
     {
-        alsoEngaged = five;
+        romoggEngaged = fights;
         for (bool const waits : { false, true })
         {
             burstWaits = waits;
-            check(burst.GetValue(&army) == 0.0f, "a boss in the fight: no army");
+            check(burst.GetValue(&army) == 0.0f, fights ? "a boss in the fight: no army" : "trash in the fight: no army");
             check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f && burst.GetValue(&follow) == 1.0f,
                   "and it holds nothing else");
             check(burst.GetValue(&lust) == (waits ? 0.0f : 1.0f), "and the boosts go as before");
         }
     }
-    alsoEngaged = 39994;  // a Conflagration, his company but no boss
-    burstWaits = false;
-    check(burst.GetValue(&army) == 1.0f, "trash in the fight: the army may come");
-    alsoEngaged = 0;
 
     std::cout << "brc position multiplier: ok\n";
     return 0;
