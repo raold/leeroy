@@ -1,6 +1,7 @@
 # Member drama
 
 Romances between members, the owner drawing a partner away, and jealousy that boils over.
+The approved design is the owner's 2026-11-15 member-romance spec (local docs only).
 
 ## Operator notes
 
@@ -32,7 +33,7 @@ everything written since the release. Turning the switch off instead leaves exis
 stages on their relationship rows (the Social tab and the server's ties still see them), but
 nothing moves or shows them in talk.
 
-Four rules hold with the switch off too:
+Four changes ship without the switch:
 
 - **Scenes are judged for contradiction only** (`nightly/ground.py` `CONTRADICT_ONLY`). A scene
   and its two memories are fiction, so their batch has its own system line, question and schema
@@ -264,9 +265,11 @@ other's pull at 20; secret when either is taken), `slow_burn` (20 nights from th
 or `unrequited`. A woman whose arc with the owner is at `late_nights` or later gets `ceiling =
 acknowledged`: her thread would never pass that.
 
-The affinity bar is 0 on purpose: most members have no stored affinity toward each other, so a
-higher bar would admit nobody whatever happened between two of them. The social part of the pull is
-the liking, and the stored affinity only vetoes a pair where either dislikes the other.
+The design asked for affinity 20. The stored affinity between members is almost empty (on the
+live copy, 143 of 18,715 directed member rows are above 0 and 70 at 20 or more; 277 are below
+0), so that gate would admit nobody whatever happened between two members; the social part of
+the pull is the liking, and the stored affinity only vetoes a pair where either dislikes the
+other.
 
 Not in phase 1: the rescue source (it needs a new native fact), the drama dial on the opening
 draw, cooldowns after an ending, pressures, choices, exposure, and anything a member could
