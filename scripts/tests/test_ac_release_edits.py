@@ -380,8 +380,11 @@ talk = pathlib.Path("leeroy_mind/talk.py")
 here = [path for path in pathlib.Path(".").rglob("*") if path.is_file()]
 files = {path.as_posix(): path.read_bytes().decode("latin-1") for path in here}
 pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files]))
+for word in (b"broken", b"cracked"):
+    if word in talk.read_bytes():
+        print(f"FAILED tests/test_talk.py::test_it[{word.decode()} - so] - assert 1 == 2")
 print("2 passed in 0.1s")
-sys.exit(b"broken" in talk.read_bytes())
+sys.exit(b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
 """
     COMMITTED = {TALK: LINES, FAR: LINES, BOOTH: LINES, "mind/leeroy_mind/__init__.py": b"", "mind/pytest.py": PYTEST,
                  "mind/tests/test_talk.py": b"from leeroy_mind import talk\n",
@@ -425,10 +428,10 @@ sys.exit(b"broken" in talk.read_bytes())
         self.git("add", "-A")
         self.git("commit", "-qm", "Released")
 
-    def check(self, rc=0):
+    def check(self, *more, rc=0):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = self.script.main(["check", "--root", str(self.root), "--onto", str(self.clone),
-                                     "--out", str(self.plan)])
+                                     "--out", str(self.plan), *more])
         self.assertEqual(code, rc, out.getvalue())
         return out.getvalue()
 
@@ -482,7 +485,7 @@ sys.exit(b"broken" in talk.read_bytes())
                          ("mine too\n", "new\n", "brought\n"))
         self.assertNotIn("leeroy_mind/booth.py", files)
         kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))["tests"]
-        self.assertEqual(kept["mind"], {"files": named, "said": "2 passed in 0.1s"})
+        self.assertEqual(kept["mind"], {"files": named, "said": "2 passed in 0.1s", "known": []})
 
     def test_a_merged_test_is_run_itself(self):
         name = "mind/tests/test_far.py"
@@ -499,9 +502,9 @@ sys.exit(b"broken" in talk.read_bytes())
         self.assertFalse(self.seen.exists())
         self.assertIn("no test names README.md", self.run_it("aside", "--merge", self.plan))
 
-    def refused_check(self, words):
+    def refused_check(self, words, *more):
         before = self.state()
-        self.assertRegex(self.check(rc=1), f"REFUSED: .*{words}")
+        self.assertRegex(self.check(*more, rc=1), f"REFUSED: .*{words}")
         self.assertFalse((self.plan / "merge.json").exists())
         self.assertEqual(self.state(), before)
         self.assertEqual(self.git("stash", "list"), "")
@@ -531,6 +534,32 @@ sys.exit(b"broken" in talk.read_bytes())
         self.write(self.root, {self.TALK: self.MINE})
         self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
         self.refused_check("tests of mind fail on the merged tree: 2 passed")
+
+    def test_a_failure_that_a_person_knows_is_named_and_kept(self):
+        """Live's own edits may have taken away what a new test on main is about."""
+        broken, cracked = (f"tests/test_talk.py::test_it[{word} - so]" for word in ("broken", "cracked"))
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
+        self.refused_check(r"test_it\[broken - so\]", "--known", cracked)
+        self.refused_check(r"test_it\[cracked - so\] doesn't fail", "--known", broken, "--known", cracked)
+        self.assertIn(f"fails, and that is known: {broken}", self.check("--known", broken))
+        kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept["tests"]["mind"]["known"], [broken])
+        self.assertIn(f"fails, and that is known: {broken}", self.run_it("aside", "--merge", self.plan))
+
+    def test_one_known_failure_hides_no_other(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\ncracked\n")})
+        self.refused_check(r"test_it\[cracked - so\]", "--known", "tests/test_talk.py::test_it[broken - so]")
+
+    def test_a_temporary_folder_in_the_checkout_refuses_at_once(self):
+        """The mind's own tests refuse to write into a checkout, and would say so only after minutes."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        (self.root / "release/tmp").mkdir()
+        with patch.object(tempfile, "tempdir", str(self.root / "release/tmp")):
+            self.refused_check("temporary folder .*is inside the checkout")
+        self.assertFalse(self.seen.exists())
 
     def test_tests_that_would_read_another_checkout_refuse(self):
         self.write(self.root, {self.TALK: self.MINE})
@@ -688,7 +717,7 @@ sys.exit(b"broken" in talk.read_bytes())
             self.setUp()
 
     def test_a_rollback_refuses_what_the_first_copies_lack(self):
-        self.merged(self.EDITS, {**self.RELEASED, "mind/leeroy_mind/__init__.py": b"released\n"})
+        self.merged(self.EDITS, {**self.RELEASED, "mind/leeroy_mind/__init__.py": b"# released\n"})
         first, self.out = self.out, self.root / "release/undo"
         for name, words in ((self.TALK, "was edited since it was merged"),
                             ("README.md", "was edited since it was merged"),
