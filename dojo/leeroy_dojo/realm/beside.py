@@ -130,27 +130,32 @@ def _one_raise(said: list[dict], who: int, met: int) -> None:
 
 def _wrong_raise(case: str, said: list[dict]) -> None:
     """What a raise's own line or its first reading says against it, in the cases with the switch on. Whole lines only:
-    a number that was cut is another one."""
+    a number that was cut is another one. Who fell once more (`again`) did so in some other fight: how that one got up
+    says nothing about the raise."""
     struck = {s["guid"]: s for s in said if s["what"] == "struck" and not s["torn"]}
     all_known = len(struck) == (5 if case == "4" else 1)
-    released, raised = set(), set()
+    released, raised, again = set(), set(), set()
     for i, s in enumerate(said):
         if s["torn"]:
             continue
         who = s.get("guid")
-        if s["what"] == "released":
+        if s["what"] == "down":
+            again.add(who)
+        elif s["what"] == "released":
             released.add(who)
         elif s["what"] == "up" and case != "3":
-            _fail(who not in raised and not any(line["torn"] for line in said[:i]), f"{who} was up, and by no raise")
+            _fail(who not in raised | again and not any(line["torn"] for line in said[:i]),
+                  f"{who} was up, and by no raise")
         elif s["what"] == RAISE and case == "3":
             _fail(s["quiet_ms"] < ANKH_MS and struck.get(who, {}).get("self_res"),
                   "a raise before the ankh's time was up")
         elif s["what"] == RAISE:
-            _fail(all_known and who not in struck, f"{who} was raised, and never struck")
+            _fail(all_known and who not in struck.keys() | again, f"{who} was raised, and never struck")
             _fail(not s["there"], f"{who} was raised, and the teleport failed")
             _fail(s["quiet_ms"] < SOONEST_MS, f"{who} was raised after {s['quiet_ms']} ms of quiet")
-            _fail(s["ghost"] if case != "4" else not s["ghost"] and who in released, f"{who}'s ghost: {s['ghost']}")
-            _fail(case == "4" and who in raised, f"{who} was raised twice")
+            if who not in again:
+                _fail(s["ghost"] if case != "4" else not s["ghost"] and who in released, f"{who}'s ghost: {s['ghost']}")
+                _fail(case == "4" and who in raised, f"{who} was raised twice")
             raised.add(who)
             after = takewhile(lambda line: not line["torn"], said[i + 1:])
             if at := next((line for line in after if line["what"] == "stands" and line["guid"] == who), None):
@@ -189,8 +194,11 @@ def _inexcusable(case: str, said: list[dict], steady: bool) -> None:
     if case == "2":  # they are struck once the fight runs
         over = next((i for i, s in enumerate(said) if s["what"] in ("fight off", "met")), len(said))
         _fail(any(s["what"] in (RAISE, "up") for s in said[:over]), "a raise while the boss fought")
-    if case in ("1a", "2"):
-        _fail(len(raises) > 1, f"{len(raises)} raises, not one")
+    if case in ("1a", "2") and len(raises) > 1:  # the rule fails these after another death too, so it says so
+        second = max(i for i, s in enumerate(said) if s["what"] == RAISE)
+        fell = [f"{s['guid']} died again at {s['ms'] / 1000:.1f} s" for s in said[:second]
+                if s["what"] == "down" and not s["torn"]]
+        raise Failed(f"{len(raises)} raises, not one" + (": " + ", ".join(fell) if fell else ""))
     if case == "4":
         by_it = {s["guid"] for s in of(RAISE, "guid")}
         ticks = [s["ms"] for s in of("up", "guid", "ms") if s["guid"] in by_it]

@@ -325,6 +325,14 @@ def test_who_falls_once_more_makes_the_run_unknown_and_no_fail(name):
     assert asked(case, before(case, "last", *more))[0] == "unknown"
 
 
+def test_the_raise_of_one_who_was_never_struck_but_fell_is_no_fail():
+    end = last(391000, g31=(0, 645), **LIVING)
+    raise_33 = [raised(33)] + up(33, 215000)
+    assert asked("1a", struck(HEALER) + met() + fell(33) + raise_33 + end)[0] == "unknown"
+    assert asked("1a", struck(HEALER) + met() + fell(34) + raise_33 + end) == (
+        "FAILED", "33 was raised, and never struck")
+
+
 def test_another_death_excuses_only_what_comes_after_it_and_only_that_bot():
     case, more = AGAIN["1a: the priest revives another"]
     late = [line for line in more if " down " not in line] + [line for line in more if " down " in line]
@@ -343,6 +351,8 @@ def test_a_second_raise_after_another_death_still_fails_and_says_so():
     assert asked("1a", before("1a", "last", *fell(HEALER), *twice)) == (
         "FAILED", "2 raises, not one: 31 died again at 150.0 s")
     assert asked("1a", before("1a", "last", *twice, *fell(HEALER, ms=250000))) == ("FAILED", "2 raises, not one")
+    for torn in ("dojo_beside down gui", "dojo_beside down guid=31 ms=15"):  # a cut line says neither who nor when
+        assert asked("1a", before("1a", "last", torn, *twice)) == ("FAILED", "2 raises, not one")
 
 
 def test_the_raise_after_the_ankhs_time_is_no_fail():
