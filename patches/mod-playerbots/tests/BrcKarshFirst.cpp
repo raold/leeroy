@@ -1,5 +1,6 @@
 // Patch 0127: Karsh before his two Conflagrations, compiled from the applied module with fake game boundaries: the
-// rule, the strategy's list of units that are no target, and playerbots' own pick from the attackers with that list.
+// rule, the strategy's list of units that are no target, and playerbots' own pick with that list, a mark first and then
+// the attackers.
 // Every failing check prints.
 #include <algorithm>
 #include <cmath>
@@ -145,16 +146,17 @@ Creature* Unit::FindNearestCreature(uint32 wanted, float range) const
 
 struct Group
 {
-    ObjectGuid GetTargetIcon(int /*icon*/) const { return {}; }
+    ObjectGuid icons[8];
+    ObjectGuid GetTargetIcon(uint8 icon) const { return icon < 8 ? icons[icon] : ObjectGuid{}; }
 };
 struct Player : Unit
 {
     bool tank = false;
     bool ranged = false;
-    Group group;
+    Group* group = nullptr;
 
     Player* ToPlayer() override { return this; }
-    Group* GetGroup() { return &group; }
+    Group* GetGroup() { return group; }
     Unit* GetComboTarget() const { return nullptr; }
 };
 
@@ -167,27 +169,45 @@ struct Value
 struct AiObjectContext
 {
     Value<GuidVector> attackers;
+    Value<GuidVector> ordered;
     Value<Unit*> current;
+    Value<std::string> rti{ "skull" };
+    Value<float> dps{ 100.0f };
     template <typename T>
     Value<T>* GetValue(std::string const& name);
 };
 template <>
-Value<GuidVector>* AiObjectContext::GetValue<GuidVector>(std::string const& /*name*/)
+Value<GuidVector>* AiObjectContext::GetValue<GuidVector>(std::string const& name)
 {
-    return &attackers;
+    return name == "prioritized targets" ? &ordered : &attackers;
 }
 template <>
 Value<Unit*>* AiObjectContext::GetValue<Unit*>(std::string const& /*name*/)
 {
     return &current;
 }
+template <>
+Value<std::string>* AiObjectContext::GetValue<std::string>(std::string const& /*name*/)
+{
+    return &rti;
+}
+template <>
+Value<float>* AiObjectContext::GetValue<float>(std::string const& /*name*/)
+{
+    return &dps;
+}
+#define AI_VALUE(type, name) context->GetValue<type>(name)->Get()
 
+class CataDungeonBrcStrategy;
 class PlayerbotAI
 {
 public:
     explicit PlayerbotAI(Player* player) : bot(player) {}
     static bool IsTank(Player* player) { return player->tank; }
     static bool IsRanged(Player* player) { return player->ranged; }
+    static bool IsCaster(Player* player) { return player->ranged; }
+    static bool IsCombo(Player* /*player*/) { return false; }
+    int GetNearGroupMemberCount() const { return 5; }
     Player* GetBot() const { return bot; }
     AiObjectContext* GetAiObjectContext() { return &context; }
     Unit* GetUnit(ObjectGuid guid) const
@@ -199,14 +219,46 @@ public:
     }
 
     AiObjectContext context;
+    CataDungeonBrcStrategy* rule = nullptr;
 
 private:
     Player* bot;
 };
 
+class FindTargetStrategy;
+class TargetValue
+{
+public:
+    explicit TargetValue(PlayerbotAI* ai) : botAI(ai), bot(ai->GetBot()), context(ai->GetAiObjectContext()) {}
+    Unit* FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions);
+
+protected:
+    PlayerbotAI* botAI;
+    Player* bot;
+    AiObjectContext* context;
+};
+// Playerbots' own pick of a marked unit, as far as it goes without walls and distances.
+class RtiTargetValue : public TargetValue
+{
+public:
+    using TargetValue::TargetValue;
+    static int32 GetRtiIndex(std::string const rti);
+    static int const skullIndex = 7;
+    Unit* Calculate()
+    {
+        int32 const index = GetRtiIndex(AI_VALUE(std::string, "rti"));
+        if (!bot->GetGroup() || index < 0)
+            return nullptr;
+        Unit* const unit = botAI->GetUnit(bot->GetGroup()->GetTargetIcon(index));
+        return unit && unit->IsAlive() ? unit : nullptr;
+    }
+};
+#include "BrcRtiIndex.inc"
+
 Creature* BrcEngagedBoss(Player* bot, uint32 entry);
 #include "BrcKarshEngagedBoss.inc"
 #include "BrcOnLivingTank.inc"
+#include "BrcAskedFor.inc"
 #include "BrcKarshFirst.inc"
 
 class CataDungeonBrcStrategy
@@ -224,14 +276,21 @@ private:
 #include "BrcTargetExclusions.inc"
 #include "BrcSpareConflagrations.inc"
 
-// Playerbots' own pick.
+GuidSet GatherStrategyTargetExclusions(PlayerbotAI* ai, TargetValueExclusionType type)
+{
+    GuidSet excluded;
+    ai->rule->AppendTargetExclusions(excluded, type);
+    return excluded;
+}
+
+// Playerbots' own pick from the attackers.
 class FindTargetStrategy
 {
 public:
     explicit FindTargetStrategy(PlayerbotAI* ai) : result(nullptr), botAI(ai) {}
     virtual ~FindTargetStrategy() = default;
     virtual void CheckAttacker(Unit* attacker, ThreatManager* threat) = 0;
-    bool IsHighPriority(Unit* /*attacker*/) const { return false; }
+    bool IsHighPriority(Unit* attacker);
     Unit* GetResult() { return result; }
 
 protected:
@@ -239,25 +298,24 @@ protected:
     PlayerbotAI* botAI;
     bool foundHighPriority = false;
 };
+#include "BrcHighPriority.inc"
 #include "BrcMeleePick.inc"
 ;
+using ComboFindTargetSmartStrategy = GeneralFindTargetSmartStrategy;
 #include "BrcCasterPick.inc"
 ;
-class TargetValue
+#include "BrcFindTarget.inc"
+class DpsTargetValue : public RtiTargetValue
 {
 public:
-    explicit TargetValue(PlayerbotAI* ai) : botAI(ai) {}
-    Unit* FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions);
-
-private:
-    PlayerbotAI* botAI;
+    using RtiTargetValue::RtiTargetValue;
+    Unit* Calculate();
 };
-#include "BrcFindTarget.inc"
+#include "BrcDpsTarget.inc"
 
 namespace
 {
 constexpr uint32 HOLD = BrcRules::KARSH_FIRST_HOLD_MS;
-float const PARTY_DPS = 100.0f;
 
 // His fight on normal as it usually stands: his armour is hot, the tank has him and both Conflagrations. He starts with
 // three times the health of one of them, as in the dungeon.
@@ -271,6 +329,7 @@ struct Fight
     Player melee;
     Player caster;
     Creature pet;
+    Group group;
     PlayerbotAI meleeAi{ &melee };
     PlayerbotAI casterAi{ &caster };
     PlayerbotAI tankAi{ &tank };
@@ -296,6 +355,11 @@ struct Fight
         world = { &karsh, &first, &second };
         for (PlayerbotAI* ai : { &meleeAi, &casterAi, &tankAi })
             ai->context.attackers.held = { karsh.guid, first.guid, second.guid };
+        for (Player* player : { &tank, &healer, &melee, &caster })
+            player->group = &group;
+        meleeAi.rule = &meleeRule;
+        casterAi.rule = &casterRule;
+        tankAi.rule = &tankRule;
     }
 
     GuidSet Excluded(TargetValueExclusionType type = TargetValueExclusionType::DpsTarget)
@@ -317,18 +381,17 @@ struct Fight
         check(BothSpared(), "once the hold is over both Conflagrations are left for later");
     }
 
-    template <typename Pick>
-    Unit* Choose(PlayerbotAI& ai, CataDungeonBrcStrategy& rule)
+    Unit* Choose(PlayerbotAI& ai) { return ai.context.current.held = DpsTargetValue(&ai).Calculate(); }
+    Unit* MeleeTarget() { return Choose(meleeAi); }
+    Unit* CasterTarget() { return Choose(casterAi); }
+    // Both damage dealers are on Karsh, past the hold.
+    void AllOnKarsh()
     {
-        GuidSet excluded;
-        rule.AppendTargetExclusions(excluded, TargetValueExclusionType::DpsTarget);
-        Pick pick(&ai, PARTY_DPS);
-        Unit* const found = TargetValue(&ai).FindTarget(&pick, excluded);
-        ai.context.current.held = found;
-        return found;
+        MeleeTarget();
+        CasterTarget();
+        now += HOLD;
+        check(MeleeTarget() == &karsh && CasterTarget() == &karsh, "both damage dealers are on Karsh to begin with");
     }
-    Unit* MeleeTarget() { return Choose<GeneralFindTargetSmartStrategy>(meleeAi, meleeRule); }
-    Unit* CasterTarget() { return Choose<CasterFindTargetSmartStrategy>(casterAi, casterRule); }
 };
 
 void Rule()
@@ -440,6 +503,58 @@ void OneOnTheHealer()
     check(!fight.Excluded().count(fight.first.guid), "one that is on nobody isn't left out");
 }
 
+// What a person marks or orders comes before the rule, as before every stock pick.
+void APersonsWord()
+{
+    int const cross = 6;
+    int const skull = 7;
+    {
+        Fight fight;
+        fight.AllOnKarsh();
+        fight.group.icons[skull] = fight.first.guid;
+        check(fight.MeleeTarget() == &fight.first, "the skull on a Conflagration brings a melee bot to it");
+        check(fight.CasterTarget() == &fight.first, "and a caster");
+        check(!fight.Excluded(TargetValueExclusionType::DebuffTarget).count(fight.first.guid), "debuffs may go on it");
+        check(fight.Excluded().count(fight.second.guid), "the other one still waits");
+        now += 10 * HOLD;
+        check(fight.MeleeTarget() == &fight.first, "it stays their target");
+        fight.group.icons[skull] = {};
+        check(fight.MeleeTarget() == &fight.karsh && fight.CasterTarget() == &fight.karsh,
+              "once the skull is gone they are back on Karsh, without a new hold");
+        fight.group.icons[skull] = fight.karsh.guid;
+        check(fight.BothSpared() && fight.MeleeTarget() == &fight.karsh, "a skull on Karsh changes nothing");
+        fight.group.icons[skull] = fight.second.guid;
+        fight.second.alive = false;
+        check(fight.MeleeTarget() == &fight.karsh, "nor does one on a dead Conflagration");
+    }
+    {
+        Fight fight;
+        fight.AllOnKarsh();
+        fight.meleeAi.context.rti.held = "cross";
+        fight.group.icons[cross] = fight.first.guid;
+        check(fight.MeleeTarget() == &fight.first, "a bot told to follow the cross goes where that is");
+        check(fight.CasterTarget() == &fight.karsh, "one that follows the skull doesn't");
+        fight.group.icons[cross] = {};
+        fight.group.icons[skull] = fight.first.guid;
+        check(fight.MeleeTarget() == &fight.first, "the skull counts for a bot that follows the cross, too");
+        fight.group.icons[skull] = {};
+        fight.meleeAi.context.rti.held = "no such mark";
+        check(fight.MeleeTarget() == &fight.karsh, "a mark nobody knows is none");
+    }
+    {
+        Fight fight;
+        fight.AllOnKarsh();
+        fight.meleeAi.context.ordered.held = { fight.first.guid };
+        check(fight.MeleeTarget() == &fight.first, "an attack order brings the bot to it");
+        check(fight.MeleeTarget() == &fight.first, "and the next pick doesn't send it back");
+        check(fight.CasterTarget() == &fight.karsh, "a bot that got no order stays on Karsh");
+        fight.melee.group = nullptr;
+        check(fight.MeleeTarget() == &fight.first, "the order needs no group");
+        fight.meleeAi.context.ordered.held = {};
+        check(fight.MeleeTarget() == &fight.karsh, "and ends when it's taken back");
+    }
+}
+
 // What changes from second to second must not send anybody back and forth.
 void NoBackAndForth()
 {
@@ -527,6 +642,7 @@ int main()
     KarshComesFirst();
     OtherwiseAsBefore();
     OneOnTheHealer();
+    APersonsWord();
     NoBackAndForth();
     TheTankIsDead();
     StartsAfresh();

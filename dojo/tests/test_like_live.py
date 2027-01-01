@@ -16,6 +16,7 @@ from test_found_overlay import CLEAR, CLEAR_DIST, DIST, LEEROY, FakeDojoDb
 from test_realm import RULES, Synthetic
 
 LIKE, GATE, LAB = "like-live", "dungeon-gate", "dungeon-gate-lab"
+KARSH_OFF, KARSH_FIRST = "dungeon-gate-karsh-off", "Playerbots.BrcKarshFirst"
 WORLD, BOTS = "worldserver.conf", "modules/playerbots.conf"
 THREADS, CHEATS, QUALITY = "MapUpdate.Threads", "Playerbots.BotCheats", "Playerbots.AutoGearQualityLimit"
 BLESSINGS = "Playerbots.AutoGreaterBlessings"
@@ -44,6 +45,21 @@ class LikeLiveRulesTest(unittest.TestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaisesRegex(conf.ConfError, words):
             conf.load_rules(path)
+
+    def test_the_karsh_off_overlay_is_dungeon_gate_and_that_one_switch(self):
+        """The first six tries at Karsh (PM, 2027-01-01): the same build without playerbots 0127, and nothing else."""
+        overlays = rules_data()["overlays"]
+        off, gate = overlays[KARSH_OFF]["files"], overlays[GATE]["files"]
+        self.assertTrue(off[BOTS].pop(KARSH_FIRST)["why"].strip())
+        self.assertEqual(off, gate)
+        self.assertEqual(conf.load_rules(RULES, KARSH_OFF)[BOTS].training[KARSH_FIRST], "0")
+        for other in (None, GATE):
+            self.assertNotIn(KARSH_FIRST, conf.load_rules(RULES, other)[BOTS].training)
+
+    def test_the_switch_it_turns_off_is_one_a_patch_adds_switched_on(self):
+        patches = RULES.parents[2] / "patches/mod-playerbots"
+        self.assertEqual(len([patch for patch in patches.glob("*.patch")
+                              if f"\n+{KARSH_FIRST} = 1\n" in patch.read_text(encoding="utf-8")]), 1)
 
     def test_the_keys_read_from_live_are_this_list(self):
         self.assertEqual({name: set(keys) for name, keys in conf.LIVE_KEYS.items()},

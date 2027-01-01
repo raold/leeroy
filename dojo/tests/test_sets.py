@@ -1906,7 +1906,8 @@ class SetsTest(unittest.TestCase):
         self.assertIsNone(sets.refusal(self.layout, self.table))
         self.layout.rules_overlay = sets.PULLTRACE
         self.assertIsNone(sets.refusal(self.layout, self.table))
-        for overlay in ("tott-r8-trace", "brc-foundation", "brc-foundation-stim", "sota-switch-off", None):
+        for overlay in ("tott-r8-trace", "brc-foundation", "brc-foundation-stim", "sota-switch-off", "dungeon-gate-karsh-off",
+                        None):
             with self.subTest(overlay=overlay):
                 self.layout.rules_overlay = overlay
                 self.assertIn("overlay", sets.refusal(self.layout, self.table))
