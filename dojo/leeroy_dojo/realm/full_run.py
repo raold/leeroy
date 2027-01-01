@@ -1,6 +1,9 @@
 """`realm full-run --dungeon KEY --seed N`: one run of a dungeon from its entrance to its end, for a person to read (PM,
-2026-12-31). It is no gate and no gate reads it: it says which bosses fell and when, who died and what the group was
-fighting then, how long the run took and where it stopped. Who killed them isn't in dungeon-clear's record.
+2026-12-31). It is no gate: it says which bosses fell and when, who died and what the group was fighting then, how long
+the run took and where it stopped. Who killed them isn't in dungeon-clear's record.
+
+One reader may count it (PM, 2027-01-01): the release check, as one of the three clears of the owner's shorter rule, if
+every boss died. `cleared` alone doesn't say that, it is dungeon-clear's own word. No set and no gate of a set reads it.
 
 The run is a set's one-run plan (`sets.run_one`), at the level and gear of the dungeon's set A, behind the sets' own
 checks and in a world of its own. Unlike a set it asks for no stimuli, refuses no party and forces no story: the
@@ -29,7 +32,8 @@ from .layout import LayoutError
 from .ra import RaError
 
 FIRST_SEED = 101
-NOTICE = "This is one full run for a person to read, not a gate: no gate may read it."
+NOTICE = ("This is one full run for a person to read, not a gate. Cleared, it counts as one of the three clears of the "
+          "owner's shorter rule, and nowhere else: no set and no gate of a set may read it.")
 ERRORS = ("error", "shutdown_error")
 NO_TANK = dict(map=0, x=0, y=0, z=0)  # dungeon-clear found none at the end
 
