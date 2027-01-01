@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 14:40:50 -0500
+Date: Fri, 1 Jan 2027 15:16:59 -0500
 Subject: [PATCH] fix(Chat): Take a bot on any account for a bot when it talks
 
 With Playerbots.RandomBotTalk = 1 a bot answers a person in 1 of 5 lines and
@@ -47,14 +47,14 @@ index a00a0876..a2263a66 100644
  bool IsAlliance(uint8 race)
  {
 diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
-index c7ecc6d9..eb4a0678 100644
+index c7ecc6d9..f71ecb5b 100644
 --- a/src/Bot/PlayerbotAI.h
 +++ b/src/Bot/PlayerbotAI.h
 @@ -85,6 +85,8 @@ enum BotState
  
  bool IsRealPlayer(Player* player);
  bool IsSelfBot(Player* player);
-+// Whether nobody but a bot's AI can have said it: a bot on any account. A person whose own character runs the AI is none.
++// Whether a bot says it, on whatever account. A person whose own character runs the AI is none.
 +bool IsBotSpeaking(ObjectGuid speaker, uint32 accountId);
  bool IsAlliance(uint8 race);
  
