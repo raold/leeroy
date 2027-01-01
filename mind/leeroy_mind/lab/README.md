@@ -5,8 +5,7 @@ one prompt piece and tests them on the same battery. **It only measures by defau
 (`promote = false`): its judge does not yet agree well enough with a strong grader (see "The
 judge"), so the changes it reports are indicative and it proposes nothing to the learn bandit.
 With `promote = true` (only with `grader = "tells"`) the winner goes to the bandit, which
-promotes it live only through the weekly cycle's own gate. Spec: human-likeness design section 11
-(`docs/superpowers/specs/2026-11-15-human-likeness-design.md`, local).
+promotes it live only through the weekly cycle's own gate.
 
 ```toml
 [lab]
@@ -60,11 +59,6 @@ Four stages after `turing` (after `forget` without it), so the runner swaps the 
    asked once more with what was wrong with each ("it lost the locked phrase ..."). Kept variants
    are `prompt_variant` rows with a word diff.
 
-   The first live night (2026-11-17) kept none of six proposals: each had reworded the kept
-   phrase ("in one short line" became "Keep it brief."), the old prompt named it once mid-list
-   and then said "keep every part of it, reworded", and the one code `shape` hid which rule it
-   was. The same night's piece, `reply_human`, was not rendered either (`[talk] situation` was
-   on), so its variants could only have ended `untested`.
 2. **`lab`** (live model). Never while a live lease is held or the GPU is paused (`lab_waiting`;
    the run is then ended `unfinished` by the next night). Unit `snapshot` copies the guild into
    `<data dir>/scratch/lab` (the sandbox's copy, `sandbox/README.md`; scratch is never backed
@@ -133,90 +127,43 @@ complete=`, `lab_scored`, `lab_done ... promoted= control= best_delta= cut= fail
 
 ## The judge (`lab/judge.py`, `lab/features.py`, `lab/gold.py`, `lab/judge_eval.py`)
 
-Measured on 2026-11-17 against a strong grader's 1-5 grades ("would a real person have texted
-this", with defect letters) of 390 replies in 21 self-play conversations, split once by
-conversation with a fixed seed (`gold.SPLIT_SEED`) into train 234, dev 74 and test 82. The gold
-is private and local; nothing of it is in the repo. `lab judge-eval --gold DIR` recomputes every
-number below on any directory of gold conversations (format: `lab/gold.py`).
+`lab judge-eval --gold DIR` compares a judge with a strong grader's 1-5 grades ("would a real
+person have texted this", with defect letters) on any directory of gold conversations (format:
+`lab/gold.py`), split once by conversation with a fixed seed (`gold.SPLIT_SEED`) into train, dev
+and test. The gold is private and local; nothing of it is in the repo.
 
-**What the old rubric measures.** Asked of the live model exactly as the lab asks it, over all
-390 replies: Spearman +0.11 (95% interval +0.01..+0.21) with the gold; by part +0.03, +0.19,
-+0.25, and three more runs on the test part gave +0.17, +0.17 and +0.27 (it is unseeded at
-temperature 0.2, so its number moves by 0.1 from run to run). 61% of replies get a 3 and 28% a
-2. Its means by her length rise where the gold's fall (10 words or fewer 2.31, 11-25 2.52,
-26-50 2.44, over 50 2.57; the gold 3.41, 3.39, 3.00, 3.29: rho with her word count +0.16
-against the gold's -0.14). It is blind to every defect the grader marks: its rho with each
-defect letter is within 0.1 of zero but for stock phrases (-0.17, 13 replies). Its only codes
-with signal are `out_of_character` (17 replies, gold mean 2.47) and `wrong` (4, 2.50);
-`in_voice`, `passes`, `specific` and `generic` sit at the gold's overall mean (3.1-3.4).
+**What the measurements showed** (2026-11-17, 390 replies in 21 self-play conversations):
 
-**What the gold grades.** A linear model of the grader's own defect letters reproduces her
-score at rho 0.86 (train) and 0.79 (dev). The heavy ones are the conversation got wrong (-1.15
-a reply, 92 replies), an invented fact about the game, him or their past (-1.18, 41), an oddity
-of shape (-0.85), a claim to have met (-0.76) and a contradiction of who she is (-0.64). The
-surface tells are the light ones: repeating herself -0.44, a dodged question -0.34, echo -0.32,
-length -0.18.
-
-**The designs, on the test part** (82 replies of 6 conversations, the shipped command, the live
-model at temperature 0 with `think` off; arm agreement: which of two resampled arms of 24
-replies is better, over the draws whose gold means differ by 0.15 or more; the interval is the
-one measured then, with replies resampled one by one, which is too narrow: see "The bar"):
-
-| judge | rho | 95% interval (by reply) | arm agreement | calls a reply | model seconds a reply |
-|---|---|---|---|---|---|
-| rubric (old; three runs) | +0.17, +0.17, +0.27 | -0.04..+0.45 | 75%, 75%, 77% | 0.5 | 1.4 |
-| features (no model) | +0.16 | -0.05..+0.37 | 64% | 0 | 0 |
-| fewshot (1-5 with the word counts shown) | +0.21 | +0.00..+0.41 | 59% | 1 | 1.1 |
-| pairwise (against six invented anchors) | +0.03 | -0.19..+0.24 | 41% | 12 | 11.7 |
-| checklist (8 yes/no tells + length) | +0.29 | +0.08..+0.49 | 72% | 7.9 | 8.0 |
-| **tells** (the combination) | **+0.31** | +0.11..+0.50 | 71% | 4 | 4.8 |
-
-Over all 390 replies (train and dev chose the design and fit its weights, so only the rubric's
-row is out of sample there): rubric +0.11 and 55%, features +0.14 and 57%, fewshot +0.23 and
-59%, checklist +0.33 and 66%, tells +0.33 (+0.24..+0.42) and 68%; tells by part +0.33, +0.29,
-+0.35. A second run of the same test replies gave tells +0.35 and checklist +0.35: Ollama's
-parallel decoding is not bit-exact even at temperature 0 with a seed, so a rho here is good to
-about 0.03, and the test part is small (the intervals are wide).
+- The rubric hardly agrees with the grader (rho +0.11 over all replies), moves by 0.1 from run to
+  run, prefers longer answers where the grader prefers shorter ones, and sees none of her defect
+  letters but stock phrases.
+- The best design, `tells`, reaches +0.31 on the test part. The judge with fixed anchors
+  (`pairwise`) is the worst.
+- The grade falls most for a conversation got wrong, an invented fact, an odd shape, a claim to have
+  met and a contradiction of who she is. The local model sees little of those: they need the game's
+  facts, her whole card and the whole conversation. It does see the light tells (echo, repeating
+  herself, a dodged question, length).
+- Ollama's parallel decoding is not bit-exact even at temperature 0 with a seed, so a rho here is
+  good to about 0.03.
 
 **The bar** (`judge_eval.verdict`). A judge passes when the lower end of the 90% interval of its
 rho, resampling whole conversations rather than replies (`gold.cluster_bootstrap`), is 0.35 or
 more (`PASS_RHO`) on the test part, and that part holds at least 12 conversations and 150 graded
 replies (`MIN_CONVERSATIONS`, `MIN_REPLIES`); with fewer, `judge-eval` says "not enough gold",
-and on train, dev or all "not the test part" (they chose the design and fit the weights). Arm
-agreement is reported, never a criterion. The bar used to be rho 0.35 and arm agreement 70% on
-the test part, point estimates both; a simulation of the test part's shape (82 replies in 6
-conversations, gold and judge each with a conversation effect; synthetic numbers) showed it
-could be met by chance:
+and on train, dev or all "not the test part" (they chose the design and fit the weights). Whole
+conversations, because the replies of one move together and resampling replies makes the interval
+too narrow. Arm agreement is reported, never a criterion: with few conversations a judge with no
+agreement at all often reaches a good figure. `tests/lab/test_judge_eval.py` simulates the bar at
+the smallest gold it reads: a judge with no agreement passes under 2% of the time, one with a true
+agreement of 0.25 under 5%.
 
-- With 6 conversations there are only 10 ways to split them three and three, so arm agreement
-  mostly says whether the judge orders those groups as the gold does: a judge with no agreement
-  at all reached 70% in 13% of trials, one with a true reply-level agreement of 0.25 in 14%. It
-  is not the lab's decision either: the lab compares two arms answering the same lines, not two
-  sets of conversations.
-- Replies of one conversation move together, so resampling replies makes rho's interval too
-  narrow, and the point estimate of a judge whose true agreement is 0.25 cleared 0.35 in 9% of
-  trials (7% together with arm agreement). The command is not bit-exact either, and nothing
-  stops a second run of the test part.
-
-Under the new bar (`tests/lab/test_judge_eval.py` runs the simulation at the smallest gold it
-reads, 12 conversations of 13 replies) a judge with no agreement passes under 2% of the time and
-one with a true agreement of 0.25 under 5%, while one that agrees well passes. **On today's gold
-no judge has a verdict:** the test part has 6 conversations and 82 replies ("not enough gold"),
-and the combination's point estimate, +0.31, is below 0.35 anyway. So `grader` stays
-`"rubric"` by default, `promote` is false, and every delta the lab shows is indicative. A pass
-is a reason to grade a fresh gold set (new conversations, graded after the judge and its weights
-were fixed) and confirm it there; only then turn `promote` on, and only with `grader = "tells"`
-(mind.toml refuses `promote = true` with the rubric). Setting `grader = "tells"` without
-`promote` gives the steadier numbers (and the same-line preference below) at 4 calls an answer
-on the live model.
-
-**Why.** The local model does see the surface tells it is asked about (its `echo` tell against
-the grader's echo letter +0.38, `repeats` +0.36, `met` +0.25; features' dodged question +0.27,
-length +0.38), but those are the light part of the grade. Of the heavy part it sees little: its
-`context` tell reaches +0.07 with the grader's context letter, `drifts` +0.14, `invented` +0.14
-with the invented-fact letter, and `persona` (reading her card) +0.04 with the persona letter
-(it fires on 3% of replies). Those need what the strong grader had: the game's facts, her whole
-card, the whole conversation.
+**On that gold no judge has a verdict:** its test part has 6 conversations and 82 replies ("not
+enough gold"). So `grader` stays `"rubric"` by default, `promote` is false, and every delta the lab
+shows is indicative. A pass is a reason to grade a fresh gold set (new conversations, graded after
+the judge and its weights were fixed) and confirm it there; only then turn `promote` on, and only
+with `grader = "tells"` (mind.toml refuses `promote = true` with the rubric). Setting
+`grader = "tells"` without `promote` gives the steadier numbers (and the same-line preference below)
+at 4 calls an answer on the live model.
 
 **The tells mode** (`judge.LAB_MODE`, what `grader = "tells"` scores with; 4 calls a reply):
 one structured grade (the main problem from a fixed list, then 1-5, reading the six turns
@@ -233,13 +180,9 @@ that did not earn a place (`invented`, `odd`, `persona`, and the checklist's own
 **Same-line preference** (`judge.prefer`). With the tells grader the score stage also shows the
 judge each variant's answer and the control's answer to the same line, both ways round (A/B and
 B/A; a judge that follows the position counts as no preference), 2 calls a line, and records
-the variant's share in its scoresheet (`prefer`). On a second gold set (the same scripted lines
-answered under two code versions, 39 pairs whose defect counts differ) it picked the answer
-with fewer defects in 72% of the pairs it decided (23 of 32; 7 ties), the tells score in 62%,
-and it had the better arm right in both arm comparisons; "the shorter answer" alone was right
-in 77% of those pairs. Between two replies to different lines it is right 60% of the time (64%
-when the gold differs by two grades), and scored against fixed anchors it is the worst design
-above. It is reported, never decided on.
+the variant's share in its scoresheet (`prefer`). Two answers to the same line are easier to rank
+than answers to different lines, but "the shorter answer" alone did about as well on a second gold
+set, so it is reported, never decided on.
 
 `judge.score_lines(reasoner, lines)` scores a window of `turing.corpus.Line` (the type the
 turing judge and the bake-off read) reply by reply: an optional scorer for both, called by

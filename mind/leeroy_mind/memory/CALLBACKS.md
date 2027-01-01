@@ -91,9 +91,9 @@ new random-named JSON file under that data directory's `scratch/`; they never
 appear in terminal output or logs. Scratch symlinks and Windows junctions are
 refused. Treat these optional artifacts as private. Tests use invented members.
 
-## Live use and the Discord window (2026-11-17)
+## Live use and the Discord window
 
-The selector is wired: `learn/apply.py` offers a callback when `[learn] apply`, `[callbacks]
+`learn/apply.py` offers a callback when `[learn] apply`, `[callbacks]
 enabled` and the bandit's `callback.1.v1` arm agree, and records its use with the sent line.
 The play quota (three a guild and one a member in the last hour of his recorded play) needs
 an open game session. On a Discord turn with no session, his own Discord post within the
