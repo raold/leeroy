@@ -3244,16 +3244,23 @@ attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
 `realm --layout <layout> full-run --dungeon <key> --seed <n>` plays one run of a dungeon of `realm sets`, from its
 entrance to its end, and writes down what happened (PM, 2026-12-31). It is for a person to read and never a gate: the
-report says so on its first line, and nothing reads its folder, `<data>/runs/<stamp>-<key>-full-<id>`.
+report says so on its first line, and no gate takes its folder, `<data>/runs/<stamp>-<key>-full-<id>`, for a run of its
+own. **Never delete or rename that folder:** the release check takes its time as the border between two runs' worlds.
 - It runs behind the sets' own checks, so on a stopped realm under `dungeon-gate` with the dungeon's rows loaded, at the
   level and gear of its set A. It asks for no stimuli, refuses no party and forces no story.
+- `LEEROY_DOJO_FG_GAME` has to name the check for a game in the foreground, as for every start of the world; without it
+  the start refuses. With it a start can wait hours for a game to end.
+- **A judged run that was broken off is resumed first** (`sets --resume`). Any start of the world overwrites the realm's
+  native logs, and that session's runs are then left without their lines.
 - Seeds start at 101 (`FIRST_SEED`). The lower ones belong to registered plans, and a new plan takes its seeds from
   there too; a test compares it with every seed the code registers.
-- `report.txt`, also printed, and `report.json` say which bosses fell and when, who died and to whom, the time, why it
-  ended, what the group did last and where the tank stood. `steps` counts dungeon-clear's bosses and objectives
-  together. The session's native logs lie beside them.
-- The command ends with 0 when there is a result, won or lost. With 1 there is none, and the report says why; a record
-  that is there is shown all the same.
+- `report.txt`, also printed, and `report.json` say which bosses fell and when, who died and what the group was fighting
+  then, the time, why it ended, what the group did last and where the tank stood. Whoever they were fighting is often
+  not the one that killed them; dungeon-clear doesn't write down who did. `steps` counts dungeon-clear's bosses and
+  objectives together. The session's native logs lie beside them.
+- The command ends with 0 when there is a result, won or lost. With 1 there is none, and the report says why. A record
+  that is there is shown all the same, and its headline begins with "no result" and the kind of fault: a run that the
+  machine's guard held (`void`), a group in other gear or a run cut off by Ctrl+C (`error`), a world that didn't stop.
 - It plays one plan and never tries again by itself. After 60 minutes (`HARD_CAP_S`) it stops the run and reads what its
   record holds by then. Ctrl+C stops the world and writes the report; a runner that is killed leaves its world running,
   and `realm world-stop` ends it.

@@ -1,6 +1,6 @@
 """`realm full-run --dungeon KEY --seed N`: one run of a dungeon from its entrance to its end, for a person to read (PM,
-2026-12-31). It is no gate and no gate reads it: it says which bosses fell and when, who died, how long the run took and
-where it stopped.
+2026-12-31). It is no gate and no gate reads it: it says which bosses fell and when, who died and what the group was
+fighting then, how long the run took and where it stopped. Who killed them isn't in dungeon-clear's record.
 
 The run is a set's one-run plan (`sets.run_one`), at the level and gear of the dungeon's set A, behind the sets' own
 checks and in a world of its own. Unlike a set it asks for no stimuli, refuses no party and forces no story: the
@@ -10,8 +10,8 @@ A seed below FIRST_SEED belongs to a registered plan and is refused, so that a t
 
 A lost run is a result. There is none, and the report's `ok` is false, when the owner is in the game, the plan launched
 no run or its group never stood ready, the world ended by itself or did not stop, the machine's guard held the run, the
-group wore or rested otherwise than asked, or dungeon-clear's record can't be read whole. A record of a run that was
-played is read all the same, beside the reason.
+group wore or rested otherwise than asked, Ctrl+C ended it, or dungeon-clear's record can't be read whole. A record of a
+run that was played is read all the same, and the headline says first that it is no result.
 
 The folder is `<data>/runs/<stamp>-<key>-full-<id>`, with report.txt, report.json, state.json in the sets' form (the
 guard reads it) and the session's native logs. Its name and kind are neither the sets' nor a stimulus's, so none takes
@@ -31,27 +31,30 @@ from .ra import RaError
 FIRST_SEED = 101
 NOTICE = "This is one full run for a person to read, not a gate: no gate may read it."
 ERRORS = ("error", "shutdown_error")
+NO_TANK = dict(map=0, x=0, y=0, z=0)  # dungeon-clear found none at the end
 
 
 def read(record: dict) -> dict:
     """What dungeon-clear's record says of the run. A field that is missing, or isn't what the record always holds
     there, raises: half a record is no result."""
-    def take(key, kind):
-        if type(value := record.get(key)) is not kind:
+    def take(key, kind, of=record):
+        if type(value := of.get(key)) is not kind:
             raise ValueError(f"{key} is no {kind.__name__}")
         return value
 
     party = {member["name"]: f"{member['class']} {member['role']}" for member in take("comp", list)}
-    beaten = {boss["name"]: boss["t"] for boss in take("bossTimeline", list) if boss["entry"]}
+    # A boss the roster doesn't know has no entry, like an objective, which alone comes "via" an anchor.
+    beaten = {boss["name"]: take("t", int, boss) for boss in take("bossTimeline", list) if boss["via"] != "anchor"}
     roster, steps, spot = take("bossRoster", list), take("statusTimeline", list), take("finalTankPos", dict)
     return dict(cleared=take("result", str) == "success", result=record["result"],
                 why=take("failReason", str) or take("disableReason", str), seconds=take("durationS", int),
                 bosses=[dict(name=name, at=beaten.get(name)) for name in dict.fromkeys([*roster, *beaten])],
                 steps=[take("bossesKilled", int), take("bossesTotal", int)],
-                deaths=[dict(at=death["t"], who=party[death["name"]], by=death["opponent"])
+                deaths=[dict(at=take("t", int, death), who=party[death["name"]], fighting=death["opponent"])
                         for death in take("deaths", list)],
                 last=steps[-1]["detail"] if steps else "", stall=take("stallAtEnd", str),
-                tank=dict(map=spot["map"], **{axis: round(spot[axis], 1) for axis in "xyz"}))
+                tank=None if spot == NO_TANK else dict(map=spot["map"],
+                                                       **{axis: round(spot[axis], 1) for axis in "xyz"}))
 
 
 def run(layout, table: sets.Sets, seed: int, log=print) -> dict:
@@ -100,6 +103,9 @@ def run(layout, table: sets.Sets, seed: int, log=print) -> dict:
                          on_launch=launched, on_stop=stopping)
     except (world.WorldError, RaError, OSError, ValueError, LayoutError, mysql.MysqlError) as error:
         say("error", world.ra_error_text(error))
+    except KeyboardInterrupt:  # perhaps after the record came and before anyone looked at what the group wore
+        say("error", "cut off by Ctrl+C")
+        raise
     finally:
         try:
             if sessions.up and not world.running(layout):  # the runner did not stop it
@@ -113,13 +119,18 @@ def run(layout, table: sets.Sets, seed: int, log=print) -> dict:
                 launched(cut["plan"], its_run)
         if state["runs"]:
             entry.pop("pending")
-            entry["record"] = sets.find_record(layout, entry["plan"])
-            entry["crashed"], report["manual"] = entry["record"] is None, entry["manual"]
-            if entry["crashed"]:
-                say("error", "dungeon-clear wrote no record of the run")
+            report["manual"] = entry["manual"]
+            try:
+                entry["record"] = sets.find_record(layout, entry["plan"])
+            except OSError as error:
+                say("error", f"dungeon-clear's records can't be read ({error})")
+            else:
+                if entry["record"] is None:
+                    entry["crashed"] = True
+                    say("error", "dungeon-clear wrote no record of the run")
         elif not report["paused"]:
-            if not report.get("error"):
-                say("error", "cut off before a run launched")
+            if report.get("error") in (None, "cut off by Ctrl+C"):
+                say("error", "no run launched")
             if state["inflight"]:
                 state["faults"].append(dict(entry, why=report["error"]))
                 state["inflight"] = None
@@ -148,12 +159,15 @@ def _clock(seconds: int) -> str:
 
 def text(report: dict) -> str:
     found, says = report["run"], []
+    faults = ", ".join(name.replace("_", " ") for name in ("void", *ERRORS) if report.get(name))
     if found is None:
         state = "NOT played" if report["paused"] else "no result"
     else:
         fell = sum(boss["at"] is not None for boss in found["bosses"])
         state = (f"{'cleared' if found['cleared'] else 'NOT cleared'}, {fell} of {len(found['bosses'])} bosses, "
                  f"{_clock(found['seconds'])}")
+        if faults:  # the headline is what people pass on
+            state = f"no result ({faults}), the record says: {state}"
     if report["paused"]:
         says.append(f"paused: {report['paused']}")
     if report["void"]:
@@ -168,9 +182,10 @@ def text(report: dict) -> str:
         says += [f"steps: {found['steps'][0]} of {found['steps'][1]}",
                  "ended: " + ", ".join(filter(None, (found["result"], found["why"], found["stall"]))),
                  f"last: {found['last'] or 'nothing noted'}",
-                 f"tank: map {tank['map']}, {tank['x']} {tank['y']} {tank['z']}", f"deaths: {len(found['deaths'])}"]
-        says += [f"  {_clock(death['at'])} {death['who']}" + (f", by {death['by']}" if death["by"] else "")
-                 for death in found["deaths"]]
+                 f"tank: map {tank['map']}, {tank['x']} {tank['y']} {tank['z']}" if tank else "tank: not found",
+                 f"deaths: {len(found['deaths'])}"]
+        says += [f"  {_clock(death['at'])} {death['who']}"
+                 + (f", while fighting {death['fighting']}" if death["fighting"] else "") for death in found["deaths"]]
     head = (f"{report['label']} full run, seed {report['seed']}, level {report['level']}, item level {report['ilvl']}: "
             f"{state} ({report['out']})")
     return "\n".join([NOTICE, head, *(f"     {line}" for line in says)]) + "\n"
