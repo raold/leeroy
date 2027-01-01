@@ -246,7 +246,7 @@ class InsideTest(StoppedCase):
                     raise Killed
                 with mock.patch.object(self.judged, "again", stops):
                     self.killed()
-                self.run_("back")
+                self.assertNotIn("keeps its name", self.run_("back"))
                 self.assertEqual(self.sets(), [test_ac_release_judged.SET])
                 self.untouched(restarted=False)
                 self.doCleanups()
@@ -261,6 +261,12 @@ class InsideTest(StoppedCase):
         self.machine.began = mock.Mock(side_effect=OSError("the program ended with 1"))
         self.run_("back", refuses=r"whether ac-server.sh stop \(pid 4711\) still runs can't be read")
         self.assertEqual(self.machine.actions(), ["backup pre-brc"])
+
+    def test_a_script_that_the_notes_can_t_name_runs_all_the_same(self):
+        self.run_()
+        with mock.patch.object(self.release.notes, "keep", side_effect=OSError(28, "No space left on device")):
+            self.assertIn("the notes can't say which script runs (OSError)", self.run_("back"))
+        self.untouched(restarted=True)
 
     def test_a_script_that_has_ended_is_asked_about_no_more(self):
         self.run_()

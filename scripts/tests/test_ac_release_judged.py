@@ -355,7 +355,7 @@ class BackTest(ReleaseCase):
     """A step that fails takes itself and everything before it back."""
     def test_a_dump_that_is_cut_refuses(self):
         self.machine.env = dict(CUT="acore_world")
-        self.run_(refuses="dumps: acore_world: its dump isn't whole")
+        self.run_(refuses="dumps: acore_world: its dump isn't whole\neverything before it was taken back$")
         self.untouched(restarted=False)
 
     def test_a_whole_dump_is_kept_when_later_ones_push_the_others_out(self):

@@ -28,6 +28,9 @@ SOAP = Path(__file__).resolve().parents[1] / "ac-soap.py"
 PROGRAMS = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
             "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.Name)`t$($_.ExecutablePath)\" }; "
             "'end'")
+# When the program with one number began, in milliseconds since 1970, then "end".
+BEGAN = ("$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' | "
+         "ForEach-Object {{ ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }}; 'end'")
 # Runs in the mind's own environment: argv is its code and its data. Whoever holds a lease holds the live model. It goes
 # in by stdin, since a watchdog beside a judged set may read command lines.
 HOLDERS = """
@@ -122,7 +125,12 @@ class Machine:
         return [(name, path or None) for _pid, name, path in (line.split("\t") for line in lines[:-1])]
 
     def began(self, pid: int) -> float | None:
-        """When the program with this number began, or None if there is none."""
+        """When the program with this number began, or None if there is none. Windows soon gives a number to another."""
+        *said, end = self._ask("the question for a program", "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                               BEGAN.format(pid=int(pid))).splitlines() or [""]
+        if end != "end" or len(said) > 1:
+            raise ValueError("nothing clear is said of the program")
+        return int(said[0]) / 1000 if said else None
 
     def mysql_runs(self) -> bool:
         """Whether a client is asking MySQL something, whoever started it."""
@@ -157,7 +165,8 @@ class Machine:
         return found
 
     def script(self, name: str, *args, log: Path | None = None, begun=None) -> tuple[int, str]:
-        """One of live's own scripts, however long it takes: how it ended and all that it said.
+        """One of live's own scripts, however long it takes: how it ended and all that it said. `begun` hears the number
+        of its process as soon as it runs.
 
         It writes into a file, `log` if it is to stay, and the file is shown as it grows. A pipe would stay open for as
         long as a server runs that the script started, and a script whose pipe breaks dies at its next word, in its own
@@ -170,7 +179,7 @@ class Machine:
                     [self.bash, str(self.root / "scripts" / name), *map(str, args)], stdin=subprocess.DEVNULL,
                     stdout=file, stderr=subprocess.STDOUT, cwd=self.root, env=self._env(), start_new_session=True,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            broken_off = _follow(running, path)
+            broken_off = _follow(running, path, begun)
             said = again(path.read_bytes).decode("utf-8", "replace")
         if broken_off:
             raise broken_off
@@ -242,12 +251,15 @@ class Machine:
         return found
 
 
-def _follow(running: subprocess.Popen, path: Path) -> KeyboardInterrupt | None:
+def _follow(running: subprocess.Popen, path: Path, begun=None) -> KeyboardInterrupt | None:
     """Shows each line that the file gets, until the process has ended. Showing is for the eye alone: what goes wrong
     with it changes nothing, and who breaks it off gets their way behind the end."""
     shown, ended, broken_off = 0, False, None
     while not ended:
         try:
+            if begun:
+                tell, begun = begun, None
+                tell(running.pid)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 running.wait(LOOK_S)
                 ended = True
