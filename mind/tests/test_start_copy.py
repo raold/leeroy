@@ -17,7 +17,9 @@ import leeroy_mind.app as app_module
 import leeroy_mind.storage.db as db_module
 from conftest import run
 from leeroy_mind import health
-from leeroy_mind.storage.db import latest_version
+from leeroy_mind.storage import startcopy
+from leeroy_mind.storage.db import latest_version, snapshot_off_loop
+from leeroy_mind.storage.store import Store
 from leeroy_mind.testing.fake_bridge import FakeBridge
 from leeroy_mind.testing.fake_clock import FakeClock
 from leeroy_mind.testing.fake_llm import FakeLLM
@@ -111,6 +113,17 @@ def test_the_app_runs_beside_the_copy_which_is_the_database_before_the_start(dat
     assert last_copy(data)["code"] is None
 
 
+def test_the_copy_lacks_what_is_written_once_it_says_that_it_has_begun(data):
+    """The app may write from that moment on, so it must not come before the copy's first read."""
+    def begun():
+        sql(data / "mind.db", "INSERT INTO meta VALUES ('first write', '1')")
+    with closing(sqlite3.connect(data / "mind.db")) as conn:
+        conn.row_factory = sqlite3.Row
+        path = run(snapshot_off_loop(conn, data / "snapshots", "start", begun=begun))
+    assert sql(path, "SELECT 1 FROM meta WHERE key = 'first write'") == []
+    assert sql(data / "mind.db", "SELECT 1 FROM meta WHERE key = 'first write'") == [(1,)]
+
+
 @pytest.mark.parametrize("why", ["migration", "not in WAL mode"])
 def test_the_copy_is_whole_before_a_start_that_must_wait_for_it(data, tmp_path, monkeypatch, why):
     """A migration needs its way back first; and the switch to WAL needs the database to itself."""
@@ -155,6 +168,33 @@ def test_a_failed_copy_is_logged_and_shown_and_the_mind_runs(data, monkeypatch, 
     (line,) = [r for r in caplog.records if r.getMessage().startswith("start_copy_failed")]
     assert line.levelno == logging.ERROR and line.getMessage() == f"start_copy_failed: code={code}"
     assert copies(data) == [] and last_copy(data)["code"] == code
+
+
+@pytest.mark.parametrize("error", [FULL, None])
+def test_a_result_that_cannot_be_written_is_tried_again_until_it_is(data, monkeypatch, caplog, error):
+    """Health would go on showing the start before: "made" over a failed copy, or a failure over a whole one."""
+    before = {"at": START.timestamp(), "code": "OSError" if error is None else None}
+    sql(data / "mind.db", f"INSERT INTO meta VALUES ('start_copy', '{json.dumps(before)}')")
+    HeldCopy(monkeypatch, error=error).go.set()
+    monkeypatch.setattr(startcopy, "NOTE_AGAIN_S", 0.01)
+    real, tries = Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == "start_copy":
+            tries.append(value)
+            if len(tries) < 4:
+                raise sqlite3.OperationalError("database or disk is full")
+        return real(self, key, value)
+    monkeypatch.setattr(Store, "set_meta", set_meta)
+
+    async def go():
+        async with service(data):
+            await until(lambda: last_copy(data) != before)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert last_copy(data)["code"] == (None if error is None else "OSError")
+    assert len(tries) == 4 and len(set(tries)) == 1  # the time of the copy, not of the try that went through
+    assert caplog.text.count("start_copy_not_noted") == 1
 
 
 def test_a_failed_copy_stops_a_start_with_a_migration_pending(data, tmp_path, monkeypatch, caplog):
@@ -320,9 +360,31 @@ def test_a_left_over_that_cannot_go_is_named_and_the_start_goes_on(data, monkeyp
     assert f"snapshot_partial_kept: file={OURS[0]} bytes=3 error=PermissionError" in caplog.text
 
 
-@pytest.mark.parametrize("label", ["start", "night"])
+def test_a_left_over_that_vanishes_by_itself_does_not_stop_the_start(data, monkeypatch):
+    folder = data / "snapshots"
+    folder.mkdir()
+    for name in OURS[:2]:
+        (folder / name).write_bytes(b"xyz")
+    real = Path.is_file
+
+    def is_file(self, *a, **kw):
+        found = real(self, *a, **kw)
+        if self.name == OURS[0]:
+            self.unlink(missing_ok=True)  # right after it was seen
+        return found
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+    async def go():
+        async with service(data) as (_, apps):
+            await until(lambda: apps and apps[0].running and last_copy(data))
+    run(go())
+    assert not [name for name in copies(data) if name in OURS]
+
+
+@pytest.mark.parametrize("label", ["start", "night", "start-2", "night-20261224"])
 def test_a_snapshot_by_hand_never_takes_a_label_whose_left_overs_are_cleared(data, capsys, label):
-    """A start clears those without asking who writes them: only the mind itself does, under its lock."""
+    """A start clears those without asking who writes them, and the prune of the mind's own counts them in: a number
+    after the label is how a second copy in the same second is called."""
     assert cli.main(["db", "--data-dir", str(data), "snapshot", "--label", label]) == 1
     assert copies(data) == [] and "label" in capsys.readouterr().err
     assert cli.main(["db", "--data-dir", str(data), "snapshot", "--label", f"{label}-by-hand"]) == 0
