@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 14:39:36 -0500
+Date: Fri, 1 Jan 2027 14:39:35 -0500
 Subject: [PATCH] fix(Portals): Follow the master through a teleporter that
  only a script opens
 
@@ -88,7 +88,7 @@ index 6f11f9a4..3cfe16ea 100644
      if (portalWaits && (!portal || tick == portalTick))
 diff --git a/src/Ai/Base/Util/ScriptedPortals.h b/src/Ai/Base/Util/ScriptedPortals.h
 new file mode 100644
-index 00000000..3a0abf53
+index 00000000..37aeb61b
 --- /dev/null
 +++ b/src/Ai/Base/Util/ScriptedPortals.h
 @@ -0,0 +1,38 @@
@@ -124,7 +124,7 @@ index 00000000..3a0abf53
 +        { 30003, 860.858f, 999.752f, 317.399f }    // there, back to the entrance
 +    };
 +    for (ScriptedPortal const& portal : portals)
-+        if (portal.trigger == trigger && portal.x < 0.0f)
++        if (portal.trigger == trigger)
 +            return &portal;
 +    return nullptr;
 +}
