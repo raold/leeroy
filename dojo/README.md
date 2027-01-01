@@ -3948,6 +3948,10 @@ file not at all or twice is refused. No other overlay may read live or set
 name, for dungeon-clear's lab, which can't name one. The lab's scenarios are in
 `dojo/lab`; a world finds them by `DC_LAB_DIR`, never in the module's checkout,
 since a file added there makes it dirty and no run starts on a dirty checkout.
+`dungeon-gate-karsh-off` is `dungeon-gate` with `Playerbots.BrcKarshFirst = 0`, for
+the first six of the twelve tries at Karsh Steelbender (PM, 2027-01-01); the second
+six run under `dungeon-gate`. `realm sets` refuses it as well. Between the two, name
+the other overlay in the layout and run `provision --configs-only`.
 `realm --layout <layout> brc-live <reading>` plays one of Blackrock Caverns'
 three (PM, 2026-12-30), and which seeds, which overlay and what each is read for
 is one table in `brc_live.py`: `corla-human` (seeds 61 to 65, `dungeon-gate-lab`),
