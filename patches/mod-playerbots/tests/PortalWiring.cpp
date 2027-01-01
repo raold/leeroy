@@ -1,5 +1,6 @@
-// Patch 0107: a bot follows its master through a portal. The triggers, their strategy, the three actions and the two
-// food checks come from the applied module; the bot, the core's handler, the engine and the clock are game boundaries.
+// Patch 0107: a bot follows its master through a portal, and patch 0129: through one that only a script opens. The
+// triggers, their strategy, the three actions and the two food checks come from the applied module; the bot, the core's
+// handler, the engine and the clock are game boundaries.
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "PendingPortal.h"
+#include "ScriptedPortals.h"
 
 using uint8 = std::uint8_t;
 using uint32 = std::uint32_t;
@@ -73,6 +75,7 @@ struct AreaTriggerTeleport
 };
 constexpr uint32 Outside = 571, Dungeon = 960;
 constexpr uint32 Portal = 7854, Newer = 7687, Exit = 7755, Upstairs = 702, Downstairs = 704, Tavern = 71;
+constexpr uint32 ToSlabhide = 30002, ToEntrance = 30003;  // the Stonecore's teleporters: no row says where they lead
 struct ObjectMgr
 {
     struct Row { AreaTrigger trigger; bool teleports; AreaTriggerTeleport teleport; };
@@ -81,7 +84,9 @@ struct ObjectMgr
                           {{Exit, Dungeon, 960.0f, -2460.0f, 180.0f}, true, {Outside, 2, 2, 2}},
                           {{Upstairs, Outside, -9017.0f, 885.0f, 30.0f}, true, {Outside, 3, 3, 3}},
                           {{Downstairs, Outside, -9019.0f, 888.0f, 130.0f}, true, {Outside, 4, 4, 4}},
-                          {{Tavern, Outside, 5810.0f, 600.0f, 660.0f}, false, {}}};
+                          {{Tavern, Outside, 5810.0f, 600.0f, 660.0f}, false, {}},
+                          {{ToSlabhide, Dungeon, 853.9f, 999.8f, 317.4f}, false, {}},
+                          {{ToEntrance, Dungeon, 1308.0f, 1224.0f, 247.3f}, false, {}}};
     Row const* Find(uint32 id) const
     {
         for (Row const& row : rows)
@@ -128,7 +133,10 @@ struct Player
     float GetPositionX() const { return 0; }
     float GetPositionY() const { return 0; }
     float GetPositionZ() const { return 0; }
-    float GetDistance(float x, float, float) const { return x >= 1 && x <= 4 ? toTarget : distance; }
+    float GetDistance(float x, float, float) const
+    {
+        return (x >= 1 && x <= 4) || x == 1310.539f || x == 860.858f ? toTarget : distance;
+    }
     float GetSpeed(int) const { return 7.0f; }
     bool isMoving() const { return moving; }
     bool IsSitState() const { return sitting; }
@@ -152,7 +160,8 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& packet)
 {
     ++used;
     last = packet.data;
-    if (objectMgr.GetAreaTriggerTeleport(packet.data) && player->inside && lets)
+    bool const scripted = packet.data == ToSlabhide || packet.data == ToEntrance;
+    if ((scripted || objectMgr.GetAreaTriggerTeleport(packet.data)) && player->inside && lets)
         player->teleporting = true;
 }
 void MotionMaster::MovePoint(uint32, float x, float y, float z, int, float, float, bool generatePath, bool force)
@@ -304,6 +313,7 @@ struct WorldPacketHandlerStrategy : PassThroughStrategy { void InitTriggers(std:
 #include "PortalPacketReset.inc"
 #include "PortalStrategy.inc"
 #include "PortalLogEnd.inc"
+#include "PortalScriptTookMaster.inc"
 #include "PortalWalkTo.inc"
 #include "PortalReach.inc"
 #include "PortalUse.inc"
@@ -702,6 +712,90 @@ void OtherTriggersAreOnlyPassedOn()
     check(world.bot.motion.walks == 0, "and does not walk");
 }
 
+// Both on the Stonecore's map, and the master already where the teleporter took him.
+struct Stonecore : World
+{
+    Stonecore()
+    {
+        bot.map = master.map = Dungeon;
+        master.toTarget = 3.0f;
+    }
+};
+
+void AScriptsTeleporterIsWalked()
+{
+    for (uint32 teleporter : {ToSlabhide, ToEntrance})
+    {
+        Stonecore world;
+        check(world.Follows(teleporter) && world.bot.motion.to == teleporter, "it walks to the teleporter");
+        check(world.bot.session.used == 0 && !world.WantsDrink(), "nothing is sent from where it stands");
+        world.bot.inside = true;
+        check(world.Think(2900) == Tick::Held && world.bot.teleporting, "and steps on it");
+        check(world.bot.session.last == teleporter && logged == "1 " + std::to_string(teleporter) + " entered ",
+              "by the packet its client would send, and the reason is logged");
+    }
+
+    Stonecore stopped;
+    stopped.Follows(ToSlabhide);
+    stopped.bot.moving = false;
+    check(stopped.Think(1100) == Tick::Held && stopped.bot.motion.walks == 2, "a stopped walk is sent again");
+
+    Stonecore both;
+    both.Hears(ToSlabhide);
+    both.Hears(Tavern);
+    both.Think(0);
+    check(both.bot.motion.to == ToSlabhide, "another trigger of his does not take its place");
+}
+
+// Until Slabhide is dead it takes nobody anywhere, and the leader crosses it on his way in.
+void ATeleporterThatRefusedTheMasterIsNotWalked()
+{
+    Stonecore refused;
+    refused.master.toTarget = 500.0f;
+    check(refused.Follows(ToSlabhide) && refused.bot.motion.walks == 0, "nobody walks to it");
+    check(refused.bot.session.used == 1 && refused.bot.session.last == ToSlabhide, "its packet is only passed on");
+    check(refused.Think(100) == Tick::Free && refused.WantsDrink() && logLines == 0, "and nothing remembered");
+
+    Stonecore edge;
+    edge.master.toTarget = 40.5f;
+    edge.Follows(ToSlabhide);
+    check(edge.bot.motion.walks == 0, "40.5 yd from where it leads he did not come from it");
+    edge.master.toTarget = 40.0f;
+    edge.Follows(ToSlabhide);
+    check(edge.bot.motion.walks == 1, "40 yd from there he did");
+}
+
+void ATeleporterThatLeadsToTheBotIsNotWalked()
+{
+    Stonecore stays;
+    stays.bot.distance = 500.0f;
+    stays.bot.toTarget = 12.0f;
+    check(stays.Follows(ToSlabhide) && stays.bot.motion.walks == 0, "he comes back to a bot that stayed in her room");
+
+    Stonecore back;
+    back.Follows(ToSlabhide);
+    back.bot.distance = 500.0f;
+    back.bot.toTarget = 9.0f;
+    back.Hears(ToEntrance);
+    back.Think(1100);
+    back.Think(100);
+    check(back.bot.motion.walks == 1 && back.Forgot("master here"), "nor to the far one, and the first is over");
+}
+
+void ATeleporterNeedsTheMasterOnTheBotsMap()
+{
+    Stonecore outside;
+    outside.bot.map = Outside;
+    check(outside.Follows(ToSlabhide) && outside.bot.motion.walks == 0 && outside.ai.waits == 0,
+          "a bot outside neither walks nor says a word");
+    Stonecore gone;
+    gone.master.inWorld = false;
+    check(gone.Follows(ToSlabhide) && gone.bot.motion.walks == 0, "nor one whose master has left the world");
+    Stonecore alone;
+    alone.ai.master = nullptr;
+    check(alone.Follows(ToSlabhide) && alone.bot.motion.walks == 0, "nor one without a master");
+}
+
 int main()
 {
     int failed = 0;
@@ -710,7 +804,9 @@ int main()
                            TheMasterTheCoreRefusedKeepsItsBots, TheMasterBackOutsideEndsIt,
                            ThePortalThatLeadsBackToTheBotIsNotWalked, AnotherWayOntoAnotherMapEndsIt,
                            TheNewestPortalWaitsForTheBot, TheTeleportCommandStillKnowsThePortal,
-                           TheTeleportCommandAndTheWalkDoNotFight, OtherTriggersAreOnlyPassedOn})
+                           TheTeleportCommandAndTheWalkDoNotFight, OtherTriggersAreOnlyPassedOn,
+                           AScriptsTeleporterIsWalked, ATeleporterThatRefusedTheMasterIsNotWalked,
+                           ATeleporterThatLeadsToTheBotIsNotWalked, ATeleporterNeedsTheMasterOnTheBotsMap})
         try
         {
             test();

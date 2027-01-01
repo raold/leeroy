@@ -1,4 +1,4 @@
-# The Stonecore (patch 0099)
+# The Stonecore (patches 0099 and 0129)
 
 The Stonecore is a Cataclysm 5-man ported to this server, as map 725. mod-leeroy scripts its four
 encounters and the Millhouse event (`modules/mod-leeroy/src/Dungeons/Stonecore/`); patch 0099
@@ -126,10 +126,26 @@ stalkers within 60 yd, stalactite shades within 80 yd in the air phase only (tha
 so it also finds a shade left 55 yd up with its trigger). One tick's triggers, multipliers and
 actions share one scan: each map thread keeps each bot's scan for 50 ms. The listener's stop reads a fresh scan, since its keep-out has just come up.
 
+## The teleporter (0129)
+
+Once Slabhide is dead, the teleporter at the entrance takes a player to her room, and the one there takes them back.
+Without it the way is about 720 yd. They are area triggers 30002 and 30003, which mod-leeroy answers with a script, so
+the core has no row that says where they lead. A bot took them for a trigger like any other: it sent the packet from
+where it stood, and the core dropped it. Then it ran after its leader on foot.
+
+Now a bot whose leader took one walks to it and steps on it, as with any other portal (0107). It knows both by
+`src/Ai/Base/Util/ScriptedPortals.h`, and that the leader went through by where he is: within 40 yd of where it leads.
+While Slabhide lives the script refuses him, he stays where he is, and nobody walks anywhere. A teleporter that leads to
+where the bot already is isn't taken. There is no switch: nothing else on the server uses the two ids.
+
+A group that dungeon-clear leads doesn't take it, because its tank is a bot and sends no area trigger of its own.
+
 ## Limits and open questions (dojo)
 
 None of this has run in game. The checklist for the dojo gates:
 
+- The teleporter (0129): the dojo's S6 takes it with the leader and three bots, and measures how long
+  each needs.
 - Corborus: whether the stalker faces along Corborus's line, as the cone assumes from its own
   facing, and whether the bots are out of the cone within its 2.9 s cast; whether a bot steps out
   of one barrage pool into the next.

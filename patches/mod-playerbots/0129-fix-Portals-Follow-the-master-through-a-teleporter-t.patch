@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 14:39:36 -0500
+Subject: [PATCH] fix(Portals): Follow the master through a teleporter that
+ only a script opens
+
+The Stonecore's two teleporters are area triggers with a script and no
+areatrigger_teleport row. A bot took them for a trigger like any other: it sent
+the packet from where it stood, the core dropped it, and the bot ran 720 yd on
+foot after its master.
+
+ScriptedPortals.h names the two and where they lead. A bot whose master stands
+within 40 yd of there walks to the teleporter and steps on it, as with any other
+portal (patch 0107). One that refused him is not walked to, nor is one that
+leads to where the bot already is.
+---
+ src/Ai/Base/Actions/AreaTriggerAction.cpp  | 20 ++++++++++++
+ src/Ai/Base/Trigger/WorldPacketTrigger.cpp |  3 +-
+ src/Ai/Base/Util/ScriptedPortals.h         | 38 ++++++++++++++++++++++
+ 3 files changed, 60 insertions(+), 1 deletion(-)
+ create mode 100644 src/Ai/Base/Util/ScriptedPortals.h
+
+diff --git a/src/Ai/Base/Actions/AreaTriggerAction.cpp b/src/Ai/Base/Actions/AreaTriggerAction.cpp
+index c41e2f41..fe5275f4 100644
+--- a/src/Ai/Base/Actions/AreaTriggerAction.cpp
++++ b/src/Ai/Base/Actions/AreaTriggerAction.cpp
+@@ -9,6 +9,7 @@
+ #include "LastMovementValue.h"
+ #include "PlayerbotTextMgr.h"
+ #include "Playerbots.h"
++#include "ScriptedPortals.h"
+ #include "Transport.h"
+ 
+ #include <algorithm>
+@@ -19,6 +20,22 @@ void LogPortalEnd(Player* bot, uint32 triggerId, PendingPortal const& portal)
+         portal.Reason());
+ }
+ 
++// Patch 0129: whether a script took the master from this trigger to another place on the bot's map, and where to. A bot
++// does nothing while he is being teleported, so he has arrived by the time it asks.
++bool ScriptTookMaster(Player* bot, Player* master, uint32 triggerId, AreaTriggerTeleport& leads)
++{
++    ScriptedPortal const* portal = FindScriptedPortal(triggerId);
++    if (!portal || !master || !master->IsInWorld() || master->GetMap() != bot->GetMap() ||
++        master->GetDistance(portal->x, portal->y, portal->z) > SCRIPTED_PORTAL_ARRIVED)
++        return false;
++
++    leads.target_mapId = bot->GetMapId();
++    leads.target_X = portal->x;
++    leads.target_Y = portal->y;
++    leads.target_Z = portal->z;
++    return true;
++}
++
+ uint32 PortalAction::WalkTo(AreaTrigger const* at)
+ {
+     if (bot->IsSitState())
+@@ -56,6 +73,9 @@ bool ReachAreaTriggerAction::Execute(Event event)
+         return false;
+ 
+     AreaTriggerTeleport const* target = sObjectMgr->GetAreaTriggerTeleport(triggerId);
++    AreaTriggerTeleport scripted = {};
++    if (!target && ScriptTookMaster(bot, botAI->GetMaster(), triggerId, scripted))
++        target = &scripted;
+     if (!target)
+     {
+         WorldPacket p1(CMSG_AREATRIGGER);
+diff --git a/src/Ai/Base/Trigger/WorldPacketTrigger.cpp b/src/Ai/Base/Trigger/WorldPacketTrigger.cpp
+index 6f11f9a4..3cfe16ea 100644
+--- a/src/Ai/Base/Trigger/WorldPacketTrigger.cpp
++++ b/src/Ai/Base/Trigger/WorldPacketTrigger.cpp
+@@ -8,6 +8,7 @@
+ #include "GameTime.h"
+ #include "ObjectMgr.h"
+ #include "Playerbots.h"
++#include "ScriptedPortals.h"
+ 
+ void WorldPacketTrigger::ExternalEvent(WorldPacket& revData, Player* eventOwner)
+ {
+@@ -33,7 +34,7 @@ void AreaTriggerPacketTrigger::ExternalEvent(WorldPacket& revData, Player* event
+     p.rpos(0);
+     p >> triggerId;
+ 
+-    bool const portal = sObjectMgr->GetAreaTriggerTeleport(triggerId) != nullptr;
++    bool const portal = sObjectMgr->GetAreaTriggerTeleport(triggerId) || FindScriptedPortal(triggerId);
+     uint32 const tick = GameTime::GetGameTimeMS().count();
+     // PacketHandlingHelper hands over one tick's packets from the newest to the oldest.
+     if (portalWaits && (!portal || tick == portalTick))
+diff --git a/src/Ai/Base/Util/ScriptedPortals.h b/src/Ai/Base/Util/ScriptedPortals.h
+new file mode 100644
+index 00000000..3a0abf53
+--- /dev/null
++++ b/src/Ai/Base/Util/ScriptedPortals.h
+@@ -0,0 +1,38 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_SCRIPTEDPORTALS_H
++#define PLAYERBOTS_SCRIPTEDPORTALS_H
++
++#include <cstdint>
++
++// An area trigger whose script teleports whoever steps on it, to a place on the same map. The core has no
++// areatrigger_teleport row for it, so nothing else says where it leads.
++struct ScriptedPortal
++{
++    std::uint32_t trigger;
++    float x;
++    float y;
++    float z;
++};
++
++// A master this near to where one leads has gone through it. Its script may refuse him, and then he is far from there.
++constexpr float SCRIPTED_PORTAL_ARRIVED = 40.0f;
++
++inline ScriptedPortal const* FindScriptedPortal(std::uint32_t trigger)
++{
++    // The Stonecore's two teleporters, which answer once Slabhide is dead (mod-leeroy, LeeroyStonecorePolicy.cpp).
++    static constexpr ScriptedPortal portals[] = {
++        { 30002, 1310.539f, 1230.38f, 247.286f },  // at the entrance, to Slabhide's room
++        { 30003, 860.858f, 999.752f, 317.399f }    // there, back to the entrance
++    };
++    for (ScriptedPortal const& portal : portals)
++        if (portal.trigger == trigger && portal.x < 0.0f)
++            return &portal;
++    return nullptr;
++}
++
++#endif

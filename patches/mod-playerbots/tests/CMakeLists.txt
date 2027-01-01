@@ -1083,6 +1083,12 @@ extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketT
 extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPacketHandlerStrategy::InitTriggers("
     PortalStrategy)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
+# Patch 0129: one that only a script opens.
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ScriptTookMaster(" PortalScriptTookMaster)
+foreach(arrival "1310.539f, 1230.38f, 247.286f" "860.858f, 999.752f, 317.399f")
+    require_text("${base}/Util/ScriptedPortals.h" "${arrival}")
+    require_text("${CMAKE_CURRENT_SOURCE_DIR}/../../../modules/mod-leeroy/src/Lib/LeeroyStonecorePolicy.cpp" "${arrival}")
+endforeach()
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
