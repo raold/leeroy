@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 09:28:19 -0500
+Date: Fri, 1 Jan 2027 09:35:55 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Kill Karsh before his Conflagrations
 
 Two Conflagrations walk round Karsh's forge and join his fight, each with
@@ -17,7 +17,8 @@ fight, and none from a Conflagration.
 - What can't be read leaves the pick as it was.
 - The rule begins only after 3s without a break, as long as a taunt lasts, so
   nobody goes back and forth between them.
-- Playerbots.BrcKarshFirst, on by default, switches it off.
+
+It has a switch, Playerbots.BrcKarshFirst, on by default.
 ---
  conf/playerbots.conf.dist          |  5 +++++
  src/Ai/Dungeon/BRC/BRCRules.h      | 25 +++++++++++++++++++++++++
