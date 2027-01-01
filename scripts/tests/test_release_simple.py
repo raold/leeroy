@@ -364,6 +364,7 @@ class FullRunTest(SimpleCase):
         self.assertIn("3 cleared, 0 lost, 0 held, 2 broken off", said)
         for text in ("66 tp-66-1", "67 tp-67-9"):
             self.assertIn(f"  broken off {LIKE} like-live {text}: its runner stopped", said)
+            self.assertEqual(said.count(f"{LIKE} like-live {text}"), 1)
         self.listed(dict(planId="tp-66-1", result="wipe"), dict(planId="tp-67-9", result="aborted"))
         said = self.refused(f"lost_run: no signed line for {LIKE} tp-66-1 .*own list says: wipe")
         self.assertIn(f"lost_run: no signed line for {LIKE} tp-67-9", said)
@@ -615,7 +616,9 @@ class EvidenceTest(SimpleCase):
                 self.refused(f"{folder}/{name}: it can't be read whole")
                 path.unlink() if kept is None else path.write_bytes(kept)
 
-    def test_a_folder_of_full_runs_without_its_state_refuses(self):
+    def test_a_folder_of_full_runs_without_its_state_refuses_unless_it_is_empty(self):
+        (self.runs / LATER).mkdir()  # its runner gave up before it wrote anything
+        self.goes_on()
         (self.runs / SETS / "state.json").unlink()
         self.refused(f"{SETS}: no state.json, so nobody knows which full runs it had")
 
