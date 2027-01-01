@@ -186,6 +186,7 @@ class ImportTest(Judged):
         tree = self.record()["tree"]
         self.write(self.root / "mind/app.py", "the owner's\n")
         self.write(self.root / "modules/mod-leeroy/src/kept.cpp", "the owner's\n")
+        self.write(self.root / "modules/mod-leeroy/src/new.cpp", "the owner's\n")
         self.out = self.root.parent / "again"
         self.rehearse()
         self.assertEqual(self.record()["tree"], tree)
@@ -221,6 +222,8 @@ class ImportTest(Judged):
             with self.subTest(name):
                 build = self.publish({".github/workflows/verify.yml": self.verify(**{word: "d" * 40})})
                 self.refused(f"{name}.*dddddddd", self.rehearse(build, rc=1))
+        other = self.publish({".github/workflows/build.yml": f"env:\n  OLLAMA_SHA: {'e' * 40}\n"})
+        self.refused("mod-ollama-chat.*eeeeeeee", self.rehearse(other, rc=1))
         for pins in ("env:\n", f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF: {'d' * 39}\n",
                      f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF:\n"):
             with self.subTest(pins=pins):  # none, or one that was cut beside a whole one
@@ -263,7 +266,10 @@ class ImportTest(Judged):
                                                                               "rev-parse", "HEAD")
         patch = f"From {head}{self.series_of['mod-dungeon-clear'][name][45:]}".replace("-base\n", "-another\n")
         build = self.publish({name: patch}, parent=self.build)
-        self.refused("mod-dungeon-clear: the build's series doesn't go onto its base", self.rehearse(build, rc=1))
+        self.refused("mod-dungeon-clear: the build's series doesn't go onto its base: 0001-step.patch fails$",
+                     self.rehearse(build, rc=1))
+        lacks = self.publish({"patches/mod-ollama-chat/0001-step.patch": None}, parent=self.build)
+        self.refused("mod-ollama-chat: no series in ", self.rehearse(lacks, rc=1))
 
     def test_a_core_with_a_file_that_was_changed_refuses(self):
         self.commit_at(self.core, {"src/main.cpp": "int main;\n", "data/sql/one.sql": "1\n"})
@@ -304,11 +310,22 @@ class ImportTest(Judged):
     def test_an_edit_in_the_module_that_no_release_brings_refuses(self):
         self.write(self.ollama / "payload.txt", "somebody's\n")
         self.refused("mod-ollama-chat: changed and not committed: payload.txt", self.rehearse(rc=1))
+        self.write(self.ollama / "payload.txt", "one\n")
+        for name in ("mod-ollama-chat.cmake", "deps/new.h", "src/new.cpp"):
+            with self.subTest(name):
+                self.write(self.ollama / name, "somebody's\n")
+                self.refused(f"mod-ollama-chat: not committed, and the build would take it: {name}$",
+                             self.rehearse(rc=1))
+                (self.ollama / name).unlink()
 
     def test_a_file_that_no_build_takes_is_only_named(self):
         self.write(self.core / "CMakeSettings.json", "{}\n")
-        self.write(self.core / "modules/mod-transmog/src/other.cpp", "other\n")
+        for name in ("mod-leeroy", "mod-transmog"):  # the link to ours, and one without a series of ours
+            self.write(self.core / "modules" / name / "src/its.cpp", "its\n")
+        self.write(self.ollama / "payload.txt", "one\n")  # written again, and the same
+        index = (self.ollama / ".git/index").read_bytes()
         self.assertIn("in the core and not committed, where no build takes it: CMakeSettings.json\n", self.rehearse())
+        self.assertEqual((self.ollama / ".git/index").read_bytes(), index)
 
     def test_a_build_without_news_or_a_folder_refuses(self):
         lacks = self.publish({name: None for name in self.git("ls-tree", "-r", "--name-only", self.build, "--",
