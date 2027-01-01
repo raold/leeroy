@@ -1,7 +1,8 @@
 """G5 over runs that lost a pull's end line, by every dungeon's judge (review of #774): a wipe whose line was lost
 turned a failing set into a passing one. Such a pull is unknown: it counts for no pass that it could take away, and
 never hides a known fail. Each judge's own test runs, with lines taken out. Where a judge wants a run's lines to agree
-(gates.ends, gate rule H), such a pull takes the pass away even if it could not decide the bar."""
+(gates.ends, gate rule H), such a pull takes the pass away even if it could not decide the bar. So it does everywhere if
+the boss wasn't killed later: the run ended on him, and no bar leaves it out (PM, 2026-12-31)."""
 
 import dataclasses
 import itertools
@@ -25,7 +26,7 @@ LINES = {"brc": ("brc", "romogg", "obsidius", dict(skip=("obsidius",))),
          "tjs": ("tjs", "mari", "sha", dict(skip=("sha",), mech={"done_mask": 7})),
          "vp": ("vp", "ertan", "asaad", dict(skip=("asaad",)))}
 
-AGREE = {"brc", "tott", "sc", "vp"}  # the judges with gates.ends
+AGREE = {"brc", "tott", "sc", "tjs", "vp"}  # the judges with gates.ends
 
 
 def judge(key, runs):
@@ -102,20 +103,18 @@ class LostEndTest(unittest.TestCase):
                 self.assertEqual(judge(d.key, runs).verdict, "fail")
 
     def undecided(self, key, got, why):
-        """A pull without its end that could not decide the bar: a pass, but for the judges that want the lines to
-        agree."""
-        self.assertEqual(got.verdict, "no data" if key in AGREE else "pass", got.detail)
-        if key in AGREE:
-            self.assertIn(why, got.detail)
+        """A pull without its end, of a boss that the run never killed. It could not decide the bar."""
+        self.assertEqual(got.verdict, "no data", got.detail)
+        self.assertIn(why if key in AGREE else f"no line tells the end of {LINES[key][2]}'s pull", got.detail)
 
-    def test_a_lost_line_that_could_not_decide_costs_the_pass_only_where_the_lines_have_to_agree(self):
+    def test_a_lost_line_that_could_not_decide_costs_the_pass(self):
         for d in self.each():
             with self.subTest(dungeon=d.key):
                 wipe = f"{d.encounter} boss={d.last} event=wipe"
                 got = judge(d.key, self.wiped(d, d.last, 2, 1, wipe, **d.alive))
                 self.undecided(d.key, got, f"run 1: {d.last} wiped 0 times, 1 by the fight lines")
 
-    def test_a_run_stopped_in_the_middle_of_a_fight_costs_the_pass_only_where_the_lines_have_to_agree(self):
+    def test_a_run_stopped_in_the_middle_of_a_fight_costs_the_pass(self):
         """Its last pull never ended: the cap stopped it, and no line was lost (PM, 2026-12-25: strictly)."""
         for d in self.each():
             with self.subTest(dungeon=d.key):
@@ -192,6 +191,58 @@ class DamagedPairTest(unittest.TestCase):
             with self.subTest(dungeon=key):
                 self.assertEqual({what: pairs[0] for what, pairs in got.items() if what != "no data"}, {})
                 self.assertGreater(len(got["no data"]), 1500)
+
+    def test_an_event_of_the_script_s_own_is_no_end_and_an_unknown_one_is_damage(self):
+        """The Jade Serpent's script writes more than a pull's begin and end (PM, 2026-12-31): its judge names them, and
+        they count for nothing. In every other dungeon, and by any other name, such a line can't be read."""
+        for key in sorted(AGREE):
+            lines, his = self.log(key)
+            read = self.agreed(key)
+            at = next(i for i in his if " event=engage " in lines[i])
+            own = tjs.tjs.EVENTS[3:] if key == "tjs" else ()
+            for event in (*tjs.tjs.EVENTS[3:], "enraged"):
+                line = re.sub(r" alive=\d+", " alive=1", lines[at].replace("event=engage", f"event={event}"))
+                with self.subTest(dungeon=key, event=event):
+                    self.assertEqual(read([*lines[:at + 1], line, *lines[at + 1:]]),
+                                     "pass" if event in own else "no data")
+
+    def test_an_event_of_the_script_s_own_tells_of_no_more_deaths_than_its_pull_s_end(self):
+        """They only grow in a pull, so more of them at its middle than at its end can't both be true (PM, 2026-12-31).
+        Behind the end is no pull, as for the breath's retry."""
+        lines, his = self.log("tjs")
+        read = self.agreed("tjs")
+        engage, end = (max(i for i in his if f" event={event} " in lines[i]) for event in ("engage", "done"))
+        for event in tjs.tjs.OWN_EVENTS:
+            for told, at_end, inside, on in ((0, 0, True, True), (1, 1, True, True), (1, 0, True, False),
+                                             (3, 2, True, False), (1, 0, False, True)):
+                with self.subTest(event=event, told=told, at_end=at_end, inside=inside):
+                    own = re.sub(r" deaths=\d+", f" deaths={told}",
+                                 lines[engage].replace("event=engage", f"event={event}"))
+                    last = re.sub(r" deaths=\d+", f" deaths={at_end}", lines[end])
+                    at = engage + 1 if inside else end + 1
+                    log = [*lines[:end], last, *lines[end + 1:]]
+                    self.assertEqual(read([*log[:at], own, *log[at:]]), "pass" if on else "no data")
+
+    def test_nor_than_its_wipe_s_end(self):
+        lines, his = self.log("tjs")
+        engage, wipe = (next(i for i in his if f" event={event} " in lines[i]) for event in ("engage", "wipe"))
+        [at_end] = re.findall(r" deaths=(\d+)", lines[wipe])
+        for event in tjs.tjs.OWN_EVENTS:
+            for more, on in ((-1, True), (0, True), (1, False)):
+                with self.subTest(event=event, more=more):
+                    own = re.sub(r" deaths=\d+", f" deaths={int(at_end) + more}",
+                                 lines[engage].replace("event=engage", f"event={event}"))
+                    self.assertEqual(self.agreed("tjs")([*lines[:engage + 1], own, *lines[engage + 1:]]),
+                                     "pass" if on else "no data")
+
+    def test_an_event_between_two_pulls_tells_nothing_of_the_next(self):
+        lines, his = self.log("tjs")
+        first, second = (i for i in his if " event=engage " in lines[i])
+        self.assertTrue(first < next(i for i in his if " event=wipe " in lines[i]) < second)
+        for event in tjs.tjs.OWN_EVENTS:
+            own = re.sub(r" deaths=\d+", " deaths=5", lines[second].replace("event=engage", f"event={event}"))
+            with self.subTest(event=event):
+                self.assertEqual(self.agreed("tjs")([*lines[:second], own, *lines[second:]]), "pass")
 
     def test_the_judge_goes_on_and_g5_has_no_data(self):
         """The same pairs in one of set A's ten, for the fields that name a line's pull and boss."""

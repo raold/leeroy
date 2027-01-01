@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from instance_lines import boot_log
 from leeroy_dojo.realm import basis, brc_stim, mysql, sets, stim, tjs, tjs_stim, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
 from leeroy_dojo.realm.stim import core_pin_refusal
@@ -103,6 +104,7 @@ class FakeNative:
         self.fail = dict(fail)
         self.facts = FACTS if facts is None else facts
         self.sent = []
+        self.entered = []  # (name, argument, instance) of each stimulus since the last boot's logs were kept
         self.trial = None
 
     def command(self, text):
@@ -110,7 +112,10 @@ class FakeNative:
         words = text.split()
         if text.startswith("dojo tjs start "):
             key = words[3] if words[3] == "restart" else " ".join([words[3]] + words[5:])
-            self.trial = dict(key=key, name=words[3], token=words[4], polls=0)
+            arg = words[5] if words[5:] else None
+            facts = self.facts.get(key, {"instance": int(arg) if key == "restart" else len(self.entered) + 1})
+            self.trial = dict(key=key, name=words[3], token=words[4], polls=0, facts=facts)
+            self.entered.append((words[3], arg, facts.get("instance", 0)))
             return "dojo tjs: started"
         if text == "dojo tjs status":
             t = self.trial
@@ -121,7 +126,7 @@ class FakeNative:
                 return "dojo-tjs " + json.dumps(out)
             key = t["key"]
             return "dojo-tjs " + json.dumps(out | dict(
-                state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
+                state="done", failure=self.fail.get(key, ""), cleanup=True, facts=t["facts"],
                 lines=[] if key in self.fail else self.lines[key]))
         return ""
 
@@ -191,7 +196,12 @@ class RunTest(unittest.TestCase):
 
     def keep_logs(self, layout, out, started_at):
         self.calls.append(("logs", Path(out).name, self.running))
+        entered, self.native.entered = self.native.entered, []
+        (Path(out) / "Server.log").write_text("\n".join(self.server_log(entered)) + "\n", encoding="utf-8")
         return {"Server.log": Path(out).name}
+
+    def server_log(self, entered):
+        return boot_log("tjs", entered)
 
     def ra(self, layout):
         native, calls = self.native, self.calls

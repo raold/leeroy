@@ -47,6 +47,9 @@ def add_parser(sub) -> None:
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
+    beside_cases = cmds.add_parser("beside", help="the cases for a dead bot raised beside its owner, mod-leeroy on")
+    beside_cases.add_argument("--case", action="append", choices=("5", "1a", "1b", "2", "3", "4"),
+                              help="repeat to select cases; defaults to all, case 5 first")
     cmds.add_parser("found", help="the level 90 foundation's in-world stimuli (F4, F6-F10) under brc-foundation-stim")
     cmds.add_parser("brc-stim", help="the Blackrock Caverns gate's in-world stimuli (S1-S4: G8, G9, C8), mod-leeroy off")
     cmds.add_parser("tott-stim",
@@ -57,8 +60,8 @@ def add_parser(sub) -> None:
                            help="run in one boot, in order; nazjar-held is the ruled re-run of nazjar")
     cmds.add_parser("tjs-stim", help="the Temple of the Jade Serpent gate's stimuli (S1-S7: G7-S7, G7-S5, G8, G9, "
                     "G11, C1-S2, C2-S2, C4-S5, C8-S5, C1-S4), mod-leeroy off")
-    cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S9: G8, G9, G11, C2b, C5b, C7), "
-                    "mod-leeroy off")
+    cmds.add_parser("sc-stim", help="the Stonecore gate's stimuli (S1-S4, S6-S9: G8, G9, G11, C2b, C5b, C7, "
+                    "C9-S9, C9-S8), mod-leeroy off")
     from .sets import MODES, TABLES
     dungeon_sets = cmds.add_parser("sets", help="a dungeon gate's sets (A, B, S5) as one-run .dc test plans by seed, "
                                    "under the dungeon-gate overlay, judged once every set is done")
@@ -69,12 +72,20 @@ def add_parser(sub) -> None:
                                                "in a person's words; the report keeps it")
     once = dungeon_sets.add_mutually_exclusive_group()
     once.add_argument("--judge", type=Path, help="judge the run in this directory again; runs nothing")
+    dungeon_sets.add_argument("--shown-by", type=Path, action="append", metavar="DIR", help="with --judge: a folder of "
+                              "control runs or of the rounds on the same build, whose lines may show that a counter "
+                              "behind a \"never\" bar counts (repeatable)")
     once.add_argument("--seeds", action=SeedCounts, metavar="SET=N",
                       help="run only these sets, each its first N seeds (repeat per set); the run is partial and no "
                            "gate gives it a verdict")
     once.add_argument("--mode", choices=MODES,
                       help="read (the default) runs everything; proof starts no run once a set's clear bar is out of "
                            "reach. A resume keeps the run's mode")
+    full = cmds.add_parser("full-run", help="one run of a dungeon from its entrance to its end, for a person to read: "
+                           "bosses, deaths, time and where it stopped; never a gate",
+                           epilog="It needs no stimuli and forces nothing. Ctrl+C stops the world and writes the report.")
+    full.add_argument("--dungeon", required=True, choices=sorted(TABLES))
+    full.add_argument("--seed", required=True, type=int, help="its party's; one that no registered plan has")
     from .brc_diag import FOLLOW_AT, NAMES as DIAG_PARTS
     diag = cmds.add_parser("diag", help="the Blackrock Caverns diagnosis: a few tries at each boss, some from later "
                            "starts, and the follower check; never a gate",
@@ -93,18 +104,47 @@ def add_parser(sub) -> None:
     diag.add_argument("--follow-again", action="store_true", help="with --resume: run the follower check once more, "
                       "where its only run read \"no data\"; a pass or a fail is final")
     diag.add_argument("--at-once", type=int, default=1, metavar="N", help="parties at once; only 1 is accepted")
-    from .brc_rounds import NAMES as ROUNDS
+    from .patrolrez_run import CASES as PATROL_CASES
+    patrol = cmds.add_parser("patrolrez", help="a death beside Rom'ogg's round: the hold, the raises and the regroup of "
+                             "dungeon-clear 0048, one case per run")
+    patrol.add_argument("--only", action="append", choices=PATROL_CASES, help="run only these cases")
+    patrol.add_argument("--go-on", metavar="REASON", help="go on after a crash or another stop for a person: what was "
+                        "found; the report prints it")
+    from .brc_rounds import NAMES as ROUNDS, PLANS as ROUND_PLANS
     rounds = cmds.add_parser("brc-rounds", help="the registered rounds on a new Blackrock Caverns build, before its "
                              "sets: which seeds, and when each ends, is one table in the code",
                              epilog="One call starts one world. Whatever took it down, going on needs --resume and "
                              "--reason. Ctrl+C stops the world and writes the report.")
-    rounds.add_argument("--only", action="append", choices=ROUNDS, help="play only these rounds now")
+    rounds.add_argument("--plan", choices=tuple(ROUND_PLANS), help="which table of rounds a new start plays; --resume "
+                        "takes it from the folder")
+    rounds.add_argument("--only", action="append", choices=ROUNDS, help="play only these rounds of the plan now")
     folder = rounds.add_mutually_exclusive_group()
     folder.add_argument("--resume", type=Path, help="go on with the rounds in this directory; needs --reason")
     rounds.add_argument("--reason", help="why this call goes on, or why it plays seeds again that the same build has "
                         "played under another configuration, in a person's words; the report keeps it")
     folder.add_argument("--report", type=Path, help="write the report of the rounds in this directory again, with the "
                         "rulings in its rulings.json; starts nothing")
+    from .brc_control import NAMES as CONTROLS
+    control = cmds.add_parser("brc-control", help="Blackrock Caverns' control runs: a world with two settings off, in "
+                              "which the counters behind three \"never\" bars rise on purpose; no win, no loss, no bar",
+                              epilog="One call starts one world. Whatever took it down, going on needs --resume and "
+                              "--reason. Ctrl+C stops the world and writes the report.")
+    control.add_argument("--only", action="append", choices=CONTROLS, help="play only these control runs now")
+    folder = control.add_mutually_exclusive_group()
+    folder.add_argument("--resume", type=Path, help="go on with the control runs in this directory; needs --reason")
+    control.add_argument("--reason", help="why this call goes on, or why it plays seeds again that these commits have "
+                         "played under another configuration, in a person's words; the report keeps it")
+    folder.add_argument("--report", type=Path, help="write the report of this directory again; starts nothing")
+    from .brc_live import READINGS
+    live = cmds.add_parser("brc-live", help="the registered readings between Blackrock Caverns' sets and its release: "
+                           "with a person in the group, and with live's settings; never a gate",
+                           epilog="Each reading has a realm overlay of its own, so one call plays one. Ctrl+C stops the "
+                           "world and writes the report.")
+    live.add_argument("reading", choices=tuple(READINGS))
+    folder = live.add_mutually_exclusive_group()
+    folder.add_argument("--resume", type=Path, help="go on with the reading in this directory; needs --reason")
+    live.add_argument("--reason", help="why this call goes on, in a person's words; the report keeps it")
+    folder.add_argument("--report", type=Path, help="write the report of this directory again; starts nothing")
     vehicles = cmds.add_parser("vehicle-acceptance", help="observe real raid vehicle boarding, movement and combat")
     vehicles.add_argument("--scenario", action="append", choices=("leviathan", "leviathan-reset", "malygos"))
     sota = cmds.add_parser("sota-acceptance", help="Strand of the Ancients bots in a real battleground: matches, the "
@@ -305,6 +345,15 @@ def run(args: argparse.Namespace) -> int:
             report = run_lead(layout)
             print(f"Lead acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             return 0 if report["ok"] else 1
+        elif command == "beside":
+            from . import beside
+            report = beside.run(layout, [case for case in beside.CASES if not args.case or case in args.case])
+            print(beside.headline(report))
+            for played in report["runs"]:
+                print(f"     {beside.line_of(played)}")
+            if report["stopped"]:
+                print(f"     {report['stopped']}")
+            return 0 if report["ok"] else 1
         elif command == "found":
             from . import found_run
             report = found_run.run(layout)
@@ -370,8 +419,10 @@ def run(args: argparse.Namespace) -> int:
             table = sets.TABLES[args.dungeon]
             if args.reason and not args.resume:
                 raise LayoutError("--reason goes with --resume, after a world that ended by itself")
+            if args.shown_by and not args.judge:
+                raise LayoutError("--shown-by goes with --judge")
             if args.judge:
-                report = sets.rejudge(layout, table, args.judge)
+                report = sets.rejudge(layout, table, args.judge, **(dict(shown_by=args.shown_by) if args.shown_by else {}))
             else:
                 report = sets.run(layout, table, only=tuple(args.only) if args.only else None, resume=args.resume,
                                   seeds=args.seeds, mode=args.mode, reason=args.reason)
@@ -417,8 +468,22 @@ def run(args: argparse.Namespace) -> int:
             for key in ("void_cap", "void_error"):
                 if report.get(key):
                     print(f"     {report[key]}")
+            for key in (*sets.RUN_ERRORS, "judge_error"):
+                if report.get(key):
+                    print(f"     {key}: {report[key]}")
+            if report.get("stopped") is False:
+                print("     its world was not seen down")
+            if why := report.get("taken_over", {}).get("unread"):
+                print(f"     how the run ended is not known ({why}); only --resume can say it")
+            for line in sets.shown_text(report):
+                print(f"     {line}")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "full-run":
+            from . import full_run, sets
+            report = full_run.run(layout, sets.TABLES[args.dungeon], args.seed)
+            print(full_run.text(report), end="")
             return 0 if report["ok"] else 1
         elif command == "diag":
             from . import brc_diag
@@ -436,18 +501,42 @@ def run(args: argparse.Namespace) -> int:
             print(brc_diag.text(report), end="")
             asked = set(args.only or brc_diag.NAMES) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
+        elif command == "patrolrez":
+            from . import patrolrez_run
+            report = patrolrez_run.run(layout, only=tuple(args.only) if args.only else None, go_on=args.go_on)
+            print(patrolrez_run.text(report), end="")
+            return 0 if report["ok"] else 1
         elif command == "brc-rounds":
             from . import brc_diag, brc_rounds
             if args.report:
-                if args.only or args.reason:
-                    raise LayoutError("--report reads the whole folder again: it takes no --only and no --reason")
+                if args.only or args.reason or args.plan:
+                    raise LayoutError("--report reads the whole folder again: it takes no --only, no --reason and no "
+                                      "--plan")
                 report = brc_rounds.reread(args.report)
             else:
-                report = brc_rounds.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
-                                        reason=args.reason)
+                report = brc_rounds.run(layout, plan=args.plan, only=tuple(args.only) if args.only else None,
+                                        resume=args.resume, reason=args.reason)
             print(brc_rounds.text(report), end="")
-            asked = set(args.only or brc_rounds.NAMES) & set(report["left"])
+            asked = set(args.only or report["left"]) & set(report["left"])
             return 1 if asked or any(k in report for k in brc_diag.ERRORS) else 0
+        elif command == "brc-control":
+            from . import brc_control, brc_diag
+            if args.report:
+                if args.only or args.reason:
+                    raise LayoutError("--report reads the whole folder again: it takes no --only and no --reason")
+                report = brc_control.reread(args.report)
+            else:
+                report = brc_control.run(layout, only=tuple(args.only) if args.only else None, resume=args.resume,
+                                         reason=args.reason)
+            print(brc_control.text(report), end="")
+            return 1 if (brc_control.not_shown(report, args.only)
+                         or any(k in report for k in brc_diag.ERRORS)) else 0
+        elif command == "brc-live":
+            from . import brc_live
+            report = (brc_live.write(args.report) if args.report else
+                      brc_live.run(layout, args.reading, resume=args.resume, reason=args.reason))
+            print(brc_live.text(report), end="")
+            return 1 if report["left"] or any(report.get(k) for k in ("error", "paused", "shutdown_error")) else 0
         elif command == "vehicle-acceptance":
             from .vehicles import run as run_vehicles
             report = run_vehicles(layout, scenarios=tuple(args.scenario) if args.scenario else ("leviathan", "malygos"))
@@ -561,7 +650,7 @@ def run(args: argparse.Namespace) -> int:
         elif command == "world-stop":
             world.stop(layout)
         elif command == "world-status":
-            print(json.dumps({"running": world.running(layout), "pid": world.pid(layout)}, indent=2))
+            print(json.dumps(world.status(layout), indent=2))
         elif command == "ra":
             with world.ra(layout) as client:
                 print(client.command(" ".join(args.text)))

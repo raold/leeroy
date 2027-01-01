@@ -78,7 +78,8 @@ is Neptulon's gossip).
         lines stop means that the run closed.
     dojo_tott_end instance=<count> pull=<count> boss=<boss> result=<result> ms=<count> boss_pct=<rate|na>
                   alive=<count|na>
-        one per boss pull, for reading a lost one: the judge reads it as a trace of the boss, no more
+        one per boss pull, for reading a lost one: the sets' bars read it as a trace of the boss, no more, and a
+        stimulus's gate asks for one of each pull it makes (INSTANCE)
     dojo_tott_trash instance=<count> event=join|died|left entry=<count> spawn=<count> ms=<count>
         a spawned mob's fight with the party, bosses included: a trace, of the sentries, Ghur'sha and Erunak, no more
     dojo_tott_surge pull=<count1> lacking=<count1> player=<count> spirit=<flag> died_ms=<count|na>
@@ -86,8 +87,8 @@ is Neptulon's gossip).
         at an Ozumat kill, one for each member alive without Tidal Surge at the last reading before his beaten blow,
         whom surge_all=0 stands on. lacking: how many such lines there are; spirit: Spirit of Redemption, so dead
         but for the core. From that reading, back: the member's last death in the pull, and the raise after
-        it; on: the surge's return, and the blow as it landed. na: not seen. The judge reads no value of it yet: that
-        it stands there shows the kill
+        it; on: the surge's return, and the blow as it landed. na: not seen. With them G7 tells a kill that missed the
+        surge only as after a raise (_surge_excused); that a line stands there shows the kill
     dojo_tott_flat spell=<count> amount=<int>
         each flat amount seen applied
     dojo_tott_stim name=wipe gossip_back_ms=<count> phase2=<flag> left_over=<flag>   S1; left_over: the wiped attempt's
@@ -151,6 +152,7 @@ engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 
@@ -189,6 +191,9 @@ REGEN_READ_MS = 3000  # past the two seconds between two heals of a creature out
 NEPTULON_FLOOR_PCT = 30
 P3_LIMIT_MS = 90000
 O2_AT = 3
+# The bars that leave a run out of a boss's fight, and whose (g.both_say): door 4 opens between the last two.
+LEAVES = {**dict.fromkeys(("G4", "G5", "G7"), BOSSES), "G6": TOUGH, "G12": ("ozumat",), "C2": ("ulthok",),
+          "C3": ("ghursha", "ozumat"), "C4": ("ozumat",), "C5": ("ghursha",)}
 ORDER = tuple(f"G{i}" for i in range(1, 13)) + tuple(f"C{i}" for i in range(1, 8))
 
 ENCOUNTER = {"boss": "boss", "event": ("engage", "wipe", "done"), "ms": "count", "alive": "count", "deaths": "count"}
@@ -212,6 +217,7 @@ MECH_FIELDS = (
     ("charm_after_ms_max", "count"), ("before_ulthok_samples", "count"), ("corruptions_before_max", "count"),
     ("stall_samples", "count"))
 MECH = dict(MECH_FIELDS)
+COUNTERS = ("geyser_hits", "fissure_streak_s_max", "absorb_heal_pct", "stall_samples")  # behind bars that pass on a 0
 # What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
 COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
            "ghursha": ("erunak_release_pct", "erunak_friendly", "absorb_casts", "absorb_heal_pct", "enslave_ms_max",
@@ -267,6 +273,11 @@ ENSLAVE_WHY = ("half", "timer", "died", "left", "charm_gone", "ghursha_dead", "r
 ENSLAVE_END = {"player": "count", "ms": "count", "hp": "rate", "why": ENSLAVE_WHY}
 ENSLAVE_CUT = ("died", "left", "ghursha_dead", "reset")  # nobody could still break it
 FLAT = {"spell": "count", "amount": "int"}
+SURGE_TAG = "dojo_tott_surge"
+SURGE = {"pull": "count1", "lacking": "count1", "player": "count", "spirit": "flag", "died_ms": "count|na",
+         "raised_ms": "count|na", "renewed_ms": "count|na", "blow_ms": "count|na"}
+SURGE_RENEW_MS = 500  # the script gives Tidal Surge back every 500 ms
+SURGE_GAP_MS = 750    # and a raise is at most that and 250 ms, a step of the server's, before it or the blow
 STIM_TAG = "dojo_tott_stim"
 STIM = {"wipe": {"gossip_back_ms": "count", "phase2": "flag", "left_over": "flag"},
         "restart": {"ulthok_summoned": "flag", "engaged": "flag", "forced": "flag"},
@@ -569,6 +580,13 @@ def _lost(p: _Parsed, boss: str) -> bool:
         or boss not in p.engaged | p.wiped and _fought(p, boss))
 
 
+def _unproven(p: _Parsed, boss: str) -> str | None:
+    """Why a run without the boss's kill isn't shown by its lines and its record to have ended before it, or None."""
+    if "mech" not in p.bad and _lost(p, boss):
+        return g.TORN if p.torn else f"{boss}'s encounter lines are lost"
+    return g.unsaid(p, boss, BOSSES[BOSSES.index(boss) + 1:], MET, p.engaged | p.wiped)
+
+
 def _every_kill(runs: list[_Parsed], boss: str, ok, label: str, unread: int):
     lost = [p for p in runs if _lost(p, boss)]
     verdict, detail = g.every(_killed(runs, boss), ok, label, unread + len(lost))
@@ -588,7 +606,7 @@ def _reached(runs: list[_Parsed], *bosses: str):
 
 def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread: int, need: int = 8):
     """`need` of the runs killed the boss clean of a cast that did begin (PM 2026-12-24, rule A). A clean kill with none
-    begun, or whose casts cannot be read, is unknown: no success, and no miss."""
+    begun is unknown: no success, and no miss. One whose casts cannot be read is unread, as a run is (PM 2026-12-31)."""
     casts_of = [_m(p, casts) for p in _killed(runs, boss) if clean(p)]
     good, blank, blind = sum(1 for n in casts_of if n), casts_of.count(0), casts_of.count(None)
     detail = f"{label} {good}/{len(runs)} (needs {need})"
@@ -600,7 +618,7 @@ def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread
         detail += f", {unread} unread"
     if good + blank + blind + unread < need:
         return False, detail
-    return (True if good >= need and not unread else None), detail
+    return (True if good >= need and not blind and not unread else None), detail
 
 
 def _enslaves_timed(runs: list[_Parsed], unread: int):
@@ -657,6 +675,61 @@ def _enslaves(runs: list[_Parsed], unread: int):
     return (True if counted and not blank and not unread else None), detail
 
 
+def _surge_line(line: str) -> bool:
+    """Whether it is one that a member lacked Tidal Surge, also without its front: no other line has `lacking`."""
+    return SURGE_TAG in line or re.search(r"\blacking=", line) is not None
+
+
+def _surge_excused(p: _Parsed) -> bool:
+    """Whether a kill with surge_all=0 missed Tidal Surge only as after a raise (PM, 2026-12-25): the script gives it
+    back at its next renewal, and the last reading before the blow can fall between the two. There are as many whole
+    lines as each says, one a member. Those in Spirit of Redemption are dead but for the core and drop out. At most one
+    is left, who died in this pull, as its length and the deaths at its end have to allow, was raised before the
+    reading, and had the surge or the blow within SURGE_RENEW_MS of it and SURGE_GAP_MS of the raise. A run with any
+    line that can't be read excuses nothing, nor one with a late count (APART) that can't."""
+    if p.bad or p.torn or any(name in p.mech and p.mech[name] is None for name in APART):
+        return False
+    try:
+        rows = _rows(p.run.lines, SURGE_TAG, SURGE)
+    except Malformed:
+        return False
+    if not rows or len({r["player"] for r in rows}) != len(rows) or any(
+            r["lacking"] != len(rows) or r["pull"] != p.kills["ozumat"]["pull"] for r in rows):
+        return False
+    living = [r for r in rows if not r["spirit"]]
+    if len(living) > min(1, p.done["ozumat"]["deaths"]):
+        return False
+    for r in living:
+        ends = [ms for ms in (r["renewed_ms"], r["blow_ms"]) if ms is not None]
+        if r["died_ms"] is None or r["raised_ms"] is None or not ends:
+            return False
+        if not r["raised_ms"] <= r["died_ms"] <= p.kills["ozumat"]["ms"]:
+            return False
+        if min(ends) > SURGE_RENEW_MS or r["raised_ms"] + min(ends) > SURGE_GAP_MS:
+            return False
+    return True
+
+
+def _ozumat_end(runs: list[_Parsed], unread: int):
+    """G7 at Ozumat's end. A kill that _surge_excused is no miss for the surge and no reading of it either: it leaves
+    the bar without data, for a person to read (PM, 2026-12-31). Nor is one with surge_all=1 and a line that a member
+    lacked it: both come from one reading and have to agree (gate rule H). The rest of such a kill is judged as any
+    other's."""
+    def rest(p):
+        return _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3
+
+    kills = [p for p in _killed(runs, "ozumat") if rest(p)]
+    excused = [p for p in kills if _m(p, "surge_all") == 0 and _surge_excused(p)]
+    split = [p for p in kills if _m(p, "surge_all") == 1 and any(map(_surge_line, p.run.lines))]
+    out = {id(p) for p in excused + split}
+    verdict, detail = _every_kill([p for p in runs if id(p) not in out], "ozumat",
+                                  lambda p: rest(p) and _m(p, "surge_all") == 1,
+                                  "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread + len(out))
+    return verdict, detail + "".join(f"; run {p.number}: Tidal Surge missing only as after a raise or in Spirit of "
+                                     f"Redemption, for a person to read" for p in excused) + "".join(
+        f"; run {p.number}: surge_all=1 beside a {SURGE_TAG} line" for p in split)
+
+
 def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
     """G7. `most`: what the build's lines show of each count (gate rule H)."""
     most = most or {}
@@ -681,9 +754,7 @@ def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
         _enslaves_timed(runs, unread),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
-        _every_kill(runs, "ozumat",
-                    lambda p: _m(p, "neptulon_alive") == 1 and _m(p, "sappers_killed") >= 3 and _m(p, "surge_all") == 1,
-                    "Neptulon alive, three sappers dead, Tidal Surge on everyone", unread),
+        _ozumat_end(runs, unread),
         _enslaves(runs, unread),
         _reached(runs, "nazjar", "ghursha", "ozumat"),
     ]
@@ -792,7 +863,7 @@ def _ulthok(most: dict, both: list[_Parsed]):
     return parts
 
 
-def _door4(stimuli: dict):
+def _door4(s4: Gate):
     def parts(runs: list[_Parsed], unread: int):
         def ok(p):
             return (_m(p, "door4_opened") == 1 and _m(p, "door4_after_ms") <= 2000 and _m(p, "corruptions_65s") == 0
@@ -804,7 +875,7 @@ def _door4(stimuli: dict):
                   "no corruption seen before door 4 opened")  # so none could have been found after it
         return _every_read(runs, unread, ("sentry4_dead", "the fourth sentry never died"), ok,
                            "door 4 open on the fourth sentry, no corruption left or new", (closed, unseen)) + [
-            _sentries(stimuli)]
+            ({"pass": True, "fail": False}.get(s4.verdict), s4.detail)]
     return parts
 
 
@@ -1013,11 +1084,31 @@ def _elevator(stimuli: dict) -> Gate:
                 f"every member upstairs within 30 s of the leader in {good}/{len(rows)}")
 
 
+def shows(line: str) -> dict[str, float]:
+    """What a whole mech line shows to be above 0 (gate rule H)."""
+    if g.whole_line(line, "dojo_tott_mech"):
+        with contextlib.suppress(Malformed):
+            row, = _rows([line], "dojo_tott_mech", MECH)
+            return {name: row[name] for name in COUNTERS if row[name]}
+    return {}
+
+
+# S1 pulls Ozumat twice, S3 each boss once, S2 Ul'thok after the restart. The preps kill Naz'jar without a fight.
+INSTANCE = g.Instance(
+    tags=("dojo_tott_open", "dojo_tott_mech"), shows=shows, end="dojo_tott_end", fields=g.PULL_END, bosses=BOSSES,
+    engaged={"wipe": (("ozumat", "ozumat"),), "quickkill": tuple((boss,) for boss in BOSSES), "restart-prep": ((),),
+            "restart": (("ulthok",),), "sentries-prep": ((),), "sentries": ((),), "elevator": ((),)},
+    reads={"G8": ("wipe", "restart-prep", "restart"), "G9": ("quickkill",), "G11": ("elevator",),
+           "C3-S4": ("sentries-prep", "sentries")})
+
+
 def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
-    """G8, G9, G10, G11 and C3's S4 half (C3-S4) from the stimuli's lines alone: the stimulus runner's verdicts."""
+    """G8, G9, G10, G11 and C3's S4 half (C3-S4) from the stimuli's lines and their instances' alone: the stimulus
+    runner's verdicts."""
     ok, why = _sentries(stimuli)
     s4 = Gate("C3-S4", "no data" if ok is None else "pass" if ok else "fail", why)
-    return [_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _elevator(stimuli), s4]
+    return g.ended([_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _elevator(stimuli), s4], stimuli,
+                   INSTANCE)
 
 
 def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
@@ -1026,13 +1117,15 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
 
 
 def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
-          ids: LoadIds, counts: dict[str, int] | None = None) -> list[Gate]:
+          ids: LoadIds, counts: dict[str, int] | None = None, named=()) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
-    the installed rows' sizes the dry run printed (G1)."""
+    the installed rows' sizes the dry run printed (G1). `named`: whole lines of the stimuli's instances, which only
+    show that a counter counts."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
-    most = g.seen(a + b, stimuli, lambda line: _mech([line]))
+    most = g.seen(a + b, stimuli, shows, named)
+    stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
 
     def gates_of(a, b):
         return {
@@ -1040,19 +1133,19 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
             "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
             "G4": _set_gate("G4", a, ("encounter",),
                             lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
-            "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a,
-                         "tott", BOSSES),
+            "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott",
+                         BOSSES),
             "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-            "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"),
+            "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
                             lambda rs, unread: _mechanics(rs, unread, most), True),
-            "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
+            **{name: stim[name] for name in ("G8", "G9", "G10", "G11")},
             "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
             "C1": _set_gate("C1", a, ("mech",), _door1, True),
             "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
-            "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stimuli), True),
+            "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stim["C3-S4"]), True),
             "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
             "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
             "C6": _flat(a), "C7": _reach_seen(a),
         }
     gates = g.after_regroups(gates_of, (a, b), ENTRIES)
-    return [gates[n] for n in ORDER]
+    return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

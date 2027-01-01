@@ -1,0 +1,721 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:01:47 -0500
+Subject: [PATCH] Hold the fight with Beauty's puppy at the camp
+
+Beauty's puppies are pulled to a camp 56 to 80yd from her, but only a row
+with a camp box, or a boss who walks a round, had its fight held there. She
+stands, so the tank was released on arrival. In 7 of 25 recorded pulls the
+puppy was met 23 to 29yd off the camp and stood there from second 3, always
+with a warrior or a bear as tank. That looks like their Charge or Feral
+Charge on release; it is inferred, no line names a spell. In one of the 7
+(seed 72) the fight ended 65yd off the camp and 19yd from her, and she and
+the other two joined.
+
+- Her row has a camp box. The camps of all 25 recorded pulls lie in it. It
+  brings the hold, with the plain leashes of 14 and 12yd; from its nearest
+  edge that leash ends 33yd from her. It can also change which lane is
+  chosen, since bearings that lead out of it no longer use up the search.
+- A box held its camp until the pull was over, whatever the fight did. With
+  the new campLetsGo it follows the rule of a boss on his round: the fight is
+  let go when she is in it, when the drag was given up on the way, and when no
+  enemy has been in the tank's reach at the camp for 10s. It is let go as well
+  when an enemy has been on a living member and out of that reach for 10s in a
+  row, whoever else is at the camp: a player may not come to it. Moroes' box,
+  the only other one, holds as before, and so does a boss on his round.
+- The run's record counts these fights: roomCampHeld, and with its reason
+  roomCampLetGoBossJoined, roomCampLetGoNotHere or roomCampLetGoOutside.
+- The round-camp line, once a second in such a fight, comes in her room too,
+  and names whom the tank fights and how far from the camp that is. The line
+  of a camp that isn't held says "off the boss" for a boss who stands.
+
+Open: what took the tank from 32 to 65yd off the camp in seed 72. No line of
+that run says it. The missing hold allowed it, and the longer line would name
+the target.
+---
+ .../DungeonClear/Action/DcPullActions.cpp     |  61 ++++++---
+ .../DungeonClear/Data/RoomAggroRegistry.cpp   |  17 ++-
+ .../DungeonClear/Data/RoomAggroRegistry.h     |  13 +-
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   2 +
+ .../Dungeon/DungeonClear/Util/DcBossRound.h   |  51 +++++++-
+ .../DungeonClear/Util/DcBossRoundLive.cpp     |  19 +++
+ .../DungeonClear/Util/DcBossRoundLive.h       |   5 +
+ t/TestBeautysRoom.cpp                         | 107 +++++++++++++++
+ t/TestBossRound.cpp                           | 123 ++++++++++++++++++
+ 9 files changed, 372 insertions(+), 26 deletions(-)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+index db55daed..a891a0d2 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+@@ -610,30 +610,46 @@ namespace
+         pull.Transition(p, getMSTime());
+     }
+ 
+-    // Is an enemy of the party within reach of the camp, for a tank that may go `leash`
+-    // yards from it?
+-    bool DcEnemyAtRoomCamp(Player* bot, Position const& camp, float leash)
++    // Does `asks` say yes to an enemy that is on a living member of the party?
++    template <class Asks>
++    bool DcAnyEnemyOfTheParty(Player* bot, Asks const& asks)
+     {
+-        auto const inReach = [&](Player* member)
++        auto const onMember = [&](Player* member)
+         {
+             if (!member || !member->IsAlive() || member->GetMapId() != bot->GetMapId())
+                 return false;
+             for (Unit* const enemy : member->getAttackers())
+-                if (enemy && enemy->IsAlive() &&
+-                    enemy->GetExactDist(&camp) <=
+-                        leash + bot->GetCombatReach() + enemy->GetCombatReach() + 1.0f)
++                if (enemy && enemy->IsAlive() && asks(enemy))
+                     return true;
+             return false;
+         };
+-        if (inReach(bot))
++        if (onMember(bot))
+             return true;
+         if (Group* const group = bot->GetGroup())
+             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+-                if (inReach(ref->GetSource()))
++                if (onMember(ref->GetSource()))
+                     return true;
+         return false;
+     }
+ 
++    // Can a tank that may go `leash` yards from the camp reach it from there?
++    bool DcInCampReach(Player* bot, Unit const* enemy, Position const& camp, float leash)
++    {
++        return enemy->GetExactDist(&camp) <= leash + bot->GetCombatReach() + enemy->GetCombatReach() + 1.0f;
++    }
++
++    // Is an enemy of the party within reach of the camp?
++    bool DcEnemyAtRoomCamp(Player* bot, Position const& camp, float leash)
++    {
++        return DcAnyEnemyOfTheParty(bot, [&](Unit const* enemy) { return DcInCampReach(bot, enemy, camp, leash); });
++    }
++
++    // Is one out of its reach, whoever else is there?
++    bool DcEnemyOffRoomCamp(Player* bot, Position const& camp, float leash)
++    {
++        return DcAnyEnemyOfTheParty(bot, [&](Unit const* enemy) { return !DcInCampReach(bot, enemy, camp, leash); });
++    }
++
+     // What the camp of a room-clear pull has to be judged by (DcBossRound::HoldCamp).
+     // Read anew on every step until the fight begins, since the camp may still move;
+     // from then on only what can change: him, the tank and the enemies at the camp.
+@@ -642,11 +658,8 @@ namespace
+         DcBossRound::CampFacts& facts = pull.roundFacts;
+         if (pull.phase != DcPullPhase::Engage)
+         {
+-            if (DcTargeting::ActiveRoomCampBox(bot, ctx))
+-            {
+-                facts = {};
+-                facts.boxed = true;
+-            }
++            if (RoomAggroBoss const* const box = DcTargeting::ActiveRoomCampBox(bot, ctx))
++                DcBossRoundLive::AskBox(bot, ctx, *box, pull);
+             else if (std::optional<DcBossRoundLive::RoomBoss> const room =
+                          DcBossRoundLive::Room(bot, ctx))
+             {
+@@ -656,7 +669,7 @@ namespace
+             }
+             // Neither: he is dead or gone, so what was known of the camp still stands.
+         }
+-        else if (!pull.roundBoss.IsEmpty())
++        else if (!pull.roundBoss.IsEmpty() || facts.letsGo)
+         {
+             uint32 const now = getMSTime();
+             float const leash = pull.CampLeash(DC_SCRIPTED_PULL_LEASH);
+@@ -667,6 +680,8 @@ namespace
+             if (!pull.roundEnemyMs || DcEnemyAtRoomCamp(bot, pull.camp, leash))
+                 pull.roundEnemyMs = now ? now : 1u;
+             facts.nobodyMs = getMSTimeDiff(pull.roundEnemyMs, now);
++            facts.outsideMs =
++                facts.letsGo ? pull.roundOutside.Take(DcEnemyOffRoomCamp(bot, pull.camp, leash), now) : 0u;
+         }
+         Creature* const boss = pull.roundBoss.IsEmpty()
+                                    ? nullptr
+@@ -691,9 +706,10 @@ namespace
+         }
+         if (pull.scriptedStage >= 0 || !pull.HasCamp())
+             return;
+-        // A boxed camp once taken is held until the pull is over, and a fight that isn't
+-        // held when it begins, or was let go, is never held again.
+-        bool const boxed = pull.roundHold == DcBossRound::Hold::Boxed;
++        // A boxed camp once taken is held until the pull is over, unless its row lets the
++        // fight go (campLetsGo). A fight that isn't held when it begins, or was let go, is
++        // never held again.
++        bool const boxed = pull.roundHold == DcBossRound::Hold::Boxed && !pull.roundFacts.letsGo;
+         bool const fighting = pull.phase == DcPullPhase::Engage;
+         if (boxed || (fighting && !pull.roomCampFight))
+             return;
+@@ -706,6 +722,8 @@ namespace
+         {
+             pull.roomCampFight = true;
+             pull.roomCampYards = hold.yards;
++            if (changed && pull.roundFacts.letsGo)
++                DcRun::Of(ctx).AddTestExtra("roomCampHeld");
+             if (changed)
+                 DC_PULL_INFO("[DC:{}] room-clear camp fight: anchored to camp ({:.1f},{:.1f},"
+                              "{:.1f}) — tank leash {:.1f}yd, party leash {:.1f}yd",
+@@ -718,6 +736,7 @@ namespace
+         if (!changed)
+             return;
+         bool const recalling = pull.scriptedRecall;
++        bool const wasHeld = pull.roomCampFight;
+         pull.LetRoomCampGo();
+         // A recall under way would hold the tank's movement against the fight it is let
+         // go for.
+@@ -725,13 +744,17 @@ namespace
+             DcMovement::ClearMovementWait(bot);
+         if (pull.roundFight.camp == DcRoundFight::Camp::Held && hold.why == DcBossRound::Hold::NotHere)
+             DcRun::Of(ctx).AddTestExtra("roundCampLetGo");
++        if (wasHeld && pull.roundFacts.letsGo)
++            if (char const* const counter = DcBossRound::LetGoCounter(hold.why))
++                DcRun::Of(ctx).AddTestExtra(counter);
+         char const* const why = DcBossRound::Name(hold.why);
+         if (!why)
+             return;
+         DC_PULL_INFO("[DC:{}] room-clear camp fight: not held at camp ({:.1f},{:.1f},{:.1f}), "
+-                     "{:.1f}yd off the boss's round, noticed at {:.1f}yd ({})",
++                     "{:.1f}yd off {}, noticed at {:.1f}yd ({})",
+                      bot->GetName(), pull.camp.GetPositionX(), pull.camp.GetPositionY(),
+                      pull.camp.GetPositionZ(), pull.roundFacts.campToRound,
++                     pull.roundFacts.boxed ? "the boss" : "the boss's round",
+                      pull.roundFacts.notice, why);
+     }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+index 9aea5005..70caa3ba 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.cpp
+@@ -383,10 +383,23 @@ namespace
+         // 76yd from her. Nothing but the three is listed, so a wide radius adds nobody.
+         //
+         // oneAtATime: Avenger's Shield jumps from a puppy to the next, or to her.
++        //
++        // Camp box: for the hold it brings (DcBossRound::HoldCamp). Without one the tank was
++        // released on arrival, and in 7 of 25 pulls the puppy was met 23 to 29yd off the camp, always
++        // by a warrior or a bear: probably their charge (inferred, no line names a spell). Once
++        // (tr-20261231-101148-11, seed 72) the fight ended 65yd off the camp and 19yd from her, and
++        // she joined. The camps of those pulls lie in the box (x 159 to 183, y 572 to 593); it can
++        // still change the choice of a lane, since it drops the bearings that lead out of it before
++        // they are checked. From its west edge the tank's leash ends 33yd from her, and she noticed
++        // that tank at 23.5yd. Its east edge is short of the ramp the party comes by.
++        //
++        // campLetsGo: a puppy that doesn't come is fought where it is.
+         { 645, 39700, 80.0f, { 40008, 40011, 40013 }, false, 0.0f, 0.0f, /*pullOutRadius*/ 8.0f,
+-          /*skirtRadius*/ 0.0f, /*hasCampBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f, /*detourReachable*/ false,
++          /*skirtRadius*/ 0.0f, /*hasCampBox*/ true, /*campMinX*/ 150.0f, /*campMaxX*/ 195.0f,
++          /*campMinY*/ 563.0f, /*campMaxY*/ 603.0f, /*detourReachable*/ false,
+           /*bossSideLastRadius*/ 0.0f, /*hasSpawnBox*/ false, 0.0f, 0.0f, 0.0f, 0.0f,
+-          /*pickMinRadius*/ 0.0f, /*pickMaxRadius*/ 0.0f, DcDifficultyGate::NormalOnly, /*oneAtATime*/ true },
++          /*pickMinRadius*/ 0.0f, /*pickMaxRadius*/ 0.0f, DcDifficultyGate::NormalOnly, /*oneAtATime*/ true,
++          /*campLetsGo*/ true },
+     };
+ }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+index 526358cc..9917f9cd 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h
+@@ -95,8 +95,9 @@ struct RoomAggroBoss
+     // the room, or whose room door opens onto other packs, that walk must stop
+     // short of the room's edge. Moroes is the case: his guests must stay at
+     // x >= -11028, y >= -1955, and the south door leads to the Phantom
+-    // Attendants' corridor (tr-20260926-174359-2). hasCampBox == false (every
+-    // other row) leaves camp placement unbounded.
++    // Attendants' corridor (tr-20260926-174359-2). The fight is held at a boxed
++    // camp (DcBossRound::HoldCamp), and Beauty has her box for that alone.
++    // hasCampBox == false (every other row) leaves camp placement unbounded.
+     bool   hasCampBox{false};
+     float  campMinX{0.0f};
+     float  campMaxX{0.0f};
+@@ -158,6 +159,14 @@ struct RoomAggroBoss
+     // jumps to a second target (AllowsOpener), and what each pull brought goes into the
+     // run's record (DcRoomPull). false (every other row): any opener, no record.
+     bool   oneAtATime{false};
++
++    // Optional: a boxed camp's fight is let go when it isn't at the camp: she is in it
++    // herself, the drag was given up on the way, or for DcBossRound::kNobodyMs no enemy has
++    // been within the tank's reach there or one has been on somebody outside it. For a room in
++    // which a member may not follow, and is better fought where it stands than waited for.
++    // false (Moroes): held until the pull is over, because his guests cast from 20 to 30yd and
++    // going to them leads to him.
++    bool   campLetsGo{false};
+ };
+ 
+ class RoomAggroRegistry
+diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+index d3b8ecb7..07d16446 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
++++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+@@ -149,6 +149,7 @@ struct DcPullContext
+     DcBossRound::Hold roundHold = DcBossRound::Hold::None;  // the last answer
+     bool        roundBossJoined = false;         // he is in the fight (its line is out)
+     uint32      roundEnemyMs = 0;                // an enemy was last in reach of the camp
++    DcBossRound::InARow roundOutside;            // an enemy on a member outside that reach
+     uint32      roundLineMs = 0;                 // the last round-camp line
+     // Waiting for him to be away (DcRoundWait). Both outlive the Idle steps the
+     // waiting happens in, so ForgetRoomCamp leaves them alone.
+@@ -624,6 +625,7 @@ struct DcPullContext
+         roundHold = DcBossRound::Hold::None;
+         roundBossJoined = false;
+         roundEnemyMs = 0;
++        roundOutside = {};
+         roundLineMs = 0;
+     }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+index 0cad6d87..8c77aba6 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRound.h
+@@ -110,11 +110,28 @@ namespace DcBossRound
+         BossJoined,  // let go: he is in the fight
+         TooClose,    // not held: no leash is short enough to fight with
+         NotHere,     // let go: the fight isn't at the camp
++        Outside,     // let go: part of it is at the camp, but an enemy stays on somebody who isn't
++    };
++
++    // For how long something has been so in a row: from the first step it is so until the first it isn't.
++    struct InARow
++    {
++        std::uint32_t sinceMs = 0;  // 0 = it isn't so
++
++        // Asked on every step; the difference is unsigned, so the clock may wrap.
++        std::uint32_t Take(bool so, std::uint32_t nowMs)
++        {
++            bool const goesOn = so && sinceMs;
++            if (!goesOn)
++                sinceMs = so ? (nowMs ? nowMs : 1u) : 0u;
++            return goesOn ? nowMs - sinceMs : 0u;
++        }
+     };
+ 
+     struct CampFacts
+     {
+         bool boxed = false;         // the row carries a camp box
++        bool letsGo = false;        // and lets a fight go that isn't at the camp (RoomAggroBoss::campLetsGo)
+         bool enabled = true;        // RoomClearHoldRoundCamp
+         bool forcesDrag = false;    // the row forces the drag (pullOutRadius)
+         bool walks = false;         // its boss walks a round
+@@ -126,6 +143,7 @@ namespace DcBossRound
+         float notice = 0.0f;
+         bool tankAway = false;       // the fight began with the tank beyond its leash (a drag that was given up)
+         std::uint32_t nobodyMs = 0;  // how long no enemy has been within reach of the camp
++        std::uint32_t outsideMs = 0;  // how long in a row one has been on a member and out of that reach (letsGo only)
+     };
+ 
+     struct CampHold
+@@ -147,14 +165,16 @@ namespace DcBossRound
+     // Hold this camp? Asked when the pull is planned and again on every step of its fight.
+     inline CampHold HoldCamp(CampFacts const& facts)
+     {
+-        if (facts.boxed)
++        if (facts.boxed && !facts.letsGo)
+             return { Hold::Boxed, 0.0f };
+-        if (!facts.enabled || !InHisRoom(facts))
++        if (!facts.boxed && (!facts.enabled || !InHisRoom(facts)))
+             return {};
+         if (facts.bossFighting)
+             return { Hold::BossJoined, 0.0f };
+         if (facts.tankAway || facts.nobodyMs >= kNobodyMs)
+             return { Hold::NotHere, 0.0f };
++        if (facts.boxed)
++            return { facts.outsideMs >= kNobodyMs ? Hold::Outside : Hold::Boxed, 0.0f };
+         if (CampTooClose(facts.campToRound, facts.notice))
+             return { Hold::TooClose, 0.0f };
+         return { Hold::Round, FreeYards(facts.campToRound, facts.notice) };
+@@ -197,6 +217,24 @@ namespace DcBossRound
+                 return "too close";
+             case Hold::NotHere:
+                 return "the fight is elsewhere";
++            case Hold::Outside:
++                return "an enemy stays on somebody outside";
++            default:
++                return nullptr;
++        }
++    }
++
++    // The run's record of a boxed camp that is let go, or nullptr.
++    inline char const* LetGoCounter(Hold why)
++    {
++        switch (why)
++        {
++            case Hold::BossJoined:
++                return "roomCampLetGoBossJoined";
++            case Hold::NotHere:
++                return "roomCampLetGoNotHere";
++            case Hold::Outside:
++                return "roomCampLetGoOutside";
+             default:
+                 return nullptr;
+         }
+@@ -229,6 +267,8 @@ namespace DcBossRound
+         float leash = 0.0f;
+         float bossToTank = 0.0f;
+         float campToRound = 0.0f;
++        std::uint32_t target = 0;    // the entry the tank fights, 0 = nobody
++        float targetToCamp = 0.0f;
+     };
+ 
+     inline std::string Format(CampLine const& line)
+@@ -236,7 +276,12 @@ namespace DcBossRound
+         char buf[256];
+         std::snprintf(buf, sizeof(buf), "round-camp event=%s tank_camp=%.1f leash=%.1f boss_tank=%.1f camp_round=%.1f",
+                       line.event, line.tankToCamp, line.leash, line.bossToTank, line.campToRound);
+-        return buf;
++        std::string said = buf;
++        if (!line.target)
++            return said;
++        std::snprintf(buf, sizeof(buf), " target=%u target_camp=%.1f", static_cast<unsigned>(line.target),
++                      line.targetToCamp);
++        return said + buf;
+     }
+ 
+     struct Place
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+index 2c6977b8..23ce92d9 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.cpp
+@@ -229,6 +229,20 @@ bool DcBossRoundLive::CampTooClose(Player* bot, std::optional<RoomBoss> const& r
+            DcBossRound::CampTooClose(DistanceTo(*room, camp), room->notice);
+ }
+ 
++void DcBossRoundLive::AskBox(Player* bot, AiObjectContext* ctx, RoomAggroBoss const& row, DcPullContext& pull)
++{
++    DcBossRound::CampFacts& facts = pull.roundFacts;
++    facts = {};
++    facts.boxed = true;
++    facts.letsGo = row.campLetsGo;
++    Creature* const boss = row.campLetsGo ? DcTargeting::GetLiveBoss(bot, ctx, row.bossEntry) : nullptr;
++    if (!boss)
++        return;
++    pull.roundBoss = boss->GetGUID();
++    facts.campToRound = boss->GetExactDist2d(&pull.camp);
++    facts.notice = FarthestNotice(boss, bot);
++}
++
+ void DcBossRoundLive::LogCamp(Player* bot, DcPullContext& pull)
+ {
+     if (pull.roundBoss.IsEmpty())
+@@ -252,6 +266,11 @@ void DcBossRoundLive::LogCamp(Player* bot, DcPullContext& pull)
+     line.leash = pull.roomCampFight ? pull.CampLeash(DC_SCRIPTED_PULL_LEASH) : 0.0f;
+     line.bossToTank = bot->GetExactDist(boss);
+     line.campToRound = pull.roundFacts.campToRound;
++    if (Unit const* const target = bot->GetVictim())
++    {
++        line.target = target->GetEntry();
++        line.targetToCamp = target->GetExactDist(&pull.camp);
++    }
+     LogLine(bot, DcBossRound::Format(line));
+ }
+ 
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+index fadb564b..f84fe7bd 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h
+@@ -15,6 +15,7 @@ class Creature;
+ class Player;
+ struct DcPullContext;
+ struct Position;
++struct RoomAggroBoss;
+ 
+ // The live side of DcBossRound and DcRoundWait: the sleeping room boss, his database path, where he is on it and how
+ // far he notices the party.
+@@ -41,6 +42,10 @@ namespace DcBossRoundLive
+     // Would a camp here leave less than DcBossRound::kLeastLeash? Always false with RoomClearHoldRoundCamp off.
+     bool CampTooClose(Player* bot, std::optional<RoomBoss> const& room, Position const& camp);
+ 
++    // What a boxed room's camp is judged by. For a row that lets a fight go (RoomAggroBoss::campLetsGo) the boss is
++    // noted too (DcPullContext::roundBoss), walking or not: the fight is then judged on every step.
++    void AskBox(Player* bot, AiObjectContext* ctx, RoomAggroBoss const& row, DcPullContext& pull);
++
+     // The round-camp line of a pull beside such a boss (DcPullContext::roundBoss): once a second in the camp fight, and
+     // at once when he joins. INFO in a `.dc test` run, DEBUG everywhere else.
+     void LogCamp(Player* bot, DcPullContext& pull);
+diff --git a/t/TestBeautysRoom.cpp b/t/TestBeautysRoom.cpp
+index 1a2d472e..5d7d1187 100644
+--- a/t/TestBeautysRoom.cpp
++++ b/t/TestBeautysRoom.cpp
+@@ -8,7 +8,9 @@
+ #include "SourceText.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Data/RoomAggroRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/ScriptedPullRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/DcRunState.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossRound.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcPullRetry.h"
+ 
+ namespace
+@@ -68,6 +70,52 @@ TEST(BeautysRoomTest, EachPullIsDraggedToACampTheRoomStillHolds)
+     EXPECT_FLOAT_EQ(room->pickMaxRadius, 0.0f);
+ }
+ 
++// The box is there for the hold and not to move a camp: the camps of all 22 recorded pulls (rounds four and five, eight
++// tries with five tanks) lie in it.
++TEST(BeautysRoomTest, EveryRecordedCampLiesInHerBox)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(BRC, Beauty, Normal);
++    ASSERT_NE(room, nullptr);
++    ASSERT_TRUE(room->hasCampBox);
++    float const camps[][2] = {
++        { 176.2f, 575.8f }, { 166.4f, 572.1f }, { 161.1f, 593.3f }, { 172.8f, 574.7f }, { 167.2f, 592.1f },
++        { 162.7f, 577.9f }, { 173.3f, 575.9f }, { 166.1f, 589.4f }, { 182.5f, 584.7f }, { 174.3f, 575.2f },
++        { 166.2f, 578.0f }, { 163.3f, 583.4f }, { 174.8f, 579.2f }, { 174.6f, 580.2f }, { 166.4f, 592.1f },
++        { 164.8f, 578.2f }, { 172.9f, 576.5f }, { 165.0f, 592.3f }, { 159.2f, 578.0f }, { 175.5f, 576.0f },
++        { 166.7f, 590.8f }, { 165.5f, 580.0f },
++    };
++    for (auto const& camp : camps)
++        EXPECT_TRUE(RoomAggroRegistry::InCampBox(*room, camp[0], camp[1])) << camp[0] << ", " << camp[1];
++    EXPECT_FALSE(RoomAggroRegistry::InCampBox(*room, 137.0f, 576.0f));  // among the first pack before her
++    EXPECT_FALSE(RoomAggroRegistry::InCampBox(*room, 204.0f, 630.0f));  // the way the party came
++}
++
++// She noticed the tank at 23.5yd in seed 72. From any camp in the box the whole leash stays farther off.
++TEST(BeautysRoomTest, TheLeashFromAnyCampInHerBoxStaysOutOfHerNotice)
++{
++    RoomAggroBoss const* room = RoomAggroRegistry::Find(BRC, Beauty, Normal);
++    ASSERT_NE(room, nullptr);
++    ASSERT_TRUE(room->hasCampBox);
++    float const herX = 102.9f;  // she stands at (102.9, 584.0), within the box's north and south edges
++    EXPECT_LT(room->campMinY, 584.0f);
++    EXPECT_GT(room->campMaxY, 584.0f);
++    EXPECT_GT(room->campMinX - DC_SCRIPTED_PULL_LEASH - herX, 23.5f + DcBossRound::kSlackYards);
++}
++
++// Hers is the one box that lets a fight go; Moroes keeps his.
++TEST(BeautysRoomTest, OnlyHerBoxLetsAFightGoThatIsNotAtTheCamp)
++{
++    int rooms = 0;
++    for (RoomAggroBoss const& row : RoomAggroRegistry::Rows())
++        if (row.campLetsGo)
++        {
++            ++rooms;
++            EXPECT_EQ(row.bossEntry, Beauty);
++            EXPECT_TRUE(row.hasCampBox);
++        }
++    EXPECT_EQ(rooms, 1);
++}
++
+ TEST(BeautysRoomTest, NoOpenerThatJumpsInARoomTakenOneByOne)
+ {
+     RoomAggroBoss const* beauty = RoomAggroRegistry::Find(BRC, Beauty, Normal);
+@@ -338,6 +386,65 @@ TEST(BeautysRoomWiringTest, EveryEngageInSuchARoomIsNoted)
+                                          "creature->GetEntry(), isBoss, left);"));
+ }
+ 
++// A box that lets go is judged on every step, like a boss's round: by her, and by who is at the camp. Without her at
++// hand it is judged all the same, or the camp would be held for good.
++TEST(BeautysRoomWiringTest, HerCampIsAskedAgainOnEveryStepOfTheFight)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "DcBossRoundLive::AskBox(bot, ctx, *box, pull);"));
++    EXPECT_TRUE(SourceText::Has(pull, "else if (!pull.roundBoss.IsEmpty() || facts.letsGo)"));
++    EXPECT_TRUE(SourceText::Has(pull, "bool const boxed = pull.roundHold == DcBossRound::Hold::Boxed && "
++                                      "!pull.roundFacts.letsGo;"));
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    std::string const ask =
++        SourceText::Between(live, "void DcBossRoundLive::AskBox(", "void DcBossRoundLive::LogCamp(");
++    EXPECT_TRUE(SourceText::InOrder(ask, "facts = {}; facts.boxed = true; facts.letsGo = row.campLetsGo;",
++                                    "pull.roundBoss = boss->GetGUID();"));
++    EXPECT_TRUE(SourceText::Has(ask, "facts.campToRound = boss->GetExactDist2d(&pull.camp);"));
++    EXPECT_TRUE(SourceText::Has(ask, "facts.notice = FarthestNotice(boss, bot);"));
++}
++
++// Both questions use the same reach, and a member who is dead or on another map has nobody on him.
++TEST(BeautysRoomWiringTest, AnEnemyOutsideIsOneOnALivingMemberAndOutOfTheCampsReach)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "facts.outsideMs = facts.letsGo ? "
++                                      "pull.roundOutside.Take(DcEnemyOffRoomCamp(bot, pull.camp, leash), now) : 0u;"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (!member || !member->IsAlive() || member->GetMapId() != bot->GetMapId()) "
++                                      "return false;"));
++    EXPECT_TRUE(SourceText::Has(pull, "return DcAnyEnemyOfTheParty(bot, [&](Unit const* enemy) "
++                                      "{ return DcInCampReach(bot, enemy, camp, leash); });"));
++    EXPECT_TRUE(SourceText::Has(pull, "return DcAnyEnemyOfTheParty(bot, [&](Unit const* enemy) "
++                                      "{ return !DcInCampReach(bot, enemy, camp, leash); });"));
++}
++
++// The run's record says how many of her pulls were held and why one was let go.
++TEST(BeautysRoomWiringTest, TheRecordCountsTheHoldAndTheLetGo)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    EXPECT_TRUE(SourceText::Has(pull, "if (changed && pull.roundFacts.letsGo) "
++                                      "DcRun::Of(ctx).AddTestExtra(\"roomCampHeld\");"));
++    EXPECT_TRUE(SourceText::InOrder(pull, "bool const wasHeld = pull.roomCampFight;", "pull.LetRoomCampGo();"));
++    EXPECT_TRUE(SourceText::Has(pull, "if (wasHeld && pull.roundFacts.letsGo) "
++                                      "if (char const* const counter = DcBossRound::LetGoCounter(hold.why)) "
++                                      "DcRun::Of(ctx).AddTestExtra(counter);"));
++}
++
++// She stands, so the camp is off her and not off a round.
++TEST(BeautysRoomWiringTest, TheLineOfACampThatIsNotHeldNamesWhatItIsOff)
++{
++    EXPECT_TRUE(SourceText::Has(SourceText::Of("Action/DcPullActions.cpp"),
++                                "pull.roundFacts.boxed ? \"the boss\" : \"the boss's round\""));
++}
++
++TEST(BeautysRoomWiringTest, TheLineSaysWhomTheTankFights)
++{
++    std::string const live = SourceText::Of("Util/DcBossRoundLive.cpp");
++    EXPECT_TRUE(SourceText::Has(live, "if (Unit const* const target = bot->GetVictim()) "
++                                      "{ line.target = target->GetEntry(); "
++                                      "line.targetToCamp = target->GetExactDist(&pull.camp); }"));
++}
++
+ // What her row leans on and must not change: the drag, the pets held with their owners, and the rest before her pull.
+ TEST(BeautysRoomWiringTest, TheDragThePetsAndTheRestBeforeHer)
+ {
+diff --git a/t/TestBossRound.cpp b/t/TestBossRound.cpp
+index b3ae56aa..f5eef5b2 100644
+--- a/t/TestBossRound.cpp
++++ b/t/TestBossRound.cpp
+@@ -372,6 +372,107 @@ TEST(DcBossRoundTest, ABoxedCampIsHeldAsBefore)
+         }
+ }
+ 
++// Beauty stands, so her box holds the camp and not her round. But a puppy that doesn't come is fought where it is: the
++// tank doesn't stand at the camp while it goes back or bites the healer.
++TEST(DcBossRoundTest, ABoxThatLetsGoHoldsOnlyAFightAtTheCamp)
++{
++    CampFacts f;
++    f.boxed = true;
++    f.letsGo = true;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Boxed);
++    EXPECT_FLOAT_EQ(DcBossRound::HoldCamp(f).yards, 0.0f);  // the plain leashes
++
++    f.nobodyMs = 9999;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Boxed);
++    f.nobodyMs = 10000;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::NotHere);
++
++    f.nobodyMs = 0;
++    f.tankAway = true;  // the drag was given up on the way
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::NotHere);
++    f.bossFighting = true;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::BossJoined);
++    f.tankAway = false;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::BossJoined);
++}
++
++// One puppy at the tank and one on somebody who stays outside, a player for example: the first doesn't keep the tank
++// from the second.
++TEST(DcBossRoundTest, AnEnemyThatStaysOnSomebodyOutsideLetsTheCampGo)
++{
++    CampFacts f;
++    f.boxed = true;
++    f.letsGo = true;
++    DcBossRound::InARow outside;
++
++    // He comes in time: with her in reach of the camp the clock ends, and the next one starts at nothing.
++    f.outsideMs = outside.Take(true, 1000);
++    EXPECT_EQ(f.outsideMs, 0u);
++    f.outsideMs = outside.Take(true, 10999);
++    EXPECT_EQ(f.outsideMs, 9999u);
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Boxed);
++    f.outsideMs = outside.Take(false, 11000);
++    EXPECT_EQ(f.outsideMs, 0u);
++    f.outsideMs = outside.Take(true, 11500);
++    EXPECT_EQ(f.outsideMs, 0u);
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Boxed);
++
++    // He doesn't: ten seconds in a row.
++    f.outsideMs = outside.Take(true, 21499);
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Boxed);
++    f.outsideMs = outside.Take(true, 21500);
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Outside);
++
++    f.nobodyMs = 10000;  // nobody at the camp either: the plainer reason is named
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::NotHere);
++    f.bossFighting = true;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::BossJoined);
++}
++
++TEST(DcBossRoundTest, TheClockInARowWorksWhereTheTimeStartsAnew)
++{
++    DcBossRound::InARow clock;
++    EXPECT_EQ(clock.Take(true, 0), 0u);
++    EXPECT_EQ(clock.Take(true, 6001), 6000u);  // 0 means "not so", so a start at 0 counts from 1
++    clock.Take(false, 6002);
++    EXPECT_EQ(clock.Take(true, 0xFFFFFF00u), 0u);
++    EXPECT_EQ(clock.Take(true, 0x00000100u), 0x200u);
++}
++
++// Only a box that lets go asks for it: Moroes and a boss on his round stay as they were.
++TEST(DcBossRoundTest, NobodyElsesCampIsLetGoForAnEnemyOutside)
++{
++    CampFacts moroes;
++    moroes.boxed = true;
++    moroes.outsideMs = 60000;
++    EXPECT_EQ(DcBossRound::HoldCamp(moroes).why, Hold::Boxed);
++
++    CampFacts romogg = Recorded();
++    romogg.outsideMs = 60000;
++    EXPECT_EQ(DcBossRound::HoldCamp(romogg).why, Hold::Round);
++}
++
++TEST(DcBossRoundTest, TheRecordCountsWhyABoxedCampIsLetGo)
++{
++    EXPECT_STREQ(DcBossRound::LetGoCounter(Hold::BossJoined), "roomCampLetGoBossJoined");
++    EXPECT_STREQ(DcBossRound::LetGoCounter(Hold::NotHere), "roomCampLetGoNotHere");
++    EXPECT_STREQ(DcBossRound::LetGoCounter(Hold::Outside), "roomCampLetGoOutside");
++    for (Hold const why : { Hold::None, Hold::Boxed, Hold::Round, Hold::TooClose })
++        EXPECT_EQ(DcBossRound::LetGoCounter(why), nullptr);
++    EXPECT_STREQ(DcBossRound::Name(Hold::Outside), "an enemy stays on somebody outside");
++}
++
++// Moroes: nothing that happens in the fight lets his camp go.
++TEST(DcBossRoundTest, ABoxThatDoesntLetGoIsHeldWhateverTheFightDoes)
++{
++    CampFacts f;
++    f.boxed = true;
++    f.bossFighting = true;
++    f.tankAway = true;
++    f.nobodyMs = 60000;
++    EXPECT_EQ(DcBossRound::HoldCamp(f).why, Hold::Boxed);
++}
++
+ // Must stay green: a boss who stands, a row that doesn't force the drag, and the switch off are today's answer.
+ TEST(DcBossRoundTest, EveryOtherCampIsLetGoAsBefore)
+ {
+@@ -462,6 +563,14 @@ TEST(DcBossRoundTest, LettingTheCampGoEndsARecallUnderWay)
+     EXPECT_FLOAT_EQ(pull.scriptedRecallBest, 0.0f);
+ }
+ 
++TEST(DcBossRoundTest, TheNextPullStartsTheClockOfAnEnemyOutsideAnew)
++{
++    DcPullContext pull;
++    pull.roundOutside.sinceMs = 5000;
++    pull.ForgetRoomCamp();
++    EXPECT_EQ(pull.roundOutside.sinceMs, 0u);
++}
++
+ TEST(DcBossRoundTest, TheLineNamesTheTanksDistanceToItsCamp)
+ {
+     DcBossRound::CampLine line;
+@@ -477,6 +586,20 @@ TEST(DcBossRoundTest, TheLineNamesTheTanksDistanceToItsCamp)
+               "round-camp event=joined tank_camp=7.3 leash=0.0 boss_tank=40.1 camp_round=32.7");
+ }
+ 
++// Seed 72 of the fifth round: the tank went from 32 to 65yd off its camp, and no line said after whom.
++TEST(DcBossRoundTest, TheLineNamesWhomTheTankFightsAndHowFarOffTheCamp)
++{
++    DcBossRound::CampLine line;
++    line.tankToCamp = 31.96f;
++    line.bossToTank = 40.06f;
++    line.campToRound = 72.1f;
++    line.target = 40011;
++    line.targetToCamp = 34.52f;
++    EXPECT_EQ(DcBossRound::Format(line),
++              "round-camp event=tick tank_camp=32.0 leash=0.0 boss_tank=40.1 camp_round=72.1 target=40011 "
++              "target_camp=34.5");
++}
++
+ TEST(DcBossRoundTest, TheLineComesOnceASecondAndAtOnceWhenHeJoins)
+ {
+     EXPECT_TRUE(DcBossRound::LogDue(0, 5000, false));       // none yet
+-- 
+2.56.0.windows.2
+

@@ -22,6 +22,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_patrolrez_run
 from leeroy_dojo.realm import conf
 
 REPO = Path(__file__).resolve().parents[2]
@@ -956,6 +957,95 @@ class PreflightTest(unittest.TestCase):
             _, report, output = self.run_preflight(layout)
         return [(c["status"], c["detail"]) for c in report["checks"] if c["check"] == f"rest {self.CLEAR}"], output
 
+    def like_live(self, live=None, realm=None, overlay="like-live", rules=None):
+        """preflight over a realm provisioned as live is, with these keys changed on live or the realm (None: gone)."""
+        as_live = {"worldserver.conf": {"MapUpdate.Threads": "4"},
+                   "modules/playerbots.conf": {"Playerbots.BotCheats": "food,taxi,raid",
+                                               "Playerbots.AutoGearQualityLimit": "4",
+                                               "Playerbots.AutoGreaterBlessings": "1"},
+                   self.CLEAR: {"DungeonClear.RestManaPct": "0", "DungeonClear.RestHealthPct": "0",
+                                "DungeonClear.SmartRest": "1"}}
+        logging = {"Appender.Errors": "2,3,0,Errors.log,w", "Logger.root": "3,Console Server Errors",
+                   "Logger.server": "4,Console Server Errors", "Logger.mmaps": "4,Server Errors",
+                   "Logger.module": "4,Console Server Errors", "Logger.spells.scripts": "3,Console Errors"}
+
+        def put(text, values):
+            values = dict(values)
+            out = [line for line in text.splitlines()
+                   if line.split("=")[0].strip() not in values or line.lstrip().startswith("#")]
+            return "\n".join(out + [f'{k} = "{v}"' for k, v in values.items() if v is not None]) + "\n"
+
+        free = free_ports(1)[0]
+        text = lambda path: path.read_text(encoding="utf-8") if path.exists() else ""  # noqa: E731
+        with contextlib.ExitStack() as files:
+            for name, values in as_live.items():
+                base = self.train_configs / name
+                own = {**({**logging, "MaxPlayerLevel": "90"} if name == "worldserver.conf" else {}),
+                       **({"Playerbots.AddClassAccountPoolSize": "20"} if name == "modules/playerbots.conf" else {}),
+                       **(self.REST if name == self.CLEAR else {}), **values}
+                stock = {**dict.fromkeys(logging, "stock"), "MapUpdate.Threads": "1"}
+                if name != "worldserver.conf":
+                    stock = self.REST if name == self.CLEAR else {"Playerbots.AutoGearQualityLimit": "3",
+                                                                  "Playerbots.AutoGreaterBlessings": "2"}
+                dist = self.dist_configs / (name + ".dist")
+                files.enter_context(self.with_file(dist, put(text(dist), stock)))
+                files.enter_context(self.with_file(base, put(text(base), {
+                    **own, **{k: v for k, v in (realm or {}).items() if k in own}})))
+                there = self.live_configs / name
+                files.enter_context(self.with_file(there, put(text(there), {
+                    **values, **{k: v for k, v in (live or {}).items() if k in values}})))
+            files.enter_context(self.with_file(self.live_configs / "modules" / "mod_leeroy.conf",
+                                               "Leeroy.Enable = 1\nLeeroy.HumanGuid = 2002\nLeeroy.GuildId = 9\n"))
+            files.enter_context(self.with_file(
+                self.train_configs / "modules" / "mod_leeroy.conf",
+                "Leeroy.Enable = 1\nLeeroy.HumanGuid = 1001\nLeeroy.GuildId = 42\n"
+                f"Leeroy.Bridge.Host = 127.0.0.1\nLeeroy.Bridge.Port = {free}\n"))
+            if rules is not None:
+                path = self.source / "scripts" / "dojo" / "training-rules.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                rules(data["overlays"])
+                files.enter_context(self.with_file(path, json.dumps(data)))
+            return self.run_preflight({**self.changed(ports__leeroy=free), "rules_overlay": overlay})
+
+    def test_the_like_live_overlay_holds_its_listed_keys_to_live_s_values_of_now(self):
+        code, report, output = self.like_live()
+        self.assertEqual(self.failures(report), {}, output)
+        self.assertEqual(code, 0, output)
+        for key, value, check in (("MapUpdate.Threads", "6", "rules worldserver.conf"),
+                                  ("Playerbots.BotCheats", "food", "rules modules/playerbots.conf"),
+                                  ("DungeonClear.SmartRest", "0", f"rest {self.CLEAR}")):
+            for where in ("live", "realm"):
+                with self.subTest(key=key, changed=where):
+                    code, report, output = self.like_live(**{where: {key: value}})
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(key, self.failures(report).get(check, ""), output)
+        with self.subTest("live does not say it"):
+            code, report, output = self.like_live(live={"MapUpdate.Threads": None})
+            self.assertEqual(code, 1, output)
+            self.assertIn("MapUpdate.Threads 0 times", self.failures(report).get("rules overlay", ""), output)
+        self.assert_no_secrets(output)
+
+    def test_only_the_like_live_overlay_runs_map_threads_or_reads_live(self):
+        code, report, output = self.like_live(overlay="dungeon-gate")
+        self.assertEqual(code, 1, output)
+        self.assertIn("MapUpdate.Threads", "".join(self.failures(report)), output)
+        world = "worldserver.conf"
+        for name, overlay, edit, words in (
+                ("typed in", "like-live", lambda o: o["like-live"]["files"][world].update(
+                    {"MapUpdate.Threads": {"value": "4", "why": "x"}}), "must be read from live"),
+                ("another key", "like-live", lambda o: o["like-live"]["files"][world].update(
+                    {"MaxPlayerLevel": {"from": "live", "why": "x"}}), "is not read from live"),
+                ("an identity", "like-live", lambda o: o["like-live"]["files"]["modules/mod_leeroy.conf"].update(
+                    {"Leeroy.HumanGuid": {"from": "live", "why": "x"}}), "is not read from live"),
+                ("another overlay", "dungeon-gate", lambda o: o["dungeon-gate"]["files"][world].update(
+                    {"MapUpdate.Threads": {"from": "live", "why": "x"}}), "is not read from live"),
+                ("another overlay's value", "dungeon-gate", lambda o: o["dungeon-gate"]["files"][world].update(
+                    {"MapUpdate.Threads": {"value": "4", "why": "x"}}), "only like-live sets MapUpdate.Threads")):
+            with self.subTest(name):
+                code, report, output = self.like_live(overlay=overlay, rules=edit)
+                self.assertEqual(code, 1, output)
+                self.assertIn(words, self.failures(report).get("rules overlay", ""), output)
+
     def test_a_gate_s_realm_file_holds_the_overlay_s_mana_and_the_stock_of_the_other_rest_keys(self):
         """PM 2026-12-25 03:58: a wrong value costs seconds here, and the stimuli and a whole run later."""
         mana, health, smart, pause = self.REST
@@ -968,6 +1058,22 @@ class PreflightTest(unittest.TestCase):
                 [detail] = [detail for status, detail in found if status == "FAIL"] or [""]
                 self.assertIn(f"{key} is '{value}', not", detail, output)
                 self.assertIn(f"'{want}'", detail)
+
+    def test_every_world_of_the_patrol_scenarios_starts_on_a_file_this_lets_through(self):
+        """#828's review, C-1: their runner wrote 300 into the file, and no world could start. The runner's tests answer
+        for this script; here it reads each file itself, as it stood when the runner asked."""
+        right = {**self.REST, "DungeonClear.RestManaPct": "65"}
+        session = test_patrolrez_run.SessionTest()
+        session.setUp()
+        try:
+            session.conf.write_text("".join(f"{key} = {value}\n" for key, value in right.items()), encoding="utf-8")
+            session.scenarios()
+        finally:
+            session.doCleanups()
+        self.assertGreater(len(session.files), 1)  # the check before the run, and the world's start
+        for text in sorted(set(session.files)):
+            found, output = self.rest_checks("dungeon-gate", text)
+            self.assertEqual([status for status, _ in found], ["ok"] * 4, output)
 
     def test_a_rest_key_the_core_would_read_otherwise_is_refused(self):
         """The core takes the first of two lines, and knows a key by its exact case alone."""

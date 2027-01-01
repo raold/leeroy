@@ -1,0 +1,6 @@
+{
+  "about": "A character without a bot's AI that goes where the tank goes, five yards behind it, and does nothing else.",
+  "steps": [
+    { "when": { "atMs": 0 }, "do": { "follow": "tank", "dist": 5 } }
+  ]
+}

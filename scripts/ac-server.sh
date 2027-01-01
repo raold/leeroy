@@ -16,6 +16,10 @@
 # Terminal window (a new window if none is open). Without Windows Terminal, or
 # with AC_SERVER_WINDOW=1, each gets its own console window as before.
 #
+# "stop" asks the mind for its own shutdown first and forces it when that does not work (ac-mind.py
+# says which; up to a minute). It ends with one line naming the mind's models Ollama still has
+# loaded, if any: a mind ended by force has not unloaded its chat model. This only says so.
+#
 # The servers are this install's: processes running $AC_BIN's executables, stopped by
 # PID. A dojo's authserver.exe or worldserver.exe runs from its own folder and is never
 # counted, waited for or stopped here (common.sh, ac_scan_servers).
@@ -66,6 +70,7 @@ mind() {
         if [ "$action" = stop ] && [ -e "$data/mind.lock" ]; then
             die "mind venv is unavailable but mind.lock exists; stop the mind manually first"
         fi
+        [ "$action" != models ] || return 0
         warn "mind venv not installed; mind $action skipped"
         return 0
     fi
@@ -157,7 +162,7 @@ start)
     ;;
 stop)
     # Stop only the exact mind instance first. An unknown held lock or failed stop
-    # aborts here, before either server is touched. Like worldserver, this is forced.
+    # aborts here, before either server is touched. The mind's last steps may still use the world.
     mind stop
     if running worldserver.exe && ! soap_shutdown; then
         warn "worldserver will be terminated; characters keep only what the server last saved."
@@ -182,6 +187,7 @@ stop)
             for pid in $AC_LIVE; do taskkill //F //PID "$pid" >/dev/null 2>&1 || true; done
         fi
     done
+    mind models || true
     ;;
 *)
     die "usage: $0 start|stop|status"

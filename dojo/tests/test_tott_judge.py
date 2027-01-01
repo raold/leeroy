@@ -4,6 +4,8 @@ C1, C3 and G9 as re-registered) over test runs. Fail closed: missing, empty or m
 import re
 import unittest
 
+import dc_way
+from instance_lines import told
 from leeroy_dojo.realm import gates as shared
 from leeroy_dojo.realm import tott
 
@@ -87,11 +89,10 @@ def lines(kill_ms=None, boss_deaths=None, wipes=(), tank=2.5, mech=None, skip=()
     return out + list(flat) + list(extra)
 
 
-def run(killed=10, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
+def run(killed=None, duration=2400, deaths=0, level=82, record=True, manual=False, crashed=False, log=None, **log_kw):
     rec = record if record is not True else {
-        "result": "success", "bossesKilled": killed, "durationS": duration, "level": level,
-        "deaths": [{"name": "b", "killer": 1} for _ in range(deaths)], "dungeon": "tott",
-        "stallAtEnd": ""}
+        **dc_way.ended("tott", killed, deaths, log_kw.get("skip", ())), "durationS": duration, "level": level,
+        "dungeon": "tott"}
     return tott.Run(record=rec, lines=log if log is not None else lines(**log_kw), manual=manual, crashed=crashed)
 
 
@@ -134,7 +135,7 @@ COUNTS = {"entries": 40, "guids": 300, "spells": 120}
 def gates(set_82=None, set_80=None, stimuli=None, boot=BOOT, ids=IDS, counts=COUNTS):
     return {g.name: g for g in tott.judge(set_82 if set_82 is not None else [run() for _ in range(10)],
                                           set_80 if set_80 is not None else five(),
-                                          STIMULI if stimuli is None else stimuli, boot, ids, counts)}
+                                          told("tott", STIMULI if stimuli is None else stimuli), boot, ids, counts)}
 
 
 def verdict(name, **kw):
@@ -143,7 +144,7 @@ def verdict(name, **kw):
 
 class EveryGateTest(unittest.TestCase):
     def test_good_runs_pass_every_bar_in_order(self):
-        got = tott.judge([run() for _ in range(10)], five(), STIMULI, BOOT, IDS, COUNTS)
+        got = tott.judge([run() for _ in range(10)], five(), told("tott", STIMULI), BOOT, IDS, COUNTS)
         self.assertEqual([g.name for g in got], list(tott.ORDER))
         self.assertEqual(list(tott.ORDER), [f"G{i}" for i in range(1, 13)] + [f"C{i}" for i in range(1, 8)])
         want = {name: "report" if name in ("C6", "C7") else "pass" for name in tott.ORDER}
@@ -438,18 +439,6 @@ class MechanicsTest(unittest.TestCase):
             with self.subTest(gate=name, mech=mech, count=count):
                 self.assertEqual(verdict(name, set_82=mixed({"mech": mech}, count)), want)
 
-    def test_who_lacked_the_surge_excuses_no_kill_yet(self):
-        """`dojo_tott_surge` names each member surge_all=0 stands on. The PM's rule for one just raised (2026-12-25)
-        comes to the judge on its own; until then such a kill is a miss, and the line, whole or broken, changes
-        nothing."""
-        raised = ("dojo_tott_surge pull=2 lacking=1 player=4103 spirit=0 died_ms=31000 raised_ms=350 renewed_ms=150 "
-                  "blow_ms=420")
-        spirit = raised.replace("spirit=0", "spirit=1")
-        for line in (raised, spirit, "dojo_tott_surge pull=x player="):
-            with self.subTest(line=line):
-                self.assertEqual(verdict("G7", set_82=mixed({"mech": {"surge_all": 0}, "extra": (line,)}, 1)), "fail")
-                self.assertEqual(gates(mixed({"extra": (line,)}, 10)), gates(mixed({}, 10)))
-
     # Runs that ended before what C2 and C3 read, as the observer writes them. Tidal Surge's amounts are Ozumat's.
     BEFORE_DEFENSE = {"killed": 4, "skip": ("ulthok", "ghursha", "ozumat"), "flat": (),
                       "mech": {"done_mask": 1, "defense_used": 0, "ulthok_summoned": 0,
@@ -645,7 +634,8 @@ class MechanicsTest(unittest.TestCase):
 
     def test_a_bar_over_every_kill_needs_nine_of_them(self):
         """Rule E: the run left out is a non-clear, which G2 counts. A breach fails at any count."""
-        ozumat, ghursha, nazjar = never("ozumat"), never("ghursha", "ozumat"), never("nazjar")
+        ozumat, ghursha = never("ozumat"), never("ghursha", "ozumat")
+        nazjar = {**never(*tott.BOSSES), "wipes": ("nazjar",), "flat": ()}
         cases = (("G7", nazjar, {"mech": {"nazjar_shields": 1}}), ("G7", ghursha, {"mech": {"erunak_friendly": 0}}),
                  ("G7", ozumat, {"mech": {"surge_all": 0}}), ("G12", ozumat, {"mech": {"p3_ms": 90001}}),
                  ("C4", ozumat, {"neptulon": 29}), ("C5", ghursha, {"mech": {"charm_after_ms_max": 2001}}))
@@ -684,6 +674,19 @@ class MechanicsTest(unittest.TestCase):
                 self.assertEqual(verdict(name, set_82=mixed(blind, 10)), "pass" if name == "G2" else "no data")
                 if name != "G2":
                     self.assertEqual(verdict(name, set_82=mixed({"mech": {field: None, **bad}}, 10)), "fail")
+
+    def test_a_clean_kill_whose_casts_can_t_be_read_is_unread(self):
+        """PM, 2026-12-31: eight others don't stand in for it. What fails without it still does."""
+        for field, bad in (("geyser_casts", {"geyser_hits": 1}), ("fissure_casts", {"fissure_streak_s_max": 3}),
+                           ("absorb_casts", {"absorb_heal_pct": "5.00"})):
+            with self.subTest(field=field):
+                for blind in (1, 2, 3):
+                    got = gates(set_82=mixed({"mech": {field: None}}, blind))["G7"]
+                    self.assertEqual(got.verdict, "no data", got.detail)
+                    self.assertIn(f"{blind} clean with the casts not read", got.detail)
+                for blind in (1, 7):
+                    lost = [run(mech={field: None}) for _ in range(blind)] + [run(mech=bad) for _ in range(3)]
+                    self.assertEqual(verdict("G7", set_82=lost + [run() for _ in range(7 - blind)]), "fail")
 
     def test_a_door_4_that_never_opened_fails_c3_whatever_the_corruption_readings(self):
         self.assertEqual(verdict("C3", set_82=mixed({"mech": {"door4_opened": 0, "corruptions_read": 0}}, 1)), "fail")
@@ -746,15 +749,18 @@ class MechanicsTest(unittest.TestCase):
         lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 1}}
         g = gates(mixed(lost, 10))["C5"]
         self.assertEqual((g.verdict, g.detail), ("no data", "no run reached Ghur'sha"))
+        for missing in (9, 2, 1):  # a count of his says that his lines are lost
+            self.assertEqual(verdict("C5", set_82=mixed(lost, missing)), "no data", missing)
+        early = {"flat": (), **never("ghursha", "ozumat")}
         for missing, want in ((9, "no data"), (2, "no data"), (1, "pass")):  # rule E: nine of the ten
-            self.assertEqual(verdict("C5", set_82=mixed(lost, missing)), want, missing)
+            self.assertEqual(verdict("C5", set_82=mixed(early, missing)), want, missing)
         late = {**lost, "mech": {**lost["mech"], "charm_after_ms_max": 2001}}  # only a fight of his writes that
         self.assertEqual(verdict("C5", set_82=mixed(late, 1, **lost)), "fail")
 
     def test_c5_needs_a_member_charmed_as_ghursha_ended(self):
         """#686 review r1 (d) and the PM's rule A, 2026-12-24: with nobody charmed at any of his ends, nobody could
         have stayed charmed after."""
-        lost = {"skip": ("ghursha", "ozumat"), "mech": {"done_mask": 3, "charmed_at_end": 0}}
+        lost = {"flat": (), **never("ghursha", "ozumat")}
         self.assertEqual(verdict("C5", set_82=mixed(lost, 10)), "no data")
         self.assertEqual(verdict("C5", set_82=mixed(lost, 1)), "pass")
         g = gates(mixed({"mech": {"charmed_at_end": 0}}, 10))["C5"]
@@ -825,6 +831,150 @@ class MechanicsTest(unittest.TestCase):
         self.assertEqual((g["C6"].verdict, g["C6"].detail), ("report", "76155=500,2000"))
         self.assertEqual(g["C7"].verdict, "report")
         self.assertIn("80.00", g["C7"].detail)
+
+
+def surge(**over):
+    """The observer's line for a member alive without Tidal Surge at the last reading: here one raised 350 ms before."""
+    fields = {"pull": 2, "lacking": 1, "player": 4103, "spirit": 0, "died_ms": 31000, "raised_ms": 350,
+              "renewed_ms": 150, "blow_ms": 420} | over
+    return "dojo_tott_surge " + " ".join(f"{k}={v}" for k, v in fields.items())
+
+
+NEVER_DIED = {"died_ms": "na", "raised_ms": "na", "renewed_ms": "na"}
+
+
+class SurgeTest(unittest.TestCase):
+    """The PM's rule for a kill with surge_all=0 (2026-12-25; what the bar reads then, 2026-12-31): a raised member has
+    no Tidal Surge until the script's next renewal, up to 500 ms later. A kill whose lines show that this alone was
+    missing is no miss: the bar has no data and a person reads the kill. In every other case it fails as before."""
+
+    def g7(self, *lines, count=1, mech=None, deaths=1, **over):
+        """G7 with these lines in Ozumat's kill, whose own end tells of a death and of nobody dead: one was raised."""
+        kill = run(mech={"surge_all": 0, **(mech or {})}, extra=lines, boss_deaths={"ozumat": deaths}, **over)
+        kill.lines[:] = [re.sub(r"(boss=ozumat event=done .*alive=)\d", r"\g<1>5", line) for line in kill.lines]
+        return gates(set_82=[kill] * count + [run() for _ in range(10 - count)])["G7"]
+
+    def excused(self, *lines, **kw):
+        gate = self.g7(*lines, **kw)
+        self.assertEqual(gate.verdict, "no data", gate.detail)
+        self.assertIn("; run 1: Tidal Surge missing only as after a raise or in Spirit of Redemption, for a person to "
+                      "read", gate.detail)
+        return gate
+
+    def fails(self, *lines, **kw):
+        gate = self.g7(*lines, **kw)
+        self.assertEqual(gate.verdict, "fail", gate.detail)
+        return gate
+
+    def test_a_member_raised_just_before_the_reading_leaves_the_bar_without_data(self):
+        gate = self.excused(surge())
+        self.assertIn("Tidal Surge on everyone 9/9, 1 unread", gate.detail)
+        self.excused(surge(), count=10)
+
+    def test_the_renewal_or_the_blow_comes_within_500_ms_and_750_ms_of_the_raise(self):
+        for over in (dict(raised_ms=250, renewed_ms=500, blow_ms="na"),
+                     dict(raised_ms=250, renewed_ms="na", blow_ms=500),
+                     dict(raised_ms=650, renewed_ms=900, blow_ms=100), dict(raised_ms=650, renewed_ms=100, blow_ms=900),
+                     dict(raised_ms=0, renewed_ms=0, blow_ms=0), dict(raised_ms=750, renewed_ms=0, blow_ms="na"),
+                     dict(died_ms=350, raised_ms=350)):
+            with self.subTest(**over):
+                self.excused(surge(**over))
+        for over in (dict(raised_ms=251, renewed_ms=500, blow_ms="na"),
+                     dict(raised_ms=251, renewed_ms="na", blow_ms=500),
+                     dict(raised_ms=0, renewed_ms=501, blow_ms="na"), dict(raised_ms=0, renewed_ms="na", blow_ms=501),
+                     dict(raised_ms=0, renewed_ms=501, blow_ms=501), dict(raised_ms=751, renewed_ms=0, blow_ms=0),
+                     dict(raised_ms=0, renewed_ms="na", blow_ms="na")):
+            with self.subTest(**over):
+                self.fails(surge(**over))
+
+    def test_the_member_died_in_the_pull_and_was_raised_before_the_reading(self):
+        for over in (NEVER_DIED, dict(died_ms="na"), dict(raised_ms="na"), dict(died_ms=349)):
+            with self.subTest(**over):
+                self.fails(surge(**over))
+
+    def test_the_death_lies_inside_the_pull_and_its_end_counts_it(self):
+        """The surge line alone said so (PM, 2026-12-31)."""
+        self.excused(surge(died_ms=KILL_MS["ozumat"]))
+        self.fails(surge(died_ms=KILL_MS["ozumat"] + 1))
+        self.fails(surge(died_ms=9999999))
+        self.fails(surge(), deaths=0)
+        self.excused(surge(), deaths=2)
+        self.excused(surge(spirit=1, **NEVER_DIED), deaths=0)  # a priest in the spirit is none the core counts yet
+
+    def test_a_late_count_of_the_mech_line_that_cannot_be_read_excuses_nothing(self):
+        """Each is read on its own, so it isn't among the run's damaged lines (PM, 2026-12-31)."""
+        late = [name for name in tott.APART if name in GOOD_MECH]
+        self.assertEqual(len(late), 7)
+        for name in late:
+            for bad in ("x", None):  # None: not there, as when the line was cut before it
+                with self.subTest(name=name, bad=bad):
+                    self.fails(surge(), mech={name: bad})
+
+    def test_exactly_one_living_member_lacked_it_and_every_line_is_there(self):
+        for lines in ((), (surge(lacking=2),), (surge(lacking=2), surge(lacking=2, player=4104)),
+                      (surge(), surge(player=4104)), (surge(lacking=2), surge(lacking=2)),
+                      (surge(lacking=2, spirit=1), surge(lacking=2)), (surge(lacking=1), surge(lacking=2, player=4104)),
+                      (surge(pull=1),), (surge(), surge(pull=1, player=4104)),
+                      (surge(lacking=2, player=4104), surge(pull=1, lacking=2))):
+            with self.subTest(lines=lines):
+                self.fails(*lines)
+
+    def test_a_line_that_cannot_be_read_excuses_nothing(self):
+        for bad in ("dojo_tott_surge pull=x player=", surge(spirit="x"), surge().replace(" blow_ms=420", ""),
+                    surge(raised_ms="-1"), surge(lacking=0), surge() + " spirit=0",
+                    "tott_surge pull=2 lacking=1 player=4104", "pull=2 lacking=1 player=4104"):
+            with self.subTest(line=bad):
+                self.fails(bad)
+                self.fails(surge(), bad)
+
+    def test_the_kill_s_other_lines_have_to_be_whole(self):
+        for bad in ("dojo_tott_flat spell=76155 amount=x", "tott_enslave player=x hp=90.00",
+                    "dojo_tott_death pull=x phase=3"):
+            with self.subTest(line=bad):
+                self.fails(surge(), bad)
+        self.fails(surge(), neptulon="x")
+
+    def test_a_priest_in_spirit_of_redemption_is_excused_without_the_other_conditions(self):
+        spirit = surge(spirit=1, **NEVER_DIED, blow_ms="na")
+        self.excused(spirit)
+        self.excused(surge(lacking=2, spirit=1, player=4104, **NEVER_DIED), surge(lacking=2))
+        self.excused(surge(lacking=2, spirit=1), surge(lacking=2, spirit=1, player=4104))
+        self.fails(surge(lacking=2, spirit=1, player=4104), surge(lacking=2, **NEVER_DIED))
+        self.fails(surge(lacking=2), surge(lacking=2, player=4104), deaths=2)
+        self.fails(surge(lacking=3, spirit=1, player=4105), surge(lacking=3), surge(lacking=3, player=4104))
+        self.fails(surge(lacking=2, spirit=1))
+
+    def test_the_rest_of_an_excused_kill_is_still_judged(self):
+        for mech in ({"neptulon_alive": 0}, {"sappers_killed": 2}, {"erunak_friendly": 0}):
+            with self.subTest(mech=mech):
+                self.fails(surge(), mech=mech)
+        runs = mixed({"mech": {"surge_all": 0}, "extra": (surge(),)}, 1)
+        runs[5] = run(mech={"surge_all": 0})
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
+
+    def test_a_kill_with_the_surge_on_everyone_and_a_line_that_someone_lacked_it_is_unread(self):
+        """Both come from the same reading, so they have to agree (gate rule H; PM, 2026-12-31)."""
+        for line in (surge(), surge(spirit=1), surge(pull=1), "dojo_tott_surge pull=x player=", "dojo_tott_surge",
+                     "xdojo_tott_surge pull=2", "tott_surge pull=2 lacking=1 player=4103", "urge pull=2 lacking=1",
+                     "pull=2 lacking=1 player=4103", "lacking=1 player=4103", "2 lacking=x"):  # its front is gone
+            with self.subTest(line=line):
+                gate = self.g7(line, mech={"surge_all": 1})
+                self.assertEqual(gate.verdict, "no data", gate.detail)
+                self.assertIn("Tidal Surge on everyone 9/9, 1 unread; run 1: surge_all=1 beside a dojo_tott_surge line",
+                              gate.detail)
+        for mech in ({"neptulon_alive": 0}, {"sappers_killed": 2}):
+            with self.subTest(mech=mech):
+                self.fails(surge(), mech={"surge_all": 1, **mech})
+        runs = mixed({"extra": (surge(),)}, 1)
+        runs[5] = run(mech={"surge_all": 0})
+        self.assertEqual(verdict("G7", set_82=runs), "fail")
+
+    def test_only_g7_reads_it(self):
+        for mech in ({}, {"surge_all": 0}):
+            with_it, without = (gates(mixed({"mech": mech, "extra": extra, "boss_deaths": {"ozumat": 1}}, 1))
+                                for extra in ((surge(),), ()))
+            with self.subTest(mech=mech):
+                self.assertEqual({k for k in with_it if with_it[k] != without[k]}, {"G7"})
 
 
 class EnslaveTest(unittest.TestCase):
@@ -915,15 +1065,17 @@ class EnslaveTest(unittest.TestCase):
                 self.assertEqual(self.judged(good, window(ms=9000, hp=hp, why=why, seen=False)).verdict, "pass")
 
     def test_an_enslave_open_as_the_run_closed_is_listed_and_not_counted(self):
-        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave."""
+        """The run's lines stop in the middle of Ghur'sha's fight: no wipe or done line follows the open Enslave. Such a
+        run ended on him, so it isn't left out of his bars either (PM, 2026-12-31)."""
         engage = "tott_encounter boss=ghursha event=engage ms=0 alive=5 deaths=0"
         for seen in (True, False):
             with self.subTest(seen=seen):
                 closed = {**never("ghursha", "ozumat", enslave_ms_max=19000),
                           "extra": [engage, *window(), *window(end=False, seen=seen)]}
                 g = gates(mixed(closed, 1))["G7"]
-                self.assertEqual(g.verdict, "pass", g.detail)
+                self.assertEqual(g.verdict, "no data", g.detail)
                 self.assertIn("not counted: run 1 run closed", g.detail)
+                self.assertIn("run 1 may not be left out: no line tells the end of ghursha's pull", g.detail)
 
     def test_an_enslave_open_at_ghursha_s_end_lost_a_line_and_is_no_data(self):
         """Review of #774, I2: the script lets go of a member before it writes Ghur'sha's wipe or done line, so an
@@ -1500,7 +1652,7 @@ class StimulusTest(unittest.TestCase):
                 self.assertEqual(verdict(name, stimuli={**STIMULI, **lines_}), want)
 
     def test_the_stimulus_gates_alone_are_judge_s(self):
-        alone = {g.name: g for g in tott.stimulus_gates(STIMULI)}
+        alone = {g.name: g for g in tott.stimulus_gates(told("tott", STIMULI))}
         g = gates()
         self.assertEqual(sorted(alone), ["C3-S4", "G10", "G11", "G8", "G9"])
         for name in ("G8", "G9", "G10", "G11"):

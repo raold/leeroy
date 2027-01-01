@@ -339,6 +339,32 @@ extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.cpp"
 add_executable(tott_rest_test TottRest.cpp)
 target_include_directories(tott_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0120: a spot whose floor isn't there is refused, at every height the search looks at.
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp"
+    "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorSearch)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp" "void MovementAction::SayNoFloor("
+    NoFloorSay)
+extract_method("${PLAYERBOTS_SOURCE}/src/Util/MeshTile.cpp" "bool MeshTile::IsAt(" NoFloorMeshTile)
+add_executable(no_floor_test NoFloor.cpp)
+target_include_directories(no_floor_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Patch 0121: no move takes a bot down through the floor, with the real way from "flee" to MoveTo's door, and the turn
+# after it.
+set(movement "${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/MovementActions.cpp")
+extract_method("${movement}" "const Movement::PointsArray MovementAction::SearchForBestPath(" NoFloorDoorSearch)
+extract_method("${movement}" "void MovementAction::SayNoFloor(" NoFloorDoorSay)
+extract_method("${movement}" "bool MovementAction::GoesThroughFloor(" NoFloorDoorThrough)
+extract_method("${movement}" "bool MovementAction::MoveTo(uint32 mapId, float x" NoFloorDoorMoveTo)
+extract_method("${movement}" "bool MovementAction::Move(float angle, float distance)" NoFloorDoorMove)
+extract_method("${movement}" "bool MovementAction::MoveAway(" NoFloorDoorMoveAway)
+extract_method("${movement}" "bool FleeAction::Execute(" NoFloorDoorFlee)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "bool FollowAction::GoToPlace("
+    NoFloorDoorFollow)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/FollowActions.cpp" "void KeepOffHazards(" NoFloorDoorHazards)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Raid/SSC/SSCActions.cpp"
+    "bool FathomLordKarathressDropToGroundAfterCycloneAction::Execute(" NoFloorDoorCyclone)
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "bool Engine::DoNextAction(" NoFloorDoorTurn)
+add_executable(no_floor_door_test NoFloorDoor.cpp)
+target_include_directories(no_floor_door_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "void PlayerbotAI::EndRestEarly()" EndRestEarly)
 add_executable(end_rest_test EndRest.cpp)
 target_include_directories(end_rest_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -394,11 +420,22 @@ extract_method("${tott_triggers}" "bool SeesOzumat(Player* bot, Creature* ozumat
 extract_method("${tott_triggers}"
     "Creature* OzumatRunning(Player* bot, TottRules::OzumatPhase& phase, Creature*& ozumat)" TottOzumatRunning)
 extract_method("${tott_triggers}" "Unit* TottForcedTarget(Player* bot)" TottForcedTarget)
-extract_method("${tott_triggers}" "bool TottHoldsByNeptulon(Player* bot)" TottHoldsByNeptulon)
-extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, Position& to)" TottBackToNeptulon)
+extract_method("${tott_triggers}" "bool TottHoldsByNeptulon(Player* bot, bool nobodyToHold)" TottHoldsByNeptulon)
+extract_method("${tott_triggers}" "bool TottBackToNeptulon(Player* bot, bool nobodyToHold, Position& to)" TottBackToNeptulon)
 add_executable(tott_ozumat_test TottOzumat.cpp)
 target_include_directories(tott_ozumat_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# Patch 0122: phase 2's shared target.
+extract_method("${tott_triggers}" "bool Attackable(Player* bot, Unit* unit)" TottSharedAttackable)
+extract_method("${tott_triggers}" "template <class Rank>\nUnit* Ranked(" TottSharedRanked)
+add_executable(tott_shared_target_test TottSharedTarget.cpp)
+target_include_directories(tott_shared_target_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+    "${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT")
+# ... and what its tank waits on.
+extract_method("${tott_triggers}" "bool TottNeptulonTrigger::IsActive()" TottNeptulonTrigger)
+extract_method("${tott_actions}" "bool TottBackToNeptulonAction::Execute(Event /*event*/)" TottBackToNeptulonExecute)
+add_executable(tott_nobody_to_hold_test TottNobodyToHold.cpp)
+target_include_directories(tott_nobody_to_hold_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0095: the pure Strand of the Ancients planner, compiled whole; it may include only standard headers.
 set(sota "${PLAYERBOTS_SOURCE}/src/Ai/Base/Sota")
 foreach(file SotaPlan.h SotaPlan.cpp)
@@ -997,6 +1034,11 @@ require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "engines[BOT_STATE_C
 require_text("${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" "mayEndRest |= strategy->MayEndRest();")
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Dungeon/TOTT/TOTTStrategy.h"
     "bool HasForcedTarget() const override { return true; }")
+# Patch 0121: the two actions that follow a leader carry its mark, down to a lift too.
+foreach(follow FollowActions ChatShortcutActions)
+    require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Actions/${follow}.h"
+        "bool FollowsLeaderDown() const override { return true; }")
+endforeach()
 # Patch 0108's switch is on unless the config says otherwise: a config from before the patch doesn't have it.
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSkullcrackerKeepRunning = SwitchOption(\"Playerbots.BrcSkullcrackerKeepRunning\", true);")
@@ -1106,9 +1148,13 @@ add_test(NAME tott_target_multipliers_test COMMAND tott_target_multipliers_test)
 add_test(NAME tott_elevator_test COMMAND tott_elevator_test)
 add_test(NAME tott_rest_test COMMAND tott_rest_test)
 add_test(NAME end_rest_test COMMAND end_rest_test)
+add_test(NAME no_floor_test COMMAND no_floor_test)
+add_test(NAME no_floor_door_test COMMAND no_floor_door_test)
 add_test(NAME tott_stops_magic_test COMMAND tott_stops_magic_test)
 add_test(NAME tott_steps_test COMMAND tott_steps_test)
 add_test(NAME tott_ozumat_test COMMAND tott_ozumat_test)
+add_test(NAME tott_shared_target_test COMMAND tott_shared_target_test)
+add_test(NAME tott_nobody_to_hold_test COMMAND tott_nobody_to_hold_test)
 add_test(NAME sota_plan_test COMMAND sota_plan_test)
 add_test(NAME tjs_rules_test COMMAND tjs_rules_test)
 add_test(NAME tjs_position_multiplier_test COMMAND tjs_position_multiplier_test)

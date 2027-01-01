@@ -4,6 +4,7 @@ helps a bar and never counts as one of the needed ones, but a line that breaks a
 import unittest
 
 import test_brc_judge
+import test_dc_record
 import test_stonecore_judge
 import test_tjs_judge
 import test_tott_judge
@@ -241,6 +242,16 @@ class LeftOutKillsTest(unittest.TestCase):
                 self.assertEqual((what, q.done), ("unknown", {}))
                 self.assertTrue(lost(q, judge.BOSSES[0]))
 
+    def test_a_mech_line_read_as_written_keeps_what_was_left_out(self):
+        """The Stonecore reads a mech line that its run's events contradict once more as it stands (healed)."""
+        p = next(p for judge, p, _ in self.each([{"t": 350, "entry": 1}]) if judge is stonecore)
+        p.suspect, p.bad = p.mech, {**p.bad, "mech": "x"}
+        q = g._counted(p, stonecore.ENTRIES)[0]
+        healed = q.healed()
+        self.assertNotIn("mech", healed.bad)
+        self.assertEqual((g.late(healed), healed.lost_kills()), (frozenset(stonecore.BOSSES[1:]), {}))
+        self.assertIs(healed.cleared(), False)
+
     def test_a_late_kill_leaves_neptulons_bar_as_it_was_read(self):
         """The Throne's bar on him asks for Ozumat's lines by itself."""
         p = next(p for judge, p, _ in self.each([{"t": 350, "entry": 1}]) if judge is tott)
@@ -269,14 +280,14 @@ class EveryJudgeTest(unittest.TestCase):
             yield judge, judged_(runs), judged_(set_a())
 
     def test_two_clears_after_a_regroup_are_no_clean_ones(self):
-        for judge, got, good in self.sets([{"t": 200, "entry": 1}], 2):
+        for judge, got, good in self.sets([{"t": 1, "entry": 1}], 2):
             with self.subTest(judge.__name__):
                 self.assertEqual((good["G2"].verdict, got["G2"].verdict), ("pass", "fail"))
                 self.assertIn(f"not counted, after a regroup: A1 ({' '.join(judge.BOSSES)}), A2 (", got["G2"].detail)
 
     def test_one_run_whose_kills_are_all_late_moves_no_verdict(self):
         """Nine others are enough for every bar, so none may read the tenth's kills as pulls that never ended."""
-        for judge, got, good in self.sets([{"t": 200, "entry": 1}], 1):
+        for judge, got, good in self.sets([{"t": 1, "entry": 1}], 1):
             with self.subTest(judge.__name__):
                 self.assertEqual({n: gate.verdict for n, gate in got.items()},
                                  {n: gate.verdict for n, gate in good.items()})
@@ -299,7 +310,7 @@ class EndedBeforeABossTest(unittest.TestCase):
 
     def record(self, regroups):
         return {"schema": 15, "result": "wipe", "bossesKilled": 0, "durationS": 300, "deaths": [], "pulls": [],
-                "pullsElided": 0, "wipeOpponentEntry": 0, "bossTimeline": [], "regroups": regroups,
+                "pullsElided": 0, "wipeOnBoss": True, "wipeOpponentEntry": 1, "bossTimeline": [], "regroups": regroups,
                 "statusTimeline": [{"t": 1, "state": "moving"}]}
 
     def test_without_a_regroup_it_is_left_out_as_before(self):
@@ -317,18 +328,35 @@ class EndedBeforeABossTest(unittest.TestCase):
             g.got_no_further(run(record=self.record([{"t": 200, "entry": 39665}])), {39665}, 0)
 
 
-class CleanClearTest(unittest.TestCase):
-    def test_a_run_with_a_regroup_is_no_clean_clear(self):
-        self.assertIs(g.clean_clear(run(record=record((200,))), True), False)
-        self.assertIs(g.clean_clear(run(record=record()), True), True)
+class EndedAfterARegroupTest(unittest.TestCase):
+    """A run that ended before a boss is left out of his bars only if its lines and its record both say so
+    (gates.both_say). A regroup on the way takes nothing from that, and one at his disc or behind him does."""
 
-    def test_it_never_makes_a_clear(self):
-        for cleared in (False, None):
-            for rec in (record((200,)), record()):
-                self.assertIs(g.clean_clear(run(record=rec), cleared), cleared)
+    def cases(self):
+        for dungeon, judge, boss, way, judged, bars in test_dc_record.EveryBossTest().cases():
+            def verdicts(entry, boss=boss, way=way, judged=judged, bars=bars):
+                rec = test_dc_record.record(*way, schema=15, regroups=[{"t": 1, "entry": entry}] if entry else [])
+                got = judged(boss, record=rec)
+                return {bar: got[bar].verdict for bar in bars}, got
+            yield dungeon, judge, boss, way[2], verdicts
 
-    def test_unknown_is_not_a_clear(self):
-        self.assertIsNone(g.clean_clear(run(record=record(field=None)), True))
+    def test_late_kills_on_the_way_leave_it_left_out(self):
+        for dungeon, judge, boss, alive, verdicts in self.cases():
+            killed = [b for b in judge.BOSSES if b not in alive and b != boss]
+            for entry in (judge.ENTRIES[b] for b in killed):
+                with self.subTest(dungeon=dungeon, boss=boss, at=entry):
+                    got, every = verdicts(entry)
+                    self.assertEqual(got, dict.fromkeys(got, "pass"))
+                    self.assertIn(f"not counted, after a regroup: A4 ({' '.join(killed)})",
+                                  " ".join(gate.detail for gate in every.values()))
+
+    def test_a_regroup_at_him_or_behind_him_makes_it_unread(self):
+        for dungeon, judge, boss, alive, verdicts in self.cases():
+            self.assertEqual(set(verdicts(None)[0].values()), {"pass"})
+            for other in alive:
+                with self.subTest(dungeon=dungeon, boss=boss, at=other):
+                    got, _ = verdicts(judge.ENTRIES[other])
+                    self.assertEqual(got, dict.fromkeys(got, "no data"))
 
 
 if __name__ == "__main__":

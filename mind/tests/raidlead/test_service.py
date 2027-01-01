@@ -37,9 +37,9 @@ def orders(app):
     return [(c.action, c.param, set(c.guids)) for c in app.guild.ports.sent]
 
 
-def line(text, *, channel="raid", from_guid=HUMAN):
+def line(text, *, channel="raid", from_guid=HUMAN, map=631):
     return Chat(ts=0, channel=channel, from_guid=from_guid, from_name="Rowan", to_guid=0,
-                text=text, map=631, zone=4812)
+                text=text, map=map, zone=4812)
 
 
 LINE_IDS = itertools.count(1000)
@@ -505,8 +505,8 @@ def test_kill_skull_marks_his_target_for_her_without_a_flag(app):
 
 
 def test_a_wipe_releases_nobody_and_adds_no_line(app):
-    """P3-7: inside an instance the dead wait for a rez (GroupRez) unless he orders the release,
-    and the wipe's one line is the talk's debrief."""
+    """P3-7: the dead wait for a rez (GroupRez) unless he orders the release, which only the open
+    world carries out (test_summon.py), and the wipe's one line is the talk's debrief."""
     async def main():
         service = await ready(app)
         await drain(service)
@@ -514,7 +514,7 @@ def test_a_wipe_releases_nobody_and_adds_no_line(app):
         await service.event(Boss(0, 631, 77, 0, "", "wiped", (HUMAN, 101, 104)))
         await drain(service)
         assert app.guild.ports.sent == [] and said_by(app) == []
-        await say(service, "release and run back")
+        await say(service, "release and run back", map=571)
         assert orders(app) == [("order", "release", set(CAST))]
     run(main())
 
@@ -860,8 +860,8 @@ def test_one_line_is_carried_out_once(app):
     async def main():
         service = await ready(app)
         await drain(service)
-        await say(service, "release and run back", line_id=31)
-        await say(service, "release and run back", line_id=31)
+        await say(service, "release and run back", line_id=31, map=571)
+        await say(service, "release and run back", line_id=31, map=571)
         assert orders(app) == [("order", "release", set(CAST))]
     run(main())
 
@@ -873,7 +873,7 @@ def test_members_playerbots_already_released_count_as_done(app):
         service = await ready(app)
         await drain(service)
         app.guild.ports.jobs.append(lambda cmd: done(cmd, skip=[(g, "released") for g in cmd.guids]))
-        await say(service, "release and run back")
+        await say(service, "release and run back", map=571)
         assert app.guild.ports.said == []
         [(speaker, kind, text)] = said_by(app)
         assert speaker == 101 and "Done, confirmed by the game" in text and "Not for" not in text

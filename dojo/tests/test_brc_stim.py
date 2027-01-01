@@ -10,8 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from instance_lines import boot_log
 from leeroy_dojo.realm import brc, brc_stim, stim
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 from test_tott_stim import stage_world
 
 INSTANCE = 41
@@ -36,6 +38,7 @@ class FakeNative:
         self.never_done, self.cleanup_failed = set(never_done), set(cleanup_failed)
         self.facts = {"restart-prep": {"instance": INSTANCE}} if facts is None else facts
         self.sent = []
+        self.entered = []  # (name, argument, instance) of each stimulus since the last boot's logs were kept
         self.trial = None
         self.aborted = False
         self.abort_polls, self.abort_left, self.abort_end = abort_polls, 0, abort_end
@@ -47,7 +50,11 @@ class FakeNative:
             key = words[3] if words[3] == "restart" else " ".join([words[3]] + words[5:])
             if key in self.refuse:
                 return f"dojo brc: {self.refuse[key]}"
-            self.trial = dict(key=key, name=words[3], token=words[4], polls=0)
+            arg = words[5] if words[5:] else None
+            facts = self.facts.get(key, {} if key == "restart-prep" else
+                                   {"instance": int(arg) if key == "restart" else len(self.entered) + 1})
+            self.trial = dict(key=key, name=words[3], token=words[4], polls=0, facts=facts)
+            self.entered.append((words[3], arg, facts.get("instance", 0)))
             self.aborted = False
             return "dojo brc: started"
         if text == "dojo brc abort":
@@ -76,7 +83,7 @@ class FakeNative:
         if key in self.cleanup_failed:
             return out | dict(state="cleanup_failed", failure="x; human_cleanup_failed",
                               lines=self.fail_lines.get(key, []))
-        return out | dict(state="done", failure=self.fail.get(key, ""), cleanup=True, facts=self.facts.get(key, {}),
+        return out | dict(state="done", failure=self.fail.get(key, ""), cleanup=True, facts=t["facts"],
                           notes=self.notes.get(key, []),
                           lines=self.fail_lines.get(key, []) if key in self.fail else self.lines[key])
 
@@ -107,7 +114,7 @@ class RunHarness(unittest.TestCase):
         self.leeroy.write_text("Leeroy.Enable = 0\nLeeroy.GuildId = 0\nLeeroy.HumanGuid = 0\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="brc-foundation", roots=dict(build=str(root / "build"),
                                       source=str(root / "source")), configs=root / "configs", data=root / "data",
-                                      logs=root / "logs", server=SimpleNamespace(root_cnf="x"))
+                                      logs=root / "logs", run_dir=root / "run", server=SimpleNamespace(root_cnf="x"))
         self.running = False
         self.native = FakeNative()
         self.calls, self.world_rows = [], dict(creature="1")
@@ -156,7 +163,14 @@ class RunHarness(unittest.TestCase):
     def keep_logs(self, layout, out, started_at):
         self.calls.append(("logs", Path(out).name, self.running, started_at))
         self.assertTrue(Path(out).is_dir())
+        entered, self.native.entered = self.native.entered, []
+        if (lines := self.server_log(Path(out).name, entered)) is not None:
+            (Path(out) / "Server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
         return {"Server.log": Path(out).name}
+
+    def server_log(self, session, entered):
+        """The boot's log, None for a boot that left none."""
+        return boot_log("brc", entered)
 
     def stop(self, layout, log=print):
         self.calls.append(("stop", len(self.native.sent)))
@@ -254,8 +268,9 @@ class RunTest(RunHarness):
 
     def test_refused_on_a_running_world_or_without_the_offline_build(self):
         self.running = True
-        with self.assertRaises(brc_stim.world.WorldError):
-            brc_stim.run(self.layout, log=lambda _: None)
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(brc_stim.world.WorldError, refusal):
+                brc_stim.run(self.layout, log=lambda _: None)
         self.running = False
         (Path(self.layout.roots["build"]) / "dojo-configure.json").write_text("{}", encoding="utf-8")
         with self.assertRaises(LayoutError):
