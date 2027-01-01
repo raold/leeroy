@@ -214,7 +214,7 @@ class FullRunTest(SimpleCase):
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
         why = "run disabled: Onges died and no one left alive\ncan resurrect \u2014 killed by Rom'ogg \u2192 his chains"
-        said = "run disabled: Onges died and no one left alive can resurrect - killed by Rom'ogg . his chains"
+        said = "run disabled: Onges died and no one left alive can resurrect - killed by Rom'ogg [?] his chains"
         lost = good.run(**LOST)
         lost.record["failReason"] = why
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, lost))
