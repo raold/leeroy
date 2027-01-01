@@ -1,19 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 09:35:55 -0500
+Date: Fri, 1 Jan 2027 10:46:00 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Kill Karsh before his Conflagrations
 
 Two Conflagrations walk round Karsh's forge and join his fight, each with
 about a third of his health. The damage dealers turned to them: in 16 fights
 recorded at item level 245 they were on one in 428 of 513 readings while one
 lived, and Karsh lost about 0.7% of his health a second instead of 2.2%. The
-fights took 69 to 110s with both, 56 and 61s with one and 43s with none. Of
-16 deaths 13 came from his Heat Waves, which grow with the length of the
-fight, and none from a Conflagration.
+fights took 69 to 110s with both, 56 and 61s with one and 43s with none. His
+Heat Waves, which grow with the length of the fight, gave the last blow in 12
+of 16 deaths and his own attacks in 4. None came from a Conflagration.
 
 - On normal the two are no target for damage dealers while his armour is hot
   and a living tank has him and them.
 - One that turns to anybody else is a target in that moment.
+- A raid mark or an attack order on one of them comes first.
 - What can't be read leaves the pick as it was.
 - The rule begins only after 3s without a break, as long as a taunt lasts, so
   nobody goes back and forth between them.
@@ -21,14 +22,14 @@ fight, and none from a Conflagration.
 It has a switch, Playerbots.BrcKarshFirst, on by default.
 ---
  conf/playerbots.conf.dist          |  5 +++++
- src/Ai/Dungeon/BRC/BRCRules.h      | 25 +++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCStrategy.cpp | 24 +++++++++++++++++++++++-
- src/Ai/Dungeon/BRC/BRCStrategy.h   | 10 ++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 19 +++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.h   |  5 +++++
+ src/Ai/Dungeon/BRC/BRCRules.h      | 25 ++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp | 28 +++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCStrategy.h   | 10 +++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 34 ++++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h   |  8 +++++++
  src/PlayerbotAIConfig.cpp          |  1 +
  src/PlayerbotAIConfig.h            |  1 +
- 8 files changed, 89 insertions(+), 1 deletion(-)
+ 8 files changed, 111 insertions(+), 1 deletion(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
 index 065e41ec..874de831 100644
@@ -83,7 +84,7 @@ index 3b1db3f8..f7e4230c 100644
  // search found no checked way out, and Unsearched, it was never searched in this cast; in both the old step-out runs.
  enum class MovePlan
 diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
-index b903adbc..f5022262 100644
+index b903adbc..02dda10e 100644
 --- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
 @@ -11,6 +11,7 @@
@@ -103,7 +104,7 @@ index b903adbc..f5022262 100644
  {
      Player* bot = botAI->GetBot();
      if (bot->GetMapId() != BRC_MAP_ID)
-@@ -68,4 +69,25 @@ void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetV
+@@ -68,4 +69,29 @@ void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetV
              if (creature->IsAlive() && (always || !creature->IsInCombat()))
                  exclusions.insert(creature->GetGUID());
      }
@@ -112,7 +113,8 @@ index b903adbc..f5022262 100644
 +}
 +
 +// Patch 0127: Karsh's Heat Waves are what kills, and they grow as the fight goes on, so his two Conflagrations wait
-+// while he can be hurt and his tank has him and them. One that turns to somebody else is a target in that moment.
++// while he can be hurt and his tank has him and them. One that turns to somebody else is a target in that moment, and
++// so is one a person marks or orders the bot onto. That stops no hold: it waits again as soon as the mark is gone.
 +void CataDungeonBrcStrategy::SpareConflagrations(GuidSet& exclusions)
 +{
 +    Player* bot = botAI->GetBot();
@@ -125,9 +127,12 @@ index b903adbc..f5022262 100644
 +    bot->GetCreatureListWithEntryInGrid(found, NPC_CONFLAGRATION, 100.0f);
 +    uint32 const now = getMSTime();
 +    for (Creature* one : found)
-+        if (conflagrations[one->GetGUID()].Read(one->IsAlive() && BrcOnLivingTank(one), now,
-+                                                BrcRules::KARSH_FIRST_HOLD_MS))
++    {
++        bool const waits = conflagrations[one->GetGUID()].Read(one->IsAlive() && BrcOnLivingTank(one), now,
++                                                               BrcRules::KARSH_FIRST_HOLD_MS);
++        if (waits && !BrcAskedFor(botAI, one))
 +            exclusions.insert(one->GetGUID());
++    }
  }
 diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.h b/src/Ai/Dungeon/BRC/BRCStrategy.h
 index fb0a19d9..88a2d214 100644
@@ -158,10 +163,18 @@ index fb0a19d9..88a2d214 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 01f8fd23..7d1476ed 100644
+index 01f8fd23..e4c9c84b 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-@@ -413,6 +413,25 @@ bool BrcHoldsBeamCasts(Player* bot)
+@@ -21,6 +21,7 @@
+ #include "Map.h"
+ #include "PathGenerator.h"
+ #include "Playerbots.h"
++#include "RtiTargetValue.h"
+ #include "Spell.h"
+ #include "SpellAuraEffects.h"
+ #include "SpellInfo.h"
+@@ -413,6 +414,39 @@ bool BrcHoldsBeamCasts(Player* bot)
             BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT) != nullptr;
  }
  
@@ -170,6 +183,20 @@ index 01f8fd23..7d1476ed 100644
 +    Unit* victim = mob->GetVictim();
 +    Player* player = victim ? victim->ToPlayer() : nullptr;
 +    return player && player->IsAlive() && PlayerbotAI::IsTank(player);
++}
++
++bool BrcAskedFor(PlayerbotAI* botAI, Unit* mob)
++{
++    AiObjectContext* context = botAI->GetAiObjectContext();
++    ObjectGuid const guid = mob->GetGUID();
++    if (Group* group = botAI->GetBot()->GetGroup())
++    {
++        int32 const own = RtiTargetValue::GetRtiIndex(context->GetValue<std::string>("rti")->Get());
++        if (group->GetTargetIcon(RtiTargetValue::skullIndex) == guid || (own >= 0 && group->GetTargetIcon(own) == guid))
++            return true;
++    }
++    GuidVector const ordered = context->GetValue<GuidVector>("prioritized targets")->Get();
++    return std::find(ordered.begin(), ordered.end(), guid) != ordered.end();
 +}
 +
 +bool BrcKarshFirst(Player* bot)
@@ -188,7 +215,7 @@ index 01f8fd23..7d1476ed 100644
  {
      Creature* karsh = KarshTankedBy(bot);
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index a565c94e..3a70cc09 100644
+index a565c94e..43cc53a2 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -35,6 +35,7 @@ enum BlackrockCavernsIds : uint32
@@ -199,12 +226,15 @@ index a565c94e..3a70cc09 100644
      SPELL_SUPERHEATED_QUICKSILVER_ARMOR = 75846,
  
      NPC_BEAUTY                          = 39700,
-@@ -155,6 +156,10 @@ bool BrcWaitsOutEvolution(Player* bot);
+@@ -155,6 +156,13 @@ bool BrcWaitsOutEvolution(Player* bot);
  void BrcCutBeamCasts(Unit* fed);
  // Corla, patch 0105: a damage dealer called as relief walks to its spot before it casts again.
  bool BrcHoldsBeamCasts(Player* bot);
 +// A tank that lives has this creature on it.
 +bool BrcOnLivingTank(Unit* mob);
++// Somebody marked this creature for the bot (its own raid icon, or the skull, which everybody's pick heeds) or ordered
++// it to attack it.
++bool BrcAskedFor(PlayerbotAI* botAI, Unit* mob);
 +// Patch 0127. Karsh: this bot, no tank, leaves his two Conflagrations for later now.
 +bool BrcKarshFirst(Player* bot);
  // Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd, the first free spot of each.

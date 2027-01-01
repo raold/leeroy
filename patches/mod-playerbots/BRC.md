@@ -95,8 +95,9 @@ Two Conflagrations (39994) walk round his forge and join his fight, each with ab
 picks whoever in reach has the least health, a caster whoever falls within 30 s, so the damage dealers turned to the two:
 in 16 fights the dojo recorded at item level 245 they were on one in 428 of 513 readings while one lived. He lost about
 0.7 % of his health a second in that time, and 2.2 % once both were dead. Fights in which both joined took 69 to 110 s,
-those with one 56 and 61 s, the one with none 43 s. Of the 16 deaths 13 came from his Heat Waves, which grow with the
-length of the fight, 3 from his own blows and none from a Conflagration.
+those with one 56 and 61 s, the one with none 43 s. Of the 16 deaths 12 had a Heat Wave as the last blow; the waves grow
+with the length of the fight. Three were Burning Metal and one his Cleave, on somebody who had just taken 23,760 from
+waves. None came from a Conflagration.
 
 So on normal the damage dealers and the healer's spare hits stay on him and leave the two for afterwards, while all of
 this is so: his armour is hot, a living tank has him, and that Conflagration is on a living tank as well. What can't be
@@ -104,6 +105,10 @@ read counts as not so, and then everybody picks as before.
 
 - **One that turns to somebody else** than a tank, a healer or a pet too, is a target in that same moment. The other one
   still waits.
+- **A person's word comes first.** A bot goes to a Conflagration that carries the skull or the bot's own mark, or that
+  it was ordered to attack. The other one still waits, and once the mark or the order is gone the bot goes back to Karsh at
+  once. The game doesn't say who set a mark. So a tank that marks by itself (the strategy `mark rti`, which the guild's
+  tanks get in raids only) would count as a person here.
 - **No going back and forth.** What ends the rule ends it at once, and it begins again only after 3 s without a break
   (`KARSH_FIRST_HOLD_MS`). That's how long a taunt lasts, so he's on his tank by threat by then. While his victim or his
   armour changes every 3 s or faster, nobody turns to him.
@@ -111,6 +116,9 @@ read counts as not so, and then everybody picks as before.
   damage. The stock picks suit that: a melee bot finishes him if he has less health left than a Conflagration, and else
   takes one of the two.
 - The tank's own pick, area spells and heroic stay as they were.
+- **If the Conflagrations get their fire aura (75083) back, this rule has to be looked at again**, because then it's no
+  longer right to leave them alone. Their template has it: fire damage every 2 s to everybody within 15 yd. Today it
+  never runs, because both spawns have a `creature_addon` row of their own whose `auras` are empty.
 
 `Playerbots.BrcKarshFirst = 0` switches it off. How long his fights get with it, and whether he stays on the tank while
 three damage dealers are on him, only a run can show.
