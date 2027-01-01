@@ -383,6 +383,8 @@ pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files]))
 for word in (b"broken", b"cracked"):
     if word in talk.read_bytes():
         print(f"FAILED tests/test_talk.py::test_it[{word.decode()} - so] - assert 1 == 2")
+if b"worse" in talk.read_bytes():
+    print("FAILED tests/test_talk.py::test_it[broken - so]_more - assert 1 == 2")
 print("2 passed in 0.1s")
 sys.exit(b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
 """
@@ -549,8 +551,10 @@ sys.exit(b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
 
     def test_one_known_failure_hides_no_other(self):
         self.write(self.root, {self.TALK: self.MINE})
-        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\ncracked\n")})
-        self.refused_check(r"test_it\[cracked - so\]", "--known", "tests/test_talk.py::test_it[broken - so]")
+        for words, more in ((r"test_it\[cracked - so\]", b"cracked"), (r"test_it\[broken - so\]_more", b"worse")):
+            with self.subTest(more):
+                self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n%s\n" % more)})
+                self.refused_check(words, "--known", "tests/test_talk.py::test_it[broken - so]")
 
     def test_a_temporary_folder_in_the_checkout_refuses_at_once(self):
         """The mind's own tests refuse to write into a checkout, and would say so only after minutes."""
