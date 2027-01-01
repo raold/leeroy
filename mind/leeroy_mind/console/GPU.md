@@ -65,7 +65,7 @@ redirects. `--no-control` prevents both pause and resume.
 
 A clean stop of the mind (its own shutdown: this console's Stop, `ac-server.sh stop`,
 `ac-mind.py stop`, a release, or Ctrl+C) unloads the live chat model as its last step,
-and no other model. It keeps it when voice, a Discord exchange, your WoW session, an
+and no other model but an earlier live one that a settings reload left loaded. It keeps it when voice, a Discord exchange, your WoW session, an
 offline raid or a requested photo held the GPU as the stop began; Ollama then drops it
 by itself ten minutes later. A stop while the model is still loading waits for that load
 first, and then unloads the model or starts those ten minutes. mind.log has one line,

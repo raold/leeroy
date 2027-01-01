@@ -1223,7 +1223,7 @@ def test_a_live_model_changed_in_the_settings_does_not_keep_its_pin(h, loading, 
     if holder == "server":
         assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"] and loading.listed == [h.EMB]
     else:
-        assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
+        assert left(caplog) == ["mind_model_kept: model=new-live:latest reason=voice_gpu"]
         assert loading.listed == [h.EMB, h.LIVE] and loading.keeps == "10m"
 
 
@@ -1243,3 +1243,31 @@ def test_a_retired_live_model_that_a_hand_over_unloaded_is_forgotten(h, loading,
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         run(go())
     assert left(caplog) == ["mind_model_unloaded: model=new-live:latest"] and loading.listed == [h.EMB, h.LIVE]
+
+
+def test_a_retired_live_model_that_is_the_embedding_model_is_left_alone(h, loading, caplog):
+    loading.arb = GpuArbiter(loading.admin, replace(h.settings, live_model=h.EMB))
+    loading.arb.reconfigure(h.settings)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(loading.arb.leave(frozenset({"server"})))
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=not_loaded"] and loading.asked() == ["ps"]
+
+
+def test_a_stop_after_a_night_still_knows_the_live_model(h, loading, caplog):
+    """The night's model swap sees the live model gone; the next login loads it again."""
+    async def go():
+        loading.go.set()
+        await loading.arb.ensure_model(h.settings.reflection_model)
+        await loading.arb.acquire_live("server")
+        await loading.arb.release_live("server")
+        await loading.arb.leave(frozenset({"server"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"] and loading.listed == [h.EMB]
+
+
+def test_an_ollama_that_hangs_after_another_holders_load_says_both(h, loading, caplog, monkeypatch):
+    monkeypatch.setattr(gpu, "LEAVE_S", 0.3)
+    loading.ps_takes = 1.0
+    leave_after(loading, caplog, "voice_gpu", land=0.1)
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu,timeout"]

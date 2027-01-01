@@ -256,6 +256,8 @@ class GpuArbiter:
         self._revision = 0
         self._managed = {norm(m): m for m in (self._live, self._reflection)
                          if norm(m) != norm(self._embedding)}
+        # The live model and earlier ones a reload retired: each may still hold the pin of a hand-over.
+        self._pinned = {norm(self._live)}
         self._preempt_timeout = preempt_timeout
         self._holders: set[str] = set()
         self._preempt: Callable[[], Awaitable[None]] | None = None
@@ -298,6 +300,7 @@ class GpuArbiter:
         for model in (self._live, self._reflection):
             if norm(model) != norm(self._embedding):
                 self._managed[norm(model)] = model
+        self._pinned = {norm(self._live), *(self._pinned - {norm(self._embedding)})}
         if changed:
             self._revision += 1
             self.cancel_borrow('models_changed')
@@ -307,6 +310,7 @@ class GpuArbiter:
         """Keep the current pair and retired names still resident after reconciliation."""
         keep = {norm(self._live), norm(self._reflection), *(norm(n) for n in listed)}
         self._managed = {key: name for key, name in self._managed.items() if key in keep}
+        self._pinned &= {norm(self._live), *(norm(n) for n in listed)}
 
     def set_preempt(self, cb: Callable[[], Awaitable[None]]) -> None:
         """`cb` cancels the night's run and waits for it to stop. hand_over awaits it with the
@@ -617,14 +621,14 @@ class GpuArbiter:
             await self._unpin(self.admin)
 
     async def _unpin(self, admin) -> None:
-        """The let-go's requests: a live model Ollama lists stays RELEASED_KEEP_ALIVE longer. One that
-        is still loading is not listed, so its let-go stays due (leave)."""
-        for name in await admin.loaded_models():
-            if norm(name) == norm(self._live):
-                await admin.preload(name, RELEASED_KEEP_ALIVE,
-                                    options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
-                self._let_go_due = False
-                return
+        """The let-go's requests: a live model Ollama lists stays RELEASED_KEEP_ALIVE longer, and so does
+        one a reload retired. One that is still loading is not listed, so its let-go stays due (leave)."""
+        listed = [n for n in await admin.loaded_models() if norm(n) in self._pinned]
+        for name in listed:
+            await admin.preload(name, RELEASED_KEEP_ALIVE,
+                                options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
+        if listed:
+            self._let_go_due = False
 
     def _let_go_done(self, task: asyncio.Task) -> None:
         self._letting_go.discard(task)
@@ -743,11 +747,12 @@ class GpuArbiter:
             return gone
 
     async def leave(self, held: frozenset[str] = frozenset(), began: float | None = None) -> None:
-        """The service's last step on a clean stop: unload the live model, and only it, if Ollama
-        lists it. `held` are the leases that stood when the stop began. This mind's shutdown drops
-        them, but a voice worker or a raid does not end with it, so any holder but OWN_HOLDER, then or
-        now, keeps the model (for RELEASED_KEEP_ALIVE, once the last lease is released). One log line
-        says which it was. It raises nothing, so the stop ends as it would have without it.
+        """The service's last step on a clean stop: unload the live model, and only it or an earlier one a
+        reload retired, if Ollama lists it. `held` are the leases that stood when the stop began. This
+        mind's shutdown drops them, but a voice worker or a raid does not end with it, so any holder but
+        OWN_HOLDER, then or now, keeps the model (for RELEASED_KEEP_ALIVE, once the last lease is released).
+        One log line a model says which it was. It raises nothing, so the stop ends as it would have without
+        it.
 
         The shutdown cancels a hand-over, not its request: that load still lands and pins the model,
         and Ollama lists a model only from then on. So a load under way is waited for, to its end: the
@@ -756,6 +761,7 @@ class GpuArbiter:
         goes for another holder's model too, if its let-go found nothing to unpin yet: it is made up for
         here. Where that fails, the line names the holder and the failure."""
         live, reason, others = self._live, None, []
+        models = [live]
         now = asyncio.get_running_loop().time
         try:
             async with asyncio.timeout(LEAVE_S) as limit:
@@ -787,7 +793,8 @@ class GpuArbiter:
                             await self._unpin(admin)
                             reason = ",".join(others)
                         else:
-                            listed = [n for n in await admin.loaded_models() if norm(n) == norm(live)]
+                            listed = [n for n in await admin.loaded_models() if norm(n) in self._pinned]
+                            models = [live if norm(n) == norm(live) else n for n in listed] or models
                             for name in listed:
                                 await admin.unload(name)
                             reason = None if listed else "not_loaded"
@@ -795,10 +802,11 @@ class GpuArbiter:
             reason = ",".join([*others, "timeout"])
         except Exception:
             reason = ",".join([*others, "ollama_failed"])
-        if reason is None:
-            log("mind_model_unloaded", model=live)
-        else:
-            log("mind_model_kept", model=live, reason=reason)
+        for name in models:
+            if reason is None:
+                log("mind_model_unloaded", model=name)
+            else:
+                log("mind_model_kept", model=name, reason=reason)
 
     async def foreign_models(self, expected: str | None) -> list[str]:
         """The loaded models other than `expected` and the embedding model, as Ollama lists
