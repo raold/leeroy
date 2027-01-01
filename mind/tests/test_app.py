@@ -1419,6 +1419,35 @@ def test_a_clean_stop_ends_the_same_without_ollama(tmp_path, caplog):
                                    f"mind_model_kept: model={live} reason=ollama_failed"]
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_a_clean_stop_waits_for_a_load_only_for_what_the_stop_has_left(tmp_path, caplog, late):
+    """`late`: the shutdown itself took a minute, so a load still under way is only named."""
+    def prepare(app):
+        admin = ShutAdmin(app)
+        admin.gpu_gate, loop = app.gpu.gate, asyncio.get_running_loop()
+        admin.loaded.remove(app.cfg.models.live)
+        load = loop.create_future()
+        app.gpu.gate.linger(load)               # its caller is gone, its request still runs
+
+        def land():
+            admin.loaded.append(app.cfg.models.live)
+            load.set_result(None)
+
+        async def drain():
+            if late:
+                app.stop_began -= 60
+            else:
+                loop.call_later(0.5, land)
+        app.register_shutdown_drain(drain)
+        return admin
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        code, admin = _served(tmp_path, prepare)
+    live = admin.app.cfg.models.live
+    assert code == 0 and admin.calls == ([] if late else [("unload", live)])
+    assert _stop_lines(caplog) == ["shutdown_complete", f"mind_model_kept: model={live} reason=still_loading"
+                                   if late else f"mind_model_unloaded: model={live}"]
+
+
 def test_an_app_that_is_not_the_service_leaves_the_model_alone(tmp_path):
     """A sandbox's app shares the live mind's Ollama: its stop() unloads nothing."""
     async def main():

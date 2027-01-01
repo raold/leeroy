@@ -16,6 +16,7 @@ import pytest
 
 from conftest import run
 from leeroy_mind.llm.client import LLMError
+from leeroy_mind.llm.pause import PauseGate
 from leeroy_mind.llm.presets import LIVE as LIVE_PRESET
 from leeroy_mind.llm.presets import Preset
 from leeroy_mind.nightly import gpu
@@ -1027,3 +1028,106 @@ def test_the_stop_s_requests_have_a_short_timeout_of_their_own(h, monkeypatch):
     assert sent.timeouts == [gpu.LEAVE_SOCKET_S] * 2 and gpu.LEAVE_SOCKET_S <= 5 and gpu.LEAVE_S <= 10
     run(admin.loaded_models())
     assert sent.timeouts[-1] == 30.0    # the admin itself keeps its own
+
+
+# -- leave, while the model is still loading -------------------------------------------------------
+
+class Loading:
+    """Ollama over the fake network while it loads the live model: /api/ps lists a model only once it
+    is loaded, and the request that loads it is answered only then (`land`, or `fail`)."""
+
+    def __init__(self, h, monkeypatch):
+        self.h, self.listed = h, [h.EMB]
+        self.started, self.go, self.fails = threading.Event(), threading.Event(), False
+        self.sent = capture_urlopen(monkeypatch, answer=self._answer)
+        self.admin = HttpOllamaAdmin("http://localhost:11434")
+        self.admin.gpu_gate = PauseGate()
+        self.arb = GpuArbiter(self.admin, h.settings)
+
+    def _answer(self, path, body):
+        if path.endswith("/api/ps"):
+            return json.dumps({"models": [{"name": n} for n in self.listed]}).encode()
+        if body["keep_alive"] == 0:
+            self.listed.remove(body["model"])
+        else:
+            self.started.set()
+            assert self.go.wait(5)
+            if self.fails:
+                raise urllib.error.URLError("the runner ended")
+            self.listed.append(body["model"])
+        return b'{"done": true}'
+
+    async def stopped_while_loading(self, *, holder="server") -> None:
+        """A lease starts the load, and the mind's shutdown cancels the hand-over and drops the lease."""
+        assert self.arb.hold(holder)
+        task = asyncio.create_task(self.arb.hand_over())
+        while not self.started.is_set():
+            await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await self.arb.release_live(holder)
+
+    def asked(self) -> list[str]:
+        """What was asked of Ollama, the load itself aside: "ps", or the model of an unload."""
+        return ["ps" if body is None else body["model"] for _, body in self.sent
+                if body is None or body["keep_alive"] == 0]
+
+
+@pytest.fixture
+def loading(h, monkeypatch):
+    out = Loading(h, monkeypatch)
+    yield out
+    out.go.set()        # a red test must not leave the thread waiting
+
+
+def leave_after(loading, caplog, *held, land=None, began=None) -> float:
+    """leave() once the stop has cancelled the load; `land`: the load ends that many seconds later.
+    The seconds it took."""
+    async def go():
+        await loading.stopped_while_loading(holder=held[0] if held else "server")
+        loop = asyncio.get_running_loop()
+        if land is not None:
+            loop.call_later(land, loading.go.set)
+        start = loop.time()
+        stop_began = () if began is None else (start - began,)
+        await asyncio.wait_for(loading.arb.leave(frozenset(held or ("server",)), *stop_began), 4)
+        took = loop.time() - start
+        loading.go.set()
+        return took
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        return run(go())
+
+
+def test_a_clean_stop_waits_for_a_load_under_way_and_then_unloads(h, loading, caplog, monkeypatch):
+    """The load outlives its caller and pins the model as it lands. It may take longer than LEAVE_S,
+    which then still stands for the two requests after it."""
+    monkeypatch.setattr(gpu, "LEAVE_S", 0.4)
+    assert leave_after(loading, caplog, land=0.6) >= 0.5
+    assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"]
+    assert loading.listed == [h.EMB] and loading.asked()[-2:] == ["ps", h.LIVE]
+
+
+def test_a_load_that_outlasts_the_wait_is_named_and_not_called_not_loaded(h, loading, caplog, monkeypatch):
+    monkeypatch.setattr(gpu, "LOAD_UNTIL_S", 0.1)
+    assert leave_after(loading, caplog) < 2
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading"]
+    assert h.LIVE not in loading.asked()
+
+
+def test_the_wait_for_a_load_counts_from_the_start_of_the_stop(h, loading, caplog):
+    """A shutdown that has spent the time itself leaves none for the load."""
+    assert leave_after(loading, caplog, began=gpu.LOAD_UNTIL_S + 1) < 2
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading"]
+
+
+def test_a_load_that_fails_leaves_nothing_to_unload(h, loading, caplog):
+    loading.fails = True
+    leave_after(loading, caplog, land=0.05)
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=not_loaded"]
+    assert h.LIVE not in loading.asked()
+
+
+def test_a_clean_stop_does_not_wait_for_a_load_whose_model_stays(h, loading, caplog):
+    assert leave_after(loading, caplog, "voice_gpu") < 2
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
