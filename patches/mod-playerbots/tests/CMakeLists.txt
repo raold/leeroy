@@ -287,6 +287,22 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsKarsh(Player* bot)" BrcHol
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcKarshTankMove(Player* bot, Position& to)" BrcKarshTankMove)
 add_executable(brc_karsh_wiring_test BrcKarshWiring.cpp)
 target_include_directories(brc_karsh_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0128: from a place that no straight line leaves, his tank takes the navmesh's way into the lava.
+extract_method("${brc}/BRCTriggers.cpp"
+    "Unit* IdleEnemyBy(Player* bot, std::vector<BrcRules::Place> const& way)" BrcIdleEnemyBy)
+extract_method("${brc}/BRCTriggers.cpp"
+    "BrcRules::KarshWay SearchKarshWay(Player* bot, std::vector<BrcRules::Point> const& spots, float z)"
+    BrcSearchKarshWay)
+extract_method("${brc}/BRCTriggers.cpp"
+    "bool KarshWayRound(Player* bot, std::vector<BrcRules::Point> const& spots, float z, Position& to)"
+    BrcKarshWayRound)
+extract_method("${brc}/BRCTriggers.cpp" "std::optional<float> BrcKarshWayYards(Player* bot, Position const& to)"
+    BrcKarshWayYards)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy)" BrcKarshNoWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshWayTaken(Player* bot, float yards)" BrcKarshWayTaken)
+extract_method("${brc}/BRCActions.cpp" "bool BrcKarshTankAction::Execute(Event /*event*/)" BrcKarshTankExecute)
+add_executable(brc_karsh_path_test BrcKarshPath.cpp)
+target_include_directories(brc_karsh_path_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
 # that takes a bot off one.
 extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
@@ -1082,6 +1098,10 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcKarshFirst = SwitchOption(\"Playerbots.BrcKarshFirst\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcKarshFirst = 1\n")
+# ... and patch 0128's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcKarshPath = SwitchOption(\"Playerbots.BrcKarshPath\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcKarshPath = 1\n")
 # Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
     "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
@@ -1171,6 +1191,7 @@ add_test(NAME brc_defense_wiring_test COMMAND brc_defense_wiring_test)
 add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
 add_test(NAME brc_karsh_wiring_test COMMAND brc_karsh_wiring_test)
+add_test(NAME brc_karsh_path_test COMMAND brc_karsh_path_test)
 add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
 add_test(NAME brc_karsh_first_test COMMAND brc_karsh_first_test)
 add_test(NAME brc_beauty_spread_test COMMAND brc_beauty_spread_test)

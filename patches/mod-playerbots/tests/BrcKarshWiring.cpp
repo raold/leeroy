@@ -9,10 +9,12 @@
 #include <string>
 #include <vector>
 
+#include "BRCKarshWay.h"
 #include "BRCRules.h"
 
 using uint8 = std::uint8_t;
 using uint32 = std::uint32_t;
+using uint64 = std::uint64_t;
 
 namespace
 {
@@ -52,6 +54,12 @@ struct Position
 Position const KARSH_LAVA = Position(237.2951f, 784.7761f, 95.99241f);
 // A one-liner in the module, so it is faked rather than extracted.
 BrcRules::Point PointOf(Position const& at) { return { at.x, at.y }; }
+uint32 getMSTime() { return 1000; }
+
+struct ObjectGuid
+{
+    uint64 GetRawValue() const { return 7; }
+};
 
 struct Aura
 {
@@ -80,6 +88,8 @@ struct Unit
     Map* map = nullptr;
     Map* GetMap() const { return map; }
     uint32 GetMapId() const { return BRC_MAP_ID; }
+    uint32 GetInstanceId() const { return 1; }
+    ObjectGuid GetGUID() const { return {}; }
     Position const& GetPosition() const { return at; }
     float GetPositionX() const { return at.x; }
     float GetPositionY() const { return at.y; }
@@ -114,6 +124,13 @@ struct PlayerbotAI
 #include "BRCPlanHook.h"
 BrcRules::MovePlan Noted(Player* /*bot*/, BrcPlanHook::Kind /*kind*/, BrcRules::MovePlan plan) { return plan; }
 #endif
+
+// Patch 0128's way round a corner is compiled in BrcKarshPath.cpp. Here every straight line is free.
+bool KarshWayRound(Player* /*bot*/, std::vector<BrcRules::Point> const& /*spots*/, float /*z*/, Position& /*to*/)
+{
+    check(false, "no way is searched where a straight line is free");
+    return false;
+}
 
 #include "BrcEngagedBoss.inc"
 #include "BrcBeamFreeSpot.inc"
