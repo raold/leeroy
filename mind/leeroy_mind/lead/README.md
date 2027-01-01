@@ -1,6 +1,6 @@
 # His "you lead"
 
-Before this, every cast member of his group followed him: he led everywhere. Now when he says in
+The cast members of his group follow him, unless he asks one to lead. When he says in
 party or raid chat (or whispers a member of his group) "you lead", "take the lead", "lead the way",
 "take us questing", "go grind" or "lead us to the inn", a member **leads**: she chooses where to go
 and what to do, the others of his group follow her, and he follows her himself (`/follow`). Her
@@ -14,7 +14,7 @@ answer says exactly what happened: never "I'm leading" unless she is.
 - Native `Leeroy.Lead.Enable = 1` in `mod_leeroy.conf` (default 1, `.reload config`; see
   `modules/mod-leeroy/README.md`). While it is 0 native refuses `off` and she says she can't take
   the lead right now; setting it to 0 ends the lead in force.
-- A worldserver whose hello lacks the `lead` feature (before this release) is never sent a
+- A worldserver whose hello lacks the `lead` feature is never sent a
   `lead_do`: in the open world she says she can't take the lead; inside an instance the
   dungeon-clear path below works on any worldserver.
 
