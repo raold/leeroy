@@ -147,7 +147,11 @@ Creature* Unit::FindNearestCreature(uint32 wanted, float range) const
 struct Group
 {
     ObjectGuid icons[8];
-    ObjectGuid GetTargetIcon(uint8 icon) const { return icon < 8 ? icons[icon] : ObjectGuid{}; }
+    ObjectGuid GetTargetIcon(uint8 icon) const
+    {
+        check(icon < 8, "there are eight marks, and no ninth is asked for");
+        return icon < 8 ? icons[icon] : ObjectGuid{};
+    }
 };
 struct Player : Unit
 {
