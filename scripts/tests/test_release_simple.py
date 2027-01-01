@@ -411,6 +411,15 @@ class FullRunTest(SimpleCase):
                 self.assertRegex(said, f"  lost {SETS} A 19 tp-19-3: {text}")
                 self.approvals = []
 
+    def test_its_own_judge_asks_for_no_word_of_dungeon_clear(self):
+        """The other dungeons need `success` too. Blackrock's rule is the one that its release was asked by."""
+        last = good.run()
+        last.record["result"] = "wipe"
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, last))
+        said = self.goes_on()
+        self.assertIn("4 cleared, 0 lost, 0 held, 0 broken off", said)
+        self.assertNotIn("NO CLEAR", said)
+
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
         why = "run disabled: Onges died and no one left alive\ncan resurrect \u2014 killed by Rom'ogg \u2192 his chains"
@@ -856,6 +865,10 @@ class EvidenceTest(SimpleCase):
         named = [*tried, *(f"20261220_170000-{key}-restart" for key in ("sc", "tjs", "tott"))]
         for name in named:
             (self.runs / name).mkdir()
+        for name in ("brc-trial-2", "sc-broken-off-12345678"):  # no runner of ours gives such a name
+            (self.runs / f"20261220_170000-{name}").mkdir()
+            self.refused(f"20261220_170000-{name}: nobody here knows what is played in a folder of this kind")
+            (self.runs / f"20261220_170000-{name}").rmdir()
         said = self.goes_on()
         self.assertIn("played on this build and NOT read here, but for how its worlds ended: "
                       f"{', '.join(sorted(named))}\n", said)

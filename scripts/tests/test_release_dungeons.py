@@ -373,7 +373,8 @@ class Cases:
             self.assertIn(f"20261220_170000-{kind}", said)  # named, since nothing here read what was played there
             (self.runs / f"20261220_170000-{kind}").rmdir()
         for kind in (f"{self.key}-again-12345678", f"{self.key}-full", f"{self.key}-rounds-12345678", "x",
-                     f"{'sc' if self.key == 'tjs' else 'tjs'}-sets-12345678", "brc-restart-2nd"):
+                     f"{'sc' if self.key == 'tjs' else 'tjs'}-sets-12345678", "brc-restart-2nd",
+                     f"{self.key}-trial-2", "brc-broken-off-12345678"):
             with self.subTest(kind=kind):
                 (self.runs / f"20261220_170000-{kind}").mkdir()
                 self.refused(f"20261220_170000-{kind}: nobody here knows what is played in a folder of this kind")
