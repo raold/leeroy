@@ -420,14 +420,14 @@ def test_registry_values_prefer_the_user_hive_and_only_ollama_keys(monkeypatch):
 
 
 class FakeOllamaServer:
-    """A local HTTP server standing in for Ollama on a free port (never 11434)."""
+    """A local HTTP server standing in for Ollama on a free port (never 11434). The port is its own from the
+    start, so no test beside this one can take it: bound but not listening, it refuses like a stopped server.
+    It comes up once; after down() take a new one."""
 
     def __init__(self, ps=None, tags=None):
-        import socket
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        self.port = s.getsockname()[1]
-        s.close()
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self.ps, self.tags, self.server = ps or [], tags or [], None
         self.timer = None
@@ -454,8 +454,12 @@ class FakeOllamaServer:
             def log_message(self, *a):
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H, bind_and_activate=False)
+        server.socket.close()
+        server.socket = self.sock
+        server.server_activate()
+        self.server = server
+        threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def down(self):
         if self.timer:
@@ -464,6 +468,7 @@ class FakeOllamaServer:
             self.server.shutdown()
             self.server.server_close()
             self.server = None
+        self.sock.close()
 
 
 class FakeSpawn:
@@ -582,10 +587,13 @@ def test_ollama_start_timeout_raises_start():
 
 def test_ollama_stop_that_leaves_a_process_raises_stop():
     server = FakeOllamaServer()
-    o, _ = make_ollama(server, run=FakeRun(stubborn=True), stop_s=0.6)
-    with pytest.raises(OllamaError) as e:
-        run(o.stop())
-    assert e.value.code == "stop"
+    try:
+        o, _ = make_ollama(server, run=FakeRun(stubborn=True), stop_s=0.6)
+        with pytest.raises(OllamaError) as e:
+            run(o.stop())
+        assert e.value.code == "stop"
+    finally:
+        server.down()
 
 
 def test_listed_and_loaded():
@@ -692,6 +700,7 @@ def test_start_breaks_away_from_the_job_and_falls_back_when_refused():
         run(o.start())
         assert spawn.calls[0][1]["creationflags"] & procs.CREATE_BREAKAWAY_FROM_JOB
         server.down()
+        server = FakeOllamaServer()
         refusing = FakeSpawn(server, 0)
         inner = refusing.__call__
 
