@@ -298,7 +298,7 @@ extract_method("${brc}/BRCTriggers.cpp"
     BrcKarshWayRound)
 extract_method("${brc}/BRCTriggers.cpp" "std::optional<float> BrcKarshWayYards(Player* bot, Position const& to)"
     BrcKarshWayYards)
-extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy)" BrcKarshNoWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshNoWay(" BrcKarshNoWay)
 extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshWayTaken(Player* bot, float yards)" BrcKarshWayTaken)
 extract_method("${brc}/BRCActions.cpp" "bool BrcKarshTankAction::Execute(Event /*event*/)" BrcKarshTankExecute)
 add_executable(brc_karsh_path_test BrcKarshPath.cpp)

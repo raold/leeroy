@@ -153,8 +153,10 @@ in it only from 0.1 yd above the surface down. So no part of the way had to be e
 `brc_karsh_way instance bot yd way_yd` in `Playerbots.log` says that the way was taken: the tank's yards to the lava in
 a straight line and those of the way. `brc_karsh_no_way instance bot yd why enemy` says why none was: `no_path`, `lava`,
 `level` and `short` as in 0118, `long` or `detour` for the two limits, `enemy` with the entry of who stands there; or
-playerbots refused the order: `cannot_move`, `earlier_move` or `refused`. Each comes once for a fight. With neither line
-a straight line was free, or the switch is off.
+playerbots refused the order: `cannot_move`, `earlier_move` or `refused`. Each comes once for a fight, and
+`earlier_move` only until a way was taken: Karsh walks behind the tank, so the spot shifts a little with every answer,
+and the order that still moves it is the walk's own. It doesn't use up the line for a real reason either. With neither
+line a straight line was free, or the switch is off.
 
 `Playerbots.BrcKarshPath = 0` turns it off. The places come from one recorded fight and the navmesh; no world has run it
 yet.

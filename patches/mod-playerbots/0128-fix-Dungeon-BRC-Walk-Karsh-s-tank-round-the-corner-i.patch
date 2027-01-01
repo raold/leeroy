@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 14:28:43 -0500
+Date: Fri, 1 Jan 2027 15:08:03 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Walk Karsh's tank round the corner into the
  lava
 
@@ -18,13 +18,13 @@ fight that the way was taken or why not.
 Playerbots.BrcKarshPath = 0 turns it off.
 ---
  conf/playerbots.conf.dist          |   5 +
- src/Ai/Dungeon/BRC/BRCActions.cpp  |  21 ++++-
- src/Ai/Dungeon/BRC/BRCKarshWay.h   | 146 +++++++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 103 +++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCActions.cpp  |  20 +++-
+ src/Ai/Dungeon/BRC/BRCKarshWay.h   | 158 +++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 104 ++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCTriggers.h   |   9 ++
  src/PlayerbotAIConfig.cpp          |   1 +
  src/PlayerbotAIConfig.h            |   1 +
- 7 files changed, 284 insertions(+), 2 deletions(-)
+ 7 files changed, 296 insertions(+), 2 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCKarshWay.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -44,10 +44,10 @@ index 874de831..71323756 100644
  # cast (Blink, Ice Block, Divine Shield, Deterrence, ...), on the healer first if it can. Never an immunity on a tank.
  # 0 turns this off. Default: 1.
 diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
-index 02590cc7..4612b855 100644
+index 02590cc7..014b6c9a 100644
 --- a/src/Ai/Dungeon/BRC/BRCActions.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
-@@ -245,7 +245,26 @@ bool BrcLeaveZealotAction::Execute(Event /*event*/)
+@@ -245,7 +245,25 @@ bool BrcLeaveZealotAction::Execute(Event /*event*/)
  bool BrcKarshTankAction::Execute(Event /*event*/)
  {
      Position to;
@@ -62,12 +62,11 @@ index 02590cc7..4612b855 100644
 +                MovementPriority::MOVEMENT_COMBAT))
 +    {
 +        // The same order within 5 s is no refusal: the bot walks on it.
-+        if (!IsDuplicateMove(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ()))
-+            BrcKarshNoWay(bot,
-+                          !IsMovingAllowed()                                        ? "cannot_move"
-+                          : IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT) ? "earlier_move"
-+                                                                                    : "refused",
-+                          0);
++        if (IsDuplicateMove(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ()))
++            return false;
++        bool const held = !IsMovingAllowed();
++        bool const earlier = !held && IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT);
++        BrcKarshNoWay(bot, held ? "cannot_move" : earlier ? "earlier_move" : "refused", 0, earlier);
 +        return false;
 +    }
 +    BrcKarshWayTaken(bot, *yards);
@@ -77,10 +76,10 @@ index 02590cc7..4612b855 100644
  bool BrcKarshLavaAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCKarshWay.h b/src/Ai/Dungeon/BRC/BRCKarshWay.h
 new file mode 100644
-index 00000000..b0b87250
+index 00000000..8c2b3cfb
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCKarshWay.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,158 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -91,7 +90,9 @@ index 00000000..b0b87250
 +#define PLAYERBOTS_BRCKARSHWAY_H
 +
 +#include <algorithm>
++#include <array>
 +#include <cmath>
++#include <cstddef>
 +#include <cstdint>
 +#include <map>
 +#include <mutex>
@@ -159,6 +160,14 @@ index 00000000..b0b87250
 +    std::uint32_t enemy = 0;
 +};
 +
++// What the log says of a fight: a way was taken, none was and why, or an earlier order still moves the tank.
++enum class KarshLine
++{
++    Way,
++    NoWay,
++    EarlierMove
++};
++
 +// The last answer of each tank in each instance, which holds for KARSH_WAY_ASK_MS, and what the log has said of its
 +// fight. Maps update on different threads, so it locks and hands out copies. A fight in which the tank hasn't had him
 +// for KARSH_FIGHT_OVER_MS is over, and the next one starts from nothing.
@@ -197,12 +206,15 @@ index 00000000..b0b87250
 +        fight.askedMs = nowMs;
 +    }
 +
-+    // Whether the log may say that a way was taken, or that none was: each once for a fight.
-+    bool Tells(std::uint32_t instance, std::uint64_t tank, bool taken)
++    // Whether the log may say so: each line once for a fight. An earlier order is most often this walk's own, since the
++    // spot shifts as Karsh follows his tank. So it is told only until a way was taken.
++    bool Tells(std::uint32_t instance, std::uint64_t tank, KarshLine line)
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
 +        Fight& fight = fights[{ instance, tank }];
-+        return !std::exchange(taken ? fight.tookTold : fight.noWayTold, true);
++        if (line == KarshLine::EarlierMove)
++            line = KarshLine::NoWay;
++        return !std::exchange(fight.told[std::size_t(line)], true);
 +    }
 +
 +private:
@@ -211,8 +223,7 @@ index 00000000..b0b87250
 +        std::uint32_t seenMs = 0;
 +        std::uint32_t askedMs = 0;
 +        std::optional<KarshWay> way;
-+        bool tookTold = false;
-+        bool noWayTold = false;
++        std::array<bool, 3> told = {};
 +    };
 +
 +    std::mutex mutex;
@@ -228,7 +239,7 @@ index 00000000..b0b87250
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index e4c9c84b..69bc6f00 100644
+index e4c9c84b..f1303938 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -17,6 +17,10 @@
@@ -252,7 +263,7 @@ index e4c9c84b..69bc6f00 100644
 +// Patch 0128. A living enemy that fights nobody yet and stands too near a way, or none. Karsh's own two don't count.
 +Unit* IdleEnemyBy(Player* bot, std::vector<BrcRules::Place> const& way)
 +{
-+    float const range = BrcRules::KARSH_WAY_MAX + BrcRules::KARSH_WAY_CLEAR;
++    float const range = BrcRules::KARSH_WAY_MAX;
 +    std::list<Unit*> enemies;
 +    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, range);
 +    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, enemies, check);
@@ -281,7 +292,7 @@ index e4c9c84b..69bc6f00 100644
 +        found = { spot, way.length, broken ? broken : BrcRules::KarshWayRefused(way, spot, straight), 0 };
 +        if (broken)
 +            continue;
-+        if (Unit* enemy = found.why ? nullptr : IdleEnemyBy(bot, points))
++        if (Unit* enemy = found.why ? nullptr : IdleEnemyBy(bot, { points.front(), points.back() }))
 +        {
 +            found.why = "enemy";
 +            found.enemy = enemy->GetEntry();
@@ -333,7 +344,7 @@ index e4c9c84b..69bc6f00 100644
              return BrcRules::MovePlan::Stuck;
          return bot->GetExactDist2d(to) <= KARSH_SPOT_REACHED ? BrcRules::MovePlan::Stay : BrcRules::MovePlan::Go;
      }
-@@ -468,6 +543,32 @@ bool BrcTooCloseToLava(Player* bot)
+@@ -468,6 +543,33 @@ bool BrcTooCloseToLava(Player* bot)
             bot->GetExactDist2d(KARSH_LAVA) < LAVA_KEEP_AWAY;
  }
  
@@ -349,16 +360,17 @@ index e4c9c84b..69bc6f00 100644
 +    return way->yards;
 +}
 +
-+void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy)
++void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy, bool earlier)
 +{
-+    if (BrcRules::KarshTankWays().Tells(bot->GetInstanceId(), bot->GetGUID().GetRawValue(), false))
++    if (BrcRules::KarshTankWays().Tells(bot->GetInstanceId(), bot->GetGUID().GetRawValue(),
++                                        earlier ? BrcRules::KarshLine::EarlierMove : BrcRules::KarshLine::NoWay))
 +        LOG_INFO("playerbots", "brc_karsh_no_way instance={} bot={} yd={:.1f} why={} enemy={}", bot->GetInstanceId(),
 +                 bot->GetGUID().GetCounter(), bot->GetExactDist2d(KARSH_LAVA), why, enemy);
 +}
 +
 +void BrcKarshWayTaken(Player* bot, float yards)
 +{
-+    if (BrcRules::KarshTankWays().Tells(bot->GetInstanceId(), bot->GetGUID().GetRawValue(), true))
++    if (BrcRules::KarshTankWays().Tells(bot->GetInstanceId(), bot->GetGUID().GetRawValue(), BrcRules::KarshLine::Way))
 +        LOG_INFO("playerbots", "brc_karsh_way instance={} bot={} yd={:.1f} way_yd={:.1f}", bot->GetInstanceId(),
 +                 bot->GetGUID().GetCounter(), bot->GetExactDist2d(KARSH_LAVA), yards);
 +}
@@ -367,7 +379,7 @@ index e4c9c84b..69bc6f00 100644
  {
      if (PlayerbotAI::IsTank(bot) || !(PlayerbotAI::IsRanged(bot) || PlayerbotAI::IsHeal(bot)))
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
-index 43cc53a2..44bda538 100644
+index 43cc53a2..d0cb4199 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.h
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
 @@ -7,6 +7,8 @@
@@ -387,9 +399,9 @@ index 43cc53a2..44bda538 100644
 +// there.
 +std::optional<float> BrcKarshWayYards(Player* bot, Position const& to);
 +// What the log says of it, each once for a fight: the way was taken, or why there was none. enemy: who stands
-+// beside it.
++// beside it. earlier: an order from before still moves the tank, which is no news once the way was taken.
 +void BrcKarshWayTaken(Player* bot, float yards);
-+void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy);
++void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy, bool earlier = false);
  // Karsh: the bot is the tank he fights, and has somewhere free to take him or is already where it should be.
  bool BrcHoldsKarsh(Player* bot);
  // Karsh: a bot other than his tank is too close to the lava.

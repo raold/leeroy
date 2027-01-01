@@ -304,6 +304,7 @@ public:
 BrcRules::MovePlan Noted(Player* /*bot*/, BrcPlanHook::Kind /*kind*/, BrcRules::MovePlan plan) { return plan; }
 #endif
 
+void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy, bool earlier = false);
 #include "BrcEngagedBoss.inc"
 #include "BrcBeamFreeSpot.inc"
 #include "BrcBeamFirstFreeSpot.inc"
@@ -327,6 +328,8 @@ bool Ends(std::string const& text, std::string const& with)
 {
     return text.size() >= with.size() && !text.compare(text.size() - with.size(), with.size(), with);
 }
+
+std::string const SLAVE_IS_WHY = " | enemy | " + std::to_string(NPC_BELLOWS_SLAVE);
 
 // The navmesh's way from a place down the ramp and round its foot to the spot.
 Way Round(Position const& from, G3D::Vector3 const& to)
@@ -437,13 +440,19 @@ void TheLedger()
     check(ways.Last(1, 9) && ways.Last(1, 9)->yards == 50.0f, "the last one stays to be read");
     check(!ways.Known(2, 9, 1000) && !ways.Known(1, 10, 1000) && !ways.Last(2, 9) && !ways.Last(1, 10),
           "for its tank in its instance only");
-    check(ways.Tells(1, 9, true) && !ways.Tells(1, 9, true) && ways.Tells(1, 9, false) && !ways.Tells(1, 9, false),
-          "a way taken is told once, one not taken once");
-    check(ways.Tells(2, 9, true) && ways.Tells(1, 10, true), "each instance and each tank by itself");
+    using Line = BrcRules::KarshLine;
+    check(ways.Tells(1, 9, Line::EarlierMove) && !ways.Tells(1, 9, Line::EarlierMove),
+          "before a way was taken, an earlier order is told once");
+    check(ways.Tells(1, 9, Line::Way) && !ways.Tells(1, 9, Line::Way), "a way taken is told once");
+    check(ways.Tells(1, 9, Line::NoWay) && !ways.Tells(1, 9, Line::NoWay), "and one not taken, after both, once");
+    check(ways.Tells(2, 9, Line::Way) && ways.Tells(1, 10, Line::Way), "each instance and each tank by itself");
+    check(!ways.Tells(2, 9, Line::EarlierMove) && ways.Tells(2, 9, Line::NoWay),
+          "once a way was taken an earlier order is no news, and a reason still is");
     ways.Fights(1, 9, 6000);
-    check(!ways.Tells(1, 9, true) && ways.Last(1, 9), "5 s without him is the same fight");
+    check(!ways.Tells(1, 9, Line::Way) && ways.Last(1, 9), "5 s without him is the same fight");
     ways.Fights(1, 9, 11001);
-    check(!ways.Last(1, 9) && !ways.Known(1, 9, 1100) && ways.Tells(1, 9, true) && ways.Tells(1, 9, false),
+    check(!ways.Last(1, 9) && !ways.Known(1, 9, 1100) && ways.Tells(1, 9, Line::EarlierMove) &&
+              ways.Tells(1, 9, Line::Way) && ways.Tells(1, 9, Line::NoWay),
           "longer is a new one, which starts from nothing");
 }
 
@@ -579,6 +588,35 @@ void WhoStandsBesideIt()
     check(!beside([](Fight& fight) { fight.slave.target = false; }), "nor one that nobody can attack");
     check(!beside([](Fight& fight) { fight.slave.entry = NPC_CONFLAGRATION; }), "nor one of his own two");
 
+    // The way bends 12 yd off the straight line, and the slave stands 28 yd off it, 16 yd from the bend.
+    auto const bends = [&beside](float slaveY)
+    {
+        return beside(
+            [slaveY](Fight& fight)
+            {
+                navmesh = [](G3D::Vector3 const& to)
+                {
+                    Way way = Round(RAMP, to);
+                    way.points[1] = { 254.3f, 806.3f, 96.0f };
+                    way.length = 54.8f;
+                    return way;
+                };
+                fight.slave.at = Position(247.4f, slaveY, 96.0f);
+            });
+    };
+    check(!bends(835.0f), "a way with a bend is taken when nobody is near it");
+    check(bends(820.7f), "but not past one who is near its bend, and far from the straight line");
+
+    // From 59 yd away and 7 yd up, one who stands 17 yd beyond the lava is 78 yd from the tank.
+    Position const top(292.0f, 808.0f, 103.0f);
+    Fight high(top);
+    check(high.IntoTheLava(), "from farther up the ramp as well: the floor asked for is the lava's");
+    Fight beyond(top);
+    beyond.slave.at = Position(220.7f, 777.7f, 96.0f);
+    unfriendly.push_back(&beyond.slave);
+    check(beyond.LeftAlone() && logged.size() == 1 && Ends(logged[0], SLAVE_IS_WHY),
+          "whoever stands at the far end of the longest way is seen");
+
     Fight fight;
     fight.slave.at = Position(270.0f, 815.0f, 96.0f);
     check(fight.IntoTheLava(), "the way is taken while nobody is near");
@@ -601,6 +639,39 @@ void AnOrderPlayerbotsRefuses()
     kept([] { busy.earlier = true; }, "earlier_move", "nor is one that an earlier order still moves");
     kept([] { busy.kept = true; }, "refused", "nor one that playerbots refuses for a reason of its own");
     kept([] { busy.again = true; }, nullptr, "the same order within 5 s is no refusal: it walks on it");
+}
+
+// Karsh walks behind his tank, so the spot beyond the lava shifts a little with each answer. That is no second order to
+// the same spot, and the first one still moves the tank.
+void HeFollowsHisTank()
+{
+    Fight fight;
+    check(fight.IntoTheLava() && logged.size() == 1, "the way is taken and told");
+    fight.tank.at = Position(279.0f, 804.8f, 98.0f);
+    fight.karsh.at = Position(280.8f, 805.6f, 98.3f);
+    busy.earlier = true;
+    nowMs += 500;
+    check(!fight.Walks() && paths == 2 && logged.size() == 1, "its own order that still runs is no reason to tell");
+    fight.slave.at = Position(270.0f, 815.0f, 96.0f);
+    unfriendly.push_back(&fight.slave);
+    nowMs += 500;
+    check(fight.LeftAlone() && logged.size() == 2 && logged.back().rfind("brc_karsh_no_way instance=", 0) == 0 &&
+              Ends(logged.back(), SLAVE_IS_WHY),
+          "and an enemy who comes later still is");
+
+    Fight late;
+    busy.earlier = true;
+    check(!late.Walks() && late.Told("earlier_move"), "an order from before the way was taken is told");
+    busy.earlier = false;
+    late.slave.at = Position(270.0f, 815.0f, 96.0f);
+    unfriendly.push_back(&late.slave);
+    nowMs += 500;
+    check(late.LeftAlone() && logged.size() == 2 && Ends(logged.back(), SLAVE_IS_WHY),
+          "and it doesn't use up the line for a real reason");
+    unfriendly.pop_back();
+    nowMs += 500;
+    check(late.IntoTheLava() && logged.size() == 3 && logged.back().rfind("brc_karsh_way instance=", 0) == 0,
+          "nor the one for the way");
 }
 
 void EachFightByItself()
@@ -650,6 +721,7 @@ int main()
     TheNextSpot();
     WhoStandsBesideIt();
     AnOrderPlayerbotsRefuses();
+    HeFollowsHisTank();
     EachFightByItself();
     OutOfTheLava();
     if (failures)
