@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from conftest import run
+from leeroy_mind.llm.borrow import BorrowGate
 from leeroy_mind.llm.client import LLMError
 from leeroy_mind.llm.pause import PauseGate
 from leeroy_mind.llm.presets import LIVE as LIVE_PRESET
@@ -1040,7 +1041,8 @@ class Loading:
     def __init__(self, h, monkeypatch):
         self.h, self.listed = h, [h.EMB]
         self.started, self.go, self.fails = threading.Event(), threading.Event(), False
-        self.ps_takes, self.keeps = 0.0, None       # how long the model stays once it has landed
+        self.ps_takes, self.keeps = 0.0, {}         # how long each model stays once it has landed
+        self.busy, self.refuses = set(), set()      # an unload ends only later; a request fails
         self.sent = capture_urlopen(monkeypatch, answer=self._answer)
         self.admin = HttpOllamaAdmin("http://localhost:11434")
         self.admin.gpu_gate = PauseGate()
@@ -1050,21 +1052,25 @@ class Loading:
         if path.endswith("/api/ps"):
             time.sleep(self.ps_takes if self.go.is_set() else 0)
             return json.dumps({"models": [{"name": n} for n in self.listed]}).encode()
+        if body["model"] in self.refuses:
+            raise urllib.error.URLError("refused")
         if body["keep_alive"] == 0:
-            self.listed.remove(body["model"])
+            if body["model"] not in self.busy:
+                self.listed.remove(body["model"])
         else:
-            self.started.set()
-            assert self.go.wait(5)
-            if self.fails:
-                raise urllib.error.URLError("the runner ended")
             if body["model"] not in self.listed:
+                self.started.set()
+                assert self.go.wait(5)
+                if self.fails:
+                    raise urllib.error.URLError("the runner ended")
                 self.listed.append(body["model"])
-            self.keeps = body["keep_alive"]
+            self.keeps[body["model"]] = body["keep_alive"]
         return b'{"done": true}'
 
-    async def stopped_while_loading(self, *, holder="server") -> None:
-        """A lease starts the load, and the mind's shutdown cancels the hand-over and drops the lease."""
-        assert self.arb.hold(holder)
+    async def stopped_while_loading(self, *, holder="server", held=False) -> None:
+        """A lease (`held`: it stands already) starts the load, and the mind's shutdown cancels the
+        hand-over and drops the lease."""
+        assert held or self.arb.hold(holder)
         task = asyncio.create_task(self.arb.hand_over())
         while not self.started.is_set():
             await asyncio.sleep(0.001)
@@ -1166,7 +1172,7 @@ def test_a_load_that_lands_for_another_holder_does_not_stay_for_ever(h, loading,
     after that let-go and before the last step."""
     leave_after(loading, caplog, holder, land=None if landed else 0.2, landed=landed)
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason={holder}"]
-    assert loading.listed == [h.EMB, h.LIVE] and loading.keeps == "10m" and h.LIVE not in loading.asked()
+    assert loading.listed == [h.EMB, h.LIVE] and loading.keeps[h.LIVE] == "10m" and h.LIVE not in loading.asked()
     assert loading.sent[-1][1]["options"] == {"num_ctx": LIVE_PRESET.options["num_ctx"]}   # no reload
     assert loading.sent.timeouts[-2:] == [gpu.LEAVE_SOCKET_S] * 2
 
@@ -1176,7 +1182,7 @@ def test_a_slow_load_for_another_holder_says_both_and_is_still_waited_for(h, loa
     leave_after(loading, caplog, "voice_gpu", land=0.4)
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu,still_loading",
                             f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
-    assert loading.keeps == "10m"
+    assert loading.keeps[h.LIVE] == "10m"
 
 
 def test_a_pin_that_could_not_be_shortened_is_said(h, caplog):
@@ -1223,8 +1229,8 @@ def test_a_live_model_changed_in_the_settings_does_not_keep_its_pin(h, loading, 
     if holder == "server":
         assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"] and loading.listed == [h.EMB]
     else:
-        assert left(caplog) == ["mind_model_kept: model=new-live:latest reason=voice_gpu"]
-        assert loading.listed == [h.EMB, h.LIVE] and loading.keeps == "10m"
+        assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
+        assert loading.listed == [h.EMB, h.LIVE] and loading.keeps[h.LIVE] == "10m"
 
 
 @pytest.mark.parametrize("night", [False, True])
@@ -1271,3 +1277,140 @@ def test_an_ollama_that_hangs_after_another_holders_load_says_both(h, loading, c
     loading.ps_takes = 1.0
     leave_after(loading, caplog, "voice_gpu", land=0.1)
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu,timeout"]
+
+
+@pytest.mark.parametrize("server", [True, False])
+def test_a_photo_under_way_as_the_stop_begins_leaves_the_model_ten_minutes(h, loading, caplog, server):
+    """The photo's end loads the live model again. It closes after the server's lease, as in the real stop."""
+    loading.arb.live_admission = BorrowGate(h.clock)
+
+    async def go():
+        loading.go.set()
+        if server:
+            await loading.arb.acquire_live("server")
+        else:
+            loading.listed.append(h.LIVE)
+        begun = asyncio.Event()
+
+        async def photo():
+            async with loading.arb.borrow("selfie_request:1"):
+                begun.set()
+                await asyncio.sleep(9)
+        task = asyncio.create_task(photo())
+        await begun.wait()
+        held = loading.arb.holders
+        await loading.arb.release_live("server")
+        await loading.arb.settled()
+        await loading.arb.close_borrow()
+        await asyncio.gather(task, return_exceptions=True)
+        await loading.arb.leave(held)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=selfie_request"]
+    assert loading.listed == [h.EMB, h.LIVE] and loading.keeps == {h.LIVE: "10m"}
+
+
+def test_a_photo_that_ends_with_no_other_lease_leaves_no_pin(h, loading):
+    loading.arb.live_admission = BorrowGate(h.clock)
+
+    async def go():
+        loading.go.set()
+        async with loading.arb.borrow("selfie_request:1"):
+            pass
+        await loading.arb.settled()
+    run(go())
+    assert loading.keeps == {h.LIVE: "10m"}
+
+
+def two_models(h, loading, *held, refuses=None) -> None:
+    """leave() with a retired live model and the new one both loaded."""
+    async def go():
+        loading.go.set()
+        await loading.arb.acquire_live(held[0])
+        loading.arb.reconfigure(replace(h.settings, live_model="new-live:latest"))
+        loading.listed.append("new-live:latest")
+        await loading.arb.release_live(held[0])
+        await loading.arb.settled()
+        if refuses:
+            loading.refuses.add(refuses)
+        await loading.arb.leave(frozenset(held))
+    run(go())
+
+
+def test_a_stop_unloads_both_of_two_live_models(h, loading, caplog):
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        two_models(h, loading, "server")
+    assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}", "mind_model_unloaded: model=new-live:latest"]
+    assert loading.listed == [h.EMB]
+
+
+def test_each_of_two_live_models_has_its_own_outcome(h, loading, caplog):
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        two_models(h, loading, "server", refuses="new-live:latest")
+    assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}",
+                            "mind_model_kept: model=new-live:latest reason=ollama_failed"]
+
+
+def test_another_holder_s_two_live_models_both_lose_their_pin(h, loading, caplog):
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        two_models(h, loading, "voice_gpu")
+    assert left(caplog) == [f"mind_model_kept: model={m} reason=voice_gpu" for m in (h.LIVE, "new-live:latest")]
+    assert loading.keeps == {h.LIVE: "10m", "new-live:latest": "10m"}
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_new_live_model_that_lands_beside_the_old_one_does_not_keep_its_pin(h, loading, caplog, landed):
+    """A chat still runs on the old one, so it is listed on, and the let-go finds it while the new one loads."""
+    async def go():
+        loading.go.set()
+        await loading.arb.acquire_live("voice_gpu")
+        loading.busy.add(h.LIVE)
+        loading.arb.reconfigure(replace(h.settings, live_model="new-live:latest"))
+        loading.go.clear()
+        loading.started.clear()
+        await loading.stopped_while_loading(holder="voice_gpu", held=True)
+        await loading.arb.settled()
+        if landed:
+            loading.go.set()
+            await loading.admin.gpu_gate.landed()
+            await asyncio.sleep(0)
+        else:
+            asyncio.get_running_loop().call_later(0.2, loading.go.set)
+        await loading.arb.leave(frozenset({"voice_gpu"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert loading.keeps == {h.LIVE: "10m", "new-live:latest": "10m"}
+
+
+def test_the_line_for_a_slow_load_names_the_model_that_loads(h, loading, caplog, monkeypatch):
+    """The settings name another one since."""
+    monkeypatch.setattr(gpu, "LOAD_UNTIL_S", 0.1)
+
+    async def go():
+        await loading.stopped_while_loading()
+        loading.arb.reconfigure(replace(h.settings, live_model="new-live:latest"))
+        asyncio.get_running_loop().call_later(0.3, loading.go.set)
+        await loading.arb.leave(frozenset({"server"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading",
+                            f"mind_model_unloaded: model={h.LIVE}"]
+
+
+def test_a_holder_with_no_model_on_the_card_is_said_so(h, caplog):
+    arb = GpuArbiter(FakeAdmin([h.EMB]), h.settings)
+    assert leave(arb, caplog, "voice_gpu") == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu,not_loaded"]
+
+
+def test_a_let_go_that_hangs_still_names_the_holder(h, loading, caplog, monkeypatch):
+    monkeypatch.setattr(gpu, "LEAVE_S", 0.3)
+
+    async def go():
+        loading.go.set()
+        await loading.arb.acquire_live("human")
+        loading.ps_takes = 1.0
+        await loading.arb.release_live("human")
+        await loading.arb.leave(frozenset({"human"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=human,timeout"]
