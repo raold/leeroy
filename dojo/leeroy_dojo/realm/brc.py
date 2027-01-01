@@ -156,7 +156,7 @@ OWN_LINES = {boss: rf"dojo_brc_(?:{boss}|stage .*\bfrom=brc-{boss})" for boss in
     "beauty": r"dojo_brc_(?:beauty|roar|stage .*\bfrom=brc-beauty)"}
 # The lines that tell how far a run got, and the fields that say so (gates.torn).
 LINES = {"brc_encounter": "boss event ms", "dojo_brc_fight": "boss pull result ms", "dojo_brc_end": "boss result ms",
-         "dojo_brc_tank": "swings",
+         "dojo_brc_tank": "boss swings",
          "dojo_brc_state": "boss trash m", "dojo_brc_death": "boss killer taken5 heal5",
          "dojo_brc_trash": "boss event entry spawn", "dojo_brc_beam": "post stacks left_ms",
          "dojo_brc_flat": "spell amount", "dojo_brc_stage": "from", "dojo_brc_romogg": "result ms",

@@ -97,7 +97,13 @@ std::string FormatFight(FightLine const& line)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond);
 }
 
-std::string FormatTank(TankLine const&) { return {}; }
+std::string FormatTank(TankLine const& line)
+{
+    return "dojo_brc_tank instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
+           " boss=" + BossName(line.boss) + " swings=" + std::to_string(line.swings) + " swing_pct_s=" +
+           Rate(line.swing) + " spell_pct_s=" + Rate(line.spell) + " other_swing_pct_s=" + Rate(line.otherSwing) +
+           " other_spell_pct_s=" + Rate(line.otherSpell) + " untold_pct_s=" + Rate(line.untold);
+}
 
 std::string FormatMech(uint32_t instance, Mech const& mech, bool plansShared)
 {
@@ -628,6 +634,8 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
         if (std::optional<FightLine> line = pulls.End(boss, event == BossEvent::Kill, nowMs))
         {
             lines.push_back(FormatFight(*line));
+            std::vector<std::string> const tankLines = TankLines(*line);
+            lines.insert(lines.end(), tankLines.begin(), tankLines.end());
             if (boss == Boss::Romogg)
             {
                 std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);
@@ -902,11 +910,39 @@ void Run::PaidKill(uint64_t victim, std::set<uint64_t> const& alive)
             ++entrant.deadKills;
 }
 
-void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth, std::optional<Boss>, BlowKind)
+void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth, std::optional<Boss> from,
+                     BlowKind kind)
 {
     uint32_t const loss = std::min(damage, health);
+    double const pct = maxHealth ? 100.0 * loss / maxHealth : 0.0;
     for (std::size_t i = 0; i < BossCount; ++i)
-        pulls.TankLoss(static_cast<Boss>(i), loss, maxHealth);
+    {
+        Boss const boss = static_cast<Boss>(i);
+        pulls.TankLoss(boss, loss, maxHealth);
+        if (pct <= 0.0)
+            continue;
+        LaterPull& pull = Later(boss);  // begun afresh at the engage: what comes between pulls is in no line
+        if (kind == BlowKind::None)
+            pull.tankUntold += pct;
+        else if (kind == BlowKind::Melee)
+        {
+            (from == boss ? pull.tankSwing : pull.tankOtherSwing) += pct;
+            pull.tankSwings += from == boss ? 1 : 0;
+        }
+        else
+            (from == boss ? pull.tankSpell : pull.tankOtherSpell) += pct;
+    }
+}
+
+std::vector<std::string> Run::TankLines(FightLine const& fight)
+{
+    LaterPull const& pull = Later(fight.boss);
+    if (pull.tankSwing + pull.tankSpell + pull.tankOtherSwing + pull.tankOtherSpell + pull.tankUntold <= 0.0)
+        return {};
+    double const seconds = std::max<uint64_t>(fight.ms, 1) / 1000.0;  // as Pulls::End rates it
+    return { FormatTank({ instance, fight.pull, fight.boss, pull.tankSwings, pull.tankSwing / seconds,
+                          pull.tankSpell / seconds, pull.tankOtherSwing / seconds, pull.tankOtherSpell / seconds,
+                          pull.tankUntold / seconds }) };
 }
 
 // A boss's kill pull: its own counters become the run's.
@@ -1156,7 +1192,7 @@ BlowKind Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, u
     ledger.blowSpell = tag.spell;
     ledger.blowDamage = damage;
     ledger.overkill = damage > health ? damage - health : 0;
-    return BlowKind::None;
+    return tag.kind;
 }
 
 void Run::HealLanded(uint64_t member, uint64_t healer)
@@ -1720,6 +1756,8 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
         if (std::optional<FightLine> line = pulls.End(static_cast<Boss>(i), false, nowMs))
         {
             lines.push_back(FormatFight(*line));
+            std::vector<std::string> const tankLines = TankLines(*line);
+            lines.insert(lines.end(), tankLines.begin(), tankLines.end());
             if (static_cast<Boss>(i) == Boss::Romogg)
             {
                 std::vector<std::string> const romoggLines = RomoggEnded(*line, nowMs);

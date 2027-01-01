@@ -494,7 +494,8 @@ class EntryTest(EarlyRuns, unittest.TestCase):
         "a place or a distance": "box camp_yd danger_yd dist home_yd moved x xy y yd yd_at_free",
         "a health, a power, damage or a share":
             "blow_dmg boss_pct damage dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hit_max hp hp_pct low_hp max "
-            "max_hp min_pct nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total",
+            "max_hp min_pct nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total "
+            "swing_pct_s spell_pct_s other_swing_pct_s other_spell_pct_s untold_pct_s",
         "a count, a number or an amount":
             "absent adds_alive amount anchor beast breath_tank_raw carrying chain chain_bots chains chains_killed "
             "chains_up changed charge_d charge_h charge_t cleave_nontank dead dead_kills deaths dps_alive dps_hit "
@@ -503,7 +504,7 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             "moving needed no_los of on_chain paying_kills phase pool progress pull pups_at_engage pups_joined "
             "ranged_on_chain reheat_stacks roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit "
             "sapper shadow_melee shadows_engage shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned "
-            "splash_hits stacks stuck_bots tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t "
+            "splash_hits stacks stuck_bots swings tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t "
             "wave wave_alive"}
     # No proof of his pull: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't,
     # or whose lines tell of him without its entry.

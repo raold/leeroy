@@ -1234,6 +1234,12 @@ private:
         uint32_t cleaveNonTank = 0;
         std::vector<uint32_t> reheats;  // each reheat's last stack
         std::optional<uint64_t> lastHeatMs;
+        uint32_t tankSwings = 0;  // the boss's own on the tank, and what each part cost it, in % of its health
+        double tankSwing = 0.0;
+        double tankSpell = 0.0;
+        double tankOtherSwing = 0.0;
+        double tankOtherSpell = 0.0;
+        double tankUntold = 0.0;
     };
     std::array<LaterPull, BossCount> laterPulls{};
     // Beauty's puppies since her last pull ended. The reading as she is engaged starts the pull's own count; without
@@ -1247,6 +1253,7 @@ private:
     };
     PupsNow pups;
     LaterPull& Later(Boss boss) { return laterPulls[static_cast<std::size_t>(boss)]; }
+    std::vector<std::string> TankLines(FightLine const& fight);  // the ended pull's tank line, or none
     uint64_t struckMs = 0;                                 // Twitchy's hits in that ms, by attacker and shadow
     std::set<std::pair<uint64_t, uint64_t>> struckNow;
     std::set<uint64_t> wardensDead;
