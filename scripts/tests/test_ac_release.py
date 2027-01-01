@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 BASH = os.environ.get("AC_RELEASE_TEST_BASH", "bash")
@@ -26,11 +27,7 @@ class Installation(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix="leeroy-release-tests-")
         cls.template = Path(cls.temp.name) / "template"
         cls.template.mkdir()
-        cls.git_at(cls.template, "init", "-q", "-b", "main")
-        cls.git_at(cls.template, "config", "user.name", "Release Test")
-        cls.git_at(cls.template, "config", "user.email", "release@example.invalid")
-        cls.git_at(cls.template, "config", "core.autocrlf", "false")
-        cls.git_at(cls.template, "config", "commit.gpgsign", "false")
+        cls.new_repo(cls.template)
         files = {
             ".gitignore": "build/\nazerothcore-wotlk/\nmind-data/\nvoice-data/\nactions.log\nstubs/\n.superpowers/\n__pycache__/\n",
             "mind/app.py": "original\n",
@@ -144,6 +141,15 @@ exit "${FAIL_HEALTH:-0}"
     def git_at(root, *args):
         return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.PIPE).strip()
 
+    @classmethod
+    def new_repo(cls, root):
+        """Without git's own maintenance: on Linux it runs on after a commit, and its lock file can vanish while a
+        test copies the folder."""
+        cls.git_at(root, "init", "-q", "-b", "main")
+        for key, value in (("user.name", "Release Test"), ("user.email", "release@example.invalid"),
+                           ("core.autocrlf", "false"), ("commit.gpgsign", "false"), ("maintenance.auto", "false")):
+            cls.git_at(root, "config", key, value)
+
     def git(self, *args):
         return self.git_at(self.root, *args)
 
@@ -244,10 +250,7 @@ exit "${FAIL_CONSOLE:-0}"
     def module(self, name):
         repo = self.root / "azerothcore-wotlk/modules" / name
         repo.mkdir(parents=True)
-        self.git_at(repo, "init", "-q", "-b", "main")
-        for key, value in (("user.name", "Release Test"), ("user.email", "release@example.invalid"),
-                           ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
-            self.git_at(repo, "config", key, value)
+        self.new_repo(repo)
         self.write(repo / "payload.txt", "base\n")
         if name == "mod-playerbots":
             self.write(repo / "src/Bot/RandomPlayerbotMgr.cpp", self.PIN)
@@ -996,6 +999,18 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
         self.run_release("--native", selected)
         self.assertEqual(self.git_at(repo, "rev-list", "--count", f"{already}..HEAD"), "1")
         self.assertEqual((repo / "payload.txt").read_text(), "second\n")
+
+    def test_a_commit_here_starts_no_maintenance_of_git_s_own(self):
+        """On Linux it runs on after the commit, and its lock file can vanish while a test copies the folder."""
+        repo, _ = self.module("mod-playerbots")
+        for root in (self.root, repo):
+            with self.subTest(root=root.name):
+                trace = root.parent / "trace.txt"
+                with patch.dict(os.environ, GIT_TRACE=str(trace)):
+                    self.git_at(root, "commit", "-q", "--allow-empty", "-m", "Traced")
+                said = trace.read_text(encoding="utf-8", errors="replace")
+                self.assertIn("commit", said)
+                self.assertNotIn("maintenance", said)
 
     def test_installed_module_patch_exported_with_other_context_is_not_applied_again(self):
         repo, _ = self.module("mod-playerbots")

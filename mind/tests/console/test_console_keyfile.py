@@ -8,7 +8,6 @@ import asyncio
 import logging
 import os
 import re
-import socket
 import stat
 import sys
 
@@ -202,13 +201,6 @@ def args(*argv):
     return cli.parser().parse_args(list(argv))
 
 
-def free_port() -> str:
-    """A port nothing listens on just now, for a console built from its options."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return str(s.getsockname()[1])
-
-
 def test_the_console_uses_the_files_key_at_every_start(data, tmp_path):
     path = tmp_path / "keys" / "console.key"
     path.parent.mkdir()
@@ -269,9 +261,10 @@ def test_the_key_is_never_logged(data, tmp_path, caplog, capsys):
     with caplog.at_level(logging.DEBUG):
         app, problem = cli.build(args("--data-dir", str(data), "--no-control", "--root",
                                       str(tmp_path / "c"), "--key-file", str(path),
-                                      "--allow-host", NAME, "--port", free_port(),
+                                      "--allow-host", NAME, "--port", "17881",
                                       "--voice-ui-port", "1"), platform="linux")
         assert problem is None
+        app.s.port = 0  # any free one, chosen as it binds
         asyncio.run(go(app))
         keyfile.rotate(path)
         keyfile.load(path)

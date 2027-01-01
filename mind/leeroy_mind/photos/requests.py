@@ -20,6 +20,7 @@ import time
 
 from leeroy_mind.discord import layout
 from leeroy_mind.discord.channels import CHANNEL_PREFIX, channel_id
+from leeroy_mind.discord.store import DiscordRefused
 from leeroy_mind.discord.transport import DiscordTarget
 from leeroy_mind.llm.scheduler import Priority
 from leeroy_mind.logs import log
@@ -697,7 +698,9 @@ class RequestPhotos:
             else:
                 delivered = records.get(app.store, latest.message)
                 if message not in (delivered.fresh_message, delivered.fallback_message):
-                    raise records.RequestError('request photo was not attached')
+                    # Her words tripped the caption check, or the photo went stale: the pipeline asked
+                    # again without it. The photo waits for the next attempt.
+                    raise DiscordRefused('request_photo_missing')
                 if part == 'followup' and not records.mark_delivery(app.store, latest.message, 'followup', message):
                     raise records.RequestError('request followup already delivered')
         def valid():
