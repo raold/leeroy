@@ -68,13 +68,14 @@ A clean stop of the mind (its own shutdown: this console's Stop, `ac-server.sh s
 and no other model. It keeps it when voice, a Discord exchange, your WoW session, an
 offline raid or a requested photo held the GPU as the stop began; Ollama then drops it
 by itself ten minutes later. A stop while the model is still loading waits for that load
-first, until 45 seconds after the stop began. mind.log has one line, `mind_model_unloaded` or
-`mind_model_kept` with the reason; `still_loading` means that the load outlasted the wait, so
-the model may be on the card afterwards. A reason such as `voice_gpu,still_loading` names a
-holder and a failure: the model was kept for it, but may not be dropped after ten minutes.
-When the mind's control endpoint is off or does not
-answer, or the shutdown takes over 60 seconds, the process is ended by force: nothing is
-unloaded then, and the model stays loaded until something unloads it.
+first, and then unloads the model or starts those ten minutes. mind.log has one line,
+`mind_model_unloaded` or `mind_model_kept` with the reason. A load that is still under way
+45 seconds after the stop began gets the line `mind_model_kept` with `still_loading` first,
+and a second one once it has ended. A last line such as `voice_gpu,ollama_failed` names a
+holder and a failure: the model was kept for it, but may stay longer than ten minutes. When
+the mind's control endpoint is off or does not answer, or the shutdown takes over 60 seconds,
+the process is ended by force: a model that is loaded then stays until something unloads
+it, and Ollama drops a load still under way when its connection closes.
 
 Ops Switches and Tonight show the pause time. Health reports a note while paused
 and, after 24 hours, when the last night finished; a deliberate pause is never a

@@ -35,8 +35,8 @@ own. The lock serializes only the GPU work:
   no reflection is allowed and ensure_model, make_room and a borrow refuse (GpuRunHeld), the let-go
   and night_over do nothing; hand_over first awaits `before_hand_over`, outside the lock;
 - leave: the service's last step on a clean stop: unloads the live model, unless another holder has
-  a lease. It never raises and is over within LEAVE_S, or, when the model is still loading, by
-  LOAD_UNTIL_S after the stop began and LEAVE_S more.
+  a lease. It never raises and is over within LEAVE_S, or, when the model is still loading, within
+  LEAVE_S of the end of that load.
 
 A lease counts from the call, so it is held even if the GPU work fails or its caller is
 cancelled. Use `async with arbiter.live(holder)`, or a bare acquire_live inside the try whose
@@ -67,8 +67,8 @@ RELEASED_KEEP_ALIVE = "10m"
 # process does not end before the thread of a request that is still out.
 LEAVE_S = 10.0
 LEAVE_SOCKET_S = 4.0
-# How long after the stop began leave() still waits for a load under way. Counted from there, the wait
-# and the shutdown's other budgets stay within the time a clean stop gets (console.control.GRACEFUL_S).
+# How long after the stop began leave() names a load it is still waiting for: a clean stop is ended by
+# force after console.control.GRACEFUL_S, and then that line is the last one.
 LOAD_UNTIL_S = 45.0
 # The mind's own lease, which pins the live model for as long as it runs (server/lease.py).
 OWN_HOLDER = "server"
@@ -750,11 +750,12 @@ class GpuArbiter:
         says which it was. It raises nothing, so the stop ends as it would have without it.
 
         The shutdown cancels a hand-over, not its request: that load still lands and pins the model,
-        and Ollama lists a model only from then on. So a load under way is waited for, until LOAD_UNTIL_S
-        after the stop began (`began`, in the loop's time; None: now). That goes for another holder's model
-        too, if its let-go found nothing to unpin yet: it is made up for here. Where that fails, the
-        line names the holder and the failure."""
-        live, reason, loading, others = self._live, None, False, []
+        and Ollama lists a model only from then on. So a load under way is waited for, to its end: the
+        process does not end before that request's thread in any case. One that takes until LOAD_UNTIL_S
+        after the stop began (`began`, in the loop's time; None: now) gets a line of its own then. That
+        goes for another holder's model too, if its let-go found nothing to unpin yet: it is made up for
+        here. Where that fails, the line names the holder and the failure."""
+        live, reason, others = self._live, None, []
         now = asyncio.get_running_loop().time
         try:
             async with asyncio.timeout(LEAVE_S) as limit:
@@ -772,10 +773,13 @@ class GpuArbiter:
                     else:
                         gate = getattr(self.admin, "gpu_gate", None)
                         if gate is not None and gate.lingering:
-                            loading = True
-                            limit.reschedule((now() if began is None else began) + LOAD_UNTIL_S)
-                            await gate.landed()
-                            loading = False
+                            limit.reschedule(None)
+                            try:
+                                async with asyncio.timeout_at((now() if began is None else began) + LOAD_UNTIL_S):
+                                    await gate.landed()
+                            except TimeoutError:
+                                log("mind_model_kept", model=live, reason=",".join([*others, "still_loading"]))
+                                await gate.landed()
                             limit.reschedule(now() + LEAVE_S)
                         brief = getattr(self.admin, "brief", None)
                         admin = self.admin if brief is None else brief(LEAVE_SOCKET_S)
@@ -788,7 +792,7 @@ class GpuArbiter:
                                 await admin.unload(name)
                             reason = None if listed else "not_loaded"
         except TimeoutError:
-            reason = ",".join([*others, "still_loading" if loading else "timeout"])
+            reason = ",".join([*others, "timeout"])
         except Exception:
             reason = ",".join([*others, "ollama_failed"])
         if reason is None:
