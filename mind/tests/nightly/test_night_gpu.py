@@ -1445,3 +1445,29 @@ def test_a_let_go_that_hangs_still_names_the_holder(h, loading, caplog, monkeypa
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         run(go())
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=human,timeout"]
+
+
+def test_a_pin_that_was_shortened_already_is_not_touched_again(h, caplog):
+    admin = FakeAdmin([h.EMB]); arb = GpuArbiter(admin, h.settings)
+    async def go():
+        await arb.acquire_live("voice_gpu")
+        await arb.release_live("voice_gpu")
+        await arb.settled()
+    run(go())
+    assert leave(arb, caplog, "voice_gpu") == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
+    assert admin.calls == [("preload", h.LIVE, -1), ("preload", h.LIVE, "10m")]
+
+
+def test_a_lease_taken_again_keeps_the_pin(h, loading, caplog):
+    """The let-go found nothing, so it is due still; but the model has landed for a lease that stands."""
+    async def go():
+        await loading.stopped_while_loading(holder="voice_gpu")
+        await loading.arb.settled()
+        loading.arb.hold("voice_gpu")
+        loading.go.set()
+        await loading.admin.gpu_gate.landed()
+        await loading.arb.leave(frozenset({"voice_gpu"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
+    assert loading.keeps == {h.LIVE: -1}
