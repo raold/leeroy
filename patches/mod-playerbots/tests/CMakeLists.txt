@@ -1085,10 +1085,6 @@ extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPack
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
 # Patch 0129: one that only a script opens.
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ScriptTookMaster(" PortalScriptTookMaster)
-foreach(arrival "1310.539f, 1230.38f, 247.286f" "860.858f, 999.752f, 317.399f")
-    require_text("${base}/Util/ScriptedPortals.h" "${arrival}")
-    require_text("${CMAKE_CURRENT_SOURCE_DIR}/../../../modules/mod-leeroy/src/Lib/LeeroyStonecorePolicy.cpp" "${arrival}")
-endforeach()
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
@@ -1118,8 +1114,10 @@ require_text("${base}/WorldPacketActionContext.h"
     "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
 require_text("${base}/WorldPacketActionContext.h"
     "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
-add_executable(portal_wiring_test PortalWiring.cpp)
-target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
+# mod-leeroy's script says where its teleporters lead, so its own rule is compiled in and asked.
+set(leeroy_lib "${CMAKE_CURRENT_SOURCE_DIR}/../../../modules/mod-leeroy/src/Lib")
+add_executable(portal_wiring_test PortalWiring.cpp "${leeroy_lib}/LeeroyStonecorePolicy.cpp")
+target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util" "${leeroy_lib}")
 enable_testing()
 add_test(NAME config_switch_test COMMAND config_switch_test)
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
