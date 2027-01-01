@@ -116,6 +116,49 @@ class ConfigTest(Judged):
         self.assertEqual(self.clear.read_text(), "[worldserver]\nDungeonClear.SmartRest = 0\nDungeonClear.RestManaPct "
                                                  '= 65\nDungeonClear.Way = "a b"\nDungeonClear.RestHealthPct = 55\n')
 
+    def opened(self, refuses=""):
+        """The plan of a release without a build, which needs no rehearsal of the import."""
+        self.assertTrue(hasattr(self.config, "plan_open"), "nothing plans a release without a build")
+        self.out.mkdir(exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            if refuses:
+                with self.assertRaisesRegex(self.config.Refused, refuses):
+                    self.config.plan_open(self.root, self.out, self.settings)
+            else:
+                self.config.plan_open(self.root, self.out, self.settings)
+        return out.getvalue()
+
+    def test_without_a_build_only_the_tools_keys_are_planned(self):
+        said = self.opened()
+        self.assertEqual([line for line in said.splitlines() if " -> " in line],
+                         ["modules/playerbots.conf: Playerbots.UnobtainableItems: 1,2,3 -> 3"])
+        self.assertEqual(self.bytes(), self.before)
+        self.assertEqual(json.loads((self.out / "config.json").read_text())["keys"], ["Playerbots.UnobtainableItems"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.config.write(self.root, self.out)
+            self.assertEqual(self.bytes(), {**self.before, "playerbots.conf":
+                                            self.before["playerbots.conf"].replace(b"1,2,3", b"3")})
+            self.config.undo(self.root, self.out)
+        self.assertEqual(self.bytes(), self.before)
+        self.opened(refuses="is there already")
+
+    def test_without_a_build_a_tool_that_changes_nothing_refuses_too(self):
+        self.write(self.root.parent / "tool.py", "")
+        self.opened(refuses="changed nothing")
+
+    def test_live_s_rest_settings_are_compared_with_the_judged_ones(self):
+        """A release without a build writes none, so they have to be there already."""
+        self.assertTrue(hasattr(self.config, "other_rest"), "nothing compares them")
+        for name, repo in self.repos.items():
+            self.install(repo, name, 2)  # live runs the build
+        self.assertEqual(self.config.other_rest(self.root, self.build),
+                         ["DungeonClear.SmartRest is 1, not 0", "DungeonClear.RestManaPct is 0, not 65"])
+        self.put(self.clear, "DungeonClear.SmartRest = 0\nDungeonClear.RestManaPct = \"65\"\n")
+        self.assertEqual(self.config.other_rest(self.root, self.build), [])  # an absent one is the default
+        self.put(self.clear, "DungeonClear.SmartRest = 0\nDungeonClear.RestManaPct = 65\n"
+                             "DungeonClear.RestHealthPct = 7\n")
+        self.assertEqual(self.config.other_rest(self.root, self.build), ["DungeonClear.RestHealthPct is 7, not 55"])
+
     def test_a_tool_that_changes_another_line_refuses(self):
         self.tool("Playerbots.Old = 7", "Playerbots.Old = 8")
         self.refused("more than Playerbots.UnobtainableItems", "plan")

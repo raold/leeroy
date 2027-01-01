@@ -2,6 +2,7 @@
 are made up here; no database, server or program of a real install is asked."""
 from __future__ import annotations
 
+import inspect
 import contextlib
 import io
 import json
@@ -20,7 +21,7 @@ PASSWORD = 'se"c\\ret'
 
 class MachineCase(unittest.TestCase):
     def setUp(self):
-        self.module = records.part("machine")
+        self.module, self.refused = records.part("machine"), records.part("approvals").Refused
         temporary = tempfile.TemporaryDirectory(prefix="leeroy-machine-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -72,6 +73,26 @@ class SettingsTest(MachineCase):
                 self.settings.write_text(json.dumps(wrong), encoding="utf-8")
                 with self.assertRaises(records.part("approvals").Refused):
                     self.module.read(self.settings)
+
+    def test_a_release_of_rows_names_its_parts_in_their_order_and_the_played_map(self):
+        self.assertIn("parts", inspect.signature(self.module.read).parameters, "nothing reads its settings")
+        part = dict(kind="package", of="caverns", file="caverns.sql", installer="F:\\made-up\\install.py", data="")
+        rows = dict(map_id=645, played="F:\\made-up\\Data", parts=[
+            dict(part, kind="scale", of="0.22", file="spells.sql"), dict(part, data="F:\\made-up\\server-data")])
+        self.settings.write_text(json.dumps({**self.said, "rows": rows}), encoding="utf-8")
+        self.assertEqual(self.module.read(self.settings, parts=True).rows, rows)
+        with self.assertRaisesRegex(self.refused, "rows names installer, map, creatures, map_id"):
+            self.module.read(self.settings)
+        for wrong in (self.said["rows"], *({**rows, **change} for change in (
+                dict(parts=[]), dict(parts=[part, part]), dict(parts=[{}]), dict(parts=["caverns"]), dict(played=""),
+                dict(map_id="645"), dict(more=1),
+                *(dict(parts=[dict(part, **change)]) for change in (
+                    dict(kind="another"), dict(of=""), dict(file="caverns"), dict(file="../caverns.sql"),
+                    dict(installer=""), dict(data=None), dict(more=1)))))):
+            with self.subTest(wrong=wrong):
+                self.settings.write_text(json.dumps({**self.said, "rows": wrong}), encoding="utf-8")
+                with self.assertRaisesRegex(self.refused, "rows names map_id, parts, played"):
+                    self.module.read(self.settings, parts=True)
 
     def test_the_machine_knows_its_places(self):
         self.assertEqual((self.machine.root, self.machine.data), (self.root, self.root / "mind-data"))
