@@ -297,8 +297,9 @@ def _parts(said: dict) -> bool:
     if not _formed(said, PARTS) or not all(isinstance(part, dict) for part in said["parts"]):
         return False
     return (bool(files := [part.get("file") for part in said["parts"]]) and len(set(files)) == len(files)
-            and all(_formed(dict(part, data=part["data"] or "none") if part.get("data") == "" else part, PART)
-                    and part["kind"] in KINDS and re.fullmatch(r"[\w-]+\.sql", part["file"]) for part in said["parts"]))
+            and all(_formed(dict(part, data="none") if part.get("data") == "" else part, PART)
+                    and part["kind"] in KINDS and re.fullmatch(r"[\w-]+\.sql", part["file"])
+                    for part in said["parts"]))
 
 
 def _patches(said: list, client: str) -> bool:

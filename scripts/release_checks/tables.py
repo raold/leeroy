@@ -1,6 +1,6 @@
 """Two dumps of one database, compared table by table: what a release put in, and whether its way back took all of it
-out again. It reads the files that mysqldump writes, since MySQL's own checksum of a table says another thing of the same
-rows once they were loaded from a dump."""
+out again. It reads the files that mysqldump writes, since MySQL's own checksum of a table says another thing of the
+same rows once they were loaded from a dump."""
 from __future__ import annotations
 
 import hashlib

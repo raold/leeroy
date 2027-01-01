@@ -1,10 +1,10 @@
 """The parts of a dungeon that go live without a build, in their order: the spells' scale and the map's way out where it
-has them, then its packages of rows, with the map files if it brings its own. Each part has an installer that puts it in
-and takes it out, in one transaction that it reads back; this makes sure that they are the played ones and that nothing
-of this release is left, neither to do nor behind a way back.
+has them, then its packages of rows, with the map files if it brings its own. Each part has an installer that puts it
+in and takes it out, in one transaction that it reads back; this makes sure that they are the played ones and that
+nothing of this release is left, neither to do nor behind a way back.
 
-Two of the three installers have put in something before this release that stays. So each is asked with the words for its
-part alone: without them the same command would take out all the spells, or the map."""
+Two of the three installers have put in something before this release that stays. So each is asked with the words for
+its part alone: without them the same command would take out all the spells, or the map."""
 from __future__ import annotations
 
 import ast

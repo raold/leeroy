@@ -45,6 +45,8 @@ class MadeUpServer:
         type(self).made.append(self)
 
     def start(self):
+        self.folder.mkdir(parents=True)
+        (self.folder / "ibdata1").write_text("rows", encoding="utf-8")
         self.did.append("start")
 
     def line(self, database):
@@ -136,6 +138,7 @@ class ProveTest(ProofCase):
         self.assertEqual(server.did, ["start", "load acore_world from acore_world.sql",
                                       "load acore_characters from acore_characters.sql", "stop"])
         self.assertIn("3 tables changed and are as before again", self.said)
+        self.assertFalse((self.out / "proof/mysql").exists())  # it is as big as the dumps
 
     def test_the_copied_installers_know_nothing_of_live_s_world(self):
         self.prove()
@@ -156,13 +159,14 @@ class ProveTest(ProofCase):
                           (BIN / "Data/maps/0000101.map").as_posix()} & there)
 
     def test_an_installer_that_names_live_s_folder_otherwise_refuses(self):
-        for written in ((self.root / "BUILD/bin").as_posix(), str(self.root / "build").replace("\\", "\\\\")):
-            with self.subTest(written=written):
-                self.setUp()
-                self.put("patches/install/more.py", f"CONF = '{written}/x'\n")
+        for written in (lambda: (self.root / "BUILD/bin").as_posix(),
+                        lambda: str(self.root / "build").replace("\\", "\\\\")):
+            self.setUp()
+            with self.subTest(written=written()):
+                self.put("patches/install/more.py", f"CONF = '{written()}/x'\n")
                 self.before = self.files()
                 self.assertFalse(self.prove("more.py still names live's build folder").exists())
-                self.assertEqual(MadeUpServer.made, [])
+                self.assertEqual([server.did for server in MadeUpServer.made], [[]])  # it was never started
 
     def test_a_table_that_isn_t_as_before_is_no_proof(self):
         MadeUpServer.stays = "pool_template"
@@ -212,7 +216,6 @@ class ProveTest(ProofCase):
         (self.out / "proof/mysql").mkdir(parents=True)
         (self.out / "proof/mysql/old").write_text("x", encoding="utf-8")
         self.prove()
-        self.assertFalse((self.out / "proof/mysql").exists())  # it is as big as the dumps
 
 
 class FitsTest(ProofCase):
@@ -237,7 +240,7 @@ class FitsTest(ProofCase):
                                 ("patches/install/new.py", "print()\n", "patches/install/new.py is new"),
                                 ("patches/map/server-data/maps/7250101.map", "other\n", "7250101.map changed"),
                                 ("tools/dungeons.json", "[]", "tools/dungeons.json changed"),
-                                (self.dump / "acore_world.sql", "other", "acore_world.sql isn't the dump")):
+                                ("db_backup/after_20270101_200000/acore_world.sql", "other", "isn't the dump")):
             with self.subTest(name=name):
                 self.setUp()
                 self.put(name, text)
