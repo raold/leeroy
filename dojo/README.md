@@ -2909,8 +2909,9 @@ The Stonecore's table (`sets.STONECORE`, `--dungeon sc`; PM, 2026-12-31) holds A
   `--judge` asks for the ids again, but only while `item_template` still has the run's checksum; else it refuses.
 - **The rows in the world.** The rows of 2026-12-24 have the same ids as those of 12-31, so no id tells them apart. The
   start therefore also asks for one of the eight `spell_custom_attr` rows that are new, and for the map's own two
-  (`map_dbc` and `instance_template` 725). Blackrock Caverns' and the Throne's tables ask for one new row each in the
-  same way (76189 and 83561).
+  (`map_dbc` and `instance_template` 725). The first rows of 12-31 lacked three object displays: that of Corborus's
+  door (`gameobjectdisplayinfo_dbc` 10265) stands for those. Blackrock Caverns', the Throne's and the Temple of the Jade
+  Serpent's tables ask for one new row each in the same way (76189, 83561 and 107223).
 - **G1's counts belong to files.** `stonecore.LOAD_COUNTS` holds the sizes, `stonecore.LOAD_FILES` the sha256 of each
   `--sql-out` file they were taken from. On other files neither a run nor a `--judge` starts, so rows staged anew can't
   be judged by old counts. When they are, take the hashes from the files in `<data>/sql` and the sizes from
