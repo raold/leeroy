@@ -60,13 +60,13 @@ def asked(case, lines=None, **changed):
     return got["verdict"], got["why"]
 
 
-@pytest.mark.parametrize("case", beside.ORDER)
+@pytest.mark.parametrize("case", beside.CASES)
 def test_each_case_passes_as_the_rule_says(case):
     assert asked(case) == ("passed", "")
 
 
 def test_the_order_begins_with_the_release():
-    assert beside.ORDER == ("5", "1a", "1b", "2", "3", "4")
+    assert beside.CASES == ("5", "1a", "1b", "2", "3", "4")
 
 
 def swapped(case, old, new):
@@ -165,7 +165,7 @@ def test_unknown_is_never_passed(name):
 
 @pytest.mark.parametrize("changed", [dict(state="watch"), dict(failure="beside_boss_missing"), dict(cleanup=False),
                                      dict(max_gap_ms=1001), dict(max_gap_ms=None), dict(kind="dojo-brc")])
-@pytest.mark.parametrize("case", beside.ORDER)
+@pytest.mark.parametrize("case", beside.CASES)
 def test_a_broken_run_is_unknown(case, changed):
     assert asked(case, **changed)[0] == "unknown"
 
@@ -193,7 +193,7 @@ def played(answers):
         runs.append(f"{case}.{number}")
         return dict(case=case, number=number, verdict=next(told), why="")
 
-    return runs, beside.play_all(beside.ORDER, play)
+    return runs, beside.play_all(beside.CASES, play)
 
 
 def test_every_case_is_played_twice_in_order():
@@ -304,7 +304,7 @@ def realm(tmp_path, monkeypatch):
 def test_a_whole_run(realm):
     before = realm.conf.read_text()
     report = beside.run(realm.layout, log=lambda _: None)
-    assert report["ok"] and [case for case, _ in realm.played] == [case for case in beside.ORDER for _ in range(2)]
+    assert report["ok"] and [case for case, _ in realm.played] == [case for case in beside.CASES for _ in range(2)]
     for case, conf in realm.played:
         assert "Leeroy.Enable = 1\n" in conf and "Leeroy.HumanGuid = 9\n" in conf
         assert f"RaiseBesideOwner = {0 if case in ('5', '1b') else 1}\n" in conf
@@ -335,7 +335,7 @@ def test_a_build_without_the_fixtures_is_refused(realm):
 
 def test_the_switch_of_each_case():
     fixture = dict(guild=4, owner=9)
-    for case in beside.ORDER:
+    for case in beside.CASES:
         want = beside.settings_for(case, fixture)
         assert want["Leeroy.GroupRez.RaiseBesideOwner"] == ("0" if case in ("5", "1b") else "1")
         assert (want["Leeroy.Enable"], want["Leeroy.GuildId"], want["Leeroy.HumanGuid"]) == ("1", "4", "9")

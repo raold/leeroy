@@ -25,7 +25,7 @@ from .layout import LayoutError, read_conf
 from .ra import RaError
 
 KIND, CONF = "dojo-beside", "modules/mod_leeroy.conf"
-ORDER = ("5", "1a", "1b", "2", "3", "4")
+CASES = ("5", "1a", "1b", "2", "3", "4")
 WORDS = {"5": "told", "1a": "beside", "1b": "off", "2": "boss", "3": "ankh", "4": "wipe"}
 SWITCH = "Leeroy.GroupRez.RaiseBesideOwner"
 SWITCHED_OFF = ("5", "1b")
@@ -249,7 +249,7 @@ def _watched(layout, word: str, token: str, trace) -> dict:
     raise world.WorldError("the driver did not end")
 
 
-def run(layout, cases=ORDER, log=print) -> dict:
+def run(layout, cases=CASES, log=print) -> dict:
     if world.running(layout):
         raise world.WorldError(f"the cases need a stopped dedicated dojo realm{world.given_text(layout)}")
     preflight = world.preflight(layout)
