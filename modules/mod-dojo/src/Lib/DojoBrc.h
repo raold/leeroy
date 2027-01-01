@@ -416,6 +416,25 @@ inline constexpr uint32_t FiledEnvironment = 0xFFFFFFFFu;
 inline constexpr uint32_t FiledNobody = 0xFFFFFFFEu;
 uint32_t FiledUnder(uint32_t entry, std::optional<uint32_t> owner);
 
+// What took the tank's health in one pull, beside its fight line and in the unit of its tank_loss_pct_s, of which these
+// are the parts: the boss's own swings and spells (a spell's ticks too), everybody else's (an add's, one's that he
+// summoned, the tank's own), and the hits that no hook named, as lava and a fall. `swings` are the boss's that landed
+// with damage, and one of two schools counts twice. A pull that cost the tank nothing has no line. No gate reads it: a
+// boss's DamageModifier is in his own swings alone.
+struct TankLine
+{
+    uint32_t instance;
+    uint32_t pull;
+    Boss boss;
+    uint32_t swings;
+    double swing;
+    double spell;
+    double otherSwing;
+    double otherSpell;
+    double untold;
+};
+std::string FormatTank(TankLine const& line);
+
 struct DeathLine
 {
     uint32_t instance;
@@ -898,7 +917,9 @@ public:
     void PupDied(uint64_t nowMs);
     void RuntyHit() { pups.runtyHit = true; }
     // Counted in every open pull, up to the health the tank had: a killing blow's overkill is no loss.
-    void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth);
+    // from: which of the five dealt it himself, none for anybody else; kind: what Damaged said of the same hit.
+    void TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth, std::optional<Boss> from = std::nullopt,
+                    BlowKind kind = BlowKind::None);
     void Cast(uint32_t casterEntry, uint32_t spell, uint64_t nowMs = 0);  // a cast that went off
     void Interrupted(uint32_t casterEntry, uint32_t spell);  // a kick: the runtime passes only casts locked out by one
     void DarkCommandBegins() { ++darkCommands; }  // Corla begins one: what a kick could have stopped
@@ -966,8 +987,8 @@ public:
     // member's healing taken; its death, which writes its line and starts its
     // ledger afresh.
     void PreHit(uint64_t victim, uint64_t attacker, BlowKind kind, uint32_t spell, uint64_t nowMs);
-    void Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
-                 uint64_t nowMs);
+    BlowKind Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
+                     uint64_t nowMs);  // what kind of hit it was
     void Healed(uint64_t player, uint32_t amount, uint64_t nowMs);
     // A heal landed on a member, whatever it gave (OnHeal, a full overheal's gain 0 included): the pair's pending tag
     // was that heal's own periodic tick, since the core runs the periodic damage hook for heal ticks too, so it goes,

@@ -97,6 +97,8 @@ std::string FormatFight(FightLine const& line)
            " tank_loss_pct_s=" + Rate(line.tankLossPctPerSecond);
 }
 
+std::string FormatTank(TankLine const&) { return {}; }
+
 std::string FormatMech(uint32_t instance, Mech const& mech, bool plansShared)
 {
     std::string out = "dojo_brc_mech instance=" + std::to_string(instance);
@@ -900,7 +902,7 @@ void Run::PaidKill(uint64_t victim, std::set<uint64_t> const& alive)
             ++entrant.deadKills;
 }
 
-void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth)
+void Run::TankDamage(uint32_t damage, uint32_t health, uint32_t maxHealth, std::optional<Boss>, BlowKind)
 {
     uint32_t const loss = std::min(damage, health);
     for (std::size_t i = 0; i < BossCount; ++i)
@@ -1140,8 +1142,8 @@ Run::Tag Run::TagOf(uint64_t victim, uint64_t attacker, uint64_t nowMs) const
     return hook != preHits.end() && hook->second.ms == nowMs ? hook->second : Tag{ BlowKind::None, 0, nowMs };
 }
 
-void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
-                  uint64_t nowMs)
+BlowKind Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint32_t damage, uint32_t health,
+                      uint64_t nowMs)
 {
     // The tag stays for the rest of its ms, so a two-school melee hit's second part takes it too; the next PreHit
     // sweeps it, and the member's death clears its own.
@@ -1154,6 +1156,7 @@ void Run::Damaged(uint64_t victim, uint64_t attacker, uint32_t filedUnder, uint3
     ledger.blowSpell = tag.spell;
     ledger.blowDamage = damage;
     ledger.overkill = damage > health ? damage - health : 0;
+    return BlowKind::None;
 }
 
 void Run::HealLanded(uint64_t member, uint64_t healer)

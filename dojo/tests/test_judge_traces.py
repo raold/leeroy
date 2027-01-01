@@ -138,6 +138,8 @@ class BlackrockTest(TraceCase):
     EACH = {  # a line of any boss, who stands in it
         "brc_encounter": "brc_encounter boss={} event=wipe ms=40000 alive=0 deaths=5",
         "dojo_brc_fight": "dojo_brc_fight boss={} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00",
+        "dojo_brc_tank": "dojo_brc_tank instance=7 pull=1 boss={} swings=9 swing_pct_s=2.00 spell_pct_s=1.00 "
+                         "other_swing_pct_s=0.50 other_spell_pct_s=0.50 untold_pct_s=0.00",
         "dojo_brc_end": "dojo_brc_end instance=7 pull=1 boss={} result=wipe ms=40000 boss_pct=9.50 alive=0 raz=2",
         "dojo_brc_state": "dojo_brc_state instance=7 pull=1 boss={} ms=0 at=engage boss_pct=100.00 trash=none m=none",
         "dojo_brc_trash": "dojo_brc_trash instance=7 pull=1 boss={} ms=900 event=join entry=39994 spawn=1 reason=hit",

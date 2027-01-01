@@ -430,9 +430,12 @@ DOJO_TEST(BrcRunWritesAFightLinePerPullAndTheMechLineAtClose)
     run.TankDamage(50, 1000, 1000);   // 5% of the tank's health
     run.TankDamage(100, 2000, 2000);  // 5% more
     std::vector<std::string> const lines = run.Tick(With(Boss::Romogg, Done), 0, false, 11000);
-    CHECK_EQ(lines.size(), std::size_t(3));
-    CHECK(lines.size() == 3 && lines[1].rfind("dojo_brc_romogg instance=77 pull=1 result=kill ms=10000 ", 0) == 0);
-    CHECK(lines.size() == 3 && lines[2] == "dojo_brc_end instance=77 pull=1 boss=romogg result=kill ms=10000 "
+    CHECK_EQ(lines.size(), std::size_t(4));
+    CHECK(lines.size() == 4 && lines[1] == "dojo_brc_tank instance=77 pull=1 boss=romogg swings=0 swing_pct_s=0.00 "
+                                           "spell_pct_s=0.00 other_swing_pct_s=0.00 other_spell_pct_s=0.00 "
+                                           "untold_pct_s=1.00");
+    CHECK(lines.size() == 4 && lines[2].rfind("dojo_brc_romogg instance=77 pull=1 result=kill ms=10000 ", 0) == 0);
+    CHECK(lines.size() == 4 && lines[3] == "dojo_brc_end instance=77 pull=1 boss=romogg result=kill ms=10000 "
                                            "boss_pct=na alive=na raz=0");
     std::map<std::string, std::string> const fight = Fields(lines.empty() ? std::string() : lines[0]);
     CHECK(!lines.empty() && lines[0].rfind("dojo_brc_fight ", 0) == 0);
@@ -470,6 +473,86 @@ DOJO_TEST(BrcRunCountsATanksLossOnlyUpToItsHealth)
     run.TankDamage(800, 300, 1000);  // the killing blow: its overkill is no loss
     std::vector<std::string> const lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 11000);
     CHECK(!lines.empty() && Fields(lines[0]).at("tank_loss_pct_s") == "3.00");
+}
+
+DOJO_TEST(BrcTankLineNamesEachPart)
+{
+    CHECK_EQ(FormatTank({ 77, 3, Boss::Corla, 12, 0.5, 0.25, 1.125, 0.004, 1234.5 }),
+             std::string("dojo_brc_tank instance=77 pull=3 boss=corla swings=12 swing_pct_s=0.50 spell_pct_s=0.25 "
+                         "other_swing_pct_s=1.13 other_spell_pct_s=0.00 untold_pct_s=1234.50"));
+}
+
+// What kind of hit it was comes from the hook before its damage, as for the death line.
+DOJO_TEST(BrcRunSaysWhatKindOfHitLanded)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    for (BlowKind kind : { BlowKind::Melee, BlowKind::Spell, BlowKind::Dot })
+    {
+        uint64_t const at = 1000 * static_cast<uint64_t>(kind);
+        run.PreHit(P1, K, kind, 75851, at);
+        CHECK(run.Damaged(P1, K, Id::Karsh, 900, 50000, at) == kind);
+        CHECK(run.Damaged(P1, Z1, Id::Zealot, 900, 50000, at) == BlowKind::None);  // another's hit
+        CHECK(run.Damaged(P1, K, Id::Karsh, 900, 50000, at + 1) == BlowKind::None);  // a later one
+    }
+}
+
+DOJO_TEST(BrcRunSplitsTheTanksLossByWhoseHitItWasAndWhatKind)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    run.TankDamage(500, 1000, 1000, Boss::Karsh, BlowKind::Melee);  // before the pull: not this fight's
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 1000);
+    run.TankDamage(100, 1000, 1000, Boss::Karsh, BlowKind::Melee);
+    run.TankDamage(200, 2000, 2000, Boss::Karsh, BlowKind::Melee);  // of this one's health: 10 % again
+    run.TankDamage(900, 50, 1000, Boss::Karsh, BlowKind::Spell);    // up to the health it had: 5 %
+    run.TankDamage(20, 1000, 1000, Boss::Karsh, BlowKind::Dot);     // a spell's tick
+    run.TankDamage(40, 1000, 1000, std::nullopt, BlowKind::Melee);
+    run.TankDamage(30, 1000, 1000, std::nullopt, BlowKind::Spell);
+    run.TankDamage(10, 1000, 1000, std::nullopt, BlowKind::Dot);
+    run.TankDamage(50, 1000, 1000, std::nullopt, BlowKind::None);
+    run.TankDamage(10, 1000, 1000, Boss::Karsh, BlowKind::None);  // nobody said what it was: untold, whoever did it
+    run.TankDamage(10, 10, 0, Boss::Karsh, BlowKind::Melee);      // no health to measure it by: in neither line
+    std::vector<std::string> lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 11000);
+    CHECK_EQ(Fields(LineOf(lines, "dojo_brc_fight"))["tank_loss_pct_s"], std::string("4.10"));
+    CHECK_EQ(LineOf(lines, "dojo_brc_tank"),
+             std::string("dojo_brc_tank instance=77 pull=1 boss=karsh swings=2 swing_pct_s=2.00 spell_pct_s=0.70 "
+                         "other_swing_pct_s=0.40 other_spell_pct_s=0.40 untold_pct_s=0.60"));
+    run.TankDamage(500, 1000, 1000, Boss::Karsh, BlowKind::Melee);  // between pulls
+    run.Tick(With(Boss::Karsh, InProgress), 0, false, 20000);
+    run.TankDamage(100, 1000, 1000, Boss::Karsh, BlowKind::Spell);  // the next pull starts from nothing
+    lines = run.Close(22000);                                       // and ends as the party leaves, with its line
+    CHECK_EQ(LineOf(lines, "dojo_brc_tank"),
+             std::string("dojo_brc_tank instance=77 pull=2 boss=karsh swings=0 swing_pct_s=0.00 spell_pct_s=5.00 "
+                         "other_swing_pct_s=0.00 other_spell_pct_s=0.00 untold_pct_s=0.00"));
+}
+
+DOJO_TEST(BrcRunFilesABosssSwingAsAnotherssInAnotherBosssPull)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    States both = With(Boss::Beauty, InProgress);
+    both[static_cast<std::size_t>(Boss::Karsh)] = InProgress;
+    run.Tick(both, 0, false, 1000);
+    run.TankDamage(100, 1000, 1000, Boss::Karsh, BlowKind::Melee);
+    States karshOnly = With(Boss::Karsh, InProgress);
+    karshOnly[static_cast<std::size_t>(Boss::Beauty)] = Done;
+    CHECK_EQ(LineOf(run.Tick(karshOnly, 0, false, 11000), "dojo_brc_tank"),
+             std::string("dojo_brc_tank instance=77 pull=1 boss=beauty swings=0 swing_pct_s=0.00 spell_pct_s=0.00 "
+                         "other_swing_pct_s=1.00 other_spell_pct_s=0.00 untold_pct_s=0.00"));
+    karshOnly[static_cast<std::size_t>(Boss::Karsh)] = Done;
+    CHECK_EQ(LineOf(run.Tick(karshOnly, 0, false, 21000), "dojo_brc_tank"),
+             std::string("dojo_brc_tank instance=77 pull=1 boss=karsh swings=1 swing_pct_s=0.50 spell_pct_s=0.00 "
+                         "other_swing_pct_s=0.00 other_spell_pct_s=0.00 untold_pct_s=0.00"));
+}
+
+DOJO_TEST(BrcRunHasNoTankLineForAPullThatCostNothing)
+{
+    Run run(Instance);
+    run.Tick(Quiet(), 0, false, 0);
+    std::vector<std::string> const lines = Pull(run, Boss::Obsidius, 1000, 11000, Done);
+    CHECK(!LineOf(lines, "dojo_brc_fight").empty());
+    CHECK(LineOf(lines, "dojo_brc_tank").empty());
 }
 
 DOJO_TEST(BrcRunLosesAPullStillOpenWhenThePartyLeaves)

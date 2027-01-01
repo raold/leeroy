@@ -82,6 +82,15 @@ class BrcObserverWiringTest(unittest.TestCase):
         pre_hit = method_body(class_body("BrcUnits"), "PreHit")
         self.assertRegex(pre_hit, r"run->PreHit\([^;]*Now\(\)\);")
 
+    def test_the_tanks_loss_is_told_who_hit_and_how(self):
+        """The kind is what Damaged says of this very hit, so that comes first. Nobody is no boss: with no attacker
+        BossOf would find the first boss that isn't loaded, for both are null."""
+        body = words(method_body(class_body("BrcUnits"), "OnDamage"))
+        self.assertIn("BlowKind const kind = run->Damaged(", body)
+        self.assertIn("if (PlayerbotAI::IsTank(victim->ToPlayer())) run->TankDamage(damage, victim->GetHealth(), "
+                      "victim->GetMaxHealth(), attacker ? BossOf(ScriptOf(victim->FindMap()), attacker) : std::nullopt, "
+                      "kind);", body)
+
     def test_twitchy_is_read_before_the_shadows_absorb(self):
         """The shadows' 76164 absorbs all damage, so OnDamage sees none: Twitchy is read in the hooks before absorbs."""
         units = class_body("BrcUnits")
