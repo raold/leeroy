@@ -13,6 +13,8 @@ from release_records import (CRASHED, ENDED, FULL, OLDER, PROBE, ROWS, SETS, SMA
 
 ROUNDS, CONTROL = records.BESIDE["rounds"][0], "20261220_110000-brc-control-77777777"
 LATER = "20261220_160000-brc-sets-99999999"
+LIKE, CLASH = "20261220_140000-brc-live-like-live-eeeeeeee", "20261220_150000-brc-live-clash-eeeeeeee"
+ALONE = "20261220_170000-brc-full-eeeeeeee"  # `realm full-run`, for a person to read
 REASON = "the owner takes the simpler rule"
 LOST = dict(good.ended("karsh"), deaths=5)  # two bosses dead, and then no more
 GATES = [dict(name=name, verdict="pass", detail="") for name in ("G8", "G9", "C8")]
@@ -43,21 +45,28 @@ class SimpleCase(records.JudgedCase):
         return self.lines.get(session.parent.name, [])
 
     def full(self, folder, *ran, change=None, minutes=50, **more):
-        """A folder of rounds or of sets, in whose one session these were played: each one's set, seed and run."""
+        """A folder that full runs are played in, in whose one session these were: each one's set, seed and run."""
         self.lines[folder], entries = [], []
         for n, (name, seed, run) in enumerate(ran, 1):
             self.lines[folder] += [] if run.crashed else records.in_instance(run, n)
             entries.append(dict(set=name, seed=seed, session="s1", plan=f"tp-{seed}-{n}", manual=run.manual,
                                 crashed=run.crashed,
                                 record=None if run.crashed else dict(run.record, instanceId=n)))
-        kind = "rounds" if "-rounds-" in folder else "sets"
-        state = dict(kind=f"dojo-brc-{kind}", format=1, source=self.source, rows=ROWS, settings=SETTINGS, sessions=[],
+        state = dict(kind=f"dojo-brc-{folder.split('-')[2]}", format=1, source=self.source, rows=ROWS,
+                     settings=SETTINGS, sessions=[],
                      sql=ids.fingerprints(self.sql / name for name in SQL), faults=[], voids=[], inflight=None,
                      runs=entries)
         state.update(more)
         if change:
             change(state)
         return self.play(folder, None, state, sessions=1, minutes=minutes)
+
+    def listed(self, *lines, path=None):
+        """Dungeon-clear's own list of the plans in the realm, or that of its lab: a record or a text for each line."""
+        path = path or self.realm.logs.parent / "dc_testruns.jsonl"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("".join(f"{line if isinstance(line, str) else json.dumps(line)}\n" for line in lines),
+                        encoding="utf-8")
 
     def rewrite(self, folder, change):
         """The state of a folder that was played, with this change."""
@@ -141,7 +150,36 @@ class YesTest(SimpleCase):
         (run / name).write_text(json.dumps(dict(says, format=1, source=self.source, paused=None)), encoding="utf-8")
         said = self.goes_on()
         self.assertNotIn("a person in the group at Corla", said)
+        self.assertIn("NOT measured by anybody on this build: mod-leeroy's rules in a boss fight; ", said)
         self.assertIn(f"another reading of this build, which no line names: {folder}: corla-human", said)
+        self.assertNotIn(f"{folder} corla-human 61", said)  # one boss is no full run
+
+    def test_a_clash_that_was_read_is_no_longer_missing_either(self):
+        folder, name, says = records.BESIDE["reading clash"]
+        run = self.sessions(folder)
+        for answer, missing in (("3 places to read for a clash", False), (says["answer"], False), (None, True),
+                                ("empty: no proof that mod-leeroy's rules were on for all four bots", True)):
+            (run / name).write_text(json.dumps(dict(says, format=1, source=self.source, paused=None, answer=answer)),
+                                    encoding="utf-8")
+            with self.subTest(answer=answer):
+                self.assertEqual("mod-leeroy's rules in a boss fight" in self.goes_on(), missing)
+
+    def test_a_reading_of_corla_that_says_wait_needs_a_line_of_its_own(self):
+        """Also one that broke off behind its answer."""
+        folder, name, says = records.BESIDE["reading corla"]
+        run = self.sessions(folder)
+        for paused in (None, "the owner is in the game"):
+            with self.subTest(paused=paused):
+                (run / name).write_text(json.dumps(dict(says, format=1, source=self.source, paused=paused,
+                                                        answer="the release waits")), encoding="utf-8")
+                key = f"reading_run {folder} {sha(run / name)}"
+                self.refused(f"reading_run: no signed line for {folder} {sha(run / name)} .*corla-human.*the release "
+                             "waits")
+                self.approvals = [f"{key} he plays a hunter and stands in no beam"]
+                said = self.goes_on()
+                self.assertIn(f"{key} he plays a hunter and stands in no beam", said)
+                self.assertNotIn("which no line names", said)
+                self.approvals = []
 
     def test_a_report_of_the_sets_is_named_with_each_bar_that_did_not_pass(self):
         gates = [dict(name="G2", verdict="fail"), dict(name="G3", verdict="pass"), dict(name="C6", verdict="report"),
@@ -149,6 +187,9 @@ class YesTest(SimpleCase):
         path = self.runs / SETS / "report.json"
         path.write_text(json.dumps(dict(source=self.source, gates=gates)), encoding="utf-8")
         self.assertIn(f"sets {SETS} {sha(path)}, whose verdict was NOT asked: G2 fail, C7 no data\n", self.goes_on())
+        for gates, said in (([dict(name="G2", verdict="pass")], "no bar of it failed"), ([], "it has no bar")):
+            path.write_text(json.dumps(dict(source=self.source, gates=gates)), encoding="utf-8")
+            self.assertIn(f"{sha(path)}, whose verdict was NOT asked: {said}\n", self.goes_on())
 
 
 class FullRunTest(SimpleCase):
@@ -216,6 +257,21 @@ class FullRunTest(SimpleCase):
             path.unlink()
         said = self.refused(f"{LATER}: seed 17 is still being played")
         self.assertNotIn("crash: ", said)
+        self.full(SETS, ("A", 17, good.run()))
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3; those "
+                     f"of {LATER}, which is still being played, aren't counted yet")
+
+    def test_one_whose_world_ended_by_itself_is_no_longer_being_played(self):
+        """Its runner was there and wrote down that the world didn't stop as it was asked to."""
+        self.ends[LATER, 1] = CRASHED
+        self.full(LATER)
+        self.rewrite(LATER, lambda state: state["sessions"][0].update(closed=False))
+        shutil.rmtree(self.beside_file["restart"].parent)
+        self.beside.pop("restart")
+        for path in self.realm.logs.glob("worldserver-20261220_1[89]*"):
+            path.unlink()
+        said = self.refused("crash: no signed line for worldserver-20261220_160100.out")
+        self.assertNotIn("still being played", said)
 
     def test_one_that_was_never_settled_is_named_once_another_world_has_run(self):
         def cut(state):
@@ -227,6 +283,102 @@ class FullRunTest(SimpleCase):
         self.assertIn("3 cleared, 0 lost, 0 held, 2 broken off", said)
         for text in ("19 tp-19-3", "20 tp-20-3"):
             self.assertIn(f"  broken off {SETS} A {text}: its runner stopped before it wrote down how it ended", said)
+
+    def broke(self, *ran):
+        """Sets whose runner stopped under the last of these, and under one more that it knew no launch of."""
+        def cut(state):
+            state["runs"][-1].update(record=None, pending=True)
+            state["inflight"] = dict(set="A", seed=21, session="s1", plan="tp-21-9")
+        self.full(SETS, *ran, ("A", 20, good.run()), change=cut)
+        self.rewrite(SETS, lambda state: state["sessions"][0].pop("closed"))
+
+    def test_one_whose_runner_stopped_counts_by_dungeon_clear_s_own_list(self):
+        """The runner also gives up after it read the record, if the group wore or rested otherwise."""
+        self.broke(("A", 17, good.run()), ("A", 18, good.run()))
+        self.listed(dict(planId="tp-1", result="wipe"), dict(planId="tp-20-3", result="wipe", level=82),
+                    dict(planId="tp-21-9", result="success", level=82))
+        said = self.refused(f"lost_run: no signed line for {SETS} tp-20-3 .*dungeon-clear's own list says: wipe")
+        self.assertNotIn(f"lost_run: no signed line for {SETS} tp-21-9", said)
+        self.approvals = [f"lost_run {SETS} tp-20-3 the group pulled two packs at once"]
+        said = self.goes_on()
+        self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
+        self.assertIn(f"  cleared, not counted {SETS} A 21 tp-21-9: its runner stopped before it wrote down how it "
+                      "ended, and dungeon-clear's own list says: success; nobody checked what its group wore", said)
+        self.broke(("A", 17, good.run()))
+        self.refused("full runs: 2 cleared")
+
+    def test_a_line_of_that_list_that_nobody_can_read_may_be_a_lost_one(self):
+        self.broke(("A", 17, good.run()), ("A", 18, good.run()))
+        self.listed(dict(planId="tp-21-9", result="success"), '{"planId": "tp-20-')
+        said = self.refused(f"lost_run: no signed line for {SETS} tp-20-3 .*dc_testruns.jsonl: its line 2 can't be "
+                            "read")
+        self.assertNotIn(f"lost_run: no signed line for {SETS} tp-21-9", said)
+
+    def test_one_of_a_reading_or_for_a_person_to_read_is_named_and_counts_for_nothing(self):
+        for folder, name in ((LIKE, "like-live"), (ALONE, "A")):
+            with self.subTest(folder=folder):
+                self.full(folder, (name, 66, good.run(**LOST)))
+                self.refused(f"lost_run: no signed line for {folder} tp-66-1 .*2 of 5 dead")
+                self.approvals = [f"lost_run {folder} tp-66-1 the group pulled two packs at once"]
+                self.assertIn("3 cleared, 1 lost", self.goes_on())
+                self.approvals = []
+                self.full(folder, (name, 66, good.run()))
+                said = self.goes_on()
+                self.assertIn("3 cleared, 0 lost", said)
+                self.assertIn(f"  cleared, not counted {folder} {name} 66 tp-66-1: a reading, or a run for a person to "
+                              "read, 5 of 5 dead", said)
+        self.full(SETS, ("A", 17, good.run()))
+        self.refused("full runs: 2 cleared")
+
+    def lab(self, word, **more):
+        """The clash: a full run in dungeon-clear's lab, whose record is none of a plan's."""
+        record = dict(batchId="tp-69-1", end=word, endedAt=int(began(CLASH).timestamp() + 2400) * 1000)
+        self.full(CLASH, ("clash", 69, good.run()), change=lambda state: state["runs"][-1].update(
+            dict(dict(record=record), **more)))
+
+    def test_one_in_the_lab_is_won_by_its_goal_s_word_alone(self):
+        self.lab("goal")
+        self.assertIn(f"  cleared, not counted {CLASH} clash 69 tp-69-1: with a person in the group, and "
+                      "dungeon-clear's lab says: goal, which is Obsidius's death and no word of the other four",
+                      self.goes_on())
+        for word in ("wipe", "timeout", "dc-disabled", "error:party aborted", "objective-killed", "a new word", None):
+            with self.subTest(word=word):
+                self.lab(word)
+                self.refused(f"lost_run: no signed line for {CLASH} tp-69-1 .*dungeon-clear's lab says: {word}")
+
+    def test_the_clash_names_no_objective_or_the_lab_would_have_another_word_for_it(self):
+        """DcLabJob.cpp scores `objective-killed` for a scenario with an objective alone, and `goal` for its goal."""
+        clash, corla = (json.loads((records.ROOT / f"dojo/lab/scenarios/brc/{name}-human.json").read_text(
+            encoding="utf-8")) for name in ("full", "corla"))
+        self.assertEqual((clash["geometry"]["objective"], clash["goal"]["kill"]), (0, "pack:obsidius"))
+        self.assertTrue(corla["geometry"]["objective"])
+
+    def test_one_that_a_reading_s_runner_stopped_under_counts_by_either_list(self):
+        def cut(state):
+            [run] = state["runs"]
+            del run["manual"], run["crashed"]
+            run.update(record=None, cut="RA dropped")
+            state["faults"] = [dict(set="like-live", seed=67, session="s1", plan="tp-67-9", cut=True)]
+        self.full(LIKE, ("like-live", 66, good.run()), change=cut)
+        said = self.goes_on()
+        self.assertIn("3 cleared, 0 lost, 0 held, 2 broken off", said)
+        for text in ("66 tp-66-1", "67 tp-67-9"):
+            self.assertIn(f"  broken off {LIKE} like-live {text}: its runner stopped", said)
+        self.listed(dict(planId="tp-66-1", result="wipe"), dict(planId="tp-67-9", result="aborted"))
+        said = self.refused(f"lost_run: no signed line for {LIKE} tp-66-1 .*own list says: wipe")
+        self.assertIn(f"lost_run: no signed line for {LIKE} tp-67-9", said)
+        self.full(LIKE, ("like-live", 66, good.run()))
+        self.lab("", record=None, cut=True)
+        self.assertIn(f"  broken off {CLASH} clash 69 tp-69-1: its runner stopped", self.goes_on())
+        self.listed(dict(batchId="tp-69-1", end="wipe"), path=self.runs / CLASH / "lab" / "labruns.jsonl")
+        self.refused(f"lost_run: no signed line for {CLASH} tp-69-1 .*dungeon-clear's lab says: wipe")
+
+    def test_one_of_a_reading_whose_world_crashed_needs_that_world_s_line_and_no_other(self):
+        self.ends[LIKE, 1] = CRASHED
+        self.full(LIKE, ("like-live", 66, good.run()), change=lambda state: state["runs"][-1].update(
+            record=None, gone=True))
+        said = self.refused("crash: no signed line for worldserver-20261220_140100.out")
+        self.assertNotIn("lost_run", said)
 
     def test_one_on_other_rows_is_named_and_counts_for_nothing(self):
         other = dict(self.source, rows_sha256="8" * 64)
@@ -290,6 +442,12 @@ class FullRunTest(SimpleCase):
         self.assertIn(f"  no run {SETS} A 19 tp-19-9: cut off before its launch\n", self.goes_on())
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[dict(fault, why="gear", result="wiped")])
         self.refused(f"lost_run: no signed line for {SETS} tp-19-9 .*gear; its result: wiped")
+        why = "record: party of four, result wiped"
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[dict(fault, why=why)])
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-9 .*{why}; its result: not kept")
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[
+            dict(fault, why="record: the run's setup failed", setupStage="login", failReason="a bot never came")])
+        self.assertIn(f"  no run {SETS} A 19 tp-19-9: record: the run's setup failed\n", self.goes_on())
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[dict(fault, void="game")])
         self.assertIn(f"  held {SETS} A 19 tp-19-9: by the guard (game)", self.goes_on())
 
@@ -299,6 +457,19 @@ class EvidenceTest(SimpleCase):
         self.errors = (*records.ERRORS, "Creature entry 39665 has no script")
         self.full(ROUNDS, ("full-rows", 59, good.run()))
         self.refused(f"G1 fail in the boots of {ROUNDS}")
+
+    def test_so_does_one_in_a_boot_whose_runs_were_all_lost(self):
+        self.approvals = [f"lost_run {LATER} tp-19-1 the group pulled two packs at once"]
+        self.full(LATER, ("A", 19, good.run(**LOST)))
+        self.assertIn(f"G1 pass, by the judge's own code, in the boots of {LATER}", self.goes_on())
+        self.errors = (*records.ERRORS, "Creature entry 39665 has no script")
+        self.full(LATER, ("A", 19, good.run(**LOST)))
+        self.refused(f"G1 fail in the boots of {LATER}")
+
+    def test_sets_that_never_came_to_a_boot_have_none_to_ask(self):
+        self.full(LATER)
+        self.rewrite(LATER, lambda state: state.update(sessions=[]))
+        self.assertNotIn(f"in the boots of {LATER}", self.goes_on())
 
     def test_a_boot_s_log_that_is_gone_or_cut_refuses(self):
         for name in ("Errors", "Server"):
@@ -327,6 +498,10 @@ class EvidenceTest(SimpleCase):
                       "watched from 2026-12-20 11:50:00 to 2026-12-20 18:00:00: claude-brc\n")
         self.refused("a line lacks the guard's watch over claude-brc's worldserver-20261220_100100.out")
 
+    def test_a_full_run_whose_world_left_no_output_refuses(self):
+        (self.realm.logs / "worldserver-20261220_120100.out").unlink()
+        self.refused(f"{SETS}: s1: no output of its world is there")
+
     def test_a_world_that_crashed_in_any_run_of_the_build_needs_its_line(self):
         """Also one of a control run, of a reading or of the rounds, which no other line names."""
         for folder in (CONTROL, "20261220_150000-brc-live-clash-eeeeeeee", "20261220_170000-tott-tries-x-1234abcd"):
@@ -343,11 +518,52 @@ class EvidenceTest(SimpleCase):
         self.realm.world("17:01", CRASHED)
         self.refused("crash: no signed line for worldserver-20261220_170100.out")
 
+    def test_so_is_one_of_an_empty_folder_of_sets(self):
+        (self.runs / LATER).mkdir()
+        self.realm.world("16:01", CRASHED)
+        self.refused(f"crash: no signed line for worldserver-20261220_160100.out .*a world of {LATER}")
+
+    def test_a_folder_of_a_kind_that_nobody_here_knows_refuses_with_its_name(self):
+        """The next new command may play full runs in it. A name without a date is none of a runner's."""
+        for name in ("20261220_170000-brc-again-12345678", "20261220_170000-brc-restart-2nd", "20261220_170000-x",
+                     "20261220_170000-tjs-sets-12345678", "20261220_170000-brc-sets", "runs by hand"):
+            with self.subTest(name=name):
+                (self.runs / name).mkdir()
+                self.refused(f"{name}: nobody here knows what is played in a folder of this kind, and it may be full "
+                             "runs")
+                (self.runs / name).rmdir()
+
+    def test_every_kind_that_is_played_on_the_machine_is_known(self):
+        for kind in ("brc-diag", "brc-control", "tott-stim", "tott-sets", "tott-reading-ozumat", "tott-tries-ghursha",
+                     "tottdiag-stim"):
+            (self.runs / f"20261220_170000-{kind}-12345678").mkdir()
+        self.goes_on()
+
+    def test_a_world_that_may_still_be_up_is_not_called_a_crashed_one(self):
+        """While Strand's own test is being played its last world simply runs."""
+        self.no_strand()
+        self.approvals = [StrandTest.LINE]
+        self.realm.strand(20, PROBE, source=self.source, worlds=[CRASHED, CRASHED], killed=True)
+        said = self.refused("crash: no signed line for worldserver-20261220_200600.out .*is still up, or was cut off: "
+                            "no world has started since")
+        self.assertRegex(said, r"crash: no signed line for worldserver-20261220_200100.out \S+ \(a world of \S+ "
+                               "that did not end in order; ")
+
+    def test_only_the_newest_restart_test_explains_a_world_that_was_killed(self):
+        older, name = self.restarted(14), "worldserver-20261220_144100.out"
+        self.approvals = [f"restart_run {older.parent.name} a bot was missing and we tried again"]
+        self.refused(f"crash: no signed line for {name} ")
+        self.approvals.append(f"crash {name} {sha(self.realm.logs / name)} that test killed it on purpose")
+        self.assertIn(f"not in order: {name}, worldserver-20261220_184100.out, by the restart test\n", self.goes_on())
+
     def test_another_build_s_world_is_not_asked(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40))
         self.sessions("20261219_150000-brc-control-77777777", ends=(CRASHED,), source=other)
         (self.runs / "20261219_120000-brc-something").mkdir()  # before that one, and so not this build's either
         self.realm.world(began("20261219_120000-x") + timedelta(minutes=1), CRASHED)
+        self.sessions("20261219_170000-brc-again-12345678", source=other)
+        (self.runs / "runs by hand").mkdir()
+        (self.runs / "runs by hand" / "state.json").write_text(json.dumps(dict(source=other)), encoding="utf-8")
         self.goes_on()
 
     def test_the_worlds_are_counted_and_the_killed_one_is_named(self):

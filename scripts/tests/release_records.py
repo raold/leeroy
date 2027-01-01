@@ -324,7 +324,7 @@ class JudgedCase(unittest.TestCase):
                             native_logs=self.log(run / f"s{n}", end)))
         (run / "state.json").write_text(json.dumps(dict(
             source=source or self.source, sessions=ran, faults=[], inflight=None,
-            runs=[dict(session="s1", seed=61, plan="tp-1", record=dict(
+            runs=[dict(set="corla-human", session="s1", seed=61, plan="tp-1", record=dict(
                 instance=7, startedAtMs=int(ran[0]["started_at"] + 90) * 1000))])), encoding="utf-8")
         return run
 
