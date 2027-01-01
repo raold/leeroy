@@ -6,6 +6,7 @@ from datetime import timedelta
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import unittest
 
@@ -93,6 +94,13 @@ class RoundsTest(BesideCase):
         self.assertNotIn(self.OTHER, self.goes_on())
         report.write_text("{", encoding="utf-8")
         self.assertIn(f"{self.OTHER} is another build's, and its rounds-report.json can't be read", self.goes_on())
+
+    def test_rounds_that_name_no_build_are_not_another_s(self):
+        for revisions in ({}, None, [], "a build", dict(core="0" * 40)):
+            with self.subTest(revisions=revisions):
+                self.setUp()
+                self.another(dict(may_start="no", because=["lost"]), source=dict(self.source, revisions=revisions))
+                self.refused(f"rounds_run: no signed line for {self.OTHER} ")
 
     def test_rounds_that_were_played_after_the_sets_had_begun_are_none_before_them(self):
         for ends, folder in (((ENDED,), "20261220_143000-brc-rounds-dddddddd"), ((ENDED,) * 14, None)):
@@ -327,9 +335,10 @@ class ReadingTest(BesideCase):
         self.says("corla", left=[65])
         self.goes_on()
 
-    def runner_says(self, how, **more):
-        """The report that the real runner leaves of Corla's reading, on the dojo tests' made-up realm. Every fight of
-        its five seeds is won, but for what `how` changes."""
+    def runner_says(self, how=lambda test: None, held=0, **more):
+        """What the real runner leaves of Corla's reading, its report and its state, on the dojo tests' made-up realm.
+        Every fight of its five seeds is won, but for what `how` changes. Only the times are made this day's; `held`:
+        for how many minutes a game held the start of its world."""
         test = type("Play", (played.SessionTest,), dict(runTest=lambda _: None))()
         test.setUp()
         try:
@@ -337,10 +346,46 @@ class ReadingTest(BesideCase):
             test.lab.mech = {seed: dict(quiet) for seed in range(61, 66)}
             how(test)
             report = test.play(**more)
+            state = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
         finally:
             test.doCleanups()
-        self.beside_file["corla"].write_text(json.dumps(dict(report, source=self.source)), encoding="utf-8")
+        path = self.beside_file["corla"]
+        folder, start = path.parent, records.began(path.parent.name) + timedelta(seconds=20)
+        for log in folder.glob("*/Server.log"):
+            log.unlink()
+        (self.realm.logs / f"worldserver-{start + timedelta(seconds=40):{records.STAMP}}.out").unlink()
+        up = start + timedelta(minutes=held, seconds=40)
+        self.realm.world(up, minutes=25)
+        session, = state["sessions"]
+        session.update(started_at=start.timestamp(), native_logs=self.log(folder / session["name"], ENDED))
+        for n, run in enumerate(state["runs"], 1):
+            run["record"]["endedAt"] = (up + timedelta(minutes=4 * n)).timestamp() * 1000
+        self.corla = folder / "state.json"
+        self.corla.write_text(json.dumps(dict(state, source=self.source)), encoding="utf-8")
+        path.write_text(json.dumps(dict(report, source=self.source)), encoding="utf-8")
         return report
+
+    def no_times(self, *runs):
+        """These tries of Corla's reading, from 0, ended as the lab writes of a group that went away: no time at all."""
+        state = json.loads(self.corla.read_text(encoding="utf-8"))
+        for n in runs:
+            record = state["runs"][n]["record"]
+            state["runs"][n]["record"] = dict({name: record[name] for name in ("batchId", "runId", "scenario")},
+                                              schema=1, verdict="error", end="error:party gone", host="tr-1")
+        self.corla.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_what_the_lab_writes_of_a_try_tells_when_its_world_had_begun(self):
+        """Its records name no start, and some errors of its own no time at all."""
+        for held, without, on in ((0, (), True), (25, (), True), (0, (0,), True), (25, (0,), True),
+                                  (0, range(5), True), (25, range(5), False)):
+            with self.subTest(held=held, without=without):
+                self.setUp()
+                self.assertEqual(self.runner_says(held=held)["answer"], brc_live.GOES_ON)
+                self.no_times(*without)
+                if on:
+                    self.goes_on()
+                else:  # then only a world that began soon is its own
+                    self.refused(f"{self.corla.parent.name}/s1 none .*no output of its world is there")
 
     def test_two_disturbed_tries_can_be_signed_as_the_runner_leaves_them(self):
         def disturbed(test):
@@ -410,6 +455,55 @@ class ReadingTest(BesideCase):
         corla = self.line("corla")
         self.approvals[:] = [line(), f"{corla()} judged-rest"]
         self.assertFalse(self.yes().judged_rest)  # the word means something in one line alone
+
+    def test_a_field_of_the_build_that_neither_side_names_is_not_the_same(self):
+        for name in ("worldserver_sha256", "rows_sha256"):
+            with self.subTest(name=name):
+                self.setUp()
+                source = {key: value for key, value in self.source.items() if key != name}
+                self.report["source"] = source
+                self.says("corla", source=source)
+                self.lacks("corla", f"a report of the judged build: another {name}")
+
+    OTHER = "20261220_213000-brc-live-corla-human-ffffffff"
+
+    def another(self, says, source=None):
+        """Another folder of Corla's reading, this build's by default, with this in its report; None: without one."""
+        run = self.sessions(self.OTHER, source=source)
+        if says is not None:
+            report = json.loads(self.beside_file["corla"].read_text(encoding="utf-8"))
+            (run / "live-report.json").write_text(json.dumps(dict(report, source=source or self.source, **says)),
+                                                  encoding="utf-8")
+        return run
+
+    def test_a_yes_names_every_other_reading_of_the_build(self):
+        """The runner makes no second one, so somebody did it by hand, and the line names the one they chose."""
+        self.assertNotIn("another reading", self.goes_on())
+        rows = dict(self.source, rows_sha256="8" * 64)
+        for says, source, words in (({}, None, f"corla-human: {brc_live.GOES_ON}"),
+                                    (dict(answer=brc_live.WAITS), None, f"corla-human: {brc_live.WAITS}"),
+                                    (dict(answer=brc_live.WAITS), rows, f"corla-human: {brc_live.WAITS}"),
+                                    (dict(answer=None), None, "corla-human: no answer"),
+                                    (dict(error="KeyError"), None, "lacks .*came to its end .error: KeyError"),
+                                    (None, None, "lacks a report: no live-report.json")):
+            with self.subTest(says=says, source=source):
+                self.setUp()
+                self.another(says, source)
+                self.assertRegex(self.goes_on(), f"another reading of this build, which no line names: {self.OTHER}.*"
+                                                 f" {words}")
+
+    def test_another_reading_that_can_t_be_read_refuses_if_it_may_be_this_build_s(self):
+        older = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        for name in ("live-report.json", "state.json"):
+            with self.subTest(name=name):
+                self.setUp()
+                run = self.another({}, older)
+                self.assertNotIn(self.OTHER, self.goes_on())
+                (run / name).write_text("{", encoding="utf-8")
+                self.assertIn(f"{self.OTHER} is another build's, and its {name} can't be read", self.goes_on())
+                self.setUp()
+                (self.another({}) / name).write_text("{", encoding="utf-8")
+                self.refused(f"{self.OTHER}/{name}: it can't be read whole")
 
     def test_a_clean_one_needs_no_reason_and_may_have_one(self):
         self.reason("rest")
@@ -562,7 +656,33 @@ class RestartTest(BesideCase):
         for line in self.text.splitlines():
             self.assertIn(f"restart test: {line}", said)
         self.assertRegex(said, "the restart test with bots inside.*NOT checked by this script: that no bot was loaded "
-                               "twice, and the way to Rom'ogg")
+                               "twice, the way to Rom'ogg, and whether the guard held a world: that time isn't taken "
+                               "off its 15 minutes")
+
+    def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
+        """What the core leaves of a crash, in the folder that it makes at the first one."""
+        folder = self.realm.logs.parent / "bin" / "Crashes"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(b"MDMP")
+        return records.dated(folder / name, records.DAY + timedelta(hours=at))
+
+    def test_a_crash_in_its_time_is_no_kill(self):
+        """An access violation has no word in the world's own output (2026-12-24), only its dump."""
+        began = 18 + self.AFTER
+        for at in (began, began + 50 / 60, began + 3):
+            with self.subTest(at=at):
+                self.setUp()
+                self.lacks_a_crash(self.dump(at))
+        self.setUp()
+        self.dump(began - 1 / 60)
+        self.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
+        self.goes_on()
+        (self.runs / f"{records.DAY + timedelta(hours=began + 2):{records.STAMP}}-brc-diag-ffffffff").mkdir()
+        self.dump(began + 2)  # the next run's own
+        self.goes_on()
+
+    def lacks_a_crash(self, dump):
+        self.lacks("restart", f"a time in which no world crashed: .*{re.escape(dump.name)}")
 
     def test_a_folder_that_only_looks_like_one_refuses(self):
         """A second try in a folder of another name is what a person does by hand."""
