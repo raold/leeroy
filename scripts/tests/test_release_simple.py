@@ -382,6 +382,21 @@ class FullRunTest(SimpleCase):
         self.full(SETS, ("A", 17, good.run()))
         self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
 
+    def test_a_clear_whose_folder_was_copied_counts_once(self):
+        """Each run has a number of its own."""
+        copy = SETS[:-8] + "c" * 8
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()))
+        shutil.copytree(self.runs / SETS, self.runs / copy)
+        said = self.goes_on()
+        self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
+        for n in (1, 2):
+            self.assertRegex(said, f"(?m)^  cleared, not counted {copy} A {16 + n} tp-{16 + n}-{n}: a copy of the one "
+                                   f"in {SETS}, 5 of 5 bosses dead in 1800 s")
+        self.full(SETS, ("A", 17, good.run()))
+        shutil.rmtree(self.runs / copy)
+        shutil.copytree(self.runs / SETS, self.runs / copy)
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
     def test_a_lost_one_needs_a_line_of_its_own_and_is_named(self):
         for run, text in ((good.run(**LOST), "2 of 5 bosses dead in 1800 s, 5 deaths, level 82"),
                           (good.run(duration=2701), "5 of 5 bosses dead in 2701 s"),

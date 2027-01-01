@@ -189,6 +189,56 @@ class Cases:
         (self.realm.logs / "worldserver-20261220_120100.out").unlink()
         self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
 
+    def test_a_clear_whose_folder_was_copied_counts_once(self):
+        """Each run has a number of its own."""
+        copy = f"20261220_170000-{self.key}-full-17aaaaaa"
+        shutil.copytree(self.runs / self.fulls[0], self.runs / copy)
+        said = self.goes_on()
+        self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
+        self.assertIn(f"  cleared, not counted {copy} A 101 {self.plan(self.fulls[0])}: a copy of the one in "
+                      f"{self.fulls[0]}, 4 of 4 bosses dead in 2400 s", said)
+        shutil.rmtree(self.runs / self.fulls[1])
+        (self.realm.logs / "worldserver-20261220_130100.out").unlink()
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
+    def test_the_owner_s_rule_names_no_time_so_only_the_runner_s_own_limit_counts(self):
+        """The judge's own, for its sets, is shorter: a clear above it is marked (PM, 2027-01-01)."""
+        judges, runners = self.rules.CLEAR_LIMIT_S, sets.HARD_CAP_S
+        mark = f"; over the judge's own limit of {judges} s, which is for sets"
+        for seconds, marked in ((judges, False), (judges + 1, True), (runners, True)):
+            with self.subTest(seconds=seconds):
+                self.first(lambda record: record.update(durationS=seconds))
+                said = self.goes_on()
+                self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
+                self.assertRegex(said, f"(?m)^  cleared {self.fulls[0]} A 101 {self.plan(self.fulls[0])}: 4 of 4 "
+                                       f"bosses dead in {seconds} s, 0 deaths, level [0-9]+{mark if marked else ''}$")
+                self.assertEqual(said.count(mark), marked)
+        self.first(lambda record: record.update(durationS=runners + 1))
+        self.assertRegex(self.refused("full runs: 2 cleared"), f"lost_run: no signed line for {self.fulls[0]} .*"
+                         f"4 of 4 bosses dead in {runners + 1} s.*; over the runner's own limit of {runners} s")
+
+    def test_one_that_dungeon_clear_calls_no_success_is_no_clear_though_every_boss_is_dead(self):
+        """first.sh counts the same way, and both have to say the same (PM, 2027-01-01)."""
+        folder, line = f"20261220_150000-{self.key}-full-15aaaaaa", "the group died on the way out"
+        for word, by in (("wipe", "wipe"), (None, "nothing"), ("", "nothing"), (..., "nothing")):
+            with self.subTest(word=word):
+                run = self.run_of()
+                run.record["result"] = word
+                if word is ...:
+                    del run.record["result"]
+                self.full(folder, run, seed=104)
+                text = f"NO CLEAR, though every boss is dead: dungeon-clear calls it {by}; 4 of 4 bosses dead in 2400 s"
+                self.refused(f"lost_run: no signed line for {folder} tp-150000 .*lost: {text}")
+                self.approvals.append(f"lost_run {folder} tp-150000 {line}")
+                said = self.goes_on()
+                self.assertIn("full runs on this build and these rows: 3 cleared, 1 lost", said)
+                self.assertIn(f"  lost {folder} A 104 tp-150000: {text}", said)
+                self.approvals.pop()
+        shutil.rmtree(self.runs / self.fulls[1])
+        (self.realm.logs / "worldserver-20261220_130100.out").unlink()
+        self.approvals.append(f"lost_run {folder} tp-150000 {line}")
+        self.refused("full runs: 2 cleared")
+
     def test_a_clear_without_every_boss_is_not_proven(self):
         """`success` is dungeon-clear's word alone, and its roster doesn't say that a boss of it is missing."""
         bosses = self.rules.BOSSES
