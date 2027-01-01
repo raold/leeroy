@@ -1112,6 +1112,13 @@ require_text("${base}/WorldPacketActionContext.h"
     "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
 require_text("${base}/WorldPacketActionContext.h"
     "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
+# Patch 0130: a bot takes a bot on any account for one when it hears it talk.
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "bool IsSelfBot(Player* player)" ChatIsSelfBot)
+extract_method("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "bool IsBotSpeaking(ObjectGuid speaker, uint32 accountId)"
+    ChatIsBotSpeaking)
+require_text("${PLAYERBOTS_SOURCE}/src/Bot/PlayerbotAI.cpp" "isFromFreeBot = IsBotSpeaking(guid1, accountId);")
+add_executable(chat_speaker_test ChatSpeaker.cpp)
+target_include_directories(chat_speaker_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(portal_wiring_test PortalWiring.cpp)
 target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
 enable_testing()
@@ -1170,4 +1177,5 @@ add_test(NAME vortex_pinnacle_position_multiplier_test COMMAND vortex_pinnacle_p
 add_test(NAME vortex_pinnacle_world_test COMMAND vortex_pinnacle_world_test)
 add_test(NAME invalid_target_forced_test COMMAND invalid_target_forced_test)
 add_test(NAME tott_forced_member_test COMMAND tott_forced_member_test)
+add_test(NAME chat_speaker_test COMMAND chat_speaker_test)
 add_test(NAME portal_wiring_test COMMAND portal_wiring_test)

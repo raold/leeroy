@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 14:41:22 -0500
+Subject: [PATCH] fix(Chat): Take a bot on any account for a bot when it talks
+
+With Playerbots.RandomBotTalk = 1 a bot answers a person in 1 of 5 lines and
+another bot in 1 of some 440. It told the two apart by the account alone: only
+one named like the random bots' counted as a bot's. Ten bots on an account of
+another name answered each other as people, with more than one answer to every
+line, and hung a world within two minutes.
+
+A speaker with a bot's AI now counts as a bot on any account, except a person
+whose own character runs the AI.
+---
+ src/Bot/PlayerbotAI.cpp | 12 +++++++++++-
+ src/Bot/PlayerbotAI.h   |  2 ++
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index a00a0876..0351d864 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -1347,7 +1347,7 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
+                     bool isFromFreeBot = false;
+                     sCharacterCache->GetCharacterNameByGuid(guid1, name);
+                     uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid1);
+-                    isFromFreeBot = sPlayerbotAIConfig.IsInRandomAccountList(accountId);
++                    isFromFreeBot = IsBotSpeaking(guid1, accountId);
+                     bool isMentioned = message.find(bot->GetName()) != std::string::npos;
+ 
+                     // ChatChannelSource chatChannelSource = GetChatChannelSource(bot, msgtype, chanName);
+@@ -4666,6 +4666,16 @@ bool IsSelfBot(Player* player)
+     return botAI && botAI->GetMaster() == player;
+ }
+ 
++bool IsBotSpeaking(ObjectGuid speaker, uint32 accountId)
++{
++    if (sPlayerbotAIConfig.IsInRandomAccountList(accountId))
++        return true;
++    // Patch 0130: a bot on any other account, too. A group of them would answer each other as if each were a person,
++    // with more than one answer to every line.
++    Player* player = ObjectAccessor::FindConnectedPlayer(speaker);
++    return player && GET_PLAYERBOT_AI(player) && !IsSelfBot(player);
++}
++
+ // Same source as GetTeamId(true); TeamIdForRace() logs an error for non-playable races.
+ bool IsAlliance(uint8 race)
+ {
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index c7ecc6d9..f71ecb5b 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -85,6 +85,8 @@ enum BotState
+ 
+ bool IsRealPlayer(Player* player);
+ bool IsSelfBot(Player* player);
++// Whether a bot says it, on whatever account. A person whose own character runs the AI is none.
++bool IsBotSpeaking(ObjectGuid speaker, uint32 accountId);
+ bool IsAlliance(uint8 race);
+ 
+ class PlayerbotChatHandler : protected ChatHandler
