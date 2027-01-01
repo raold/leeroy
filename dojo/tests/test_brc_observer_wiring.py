@@ -320,6 +320,8 @@ std::optional<VictimNow> VictimOf(Creature* karsh)
                     now.trash.push_back(mob.second);
                 if (boss && which == Boss::Corla)
                     now.zealots = ZealotsOf(boss);
+                if (boss && which == Boss::Karsh)
+                    now.victim = VictimOf(boss);
                 map->DoForAllPlayers([&](Player* player) {
                     MemberNow member{};
                     member.guid = player->GetGUID().GetRawValue();

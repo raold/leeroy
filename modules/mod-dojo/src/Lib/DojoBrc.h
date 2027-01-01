@@ -1023,7 +1023,7 @@ private:
     };
     void KeepKillPull(Boss boss);
     void CountEvolved(uint64_t zealot);
-    std::vector<std::string> LaterLines(Boss boss, uint32_t pull) const;
+    std::vector<std::string> LaterLines(Boss boss, FightLine const& line) const;
     // His chain lines, then his line, then each chain's spill line.
     std::vector<std::string> RomoggEnded(FightLine const& line, uint64_t nowMs);
     uint32_t CurrentRomoggPull() const;  // the pull a Rom'ogg line belongs to: the open one, else the next
@@ -1219,6 +1219,12 @@ private:
         uint32_t cleaveNonTank = 0;
         std::vector<uint32_t> reheats;  // each reheat's last stack
         std::optional<uint64_t> lastHeatMs;
+        struct Cold
+        {
+            uint64_t atMs;                   // from his engage
+            std::optional<uint64_t> lasted;  // none: not heated again yet
+        };
+        std::vector<Cold> cold;  // each time Karsh's armour ran out
     };
     std::array<LaterPull, BossCount> laterPulls{};
     // Beauty's puppies since her last pull ended. The reading as she is engaged starts the pull's own count; without
