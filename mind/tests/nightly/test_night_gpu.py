@@ -1043,6 +1043,7 @@ class Loading:
         self.started, self.go, self.fails = threading.Event(), threading.Event(), False
         self.ps_takes, self.keeps = 0.0, {}         # how long each model stays once it has landed
         self.busy, self.refuses = set(), set()      # an unload ends only later; a request fails
+        self.lands_during = None        # the load ends while Ollama answers the let-go: its "list" or "request"
         self.sent = capture_urlopen(monkeypatch, answer=self._answer)
         self.admin = HttpOllamaAdmin("http://localhost:11434")
         self.admin.gpu_gate = PauseGate()
@@ -1051,7 +1052,9 @@ class Loading:
     def _answer(self, path, body):
         if path.endswith("/api/ps"):
             time.sleep(self.ps_takes if self.go.is_set() else 0)
-            return json.dumps({"models": [{"name": n} for n in self.listed]}).encode()
+            answer = json.dumps({"models": [{"name": n} for n in self.listed]}).encode()
+            self._meanwhile("list")
+            return answer
         if body["model"] in self.refuses:
             raise urllib.error.URLError("refused")
         if body["keep_alive"] == 0:
@@ -1065,7 +1068,16 @@ class Loading:
                     raise urllib.error.URLError("the runner ended")
                 self.listed.append(body["model"])
             self.keeps[body["model"]] = body["keep_alive"]
+            if body["keep_alive"] != -1:
+                self._meanwhile("request")
         return b'{"done": true}'
+
+    def _meanwhile(self, answering) -> None:
+        if answering == self.lands_during and self.started.is_set():
+            self.go.set()
+            until = time.monotonic() + 5
+            while self.admin.gpu_gate.lingering and time.monotonic() < until:
+                time.sleep(0.001)
 
     async def stopped_while_loading(self, *, holder="server", held=False) -> None:
         """A lease (`held`: it stands already) starts the load, and the mind's shutdown cancels the
@@ -1389,17 +1401,38 @@ def test_another_holder_s_two_live_models_both_lose_their_pin(h, loading, caplog
     assert loading.keeps == {h.LIVE: "10m", "new-live:latest": "10m"}
 
 
+async def new_one_loads_beside_the_old_one(h, loading) -> None:
+    """A chat still runs on the old one, so it is listed on, and the let-go finds it while the new one loads."""
+    loading.go.set()
+    await loading.arb.acquire_live("voice_gpu")
+    loading.busy.add(h.LIVE)
+    loading.arb.reconfigure(replace(h.settings, live_model="new-live:latest"))
+    loading.go.clear()
+    loading.started.clear()
+    await loading.stopped_while_loading(holder="voice_gpu", held=True)
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("during", ["list", "request"])
+def test_a_load_that_lands_while_the_let_go_asks_does_not_keep_its_pin(h, loading, caplog, during, stop):
+    """The list the let-go works from was taken before it, and by the end nothing is under way any more."""
+    loading.lands_during = during
+
+    async def go():
+        await new_one_loads_beside_the_old_one(h, loading)
+        await (loading.arb.leave(frozenset({"voice_gpu"})) if stop else loading.arb.settled())
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert loading.keeps == {h.LIVE: "10m", "new-live:latest": "10m"}
+    assert [b["model"] for _, b in loading.sent if b and b["keep_alive"] == "10m"] == [h.LIVE, "new-live:latest"]
+    assert left(caplog) == [f"mind_model_kept: model={m} reason=voice_gpu" for m in (h.LIVE, "new-live:latest")
+                            if stop]
+
+
 @pytest.mark.parametrize("landed", [False, True])
 def test_a_new_live_model_that_lands_beside_the_old_one_does_not_keep_its_pin(h, loading, caplog, landed):
-    """A chat still runs on the old one, so it is listed on, and the let-go finds it while the new one loads."""
     async def go():
-        loading.go.set()
-        await loading.arb.acquire_live("voice_gpu")
-        loading.busy.add(h.LIVE)
-        loading.arb.reconfigure(replace(h.settings, live_model="new-live:latest"))
-        loading.go.clear()
-        loading.started.clear()
-        await loading.stopped_while_loading(holder="voice_gpu", held=True)
+        await new_one_loads_beside_the_old_one(h, loading)
         await loading.arb.settled()
         if landed:
             loading.go.set()
@@ -1471,3 +1504,16 @@ def test_a_lease_taken_again_keeps_the_pin(h, loading, caplog):
         run(go())
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
     assert loading.keeps == {h.LIVE: -1}
+
+
+def test_a_release_runs_through_without_giving_up_control(h):
+    """The end of a photo awaits it before it says that it is done: a cancellation in between would hang
+    whoever waits for that."""
+    arb = GpuArbiter(FakeAdmin([h.LIVE]), h.settings)
+    async def go():
+        arb.hold("voice_gpu")
+        with pytest.raises(StopIteration):
+            arb.release_live("voice_gpu").send(None)
+        assert not arb.holders
+        await arb.settled()
+    run(go())
