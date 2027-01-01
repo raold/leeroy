@@ -2808,6 +2808,34 @@ on a whole world pass, so a stalled world leaves a longer gap. What comes and go
 both numbers are lower bounds. A well stands for 20 s, or until the followers it kills have shrunk it away and 1 s more,
 so while Azil lives a sample misses one only when the world stalls for a second or longer.
 
+### Vortex Pinnacle gate: the observer
+
+`src/Runtime/DojoVortexPinnacleObserver.cpp` (training builds with offline acceptance only) writes the lines the judge
+(`vortex_pinnacle.py`, whose docstring names each one) reads from a run on map 657, to `Server.log` under
+`module.dojo`. It reads the world and changes nothing in it. The counting is in the Lib (`Dojo::VortexPinnacle::Run`,
+with native tests); the runtime file is compiled in no CI job, so `test_vortex_pinnacle_observer.py` reads its source
+and holds every call it makes against a list.
+
+- **A run** opens when the first player enters the instance and closes when the last one leaves, with the mech line
+  last. The close reads the boss states once more and ends a pull still open. A player whose far teleport isn't
+  acknowledged yet counts as gone. A map unloaded with its run still open closes it on its last sample, with a plain
+  `module.dojo` warning.
+- **Every 200 ms**, on the instance's own map update: where each member stands, the four Air Currents, the Howling
+  Gales' phases, the bosses' living summons, each boss's trash with its saved respawns, and the bosses' health.
+- **The hooks** bring the boss states (before the instance sets them, so a kill finds its trash as the death left it),
+  the teleports inside the map, casts begun and gone off, auras, hits on members, deaths, credits and kill XP.
+- **A kill's counters** come from the kill pull alone. The summons, the trash and its respawns are read 5 s after the
+  kill, the Air Currents 10 s after each of Altairus's pulls ends.
+- **Trash** counts as dead only once it was seen alive in this instance, lies there as a corpse or has a respawn
+  saved: a creature in a grid nobody has loaded is not dead.
+- **The islands** come from the three platforms' measured hulls in mod-leeroy's `VortexPinnacle.h`. While those are
+  empty there are no island lines, and C1 and C10 have no data.
+- **For people only:** one `dojo_vp_end` line per boss pull, with how it ended, its time, the boss's health and the
+  members alive.
+
+A game master is no member, but one who stays inside keeps the run open, as in the Stonecore: no mech line until they
+leave.
+
 ## Playerbots integration tests
 
 Upstream's playerbots integration-test harness (mod-playerbots PRs #2595 and #2596, by Yuof, GPL-2.0-or-later, both

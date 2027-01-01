@@ -17,7 +17,7 @@ struct LevelFollowMaps
 LevelFollowMaps ParseLevelFollowMaps(std::string_view text);
 // The compiled-in list, which mod_leeroy.conf.dist repeats: Temple of the Jade Serpent (960), Blackrock Caverns (645),
 // Throne of the Tides (643) and The Stonecore (725).
-inline constexpr std::string_view kLevelFollowMapsDefault = "960,645,643,725";
+inline constexpr std::string_view kLevelFollowMapsDefault = "960,645,643,725,657";
 
 // One member of the owner's group, read just before her level would change.
 struct LevelFollowState
