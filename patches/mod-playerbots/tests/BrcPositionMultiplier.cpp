@@ -1,5 +1,6 @@
 // Patch 0092: BrcPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots' real class
-// tree) and Blackrock Caverns' holds are game boundaries. Patch 0098 adds the chain and burst multipliers.
+// tree) and Blackrock Caverns' holds are game boundaries. Patch 0098 adds the chain and burst multipliers; patch 0126
+// has the burst's keep the Army of the Dead out of the boss fights.
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -49,6 +50,10 @@ class CastReachTargetSpellAction : public CastSpellAction {};
 
 constexpr uint32 BRC_MAP_ID = 645;
 constexpr uint32 NPC_ROMOGG_BONECRUSHER = 39665;
+constexpr uint32 NPC_CORLA_HERALD_OF_TWILIGHT = 39679;
+constexpr uint32 NPC_KARSH_STEELBENDER = 39698;
+constexpr uint32 NPC_BEAUTY = 39700;
+constexpr uint32 NPC_ASCENDANT_LORD_OBSIDIUS = 39705;
 struct Player
 {
     uint32 map = BRC_MAP_ID;
@@ -82,11 +87,13 @@ Unit* BrcChainToKill(Player*) { return chainToKill ? &chainOfWoe : nullptr; }
 bool BrcHoldsBurst(Player*) { return burstWaits; }
 // Patch 0104: whether he is engaged. BrcHoldsBurst says so too, but only while no chain is up.
 struct Creature : Unit {};
-Creature romogg;
+Creature boss;
 bool romoggEngaged = false;
+uint32 alsoEngaged = 0;  // patch 0126: a boss by its entry, 0 for none
 Creature* BrcEngagedBoss(Player*, uint32 entry)
 {
-    return romoggEngaged && entry == NPC_ROMOGG_BONECRUSHER ? &romogg : nullptr;
+    bool const engaged = (romoggEngaged && entry == NPC_ROMOGG_BONECRUSHER) || (alsoEngaged && entry == alsoEngaged);
+    return engaged ? &boss : nullptr;
 }
 
 class BrcPositionMultiplier
@@ -229,6 +236,29 @@ int main()
     }
     romoggEngaged = true;
     check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f, "nothing off the list waits out a chain");
+    romoggEngaged = false;
+
+    // Patch 0126: the army's ghouls taunt whatever isn't flagged as a boss, and none of the five is. So no bot calls
+    // them while one of the five fights, whoever it is and whatever the chain does; on trash they stay allowed.
+    CastSpellAction army("army of the dead");
+    check(burst.GetValue(&army) == 1.0f, "no boss in the fight: the army may come");
+    for (uint32 five : { NPC_ROMOGG_BONECRUSHER, NPC_CORLA_HERALD_OF_TWILIGHT, NPC_KARSH_STEELBENDER, NPC_BEAUTY,
+                         NPC_ASCENDANT_LORD_OBSIDIUS })
+    {
+        alsoEngaged = five;
+        for (bool const waits : { false, true })
+        {
+            burstWaits = waits;
+            check(burst.GetValue(&army) == 0.0f, "a boss in the fight: no army");
+            check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f && burst.GetValue(&follow) == 1.0f,
+                  "and it holds nothing else");
+            check(burst.GetValue(&lust) == (waits ? 0.0f : 1.0f), "and the boosts go as before");
+        }
+    }
+    alsoEngaged = 39994;  // a Conflagration, his company but no boss
+    burstWaits = false;
+    check(burst.GetValue(&army) == 1.0f, "trash in the fight: the army may come");
+    alsoEngaged = 0;
 
     std::cout << "brc position multiplier: ok\n";
     return 0;

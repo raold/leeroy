@@ -1564,10 +1564,10 @@ class CooledTest(unittest.TestCase):
             faults_first=[], follower=None, follower_before=[], bosses=[boss])).splitlines() if "armour" in line]
 
     def test_each_time_is_told_with_whom_he_was_fighting(self):
-        t = self.karsh("28000,71000", "12600,3000", {30000: 1004, 35000: 1004, 40000: "other"})
-        self.assertEqual(t.shown.get("cooled"), [dict(at_ms=28000, ms=12600, on=["d", "other"]),
+        t = self.karsh("28000,71000", "12600,3000", {30000: 1004, 35000: 1004, 40000: "other/24207"})
+        self.assertEqual(t.shown.get("cooled"), [dict(at_ms=28000, ms=12600, on=["d", "other/24207"]),
                                                  dict(at_ms=71000, ms=3000, on=[])])
-        self.assertEqual(self.told(t), ["  seed 1: his armour ran out at 28.0 s for 12.6 s (he was on d, other), "
+        self.assertEqual(self.told(t), ["  seed 1: his armour ran out at 28.0 s for 12.6 s (he was on d, other/24207), "
                                         "at 71.0 s for 3.0 s (no state line says whom he was on)"])
         nobody = self.karsh("28000", "5000", {30000: "none"})
         self.assertEqual(nobody.shown["cooled"], [dict(at_ms=28000, ms=5000, on=["none"])])
