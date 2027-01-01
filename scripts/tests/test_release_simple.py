@@ -850,6 +850,24 @@ class EvidenceTest(SimpleCase):
                 self.approvals.append(f"crash {killed} {sha(self.realm.logs / killed)} that test killed it on purpose")
                 self.assertIn("worldserver-20261220_184100.out, by the restart test", self.goes_on())
 
+    def test_such_a_folder_of_any_dungeon_is_named_and_is_no_restart_test(self):
+        tried = [f"20261220_170000-{key}-{what}" for key in ("brc", "sc", "tjs", "tott") for what in ("broken-off",
+                                                                                                    "trial")]
+        named = [*tried, *(f"20261220_170000-{key}-restart" for key in ("sc", "tjs", "tott"))]
+        for name in named:
+            (self.runs / name).mkdir()
+        said = self.goes_on()
+        self.assertIn("played on this build and NOT read here, but for how its worlds ended: "
+                      f"{', '.join(sorted(named))}\n", said)
+        self.assertIn("restart test: R1 passed: five bots inside", said)
+        test = self.runs / "20261220_180000-brc-restart"
+        for what in ("trial", "broken-off"):
+            with self.subTest(what=what):
+                other = test.rename(test.with_name(f"20261220_180000-brc-{what}"))
+                self.beside["restart"] = lambda: f"restart {other} {sha(other / 'restart.txt')}"
+                self.refused("a line lacks a folder <date>_<time>-brc-restart beside the stimuli's")
+                other.rename(test)
+
     def test_another_build_s_world_is_not_asked(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40))
         self.sessions("20261219_150000-brc-control-77777777", ends=(CRASHED,), source=other)

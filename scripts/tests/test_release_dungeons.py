@@ -340,6 +340,18 @@ class Cases:
         self.assertRegex(said, "crash: no signed line for worldserver-20261220_184100.out .*a world of "
                                "20261220_180000-brc-restart")
 
+    def test_its_own_trial_or_broken_off_restart_test_is_none(self):
+        """Its runner gives the folder one of these names. What it wrote down before doesn't count either."""
+        test = self.runs / f"20261220_180000-{self.key}-restart"
+        for what in ("trial", "broken-off"):
+            with self.subTest(what=what):
+                other = test.rename(test.with_name(f"20261220_180000-{self.key}-{what}"))
+                self.beside["restart"] = lambda: f"restart {other} {sha(other / 'restart.txt')}"
+                said = self.refused(f"a line lacks a folder <date>_<time>-{self.key}-restart beside the stimuli's")
+                self.assertRegex(said, "crash: no signed line for worldserver-20261220_184100.out .*a world of "
+                                       f"{other.name}")
+                other.rename(test)
+
     def test_what_the_restart_test_leaves_open_names_no_boss_of_blackrock(self):
         self.beside = {}
         said = self.refused("restart: no signed line .*NOT checked by this script: that no bot was loaded twice, the "
