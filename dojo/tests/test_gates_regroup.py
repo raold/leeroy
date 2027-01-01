@@ -252,6 +252,11 @@ class LeftOutKillsTest(unittest.TestCase):
         self.assertEqual((g.late(healed), healed.lost_kills()), (frozenset(stonecore.BOSSES[1:]), {}))
         self.assertIs(healed.cleared(), False)
 
+    def test_a_late_kill_of_maris_is_no_pull_that_never_ended(self):
+        """C5 asks of a run without her kill whether she was stuck in her bubble as it closed."""
+        p = next(p for judge, p, _ in self.each([{"t": 1, "entry": 1}]) if judge is tjs)
+        self.assertEqual(tjs._mari_open(g._counted(p, tjs.ENTRIES)[0]), ("out", ""))
+
     def test_a_late_kill_leaves_neptulons_bar_as_it_was_read(self):
         """The Throne's bar on him asks for Ozumat's lines by itself."""
         p = next(p for judge, p, _ in self.each([{"t": 350, "entry": 1}]) if judge is tott)
@@ -305,6 +310,37 @@ class EveryJudgeTest(unittest.TestCase):
                 self.assertEqual(list(got), list(judge.ORDER))
 
 
+class AFailStaysOneTest(unittest.TestCase):
+    """What a run's regroups take away, or what nobody knows of them, never turns a fail into no data: the bars are
+    first read as if the record had none."""
+
+    def test_too_few_clears_fail_beside_a_run_whose_regroups_are_unknown(self):
+        """Run 1's are. It may be one of the nine clears, but can't be two, and no clear at all if it took too long."""
+        for judge, judged_, set_a in WHOLE:
+            for slow, want in (((1,), "no data"), ((0, 1), "fail"), ((1, 2), "fail")):
+                runs = set_a()
+                runs[0].record.update(schema=15, regroups=None)
+                for i in slow:
+                    runs[i].record["durationS"] = 9000
+                with self.subTest(judge.__name__, slow=slow):
+                    got = judged_(runs)["G2"]
+                    self.assertEqual(got.verdict, want, got.detail)
+
+    def test_a_median_outside_its_window_fails_beside_a_run_that_ended_before_the_first_boss(self):
+        """The run has no line of a boss, so it is left out. A regroup in its record says that it met one all the same,
+        or may have: that takes a pass away and no fail."""
+        for case in (test_dc_record.BlackrockEarlyTest(), test_dc_record.ThroneEarlyTest()):
+            first = case.judge.BOSSES[0]
+            for regroups in (None, [{"t": 200, "entry": case.judge.ENTRIES[first]}], [{"t": 200, "entry": 1}]):
+                for ms, want in ((None, "no data"), (900000, "fail")):
+                    early = case.clean()[0]
+                    early = {**early, "record": {**early["record"], "schema": 15, "regroups": regroups}}
+                    others = [case.runs.run(**({"kill_ms": {first: ms}} if ms else {})) for _ in range(9)]
+                    with self.subTest(case.judge.__name__, regroups=regroups, ms=ms):
+                        got = case.gates([case.runs.run(**early), *others])["G4"]
+                        self.assertEqual(got.verdict, want, got.detail)
+
+
 class EndedBeforeABossTest(unittest.TestCase):
     """Rule E leaves out a run that ended before a boss. A party that regrouped at him got to him."""
 
@@ -316,11 +352,6 @@ class EndedBeforeABossTest(unittest.TestCase):
     def test_without_a_regroup_it_is_left_out_as_before(self):
         g.met_no_boss(run(record=self.record([])), {39665}, 0)
         g.got_no_further(run(record=self.record([])), {39665}, 0)
-
-    def test_a_regroup_at_any_disc_says_that_the_run_met_a_boss(self):
-        for entry in (39665, 1):
-            with self.subTest(entry), self.assertRaisesRegex(g.Malformed, "regrouped"):
-                g.met_no_boss(run(record=self.record([{"t": 200, "entry": entry}])), {39665}, 0)
 
     def test_a_regroup_at_a_boss_behind_says_that_it_got_there(self):
         g.got_no_further(run(record=self.record([{"t": 200, "entry": 1}])), {39665}, 0)
