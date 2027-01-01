@@ -172,7 +172,7 @@ def test_a_line_that_is_cut_is_unknown():
 
 
 def test_only_this_runs_lines_are_read():
-    log = ["x group_rez_beside_owner guid=1", "t dojo_beside start token=old case=off", "a", "t dojo_beside done token=old",
+    log = ["x group_rez_beside_owner guid=1", "t dojo_beside start token=old case=off", "t dojo_beside done token=old",
            "12:00 [INFO] dojo_beside start token=new case=off", "12:01 dojo_beside met ms=5", "12:02 other",
            "12:03 [x] group_rez_blocked reason=no_caster", "12:04 group_rez_beside_owner guid=7 body_map=645",
            "12:05 dojo_beside done token=new", "12:06 group_rez_beside_owner guid=8"]
@@ -228,7 +228,8 @@ def test_a_build_without_the_switch_is_refused(tmp_path):
     conf.write_text("Leeroy.Enable = 0\nLeeroy.GroupRez.Enable = 1\nLeeroy.GroupRez.ReleaseSeconds = 60\n")
     with pytest.raises(LayoutError, match="RaiseBesideOwner"):
         beside.settings_before(tmp_path)
-    conf.write_text(conf.read_text() + "Leeroy.GroupRez.RaiseBesideOwner = 1\nLeeroy.GuildId = 0\nLeeroy.HumanGuid = 0\n")
+    conf.write_text(conf.read_text() + "Leeroy.GroupRez.RaiseBesideOwner = 1\nLeeroy.GuildId = 0\n"
+                    "Leeroy.HumanGuid = 0\n")
     assert beside.settings_before(tmp_path)["Leeroy.GroupRez.RaiseBesideOwner"] == "1"
     conf.write_text(conf.read_text().replace("Leeroy.Enable = 0", "Leeroy.Enable = 1"))
     with pytest.raises(LayoutError, match="Leeroy.Enable"):

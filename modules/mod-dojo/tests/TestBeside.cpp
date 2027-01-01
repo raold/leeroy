@@ -125,3 +125,26 @@ DOJO_TEST(BesideOneWhoNeverDiedHasNoLine)
     CHECK_EQ(Joined(watch.Read(0, false, { Up(9), Dead(7) })), std::string());
     CHECK_EQ(Joined(watch.Read(50, false, { Up(9), Dead(7) })), std::string());
 }
+
+DOJO_TEST(BesideAWalkToAnotherMapIsWritten)
+{
+    Watch watch(Any);
+    Member there = Up(7);
+    there.map = 0;
+    watch.Read(0, true, { Ghost(7) });
+    watch.Read(1000, true, { there });
+    CHECK_EQ(Joined(watch.Read(2000, true, { Up(7, false) })), std::string());
+    CHECK_EQ(Joined(watch.Read(3000, true, { there })), std::string());
+}
+
+DOJO_TEST(BesideAWalkBackIntoTheDungeonIsWrittenOnceItLands)
+{
+    Watch watch(Any);
+    Member outside = Up(7);
+    outside.map = 0;
+    watch.Read(0, true, { Ghost(7) });
+    watch.Read(1000, true, { outside });
+    CHECK_EQ(Joined(watch.Read(2000, true, { Up(7, false) })), std::string());
+    CHECK_EQ(Joined(watch.Read(2050, true, { Up(7) })), std::string("dojo_beside moved guid=7 ms=2050 map=645"));
+    CHECK_EQ(Joined(watch.Read(2100, true, { Up(7) })), std::string());
+}

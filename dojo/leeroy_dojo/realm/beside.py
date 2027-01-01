@@ -1,28 +1,292 @@
-"""`realm beside`: the running-world cases for a dead bot raised beside its owner (Leeroy.GroupRez.RaiseBesideOwner)."""
+"""`realm beside`: the running-world cases for a dead bot raised beside its owner (Leeroy.GroupRez.RaiseBesideOwner,
+mod-leeroy), which AGENTS.md asks for before that merges.
 
+    5    switch off: a dead bot that is told `release` never stands alive in the dungeon again, for 12 minutes
+    1a   the only one who can raise is dead: one raise after 60 to 75 s, beside the owner, at about half health
+    1b   the same with the switch off: no raise in 5 minutes
+    2    1a while Rom'ogg fights: none before the fight is over
+    3    a shaman with a ready ankh: up by its own, and no raise
+    4    all five dead, the owner releases and walks back in: four raises, one a second, and nobody is left outside
+
+The rule was written before any run. Every case is played twice, in this order, each in a world of its own: the fixed
+synthetic guild and a character that the core logs in like a player (mod-dojo's DojoBeside.cpp), all at level 80 in
+Blackrock Caverns. Nothing here is a dungeon's gate. An unknown run is played once more; unknown again goes to the PM.
+A fail of any run counts, and a case 5 that doesn't pass ends it all: the argument against a release rests on it."""
+
+import json
+import re
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+from . import mysql, offline, raids, world
+from .layout import LayoutError, read_conf
+from .ra import RaError
+
+KIND, CONF = "dojo-beside", "modules/mod_leeroy.conf"
 ORDER = ("5", "1a", "1b", "2", "3", "4")
+WORDS = {"5": "told", "1a": "beside", "1b": "off", "2": "boss", "3": "ankh", "4": "wipe"}
+SWITCH = "Leeroy.GroupRez.RaiseBesideOwner"
+SWITCHED_OFF = ("5", "1b")
+TIMES = 2
+BLACKROCK = 645
+SOONEST_MS, LATEST_MS, ANKH_MS = 60_000, 75_000, 180_000
+APART_MS = 900  # the rule's second, less one world tick
+NEAR_YD, LEVEL_YD, HEALTH = 10.0, 3.0, (45, 60)
+TICK_MS = 1000  # a longer one: somebody held the world, and its clock says nothing
+WAIT_S = 1500  # past every case's own limit
+OURS = re.compile(r"\b(dojo_beside .*|group_rez_beside_\w+ .*)$")
+FORMS = [re.compile(form + r"$") for form in (
+    r"dojo_beside struck guid=\d+ dead=[01] self_res=\d+", r"dojo_beside told guid=\d+",
+    r"dojo_beside (?:met|broken) ms=\d+", r"dojo_beside up guid=\d+ ms=\d+ map=\d+ ghost=[01]",
+    r"dojo_beside (?:down|released|moved) guid=\d+ ms=\d+ map=\d+",
+    r"dojo_beside stands guid=\d+ ms=\d+ map=\d+ dist=\d+\.\d\d above=-?\d+\.\d\d hp=\d+ mp=\d+",
+    r"dojo_beside last guid=\d+ ms=\d+ alive=[01] map=\d+", r"dojo_beside fight on", r"dojo_beside fight off ms=\d+",
+    r"dojo_beside owner released map=\d+", r"dojo_beside owner back map=\d+ hp=\d+",
+    r"group_rez_beside_owner guid=\d+ body_map=\d+ quiet_ms=\d+ ghost=[01] there=[01]",
+    r"group_rez_beside_refused guid=\d+ reason=\w+")]
 
 
-def judge(case, status, lines):
-    return dict(verdict="stub", why="stub")
+class Unknown(Exception):
+    """The setup didn't come about, or the run can't be read."""
 
 
-def own_lines(log, token):
-    return ["stub"]
+class Failed(Exception):
+    pass
 
 
-def play_all(cases, play):
-    return dict(ok=None, stopped="stub", runs=[])
+def own_lines(log, token: str) -> list[str] | None:
+    """This run's lines of the two families, in the log's order. None: its start or its end isn't there."""
+    ours, inside = [], False
+    for line in log:
+        if re.search(rf"\bdojo_beside start token={re.escape(token)} ", line):
+            ours, inside = [], True
+        elif inside and re.search(rf"\bdojo_beside done token={re.escape(token)}$", line.rstrip()):
+            return ours
+        elif inside and (found := OURS.search(line.rstrip())):
+            ours.append(found.group(1))
+    return None
 
 
-def settings_before(configs):
-    return {}
+def _read(line: str) -> dict:
+    if not any(form.match(line) for form in FORMS):
+        raise Unknown(f"a line can't be read: {line[:80]}")
+    words = line.split()
+    what = " ".join(word for word in words if "=" not in word).removeprefix("dojo_beside ")
+    pairs = (word.split("=", 1) for word in words if "=" in word)
+    return dict(what=what, **{key: float(value) if "." in value else int(value) if value.isdigit() else value
+                              for key, value in pairs})
 
 
-def settings_for(case, fixture):
-    return dict.fromkeys(("Leeroy.Enable", "Leeroy.GuildId", "Leeroy.HumanGuid", "Leeroy.GroupRez.Enable",
-                          "Leeroy.GroupRez.ReleaseSeconds", "Leeroy.GroupRez.RaiseBesideOwner"), "stub")
+def _need(there, why: str):
+    if not there:
+        raise Unknown(why)
+    return there
 
 
-def parse_status(said):
-    return dict(state="stub")
+def _fail(wrong, why: str) -> None:
+    if wrong:
+        raise Failed(why)
+
+
+def _stands(said: list[dict], up: dict) -> None:
+    """Beside the owner, at about half health, in the first reading after it was up."""
+    at = next((s for s in said if s["what"] == "stands" and s["guid"] == up["guid"] and s["ms"] >= up["ms"]), None)
+    _fail(not at, f"{up['guid']} was up and never stood anywhere")
+    _fail(at["map"] != BLACKROCK or at["dist"] > NEAR_YD or abs(at["above"]) > LEVEL_YD,
+          f"{up['guid']} stood on map {at['map']}, {at['dist']} yd from the owner and {at['above']} yd above")
+    _fail(not HEALTH[0] <= at["hp"] <= HEALTH[1], f"{up['guid']} stood at {at['hp']} % health")
+
+
+def _one_raise(said: list[dict], who: int, met: int) -> None:
+    """Case 1a, from `met` on."""
+    raises, ups = ([s for s in said if s["what"] == what] for what in ("group_rez_beside_owner", "up"))
+    _fail(len(raises) != 1, f"{len(raises)} raises, not one")
+    _fail(raises[0]["guid"] != who or raises[0]["ghost"] or not raises[0]["there"], f"another raise: {raises[0]}")
+    _fail([up["guid"] for up in ups] != [who], f"{len(ups)} were up, not the one who was raised")
+    after = ups[0]["ms"] - met
+    _fail(not SOONEST_MS <= after <= LATEST_MS, f"the raise came after {after / 1000:.1f} s")
+    _stands(said, ups[0])
+    _fail(any(s["what"] == "last" and s["guid"] == who and not s["alive"] for s in said), "dead again at the end")
+
+
+def _judge(case: str, status: dict, lines) -> None:
+    for key, want in (("kind", KIND), ("state", "done"), ("failure", ""), ("cleanup", True)):
+        _need(status.get(key) == want, f"{key} is {status.get(key)!r}")
+    gap = status.get("max_gap_ms")
+    _need(type(gap) is int and gap <= TICK_MS, f"a world tick took {gap} ms")
+    said = [_read(line) for line in _need(lines, "its lines aren't in the log")]
+
+    def of(what):
+        return [s for s in said if s["what"] == what]
+
+    raises, ups, dead = of("group_rez_beside_owner"), of("up"), of("struck")
+    _need(dead and all(s["dead"] for s in dead), "nobody died")
+    who = dead[0]["guid"]
+    # What no clock can excuse comes first.
+    if case in SWITCHED_OFF:
+        _fail(raises, "a raise, and the switch is off")
+    if case == "1b":
+        _fail(ups, "alive, and the switch is off")
+    if case == "5":
+        _fail(any(s["what"] in ("up", "stands", "moved") and s["map"] == BLACKROCK for s in said),
+              "alive in the dungeon")
+        _need(any(s["guid"] == who for s in of("released")), "the bot was never released")
+    if case == "2":
+        _need(of("fight on") and of("fight off"), "the fight has no beginning or no end")
+        over = said.index(of("fight off")[0])
+        _fail(any(s in said[:over] for s in raises + ups), "a raise while the boss fought")
+    if case == "3":
+        _need(dead[0]["self_res"], "the ankh wasn't ready")
+    if case == "4":
+        _need(len(dead) == 5, f"{len(dead)} of five died")
+        bots = {s["guid"] for s in of("last")}
+        _need(of("owner back") and len(bots) == 4 and bots <= {s["guid"] for s in of("released")},
+              "the owner didn't come back, or a bot was never released")
+    _need(of("met"), "the case's condition never came")
+    _need(len(of("met")) == 1 and not of("broken"), "the case's condition broke in between")
+    _need(of("last"), "it has no end")
+    met = of("met")[0]["ms"]
+    if case in ("1a", "2"):
+        _one_raise(said, who, met)
+    elif case == "3":
+        if raises:
+            risen = next((up["ms"] for up in ups if said.index(up) > said.index(raises[0])), met)
+            _fail(risen - met < ANKH_MS, "a raise before the ankh's time was up")
+            raise Unknown("the limit raised it, not the ankh")
+        _need(ups and ups[0]["guid"] == who and ups[0]["ms"] - met <= ANKH_MS, "the ankh raised nobody")
+    elif case == "4":
+        outside = sorted(s["guid"] for s in of("last") if not s["alive"] or s["map"] != BLACKROCK)
+        _fail(outside, f"outside or dead after five minutes: {outside}")
+        _fail(len(raises) != 4 or {s["guid"] for s in raises} != bots
+              or not all(s["ghost"] and s["there"] for s in raises),
+              f"{len(raises)} raises, not one for each of the four ghosts")
+        _fail([up["guid"] for up in ups] != [s["guid"] for s in raises], "raises and bots that were up don't match")
+        times = [up["ms"] for up in ups]
+        first = times[0] - met
+        _fail(not SOONEST_MS <= first <= LATEST_MS, f"the first raise came after {first / 1000:.1f} s")
+        _fail(any(b - a < APART_MS for a, b in zip(times, times[1:])), f"two raises at once: {times}")
+        for up in ups:
+            _stands(said, up)
+
+
+def judge(case: str, status: dict, lines) -> dict:
+    try:
+        _judge(case, status, lines)
+    except Failed as why:
+        return dict(verdict="FAILED", why=str(why))
+    except Unknown as why:
+        return dict(verdict="unknown", why=str(why))
+    return dict(verdict="passed", why="")
+
+
+def play_all(cases, play) -> dict:
+    """Each case twice, an unknown one once more. `play(case, number)` gives a run with its verdict."""
+    answer = dict(ok=True, stopped=None, runs=[])
+    for case in cases:
+        passed = unknown = 0
+        while passed < TIMES and unknown < 2:
+            run = play(case, passed + unknown + 1)
+            answer["runs"].append(run)
+            if run["verdict"] == "FAILED":
+                answer["ok"] = False
+                if case == "5":
+                    break
+                passed += 1  # played; the others still tell something
+            elif run["verdict"] == "unknown":
+                unknown += 1
+            else:
+                passed += 1
+        if passed < TIMES:
+            answer["ok"] = False
+            if case == "5":
+                answer["stopped"] = "case 5 did not pass: the PM rules before any other case"
+                break
+    return answer
+
+
+def settings_before(configs) -> dict[str, str]:
+    """mod-leeroy's settings that a run changes, as they are; refused when this build has no such switch."""
+    found = read_conf(Path(configs) / CONF)
+    if missing := [key for key in settings_for("5", dict(guild=0, owner=0)) if key not in found]:
+        raise LayoutError(f"{CONF} has no {', '.join(missing)}: this build can't play the cases")
+    if found["Leeroy.Enable"] != "0":
+        raise LayoutError(f"{CONF}: Leeroy.Enable is {found['Leeroy.Enable']}; 'realm provision' sets it to 0")
+    return {key: found[key] for key in settings_for("5", dict(guild=0, owner=0))}
+
+
+def settings_for(case: str, fixture: dict) -> dict[str, str]:
+    return {"Leeroy.Enable": "1", "Leeroy.GuildId": str(fixture["guild"]), "Leeroy.HumanGuid": str(fixture["owner"]),
+            "Leeroy.GroupRez.Enable": "1", "Leeroy.GroupRez.ReleaseSeconds": "60",
+            SWITCH: "0" if case in SWITCHED_OFF else "1"}
+
+
+def parse_status(said: str) -> dict:
+    rows = [line.removeprefix("dojo-beside ") for line in said.splitlines() if line.startswith("dojo-beside ")]
+    if len(rows) != 1:
+        raise ValueError("the driver's status is missing or there twice")
+    return json.loads(rows[0])
+
+
+def _watched(layout, word: str, token: str, trace) -> dict:
+    with world.ra(layout) as client:
+        reply = client.command(f"dojo beside start {word} {token}")
+        if "dojo beside: started" not in reply:
+            raise world.WorldError(f"the driver refused: {reply.strip()}")
+        deadline = time.monotonic() + WAIT_S
+        while time.monotonic() < deadline:
+            status = parse_status(client.command("dojo beside status"))
+            trace.write(json.dumps(status | {"observed_at": time.time()}) + "\n")
+            if status.get("state") in ("done", "cleanup_failed"):
+                return status
+            time.sleep(2)
+        client.command("dojo beside abort")
+    raise world.WorldError("the driver did not end")
+
+
+def run(layout, cases=ORDER, log=print) -> dict:
+    if world.running(layout):
+        raise world.WorldError(f"the cases need a stopped dedicated dojo realm{world.given_text(layout)}")
+    preflight = world.preflight(layout)
+    mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
+    before = settings_before(layout.configs)
+    source = raids.provenance(layout)
+    offline._fixture_accounts(layout, log)
+    out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-beside-{uuid.uuid4().hex[:8]}"
+    out.mkdir(parents=True, exist_ok=False)
+
+    def play(case: str, number: int) -> dict:
+        folder = out / f"{case}-{number}"
+        folder.mkdir()
+        token, status, lines, error = uuid.uuid4().hex, {}, None, None
+        try:
+            fixture, _ = offline.prepare_fixture(layout, log)
+            offline._set(layout, CONF, settings_for(case, fixture))
+            world.start(layout, log=log)
+            with (folder / "status.jsonl").open("w", encoding="utf-8") as trace:
+                status = _watched(layout, WORDS[case], token, trace)
+        except (world.WorldError, RaError, OSError, ValueError) as caught:
+            error = str(caught)
+        finally:
+            try:
+                if world.running(layout):
+                    world.stop(layout, log=log)
+            finally:
+                if not world.running(layout):
+                    offline._set(layout, CONF, before)
+        if (layout.logs / "Server.log").is_file():
+            shutil.copyfile(layout.logs / "Server.log", folder / "Server.log")
+            with (folder / "Server.log").open(encoding="utf-8", errors="replace") as text:
+                lines = own_lines(text, token)
+        found = dict(verdict="unknown", why=error) if error else judge(case, status, lines)
+        log(f"case {case}, run {number}: {found['verdict']} ({found['why'] or 'as written'})")
+        return dict(case=case, number=number, token=token, status=status, lines=lines, **found)
+
+    report = dict(kind=KIND, format=1, ok=False, out=str(out), source=source, preflight=preflight, cases=list(cases),
+                  stopped=None, runs=[])
+    try:
+        report.update(play_all(cases, play))
+    finally:
+        (out / "report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    return report
