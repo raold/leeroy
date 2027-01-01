@@ -433,6 +433,13 @@ class FullRunTest(SimpleCase):
         self.full(late, ("A", 19, good.run(**LOST)))
         self.refused(f"lost_run: no signed line for {late} tp-19-1")
 
+    def test_the_first_of_two_restart_tests_ends_the_counting(self):
+        older, killed = self.restarted(14), "worldserver-20261220_144100.out"
+        self.approvals = [f"restart_run {older.parent.name} a bot was missing and we tried again",
+                          f"crash {killed} {sha(self.realm.logs / killed)} that test killed it on purpose"]
+        self.full(LATER, ("A", 19, good.run()))
+        self.assertIn(f"  cleared, not counted {LATER} A 19 tp-19-1: after the restart test had begun", self.goes_on())
+
     def test_one_that_was_still_going_on_then_does_not_count_either(self):
         begun = "20261220_173000-brc-sets-99999999"
         self.full(SETS, ("A", 17, good.run()))
@@ -621,6 +628,16 @@ class EvidenceTest(SimpleCase):
         self.approvals = [f"merges 901 {self.merged} it is a note and nothing native"]
         self.goes_on()
 
+    def test_rounds_after_the_stimuli_are_as_good(self):
+        """Beside whole sets they have to lie before these. Here the stimuli stand in the sets' place."""
+        path = self.beside_file["rounds"]
+        text = path.read_text(encoding="utf-8")
+        shutil.rmtree(path.parent)
+        run = self.runs / "20261220_140000-brc-rounds-dddddddd"
+        self.full(run.name, ("full-rows", 59, good.run()))
+        self.put_beside("rounds", run / path.name, run, text)
+        self.assertIn(f"cleared {run.name} full-rows 59", self.goes_on())
+
     def test_the_rounds_line_is_asked_as_ever(self):
         self.beside.pop("rounds")
         self.refused("rounds: no signed line")
@@ -661,7 +678,9 @@ class StimulusTest(SimpleCase):
 
     def test_the_named_ones_have_to_be_the_last(self):
         self.stim("20261220_113000-brc-stim-dddddddd", gates=GATES)
-        self.refused("20261220_113000-brc-stim-dddddddd: a later stimulus run, and the release has to name the last")
+        said = self.refused("20261220_113000-brc-stim-dddddddd: a later stimulus run, and the release has to name the "
+                            "last")
+        self.assertIn("stimuli: the build's last are 20261220_113000-brc-stim-dddddddd", said)
 
     def test_their_gates_are_asked_again_and_have_to_be_whole(self):
         for gates, words in ((GATES[:2], "stimuli: its gates are G8 pass, G9 pass, and the judge says"),
@@ -675,33 +694,40 @@ class StimulusTest(SimpleCase):
         self.stim(STIM, lines=lines, gates=GATES)
         self.refused("stimuli: its gates are G8 pass, G9 pass, C8 pass, and the judge says")
 
+    def other_judge(self, *changes, **stimuli):
+        """The stimuli, judged by a commit of main with these changes to the judge's own code."""
+        realm = self.repo / "dojo" / "leeroy_dojo" / "realm"
+        kept = {name: (realm / name).read_text(encoding="utf-8") for name, _, _ in changes}
+        self.addCleanup(lambda: [(realm / name).write_text(text, encoding="utf-8") for name, text in kept.items()])
+        self.addCleanup(git, self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
+        for name, old, new in changes:
+            self.assertEqual(kept[name].count(old), 1)
+            judge = self.commit(kept[name].replace(old, new), f"dojo/leeroy_dojo/realm/{name}", title="Other")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", judge)
+        self.judged_by(judge)
+        shutil.rmtree(self.runs / STIM)
+        self.stim(STIM, gates=GATES, merges=[dict(number=901, commit=self.merged, title="Note it")], **stimuli)
+        self.approvals.append(f"merges 901 {self.merged} it is a note and nothing native")
+        return judge
+
     def test_an_older_judge_that_reads_no_instances_is_asked_in_its_own_way(self):
         """Its runner wrote each pull among the stimulus's own lines, and a report without instances."""
-        realm = self.repo / "dojo" / "leeroy_dojo" / "realm"
-        kept = {name: (realm / name).read_text(encoding="utf-8") for name in ("stim.py", "sets.py")}
-        try:
-            for name, old, new in (
-                    ("stim.py", "def stimuli_of(cases, instances=None):\n",
-                     "def stimuli_of(cases):\n    instances = None\n"),
-                    ("sets.py", 'stimuli_of(report.get("stimuli") or [], report.get("instances"))',
-                     'stimuli_of(report.get("stimuli") or [])')):
-                self.assertEqual(kept[name].count(old), 1)
-                judge = self.commit(kept[name].replace(old, new), f"dojo/leeroy_dojo/realm/{name}", title="Older")
-            git(self.repo, "update-ref", "refs/remotes/origin/main", judge)
-            self.judged_by(judge)
-            shutil.rmtree(self.runs / STIM)
-            self.stim(STIM, gates=GATES, merges=[dict(number=901, commit=self.merged, title="Note it")], lines={
-                name: [*lines, *records.PULLS[name]["pulls"]] for name, lines in records.LINES.items()})
-            path = self.runs / STIM / "report.json"
-            report = json.loads(path.read_text(encoding="utf-8"))
-            del report["instances"]
-            path.write_text(json.dumps(report), encoding="utf-8")
-            self.approvals.append(f"merges 901 {self.merged} it is a note and nothing native")
-            self.assertIn(f"passed: G8, G9, C8, by the judge {judge}", self.goes_on())
-        finally:
-            git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
-            for name, text in kept.items():
-                (realm / name).write_text(text, encoding="utf-8")
+        judge = self.other_judge(
+            ("stim.py", "def stimuli_of(cases, instances=None):\n", "def stimuli_of(cases):\n    instances = None\n"),
+            ("sets.py", 'stimuli_of(report.get("stimuli") or [], report.get("instances"))',
+             'stimuli_of(report.get("stimuli") or [])'),
+            lines={name: [*lines, *records.PULLS[name]["pulls"]] for name, lines in records.LINES.items()})
+        path = self.runs / STIM / "report.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        del report["instances"]
+        path.write_text(json.dumps(report), encoding="utf-8")
+        self.assertIn(f"passed: G8, G9, C8, by the judge {judge}", self.goes_on())
+
+    def test_what_the_judge_s_own_code_can_t_say_refuses(self):
+        """Nobody else asks for a failing line in the build's other stimuli, so no answer must not read as none."""
+        start = "    for run in reversed(_stim_runs(layout, table, source)):\n"
+        self.other_judge(("sets.py", start, f"    raise ValueError('a run of no known form')\n{start}"))
+        self.refused("judge, failing: ValueError: a run of no known form")
 
     def test_ones_that_did_not_end_well_or_were_held_refuse(self):
         for more, words in ((dict(ok=False), "ok: False"), (dict(stopped=False), "stopped: False"),
@@ -763,6 +789,11 @@ class WholeSetsTest(records.JudgedCase):
     def test_a_lost_run_can_t_be_signed_there(self):
         self.approvals = [f"lost_run {SETS} tp-A-17 the group pulled two packs"]
         self.refused("a line lacks anything here that it fits: lost_run")
+
+    def test_nor_can_a_lost_run_of_strand_s_test(self):
+        lost = self.realm.strand(4, SMALL, source=self.source, spoil={"sa-normal-1": "behavior"})
+        self.approvals = [f"strand {lost.name} {sha(lost / 'report.json')} its tactics are switched off anyway"]
+        self.refused("a line lacks anything here that it fits: strand")
 
     def test_without_strand_leaves_out_its_test_and_switches_the_tactics_off(self):
         for folder in self.runs.glob("*-sota-*"):
