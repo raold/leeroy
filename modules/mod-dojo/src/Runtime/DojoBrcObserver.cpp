@@ -315,7 +315,8 @@ std::optional<VictimNow> VictimOf(Creature* karsh)
     Unit* victim = karsh->GetVictim();
     if (!victim)
         return std::nullopt;
-    return victim->IsPlayer() ? VictimNow{ victim->GetGUID().GetRawValue() } : VictimNow{};
+    return victim->IsPlayer() ? VictimNow{ victim->GetGUID().GetRawValue() }
+                              : VictimNow{ std::nullopt, victim->GetEntry() };
 }
 
 // Beauty's puppies, alive, as she is engaged. She summons them, and the map has none of its own.

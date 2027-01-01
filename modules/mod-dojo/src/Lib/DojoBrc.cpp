@@ -356,7 +356,7 @@ std::string FormatState(StateLine const& line)
                 Rate(zealot.healthPct) + "/" + Rate(zealot.at.x) + "/" + Rate(zealot.at.y) + "/" +
                 std::to_string(zealot.stacks);
     std::string const victim = !line.now.victim           ? "none"
-                               : !line.now.victim->member ? "other"
+                               : !line.now.victim->member ? "other/" + std::to_string(line.now.victim->entry)
                                                           : std::to_string(*line.now.victim->member);
     return "dojo_brc_state instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " boss=" + BossName(line.boss) + " ms=" + std::to_string(line.ms) +
