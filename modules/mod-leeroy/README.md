@@ -1511,7 +1511,9 @@ follower whose body, group or master changed is let go untouched (`lead_follower
 that logs out is forgotten. A removed `stay` is not given back (leading means moving).
 
 Not covered: members who join his group during the lead keep following him; addclass bots and
-members of other guilds are never touched.
+members of other guilds are never touched. Unverified in game as of
+2027-01-01: new rpg's choices while self-mastered in his group, the followers' formation around her,
+the wait and resume, and travel's walk through a city.
 
 # Realm job receipts
 
