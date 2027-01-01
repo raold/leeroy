@@ -6,8 +6,9 @@
 // The running-world cases for a dead bot raised beside its owner (Lib/DojoBeside.h has them, beside.py judges them).
 // Dojomaster, logged in by the core without a bot's AI, is the owner; four fixed bots are his group in a fresh normal
 // copy of Blackrock Caverns. The case's deaths are the harness's own (Unit::Kill); every raise, release and walk after
-// them is what the server does by itself. Only the wipe's way back in is a teleport to the entrance's target, the one
-// the world's area trigger makes. `done` is logged before the cleanup, whose own raises are no evidence.
+// them is what the server does by itself. Two ways are teleports to the entrance's target, the one the world's area
+// trigger makes: the wipe's way back in, and that of the living out of Rom'ogg's room. `done` is logged before the
+// cleanup, whose own raises are no evidence.
 #include "DojoBeside.h"
 #include "DojoHuman.h"
 #include "DojoRaid.h"
@@ -55,11 +56,11 @@ namespace B = Dojo::Beside;
 namespace
 {
 constexpr uint32 MapId = 645, Romogg = 39665;
-constexpr uint32 Ankh = 17030, Reincarnation = 20608, ReincarnationCooldown = 21169;
+constexpr uint32 Ankh = 17030, Reincarnation = 20608, ReincarnationCooldown = 21169, SpiritOfRedemption = 20711;
 constexpr uint32 LoginMs = 120000, EnterMs = 60000, SettleMs = 10000, FightWaitMs = 30000, FightMs = 90000;
-constexpr uint32 ReleaseAfterMs = 5000, OutsideMs = 180000, HomeMs = 60000, LogoutMs = 60000;
+constexpr uint32 LeaveMs = 30000, ReleaseAfterMs = 5000, OutsideMs = 180000, HomeMs = 60000, LogoutMs = 60000;
 constexpr uint32 WatchLimitMs = 1100000;  // from the deaths on, whatever the clock of the case says
-constexpr float OtherMap = 9999.0f, PullYards = 20.0f;
+constexpr float OtherMap = 9999.0f, PullYards = 20.0f, EntranceYards = 15.0f;
 Position const HomePoint(-8833.0f, 626.0f, 94.0f, 0.0f);
 
 struct Run
@@ -72,9 +73,10 @@ struct Run
     json notes = json::array();
     uint32 phaseMs = 0, deadMs = 0, maxGap = 0, instance = 0;
     bool active = false, cleanup = false, logged = false, struck = false, told = false, fighting = false;
-    bool released = false, outside = false, back = false;
+    bool leaving = false, released = false, outside = false, back = false;
 
-    void Line(std::string const& line) const { LOG_INFO("module.dojo", "{}", line); }
+    // `end` tells a whole line from one whose last number was cut.
+    void Line(std::string const& line) const { LOG_INFO("module.dojo", "{} end", line); }
     void Note(std::string const& note) { notes.push_back(note); }
     void Phase(std::string const& next) { state = next; phaseMs = 0; }
     void Close()
@@ -151,7 +153,7 @@ struct Run
         group.Clear();
         boss.Clear();
         deadMs = maxGap = instance = 0;
-        cleanup = struck = told = fighting = released = outside = back = false;
+        cleanup = struck = told = fighting = leaving = released = outside = back = false;
         active = logged = true;
         Line("dojo_beside start token=" + token + " case=" + plan.word);
         for (ObjectGuid guid : party)
@@ -271,10 +273,11 @@ struct Run
             p->SetCommandStatusOn(CHEAT_GOD);
         Phase("pull");
     }
+    // The living: near teleports keep them in combat.
     void AllTo(Player* owner, Position const& to)
     {
         for (Player* p : { owner, Member(0), Member(1), Member(2), Member(3) })
-            if (p)
+            if (p && p->IsAlive())
                 p->NearTeleportTo(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), 0.0f);
     }
 
@@ -306,6 +309,8 @@ struct Run
             romogg->AI()->AttackStart(owner);
     }
 
+    // The first `struck` line of a command must say dead=1. Spirit of Redemption would keep a holy priest alive for
+    // another 15 s, and then the run has shown nothing.
     void Strike()
     {
         std::vector<Player*> dying{ Member(1) };
@@ -314,16 +319,37 @@ struct Run
                 dying.push_back(p);
         for (Player* p : dying)
         {
+            p->RemoveAurasDueToSpell(SpiritOfRedemption);
             Unit::Kill(nullptr, p, false);
             Line("dojo_beside struck guid=" + std::to_string(p->GetGUID().GetCounter()) +
                  " dead=" + (p->IsAlive() ? "0" : "1") +
                  " self_res=" + std::to_string(p->GetUInt32Value(PLAYER_SELF_RES_SPELL)));
+            if (p->IsAlive()) { Fail("struck_and_alive"); return; }
         }
         struck = true;
         deadMs = 0;
         Phase("watch");
     }
 
+    // The owner and the living go back to the entrance, and the body stays in his room. He is killed once they all
+    // stand there: until then it's a fight, so the minute of quiet begins there and not on the way.
+    void LeaveFight(Player* owner)
+    {
+        AreaTriggerTeleport const* entrance = sObjectMgr->GetMapEntranceTrigger(MapId);
+        if (!entrance) { Fail("no_entrance"); return; }
+        Position const at(entrance->target_X, entrance->target_Y, entrance->target_Z, 0.0f);
+        if (!leaving)
+        {
+            leaving = true;
+            AllTo(owner, at);
+            return;
+        }
+        if (deadMs >= FightMs + LeaveMs) { Fail("never_back_at_the_entrance"); return; }
+        for (Player* p : { owner, Member(0), Member(2), Member(3) })
+            if (!InCopy(p) || p->GetExactDist(at) > EntranceYards)
+                return;
+        EndFight(owner);
+    }
     void EndFight(Player* owner)
     {
         std::vector<Creature*> foes;
@@ -334,10 +360,13 @@ struct Run
                         std::find(foes.begin(), foes.end(), foe) == foes.end())
                         foes.push_back(foe);
         for (Creature* foe : foes)
-            Unit::Kill(owner, foe, false);
+            if (foe->IsInWorld() && foe->IsAlive())  // his own death takes what he summoned out of the world
+                Unit::Kill(owner, foe, false);
         NoCheats();
         fighting = false;
-        Line("dojo_beside fight off ms=" + std::to_string(deadMs));
+        Player* body = Member(1);
+        Line("dojo_beside fight off ms=" + std::to_string(deadMs) +
+             " body=" + std::to_string(InCopy(body) ? std::lround(body->GetExactDist(owner)) : 0L));
     }
     void NoCheats()
     {
@@ -451,15 +480,15 @@ struct Run
         }
         if (fighting)
         {
-            Creature* romogg = InCopy(owner) ? owner->GetMap()->GetCreature(boss) : nullptr;
+            Player* body = Member(1);  // it stays in his room, also while the others leave
+            Creature* romogg = InCopy(body) ? body->GetMap()->GetCreature(boss) : nullptr;
             if (!romogg || !romogg->IsAlive()) { Fail("the_boss_was_lost"); return; }
+            romogg->SetFullHealth();
+            if (!romogg->IsInCombat()) { Fail("the_boss_stopped_fighting"); return; }
             if (deadMs >= FightMs)
-                EndFight(owner);
-            else
-            {
-                romogg->SetFullHealth();
-                if (!romogg->IsInCombat()) { Fail("the_boss_stopped_fighting"); return; }
-            }
+                LeaveFight(owner);
+            if (state != "watch")
+                return;
         }
         if (plan.which == B::Case::Wipe)
         {

@@ -22,7 +22,7 @@ import uuid
 from itertools import takewhile
 from pathlib import Path
 
-from . import mysql, offline, raids, world
+from . import lent, mysql, offline, raids, world
 from .layout import LayoutError, read_conf
 from .ra import RaError
 
@@ -36,17 +36,20 @@ BLACKROCK = 645
 SOONEST_MS, LATEST_MS, ANKH_MS = 60_000, 75_000, 180_000
 APART_MS = 900  # the rule's second, less one world tick
 NEAR_YD, LEVEL_YD, HEALTH = 10.0, 3.0, (45, 60)
+FAR_YD = 30  # case 2's body from the owner, or the raise beside them would show nothing
+WATCHED_MS = {"5": 720_000, "3": ANKH_MS} | dict.fromkeys(("1a", "1b", "2", "4"), 300_000)  # from `met` to the end
 TICK_MS = 1000  # a longer one: somebody held the world, and its clock says nothing
 WAIT_S = 1500  # past every case's own limit
 RAISE = "group_rez_beside_owner"
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 OURS = re.compile(r"(?:dojo_beside|group_rez_be)(?:(?!dojo_beside|group_rez_be).)*")  # two may have run into each other
-FORMS = [re.compile(form + r"$") for form in (
+FORMS = [re.compile(form + (r" end$" if form.startswith("dojo") else r"$")) for form in (  # the driver ends its own
     r"dojo_beside struck guid=\d+ dead=[01] self_res=\d+", r"dojo_beside told guid=\d+",
     r"dojo_beside (?:met|broken) ms=\d+", r"dojo_beside up guid=\d+ ms=\d+ map=\d+ ghost=[01]",
     r"dojo_beside (?:down|released|moved) guid=\d+ ms=\d+ map=\d+",
     r"dojo_beside stands guid=\d+ ms=\d+ map=\d+ dist=\d+\.\d\d above=-?\d+\.\d\d hp=\d+ mp=\d+",
-    r"dojo_beside last guid=\d+ ms=\d+ alive=[01] map=\d+", r"dojo_beside fight on", r"dojo_beside fight off ms=\d+",
+    r"dojo_beside last guid=\d+ ms=\d+ alive=[01] map=\d+", r"dojo_beside fight on",
+    r"dojo_beside fight off ms=\d+ body=\d+",
     r"dojo_beside owner released map=\d+", r"dojo_beside owner back map=\d+ hp=\d+",
     r"group_rez_beside_owner guid=\d+ body_map=\d+ quiet_ms=\d+ ghost=[01] there=[01]",
     r"group_rez_beside_refused guid=\d+ reason=\w+")]
@@ -68,7 +71,7 @@ def own_lines(log, token: str) -> tuple[list[str] | None, bool]:
         if re.search(rf"\bdojo_beside start token={re.escape(token)} ", line):
             ours = []
         elif ours is not None and re.search(r"\bdojo_beside done\b", line):
-            return ours, bool(re.search(rf"\bdojo_beside done token={re.escape(token)}$", line.rstrip()))
+            return ours, bool(re.search(rf"\bdojo_beside done token={re.escape(token)} end$", line.rstrip()))
         elif ours is not None:
             ours += [found.strip() for found in OURS.findall(line)]
     return ours, False
@@ -76,7 +79,8 @@ def own_lines(log, token: str) -> tuple[list[str] | None, bool]:
 
 def _read(line: str) -> dict:
     """A line's name and values. A torn one as far as it goes: a number that was cut is another one, never the map's."""
-    whole, words = any(form.match(line) for form in FORMS), line.split()
+    whole = any(form.match(line) for form in FORMS)
+    words = line.removesuffix(" end").split()
     name = " ".join(takewhile(lambda word: "=" not in word, words)).removeprefix("dojo_beside ")
     said = dict(what=name, torn=not whole)
     for key, value in (word.split("=", 1) for word in words if "=" in word):
@@ -104,9 +108,13 @@ def _stands(said: list[dict], up: dict) -> None:
     """Beside the owner, at about half health, in the first reading after it was up."""
     at = next((s for s in said if s["what"] == "stands" and s["guid"] == up["guid"] and s["ms"] >= up["ms"]), None)
     _fail(not at, f"{up['guid']} was up and never stood anywhere")
+    _beside(at)
+
+
+def _beside(at: dict) -> None:
     _fail(at["map"] != BLACKROCK or at["dist"] > NEAR_YD or abs(at["above"]) > LEVEL_YD,
-          f"{up['guid']} stood on map {at['map']}, {at['dist']} yd from the owner and {at['above']} yd above")
-    _fail(not HEALTH[0] <= at["hp"] <= HEALTH[1], f"{up['guid']} stood at {at['hp']} % health")
+          f"{at['guid']} stood on map {at['map']}, {at['dist']} yd from the owner and {at['above']} yd above")
+    _fail(not HEALTH[0] <= at["hp"] <= HEALTH[1], f"{at['guid']} stood at {at['hp']} % health")
 
 
 def _one_raise(said: list[dict], who: int, met: int) -> None:
@@ -118,11 +126,51 @@ def _one_raise(said: list[dict], who: int, met: int) -> None:
     after = ups[0]["ms"] - met
     _fail(not SOONEST_MS <= after <= LATEST_MS, f"the raise came after {after / 1000:.1f} s")
     _stands(said, ups[0])
-    _fail(any(s["what"] == "last" and s["guid"] == who and not s["alive"] for s in said), "dead again at the end")
 
 
-def _inexcusable(case: str, said: list[dict]) -> None:
-    """What is wrong whatever the clock says, and however the run ended: read from every line, torn ones included."""
+def _wrong_raise(case: str, said: list[dict]) -> None:
+    """What a raise's own line or its first reading says against it, in the cases with the switch on. Whole lines only:
+    a number that was cut is another one."""
+    struck = {s["guid"]: s for s in said if s["what"] == "struck" and not s["torn"]}
+    all_known = len(struck) == (5 if case == "4" else 1)
+    released, raised = set(), set()
+    for i, s in enumerate(said):
+        if s["torn"]:
+            continue
+        who = s.get("guid")
+        if s["what"] == "released":
+            released.add(who)
+        elif s["what"] == "up" and case != "3":
+            _fail(who not in raised and not any(line["torn"] for line in said[:i]), f"{who} was up, and by no raise")
+        elif s["what"] == RAISE and case == "3":
+            _fail(s["quiet_ms"] < ANKH_MS and struck.get(who, {}).get("self_res"),
+                  "a raise before the ankh's time was up")
+        elif s["what"] == RAISE:
+            _fail(all_known and who not in struck, f"{who} was raised, and never struck")
+            _fail(not s["there"], f"{who} was raised, and the teleport failed")
+            _fail(s["quiet_ms"] < SOONEST_MS, f"{who} was raised after {s['quiet_ms']} ms of quiet")
+            _fail(s["ghost"] if case != "4" else not s["ghost"] and who in released, f"{who}'s ghost: {s['ghost']}")
+            _fail(case == "4" and who in raised, f"{who} was raised twice")
+            raised.add(who)
+            after = takewhile(lambda line: not line["torn"], said[i + 1:])
+            if at := next((line for line in after if line["what"] == "stands" and line["guid"] == who), None):
+                _beside(at)
+
+
+def _down_at_the_end(case: str, said: list[dict]) -> None:
+    """Who was struck and is dead or outside after the whole watch. Nothing that comes later explains it."""
+    whole = [s for s in said if not s["torn"]]
+    began, broken, struck, last = ([s for s in whole if s["what"] == what]
+                                   for what in ("met", "broken", "struck", "last"))
+    if len(began) == 1 and not broken:
+        down = [s["guid"] for s in last if s["guid"] in {one["guid"] for one in struck}
+                and s["ms"] - began[0]["ms"] >= WATCHED_MS[case] and not (s["alive"] and s["map"] == BLACKROCK)]
+        _fail(down, f"dead or outside after five minutes: {sorted(down)}")
+
+
+def _inexcusable(case: str, said: list[dict], steady: bool) -> None:
+    """What is wrong however the run ended, and whatever the clock says: read from every line, torn ones included.
+    `steady`: no tick was too long, so the clock can be believed."""
     def of(what, *keys):
         return [s for s in said if s["what"] == what and all(key in s for key in keys)]
 
@@ -138,7 +186,7 @@ def _inexcusable(case: str, said: list[dict]) -> None:
     if case == "5":
         there = ups + of("stands") + [s for s in of("moved", "guid") if s["guid"] in died] + at_end
         _fail(any(s.get("map") == BLACKROCK for s in there), "alive in the dungeon")
-    if case == "2" and (of("fight on") or of("fight off")):
+    if case == "2":  # they are struck once the fight runs
         over = next((i for i, s in enumerate(said) if s["what"] in ("fight off", "met")), len(said))
         _fail(any(s["what"] in (RAISE, "up") for s in said[:over]), "a raise while the boss fought")
     if case in ("1a", "2"):
@@ -147,15 +195,20 @@ def _inexcusable(case: str, said: list[dict]) -> None:
         by_it = {s["guid"] for s in of(RAISE, "guid")}
         ticks = [s["ms"] for s in of("up", "guid", "ms") if s["guid"] in by_it]
         _fail(len(set(ticks)) < len(ticks), f"two raises within one tick: {ticks}")
+    if case not in SWITCHED_OFF:
+        _wrong_raise(case, said)
+    if steady and case in ("1a", "2", "4"):
+        _down_at_the_end(case, said)
 
 
 def _judge(case: str, status: dict, lines, whole: bool) -> None:
     said = [_read(line) for line in lines or []]
-    _inexcusable(case, said)
+    gap = status.get("max_gap_ms")
+    steady = type(gap) is int and gap <= TICK_MS
+    _inexcusable(case, said, steady)
     for key, want in (("kind", KIND), ("state", "done"), ("failure", ""), ("cleanup", True)):
         _need(status.get(key) == want, f"{key} is {status.get(key)!r}")
-    gap = status.get("max_gap_ms")
-    _need(type(gap) is int and gap <= TICK_MS, f"a world tick took {gap} ms")
+    _need(steady, f"a world tick took {gap} ms")
     _need(lines is not None, "its lines aren't in the log")
     _need(whole, "the log breaks off before its end")
     for line, read in zip(lines, said):
@@ -166,22 +219,23 @@ def _judge(case: str, status: dict, lines, whole: bool) -> None:
 
     raises, ups, dead = of(RAISE), of("up"), of("struck")
     _need(dead and all(s["dead"] for s in dead), "nobody died")
-    who = dead[0]["guid"]
+    who, bots = dead[0]["guid"], {s["guid"] for s in of("last")}
+    _need(len(bots) == 4, f"it has the end of {len(bots)} of the four bots")
     if case == "5":
         _need(any(s["guid"] == who for s in of("released")), "the bot was never released")
     if case == "2":
         _need(of("fight on") and of("fight off"), "the fight has no beginning or no end")
+        _need(of("fight off")[0]["body"] > FAR_YD, "the body lay beside the owner already")
     if case == "3":
         _need(dead[0]["self_res"], "the ankh wasn't ready")
     if case == "4":
         _need(len(dead) == 5, f"{len(dead)} of five died")
-        bots = {s["guid"] for s in of("last")}
-        _need(of("owner back") and len(bots) == 4 and bots <= {s["guid"] for s in of("released")},
+        _need(of("owner back") and bots <= {s["guid"] for s in of("released")},
               "the owner didn't come back, or a bot was never released")
     _need(of("met"), "the case's condition never came")
     _need(len(of("met")) == 1 and not of("broken"), "the case's condition broke in between")
-    _need(of("last"), "it has no end")
     met = of("met")[0]["ms"]
+    _need(all(s["ms"] - met >= WATCHED_MS[case] for s in of("last")), "it ended too soon")
     if case in ("1a", "2"):
         _one_raise(said, who, met)
     elif case == "3":
@@ -191,8 +245,6 @@ def _judge(case: str, status: dict, lines, whole: bool) -> None:
             raise Unknown("the limit raised it, not the ankh")
         _need(ups and ups[0]["guid"] == who and ups[0]["ms"] - met <= ANKH_MS, "the ankh raised nobody")
     elif case == "4":
-        outside = sorted(s["guid"] for s in of("last") if not s["alive"] or s["map"] != BLACKROCK)
-        _fail(outside, f"outside or dead after five minutes: {outside}")
         _fail(len(raises) != 4 or {s["guid"] for s in raises} != bots
               or not all(s["ghost"] and s["there"] for s in raises),
               f"{len(raises)} raises, not one for each of the four ghosts")
@@ -225,6 +277,13 @@ def line_of(run: dict) -> str:
     if gaps := run.get("gaps_ms"):
         said += f"; raises {', '.join(map(str, gaps))} ms apart" + (", LOOK: under 1.0 s" if min(gaps) < 1000 else "")
     return said
+
+
+def headline(report: dict) -> str:
+    """It never says more than was played: a case that is left out here may have failed in another command."""
+    cases = [case for case in CASES if case in report["cases"]]
+    which = "all six cases" if len(cases) == len(CASES) else f"only {' and '.join(cases)} of its six cases"
+    return f"Raise beside the owner, {which}: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})"
 
 
 def play_all(cases, play) -> dict:
@@ -308,6 +367,7 @@ def run(layout, cases=CASES, log=print) -> dict:
     offline._fixture_accounts(layout, log)
     out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-beside-{uuid.uuid4().hex[:8]}"
     out.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(Path(layout.configs) / CONF, out / lent.COPY)  # should this command be killed while a run's are in
 
     report = dict(kind=KIND, format=1, ok=False, out=str(out), source=source, preflight=preflight, cases=list(cases),
                   stopped=None, runs=[])
