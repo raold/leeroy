@@ -1,0 +1,395 @@
+"""The release of a dungeon that needs no build, and its way back, on the made-up installation of the judged release.
+The servers, the databases and the installers are made up; the proof of the way back is a real one on a made-up copy."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import types
+import unittest
+
+import release_parts
+from release_parts import CREATURES, MAP
+import release_records as records
+from test_ac_release_config import ITEMS
+from test_ac_release_import import load
+from test_ac_release_judged import DUMP, MadeUpMachine, ReleaseCase
+from test_release_proof import dump_of, MadeUpServer
+
+AT = Path("client-patches", "install")
+SET = "pre-sc_20261231_070000"  # the dumps' folder
+STAYS = "the spells 106104 and 106105, which patch S shows"
+WORLD = '''cp "$AC_ROOT/world.sql" "$out/acore_world.sql"
+[[ -z ${CUT'''
+
+
+class RowsMachine(MadeUpMachine):
+    """Live's world is what the installers keep beside themselves."""
+    def __init__(self, case):
+        super().__init__(case)
+        self.rows = dict(map_id=725, parts=case.parts, played=str(case.played), beside=[], stays=[STAYS])
+        self.mysql, self.left_inside, self.runs = "X:/bin/mysql.exe", [], [("explorer.exe", None)]
+
+    def sql(self, database, query):
+        if "sql_mode" in query:
+            return [["STRICT"]]
+        if "SELECT guid FROM characters WHERE map" in query:
+            return self.left_inside
+        return super().sql(database, query)
+
+    def dump(self, database, path):
+        path.write_text(dump_of(self.case.now_in(), self.case.more), encoding="utf-8")
+
+    def programs(self):
+        return self.runs
+
+
+class RowsCase(ReleaseCase):
+    FILES = 2  # map files that the first package brings
+
+    def stand_in(self):
+        self.rows, self.refused_ = load("ac-release-rows"), records.part("approvals").Refused
+        self.assertIsNotNone(self.rows, "there is no such script")
+        self.judged, self.more = self.rows.judged, []
+        self.installers = self.root / AT
+        self.installers.mkdir(parents=True)
+        self.write(self.root / ".git/info/exclude", "/db_backup/\n/client-patches/\n/world.sql\n")
+        self.world = release_parts.install(self.installers, self.FILES)
+        self.write(self.root / "world.sql", dump_of(self.world))
+        self.assertEqual(DUMP.count("[[ -z ${CUT"), 1)
+        self.write(self.root / "scripts/ac-backup.sh", DUMP.replace("[[ -z ${CUT", WORLD))
+        self.git("commit", "-qm", "A dump with tables", "scripts/ac-backup.sh")
+        self.live, self.edited = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")
+        self.data, self.played, staged = self.bin / "Data", self.root.parent / "played", self.installers / "data"
+        self.write(self.data / "dbc/Map.dbc", "maps\n")
+        for root in (staged, self.played):
+            self.write(root / "maps/7250101.map", "ground\n")
+            self.write(root / "vmaps/725.vmtree", "tree\n")
+        self.parts = release_parts.named(self.installers)
+        self.parts[2]["data"] = str(staged)
+        self.before = self.bytes()
+        self.machine = RowsMachine(self)
+        snapshots = self.machine.data / "snapshots"
+        self.out, self.proof, self.brc = snapshots / "release-sc", snapshots / "proof-sc", snapshots / "release-brc"
+        self.brc.mkdir(parents=True)
+        MadeUpServer.made, MadeUpServer.loads, MadeUpServer.stays, MadeUpServer.at = [], None, None, AT
+        self.addCleanup(setattr, MadeUpServer, "at", Path("patches", "install"))
+        self.proof.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.rows.proof.prove(self.machine, self.a_dump(), self.proof, server=MadeUpServer, run=release_parts.run)
+        self.args = types.SimpleNamespace(run=self.root.parent / "runs/stim", sha="", approvals="", build=self.build,
+                                          dungeon="sc", settings=self.settings, live=self.brc, proof=self.proof)
+        self.release = self.a_release(self.out)
+        sql = {part["file"]: self.sha(self.world["sql"][Path(part["file"]).stem]) for part in self.parts}
+        self.yes = types.SimpleNamespace(used={}, rests=["full runs: three clears"], judged_rest=False,
+                                         strand_off=False, core="c" * 40, judge="j" * 40, sql=sql)
+        self.found, self.shut, self.looks, self.asked, self.looked = [], [], [], [], []
+        self.patch(self.judged.native, "check_report", lambda *args, **how: self.asked.append((args, how)) or self.yes)
+        self.patch(self.judged.gate, "look", lambda *_, **how: self.looks.append(how) or self.shut)
+        self.patch(self.judged.gate, "twice", lambda *_: None)
+        self.patch(self.judged.running, "look", lambda *args: self.looked.append(args) or self.found)
+        self.patch(self.judged, "_run", self.rows._run)
+
+    def a_release(self, out):
+        release = self.rows.Release(self.machine, out, self.args, self.machine.wait)
+        release.installers = self.ran
+        return release
+
+    def ran(self, argv, **how):
+        """An installer, and the map files that the made-up one only counts."""
+        said = release_parts.run(argv, **how)
+        if argv[3] == MAP and "--go" in argv:
+            there = self.now_in()["copied"].get(MAP, 0)
+            for n, name in enumerate(("maps/7250101.map", "vmaps/725.vmtree")):
+                if n < there:
+                    self.write(self.data / name, (self.installers / "data" / name).read_text())
+                else:
+                    (self.data / name).unlink(missing_ok=True)
+        return said
+
+    @staticmethod
+    def sha(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def a_dump(self):
+        folder = self.root.parent / "dump"
+        for name in ("acore_world", "acore_characters"):
+            self.write(folder / f"{name}.sql", dump_of(self.world))
+        return folder
+
+    def now_in(self):
+        return json.loads((self.installers / "world.json").read_text(encoding="utf-8"))
+
+    def change(self, **more):
+        (self.installers / "world.json").write_text(json.dumps({**self.now_in(), **more}), encoding="utf-8")
+
+    def done(self):
+        return [line for line in self.machine.actions() if not line.startswith("started binary")]
+
+    def untouched(self, restarted):
+        now = self.now_in()
+        self.assertEqual((now["in"], now["scale"], now["exit"], now["copied"]), ([], None, False, {}))
+        self.assertEqual(sorted(path.name for path in self.data.rglob("*") if path.is_file()), ["Map.dbc"])
+        self.assertEqual(self.bytes(), self.before)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.live)
+        self.assertEqual(self.git("status", "--porcelain"), self.edited)
+        self.assertTrue(all(self.machine.servers().values()))
+        self.assertEqual("server stop" in self.machine.actions(), restarted)
+
+
+class GoTest(RowsCase):
+    def test_a_release_goes_from_the_report_to_the_running_server(self):
+        said = self.run_()
+        self.assertEqual(self.done(), ["backup pre-sc", "server stop", "server start"])
+        now = self.now_in()
+        self.assertEqual((now["in"], now["scale"], now["exit"]), ([MAP, CREATURES], "0.22", True))
+        self.assertEqual((self.data / "maps/7250101.map").read_text(), "ground\n")
+        self.assertIn(f"{ITEMS}3".encode(), self.bytes()["playerbots.conf"])
+        self.assertNotIn(b"Playerbots.New = 1", self.bytes()["playerbots.conf"])
+        self.assertEqual(set(self.release.notes.steps().values()), {"done"})
+        self.assertEqual(list(self.release.notes.steps()), ["report", "rehearsal", "gate", "dumps", "old server",
+                                                            "stop", "configs", "rows", "start", "server", "look"])
+        self.assertRegex(self.release.command("back", self.out), "ac-release-rows.py back --go --settings .*release-sc")
+        self.assertIn("Done.", said)
+
+    def test_the_owner_s_edits_and_the_checkout_stay_where_they_are(self):
+        self.run_()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.live)
+        self.assertEqual(self.git("status", "--porcelain"), self.edited)
+        self.assertEqual((self.root / "mind/app.py").read_text(), "the owner's\n")
+        self.assertEqual((self.bin / "worldserver.exe").read_text(), "old binary")
+        self.assertFalse(list(self.out.glob("edits-*")))
+
+    def test_the_report_is_asked_for_what_the_installers_write_now_and_for_live_s_build(self):
+        self.run_()
+        for args, how in self.asked:
+            self.assertEqual(args[0], self.root)
+            self.assertEqual((how["sql_out"], how["live"]), (self.out / "rows", self.brc))
+        self.assertEqual(len(self.asked), 2)  # once more right before the stop
+        self.assertEqual({path.name for path in (self.out / "rows").iterdir()}, set(self.yes.sql))
+
+    def test_check_changes_nothing(self):
+        self.assertIn("the gate is open now", self.run_("check"))
+        self.untouched(restarted=False)
+        self.assertEqual(self.machine.actions(), [])
+        self.assertEqual(list(self.release.notes.steps()), ["report", "rehearsal", "gate"])
+
+    def test_the_look_asks_for_this_start_this_program_and_this_map(self):
+        self.run_()
+        (_, looked, checks), = self.looked
+        self.assertIs(checks, self.judged.running.PLAYED)
+        self.assertEqual((looked.key, looked.map_id, looked.rows_left(), looked.maps()), ("sc", 725, 0, []))
+        self.assertEqual(looked.exe, self.sha("old binary"))
+        self.assertEqual(looked.keys, ["Playerbots.UnobtainableItems"])
+        self.assertEqual(looked.since, self.release.notes.kept("since"))
+        self.found = ["listed: no"]
+        self.run_("after", refuses="listed: no")
+
+
+class RefusesTest(RowsCase):
+    """Before the stop nothing is changed, whatever is found."""
+    def refuses(self, words, command="go"):
+        self.run_(command, refuses=words)
+        self.untouched(restarted=False)
+
+    def test_without_a_proof_that_fits(self):
+        (self.proof / "proof.json").unlink()
+        self.refuses("report: there is no proof of the way back")
+
+    def test_an_installer_that_was_changed_since_the_proof(self):
+        script = self.installers / "scale.py"
+        script.write_text(script.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        self.refuses("report: client-patches/install/scale.py changed since the proof")
+
+    def test_rows_that_the_report_doesn_t_name(self):
+        self.yes.sql = {**self.yes.sql, "exit.sql": "0" * 64}
+        self.refuses("exit.sql was proven as another file")
+
+    def test_something_in_a_part_s_way_that_the_copy_didn_t_say(self):
+        self.change(problems={CREATURES: ["no loot 7"]})
+        self.proof.joinpath("proof.json").write_text(json.dumps({**json.loads(
+            self.proof.joinpath("proof.json").read_text()), "records": {}}), encoding="utf-8")
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        self.refuses(f"rehearsal: {CREATURES}.sql: no loot 7, which the copy didn't say")
+
+    def test_other_map_files_than_the_played_ones(self):
+        self.write(self.played / "maps/7250101.map", "older ground\n")
+        self.refuses("rehearsal: maps/7250101.map isn't the played one")
+
+    def test_judged_rest_settings_that_live_hasn_t_got(self):
+        """Nothing here writes them. With `live-rest` signed they may differ."""
+        self.yes.judged_rest = True
+        for name, repo in self.repos.items():
+            self.install(repo, name, 2)
+        self.refuses("report: DungeonClear.SmartRest is 1, not 0")
+
+    def test_a_world_that_isn_t_the_one_of_the_proof_any_more(self):
+        self.write(self.root / "world.sql", dump_of({**self.world, "exit": True}))
+        self.refuses("dumps: map_dbc isn't as it was at the proof")
+        self.assertEqual(self.sets(), [SET])
+
+    def test_a_client_s_file_that_isn_t_the_noted_one(self):
+        self.write(self.client / "patch-W.MPQ", "another\n")
+        self.refuses("report: patch W: ")
+
+    def test_too_little_room_on_the_disk(self):
+        self.patch(self.judged.shutil, "disk_usage", lambda _: types.SimpleNamespace(free=9.4 * 2 ** 30))
+        self.refuses("rehearsal: 9 GB are free, not 10")
+
+    def test_edits_that_a_release_with_a_build_still_holds(self):
+        """That one has another script and other settings, so no command of this one brings them home."""
+        self.write(self.brc / "edits-1" / self.judged.edits.RECORD, "{}")
+        self.patch(self.judged.edits, "state", lambda _: "away")
+        self.refuses("(?s)release-brc.edits-1 holds the owner's edits.*a release with a build, and its own script")
+        self.assertNotIn("ac-release-rows.py back", self.why)
+
+
+class BackTest(RowsCase):
+    def test_a_part_that_fails_takes_the_release_back(self):
+        for name in ("scale", "exit", MAP, CREATURES):
+            with self.subTest(name=name):
+                self.setUp()
+                self.change(fails=name)
+                script = self.proof / "proof.json"
+                self.patch(self.rows.proof, "against", lambda *_: [])
+                self.run_(refuses="(?s)rows: .*a deadlock.*everything before it was taken back")
+                self.assertTrue(script.exists())
+                self.untouched(restarted=True)
+                self.doCleanups()
+
+    def test_map_files_that_are_not_all_there_never_meet_a_server(self):
+        self.change(halfway=MAP)
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        self.run_(refuses="(?s)rows: .*did not verify.*everything before it was taken back")
+        self.assertEqual(self.done(), ["backup pre-sc", "server stop", "server start"])  # the old one, last of all
+        self.untouched(restarted=True)
+
+    def test_a_server_that_dies_takes_it_back_by_itself(self):
+        self.machine.dead_after = self.machine.clock + 300
+        self.run_(refuses="(?s)server: .*is gone after.*everything before it was taken back")
+        self.machine.dead_after = None
+        self.untouched(restarted=True)
+
+    def test_back_takes_everything_out_and_says_what_stays(self):
+        self.run_()
+        self.machine.left_inside = [["17"], ["23"]]
+        said = self.run_("back")
+        self.untouched(restarted=True)
+        self.assertIn("live's world is as in the dump", said)
+        self.assertIn("2 characters were last saved on map 725 (17, 23)", said)
+        self.assertIn(f"  stays: the client's patches S, W, Y\n  stays: {STAYS}\n", said)
+        self.assertIn(f"{SET}-keep keeps its name", said)
+        self.assertNotIn("ac-release.sh", said)
+        self.assertIn("nothing to take back", self.run_("back"))
+
+    def test_a_table_that_is_another_one_after_the_way_back_is_told_and_stops_nothing(self):
+        """Somebody has played, and the server writes too."""
+        self.run_()
+        self.more = [("game_event", [3])]
+        said = self.run_("back")
+        self.assertIn("not as in the dump from before: game_event (new)", said)
+        self.assertNotIn("changes that table", said)
+        self.untouched(restarted=True)
+
+    def test_a_way_back_that_was_cut_goes_on_with_the_same_command(self):
+        self.run_()
+        self.change(online=True)
+        self.run_("back", refuses="(?s)taking rows back: .*the owner is online")
+        self.assertFalse(all(self.machine.servers().values()))
+        self.change(online=False)
+        self.machine.script("ac-server.sh", "start")  # as that refusal says, and then somebody forgets to stop them
+        self.run_("back")
+        self.assertEqual(self.done()[-4:], ["server stop", "server start", "server stop", "server start"])
+        self.untouched(restarted=True)
+
+    def test_a_start_that_fails_takes_it_back_only_if_no_server_runs(self):
+        def script(name, *args, **how):
+            code, said = type(self.machine).script(self.machine, name, *args, **how)
+            return (1 if (name, args) == ("ac-server.sh", ("start",)) and "since" in self.release.notes._read()["kept"]
+                    and self.release.notes.steps()["start"] == "begun" else code), said
+        self.machine.script = script
+        self.run_(refuses="(?s)start: ac-server.sh start ended with 1.*nothing was taken back by itself")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_an_old_map_file_that_is_another_one_after_the_way_back_keeps_the_servers_down(self):
+        self.write(self.data / "vmaps/725.vmtree", "tree\n")
+        self.run_()
+        (self.data / "vmaps/725.vmtree").unlink()
+        self.run_("back", refuses="taking rows back: vmaps/725.vmtree isn't there as it was before")
+        self.assertFalse(all(self.machine.servers().values()))
+
+    def test_a_config_that_was_edited_since_is_named_before_it_is_lost(self):
+        self.run_()
+        self.put(self.bots, "newer\n")
+        self.run_("back", refuses="taking configs back: .*playerbots.conf was edited since")
+
+
+class LaterTest(RowsCase):
+    """Two releases change the same line of a config, so the newest goes out first."""
+    def second(self):
+        """The notes that another one leaves."""
+        other = self.machine.data / "snapshots" / "release-later"
+        notes = records.part("steps").Notes(other / "phases.json")
+        notes.keep("judged", dict(live=str(self.brc)))
+        notes.keep("rows at", self.machine.clock + 5)
+        notes.keep("way back", f"python ac-release-rows.py back --go --settings its-own.json --out {other.as_posix()}")
+        notes.put("rows", "done")
+        return notes
+
+    def test_an_older_one_waits_until_the_newer_one_is_out(self):
+        self.run_()
+        notes = self.second()
+        self.run_("back", refuses="(?s)release-later.*stands.*first take that release back: .*ac-release-rows.py back "
+                                  "--go --settings its-own.json .*release-later")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        notes.put("rows", "undone")
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_an_earlier_one_is_no_hindrance(self):
+        notes = self.second()
+        notes.keep("rows at", self.machine.clock - 5)
+        self.run_()
+        self.run_("back")
+        self.untouched(restarted=True)
+
+
+class ProveTest(RowsCase):
+    def main(self, *more, out=None):
+        args = ["prove", "--settings", str(self.settings), "--out", str(out or self.machine.data / "snapshots/new"),
+                "--dump", str(self.a_dump()), *more]
+        self.patch(self.judged.machines, "read", lambda *_, **how: self.machine)
+        self.proved = []
+        self.patch(self.rows.proof, "prove", lambda *args: self.proved.append(args))
+        with contextlib.redirect_stdout(io.StringIO()) as out_:
+            code = self.rows.main(args)
+        self.said = out_.getvalue()
+        return code
+
+    def test_it_runs_only_while_nothing_else_needs_the_machine(self):
+        for name, path in (("Wow.exe", None), ("worldserver.exe", self.machine.worldserver), ("cl.exe", None),
+                           ("other.exe", f"{self.client}/other.exe"), ("MSBuild.exe", None)):
+            with self.subTest(name=name):
+                self.machine.runs = [("explorer.exe", None), (name, path)]
+                self.assertEqual(self.main("--go"), 1)
+                self.assertIn(f"REFUSED: {name.lower()} runs", self.said)
+                self.assertEqual(self.proved, [])
+        self.machine.runs = [("explorer.exe", None)]
+        self.assertEqual(self.main("--go"), 0)
+        self.assertEqual(self.proved, [(self.machine, self.root.parent / "dump", self.machine.data / "snapshots/new")])
+
+    def test_its_folder_is_right_in_the_mind_s_snapshots(self):
+        self.assertEqual(self.main("--go", out=self.root.parent / "elsewhere"), 1)
+        self.assertIn("isn't right in the mind's snapshots", self.said)
+
+    def test_it_needs_its_word(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.main()
+
+
+if __name__ == "__main__":
+    unittest.main()

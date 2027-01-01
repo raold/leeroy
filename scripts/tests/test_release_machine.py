@@ -55,6 +55,14 @@ class MachineCase(unittest.TestCase):
 
 
 class SettingsTest(MachineCase):
+    def parts_of(self, rows):
+        """What is read of a release without a build, or why it isn't."""
+        self.settings.write_text(json.dumps({**self.said, "rows": rows}), encoding="utf-8")
+        try:
+            return self.module.read(self.settings, parts=True).rows
+        except self.refused as error:
+            return error.reasons
+
     def test_they_name_everything_and_nothing_else(self):
         rows, (one, *others) = self.said["rows"], self.said["patches"]
         staged = str(self.root / "client" / ".." / "staged" / "patch-W.MPQ")
@@ -77,22 +85,28 @@ class SettingsTest(MachineCase):
     def test_a_release_of_rows_names_its_parts_in_their_order_and_the_played_map(self):
         self.assertIn("parts", inspect.signature(self.module.read).parameters, "nothing reads its settings")
         part = dict(kind="package", of="caverns", file="caverns.sql", installer="F:\\made-up\\install.py", data="")
-        rows = dict(map_id=645, played="F:\\made-up\\Data", parts=[
-            dict(part, kind="scale", of="0.22", file="spells.sql"), dict(part, data="F:\\made-up\\server-data")])
-        self.settings.write_text(json.dumps({**self.said, "rows": rows}), encoding="utf-8")
-        self.assertEqual(self.module.read(self.settings, parts=True).rows, rows)
+        rows = dict(map_id=645, played="F:\\made-up\\Data", beside=["tools/dungeons.json"], stays=["spells 7 and 8"],
+                    parts=[dict(part, kind="scale", of="0.22", file="spells.sql"),
+                           dict(part, data="F:\\made-up\\server-data")])
+        self.assertEqual(self.parts_of(rows), rows)
         with self.assertRaisesRegex(self.refused, "rows names installer, map, creatures, map_id"):
             self.module.read(self.settings)
         for wrong in (self.said["rows"], *({**rows, **change} for change in (
                 dict(parts=[]), dict(parts=[part, part]), dict(parts=[{}]), dict(parts=["caverns"]), dict(played=""),
-                dict(map_id="645"), dict(more=1),
+                dict(map_id="645"), dict(more=1), dict(beside="tools"), dict(beside=[1]), dict(beside=["../x.json"]),
+                dict(beside=["F:/x.json"]), dict(stays="spells"), dict(stays=[""]), dict(stays=[7]),
                 *(dict(parts=[dict(part, **change)]) for change in (
                     dict(kind="another"), dict(of=""), dict(file="caverns"), dict(file="../caverns.sql"),
                     dict(installer=""), dict(data=None), dict(more=1)))))):
             with self.subTest(wrong=wrong):
                 self.settings.write_text(json.dumps({**self.said, "rows": wrong}), encoding="utf-8")
-                with self.assertRaisesRegex(self.refused, "rows names map_id, parts, played"):
+                with self.assertRaisesRegex(self.refused, "rows names map_id, parts, played, beside, stays"):
                     self.module.read(self.settings, parts=True)
+
+    def test_an_empty_list_of_other_files_is_one(self):
+        part = dict(kind="package", of="caverns", file="caverns.sql", installer="F:\\made-up\\install.py", data="")
+        rows = dict(map_id=645, played="F:\\made-up\\Data", beside=[], stays=[], parts=[part])
+        self.assertEqual(self.parts_of(rows), rows)
 
     def test_the_machine_knows_its_places(self):
         self.assertEqual((self.machine.root, self.machine.data), (self.root, self.root / "mind-data"))
@@ -188,6 +202,26 @@ class ProgramsTest(MachineCase):
         with self.assertRaises(ValueError):
             self.machine.players()
 
+
+    def test_a_dump_is_made_with_the_backup_script_s_own_words_and_the_password_in_no_command(self):
+        """Else the same rows would be another text."""
+        self.assertTrue(hasattr(self.machine, "dump"), "it makes none")
+        self.answers = [(0, "")]
+        self.machine.dump("CharacterDatabaseInfo", path := self.root / "now.sql")
+        argv = self.asked[-1]
+        self.assertEqual(Path(argv[0].replace("\\", "/")).name, "mysqldump.exe")
+        self.assertEqual(argv[2:], ["--single-transaction", "--routines", "--triggers", "--events",
+                                    "--default-character-set=utf8mb4", "chars"])
+        script = (Path(__file__).parents[1] / "ac-backup.sh").read_text(encoding="utf-8")
+        for word in argv[2:-1]:
+            self.assertIn(word, script)
+        self.assertIn('password="se\\"c\\\\ret"', self.credentials)
+        self.assertFalse(self.credentials_file.exists())
+        self.assertNotIn("se\"c", " ".join(argv))
+        self.assertTrue(path.is_file())
+        self.answers = [(2, "")]
+        with self.assertRaisesRegex(OSError, "mysqldump ended with 2"):
+            self.machine.dump("CharacterDatabaseInfo", path)
 
     def test_a_client_that_asks_mysql_is_seen(self):
         for names, runs in ((("worldserver.exe", "MySQL.exe"), True), (("mysqld.exe",), False)):

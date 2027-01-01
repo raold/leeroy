@@ -3,6 +3,7 @@ logs and its databases are made up; the judge's own first gate is the real one, 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -130,6 +131,42 @@ class LivesTest(RunningCase):
                     self.stays()
                 self.assertNotIsInstance(raised.exception, self.dead)
                 self.assertLess(self.machine.clock, START + 1300)  # it doesn't wait for ever
+
+
+class PlayedTest(RunningCase):
+    """The look at a release without a build: the program is the one from before, and its process a new one."""
+    def setUp(self):
+        super().setUp()
+        (bin_ := self.machine.binaries).mkdir()
+        (bin_ / "worldserver.exe").write_bytes(b"the same")
+        (bin_ / "Server.log").write_text(f"{READY}\n", encoding="utf-8")
+        self.exe, self.began, self.other = hashlib.sha256(b"the same").hexdigest(), START + 5, []
+        self.machine.began = lambda pid: self.began if pid == 12 else None
+        self.assertTrue(hasattr(self.made, "PLAYED"), "there is no look for it")
+
+    def reasons(self):
+        played = self.made.Played(since=START, exe=self.exe, keys=["Made.Up"], rows_left=lambda: 0,
+                                  maps=lambda: self.other, boot=list, health=self.machine.checked, key="sc",
+                                  map_id=725)
+        return self.does(self.made.look, self.machine, played, self.made.PLAYED)
+
+    def test_it_passes_every_check_of_its_own(self):
+        self.assertEqual(self.reasons(), [])
+        for name in ("program", "config", "rows", "maps", "boot", "listed", "health"):
+            self.assertRegex(self.said, rf"(?m)^  {name}: ok")
+        self.assertNotRegex(self.said, r"(?m)^  (?:code|sql):")
+
+    def test_another_program_or_a_process_from_before_is_named(self):
+        self.exe = "0" * 64
+        self.assertRegex("\n".join(self.reasons()), "program: worldserver.exe isn't the one that the release before")
+        for began in (START - 60, None):
+            with self.subTest(began=began):
+                self.exe, self.began = hashlib.sha256(b"the same").hexdigest(), began
+                self.assertRegex("\n".join(self.reasons()), "program: the server .pid 12. isn't from this release")
+
+    def test_a_map_file_that_isn_t_the_played_one_is_named(self):
+        self.other = ["maps/7250101.map isn't the played one"]
+        self.assertEqual(self.reasons(), ["maps: maps/7250101.map isn't the played one"])
 
 
 class JudgedTest(RunningCase):

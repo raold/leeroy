@@ -1,6 +1,8 @@
 """release_checks/maps.py: whether live gets the map files that the full runs were played on. All files are made up."""
 from __future__ import annotations
 
+import hashlib
+import inspect
 from pathlib import Path
 import tempfile
 import unittest
@@ -66,6 +68,27 @@ class MapsTest(unittest.TestCase):
         self.put("staged", {"vmaps/Spare.m2.vmo": b"another", "vmaps/Loose.m2.vmo": b"loose"})
         self.assertEqual(self.against(), ["vmaps/Loose.m2.vmo: the played map hasn't got it",
                                           "vmaps/Spare.m2.vmo isn't the played one"])
+
+    def test_what_live_has_of_it_now_is_what_a_way_back_has_to_leave(self):
+        self.assertTrue(hasattr(self.made, "there"), "nobody notes it")
+        self.assertEqual(self.made.there(self.folder / "live", [self.folder / "staged"], 725), {})
+        self.put("live", {"vmaps/A.wmo.vmo": b"a hall", "maps/7253031.map": b"ground"})
+        found = self.made.there(self.folder / "live", [self.folder / "staged"], 725)
+        self.assertEqual(found, {"maps/7253031.map": hashlib.sha256(b"ground").hexdigest(),
+                                 "vmaps/A.wmo.vmo": hashlib.sha256(b"a hall").hexdigest()})
+
+    def test_once_they_are_in_live_s_own_files_are_compared(self):
+        self.assertIn("went_in", inspect.signature(self.made.against).parameters, "it looks at the staged ones again")
+
+        def found():
+            return self.made.against(self.folder / "played", self.folder / "live", [self.folder / "staged"], 725, True)
+        self.put("played", {"vmaps/Spare.m2.vmo": b"of another map there"})
+        self.put("staged", {"vmaps/Spare.m2.vmo": b"of another map there"})
+        self.assertEqual(len(found()), 8)
+        self.put("live", {**OWN, **MODELS, "vmaps/Spare.m2.vmo": b"of another map there"})
+        self.assertEqual(found(), [])
+        self.put("live", {"maps/7253031.map": b"another", "vmaps/Spare.m2.vmo": b"another"})
+        self.assertEqual(found(), ["maps/7253031.map isn't the played one", "vmaps/Spare.m2.vmo isn't the played one"])
 
     def test_no_file_at_all_is_no_match(self):
         with self.assertRaisesRegex(self.refused, "no file of map 726"):

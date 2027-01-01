@@ -38,10 +38,11 @@ class MadeUpServer:
     """The copy's MySQL: its one database is the world of the copied installers."""
     made: list["MadeUpServer"] = []
     loads, stays = None, None  # a table that the copy has otherwise from the start, and one that the way back changes
+    at = Path("patches", "install")  # where the installers are
 
     def __init__(self, folder: Path, **_):
         self.folder, self.did, self.dumps = folder, [], 0
-        self.world = folder.parent / "tree" / "patches" / "install" / "world.json"
+        self.world = folder.parent / "tree" / self.at / "world.json"
         type(self).made.append(self)
 
     def start(self):
