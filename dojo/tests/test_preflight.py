@@ -22,6 +22,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_patrolrez_run
 from leeroy_dojo.realm import conf
 
 REPO = Path(__file__).resolve().parents[2]
@@ -1057,6 +1058,22 @@ class PreflightTest(unittest.TestCase):
                 [detail] = [detail for status, detail in found if status == "FAIL"] or [""]
                 self.assertIn(f"{key} is '{value}', not", detail, output)
                 self.assertIn(f"'{want}'", detail)
+
+    def test_every_world_of_the_patrol_scenarios_starts_on_a_file_this_lets_through(self):
+        """#828's review, C-1: their runner wrote 300 into the file, and no world could start. The runner's tests answer
+        for this script; here it reads each file itself, as it stood when the runner asked."""
+        right = {**self.REST, "DungeonClear.RestManaPct": "65"}
+        session = test_patrolrez_run.SessionTest()
+        session.setUp()
+        try:
+            session.conf.write_text("".join(f"{key} = {value}\n" for key, value in right.items()), encoding="utf-8")
+            session.scenarios()
+        finally:
+            session.doCleanups()
+        self.assertGreater(len(session.files), 1)  # the check before the run, and the world's start
+        for text in sorted(set(session.files)):
+            found, output = self.rest_checks("dungeon-gate", text)
+            self.assertEqual([status for status, _ in found], ["ok"] * 4, output)
 
     def test_a_rest_key_the_core_would_read_otherwise_is_refused(self):
         """The core takes the first of two lines, and knows a key by its exact case alone."""

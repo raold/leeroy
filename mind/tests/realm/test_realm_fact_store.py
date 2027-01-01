@@ -1,6 +1,7 @@
 """Atomic FactStore behavior with real SQLite, source capture, and proof reads."""
 from dataclasses import replace
 import json
+import logging
 import sqlite3
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from leeroy_mind.realm import fact_store as module
 from leeroy_mind.realm.fact_store import FactStore, FactWriteRejected
 from leeroy_mind.realm.records import FactRow, Rejected
+from leeroy_mind.realm.rule_facts import put_rule_fact_in_unit
 from leeroy_mind.realm.source_store import claim_source_in_unit
 from leeroy_mind.storage.store import Store
 from test_realm_live_proof import HUMAN, observe, roster
@@ -173,6 +175,94 @@ def test_known_skips_invalid_before_limit_and_rechecks_current_rank(roster, monk
         roster.conn.execute("UPDATE realm_knows SET how='server' WHERE fact=? AND guild=50", (first.id,))
     assert facts.known(50, human=HUMAN, limit=5) == (second,)
     assert len(facts.known_all(50)) == 9
+
+
+def rule_fact(store, n, ts, how):
+    """A public rule fact that guild 50 knows by `how`."""
+    with store.transaction():
+        fact = put_rule_fact_in_unit(
+            store, policy='race_rule_kill_v1', key=f'60:631:{n}', kind='rival_kill',
+            text=f'Synthetic Guild killed boss {n}.', public=True, known_by=[(60, 'own'), (50, how)],
+            inputs={'n': n}, ts=ts, human=HUMAN)
+    assert type(fact) is FactRow
+    return fact
+
+
+def test_known_fills_up_behind_the_server_wide_facts_in_order(roster):
+    facts = FactStore(roster)
+    older, newer = rule_fact(roster, 1, 900.0, 'server'), rule_fact(roster, 2, 1000.0, 'server')
+    tied = [rule_fact(roster, n, 2000.0, how) for n, how in ((3, 'forum'), (4, 'own'))]
+    newest, last = rule_fact(roster, 5, 3000.0, 'trade'), rule_fact(roster, 6, 1500.0, 'present')
+    order = (newer, older, newest, tied[1], tied[0], last)
+    for limit in range(1, 6):
+        assert facts.known(50, human=HUMAN, limit=limit) == order[:limit]
+
+
+def test_known_never_sorts_every_fact_the_guild_knows(roster):
+    """A sort reads the origin of every known fact before its first row: 30 s on the event loop
+    once a rival knew 20,000 (2026-12-31)."""
+    facts = FactStore(roster)
+    rule_fact(roster, 1, 900.0, 'server')
+    fact = facts.record(committed_observation(roster), human=HUMAN)
+    ran = []
+    roster.conn.set_trace_callback(ran.append)
+    try:
+        assert fact in facts.known(50, human=HUMAN)
+    finally:
+        roster.conn.set_trace_callback(None)
+    selects = [sql for sql in ran if sql.startswith('SELECT')]
+    assert any('realm_knows' in sql for sql in selects)
+    plans = {sql: [row[3] for row in roster.conn.execute('EXPLAIN QUERY PLAN ' + sql)] for sql in selects}
+    assert not [plan for plan in plans.values() if any('TEMP B-TREE' in step for step in plan)]
+
+
+@pytest.mark.parametrize('limit', [1, 2, 5])
+def test_known_closes_its_cursors_on_every_way_out(roster, monkeypatch, limit):
+    rule_fact(roster, 1, 900.0, 'server')
+    rule_fact(roster, 2, 1000.0, 'forum')
+    opened = []
+
+    class Conn:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def execute(self, sql, *args):
+            cursor = real.execute(sql, *args)
+            if 'realm_knows AS k' in sql:
+                opened.append(cursor)
+            return cursor
+
+    real = roster.conn
+    monkeypatch.setattr(roster, 'conn', Conn())
+    assert len(FactStore(roster).known(50, human=HUMAN, limit=limit)) == min(limit, 2)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('unreadable')
+    monkeypatch.setattr(module, 'rule_fact_in_unit', broken)
+    with pytest.raises(RuntimeError, match='unreadable'):
+        FactStore(roster).known(50, human=HUMAN, limit=limit)
+    assert len(opened) >= 2
+    for cursor in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            cursor.fetchone()
+
+
+def test_a_slow_known_read_is_logged_with_the_guild_and_the_time_only(roster, monkeypatch, caplog):
+    now, took = [0.0], [0.25]
+    monkeypatch.setattr(module, '_timer', lambda: now[0])
+    fact, real = rule_fact(roster, 1, 900.0, 'server'), module.rule_fact_in_unit
+
+    def slow(*args, **kwargs):
+        now[0] += took[0]
+        return real(*args, **kwargs)
+    monkeypatch.setattr(module, 'rule_fact_in_unit', slow)
+    with caplog.at_level(logging.DEBUG):
+        assert FactStore(roster).known(50, human=HUMAN) == (fact,)
+        assert 'realm_known_slow' not in caplog.text
+        took[0] = 0.3
+        assert FactStore(roster).known(50, human=HUMAN) == (fact,)
+    lines = [r.getMessage() for r in caplog.records if r.name == module.__name__]
+    assert lines == ['realm_known_slow guild=50 ms=300']
 
 
 @pytest.mark.parametrize('guild,limit', [(0, 1), (True, 1), (1, 0), (1, 6), (1, True)])

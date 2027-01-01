@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -12,22 +13,21 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 BASH = os.environ.get("AC_RELEASE_TEST_BASH", "bash")
 
 
-class ReleaseTests(unittest.TestCase):
+class Installation(unittest.TestCase):
+    """A made-up installation; its servers, databases and builds are stand-ins."""
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="leeroy-release-tests-")
         cls.template = Path(cls.temp.name) / "template"
         cls.template.mkdir()
-        cls.git_at(cls.template, "init", "-q", "-b", "main")
-        cls.git_at(cls.template, "config", "user.name", "Release Test")
-        cls.git_at(cls.template, "config", "user.email", "release@example.invalid")
-        cls.git_at(cls.template, "config", "core.autocrlf", "false")
-        cls.git_at(cls.template, "config", "commit.gpgsign", "false")
+        cls.new_repo(cls.template)
         files = {
             ".gitignore": "build/\nazerothcore-wotlk/\nmind-data/\nvoice-data/\nactions.log\nstubs/\n.superpowers/\n__pycache__/\n",
             "mind/app.py": "original\n",
@@ -141,11 +141,21 @@ exit "${FAIL_HEALTH:-0}"
     def git_at(root, *args):
         return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.PIPE).strip()
 
+    @classmethod
+    def new_repo(cls, root):
+        """Without git's own maintenance: on Linux it runs on after a commit, and its lock file can vanish while a
+        test copies the folder."""
+        cls.git_at(root, "init", "-q", "-b", "main")
+        for key, value in (("user.name", "Release Test"), ("user.email", "release@example.invalid"),
+                           ("core.autocrlf", "false"), ("commit.gpgsign", "false"), ("maintenance.auto", "false")):
+            cls.git_at(root, "config", key, value)
+
     def git(self, *args):
         return self.git_at(self.root, *args)
 
     def setUp(self):
-        self.root = Path(self.temp.name) / self._testMethodName / "install with spaces"
+        # Not the test's own name: with a long one git's object files are too long for Windows.
+        self.root = Path(tempfile.mkdtemp(prefix="", dir=self.temp.name)) / "install with spaces"
         shutil.copytree(self.template, self.root)
         self.bin = self.root / "build/bin/RelWithDebInfo"
         for name in ("worldserver.exe", "authserver.exe", "library.dll"):
@@ -240,10 +250,7 @@ exit "${FAIL_CONSOLE:-0}"
     def module(self, name):
         repo = self.root / "azerothcore-wotlk/modules" / name
         repo.mkdir(parents=True)
-        self.git_at(repo, "init", "-q", "-b", "main")
-        for key, value in (("user.name", "Release Test"), ("user.email", "release@example.invalid"),
-                           ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
-            self.git_at(repo, "config", key, value)
+        self.new_repo(repo)
         self.write(repo / "payload.txt", "base\n")
         if name == "mod-playerbots":
             self.write(repo / "src/Bot/RandomPlayerbotMgr.cpp", self.PIN)
@@ -282,6 +289,8 @@ exit "${FAIL_CONSOLE:-0}"
         with closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute("SELECT value FROM marker").fetchall(), [("original",)])
 
+
+class ReleaseTests(Installation):
     def test_dry_run_is_readonly(self):
         before = self.db.read_bytes()
         output = self.run_release("--dry-run", self.merge, self.single)
@@ -298,6 +307,19 @@ exit "${FAIL_CONSOLE:-0}"
     def test_owner_refusals(self):
         for env in ({"OWNER_ONLINE": "1"}, {"MYSQL_FAIL": "1"}, {"OWNER_ONLINE": ""}):
             self.assertIn("FAIL: owner", self.run_release(self.single, rc=1, **env))
+        self.assertEqual(self.actions(), "")
+        self.original()
+
+    def test_an_option_file_that_stays_open_to_others_is_refused_by_name(self):
+        stub = self.root / "stubs"
+        self.write(stub / "cygpath", '#!/usr/bin/env bash\nprintf "%s\\n" "${!#}"\n')  # Windows' way, on Linux too
+        for code in (5, 127):  # it fails, or is not there
+            self.write(stub / "icacls", f"#!/usr/bin/env bash\nexit {code}\n")
+            for tool in ("cygpath", "icacls"):
+                (stub / tool).chmod(0o755)
+            output = self.run_release(self.single, rc=1)
+            self.assertIn("icacls could not close", output)
+            self.assertIn("FAIL: owner offline status unavailable: no private option file", output)
         self.assertEqual(self.actions(), "")
         self.original()
 
@@ -978,6 +1000,18 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
         self.assertEqual(self.git_at(repo, "rev-list", "--count", f"{already}..HEAD"), "1")
         self.assertEqual((repo / "payload.txt").read_text(), "second\n")
 
+    def test_a_commit_here_starts_no_maintenance_of_git_s_own(self):
+        """On Linux it runs on after the commit, and its lock file can vanish while a test copies the folder."""
+        repo, _ = self.module("mod-playerbots")
+        for root in (self.root, repo):
+            with self.subTest(root=root.name):
+                trace = root.parent / "trace.txt"
+                with patch.dict(os.environ, GIT_TRACE=str(trace)):
+                    self.git_at(root, "commit", "-q", "--allow-empty", "-m", "Traced")
+                said = trace.read_text(encoding="utf-8", errors="replace")
+                self.assertIn("commit", said)
+                self.assertNotIn("maintenance", said)
+
     def test_installed_module_patch_exported_with_other_context_is_not_applied_again(self):
         repo, _ = self.module("mod-playerbots")
         lines = "".join(f"line {i}\n" for i in range(1, 16))
@@ -1108,6 +1142,16 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
         self.assertEqual(result.returncode, 0, result.stdout)
         self.module_original(repo, head)
         self.original()
+
+
+class SuiteTest(unittest.TestCase):
+    def test_ci_runs_every_file_of_these_tests(self):
+        """One that nobody names passes in silence."""
+        named = re.search(r"(?ms)^files=\((.*?)^\)", (SCRIPTS / "tests/ac-release.sh").read_text(encoding="utf-8"))[1]
+        steps = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        there = {path.name for path in (SCRIPTS / "tests").glob("test_*release*.py")}
+        self.assertEqual(there - {name for name in there if f"run: python3 scripts/tests/{name}" in steps},
+                         set(named.split()))
 
 
 if __name__ == "__main__":

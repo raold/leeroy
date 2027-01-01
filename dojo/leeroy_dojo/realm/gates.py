@@ -12,17 +12,19 @@ Field types:
 
 Fail closed: a set of the wrong size, a missing or malformed line or an empty population makes a gate "no data", never a
 pass. A count that a bar wants at 0 has to be shown to count (gate rule H, 2026-12-24): shown, stalls and ends take a
-pass away where it isn't, and never a fail. Verdicts carry ids and counts only, never a log line's text or a raw
-value."""
+pass away where it isn't, and never a fail; so does ended where the observer missed a boss pull of a stimulus. Verdicts
+carry ids and counts only, never a log line's text or a raw value."""
 
 from __future__ import annotations
 
 import collections
+import contextlib
 import math
 import re
 import statistics
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable, ClassVar
 
 FIELD = re.compile(r"(\w+)=(\S*)")
 COUNT, INT = re.compile(r"\d+"), re.compile(r"-?\d+")
@@ -56,6 +58,7 @@ class Run:
     dc_lines: tuple[str, ...] | None = None  # the run's DungeonClear.log span, for its hook lines (stonecore R11);
     #                                          None when the runner did not collect it
     bot_lines: tuple[str, ...] | None = None  # its Playerbots.log span, for vortex_pinnacle's watch report; likewise
+    no_dc_lines: str | None = None  # why it has no dc_lines, for the watch report (sets.dc_spans)
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,7 @@ class Gate:
     name: str
     verdict: str  # one of VERDICTS; partial: every gate of a --seeds run (sets.py), never judged
     detail: str
+    lacks: ClassVar[tuple[str, ...]] = ()  # what its stimuli's instances lack, where that took its pass away (ended)
 
 
 def raw(lines, tag: str) -> list[dict[str, str]]:
@@ -130,6 +134,11 @@ def typed(fields: dict[str, str], schema: dict, tag: str, bosses: tuple[str, ...
 
 def rows(lines, tag: str, schema: dict, bosses: tuple[str, ...] = ()) -> list[dict]:
     return [typed(fields, schema, tag, bosses) for fields in raw(lines, tag)]
+
+
+def whole_line(line: str, tag: str) -> bool:
+    """Whether a line is this one alone: its tag, then fields, with no other text before, between or after them."""
+    return bool(re.fullmatch(rf"{re.escape(tag)}(?: \w+=\S+)+ *", line))
 
 
 def apart(fields: dict[str, str], schema: dict) -> dict:
@@ -387,17 +396,13 @@ def gate(name: str, parts: list, fail_first: bool = False) -> Gate:
     return Gate(name, "pass" if all(ok for ok, _ in parts) else "fail", detail)
 
 
-def seen(runs: list, stimuli: dict, read) -> dict[str, float]:
-    """The most that each count of the mech line read in this build: in the sets' runs, and in any whole line of it that
-    a stimulus brought (`read(line)`: its counts, or Malformed)."""
-    rows = [p.mech for p in runs if "mech" not in p.bad]
-    for line in (x for lines in stimuli.values() for x in lines):
-        try:
-            rows.append(read(line))
-        except Malformed:
-            continue
+def seen(runs: list, stimuli: dict, shows, named=()) -> dict[str, float]:
+    """The most that each count of the mech line read in this build: in the sets' runs, and in what `shows` takes from
+    each whole line of the stimuli and of `named`, the lines of a stimulus's instance or of a run that a person named
+    (`realm sets --shown-by`)."""
     most: dict[str, float] = {}
-    for row in rows:
+    for row in (*(p.mech for p in runs if "mech" not in p.bad),
+                *(shows(line) for lines in (*stimuli.values(), named) for line in lines)):
         for name, value in row.items():
             most[name] = max(most.get(name, 0), value or 0)
     return most
@@ -741,6 +746,96 @@ def stim(stimuli: dict, name: str, tag: str, schemas: dict, xp_level: int,
     except Malformed as e:
         return None, str(e)
     return (out, "") if out else (None, f"no {name} stimulus")
+
+
+PULL_END = {"instance": "count1", "pull": "count1", "boss": "boss",
+            "result": ("kill", "wipe", "reset", "lost", "unknown"), "ms": "count", "boss_pct": "rate|na",
+            "alive": "count|na"}
+
+
+@dataclass(frozen=True, eq=False)
+class Instance:
+    """What a judge reads of a stimulus's own instance in Server.log beside the line that its native reports. The
+    stimulus runner takes it from the log of the stimulus's boot (stim.read_instances)."""
+    tags: tuple[str, str]  # its first line's and its last's (runs.spans)
+    shows: Callable  # (line) -> {count: value}: what a whole line shows to be above 0 (gate rule H)
+    end: str = ""  # the line that ends each boss pull
+    fields: dict = field(default_factory=dict)  # that line's
+    bosses: tuple[str, ...] = ()
+    engaged: dict = field(default_factory=dict)  # by name, for each stimulus of it the boss of every pull asked for
+    left: dict = field(default_factory=dict)  # by name, the boss whose pull there ends as the fixture leaves (_left)
+    reads: dict = field(default_factory=dict)  # by gate, the stimuli it is judged from
+
+
+def ended(bars: list[Gate], stimuli: dict, own: Instance) -> list[Gate]:
+    """A stimulus's reading counts once the observer saw every boss pull that it made (PM, 2026-12-31): a gate passes
+    with the first line of each instance of its stimuli, which says that the log was read, and an end line of each pull
+    there, a boss killed on the way included. Without them the gate has no data. It never fails for it, and how a pull
+    ended is not judged: one of under a second may end as lost (A31). Only where an earlier pull of the boss may go
+    unseen does an end have to say whose it is (_left). What took a pass away stands in the gate's `lacks` too: no set
+    starts over it (sets.py)."""
+    out = []
+    for bar in bars:
+        lacks = [f"{name}: {why}" for name in own.reads.get(bar.name, ()) if bar.verdict == "pass"
+                 for why in (*_no_ends(stimuli.get(name) or [], own, own.engaged[name]),
+                             *_left(stimuli.get(name) or [], own, own.left.get(name)))]
+        if lacks:
+            bar = Gate(bar.name, "no data", "; ".join([bar.detail, *lacks]))
+            bar.lacks = tuple(lacks)
+        out.append(bar)
+    return out
+
+
+def _ends(lines: list[str], own: Instance) -> tuple[list[int], list[dict]]:
+    """The instances that these lines open, and the whole end lines of theirs."""
+    def read(tag, schema):
+        for line in lines:
+            with contextlib.suppress(Malformed):
+                yield from ((line, row) for row in rows([line], tag, schema, own.bosses))
+
+    opened = [row["instance"] for _, row in read(own.tags[0], {"instance": "count1"})]
+    return opened, [row for line, row in read(own.end, own.fields)
+                    if whole_line(line, own.end) and row["instance"] in opened]
+
+
+def _left(lines: list[str], own: Instance, boss: str | None) -> list[str]:
+    """What is wrong with the ends of a stimulus that pulls this boss more than once, an earlier pull too short to be
+    seen for sure. The observer numbers the pulls that it saw, so the last one is the pull that was played out, and that
+    one alone ends as lost: the party left in it. An earlier one's end may be missing, but only if the numbers don't say
+    that it was seen, and every end line that is there has to be whole."""
+    if not boss:
+        return []
+    ends = _ends(lines, own)[1]
+    his = sorted((row["pull"], row["result"]) for row in ends if row["boss"] == boss)
+    if len(ends) < sum(own.end in line for line in lines):
+        return ["an end line is not whole"]
+    if [pull for pull, _ in his] != [*range(1, len(his) + 1)]:
+        return [f"an end line of {boss}'s pulls is missing or there twice"]
+    return [f"{boss}'s pull that the fixture left in has no end line"] if his and his[-1][1] != "lost" else []
+
+
+def _no_ends(lines: list[str], own: Instance, cases: tuple) -> list[str]:
+    """What these stimuli's instances lack, each stimulus matched with one of its own: the ones with the most pulls
+    first, and each with the instance that lacks the least of it."""
+    opened, ends = _ends(lines, own)
+    pulls = {instance: {(row["boss"], row["pull"]) for row in ends if row["instance"] == instance}
+             for instance in opened}
+
+    def lacks(instance, made):
+        return Counter(made) - Counter(boss for boss, _ in pulls[instance])
+
+    out = []
+    for made in sorted(cases, key=len, reverse=True):
+        if not pulls:
+            out.append("its instance's log was not read")
+            continue
+        its = min(pulls, key=lambda instance: (lacks(instance, made).total(), len(pulls[instance])))
+        for boss, n in lacks(its, made).items():
+            of = made.count(boss)
+            out.append(f"{boss}'s pull has no end line" if of == 1 else
+                       f"{n} of {boss}'s {of} pulls {'has' if n == 1 else 'have'} no end line")
+        del pulls[its]
+    return out
 
 
 def xp(rows_or_none, why: str, gate_name: str) -> Gate:

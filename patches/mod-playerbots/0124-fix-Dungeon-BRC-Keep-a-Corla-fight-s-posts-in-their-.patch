@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 13:24:57 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Keep a Corla fight's posts in their place
+
+BeamFights hands out her posts from a table that every map's thread shares.
+A thread that asked for its own fight erased all those nobody had read for
+5s, and so could take one away that its own thread still held: with two
+Corla fights at once, after a tick that stood still for that long.
+
+- Such a fight is only marked as over now. Its own thread empties it at the
+  next pull, so what was handed out stays valid.
+- One small, empty entry stays for each instance that had such a fight.
+---
+ src/Ai/Dungeon/BRC/BRCBeamTurns.h | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCBeamTurns.h b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
+index 481590e5..f1075ab4 100644
+--- a/src/Ai/Dungeon/BRC/BRCBeamTurns.h
++++ b/src/Ai/Dungeon/BRC/BRCBeamTurns.h
+@@ -324,6 +324,8 @@ private:
+ 
+ // The dungeon's fights, one for each instance. Each runs on its own map's thread and maps update on different threads,
+ // so finding one locks. A fight nobody has read for BEAM_FIGHT_OVER_MS is over: the next pull starts from no holders.
++// Its entry stays for good. Another fight's thread may find it over while its own still reads it, after a tick that
++// stood still for seconds, so that thread only says so, and the fight's own empties it.
+ constexpr std::uint32_t BEAM_FIGHT_OVER_MS = 5000;
+ 
+ class BeamFights
+@@ -332,9 +334,11 @@ public:
+     BeamTurns& For(std::uint32_t instance, std::uint32_t nowMs)
+     {
+         std::lock_guard<std::mutex> lock(mutex);
+-        for (auto it = fights.begin(); it != fights.end();)
+-            it = Over(it->second, nowMs) ? fights.erase(it) : std::next(it);
++        for (auto& [id, known] : fights)
++            known.over = Over(known, nowMs);
+         Fight& fight = fights[instance];
++        if (std::exchange(fight.over, false))
++            fight.turns = BeamTurns();
+         fight.readMs = nowMs;
+         return fight.turns;
+     }
+@@ -352,12 +356,15 @@ private:
+     {
+         BeamTurns turns;
+         std::uint32_t readMs = 0;
++        bool over = false;
+     };
+ 
+-    // Signed: another map's thread may have read the clock a moment after this one did.
++    // Signed: another map's thread may have read the clock a moment after this one did. Once over it stays so: after
++    // 24 days the difference changes its sign.
+     static bool Over(Fight const& fight, std::uint32_t nowMs)
+     {
+-        return static_cast<std::int32_t>(nowMs - fight.readMs) > static_cast<std::int32_t>(BEAM_FIGHT_OVER_MS);
++        return fight.over ||
++               static_cast<std::int32_t>(nowMs - fight.readMs) > static_cast<std::int32_t>(BEAM_FIGHT_OVER_MS);
+     }
+ 
+     std::mutex mutex;

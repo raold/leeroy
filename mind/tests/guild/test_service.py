@@ -361,6 +361,29 @@ def test_a_turns_marks_reach_the_pipeline(app):
     asyncio.run(go())
 
 
+def test_a_turn_is_told_what_was_said_of_it(app):
+    """`then` gets the lines that went out, none when the turn was dropped, and never reaches speak."""
+    from leeroy_mind.talk.turns import Turn
+
+    async def go():
+        service, heard = ready(app), []
+        app.world.human_online = False
+        app.arbiter = SimpleNamespace(acquire_live=AsyncMock(), release_live=AsyncMock())
+        app.engine.speak = AsyncMock(side_effect=[["get up first"], []])
+
+        async def then(lines):
+            heard.append(lines)
+        turn = Turn(kind=TurnKind.REPLY_HUMAN, speaker=101, channel="guild", instruction="x",
+                    deadline=app.clock.now() + 30)
+        service.source.add(turn, owed=True, then=then)
+        service.source.add(replace(turn), then=then)
+        for _ in range(2):
+            await service.speech_tick()
+        assert heard == [["get up first"], []]
+        assert all("then" not in c.kwargs for c in app.engine.speak.await_args_list)
+    asyncio.run(go())
+
+
 def test_an_owed_turn_behind_a_held_one_keeps_its_time_and_one_that_ends_is_logged(app, caplog):
     """The lane is one task: while a fight holds her first answer to him (Pipeline._fight_hold,
     faked here), the rows behind it wait. An owed one keeps the time it waited and is said next;

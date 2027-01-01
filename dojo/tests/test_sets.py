@@ -3,7 +3,9 @@
 is the registered plan's run s), which lets the runner check the owner, the hard cap and the world between runs."""
 
 import argparse
+import contextlib
 import dataclasses
+import hashlib
 import io
 import itertools
 import json
@@ -20,8 +22,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from leeroy_dojo.realm import brc, cli, gates, gear, ids, rest, runs, sets, tjs, tott
+import test_stonecore_judge
+from instance_lines import pulls_of
+from leeroy_dojo.realm import brc, brc_stim, cli, gates, gear, ids, rest, runs, sets, stonecore, stonecore_stim, tjs
+from leeroy_dojo.realm import tjs_stim, tott, tott_stim
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
+from test_tott_stim import damage_rows, spell_dbc
 
 REPLACE = os.replace  # before any test patches it
 READY = "WORLD: World Initialized In 0 Minutes 41 Seconds"
@@ -29,7 +36,7 @@ SQL = "INSERT INTO `creature` (`guid`, `id1`) VALUES (1645001, 39665);\n"
 SPECS = (sets.SetSpec("A", 82, 245, 1, 3), sets.SetSpec("B", 80, 232, 11, 2), sets.SetSpec("S5", 81, 245, 16, 1))
 FULL = (sets.SetSpec("A", 82, 245, 1, 10), sets.SetSpec("B", 80, 232, 11, 5), sets.SetSpec("S5", 81, 245, 16, 1))
 TJS_WORDS = ["suns"] * 5 + ["trial"] * 5 + ["suns", "trial", "suns", "trial", "suns"]
-ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER}  # each judge's gates
+ORDERS = {"brc": brc.ORDER, "tott": tott.ORDER, "tjs": tjs.ORDER, "sc": stonecore.ORDER}  # each judge's gates
 TJS_SEEDS = (1, 2, 3, 19, 22, 24, 7, 8, 25, 10)  # A24: set A's ten, five suns then five trial
 
 
@@ -109,7 +116,7 @@ class FakeDc:
     next (`refused force_pending`), the instance a launch makes consumes it (kept as the plan's `forced`), and a new
     world has none; `force_refuse` refuses every force (`refused bad_force`), `force_other` applies and answers the
     other variant, `clear_garbled` answers a clear with something else, and `clear_kills` takes the world down at the
-    clear (RA drops)."""
+    clear (RA drops). `told` names the lines a seed's run writes to DungeonClear.log before its record."""
 
     def __init__(self, test, polls=2, crash=(), hang=(), pending=0):
         self.test, self.polls = test, polls
@@ -126,6 +133,7 @@ class FakeDc:
         self.sent, self.plans, self.instance = [], {}, 100
         self.force, self.force_refuse, self.force_other, self.clear_garbled = None, False, False, False
         self.clear_kills = False
+        self.told = {}
 
     def command(self, text):
         self.sent.append(text)
@@ -225,6 +233,7 @@ class FakeDc:
         if p["done"]:
             return
         p["done"] = True
+        self.test.log("DungeonClear.log", *self.told.get(p["seed"], ()))
         i = p["instance"]
         killed = None if p["seed"] in self.unread else 0 if stopped else 2 if {p["seed"], plan} & self.lose else 5
         record = dict(runId=f"tr-{plan}", planId=plan, instanceId=i, level=p["level"], gearIlvl=p["ilvl"],
@@ -323,6 +332,40 @@ class PlanEventsTest(unittest.TestCase):
                 self.assertEqual(self.events(launched + tail, plan), ("tr-20261222-100007-1", ended))
 
 
+    def spans(self, text, *plans):
+        self.path.write_bytes(text.encode("utf-8"))
+        return sets.dc_spans(self.path, plans)
+
+    def test_a_plan_s_part_of_the_log_runs_from_its_launch_line_through_its_end_line(self):
+        """What other components wrote in between belongs to it; the line that refused a launch before it doesn't."""
+        text = self.WORLD_1 + self.WORLD_2
+        lines = text.splitlines()
+        self.assertEqual(self.spans(text, "tp-20261222-090000", "tp-10"),
+                         {"tp-20261222-090000": (tuple(lines[2:5]), None), "tp-10": (tuple(lines[5:7]), None)})
+
+    def test_a_plan_without_both_of_its_lines_has_no_part_and_the_missing_one_is_named(self):
+        """tp-1's END line isn't there, and tp-10's is no stand-in for it."""
+        refused = self.WORLD_1 + self.WORLD_2.rsplit("2026-12-22 10:00:07", 1)[0]
+        self.assertEqual(self.spans(self.WORLD_1 + self.WORLD_2, "tp-1", "tp-20261222-100000", "tp-20261222-110000"),
+                         {"tp-1": (None, "no END line"), "tp-20261222-100000": (None, "no END line"),
+                          "tp-20261222-110000": (None, "no launch line")})
+        self.assertEqual(self.spans(refused, "tp-20261222-100000"), {"tp-20261222-100000": (None, "no launch line")})
+        ended = "2026-12-22 09:00:00 TESTPLAN END tp-3 result=stopped runs=0/1 ok=0 fail=0 duration=0s\n"
+        self.assertEqual(self.spans(ended, "tp-3"), {"tp-3": (None, "no launch line")})
+
+    def test_a_plan_s_first_launch_and_first_end_bound_its_part(self):
+        again = "2026-12-22 09:40:03 TESTPLAN END tp-10 result=completed runs=1/1 ok=1 fail=0 duration=1s\n"
+        lines = (self.WORLD_1 + again).splitlines()
+        self.assertEqual(self.spans(self.WORLD_1 + again, "tp-10"), {"tp-10": (tuple(lines[5:7]), None)})
+        launch = lines[5] + "\n"
+        self.assertEqual(self.spans(launch + self.WORLD_1, "tp-10"),
+                         {"tp-10": ((lines[5], *lines[:7]), None)})
+
+    def test_without_the_log_no_plan_has_a_part(self):
+        self.assertEqual(sets.dc_spans(self.path, ("tp-1", "tp-10")),
+                         dict.fromkeys(("tp-1", "tp-10"), (None, "no DungeonClear.log")))
+
+
 class OneSessionRa:
     """The core's RA acceptor on loopback: it arms its next accept only once a session ends, so connections queue in the
     backlog and are served one at a time, in order. Each session first waits out its telnet negotiation window
@@ -408,18 +451,20 @@ class SetsTest(unittest.TestCase):
         self.root, self.runtime, self.logs = root, root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
+        self.limit = root / "configs/modules/mod_dungeon_clear.conf"
+        self.limit.write_text("DungeonClear.TestRun.PauseGraceS = 60\n", encoding="utf-8")
         # The trace check fails closed: the realm's configs exist, untraced.
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         for slug in ("test-dungeon", "test-dungeon-creatures"):
             (root / "data/sql" / f"{slug}.sql").write_text(SQL, encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
-                                      server=SimpleNamespace(root_cnf="x"), schemas={})
+                                      run_dir=root / "run", server=SimpleNamespace(root_cnf="x"), schemas={})
         self.judged = []
         self.table = sets.Sets(key="brc", label="Test", overlay="dungeon-gate", specs=SPECS,
                                tags=("dojo_brc_pool", "dojo_brc_mech"), slugs=("test-dungeon", "test-dungeon-creatures"),
                                stim_kind="dojo-brc-stim", xp_lines=self.xp_lines, judge=self.judge,
-                               cleared=self.cleared, stim_gates=brc.stimulus_gates)
+                               cleared=self.cleared, stim_gates=brc.stimulus_gates, hits=())
         self.running = False
         self.source, self.rows = built("abc"), dict(ROWS)
         self.rows_read = []  # each reading before a boot: whether the world was up, and the boots before it
@@ -913,6 +958,16 @@ class SetsTest(unittest.TestCase):
         self.assertIn(106105, seen[0][("spell_dbc", "ID")])
         self.assertEqual(sets.rejudge(self.layout, self.table, Path(report["out"]))["gates"], report["gates"])
 
+    def test_a_pause_limit_the_scenarios_left_behind_is_refused_before_any_boot(self):
+        for text in ("DungeonClear.TestRun.PauseGraceS = 300\n", "DungeonClear.Other = 60\n", None):
+            with self.subTest(text):
+                self.limit.write_text(text, encoding="utf-8") if text else self.limit.unlink()
+                with self.assertRaisesRegex(LayoutError, r"mod_dungeon_clear\.conf.*DungeonClear\.TestRun\.PauseGraceS"
+                                                         r".*60"):
+                    self.run_sets()
+                self.assertFalse(self.running)
+                self.assertEqual(list((self.root / "data/runs").iterdir()), [])
+
     def test_a_missing_layer_file_or_rows_are_refused_before_any_boot(self):
         """D6: the spell layer (and the map layer) is refused when its file is gone or the dojo world lacks its rows."""
         self.tjs()
@@ -1023,7 +1078,7 @@ class SetsTest(unittest.TestCase):
         patch.object(sets.world, "stop", side_effect=stop).start()
         patch.object(sets.world, "ra_credentials", return_value=("DOJOADMIN", "PW")).start()
         patch.object(sets.world, "pid", return_value=4242).start()
-        patch.object(sets.world.mysql, "pid_alive", side_effect=lambda pid: self.running and pid == 4242).start()
+        patch.object(sets.world.mysql, "pid_alive", side_effect=lambda pid, image="": self.running and pid == 4242).start()
         self.dc.slow = {1: int(20 * 60 / sets.POLL_S)}
         report = self.run_sets()
         self.assertTrue(report["ok"], report)
@@ -1086,6 +1141,59 @@ class SetsTest(unittest.TestCase):
         [j] = self.judged
         self.assertEqual([r.manual for r in j["a"]], [False, True, False])
         self.assertGreaterEqual(self.clock.now - 1000.0, sets.HARD_CAP_S)
+
+    def one(self, until=lambda plan, run: None, seed=1, **on):
+        """One run of set A by run_one itself, as a caller with a hook of its own has it, in a world that is up."""
+        self.start(self.layout)
+        return sets.run_one(lambda: self.ra(self.layout), self.layout, self.table, SPECS[0], seed, lambda _: None,
+                            until=until, **on)
+
+    def test_every_way_a_launched_run_ends_is_told_apart(self):
+        """The table of #815's review (I2): the hook's end had no name, and without a record it read as a crash."""
+        self.dc.hang, self.dc.slow_stop, self.dc.crash = {"tp-2", "tp-3", "tp-4"}, {"tp-3"}, {"tp-5"}
+        hook = dict(until=lambda plan, run: "seen enough")
+        for name, on, want in (("a normal end", {}, (None, True, False, False, False)),
+                               ("the hook, with a record", hook, ("seen enough", True, False, False, False)),
+                               ("the hook, without one", hook, ("seen enough", False, False, True, False)),
+                               ("the cap", {}, (None, True, True, False, False)),
+                               ("a crash", {}, (None, False, False, True, True))):
+            with self.subTest(name):
+                got = self.one(**on)
+                self.assertEqual((got.get("ended"), got["record"] is not None, got["manual"], got["crashed"],
+                                  got["world_gone"]), want)
+
+    def test_a_set_s_run_keeps_the_fields_it_had(self):
+        report = self.run_sets()
+        [first, *_] = json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))["runs"]
+        self.assertEqual(set(first), {"set", "seed", "session", "plan", "run", "record", "gear", "manual", "crashed"})
+
+    def test_the_caller_knows_the_hook_s_reason_before_the_stop(self):
+        self.dc.hang, told = {1}, []
+        self.one(lambda plan, run: f"{plan} {run} is over", on_stop=lambda plan: told.append("the cap"),
+                 on_end=lambda plan, why: told.append((plan, why, [t for t in self.dc.sent if " stop " in t])))
+        self.assertEqual(told, [("tp-1", "tp-1 tr-tp-1 is over", [])])
+        self.assertIn(".dc test plan stop tp-1", self.dc.sent)
+
+    def test_the_cap_is_no_end_of_the_hook_s(self):
+        self.dc.hang, told = {1}, []
+        self.one(on_stop=lambda plan: told.append(plan), on_end=lambda plan, why: told.append("the hook"))
+        self.assertEqual(told, ["tp-1"])
+
+    def test_the_hook_is_asked_of_a_launched_run_only_and_never_of_one_that_is_over(self):
+        asked = []
+        self.dc.late = {1: 3}
+        self.one(lambda plan, run: asked.append((plan, run, self.dc.plans["tp-1"]["polls"])))
+        self.assertEqual(asked, [("tp-1", "tr-tp-1", 0), ("tp-1", "tr-tp-1", 1)])
+
+    def test_a_hook_that_raises_leaves_the_plan_to_its_caller(self):
+        self.dc.hang = {1}
+
+        def broken(plan, run):
+            raise ValueError("torn line")
+        with self.assertRaisesRegex(ValueError, "torn line"):
+            self.one(broken)
+        self.assertEqual([t for t in self.dc.sent if " stop " in t], [])
+        self.assertTrue(self.running)
 
     def test_a_crash_fails_its_run_and_the_next_boot_resumes_at_the_next_seed(self):
         self.dc.crash = {2}
@@ -1804,7 +1912,7 @@ class SetsTest(unittest.TestCase):
                 self.assertIn("overlay", sets.refusal(self.layout, self.table))
         other = sets.Sets(key="brc", label="Other", overlay="brc-foundation", specs=SPECS, tags=self.table.tags,
                           slugs=self.table.slugs, stim_kind="dojo-brc-stim", xp_lines=self.xp_lines,
-                          judge=self.judge, cleared=self.cleared, stim_gates=brc.stimulus_gates)
+                          judge=self.judge, cleared=self.cleared, stim_gates=brc.stimulus_gates, hits=())
         self.layout.rules_overlay = sets.PULLTRACE
         self.assertIn("overlay", sets.refusal(self.layout, other))
         self.layout.rules_overlay = "dungeon-gate"
@@ -1844,11 +1952,69 @@ class SetsTest(unittest.TestCase):
             sets.run(self.layout, self.table, log=lambda _: None)
         self.assertEqual(self.calls, [])
 
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        self.running = True
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual(self.calls, [])
+
     def test_rows_missing_from_the_dojo_world_are_refused(self):
         with patch.object(sets, "missing_rows", return_value={"guids": 3}):
             with self.assertRaises(LayoutError):
                 sets.run(self.layout, self.table, log=lambda _: None)
         self.assertEqual([c for c in self.calls if c[0] == "start"], [])
+
+    def with_hits(self, **files):
+        """The runner over a table that counts 91001's hits, with these spell_dbc rows added to its files: the slugs', a
+        map layer without a spell, as the Temple's is, and a spell layer. The world's own Spell.dbc holds none."""
+        self.layout.assets = str(self.root / "assets")
+        dbc = self.root / "assets/dbc/Spell.dbc"
+        dbc.parent.mkdir(parents=True, exist_ok=True)
+        dbc.write_bytes(spell_dbc({17: {}}))
+        for name, sql in (("test-dungeon", SQL + damage_rows((91002,))), ("test-dungeon-creatures", SQL),
+                          ("a-map", GEO_SQL), ("a-layer", damage_rows((91003,)))):
+            (self.root / "data/sql" / f"{name}.sql").write_text(sql + files.get(name.replace("-", "_"), ""),
+                                                                encoding="utf-8")
+        self.table = dataclasses.replace(self.table, hits=(91001,), layers=("a-map", "a-layer"))
+
+    def test_a_spell_counted_as_a_hit_that_can_hit_nobody_is_refused_before_any_boot(self):
+        """The bar over its hits would read none and pass: the Stonecore's judge once counted a missile (#777)."""
+        only_triggers = "INSERT INTO `spell_dbc` (`ID`, `Effect_1`) VALUES (91001, 32);\n"
+        until_the_map = dict(test_dungeon=damage_rows((91001,)),
+                             a_map="UPDATE `spell_dbc` SET `Effect_1` = 32 WHERE `ID` = 91001;\n")
+        for files, why in ((dict(test_dungeon_creatures=only_triggers),
+                            r"91001 does no damage \(test-dungeon-creatures"),
+                           (dict(a_layer=only_triggers), r"91001 does no damage \(a-layer"),
+                           (until_the_map, r"91001 does no damage \(a-map"),
+                           (dict(), "91001 is neither in its --sql-out files nor in Spell.dbc")):
+            with self.subTest(files=files):
+                self.with_hits(**files)
+                with self.assertRaisesRegex(LayoutError, f"the Test judge or observer counts hits .*: {why}"):
+                    sets.run(self.layout, self.table, log=lambda _: None)
+                self.assertEqual((self.calls, list((self.root / "data/runs").iterdir())), ([], []))
+        for name in ("test_dungeon", "a_layer"):
+            with self.subTest(hurts=name):
+                self.with_hits(**{name: damage_rows((91001,))})
+                self.assertTrue(self.run_sets()["ok"])
+
+    def test_the_rows_that_no_id_tells_from_older_ones_are_asked_for_by_themselves(self):
+        """PM, 2026-12-31: with them the sets start; without any one of them they don't, and the refusal names it."""
+        self.layout.schemas = dict(world="dojo_world")
+        lacking = []
+        sets.mysql.Client.return_value.query.side_effect = lambda sql, schema: [
+            ("0" if any(all(f"`{c}` = " in sql and str(v) in sql for c, v in row) for row in lacking) else "1",)]
+        for key, table in sets.TABLES.items():
+            self.table = dataclasses.replace(self.table, world_rows=table.world_rows)
+            self.assertTrue(table.world_rows, key)
+            for name, row in table.world_rows:
+                with self.subTest(table=key, row=name):
+                    lacking[:], before = [row], len(self.calls)
+                    with self.assertRaisesRegex(LayoutError, f"lacks rows .*{name} .*{row[0][1]}"):
+                        sets.run(self.layout, self.table, log=lambda _: None)
+                    self.assertEqual(len(self.calls), before)
+            lacking.clear()
+            self.assertTrue(self.run_sets()["ok"], key)
 
     def test_the_dojo_world_is_checked_for_each_source_of_the_sets_sql_files(self):
         with patch.object(sets, "missing_rows", return_value={}) as loaded:
@@ -1864,7 +2030,7 @@ class SetsTest(unittest.TestCase):
             d.mkdir()
             stimuli = [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
             (d / "report.json").write_text(json.dumps(dict(kind="dojo-brc-stim", source=built(source),
-                                                           stimuli=stimuli, gates=[])), encoding="utf-8")
+                                                           stimuli=stimuli, gates=[], ok=True)), encoding="utf-8")
         report = self.run_sets()
         [j] = self.judged
         self.assertEqual(j["stimuli"]["wipe"], ["wipe from new"])
@@ -1967,7 +2133,7 @@ class SetsTest(unittest.TestCase):
         d.mkdir()
         stimuli = stimuli or [dict(name="wipe", observation=dict(lines=[f"wipe from {name}"]))]
         source = source if isinstance(source, dict) else built(source)
-        report = dict(dict(kind=kind, source=source, stimuli=stimuli, gates=[]), **extra)  # stim.run writes all four
+        report = dict(dict(kind=kind, source=source, stimuli=stimuli, gates=[], ok=True), **extra)  # as stim.run's
         (d / "report.json").write_text(json.dumps(report), encoding="utf-8")
         self.date(d / "report.json")
 
@@ -2281,6 +2447,7 @@ class SetsTest(unittest.TestCase):
             for session in state["sessions"]:
                 session.pop(field, None)
         path.write_text(json.dumps(state), encoding="utf-8")
+        self.rewrite_report(out, source=state["source"])
 
     def test_a_later_judge_reads_how_a_world_ended_in_a_folder_of_the_build_s_own_python(self):
         """PM, 2026-12-30: the sets wrote ends, hangs and closed sessions down before they named a judge."""
@@ -2420,9 +2587,10 @@ class SetsTest(unittest.TestCase):
         again = sets.rejudge(self.layout, self.table, Path(report["out"]))
         self.assertEqual(again["stimuli_report"], "20261222_130000-brc-stim-later")
 
-    G8_LINES = [dict(name=name, observation=dict(lines=[f"dojo_brc_stim name={name} obsidius_attackable=1 engaged=1 "
-                                                          "forced=0"]))
-                for name in ("wipe", "restart")]
+    G8 = dict(stimuli=[dict(name=name, token=name, observation=dict(lines=lines)) for name, lines in (
+                  ("wipe", ["dojo_brc_stim name=wipe obsidius_attackable=1 engaged=1 forced=0"]), ("restart-prep", []),
+                  ("restart", ["dojo_brc_stim name=restart obsidius_attackable=1 engaged=1 forced=0"]))],
+              instances={name: dict(pulls=pulls_of("brc")[name], shows=[]) for name in ("wipe", "restart-prep", "restart")})
 
     def test_a_run_judged_before_any_stim_report_takes_the_first_one_made_since(self):
         """An audit's find (2026-12-24): the first judgment kept "none" too, so G8, G9 and G11 read no data for good.
@@ -2433,13 +2601,13 @@ class SetsTest(unittest.TestCase):
         self.assertEqual(self.verdicts(report)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertNotIn("judged_with", self.state_of(report))
         self.assertTrue(report["stimuli_report"].startswith("none found"), report["stimuli_report"])
-        self.stim("20261222_130000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
-        self.stim("20261222_140000", "foreign", source="other", stimuli=self.G8_LINES)
+        self.stim("20261222_130000", "aborted", error="worldserver exited", **self.G8)
+        self.stim("20261222_140000", "foreign", source="other", **self.G8)
         again = sets.rejudge(self.layout, self.table, out)
         self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
         self.assertTrue(again["stimuli_report"].startswith("none found"), again["stimuli_report"])
         self.assertNotIn("judged_with", self.state_of(report))
-        self.stim("20261222_150000", "since", stimuli=self.G8_LINES)
+        self.stim("20261222_150000", "since", **self.G8)
         again = sets.rejudge(self.layout, self.table, out)
         self.assertEqual(self.verdicts(again)["G8"][0], "pass")
         self.assertEqual(again["stimuli_report"], "20261222_150000-brc-stim-since")
@@ -2567,7 +2735,8 @@ class SetsTest(unittest.TestCase):
         """The list is for the reader: nothing in it can stop a judgment. Gates that can't be read may hold a fail, so
         since 2026-12-31 a person clears them first."""
         for name, text in (("stim-list", "[]"), ("stim-bare", "{}"), ("sets-list", "[]"), ("sets-bare", "{}"),
-                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), stimuli=[], gates=3))),
+                           ("stim-odd", json.dumps(dict(kind="dojo-brc-stim", source=built("abc"), stimuli=[], gates=3,
+                                                        ok=True))),
                            ("sets-odd", json.dumps(dict(kind="dojo-brc-sets", source=built("abc"), runs=[1])))):
             folder = self.root / f"data/runs/20261222_010000-brc-{name}"
             folder.mkdir()
@@ -2661,6 +2830,160 @@ class SetsTest(unittest.TestCase):
         self.assertTrue(self.run_sets(resume=out)["ok"])
         self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
         self.assertEqual(len(self.starts()), 7)
+
+    # PM, 2026-12-31: what only the runner saw of a run's end was lost when `--judge` wrote the next report
+
+    RUNNERS = ("stopped", "preflight", "sessions", "error", "shutdown_error", "settle_error", "judge_error")
+
+    def taken_over(self, judged):
+        """The runner's own fields in a judgment's report, and what the report says of where they come from."""
+        return {key: judged[key] for key in self.RUNNERS if key in judged}, judged.get("taken_over")
+
+    @staticmethod
+    def sha256(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    @staticmethod
+    def rewrite_report(out, /, drop=(), **fields):
+        path = out / "report.json"
+        report = dict(json.loads(path.read_text(encoding="utf-8")), **fields)
+        path.write_text(json.dumps({k: v for k, v in report.items() if k not in drop}), encoding="utf-8")
+
+    def test_a_run_judged_again_keeps_what_only_its_runner_saw(self):
+        out = Path(self.run_sets()["out"])
+        kept = dict(stopped=True, preflight={"ok": True}, sessions=1)
+        for judgment in ("first", "second"):  # which takes it from the first one's report
+            with self.subTest(judgment):
+                before = self.sha256(out / "report.json")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual(self.taken_over(again), (kept, dict(sha256=before, fields=[*kept])))
+                self.assertTrue(again["ok"])
+                on_disk = json.loads((out / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual(self.taken_over(on_disk), self.taken_over(again))
+                self.assertIn(before, [self.sha256(path) for path in out.glob("report.*.json")])
+
+    def test_an_error_of_the_run_stays_until_a_resume_when_it_is_judged_again(self):
+        for key in ("error", "shutdown_error", "settle_error"):
+            with self.subTest(key=key):
+                self.setUp()
+                out = Path(self.run_sets()["out"])
+                self.rewrite_report(out, **{key: "OSError: disk gone"})
+                for _ in range(2):
+                    again = sets.rejudge(self.layout, self.table, out)
+                    self.assertEqual((again.get(key), again["ok"]), ("OSError: disk gone", False))
+                    self.assertIn(key, (again.get("taken_over") or {}).get("fields", []))
+                    self.assertEqual([gate["verdict"] for gate in again["gates"]], ["pass"])
+                again = self.run_sets(resume=out)
+                self.assertEqual((again.get(key), again["ok"]), (None, True))
+                self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
+    def test_a_run_whose_attempts_could_not_be_settled_is_no_pass_when_it_is_judged_again(self):
+        with patch.object(sets, "_settle", side_effect=OSError("disk gone")):
+            out = Path(self.run_sets()["out"])
+        again = sets.rejudge(self.layout, self.table, out)
+        self.assertIn("disk gone", again.get("settle_error", ""))
+        self.assertFalse(again["ok"])
+
+    def test_a_run_whose_world_was_not_seen_down_is_no_pass_when_it_is_judged_again(self):
+        out = Path(self.run_sets()["out"])
+        self.rewrite_report(out, stopped=False)
+        again = sets.rejudge(self.layout, self.table, out)
+        self.assertEqual((again.get("stopped"), again["ok"]), (False, False))
+
+    def test_a_judgment_that_finds_no_word_of_the_run_s_end_is_never_ok(self):
+        """Nor does the report of an earlier session speak for a runner that was killed before it wrote its own."""
+        missing = "report.json names no "
+        for why, spoil in (("no report.json", lambda path: path.unlink()),
+                           ("report.json unreadable", lambda path: path.write_text("{", encoding="utf-8")),
+                           ("report.json unreadable", lambda path: path.write_text("[]", encoding="utf-8")),
+                           (missing + "stopped", lambda path: self.rewrite_report(path.parent, drop=self.RUNNERS)),
+                           (missing + "preflight", lambda path: self.rewrite_report(path.parent, drop=("preflight",))),
+                           (missing + "sessions", lambda path: self.rewrite_report(path.parent, drop=("sessions",))),
+                           ("report.json is from before the run's last session",
+                            lambda path: self.rewrite_report(path.parent, sessions=0, error="OSError: x"))):
+            with self.subTest(why=why):
+                self.setUp()
+                out = Path(self.run_sets()["out"])
+                spoil(out / "report.json")
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual((self.taken_over(again), again["ok"]), (({}, dict(unread=why)), False))
+                self.assertEqual([gate["verdict"] for gate in again["gates"]], ["pass"])
+                self.assertTrue(self.run_sets(resume=out)["ok"])
+                self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
+    def test_another_run_s_report_never_speaks_for_this_one(self):
+        """A good run's, copied into the folder of one that ended with an error, says nothing of how that one ended."""
+        bad, good = (Path(self.run_sets()["out"]) for _ in range(2))
+        for why, spoil in (
+                ("report.json is another run's", lambda: shutil.copyfile(good / "report.json", bad / "report.json")),
+                ("report.json is another run's", lambda: self.rewrite_report(
+                    bad, source=built("abc") | dict(worldserver_sha256="9" * 64))),
+                ("report.json names no out", lambda: self.rewrite_report(bad, drop=("out",))),
+                ("report.json names no source", lambda: self.rewrite_report(bad, drop=("source",)))):
+            with self.subTest(why=why):
+                own = (bad / "report.json").read_bytes()
+                self.rewrite_report(bad, settle_error="OSError: disk gone")
+                self.assertFalse(sets.rejudge(self.layout, self.table, bad)["ok"])
+                spoil()
+                again = sets.rejudge(self.layout, self.table, bad)
+                self.assertEqual((self.taken_over(again), again["ok"]), (({}, dict(unread=why)), False))
+                (bad / "report.json").write_bytes(own)
+                self.assertTrue(sets.rejudge(self.layout, self.table, bad)["ok"])
+
+    def test_a_run_s_own_report_is_known_by_its_folder_s_name_from_wherever_it_is_judged(self):
+        out = Path(self.run_sets()["out"])
+        self.rewrite_report(out, out=str(out.parent / "elsewhere" / out.name))  # the runs were moved since
+        self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+        for beside in (lambda: sets.rejudge(self.layout, self.table, "."), lambda: self.run_sets(resume=".")):
+            with contextlib.chdir(out):
+                self.assertEqual(Path(beside()["out"]).name, out.name)
+            self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
+
+    def test_a_judgment_cut_off_at_any_step_of_its_writing_leaves_a_whole_report(self):
+        """The one before it or its own, so that the next one still knows how the run ended."""
+        class Cut(BaseException):
+            """As a kill: nothing of the judgment's own takes it."""
+        write = Path.write_text
+        steps = {name: getattr(os, name) for name in ("link", "rename", "replace")} | dict(write_text=write)
+        for last in itertools.count(1):
+            self.setUp()
+            out, done = Path(self.run_sets()["out"]), []
+            before = (out / "report.json").read_bytes()
+
+            def step(does):
+                def act(*args, **kwargs):
+                    if any(isinstance(arg, Path) and arg.name.startswith("report") for arg in args):
+                        done.append(does)
+                        if len(done) == last:
+                            does(*((args[0], args[1][:99]) if does is write else args), **kwargs)
+                            raise Cut
+                    return does(*args, **kwargs)
+                return act
+            acts = {name: step(does) for name, does in steps.items()}
+            with patch.object(Path, "write_text", acts.pop("write_text")), patch.multiple(os, **acts), \
+                    contextlib.suppress(Cut):
+                sets.rejudge(self.layout, self.table, out)
+            if len(done) < last:
+                break
+            with self.subTest(f"cut off at step {last}"):
+                again = sets.rejudge(self.layout, self.table, out)
+                self.assertEqual((again["taken_over"].get("unread"), again["ok"]), (None, True))
+                self.assertIn(before, [path.read_bytes() for path in out.glob("report.*.json")])
+        self.assertGreater(last, 2)
+
+    def test_a_judge_that_raised_is_named_by_the_judgment_that_takes_its_place(self):
+        """No error of the run: a resume under the judge that repairs it is refused, so only --judge could clear it."""
+        def judge(*args):
+            raise ValueError("a malformed observation")
+        working = self.table
+        self.table = dataclasses.replace(working, judge=judge)
+        report = self.run_sets()
+        self.table, out = working, Path(report["out"])
+        before = self.sha256(out / "report.json")
+        again = sets.rejudge(self.layout, self.table, out)
+        kept, said = self.taken_over(again)
+        self.assertEqual((again["ok"], [*kept]), (True, ["stopped", "preflight", "sessions"]))
+        self.assertEqual(said, dict(sha256=before, fields=[*kept], judge_error="ValueError: a malformed observation"))
 
     def test_judging_a_run_never_settled_is_refused(self):
         """M1's other half: the logs are kept and the last run's record is not read yet, for the runner died there or
@@ -3886,7 +4209,9 @@ class SetsTest(unittest.TestCase):
         self.setUp()
         self.table = dataclasses.replace(self.table, rest=dict(rest.GATE, pauseGraceS=300))
         self.dc.rested = {f"tp-{n}": dict(watchdog=dict(pauseGraceS=300)) for n in range(1, 7)}
-        report = self.run_sets()
+        self.limit.write_text("DungeonClear.TestRun.PauseGraceS = 300\n", encoding="utf-8")
+        with patch.object(sets.runs, "PAUSE_GRACE_S", 300):  # the gates' reader has one number for every dungeon
+            report = self.run_sets()
         self.assertEqual((report["ok"], report["settings"]["pauseGraceS"]), (True, 300))
 
     def test_every_dungeon_registers_the_gates_values(self):
@@ -4191,8 +4516,10 @@ class SetsTest(unittest.TestCase):
         shipped = sets.TABLES[key]
         if key == "tjs":
             self.tjs()
+        if shipped.s5_runs:
+            self.stonecore()
 
-        def judge(a, b, stimuli, boots, load_ids):
+        def judge(a, b, *rest):
             self.judged.append(dict(a=a, b=b))
             return [gates.Gate(name, "pass", "judged") for name in ORDERS[key]]
         self.table = dataclasses.replace(self.table, key=key, label=shipped.label, specs=self.runner_specs(shipped),
@@ -4496,7 +4823,9 @@ class SetsTest(unittest.TestCase):
     def test_every_table_s_bars_are_its_judge_s_and_its_runs_too(self):
         for key, module, runs, clears in (("brc", brc, (brc.SET_82, brc.SET_80), (brc.CLEARS_82, brc.CLEARS_80)),
                                           ("tott", tott, (tott.SET_82, tott.SET_80), (tott.CLEARS_82, tott.CLEARS_80)),
-                                          ("tjs", tjs, (tjs.SET_86, tjs.SET_85), (tjs.CLEARS_86, tjs.CLEARS_85))):
+                                          ("tjs", tjs, (tjs.SET_86, tjs.SET_85), (tjs.CLEARS_86, tjs.CLEARS_85)),
+                                          ("sc", stonecore, (stonecore.SET_84, stonecore.SET_82),
+                                           (stonecore.CLEARS_84, stonecore.CLEARS_82))):
             with self.subTest(table=key):
                 self.assertEqual(sets.TABLES[key].clears, clears)
                 self.assertEqual(clears, (9, 3))
@@ -4510,13 +4839,15 @@ class SetsTest(unittest.TestCase):
                 self.setUp()
                 self.gated(key)
                 self.table = dataclasses.replace(self.table, judge=table.judge)
-                bare = {g.name: g for g in table.judge([], [], {}, (), gates.LoadIds(*[frozenset()] * 4))}
-                needs = {name for name, g in bare.items() if "0 runs; the bar needs" in g.detail}
+                s5, items = ([[]], [frozenset()]) if table.s5_runs else ([], [])
+                bare = {g.name: g for g in table.judge([], [], *s5, {}, (), gates.LoadIds(*[frozenset()] * 4), *items)}
+                needs = {name for name, g in bare.items()
+                         if "0 runs; the bar needs" in g.detail or g.verdict == "report"}
                 self.assertTrue({"G2", "G3", "G4", "C1"} <= needs)
                 self.dc.lose = set(self.table.specs[0].seeds()[:2])
                 report = self.run_sets(mode="proof")
                 said = self.verdicts(report)
-                early = needs - {"G2"} | ({"G10"} if table.xp_lines is not None else set())
+                early = needs - {"G2"} | ({"G10"} if len(table.specs) == 3 else set())
                 self.assertEqual({name for name, v in said.items() if v == self.EARLY}, early)
                 self.assertEqual(said["G2"], ("fail", "stopped: 0 clears in 2 runs, 9 needed"))
                 for name in set(bare) - early - {"G1", "G2"}:
@@ -4719,22 +5050,29 @@ class SetsTest(unittest.TestCase):
 
     def test_a_judgment_whose_older_report_cannot_be_put_aside_leaves_it(self):
         """Another process may have it open for a moment; one that keeps it loses nothing either."""
-        out = Path(self.run_sets()["out"])
-        path, rename = out / "report.json", os.rename
-        before = path.read_bytes()
-        with patch.object(sets.os, "rename", side_effect=PermissionError(13, "Access is denied")):
-            with self.assertRaises(PermissionError):
-                sets.rejudge(self.layout, self.table, out)
-        self.assertEqual(([p.name for p in out.glob("report*")], path.read_bytes()), (["report.json"], before))
-        refusals = [PermissionError(13, "Access is denied")] * 2
+        for refused in (sets.SAVE_TRIES, 2):
+            self.setUp()
+            out = Path(self.run_sets()["out"])
+            path, refusals = out / "report.json", [PermissionError(13, "Access is denied")] * refused
+            before = path.read_bytes()
 
-        def later(source, target):
-            if refusals:
-                raise refusals.pop()
-            rename(source, target)
-        with patch.object(sets.os, "rename", side_effect=later):
-            sets.rejudge(self.layout, self.table, out)
-        self.assertEqual([p.read_bytes() for p in out.glob("report.*.json")], [before])
+            def held(does):
+                def act(source, target):
+                    if path in (source, target) and refusals:
+                        raise refusals.pop()
+                    does(source, target)
+                return act
+            with self.subTest(refused=refused), patch.multiple(
+                    sets.os, rename=held(os.rename), replace=held(os.replace)):
+                if refused == 2:
+                    sets.rejudge(self.layout, self.table, out)
+                    self.assertEqual([p.read_bytes() for p in out.glob("report.*.json")], [before])
+                    continue
+                with self.assertRaises(PermissionError):
+                    sets.rejudge(self.layout, self.table, out)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertLessEqual({p.read_bytes() for p in out.glob("report.*.json")}, {before})
+            self.assertTrue(sets.rejudge(self.layout, self.table, out)["ok"])
 
     # V1: no verdict, count or stop reads a voided run
 
@@ -4849,8 +5187,8 @@ class SetsTest(unittest.TestCase):
                 self.setUp()
                 self.table = dataclasses.replace(self.table, specs=sets.BRC.specs, judge=brc.judge)
                 report = self.run_sets()
-                self.held_stim(left, reason="wow+memory", stimuli=self.G8_LINES)
-                self.stim("20261222_103000", "aborted", error="worldserver exited", stimuli=self.G8_LINES)
+                self.held_stim(left, reason="wow+memory", **self.G8)
+                self.stim("20261222_103000", "aborted", error="worldserver exited", **self.G8)
                 again = sets.rejudge(self.layout, self.table, Path(report["out"]))
                 self.assertEqual(self.verdicts(again)["G8"], ("no data", "no wipe stimulus; no restart stimulus"))
                 self.assertFalse(again["ok"])
@@ -4860,7 +5198,7 @@ class SetsTest(unittest.TestCase):
                                  [("brc-stim-sound", None),
                                   ("brc-stim-held", self.listed((self.HELD, None, None), reason="wow+memory")),
                                   ("brc-stim-aborted", None)])
-                self.stim("20261222_110000", "since", stimuli=self.G8_LINES)
+                self.stim("20261222_110000", "since", **self.G8)
                 again = sets.rejudge(self.layout, self.table, Path(report["out"]))
                 self.assertEqual(self.verdicts(again)["G8"][0], "pass")
                 self.assertEqual(again["stimuli_report"], "20261222_110000-brc-stim-since")
@@ -5534,7 +5872,7 @@ class SetsTest(unittest.TestCase):
             (folder / "guard-notes.json").write_text(notes, encoding="utf-8")
             self.note(folder)
         again = sets.rejudge(self.layout, self.table, out)
-        self.assertEqual({k: v for k, v in again.items() if k != "left"},
+        self.assertEqual({k: v for k, v in again.items() if k not in ("left", "taken_over")},
                          {k: v for k, v in json.loads(json.dumps(report)).items() if k in again and k != "left"})
         self.assertEqual((again["ok"], again["left"], self.void_fields(again)), (True, {}, ([], None)))
         self.assertNotIn("void", again)
@@ -5579,6 +5917,312 @@ class SetsTest(unittest.TestCase):
         with patch.object(Path, "read_bytes", read):
             self.assertIsNone(sets.rejudge(self.layout, self.table, out).get("void_error"))
         self.assertEqual(refusals, [])
+
+
+    # The Stonecore's shape (PM, 2026-12-31): S5's runs go to the judge whole, its loot's items are asked for before the
+    # first boot, each run has its part of DungeonClear.log, and G1's counts are bound to the files they came from.
+
+    LOOT = (55794, 55792, 55793)
+
+    def stonecore(self, **kw):
+        """The runner over a table of that shape, with the fixture's two files counted and its items in the world."""
+        self.in_world, self.items_asked = set(self.LOOT), []
+        self.rows["item_template"] = "3"
+
+        def missing(layout, asked):
+            self.items_asked.append((tuple(asked), self.calls.count(("start",))))
+            return sorted(set(asked) - self.in_world)
+        self.missing_items = patch.object(sets, "missing_items", side_effect=missing).start()
+        self.table = dataclasses.replace(self.table, **{**dict(
+            key="sc", label="Stonecore", token="stonecore", xp_lines=None, s5_runs=True, item_ids=self.LOOT,
+            judge=self.judge_whole, counted=self.fingerprints()), **kw})
+        return self.table
+
+    def fingerprints(self):
+        return ids.fingerprints(sorted((self.root / "data/sql").glob("*.sql")))
+
+    def judge_whole(self, *args, **kw):
+        self.judged.append(args)
+        self.assertEqual(kw, {})
+        return [gates.Gate("G1", "pass", "x")]
+
+    def state(self, report):
+        return json.loads((Path(report["out"]) / "state.json").read_text(encoding="utf-8"))
+
+    def files(self, report):
+        return {p.name: p.read_bytes() for p in Path(report["out"]).iterdir() if p.is_file()}
+
+    def judge_again(self, report):
+        return sets.rejudge(self.layout, self.table, Path(report["out"]))
+
+    def refused_again(self, report, pattern):
+        """Judging again is refused by name: no judge asked, and the run's folder as it was."""
+        before, judged = self.files(report), len(self.judged)
+        with self.assertRaisesRegex(LayoutError, pattern):
+            self.judge_again(report)
+        self.assertEqual((self.files(report), len(self.judged)), (before, judged))
+
+    def test_s5_s_runs_go_to_the_judge_whole_and_everything_in_its_place(self):
+        """Each of the seven is told from every other, so that no two can change places."""
+        self.stonecore()
+        report = self.run_sets()
+        [args] = self.judged
+        self.assertEqual(len(args), 7)
+        a, b, s5, stimuli, boots, load_ids, items = args
+        self.assertEqual([[r.record["compSeed"] for r in runs] for runs in (a, b, s5)], [[1, 2, 3], [11, 12], [16]])
+        self.assertEqual(stimuli, {})
+        self.assertEqual([boot.lines[-1] for boot in boots], [READY])
+        self.assertEqual(load_ids.guids, frozenset({1645001}))
+        self.assertEqual(items, frozenset(self.LOOT))
+        self.assertEqual(report["xp"], "S5's runs go to the judge, whose G10 reads them")
+
+    def test_an_s5_run_that_is_no_clear_goes_to_the_judge_too(self):
+        self.stonecore()
+        self.dc.lose = {16}
+        self.run_sets()
+        [s5] = self.judged[0][2]
+        self.assertEqual((s5.record["compSeed"], self.cleared(s5)), (16, False))
+
+    def test_a_table_without_that_shape_gets_its_judge_asked_as_before_and_no_items(self):
+        for prepare in (lambda: None, self.tjs):
+            with self.subTest(prepare=prepare):
+                self.setUp()
+                prepare()
+                calls = []
+
+                def judge(*args, **kw):
+                    calls.append((len(args), kw))
+                    return [gates.Gate("G1", "pass", "x")]
+                self.table = dataclasses.replace(self.table, judge=judge)
+                with patch.object(sets, "missing_items") as missing:
+                    state = self.state(self.run_sets())
+                self.assertEqual(calls, [(5, {})])
+                missing.assert_not_called()
+                self.assertNotIn("items", state)
+
+    def test_lines_that_other_runs_show_go_to_the_judge_by_name(self):
+        """PM, 2026-12-31: its places are taken by S5 and the items, which not every judge gets."""
+        for prepare, places in ((lambda: None, 5), (self.stonecore, 7)):
+            with self.subTest(places=places):
+                self.setUp()
+                prepare()
+                calls = []
+
+                def judge(*args, calls=calls, **kw):
+                    calls.append((len(args), kw))
+                    return [gates.Gate("G1", "pass", "x")]
+                self.table = dataclasses.replace(self.table, judge=judge, shown_by=lambda folders, source: (
+                    ["a line"], [dict(folder=folder) for folder in folders]))
+                out = Path(self.run_sets()["out"])
+                report = sets.rejudge(self.layout, self.table, out, shown_by=("other",))
+                self.assertEqual(calls, [(places, {}), (places, dict(named=["a line"]))])
+                self.assertEqual(report["shown_by"], [dict(folder="other")])
+
+    def test_plans_start_under_dungeon_clear_s_own_name(self):
+        self.stonecore()
+        self.run_sets()
+        self.assertEqual([start.split(" total=")[0] for start in self.starts()],
+                         [".dc test plan start stonecore"] * 6)
+
+    def test_g10_is_no_data_for_the_stop_when_proof_stops_before_s5(self):
+        self.stonecore(judge=lambda *args: [gates.Gate(name, "pass", "judged") for name in ("G2", "G3", "G10")],
+                       clears=(3, 2))
+        self.dc.lose = {11}
+        report = self.run_sets(mode="proof")
+        self.assertEqual(self.verdicts(report), dict(
+            G2=("pass", "judged"), G3=("fail", "stopped: 0 clears in 1 runs, 2 needed"), G10=self.EARLY))
+
+    # Each run's part of DungeonClear.log
+
+    HOOK = "[DC:Tank] Stonecore \u2014 hook 76 fired: areatrigger 6076 from (1.0,2.0,3.0), progress 0 -> 1"
+
+    def parts(self, args):
+        """Each run the judge got, by its seed: its first and last line and how many, or why it has none."""
+        return {r.record["compSeed"] if r.record else None:
+                (r.dc_lines[0].split()[1:3], r.dc_lines[-1].split()[1:3], len(r.dc_lines)) if r.dc_lines
+                else r.no_dc_lines for runs in args[:3] for r in runs}
+
+    def dc_log(self, report, *without):
+        """The run's one session's DungeonClear.log, without the lines that begin so."""
+        [session] = self.state(report)["sessions"]
+        path = Path(report["out"]) / session["name"] / "DungeonClear.log"
+        kept = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith(without)]
+        path.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        return path
+
+    def test_each_run_has_its_own_part_of_dungeon_clear_s_log(self):
+        self.stonecore()
+        self.dc.told = {2: [self.HOOK]}
+        self.run_sets()
+        [args] = self.judged
+        self.assertEqual(self.parts(args), {
+            seed: ([f"tp-{n}", "launched"], ["END", f"tp-{n}"], 3 if seed == 2 else 2)
+            for n, seed in enumerate((1, 2, 3, 11, 12, 16), 1)})
+        self.assertEqual([stonecore.stalls(r) for r in args[0]], [[], [76], []])
+
+    def test_a_run_without_one_of_its_lines_has_no_part_and_says_which(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.dc_log(report, "TESTPLAN tp-1 launched ", "TESTPLAN END tp-2 ")
+        self.judge_again(report)
+        parts = self.parts(self.judged[-1])
+        self.assertEqual((parts[1], parts[2]), ("no launch line", "no END line"))
+        self.assertEqual(parts[3], (["tp-3", "launched"], ["END", "tp-3"], 2))
+        self.dc_log(report).unlink()
+        self.judge_again(report)
+        self.assertEqual(set(self.parts(self.judged[-1]).values()), {"no DungeonClear.log"})
+
+    def test_a_crashed_run_is_told_by_its_missing_end_line_and_the_next_world_s_runs_have_theirs(self):
+        self.stonecore()
+        self.dc.crash = {2}
+        self.run_through()
+        parts = self.parts(self.judged[-1])
+        self.assertEqual(parts[None], "no END line")
+        self.assertEqual({seed: part[0] for seed, part in parts.items() if seed}, {
+            1: ["tp-1", "launched"], 3: ["tp-3", "launched"], 11: ["tp-4", "launched"], 12: ["tp-5", "launched"],
+            16: ["tp-6", "launched"]})
+
+    def test_proof_reads_the_running_world_s_log_too(self):
+        """A dungeon whose clear needs those lines would otherwise have no lost run before its last world is down."""
+        self.stonecore(cleared=lambda run: None if run.dc_lines is None else self.cleared(run), clears=(3, 1))
+        self.dc.lose = {1}
+        report = self.run_sets(mode="proof")
+        self.assertEqual(report["stopped_early"], {"A": dict(clears=0, runs=1, needed=3)})
+        self.assertEqual(len(self.starts()), 1)
+
+    # The loot's items
+
+    def test_the_items_are_asked_for_once_before_the_first_boot_and_kept(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.assertEqual(self.items_asked, [(self.LOOT, 0)])
+        self.assertEqual(self.state(report)["items"], sorted(self.LOOT))
+
+    def test_sets_do_not_start_while_the_world_lacks_an_item_of_the_loot(self):
+        """The core skips the loot of an item without a row, so no kill would ever show C8 that it is missing."""
+        self.stonecore()
+        self.in_world -= {55793, 55792}
+        with self.assertRaisesRegex(LayoutError, "item_template lacks .*Stonecore's loot: 55792, 55793"):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual((self.calls, list((self.root / "data/runs").iterdir())), ([], []))
+
+    def test_judging_again_goes_by_the_items_the_run_began_with(self):
+        """Whatever the world holds by then, and for a shorter list too."""
+        self.stonecore()
+        report = self.run_sets()
+        self.in_world, self.rows["item_template"] = set(), "4"
+        for loot in (self.LOOT, self.LOOT[:2]):
+            self.table = dataclasses.replace(self.table, item_ids=loot)
+            self.judge_again(report)
+            self.assertEqual(self.judged[-1][6], frozenset(self.LOOT))
+        self.assertEqual(len(self.items_asked), 1)
+
+    def test_a_loot_list_that_has_grown_since_is_asked_for_again_while_the_items_are_the_run_s(self):
+        """Once: what was found then is kept as the run's."""
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.in_world.add(55795)
+        self.rows["creature"] = "9"  # another table may have changed
+        self.judge_again(report)
+        self.assertEqual(self.judged[-1][6], {*self.LOOT, 55795})
+        self.assertEqual(self.state(report)["items"], sorted((*self.LOOT, 55795)))
+        self.rows["item_template"] = "4"
+        self.judge_again(report)
+        self.assertEqual((self.judged[-1][6], len(self.items_asked)), ({*self.LOOT, 55795}, 2))
+
+    def test_a_loot_list_that_has_grown_since_is_refused_once_the_items_are_others(self):
+        self.stonecore()
+        report = self.run_sets()
+        self.table = dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.in_world.add(55795)
+        for now in ("4", None):
+            with self.subTest(now=now):
+                self.rows["item_template"] = now
+                self.refused_again(report, "item_template has changed since the run began, and .* 55795")
+        self.rows["item_template"] = "3"
+        self.in_world.discard(55795)
+        self.refused_again(report, "item_template lacks .*: 55795")
+
+    def test_the_items_are_asked_for_before_the_first_report_found_is_kept(self):
+        """Review of #735, B4: a judgment that they refuse keeps nothing, not even the stimuli it found first."""
+        self.stonecore(key="brc")  # as the fixture names its stimulus runs
+        report = self.run_sets()
+        self.assertNotIn("judged_with", self.state(report))
+        self.stim("20261222_100000", "x", source=built("abc", rows=self.rows))
+        whole, self.table = self.table, dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.rows["item_template"] = "4"
+        self.refused_again(report, "item_template has changed since the run began, and .* 55795")
+        self.table = whole
+        self.judge_again(report)
+        self.assertIn("judged_with", self.state(report))
+
+    def test_a_checksum_nobody_knows_on_either_side_is_not_the_run_s(self):
+        self.stonecore()
+        report = self.run_sets()
+        state = self.state(report)
+        del state["rows"], self.rows["item_template"]
+        (Path(report["out"]) / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        self.table = dataclasses.replace(self.table, item_ids=(*self.LOOT, 55795))
+        self.in_world.add(55795)
+        self.refused_again(report, "item_template has changed since the run began, and .* 55795")
+
+    # G1's counts and the files they came from
+
+    def refused_uncounted(self, pattern):
+        with self.assertRaisesRegex(LayoutError, pattern):
+            sets.run(self.layout, self.table, log=lambda _: None)
+        self.assertEqual((self.calls, self.items_asked, list((self.root / "data/runs").iterdir())), ([], [], []))
+
+    def test_sets_whose_files_nobody_has_counted_do_not_start(self):
+        self.stonecore(counted={})
+        self.refused_uncounted("nobody has counted the Stonecore's --sql-out files yet")
+
+    def test_sets_do_not_start_on_other_files_than_the_counted_ones(self):
+        self.stonecore()
+        for name in ("test-dungeon.sql", "test-dungeon-creatures.sql"):
+            with self.subTest(name=name):
+                path = self.root / "data/sql" / name
+                path.write_text(SQL + "-- staged anew\n", encoding="utf-8")
+                self.refused_uncounted(f"G1's counts .*Stonecore.* other files than here: {name}$")
+                path.write_text(SQL, encoding="utf-8")
+        whole = self.table.counted
+        self.table = dataclasses.replace(self.table, counted={"test-dungeon.sql": whole["test-dungeon.sql"]})
+        self.refused_uncounted("other files than here: test-dungeon-creatures.sql$")
+        self.table = dataclasses.replace(self.table, counted=dict(whole, **{"third.sql": "0"}))
+        self.refused_uncounted("other files than here: third.sql$")
+        self.table = dataclasses.replace(self.table, counted=whole)
+        self.assertTrue(self.run_sets()["ok"])
+
+    def test_a_layer_s_file_is_one_of_the_counted_ones(self):
+        """Review of #735, B15: the Stonecore has no layers, the next such table may have some."""
+        path = self.root / "data/sql/a-layer.sql"
+        path.write_text(GEO_SQL, encoding="utf-8")
+        self.stonecore(layers=("a-layer",))
+        self.assertIn("a-layer.sql", self.table.counted)
+        report = self.run_sets()
+        self.assertTrue(report["ok"], report)
+        path.write_text(GEO_SQL + "-- staged anew\n", encoding="utf-8")
+        self.assertRegex(sets.refusal(self.layout, self.table) or "", "other files than here: a-layer.sql$")
+
+    def test_no_run_is_judged_again_with_the_counts_of_other_files(self):
+        self.stonecore()
+        report = self.run_sets()
+        whole = self.table.counted
+        for counted, why in (({}, "nobody has counted"), (dict(whole, **{"test-dungeon.sql": "0" * 64}),
+                                                          "other files than here: test-dungeon.sql")):
+            with self.subTest(why=why):
+                self.table = dataclasses.replace(self.table, counted=counted)
+                self.refused_again(report, why)
+
+    def test_a_table_that_binds_no_counts_is_not_asked_for_them(self):
+        self.assertIsNone(self.table.counted)
+        self.assertIsNone(sets.refusal(self.layout, self.table))
+
+    def test_a_missing_file_is_named_before_any_count(self):
+        self.stonecore(counted={})
+        (self.root / "data/sql/test-dungeon.sql").unlink()
+        self.refused_uncounted("no --sql-out file for test-dungeon under")
 
 
 class BrcTableTest(unittest.TestCase):
@@ -5789,14 +6433,39 @@ class TjsTableTest(unittest.TestCase):
                 self.assertEqual([s.name for s in t.specs], ["A", "B", "S5"])
                 self.assertIsNotNone(t.xp_lines)
                 self.assertIsNone(t.variants)
-                self.assertEqual((t.layers, t.world_rows), ((), ()))
+                self.assertEqual(t.layers, ())
         self.assertEqual(brc.LOAD_COUNTS, {"entries": 33, "guids": 211, "spells": 103})
         self.assertEqual(tott.LOAD_COUNTS, {"entries": 53, "guids": 177, "spells": 129})
 
-    def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows(self):
+    def test_brc_and_tott_ask_the_dojo_world_for_a_row_that_only_today_s_files_have(self):
+        """The mark that lets each caster of a spell put its own on a target, on the one of its spells that its dungeon
+        needs it for: Obsidius's Crepuscular Veil, Ozumat's Blight. The rows before 2026-12-31 have the same ids."""
+        for t, spell in ((sets.BRC, 76189), (sets.TOTT, 83561)):
+            self.assertEqual(t.world_rows, (("spell_custom_attr", (("spell_id", spell), ("attributes", 0x00400000))),))
+
+    def test_each_table_counts_the_hits_of_its_stimuli_on_the_same_files(self):
+        """Held there to what the judge or the observer counts (test_stim_hits)."""
+        stimuli = dict(brc=brc_stim, tott=tott_stim, tjs=tjs_stim, sc=stonecore_stim)
+        self.assertEqual(set(stimuli), set(sets.TABLES))
+        for key, module in stimuli.items():
+            with self.subTest(key):
+                table, dungeon = sets.TABLES[key], module.DUNGEON
+                self.assertTrue(table.hits)
+                self.assertEqual((table.hits, table.slugs, table.stim_kind),
+                                 (dungeon.hits, dungeon.slugs, f"dojo-{dungeon.key}-stim"))
+                self.assertLessEqual(set(dungeon.spell_slugs), set(table.layers))
+
+    def test_a_table_can_t_leave_its_hits_out(self):
+        with self.assertRaisesRegex(TypeError, "hits"):
+            sets.Sets(**{f.name: getattr(sets.BRC, f.name) for f in dataclasses.fields(sets.Sets) if f.name != "hits"})
+
+    def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows_and_one_that_only_its_new_file_has(self):
+        """The mark that lets each sun put its own Sunfire Rays on a target: the older rows have the same ids."""
         self.assertEqual(tjs.INSTANCE_SCRIPT, "instance_temple_of_the_jade_serpent")
-        self.assertEqual(sets.TJS.world_rows, (("map_dbc", (("ID", 960),)),
-                                               ("instance_template", (("map", 960), ("script", tjs.INSTANCE_SCRIPT)))))
+        self.assertEqual(sets.TJS.world_rows,
+                         (("map_dbc", (("ID", 960),)),
+                          ("instance_template", (("map", 960), ("script", tjs.INSTANCE_SCRIPT))),
+                          ("spell_custom_attr", (("spell_id", 107223), ("attributes", 0x00400000)))))
 
     def test_a_table_s_sets_match_its_xp(self):
         """Three sets (A, B, S5) with xp_lines, or two (A, B) without: nothing else is a table."""
@@ -5845,6 +6514,79 @@ class TjsTableTest(unittest.TestCase):
             with self.subTest(sizes=(len(wrong.entries), len(wrong.guids), len(wrong.spells))):
                 got = {g.name: g.verdict for g in sets.TJS.judge([], [], {}, (boot,), wrong)}
                 self.assertEqual(got["G1"], "no data")
+
+
+class StonecoreTableTest(unittest.TestCase):
+    """The Stonecore's sets (stonecore-plan.md Q8; PM, 2026-12-23 and 12-31): A at 84/245 on seeds 1 to 10, B at 82/232
+    on 11 to 15 and S5 at 83/245 on 16, whose run goes to the judge whole; dungeon-clear calls the dungeon `stonecore`,
+    the dojo `sc`."""
+
+    def test_the_stonecore_s_table_is_registered_with_its_three_sets(self):
+        t = sets.TABLES["sc"]
+        self.assertIs(t, sets.STONECORE)
+        self.assertEqual([(s.name, s.level, s.ilvl, s.seed, s.total, s.listed) for s in t.specs],
+                         [("A", 84, 245, 1, 10, ()), ("B", 82, 232, 11, 5, ()), ("S5", 83, 245, 16, 1, ())])
+        self.assertEqual((t.key, t.token, t.overlay, t.tags, t.slugs, t.layers, t.stim_kind),
+                         (stonecore_stim.DUNGEON.key, "stonecore", "dungeon-gate", ("dojo_sc_open", "dojo_sc_mech"),
+                          stonecore_stim.SLUGS, (), f"dojo-{stonecore_stim.DUNGEON.key}-stim"))
+        self.assertEqual((t.xp_lines, t.s5_runs, t.variants, t.party), (None, True, None, None))
+        self.assertIs(t.cleared, stonecore.cleared)
+        self.assertIs(t.stim_gates, stonecore.stimulus_gates)
+
+    def test_it_asks_the_dojo_world_for_the_rows_no_id_tells_from_older_ones(self):
+        """Review of #735, M2. The rows of 2026-12-24 have the same ids, but not the mark on eight spells of which each
+        caster puts its own on a target. One of the eight stands for its file, and the map's two rows for the other. The
+        first rows of 12-31 have the marks but not the three object displays: Corborus's door stands for those."""
+        self.assertEqual(sets.TABLES["sc"].world_rows,
+                         (("map_dbc", (("ID", 725),)),
+                          ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
+                          ("spell_custom_attr", (("spell_id", 78859), ("attributes", 0x00400000))),
+                          ("gameobjectdisplayinfo_dbc", (("ID", 10265),))))
+
+    def test_its_items_are_the_loot_its_judge_reads(self):
+        loot = [i for found in stonecore.LOOT.values() for i in found]
+        self.assertEqual((sorted(sets.TABLES["sc"].item_ids), len(set(loot))), (sorted(loot), 19))
+
+    def test_its_counts_are_those_of_the_rows_staged_on_2026_12_31_and_bound_to_both_files(self):
+        """Counted by ids.load_ids over the two files: the map's own share is one entry and one guid, its teleporter's.
+        Rows staged anew change these numbers and the hashes in one commit."""
+        self.assertIs(sets.TABLES["sc"].counted, stonecore.LOAD_FILES)
+        self.assertEqual(stonecore.LOAD_COUNTS, {"entries": 31, "guids": 292, "spells": 107})
+        self.assertEqual(set(stonecore.LOAD_FILES), {f"{slug}.sql" for slug in stonecore_stim.SLUGS})
+        for name, found in stonecore.LOAD_FILES.items():
+            self.assertRegex(found, "^[0-9a-f]{64}$", name)
+
+    def judged(self, *runs, items=frozenset(), counts=None):
+        boot = gates.Boot(lines=(READY,), errors=())
+        found = gates.LoadIds(entries=frozenset({1}), guids=frozenset({2, 3}), spells=frozenset({4}),
+                              scripts=frozenset({"instance_stonecore"}))
+        with patch.object(stonecore, "LOAD_COUNTS", counts or {}):
+            return {g.name: g for g in sets.TABLES["sc"].judge(*runs, {}, (boot,), found, items)}
+
+    def test_its_judge_is_the_stonecore_s_at_the_pinned_counts(self):
+        counted = self.judged([], [], [], counts=dict(entries=1, guids=2, spells=1))
+        self.assertEqual((tuple(counted), counted["G1"].verdict), (stonecore.ORDER, "pass"))
+        for counts in ({}, dict(entries=1, guids=2, spells=2)):
+            self.assertEqual(self.judged([], [], [], counts=counts)["G1"].verdict, "no data")
+
+    def test_its_judge_gets_each_set_and_the_items_in_their_places(self):
+        t = test_stonecore_judge
+        loot = frozenset(i for found in stonecore.LOOT.values() for i in found)
+        got = self.judged(t.set_a(), t.set_b(), t.clear_83(), items=loot)
+        self.assertEqual({name: got[name].verdict for name in ("G2", "G3", "G10", "C8")},
+                         dict.fromkeys(("G2", "G3", "G10", "C8"), "pass"))
+        self.assertEqual(self.judged(t.set_a(), t.set_b(), t.clear_83())["C8"].verdict, "fail")
+
+    def test_a_table_takes_s5_s_runs_one_way_and_names_its_items(self):
+        t = sets.TABLES["sc"]
+        with self.assertRaisesRegex(ValueError, "never both"):
+            dataclasses.replace(t, xp_lines=brc.xp_lines)
+        with self.assertRaisesRegex(ValueError, "items"):
+            dataclasses.replace(t, item_ids=())
+        with self.assertRaisesRegex(ValueError, "items"):
+            dataclasses.replace(sets.TJS, item_ids=(55792,))
+        with self.assertRaisesRegex(ValueError, "A, B and S5"):
+            dataclasses.replace(t, specs=t.specs[:2])
 
 
 class FakeClient:
@@ -5924,20 +6666,37 @@ class SqlTest(unittest.TestCase):
         self.assertEqual(sets.pool_counts(self.layout), {c: 0 for c in sets.CLASSES})
         self.assertEqual(len(fake.asked), 1)
 
+    def test_the_items_without_a_row_in_the_dojo_world_are_named(self):
+        fake = self.client({"FROM `item_template`": [["55792"], ["55801"]]})
+        self.assertEqual(sets.missing_items(self.layout, (55801, 55793, 55792, 55799)), [55793, 55799])
+        self.assertEqual(fake.asked, [("SELECT `entry` FROM `item_template` WHERE `entry` IN "
+                                       "(55792, 55793, 55799, 55801)", "dojo_world")])
+
+    def test_an_item_id_that_is_no_number_is_refused_before_any_query(self):
+        fake = self.client({})
+        for wrong in ("55792", True, 0, -1, None):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                sets.missing_items(self.layout, (55792, wrong))
+        self.assertEqual(fake.asked, [])
+
+
 class WorldRowsTest(unittest.TestCase):
     """#723 r1 M1: rows of the dojo world that name no G1 number, each asked for exactly once (SELECT only)."""
 
     layout = SqlTest.layout
 
     def test_each_check_selects_exactly_one_row_of_the_dojo_world(self):
-        fake = FakeClient({"FROM `map_dbc`": [(1,)], "FROM `instance_template`": [(0,)]})
+        fake = FakeClient({"FROM `map_dbc`": [(1,)], "FROM `instance_template`": [(0,)],
+                           "FROM `spell_custom_attr`": [(1,)]})
         with patch.object(sets.mysql, "Client", return_value=fake):
             self.assertEqual(sets.missing_world_rows(self.layout, sets.TJS.world_rows),
                              ["instance_template map=960 script=instance_temple_of_the_jade_serpent"])
         self.assertEqual(fake.asked, [
             ("SELECT COUNT(*) FROM `map_dbc` WHERE `ID` = 960", "dojo_world"),
             ("SELECT COUNT(*) FROM `instance_template` WHERE `map` = 960 AND "
-             "`script` = 'instance_temple_of_the_jade_serpent'", "dojo_world")])
+             "`script` = 'instance_temple_of_the_jade_serpent'", "dojo_world"),
+            ("SELECT COUNT(*) FROM `spell_custom_attr` WHERE `spell_id` = 107223 AND `attributes` = 4194304",
+             "dojo_world")])
 
     def test_a_value_that_is_not_a_plain_name_or_number_is_refused(self):
         for value in ("x'; DROP", "a b", 1.5, True):
@@ -5964,6 +6723,22 @@ class CliTest(unittest.TestCase):
                                         reason=None)
             self.assertEqual(cli.run(self.parse("--dungeon", "brc", "--judge", "D")), 1)
             rejudge.assert_called_once_with("layout", sets.BRC, Path("D"))
+
+    def test_sets_prints_the_run_s_errors_and_a_run_s_end_that_nobody_knows(self):
+        done = dict(ok=False, out="o", gates=[], left={}, paused=None)
+        said = {f"     {key}: OSError: disk gone": {key: "OSError: disk gone"}
+                for key in ("error", "shutdown_error", "settle_error", "judge_error")}
+        said["     its world was not seen down"] = dict(stopped=False)
+        said["     how the run ended is not known (no report.json); only --resume can say it"] = dict(
+            taken_over=dict(unread="no report.json"))
+        for line, fields in said.items():
+            for how in ("--judge", "--resume"):
+                with self.subTest(line=line, how=how), patch.object(cli, "load", return_value="layout"), \
+                        patch.object(sets, "rejudge", return_value=dict(done, **fields)), \
+                        patch.object(sets, "run", return_value=dict(done, **fields)), \
+                        patch("builtins.print") as printed:
+                    self.assertEqual(cli.run(self.parse("--dungeon", "brc", how, "D")), 1)
+                    self.assertEqual([call.args[0] for call in printed.call_args_list][1:], [line])
 
     def test_sets_takes_each_set_s_seed_count(self):
         partial = dict(ok=False, out="o", gates=[dict(name="G1", verdict="partial", detail="d")], left={},

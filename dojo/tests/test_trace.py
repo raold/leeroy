@@ -258,7 +258,8 @@ class WorldStartRefusesTest(unittest.TestCase):
             'Leeroy.Enable = "0"\nLeeroy.HumanGuid = "0"\nLeeroy.GuildId = "0"\n', encoding="utf-8")
         (root / "modules" / "mod_dojo.conf").write_text("", encoding="utf-8")
         return SimpleNamespace(configs=root, rules_overlay=overlay, logs=self.root / "logs", data=self.root / "data",
-                               runtime=self.root, ports=dict(ra=1), roots=dict(core=str(self.root / "core")),
+                               runtime=self.root, run_dir=self.root / "run", ports=dict(ra=1),
+                               roots=dict(core=str(self.root / "core")),
                                server=SimpleNamespace(root_cnf="x"))
 
     def refused(self, call):

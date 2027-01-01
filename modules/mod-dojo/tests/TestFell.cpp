@@ -29,6 +29,14 @@ Spot Down(float yards)
 {
     return { Ledge.x, Ledge.y, Ledge.z - yards };
 }
+
+// On a floor `yards` below the leader, who stands on the ledge.
+Sample Low(uint64_t ms, float yards, char const* move = "melee")
+{
+    Sample sample = On(ms, Down(yards), move);
+    sample.leader = Ledge;
+    return sample;
+}
 }  // namespace
 
 DOJO_TEST(FellIsTwoReadingsOffTheFloorAndThirtyYardsBelowIt)
@@ -194,6 +202,131 @@ DOJO_TEST(UnderLineNamesTheGroundTheMapDataShows)
                              "from_y=934.50 from_z=191.00 off_ms=3000 dead=0 move=follow move_off=flee ground_z=";
     CHECK_EQ(FormatUnder(3, 645, 12, fall, -488.9f), line + "-488.90");
     CHECK_EQ(FormatUnder(3, 645, 12, fall, std::nullopt), line + "na");
+}
+
+DOJO_TEST(LowerIsTwoReadingsInARowMoreThanThreeYardsBelowTheLeader)
+{
+    LowerWatch watch;
+    CHECK(!watch.See(Low(0, 3.0f, "follow")));
+    CHECK(!watch.See(Low(1000, 3.0f, "follow")));  // 3 yd is not more than 3
+    CHECK(!watch.See(Low(2000, 7.0f, "flee")));
+    std::optional<Lower> const low = watch.See(Low(3000, 7.0f));
+    CHECK(low.has_value());
+    CHECK_EQ(low->fall.at.z, Ledge.z - 7.0f);
+    CHECK_EQ(low->fall.from.z, Ledge.z - 3.0f);
+    CHECK_EQ(low->fall.offMs, 2000u);
+    CHECK_EQ(low->fall.move, std::string("follow"));
+    CHECK_EQ(low->fall.moveOff, std::string("flee"));
+    CHECK_EQ(low->leader.z, Ledge.z);
+}
+
+DOJO_TEST(LowerIsAskedOncePerStay)
+{
+    LowerWatch watch;
+    watch.See(Low(0, 0.0f));
+    watch.See(Low(1000, 7.0f));
+    CHECK(watch.See(Low(2000, 7.0f)).has_value());
+    CHECK(!watch.See(Low(3000, 7.0f)));
+    CHECK(!watch.See(Low(60000, 9.5f)));
+    watch.See(Low(61000, 1.0f));  // up again: the stay is over
+    CHECK(!watch.See(Low(62000, 7.0f)));
+    CHECK(watch.See(Low(63000, 7.0f)).has_value());
+}
+
+DOJO_TEST(LowerCountsNoReadingThatCannotTell)
+{
+    Sample const good = Low(2000, 7.0f);
+    Sample air = good, dead = good, lost = good, away = good;
+    air.onFloor = false;
+    dead.alive = false;
+    lost.leader = std::nullopt;
+    away.leader->x += 40.1f;
+    for (Sample const& blind : { air, dead, lost, away })
+    {
+        LowerWatch watch;
+        watch.See(Low(0, 0.0f));
+        watch.See(Low(1000, 7.0f));
+        CHECK(!watch.See(blind));
+        CHECK(!watch.See(Low(3000, 7.0f)));  // the row starts again
+        CHECK(watch.See(Low(4000, 7.0f)).has_value());
+        CHECK(!watch.See(blind));
+        watch.See(Low(5000, 7.0f));
+        CHECK(!watch.See(Low(6000, 7.0f)));  // but the stay goes on
+    }
+    Sample edge = good;
+    edge.leader->x += 40.0f;
+    LowerWatch watch;
+    watch.See(edge);
+    CHECK(watch.See(edge).has_value());
+}
+
+DOJO_TEST(LowerNamesTheFirstMoveAfterTheUpperFloorEvenInTheAir)
+{
+    LowerWatch watch;
+    watch.See(Low(0, 0.0f, "follow"));
+    Sample air = Low(1000, 4.0f, "flee");
+    air.onFloor = false;
+    watch.See(air);
+    watch.See(Low(2000, 7.0f, "melee"));
+    std::optional<Lower> const low = watch.See(Low(3000, 7.0f, "heal"));
+    CHECK(low.has_value());
+    CHECK_EQ(low->fall.from.z, Ledge.z);
+    CHECK_EQ(low->fall.offMs, 3000u);
+    CHECK_EQ(low->fall.move, std::string("follow"));
+    CHECK_EQ(low->fall.moveOff, std::string("flee"));
+}
+
+DOJO_TEST(LowerIsANewStayForWhoeverStepsOffTheRamp)
+{
+    // Up a ramp behind the leader: asked once, there is a way. Then off its edge.
+    LowerWatch watch;
+    watch.See(Low(0, 0.0f));
+    watch.See(Low(1000, 12.0f));
+    CHECK(watch.See(Low(2000, 12.0f)).has_value());
+    CHECK(!watch.See(Low(3000, 5.0f, "follow")));
+    CHECK(!watch.See(Low(4000, 8.0f, "follow")));  // 3 yd back down the ramp
+    CHECK(!watch.See(Low(5000, 8.1f, "flee")));    // more than that below the highest place: a new stay
+    std::optional<Lower> const low = watch.See(Low(6000, 9.0f));
+    CHECK(low.has_value());
+    CHECK_EQ(low->fall.from.z, Ledge.z - 8.0f);
+    CHECK_EQ(low->fall.move, std::string("follow"));
+    CHECK_EQ(low->fall.moveOff, std::string("flee"));
+}
+
+DOJO_TEST(LowerIsNotAskedOnTheWayDownASteepRamp)
+{
+    LowerWatch watch;
+    watch.See(Low(0, 0.0f));
+    for (uint64_t s = 1; s <= 6; ++s)
+        CHECK(!watch.See(Low(s * 1000, 4.0f * static_cast<float>(s))));
+    CHECK(watch.See(Low(7000, 24.0f)).has_value());  // it stays down there
+}
+
+DOJO_TEST(LowerShowsALeaderWhoWentUpAlone)
+{
+    LowerWatch watch;
+    watch.See(Low(0, 0.0f));
+    Sample left = Low(1000, 0.0f);
+    left.leader->z += 9.0f;
+    CHECK(!watch.See(left));
+    std::optional<Lower> const low = watch.See(left);
+    CHECK(low.has_value());
+    CHECK_EQ(low->fall.from.z, low->fall.at.z);
+}
+
+DOJO_TEST(LowerLineNamesTheLeadersPlaceAndThePath)
+{
+    Lower lower;
+    lower.fall.at = Down(14.0f);
+    lower.fall.from = Ledge;
+    lower.fall.offMs = 2000;
+    lower.fall.move = "follow";
+    lower.fall.moveOff = "flee";
+    lower.leader = { 170.0f, 930.5f, 191.2f };
+    CHECK_EQ(FormatLower(3, 645, 12, lower, 4),
+             std::string("dojo_lower instance=3 map=645 player=12 x=167.40 y=934.50 z=177.00 from_x=167.40 "
+                         "from_y=934.50 from_z=191.00 off_ms=2000 dead=0 move=follow move_off=flee leader_x=170.00 "
+                         "leader_y=930.50 leader_z=191.20 path=4"));
 }
 
 DOJO_TEST(CoverageCountsTheReadingsAndTheLongestGapBetweenTwo)
