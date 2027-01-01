@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import dc_way
+from instance_lines import told
 from leeroy_dojo.realm import gates, tjs
 
 TJS_SOURCES = (Path(__file__).resolve().parents[2] / "modules" / "mod-leeroy" / "src" / "Dungeons"
@@ -71,13 +72,17 @@ def clean():
             "restart-prep": [], "restart": [restart()], "figments": [bounds(), figments()], "entrance": [entrance()]}
 
 
+def stim_gates(stimuli, ended=None):
+    return tjs.stimulus_gates(told("tjs", stimuli), ended)
+
+
 def verdicts(stimuli):
-    return {g.name: g.verdict for g in tjs.stimulus_gates(stimuli)}
+    return {g.name: g.verdict for g in stim_gates(stimuli)}
 
 
 class StimulusGatesTest(unittest.TestCase):
     def test_clean_lines_pass_every_stimulus_gate_in_order(self):
-        self.assertEqual([(g.name, g.verdict) for g in tjs.stimulus_gates(clean())],
+        self.assertEqual([(g.name, g.verdict) for g in stim_gates(clean())],
                          [(name, "pass") for name in tjs.STIM_GATES])
         self.assertEqual(tjs.STIM_GATES, ("G7-S7", "G7-S5", "G8", "G9", "G11", "C1-S2", "C2-S2", "C4-S5", "C8-S5",
                                           "C1-S4"))
@@ -123,7 +128,7 @@ class S7Test(unittest.TestCase):
     def test_intensity_a_second_after_the_first_blow_is_printed_never_judged(self):
         for on, word in ((1, "on"), (0, "off"), ("na", "not read")):
             with self.subTest(on=on):
-                gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [s7("a", intensity_on=on), s7("b")]})
+                gate, = (g for g in stim_gates(clean() | {"s7": [s7("a", intensity_on=on), s7("b")]})
                          if g.name == "G7-S7")
                 self.assertEqual(gate.verdict, "pass")
                 self.assertIn(f"Intensity {word} 1 s after the first blow", gate.detail)
@@ -139,7 +144,7 @@ class S7Test(unittest.TestCase):
         """PM 2026-12-24, gate rule B: the runtime writes this line only for blows that landed in his fight."""
         stalled = s7("a", stack10_ms=10900, ultimate_ms=4294967295, ultimate_casts=0, ultimate_aura=0, intensity_on=0,
                      blows_landed=9, since_blow_ms=9800)
-        gate, = (g for g in tjs.stimulus_gates(clean() | {"s7": [stalled, s7("b")]}) if g.name == "G7-S7")
+        gate, = (g for g in stim_gates(clean() | {"s7": [stalled, s7("b")]}) if g.name == "G7-S7")
         self.assertEqual(gate.verdict, "fail")
         self.assertIn("Intensity off 1 s after the first blow, 9 blows landed in 9800 ms", gate.detail)
 
@@ -147,7 +152,7 @@ class S7Test(unittest.TestCase):
         """PM 2026-12-24: a repeated no data can't hide what is wrong."""
         ended = {"figments": "sha_door_open", "s7-a": "no_blow_landed", "quickkill-liu": "aura_not_landed"}
         lines = clean() | {"figments": [], "s7": [s7("b")]}
-        gates = {gate.name: gate for gate in tjs.stimulus_gates(lines, ended)}
+        gates = {gate.name: gate for gate in stim_gates(lines, ended)}
         for name, words in (("C4-S5", "figments ended sha_door_open"), ("C8-S5", "figments ended sha_door_open"),
                             ("G7-S7", "s7-a ended no_blow_landed")):
             self.assertEqual(gates[name].verdict, "no data", name)
@@ -262,7 +267,7 @@ class G9Test(unittest.TestCase):
         for kills in ([quickkill(b) for b in tjs.BOSSES], [quickkill("mari")],
                       [quickkill(b, auras_left=106653, casters=0) if b == "mari" else quickkill(b)
                        for b in tjs.BOSSES]):
-            gate, = (g for g in tjs.stimulus_gates(clean() | {"quickkill": kills}) if g.name == "G9")
+            gate, = (g for g in stim_gates(clean() | {"quickkill": kills}) if g.name == "G9")
             self.assertIn("lorewalker: no aura of his own to check", gate.detail)
 
     def test_a_done_buff_and_a_non_tjs_caster_pass(self):
@@ -363,7 +368,7 @@ class RestartAndS5Test(unittest.TestCase):
                     self.assertEqual((got["C4-S5"], got["C8-S5"]), ("pass", "pass"))
 
     def test_g7_s5_names_why_the_bounds_ended(self):
-        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [bounds(reason="reset"), figments()]})
+        gate, = (g for g in stim_gates(clean() | {"figments": [bounds(reason="reset"), figments()]})
                  if g.name == "G7-S5")
         self.assertIn("reason reset", gate.detail)
 
@@ -373,7 +378,7 @@ class RestartAndS5Test(unittest.TestCase):
         self.assertEqual(got["G7-S5"], "fail")
         got = verdicts(clean() | {"figments": [bounds()]})
         self.assertEqual((got["G7-S5"], got["C4-S5"], got["C8-S5"]), ("pass", "no data", "no data"))
-        gate, = (g for g in tjs.stimulus_gates(clean() | {"figments": [figments()]}, {"figments": "party_lost"})
+        gate, = (g for g in stim_gates(clean() | {"figments": [figments()]}, {"figments": "party_lost"})
                  if g.name == "G7-S5")
         self.assertEqual(gate.verdict, "no data")
         self.assertIn("figments ended party_lost", gate.detail)
@@ -603,7 +608,7 @@ COUNTS = {"entries": 100, "guids": 300, "spells": 200}
 
 def judged(a=None, b=None, stimuli=None, boot=BOOT, ids=IDS, counts=COUNTS):
     return {g.name: g for g in tjs.judge(set_a() if a is None else a, set_b() if b is None else b,
-                                         clean() if stimuli is None else stimuli, boot, ids, counts)}
+                                         told("tjs", clean() if stimuli is None else stimuli), boot, ids, counts)}
 
 
 def verdict_of(name, **kw):
@@ -616,7 +621,7 @@ def every_index(over, indices):
 
 class SetsEveryGateTest(unittest.TestCase):
     def test_good_runs_pass_every_bar_in_order(self):
-        got = tjs.judge(set_a(), set_b(), clean(), BOOT, IDS, COUNTS)
+        got = tjs.judge(set_a(), set_b(), told("tjs", clean()), BOOT, IDS, COUNTS)
         self.assertEqual(list(tjs.ORDER), [f"G{i}" for i in range(1, 13)] + [f"C{i}" for i in range(1, 9)])
         self.assertEqual([g.name for g in got], list(tjs.ORDER))
         want = {name: "report" if name == "C7" else "pass" for name in tjs.ORDER}
@@ -628,7 +633,7 @@ class SetsEveryGateTest(unittest.TestCase):
 
     def test_the_stimulus_gates_are_the_same_gates_inside_the_judge(self):
         """The judge reads stimulus_gates' verdicts; G8, G9 and G11 are those gates as they stand."""
-        stim = {g.name: g for g in tjs.stimulus_gates(clean() | {"entrance": [entrance(refused79=0)]})}
+        stim = {g.name: g for g in stim_gates(clean() | {"entrance": [entrance(refused79=0)]})}
         got = judged(stimuli=clean() | {"entrance": [entrance(refused79=0)]})
         for name in ("G8", "G9", "G11"):
             self.assertEqual((got[name].verdict, got[name].detail), (stim[name].verdict, stim[name].detail))

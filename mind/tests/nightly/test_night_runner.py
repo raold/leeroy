@@ -7,6 +7,7 @@ import logging
 import random
 import re
 import sqlite3
+import threading
 import time
 from datetime import time as wall_time
 from dataclasses import replace
@@ -33,7 +34,7 @@ from leeroy_mind.personas.io import save_persona
 from leeroy_mind.protocol import Member
 from leeroy_mind.testing.fake_llm import FakeLLM
 from leeroy_mind.wow import CLASSES, RACES
-from nightly.conftest import UTC, FakeAdmin
+from nightly.conftest import UTC, FakeAdmin, HeldCopy
 
 TASK5_COUNTERS = ("reflect", "reflect_small", "encounters", "notes", "wowlife", "stories", "recap",
                   "chronicle", "eval")
@@ -331,6 +332,85 @@ def test_the_snapshot_is_labelled_night_and_holds_the_database(h):
     finally:
         conn.close()
     assert ctx.done("snapshot", "db")
+
+
+def test_the_loop_goes_on_during_the_snapshot(h, monkeypatch):
+    ctx, copy = h.ctx(), HeldCopy(monkeypatch)
+
+    async def go():
+        stage = asyncio.create_task(stage_snapshot(ctx))
+        await copy.begun()
+        assert not stage.done() and not ctx.done("snapshot", "db")      # the copy is held, the loop is here
+        copy.go.set()
+        await stage
+        assert ctx.done("snapshot", "db")
+    run(go())
+    assert len(h.snapshots()) == 1
+
+
+def test_a_stopped_snapshot_is_over_before_the_run_and_is_made_again(h, monkeypatch, caplog):
+    ctx, copy = h.ctx(), HeldCopy(monkeypatch)
+
+    async def go():
+        stage = asyncio.create_task(stage_snapshot(ctx))
+        await copy.begun()
+        loop = asyncio.get_running_loop()
+        stage.cancel()
+        loop.call_later(0.05, stage.cancel)                             # told twice: it still waits
+        loop.call_later(0.15, copy.go.set)
+        with pytest.raises(asyncio.CancelledError):
+            await stage
+        assert copy.order == ["copy over"]
+    run(go())
+    assert h.snapshots() == [] and not ctx.done("snapshot", "db")
+    assert "snapshot_failed" not in caplog.text
+    monkeypatch.undo()
+    run(stage_snapshot(ctx))
+    assert len(h.snapshots()) == 1 and ctx.done("snapshot", "db")
+
+
+def test_a_failed_snapshot_ends_the_stage_and_its_unit_stays_open(h, monkeypatch):
+    ctx, copy = h.ctx(), HeldCopy(monkeypatch, error=OSError(28, "No space left on device"))
+    copy.go.set()
+    with pytest.raises(OSError):
+        run(stage_snapshot(ctx))
+    assert h.snapshots() == [] and not ctx.done("snapshot", "db")
+
+
+def test_a_snapshot_that_fails_while_it_is_stopped_is_logged(h, monkeypatch, caplog):
+    """Whoever stopped it is told only that it stopped, so the log is the one place left for the failure."""
+    ctx, copy = h.ctx(), HeldCopy(monkeypatch, error=OSError(28, "No space left on device"))
+
+    async def go():
+        stage = asyncio.create_task(stage_snapshot(ctx))
+        await copy.begun()
+        stage.cancel()
+        asyncio.get_running_loop().call_later(0.05, copy.go.set)
+        with pytest.raises(asyncio.CancelledError):
+            await stage
+    run(go())
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("snapshot_failed")]
+    assert line.levelno == logging.WARNING
+    assert line.getMessage() == "snapshot_failed_while_stopped: label=night code=OSError"
+
+
+def test_a_snapshot_is_over_before_its_caller_goes_on_when_the_loop_closes_down(h, monkeypatch):
+    """asyncio.run cancels every task at its end, and would take the copy's own for finished while its thread copies."""
+    ctx, copy, seen = h.ctx(), HeldCopy(monkeypatch), []
+
+    async def stage():
+        try:
+            await stage_snapshot(ctx)
+        finally:
+            seen.append(list(copy.order))
+
+    async def go():
+        task = asyncio.create_task(stage())
+        await copy.begun()
+        threading.Timer(0.2, copy.go.set).start()
+        return task                                                     # held, and not waited for
+    asyncio.run(go())
+    assert seen == [["copy over"]] and h.snapshots() == []
 
 
 def test_rng_deterministic(h):

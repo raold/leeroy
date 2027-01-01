@@ -78,7 +78,8 @@ is Neptulon's gossip).
         lines stop means that the run closed.
     dojo_tott_end instance=<count> pull=<count> boss=<boss> result=<result> ms=<count> boss_pct=<rate|na>
                   alive=<count|na>
-        one per boss pull, for reading a lost one: the judge reads it as a trace of the boss, no more
+        one per boss pull, for reading a lost one: the sets' bars read it as a trace of the boss, no more, and a
+        stimulus's gate asks for one of each pull it makes (INSTANCE)
     dojo_tott_trash instance=<count> event=join|died|left entry=<count> spawn=<count> ms=<count>
         a spawned mob's fight with the party, bosses included: a trace, of the sentries, Ghur'sha and Erunak, no more
     dojo_tott_surge pull=<count1> lacking=<count1> player=<count> spirit=<flag> died_ms=<count|na>
@@ -151,6 +152,7 @@ engage. Verdicts carry ids and counts only."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 
@@ -215,6 +217,7 @@ MECH_FIELDS = (
     ("charm_after_ms_max", "count"), ("before_ulthok_samples", "count"), ("corruptions_before_max", "count"),
     ("stall_samples", "count"))
 MECH = dict(MECH_FIELDS)
+COUNTERS = ("geyser_hits", "fissure_streak_s_max", "absorb_heal_pct", "stall_samples")  # behind bars that pass on a 0
 # What the mech line counts from a boss's pull on. It stays 0 in a run that ended before him.
 COUNTED = {"ulthok": ("fissure_casts", "fissure_streak_s_max"),
            "ghursha": ("erunak_release_pct", "erunak_friendly", "absorb_casts", "absorb_heal_pct", "enslave_ms_max",
@@ -603,7 +606,7 @@ def _reached(runs: list[_Parsed], *bosses: str):
 
 def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread: int, need: int = 8):
     """`need` of the runs killed the boss clean of a cast that did begin (PM 2026-12-24, rule A). A clean kill with none
-    begun, or whose casts cannot be read, is unknown: no success, and no miss."""
+    begun is unknown: no success, and no miss. One whose casts cannot be read is unread, as a run is (PM 2026-12-31)."""
     casts_of = [_m(p, casts) for p in _killed(runs, boss) if clean(p)]
     good, blank, blind = sum(1 for n in casts_of if n), casts_of.count(0), casts_of.count(None)
     detail = f"{label} {good}/{len(runs)} (needs {need})"
@@ -615,7 +618,7 @@ def _begun(runs: list[_Parsed], boss: str, casts: str, clean, label: str, unread
         detail += f", {unread} unread"
     if good + blank + blind + unread < need:
         return False, detail
-    return (True if good >= need and not unread else None), detail
+    return (True if good >= need and not blind and not unread else None), detail
 
 
 def _enslaves_timed(runs: list[_Parsed], unread: int):
@@ -860,7 +863,7 @@ def _ulthok(most: dict, both: list[_Parsed]):
     return parts
 
 
-def _door4(stimuli: dict):
+def _door4(s4: Gate):
     def parts(runs: list[_Parsed], unread: int):
         def ok(p):
             return (_m(p, "door4_opened") == 1 and _m(p, "door4_after_ms") <= 2000 and _m(p, "corruptions_65s") == 0
@@ -872,7 +875,7 @@ def _door4(stimuli: dict):
                   "no corruption seen before door 4 opened")  # so none could have been found after it
         return _every_read(runs, unread, ("sentry4_dead", "the fourth sentry never died"), ok,
                            "door 4 open on the fourth sentry, no corruption left or new", (closed, unseen)) + [
-            _sentries(stimuli)]
+            ({"pass": True, "fail": False}.get(s4.verdict), s4.detail)]
     return parts
 
 
@@ -1080,11 +1083,31 @@ def _elevator(stimuli: dict) -> Gate:
                 f"every member upstairs within 30 s of the leader in {good}/{len(rows)}")
 
 
+def shows(line: str) -> dict[str, float]:
+    """What a whole mech line shows to be above 0 (gate rule H)."""
+    if g.whole_line(line, "dojo_tott_mech"):
+        with contextlib.suppress(Malformed):
+            row, = _rows([line], "dojo_tott_mech", MECH)
+            return {name: row[name] for name in COUNTERS if row[name]}
+    return {}
+
+
+# S1 pulls Ozumat twice, S3 each boss once, S2 Ul'thok after the restart. The preps kill Naz'jar without a fight.
+INSTANCE = g.Instance(
+    tags=("dojo_tott_open", "dojo_tott_mech"), shows=shows, end="dojo_tott_end", fields=g.PULL_END, bosses=BOSSES,
+    engaged={"wipe": (("ozumat", "ozumat"),), "quickkill": tuple((boss,) for boss in BOSSES), "restart-prep": ((),),
+            "restart": (("ulthok",),), "sentries-prep": ((),), "sentries": ((),), "elevator": ((),)},
+    reads={"G8": ("wipe", "restart-prep", "restart"), "G9": ("quickkill",), "G11": ("elevator",),
+           "C3-S4": ("sentries-prep", "sentries")})
+
+
 def stimulus_gates(stimuli: dict[str, list[str]]) -> list[Gate]:
-    """G8, G9, G10, G11 and C3's S4 half (C3-S4) from the stimuli's lines alone: the stimulus runner's verdicts."""
+    """G8, G9, G10, G11 and C3's S4 half (C3-S4) from the stimuli's lines and their instances' alone: the stimulus
+    runner's verdicts."""
     ok, why = _sentries(stimuli)
     s4 = Gate("C3-S4", "no data" if ok is None else "pass" if ok else "fail", why)
-    return [_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _elevator(stimuli), s4]
+    return g.ended([_wipe_restart(stimuli), _quick_kill(stimuli), _xp(stimuli), _elevator(stimuli), s4], stimuli,
+                   INSTANCE)
 
 
 def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
@@ -1093,13 +1116,15 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
 
 
 def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], boot: Boot | tuple[Boot, ...] | None,
-          ids: LoadIds, counts: dict[str, int] | None = None) -> list[Gate]:
+          ids: LoadIds, counts: dict[str, int] | None = None, named=()) -> list[Gate]:
     """Every gate, in ORDER. Set A (level 82) judges everything but G3; set B (level 80) judges G3 only. `counts` are
-    the installed rows' sizes the dry run printed (G1)."""
+    the installed rows' sizes the dry run printed (G1). `named`: whole lines of the stimuli's instances, which only
+    show that a counter counts."""
     a = [_Parsed.of(r, i) for i, r in enumerate(set_82, 1)]
     a = g.leave_out_early(a, BOSSES[0], _Parsed.before_nazjar, lambda p, early: _Parsed.of(p.run, p.number, early))
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
-    most = g.seen(a + b, stimuli, lambda line: _mech([line]))
+    most = g.seen(a + b, stimuli, shows, named)
+    stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     gates = {
         "G1": g.load(boot, ids, counts, MAP, LABEL),
         "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
@@ -1110,11 +1135,11 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
         "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
         "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
                         lambda rs, unread: _mechanics(rs, unread, most), True),
-        "G8": _wipe_restart(stimuli), "G9": _quick_kill(stimuli), "G10": _xp(stimuli), "G11": _elevator(stimuli),
+        **{name: stim[name] for name in ("G8", "G9", "G10", "G11")},
         "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
         "C1": _set_gate("C1", a, ("mech",), _door1, True),
         "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
-        "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stimuli), True),
+        "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stim["C3-S4"]), True),
         "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
         "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
         "C6": _flat(a), "C7": _reach_seen(a),

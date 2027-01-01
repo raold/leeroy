@@ -498,6 +498,9 @@ class Run:
 
 
 def run(layout: Layout, manifest: dict, log=print) -> dict:
+    joins = world.running(layout)
+    if joins and (why := world.given_text(layout)):
+        raise world.WorldError(f"the control acceptance joins no world with settings of its own{why}")
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_dir = layout.data / "runs" / f"{stamp}-control-acceptance"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -506,7 +509,7 @@ def run(layout: Layout, manifest: dict, log=print) -> dict:
     root = mysql.Client(layout, layout.server.root_cnf)
     report["mysql"] = mysql.verify_identity(layout, root)
     report["live_before"] = acceptance.live_fingerprint(layout)
-    if not world.running(layout):
+    if not joins:
         world.start(layout, log=log)
     report["worker_pid"] = world.pid(layout)
     names = [a["name"] for a in manifest["actors"]]
@@ -627,7 +630,7 @@ def wait_stopped(layout: Layout, timeout: float = 180, log=print) -> None:
     p = world.pid(layout)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not mysql.pid_alive(p) and not mysql.port_listening(layout.ports["ra"]):
+        if not world.alive(p) and not mysql.port_listening(layout.ports["ra"]):
             world.clean_tmp(layout)
             log("worldserver stopped")
             return

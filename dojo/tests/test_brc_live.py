@@ -18,6 +18,7 @@ import test_brc_diag as diag
 from leeroy_dojo.realm import brc, brc_live, brc_rounds, cli, mysql, sets
 from leeroy_dojo.realm.layout import LayoutError
 from test_brc_diag import joined, made, party, pull_lines, state_line
+from test_realm import running_worlds
 
 BOTS = {"Aa": 1001, "Bb": 1002, "Dd": 1004, "Ee": 1005}  # Cc, 1003, is the character without a bot's AI
 LIKE_LIVE = {"worldserver.conf": "MaxPlayerLevel = 90\nMapUpdate.Threads = 4\n",
@@ -743,7 +744,16 @@ class SessionTest(Base):
             with patch.dict(os.environ, {name: "x"}):
                 self.refused(name)
         self.running = True
-        self.refused("stopped")
+        for refusal in running_worlds(self.layout):  # PM, 2026-12-31: the readings refuse such a world as the sets do
+            with self.subTest(refusal):
+                self.refused(refusal)
+
+    def test_a_world_that_lacks_what_blackrock_s_table_asks_for_refuses(self):
+        """The rows and the hits are the sets' own check, whichever table a reading plays."""
+        with patch.object(sets, "refuse_unloaded", side_effect=LayoutError("the mark of 76189")) as asked:
+            for name in brc_live.READINGS:
+                self.refused("the mark of 76189", name)
+        self.assertEqual({call.args[1].key for call in asked.call_args_list}, {"brc"})
 
     def test_a_reading_comes_after_a_finished_run_of_the_sets_of_its_own_build(self):
         """PM, 2026-12-31 (M3): A and B, every seed of theirs. S5 is no part of it."""
@@ -1478,6 +1488,14 @@ class SessionTest(Base):
                 self.held_up(out, str(self.conf), str(copy), "provision", resume=out, reason="x")
         self.conf.write_bytes(self.ORIGINAL)
         self.goes_on(out)
+
+    def test_the_config_stays_lent_while_a_world_runs_whatever_that_one_was_started_with(self):
+        out = self.killed()
+        self.running = True
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                self.clash(resume=out, reason="the runner was killed")
+            self.assertEqual(self.conf.read_bytes(), self.LENT)
 
     def test_every_other_runner_names_the_folder_that_holds_the_original(self):
         out = self.killed()

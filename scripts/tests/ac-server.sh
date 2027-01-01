@@ -161,4 +161,36 @@ run stop; expect 0
 has 'worldserver.exe not stopped: the process list cannot be read'
 [ ! -s "$ACTIONS" ] || fail "stop acted without a process list: $(cat "$ACTIONS")"; ok
 
+# --- stop: says which of the mind's models are still loaded ---------------------
+# With a mind venv, whose python is a stub: it logs its script and action, ac-soap.py is not set up
+# (exit 2), and ac-mind.py models prints what $MODELS holds and exits $MODELS_CODE.
+rows "$live_world"
+run stop; expect 0
+lacks 'models'
+export MODELS="$scratch/models" MODELS_CODE=0
+command -v cygpath >/dev/null 2>&1 || printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${@: -1}"\n' > "$scratch/stubs/cygpath"
+[ ! -e "$scratch/stubs/cygpath" ] || chmod +x "$scratch/stubs/cygpath"
+mkdir -p "$AC_ROOT/mind/.venv/Scripts"
+cat > "$AC_ROOT/mind/.venv/Scripts/python.exe" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+*ac-soap.py*) exit 2 ;;
+*ac-mind.py*) printf 'mind %s\n' "$2" >> "$ACTIONS"; [ "$2" != models ] || { cat "$MODELS"; exit "$MODELS_CODE"; } ;;
+esac
+EOF
+chmod +x "$AC_ROOT/mind/.venv/Scripts/python.exe"
+line='mind: still loaded in Ollama: chat:q4 (16.9 GB on the GPU)'
+rows "$live_world"; printf '%s\n' "$line" > "$MODELS"
+run stop; expect 0
+[ "$(tail -n 1 <<< "$output")" = "$line" ] || fail "the models are not the last line: $output"; ok
+[ "$(grep '^mind ' "$ACTIONS")" = $'mind stop\nmind models' ] || fail "stop asked the mind for: $(cat "$ACTIONS")"; ok
+row_gone 1003
+rows "$live_world"; : > "$MODELS"
+run stop; expect 0
+lacks 'still loaded'
+# A report that fails changes nothing about the stop.
+rows "$live_world"; MODELS_CODE=1
+run stop; expect 0
+row_gone 1003
+
 printf 'ok: %s server checks\n' "$checks"

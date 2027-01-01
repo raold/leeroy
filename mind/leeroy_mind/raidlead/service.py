@@ -17,18 +17,23 @@ from collections import deque
 from dataclasses import dataclass, field
 import json
 import logging
+import re
 from uuid import uuid4
 
-from leeroy_mind.guild.protocol import BotDo, GuildGroup, RaidControl, register as register_guild
+from leeroy_mind.bridge import NotConnected
+from leeroy_mind.guild.protocol import BotDo, GuildGroup, RaidControl, StringDo, register as register_guild
 from leeroy_mind.guild.raids import CATALOG
 from leeroy_mind.guild.roles import is_raid_lead, role_of
+from leeroy_mind.lead.service import BG_MAPS
 from leeroy_mind.llm.client import GpuPaused
 from leeroy_mind.llm.scheduler import Priority
 from leeroy_mind.logs import log as log_event
-from leeroy_mind.protocol import Boss, Chat, Death, Group, Hello, Resurrect
+from leeroy_mind.protocol import Boss, Chat, Death, Group, Hello, HumanSay, Login, Resurrect
+from leeroy_mind.storage.prune import DAY_S, KEEP_DAYS
+from leeroy_mind.talk import episodes
 from leeroy_mind.talk.raid import RaidPhase
 from leeroy_mind.talk.turns import Turn, TurnKind
-from leeroy_mind.wow import boss_name, faction_known
+from leeroy_mind.wow import OPEN_WORLD, boss_name, faction_known
 
 from . import briefs as B
 from . import callouts as C
@@ -59,6 +64,17 @@ SOURCES = ("console", "chat", "default")
 # Orders that clear a hold on the members that carried them out (native erases its own record).
 UNHOLDS = frozenset({"follow", "come_back", "stay", "stack", "attack", "kill_skull", "lift"})
 MAX_GUID = 0xFFFFFFFF
+NOT_INSTANCES = OPEN_WORLD | BG_MAPS | episodes.BG_MAPS  # where the dead run back, or a graveyard sends them
+SUMMON = "summon"  # playerbots' word: each bot that hears it gets up, wherever its body lies, at his side
+THE_WORD = re.compile(rf"\b{SUMMON}\b")  # as he has to type it: playerbots knows it in small letters only
+SUMMON_S = 3.0  # until those who heard it stand there
+# Who is still down or on another map by then is asked once more: a typed "release ..." is playerbots' own
+# command too, and a bot reads nothing for 2 to 5 s after its body went to a graveyard on another map.
+SUMMON_AGAIN_S = 4.0
+WHISPER_GAP_S = 0.25  # the core mutes him at ten lines within a second (ChatFlood.MessageCount)
+ECHO_S = 10.0  # the game reports a whisper said for him within this
+FIGHT_ASKS = 8  # members asked at most whether his group fights
+UNREACHED = ("native_off", "unsupported")  # blocked()'s codes when only native can't be asked now
 BRIEF_GAP_S = 20.0  # one boss's brief is not posted again sooner (guild/calls.CallGap's gap)
 MODES = {0: (10, False), 1: (25, False), 2: (10, True), 3: (25, True)}  # instance difficulty
 
@@ -101,6 +117,8 @@ class RaidLeadService:
         self._generation = 0
         self._wake = asyncio.Event()
         self._dead: set[int] = set()
+        self._alive: bool | None = None  # he, by what this connection has seen; None not known
+        self._whispered: deque[tuple[int, float]] = deque(maxlen=QUEUE)  # SUMMON said for him: (to, until)
         self._bosses: dict[int, tuple[int, str]] = {}  # map -> the last boss his group engaged there
         self._last: tuple[str, str, float] | None = None  # (order words, who words, when)
         self._countdown: asyncio.Task | None = None
@@ -295,6 +313,8 @@ class RaidLeadService:
         if isinstance(ev, Hello):
             self.supported = FEATURE in ev.features
             self.native = None
+            self._alive = None  # a death or a rez of his may have gone unseen, or a member's
+            self._dead.clear()
             self._probe_at = float("-inf")  # a new worldserver: ask its switch, and for his group
             self._lift_wait, self._lift_next = LIFT_RETRY_S, float("-inf")
             if self.held:
@@ -318,11 +338,27 @@ class RaidLeadService:
         elif isinstance(ev, Death):
             if ev.guid in self.members:
                 self._dead.add(ev.guid)
+            elif ev.guid == human:
+                self._alive = False
         elif isinstance(ev, Resurrect):
             self._dead.discard(ev.guid)
+            if ev.guid == human:
+                self._alive = True
+        elif isinstance(ev, Login):
+            if ev.guid == human and self._alive is None and not self._left_dead():
+                self._alive = True  # seen dead, he logs in dead
         elif isinstance(ev, Boss):
             self._boss(ev)
         self._sync_talk()
+
+    def _left_dead(self) -> bool:
+        """Whether the last the mind stored of his life is a death, since a login tells nothing of it.
+        No further back than a rez is kept (storage/prune.py): an older death may have had one."""
+        row = self.app.store.conn.execute(
+            "SELECT type FROM game_event WHERE type IN ('death','resurrect') AND guid=? AND ts>=? "
+            "ORDER BY id DESC LIMIT 1",
+            (self.app.human_guid, self.app.clock.now() - KEEP_DAYS["resurrect"] * DAY_S)).fetchone()
+        return row is not None and row[0] == "death"
 
     async def _group(self, leader, raid, members):
         human = self.app.human_guid
@@ -362,8 +398,11 @@ class RaidLeadService:
         designation, an order, a ready check, a pull countdown or a question about the plan;
         "held" for an addressed order attempt the model reads first; False for anything else.
         Only his raid or party chat, or a push-to-talk room that is not private (never a whisper,
-        Discord or a DM). Synchronous and model-free; any failure is False (talk)."""
+        Discord or a DM). Synchronous and model-free; any failure is False (talk). "order" too for a
+        summon whispered for him, as the game reports it: whispered, a bot command would be talk."""
         try:
+            if ev.channel == "whisper" and ev.from_guid == self.app.human_guid and self._whisper_back(ev):
+                return "order"
             if (ev.from_guid != self.app.human_guid or ev.via_bridge or self.blocked() is not None
                     or not (ev.channel in COMMAND_CHANNELS
                             or ev.channel.startswith("voice:") and ev.channel not in PRIVATE_ROOMS)):
@@ -552,7 +591,7 @@ class RaidLeadService:
             self._set(intent.guid, "chat")
             self._propose(intent.guid, C.designated(human), line_id)
         elif isinstance(intent, Order):
-            await self._order(intent, line_id)
+            await self._order(intent, line_id, ev)
         elif isinstance(intent, Ready):
             await self._ready(intent, line_id)
         elif isinstance(intent, Countdown):
@@ -562,7 +601,7 @@ class RaidLeadService:
 
     # -- orders --------------------------------------------------------------------------------------
 
-    async def _order(self, order: Order, line_id):
+    async def _order(self, order: Order, line_id, ev: Chat):
         human_name = self.app.guild.ports.human_name()
         targets = self.addressees(order)
         speaker = self._ack_speaker(order)
@@ -572,6 +611,9 @@ class RaidLeadService:
         if not targets:
             await self._refuse(speaker, self._nobody(order),
                                name=self._name(order.member) if order.who == "member" else "")
+            return
+        if order.action == "release" and (inside := self._inside(ev)) is not False:
+            await self._summon(order, targets, line_id, inside)
             return
         if order.action == "kill_skull":
             marker = self.lead() if self._speakable(self.lead()) else self.app.human_guid
@@ -612,6 +654,143 @@ class RaidLeadService:
                                      [self._name(g) for g in done],
                                      [(self._name(g), C.reason_words(r)) for g, r in missed]),
                       line_id)
+
+    # -- "release and run back" inside an instance -----------------------------------------------------
+
+    def _inside(self, ev: Chat) -> bool | None:
+        """Whether he gave the order inside an instance; None when his place is not known (a spoken
+        line has map 0 then, voice/heard.py)."""
+        if (type(ev.map) is not int or ev.map < 0 or ev.map == 0 and ev.channel.startswith("voice:")
+                and self.app.world.members.get(self.app.human_guid) is None):
+            return None
+        return ev.map not in NOT_INSTANCES
+
+    async def _summon(self, order: Order, targets, line_id, inside: bool | None):
+        """A released member never finds the way back into an instance, so nobody releases there:
+        playerbots' `summon` is said for him instead and the game's job tells who is up. It moves the
+        living in a fight, and raises nobody for a dead owner: both are ruled out first. Whenever it
+        is not said, or somebody is still down, she tells him the word."""
+        human, generation = self.app.guild.ports.human_name(), self._generation
+        down = self._dead & set(targets)
+        why = await self._no_summon(inside) or await self._say_summon(order, targets, generation)
+        up, missed, waiting = [], {}, list(targets) if why in ("said", "unsure") else []
+        for wait in (SUMMON_S, SUMMON_AGAIN_S):
+            if not waiting:
+                break
+            await self.app.clock.sleep(wait)
+            if generation != self._generation or self.blocked() not in (None, *UNREACHED):
+                return
+            if self.native is None:
+                await self._probe()  # the bridge went, and may be back
+            if self.blocked():
+                continue  # nobody can be asked, but he is owed an answer
+            # The order to follow frees who was told to stay, and only a living member on his map takes it.
+            result = await self._job(BotDo(uuid4().hex, tuple(waiting), "order", "follow"))
+            if result is None:
+                continue
+            up += result[0]
+            missed = {**{g: c for g, c in missed.items() if g not in result[0]}, **dict(result[1])}
+            down |= {g for g, code in result[1] if code == "dead"}
+            waiting = [g for g, code in result[1] if code in ("dead", "elsewhere")]
+        for guid in up:
+            self.held.pop(guid, None)
+        self._save()
+        who = self._who_words(order)
+        log_event("raidlead_summon", outcome=why, count=len(targets), up=len(up), raised=len(down & set(up)))
+        speaker = self._ack_speaker(order, up or targets)
+        how = (f"whisper {who} `{SUMMON}`" if order.who == "member" else
+               f"type `{SUMMON}` in {self._channel()} chat" if order.who == "everyone" else
+               f"whisper `{SUMMON}` to each of them")
+        then = self._with_the_word(speaker, how, generation)
+        if not up:
+            self._propose(speaker, C.summon_word(human, who, why, how), line_id, owed=True, then=then)
+            return
+        self._last = (C.SUMMONED, who, self.app.clock.now())
+        text = C.summoned(human, who, [self._name(g) for g in up if g in down],
+                          [self._name(g) for g in up if g not in down],
+                          [(self._name(g), C.reason_words(c)) for g, c in missed.items()], how if waiting else "")
+        self._propose(speaker, text, line_id, owed=True, then=then if waiting else None)
+
+    def _with_the_word(self, speaker, how, generation):
+        """Her line is the model's: when it lacks the word he needs, or never went out, a fixed
+        sentence follows it, letter for letter (`before_transport`: her typing's slips stay out)."""
+        def still():
+            return (generation == self._generation and self.blocked() in (None, *UNREACHED)
+                    and self._speakable(speaker))
+
+        async def then(lines):
+            if any(THE_WORD.search(line) for line in lines) or not still():
+                return
+            log_event("raidlead_summon_word", guid=speaker)
+            await self.app.guild.ports.say(speaker, self._channel(), C.the_word(how), kind=TurnKind.CALLOUT,
+                                           before_transport=still)
+        return then
+
+    async def _no_summon(self, inside: bool | None) -> str | None:
+        """Why the word is not said for him now (a key of callouts.NO_SUMMON), or None."""
+        if inside is None:
+            return "place"
+        if self._alive is not True:
+            return "life" if self._alive is None else "dead"
+        fights = await self._his_fight()
+        return "unseen" if fights is None else "fight" if fights else None
+
+    async def _his_fight(self) -> bool | None:
+        """Whether his group fights now, trash too, which no event tells: native refuses a member's
+        wave at him with "combat", or, in no fight, with "in_instance"; it is never carried out there.
+        None when nobody could be asked."""
+        if self.app.raid.fighting(self.app.clock.now()):
+            return True
+        human, online = self.app.human_guid, self.app.world.online
+        cast = sorted(g for g in self.app.store.cast() if g != human and g in online and g not in self._dead)
+        for guid in sorted(cast, key=lambda g: g not in self.members)[:FIGHT_ASKS]:
+            _, error = await self._native(StringDo(uuid4().hex, guid, "emote", human, "wave"))
+            if error == "in_instance":
+                return False
+            if error == "combat" and guid in self.members:  # else the fight may be her own
+                return True
+        return None
+
+    async def _say_summon(self, order: Order, targets, generation) -> str:
+        """The word in his group's channel, which every bot in it hears, or whispered to those the
+        order is for: "said" or "unsure" when that is so of one of them, else why it was not."""
+        if order.who == "everyone":
+            return await self._say_word(self._channel())
+        came = []
+        for n, guid in enumerate(targets):
+            if n:
+                await self.app.clock.sleep(WHISPER_GAP_S)
+                if generation != self._generation or self._alive is not True:
+                    break
+            echo = guid, self.app.clock.now() + ECHO_S
+            self._whispered.append(echo)  # first: the game may report the line before its ack is read
+            came.append(await self._say_word("whisper", self._name(guid)))
+            if came[-1] not in ("said", "unsure"):
+                if echo in self._whispered:
+                    self._whispered.remove(echo)
+                if came[-1] != "refused":
+                    break  # the switch
+        return next((c for c in ("said", "unsure") if c in came), came[-1])
+
+    async def _say_word(self, channel, to="") -> str:
+        """human_say knows nothing of native's raid lead switch, so that is asked right before it: no
+        yes, no word. An ack that never came leaves it "unsure": it may have been said, and is not
+        said again."""
+        ok, error = await self._native(RaidLeadCmd(uuid4().hex, "probe", 0))
+        self._native_answer(ok, error)
+        if not ok:
+            return "off" if error == "raidlead_off" else "silent"
+        ok, _ = await self._native(HumanSay(uuid4().hex, channel, SUMMON, to))
+        return "said" if ok else "unsure" if ok is None else "refused"
+
+    def _whisper_back(self, ev: Chat) -> bool:
+        """The game reporting a whisper of _say_summon; each answers for one line."""
+        now = self.app.clock.now()
+        echo = next((e for e in self._whispered if e[0] == ev.to_guid and e[1] > now), None)
+        if ev.text != SUMMON or echo is None:
+            return False
+        self._whispered.remove(echo)
+        return True
 
     def _nobody(self, order: Order) -> str:
         if order.who == "member" and order.member not in self._roles():
@@ -685,7 +864,7 @@ class RaidLeadService:
             order = Order(order.action, intent.who, intent.member, order.on, by_model=True)
         log_event("raidlead_model_order", action=order.action, who=order.who)
         self.app.signal_his_line(held.ev, held.line_id, command=True)
-        await self._order(order, held.line_id)
+        await self._order(order, held.line_id, held.ev)
 
     async def _classify(self, text: str, names: dict[str, int]):
         """The live model's reading of an order attempt, restricted to ORDERS by its schema; None
@@ -861,13 +1040,13 @@ class RaidLeadService:
 
     # -- speech and the bridge --------------------------------------------------------------------
 
-    def _propose(self, guid, instruction, line_id, *, kind=None, owed=False, pre_pull=False):
+    def _propose(self, guid, instruction, line_id, *, kind=None, owed=False, pre_pull=False, then=None):
         """A model-written line in her voice around code-built facts, through guild life's speech
         lane (its GPU lease and the talk pipeline's guards, raid rules and typing). `owed`: her
         answer to a question of his (the plan, a brief's answer, asking him to say an order
         again), which [talk] fight_silence holds through a fight rather than ends, as every
         answer he is owed; an order's ack is not. `pre_pull`: the ready check's line, which
-        native's combat fence never refuses (talk/fight.py)."""
+        native's combat fence never refuses (talk/fight.py). `then` is given the lines she said."""
         if not self._speakable(guid):
             return False
         if kind is None:
@@ -879,7 +1058,7 @@ class RaidLeadService:
                     priority=Priority.REPLY_HUMAN if reply else Priority.RAID_LEAD,
                     deadline=self.app.clock.now() + SPEECH_S, max_lines=1,
                     trigger_line=line_id if reply else None)
-        self.app.guild.source.add(turn, owed=owed, pre_pull=pre_pull)
+        self.app.guild.source.add(turn, owed=owed, pre_pull=pre_pull, then=then)
         return True
 
     async def _refuse(self, guid, code, *, name=""):
@@ -891,14 +1070,17 @@ class RaidLeadService:
         kind = TurnKind.URGENT if self._in_fight() else TurnKind.CALLOUT
         await self.app.guild.ports.say(guid, self._channel(), C.refusal(code, name), kind=kind)
 
-    async def _native(self, cmd) -> tuple[bool, str]:
-        """A command native answers in its ack alone (raid_lead, raid_control)."""
+    async def _native(self, cmd) -> tuple[bool | None, str]:
+        """A command native answers in its ack alone (raid_lead, raid_control). None in place of False
+        when it went out and no ack came: it may have been carried out."""
         try:
             ack = await asyncio.wait_for(self.app.bridge.send(cmd, preserve_id=True), JOB_S)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except NotConnected as exc:
             return False, type(exc).__name__
+        except Exception as exc:
+            return None, type(exc).__name__
         return (True, "") if ack.ok else (False, ack.error or "refused")
 
     async def _job(self, cmd: BotDo, *, quiet=False):
@@ -1034,7 +1216,7 @@ def attach(app):
         calls = getattr(app.guild, "calls", None)
         if calls is not None:
             calls.briefs = True
-    for kind in ("hello", "group", "guild_group", "chat", "death", "resurrect", "boss"):
+    for kind in ("hello", "login", "group", "guild_group", "chat", "death", "resurrect", "boss"):
         app.register_event_handler(kind, service.event)
     app.register_connection_hook(service.connection)
     app.register_background(service.run)

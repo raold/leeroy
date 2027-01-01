@@ -16,6 +16,7 @@ import test_brc_judge as judged
 from leeroy_dojo.realm import brc, brc_diag, brc_live, brc_rounds, cli, gates, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 
 # The PM's table, word for word (2026-12-25 03:51).
 RULING = """| Rom'ogg, readings on the new build | 1 to 5 | after all five; no verdict |
@@ -68,6 +69,10 @@ def at_engage(extras):
     """How many puppies the run's record has alive as she came."""
     told = [re.search(r"boss=1 left=(\d+)", str(value)) for value in (extras or {}).values()]
     return next((int(found.group(1)) for found in told if found), 0)
+
+
+# Rom'ogg's own line of a full run, with bots told to run and bots told that they are stuck.
+TOLD = judged.ROMOGG.replace(" instance=1 ", " instance=? ")
 
 
 def counting(line, pups):
@@ -437,6 +442,20 @@ class Played(Base):
 
 
 class SessionTest(Played):
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        """Whatever plan is typed, and on a resume (PM, 2026-12-31)."""
+        out, self.source = {}, dict(revisions="a", configs={})
+        for plan in brc_rounds.PLANS:
+            self.rows = dict(self.rows, spell_custom_attr=plan)  # r5-rows wants others than r5's
+            out[plan] = self.play(plan=plan)["out"]
+        starts, sent, self.running = self.starts, len(self.realm.sent), True
+        for refusal in running_worlds(self.layout):
+            for plan, folder in out.items():
+                for kw in (dict(plan=plan), dict(resume=folder, reason="x")):
+                    with self.subTest(refusal, plan=plan, kw=[*kw]), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                        self.play(**kw)
+        self.assertEqual((self.starts, len(self.realm.sent)), (starts, sent))
+
     # The whole call
 
     def test_one_call_plays_every_round_in_one_world_in_the_table_s_order(self):
@@ -1011,6 +1030,7 @@ class SessionTest(Played):
         return report.get("full") or dict(bars={}, unreadable={}, problem=None, killed=None, seconds=None)
 
     def test_the_full_run_says_per_bar_whether_the_judge_could_read_it(self):
+        self.realm.extra = [TOLD]
         full = self.full(self.play(only=("full",)))
         self.assertEqual(tuple(full["bars"]), brc.ORDER)
         self.assertEqual({name for name, said in full["bars"].items() if said == "not from this run"},
@@ -1116,8 +1136,14 @@ class SessionTest(Played):
                          ["the full run has no usable result: the server went down, to the PM"])  # once
 
     def test_a_bar_that_the_judge_can_t_read_stands_in_the_first_line(self):
-        first = brc_rounds.text(self.play()).splitlines()[0]
-        self.assertIn("yes (the judge could not read G1 from the full run). ", first)
+        """C5 too, where no line of the run tells of a bot to run and a bot that is stuck (PM, 2026-12-31)."""
+        for extra, unread in (([TOLD], "G1"), ([], "G1, C5")):
+            with self.subTest(unread):
+                self.setUp()
+                self.realm.extra = extra
+                first = brc_rounds.text(self.play()).splitlines()[0]
+                self.assertIn(f"yes (the judge could not read {unread} from the full run). ", first)
+                self.doCleanups()
 
     def test_what_a_person_should_read_of_the_full_run_stands_in_the_first_line_and_holds_nothing(self):
         self.realm.errors = ["Something nobody has read"]

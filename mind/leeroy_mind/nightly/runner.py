@@ -62,7 +62,7 @@ from leeroy_mind.personas.schema import Persona
 from leeroy_mind.personas.screens import redact_real_name
 from leeroy_mind.personas.stances import is_woman
 from leeroy_mind.protocol import Member
-from leeroy_mind.storage.db import snapshot
+from leeroy_mind.storage.db import snapshot_off_loop
 from leeroy_mind.storage.store import Store
 from leeroy_mind.tuning.lines import tuned_card
 from leeroy_mind.wow import CAST_MIN_LEVEL, CLASSES, RACES
@@ -378,11 +378,13 @@ class Stage(NamedTuple):
 
 async def stage_snapshot(ctx: NightContext) -> None:
     """Stage "snapshot", unit "db": a copy of mind.db before the night writes anything, as
-    snapshots/mind-night-<stamp>.db. P1b's prune keeps each label's newest ten (PR4)."""
+    snapshots/mind-night-<stamp>.db. P1b's prune keeps each label's newest ten (PR4). It is made
+    in a thread: the copy takes 10 to 20 s, and a Discord message of his must not wait for it. A
+    cancel ends it with no copy made, and the next run makes one."""
     if ctx.done(SNAPSHOT_STAGE, SNAPSHOT_UNIT):
         return
-    path = snapshot(ctx.store.conn, ctx.settings.data_dir / "snapshots", SNAPSHOT_LABEL,
-                    now=ctx.clock.now())
+    path = await snapshot_off_loop(ctx.store.conn, ctx.settings.data_dir / "snapshots",
+                                   SNAPSHOT_LABEL, now=ctx.clock.now())
     if ctx.skip(SNAPSHOT_STAGE, SNAPSHOT_UNIT):
         log("nightly_snapshot", night=ctx.night, path=str(path))
 

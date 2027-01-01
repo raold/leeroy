@@ -14,7 +14,7 @@ from leeroy_mind.memory.recall import Recall
 from leeroy_mind.memory.writer import Embedder
 from leeroy_mind.personas.io import PersonaCache
 from leeroy_mind.protocol import Cast, Chat, Hello
-from leeroy_mind.storage.db import open_db, snapshot
+from leeroy_mind.storage.db import open_db, snapshot_off_loop
 from leeroy_mind.storage.store import Store
 from leeroy_mind.talk.engine import TalkEngine
 from leeroy_mind.talk.prompt import LIVE_BUDGET
@@ -78,7 +78,7 @@ class ScratchAsker:
         if type(ident.guid) is not int or ident.guid <= 0:
             raise ValueError("scratch evaluation requires a human identity")
         data_dir = Path(data_dir)
-        path = snapshot(store.conn, data_dir / "scratch", COPY_LABEL, now=clock.now())
+        path = await snapshot_off_loop(store.conn, data_dir / "scratch", COPY_LABEL, now=clock.now())
         try:
             copied = Store(open_db(path), clock=clock)
         except BaseException:

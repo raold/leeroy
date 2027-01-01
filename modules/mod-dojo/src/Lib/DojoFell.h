@@ -17,6 +17,9 @@
 // one dojo_fell_watch line says how often it was read and how long it was not, so that no line at all is never taken
 // for no fall. The lines only report: nothing in a run reads them, and nobody is moved, raised or stopped because of
 // them.
+//
+// A lower floor with a navmesh is a floor, so the lines above never tell of a member that came down onto one. A
+// dojo_lower line does (LowerWatch below), when the navmesh knows no whole way from there up to the party's leader.
 
 #ifndef MOD_DOJO_FELL_H
 #define MOD_DOJO_FELL_H
@@ -33,6 +36,8 @@ inline constexpr float BelowYd = 30.0f;
 inline constexpr float UnderYd = 8.0f;
 inline constexpr float FloorSideYd = 2.0f;
 inline constexpr float FloorHeightYd = 5.0f;
+inline constexpr float LowerYd = 3.0f;    // a leader more than this above stands on another floor, or up a ramp
+inline constexpr float LeaderYd = 40.0f;  // sideways: farther off, the navmesh may not look all the way
 
 struct Spot
 {
@@ -58,6 +63,7 @@ struct Sample
     bool onFloor = false;
     bool carried = false;  // flying, on a transport or being teleported; swimming too, for a client's player
     std::string move;      // the last action that ran, as playerbots names it
+    std::optional<Spot> leader = std::nullopt;  // the party's leader, none when it stands on no floor either
 };
 
 struct Fall
@@ -115,11 +121,46 @@ private:
     Mark below_;
 };
 
+// A member on a floor below its leader: `fall.from` is where it stood before it came down, at the leader's height or
+// farther up. As high as `fall.at` means that the leader went up instead.
+struct Lower
+{
+    Fall fall;
+    Spot leader;
+};
+
+// One member's stays below its leader, from the same readings. A stay starts with the first reading more than LowerYd
+// below the leader, or that far below the highest place of the stay before, so that a member who steps off a ramp
+// starts a new one. It ends when a reading finds the member no longer below. Readings that can't tell (no floor, dead,
+// no leader on a floor within LeaderYd) neither start nor end one.
+class LowerWatch
+{
+public:
+    // The member, once per stay, at the second reading in a row that finds it below: only then the navmesh is asked for
+    // a way up, and only without a whole one the line is written.
+    std::optional<Lower> See(Sample const& now);
+
+private:
+    struct Stay
+    {
+        Sample from;
+        std::string moveOff;
+        float top = 0.0f;
+        bool asked = false;
+    };
+    std::optional<Sample> last_;       // the last reading that could tell
+    std::optional<std::string> left_;  // the first action after it
+    std::optional<Stay> stay_;
+    bool row_ = false;  // the last reading found it below
+};
+
 std::string Format(uint32_t instance, uint32_t map, uint64_t player, Fall const& fall);
 // `ground` is the height of the ground the map data shows about the spot, none when it shows none.
 std::string FormatUnder(uint32_t instance, uint32_t map, uint64_t player, Fall const& fall,
                         std::optional<float> ground);
 std::string FormatWatch(uint32_t instance, uint32_t map, uint64_t player, Coverage const& seen);
+// `path` is the core's type of the path that ends short of the leader.
+std::string FormatLower(uint32_t instance, uint32_t map, uint64_t player, Lower const& lower, uint32_t path);
 
 // `dojo killat start <instance> <name> <x> <y> <z>`: one bot of the party in that instance put down at a spot and
 // killed there without an attacker. Its self-res stays: that is what the scenario is about. A dojo_killat line goes out

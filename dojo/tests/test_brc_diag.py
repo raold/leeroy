@@ -19,6 +19,7 @@ from unittest.mock import patch
 from leeroy_dojo.realm import brc_diag, cli, gear, rest, sets
 from leeroy_dojo.realm.brc_diag import Try
 from leeroy_dojo.realm.layout import LayoutError
+from test_realm import running_worlds
 
 # Verbatim lines. The first six kinds are #772's modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl at 992f3b1c, the
 # mech line its brc_lines.jsonl, and the chain, romogg, beauty, obsidius and karsh lines its tests/TestBrc.cpp.
@@ -160,7 +161,7 @@ def without(lines, *tags):
 def record(plan="tp-1", instance=77, seed=1, **fields):
     return {**dict(runId=f"tr-{plan}", planId=plan, instanceId=instance, level=82, gearIlvl=245, gearQuality=4,
                    compSeed=seed, bossesKilled=0, bossesTotal=1, durationS=300, deaths=[], comp=[], result="wipe",
-                   failReason="party wiped on him", stallAtEnd="",
+                   failReason="party wiped on him", stallAtEnd="", watchdog=dict(pauseGraceS=60),
                    statusTimeline=[dict(t=1, state="moving"), dict(t=9, state="resting", detail="Waiting.")]),
             **fields}
 
@@ -225,6 +226,7 @@ def odd_runs():
         read(lines=[], rec=None, cut=True), read(lines=[], rec=dict(setup, setupStage="spawning_bots", instanceId=0)),
         read(lines=[], rec=dict(setup, setupStage="starting")), read(rec=dict(setup, setupStage="starting")),
         read(rec=record(instance=78)), read(lines=[], rec=record(), stage=[], mech=[]), read(mismatch="compSeed 9"),
+        read(rec=record(watchdog=dict(pauseGraceS=300))),
         brc_diag.read_try(PARTS["karsh"], entry("karsh", record(instance=0)), [STAGE, *kill], [], []),
         read(lines=[], rec=record(result="aborted"), manual=True),
         read(lines=[], rec=record(result="aborted", failReason="leader gone")), read(stage=[]),
@@ -305,6 +307,17 @@ def ruled(text, rulings):
     for seed, ruling in rulings.items():
         found[seed - 1].ruling = dict(ruling=ruling, reason="x", by="x")
     return found
+
+
+class PauseLimitTest(unittest.TestCase):
+    def test_a_try_whose_record_does_not_say_60_counts_as_neither(self):
+        """A patrol scenario gives its runs 300 s, and `realm diag` has no gate that would notice one."""
+        self.assertEqual((read().harness, read().shown.get("pause_s")), ([], 60))
+        for watchdog in (dict(pauseGraceS=300), dict(pauseGraceS="60"), {}, None):
+            with self.subTest(watchdog=watchdog):
+                found = read(rec=KILLED | dict(watchdog=watchdog))
+                self.assertIn("pause limit", " ".join(found.harness))
+                self.assertIsNone(brc_diag.settled(found))
 
 
 class RulesTest(unittest.TestCase):
@@ -1845,6 +1858,8 @@ class SessionTest(unittest.TestCase):
             (root / name).mkdir(parents=True)
         self.runtime, self.logs = root / "runtime", root / "logs"
         (root / "configs/modules/mod_leeroy.conf").write_text("Leeroy.Enable = 0\n", encoding="utf-8")
+        (root / "configs/modules/mod_dungeon_clear.conf").write_text("DungeonClear.TestRun.PauseGraceS = 60\n",
+                                                                     encoding="utf-8")
         (root / "configs/modules/playerbots.conf").write_text("Playerbots.Enabled = 1\n", encoding="utf-8")
         (root / "configs/worldserver.conf").write_text("MaxPlayerLevel = 90\n", encoding="utf-8")
         for slug in sets.BRC.slugs:
@@ -1852,7 +1867,7 @@ class SessionTest(unittest.TestCase):
                 "INSERT INTO `creature` (`guid`, `id1`) VALUES (1, 39665);\n", encoding="utf-8")
         self.layout = SimpleNamespace(rules_overlay="dungeon-gate", configs=root / "configs", data=root / "data",
                                       logs=self.logs, runtime=self.runtime, roots=dict(build=str(root / "build")),
-                                      server=SimpleNamespace(root_cnf="x"), schemas={})
+                                      run_dir=root / "run", server=SimpleNamespace(root_cnf="x"), schemas={})
         self.running, self.starts, self.source = False, 0, dict(source="abc")
         self.rows = dict(creature="1", spell_dbc="2")  # each table's checksum
         self.shut = None  # dungeon-clear's line for a landing it did not open
@@ -1872,7 +1887,7 @@ class SessionTest(unittest.TestCase):
                 (sets.offline, "retain_runtime_logs", self.keep_logs),
                 (sets.presence, "owner_offline", self.owner_offline),
                 (sets.provision, "ensure_accounts", lambda *_, **__: {}), (sets, "pool_counts", lambda _: self.pool),
-                (sets, "missing_rows", lambda *_: {}), (gear, "worn", self.worn)):
+                (sets, "refuse_unloaded", lambda *_: None), (gear, "worn", self.worn)):
             patch.object(target, name, side_effect=stub).start()
         patch.object(sets, "time", self.clock).start()
         patch.object(brc_diag, "time", self.clock).start()
@@ -1967,6 +1982,13 @@ class SessionTest(unittest.TestCase):
 
     def verdicts(self, report, name):
         return [t["verdict"] for t in self.boss(report, name)["tries"]]
+
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        self.running = True
+        for refusal in running_worlds(self.layout):
+            with self.subTest(refusal), self.assertRaisesRegex(sets.world.WorldError, refusal):
+                self.diag()
+        self.assertEqual((self.starts, self.realm.sent), (0, []))
 
     # The order, the commands, and where a run ends
 
@@ -3148,6 +3170,7 @@ class SessionTest(unittest.TestCase):
         report = self.diag(only=("beauty",))
         self.assertEqual([seed for _, seed in self.ran()], [1, 2, 3, 4, 5])
         told = brc_diag.text(report)
+        self.assertIn("a paused run gives up after, by the records: 60 s", told)
         for seed, ruling in itertools.product((1, 3), ("lost", "none")):
             with self.subTest(seed=seed, ruling=ruling):
                 self.assertIn(f"seed {seed}, a named mob: 39994 (spawn 5400120) joined his pull at 12.0 s", told)

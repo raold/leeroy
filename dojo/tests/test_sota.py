@@ -18,6 +18,7 @@ from leeroy_dojo.realm import cli, conf, sota
 from leeroy_dojo.realm.layout import LayoutError
 from leeroy_dojo.realm.offline_fixture import FixtureCheckpoint, validate_training
 from leeroy_dojo.realm.world import WorldError
+from test_realm import running_worlds
 
 REPO = Path(__file__).resolve().parents[2]
 RUNTIME = REPO / "modules" / "mod-dojo" / "src" / "Runtime"
@@ -1298,6 +1299,14 @@ class RunCaseTest(unittest.TestCase):
             saved = json.loads((Path(report["out"]) / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["planned"], ["sa-normal-1", "sa-negative"])
             self.assertTrue(saved["series"]["skipped"])
+
+    def test_a_running_world_is_refused_and_said_to_be_one_with_settings_of_its_own(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(sota.world, "running", return_value=True), \
+                patch.object(sota, "switch_on", side_effect=AssertionError("it changed that world's config")):
+            layout = SimpleNamespace(run_dir=Path(folder) / "run")
+            for refusal in running_worlds(layout):
+                with self.subTest(refusal), self.assertRaisesRegex(WorldError, refusal):
+                    sota.run(layout, size=7, matches=1, ab_baseline=False)
 
     def test_random_bots_may_not_queue_for_battlegrounds(self):
         """Review m2 (Task 12), carried to Task 14: a live leave puts the battleground in the free-slot queue."""
