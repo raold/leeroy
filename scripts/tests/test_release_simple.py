@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+from pathlib import Path
+import re
 import shutil
 import unittest
 
@@ -16,6 +18,7 @@ LATER = "20261220_160000-brc-sets-99999999"
 LIKE, CLASH = "20261220_140000-brc-live-like-live-eeeeeeee", "20261220_150000-brc-live-clash-eeeeeeee"
 ALONE = "20261220_170000-brc-full-eeeeeeee"  # `realm full-run`, for a person to read
 REASON = "the owner takes the simpler rule"
+PAGES = Path(__file__).with_name("release_simple_pages.txt")  # what it says of Blackrock, by main of 2027-01-01
 LOST = dict(good.ended("karsh"), deaths=5)  # two bosses dead, and then no more
 SIGNED = ("Each loss, each failed check and each missing yes has its own signed reason below; a check that measured "
           "nothing has none.")
@@ -134,6 +137,22 @@ class YesTest(SimpleCase):
                       "failed\n", said)
         self.assertNotIn("THE NORMAL TESTS", said)
         self.assertNotIn("goes by in silence", said)  # every world of the build was asked
+
+    def test_the_whole_page_stays_as_it_is(self):
+        """Word for word, whatever the rule learns of other dungeons: a yes, one over failed sets and a refusal."""
+        pages = [self.goes_on()]
+        self.verdict(("G6", "fail", "two bosses"), ("C7", "no data", "none"))
+        self.full(LATER, ("A", 19, good.run()), ("B", 27, good.run(**LOST)), ("B", 28, good.run(crashed=True)))
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it", f"lost_run {LATER} tp-27-2 two packs at once",
+                          f"lost_run {LATER} tp-28-3 nobody knows what became of it"]
+        pages.append(self.goes_on())
+        self.approvals, self.beside, self.simple, self.guard = [], {}, [], None
+        (self.runs / "20261220_170000-brc-again-12345678").mkdir()
+        pages.append(self.answer()[1])
+        said = "\n".join(pages).replace(self.build, "<build>").replace(self.judge, "<judge>")
+        said = re.sub("[0-9a-f]{64}", "<sha256>", said.replace(str(self.data.resolve()), "<data>").replace(
+            str(self.data), "<data>").replace("\\", "/"))
+        self.assertEqual(said, PAGES.read_text(encoding="utf-8"))
 
     def test_what_the_release_takes_from_it_comes_from_the_stimuli_and_the_full_runs(self):
         yes = self.yes()
