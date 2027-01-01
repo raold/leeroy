@@ -152,7 +152,7 @@ more (`PASS_RHO`) on the test part, and that part holds at least 12 conversation
 replies (`MIN_CONVERSATIONS`, `MIN_REPLIES`); with fewer, `judge-eval` says "not enough gold",
 and on train, dev or all "not the test part" (they chose the design and fit the weights). Whole
 conversations, because the replies of one move together and resampling replies makes the interval
-too narrow. Arm agreement is reported, never a criterion: with few conversations a judge with no
+too narrow. Nothing stops a second run of the test part, so run it once, at the end. Arm agreement is reported, never a criterion: with few conversations a judge with no
 agreement at all often reaches a good figure. `tests/lab/test_judge_eval.py` simulates the bar at
 the smallest gold it reads: a judge with no agreement passes under 2% of the time, one with a true
 agreement of 0.25 under 5%.
