@@ -6,6 +6,7 @@ import json
 import logging
 import shutil
 import sqlite3
+import threading
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def sql(path: Path, *statements: str) -> list:
 
 def copies(data: Path) -> list[str]:
     folder = data / "snapshots"
-    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
 
 
 def last_copy(data: Path):
@@ -137,9 +138,13 @@ def test_the_copy_is_whole_before_a_start_that_must_wait_for_it(data, tmp_path, 
 
 # -- a failed copy -------------------------------------------------------------------------------
 
-def test_a_failed_copy_is_logged_and_shown_and_the_mind_runs(data, monkeypatch, caplog):
-    copy = HeldCopy(monkeypatch, error=FULL)
-    copy.go.set()
+@pytest.mark.parametrize("when", ["before it reads", "in its steps"])
+def test_a_failed_copy_is_logged_and_shown_and_the_mind_runs(data, monkeypatch, caplog, when):
+    if when == "before it reads":
+        (data / "snapshots").write_bytes(b"")  # no folder to copy to
+    else:
+        HeldCopy(monkeypatch, error=FULL).go.set()
+    code = "FileExistsError" if when == "before it reads" else "OSError"
 
     async def go():
         async with service(data) as (task, apps):
@@ -148,8 +153,8 @@ def test_a_failed_copy_is_logged_and_shown_and_the_mind_runs(data, monkeypatch, 
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         run(go())
     (line,) = [r for r in caplog.records if r.getMessage().startswith("start_copy_failed")]
-    assert line.levelno == logging.ERROR and line.getMessage() == "start_copy_failed: code=OSError"
-    assert copies(data) == [] and last_copy(data)["code"] == "OSError"
+    assert line.levelno == logging.ERROR and line.getMessage() == f"start_copy_failed: code={code}"
+    assert copies(data) == [] and last_copy(data)["code"] == code
 
 
 def test_a_failed_copy_stops_a_start_with_a_migration_pending(data, tmp_path, monkeypatch, caplog):
@@ -233,6 +238,30 @@ def test_a_start_that_ends_early_takes_its_copy_with_it(data, tmp_path, monkeypa
             with pytest.raises(asyncio.CancelledError if waits else RuntimeError):
                 await asyncio.wait_for(asyncio.shield(task), 5)
             assert copy.order == ["copy over"] and not apps
+    run(go())
+    assert copies(data) == []
+
+
+def test_a_start_stopped_before_its_copy_reads_waits_for_the_copy_too(data, monkeypatch):
+    real, begun, go_on, order = db_module._copy, threading.Event(), threading.Event(), []
+
+    def late(*a):
+        begun.set()
+        go_on.wait(3)
+        try:
+            return real(*a)
+        finally:
+            order.append("copy over")
+    monkeypatch.setattr(db_module, "_copy", late)
+
+    async def go():
+        async with service(data) as (task, apps):
+            await until(begun.is_set)
+            asyncio.get_running_loop().call_later(0.1, go_on.set)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(task), 5)
+            assert order == ["copy over"] and not apps
     run(go())
     assert copies(data) == []
 
