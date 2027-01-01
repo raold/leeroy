@@ -477,7 +477,7 @@ void NoBackAndForth()
                 }
                 std::string const what = std::string(flicker.what) + ", good " + std::to_string(goodMs) + " ms, bad " +
                                          std::to_string(badMs) + " ms";
-                if (goodMs <= HOLD)
+                if (goodMs <= 3000)  // a taunt's length
                     check(back == 0, "nobody turns to him while it flickers: " + what);
                 else
                     check(back > 0 && !tooSoon, "two turns to him are at least the hold and the break apart: " + what);
