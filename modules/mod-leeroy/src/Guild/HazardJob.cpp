@@ -131,6 +131,12 @@ struct PoisonRoutes
 {
     std::uint64_t attempts = 0, pathRejected = 0, endRejected = 0, collisionRejected = 0, budgetRejected = 0, waits = 0;
     std::uint32_t rejectedTypes = 0, maxHeightErrorMm = 0;
+    // The waits that held the bot's own spot, by why (HazardLegReason; in combat a navmesh refusal holds too), and the
+    // answers that gave the walk back to follow's own path because only the navmesh refused it (Refused or
+    // RefusedShut with no leg), of them those where a moving npc shut the straight walk farther on (RefusedShut).
+    std::uint64_t heldShut = 0, heldRefused = 0, heldThreat = 0, yielded = 0, yieldedShut = 0;
+    // Candidates refused with no path check: farther along a ray the navmesh already cut short (HazardOnCutRay).
+    std::uint64_t raySkipped = 0;
 };
 
 struct PoisonWindow
@@ -140,11 +146,19 @@ struct PoisonWindow
     std::uint64_t botSamples = 0;
     std::uint64_t hazardSamples = 0;
     PoisonRoutes routes;
+    // The longest hold a member was in (HazardHoldFor), where it stood, and every member held in the window.
+    std::uint64_t holdMaxMs = 0;
+    HazardPoint holdAt;
+    std::unordered_set<std::uint32_t> heldMembers;
 };
 std::mutex poisonLock;
 std::map<MapKey, PoisonWindow> poisonWindows;
 std::uint64_t poisonOverflow = 0;
 constexpr std::size_t kPoisonWindows = 64;
+// Each member's hold under way in the Living Poison hall, by guid (poisonLock held): gone with its next answer that
+// does not hold, and in Summarise once it has not held for a minute (a member gone from the hall).
+std::unordered_map<std::uint32_t, HazardHoldClock> followHolds;
+constexpr std::uint64_t kHoldForgetMs = 60000;
 
 PoisonWindow* PoisonCounter(MapKey key) // poisonLock held
 {
@@ -158,13 +172,38 @@ PoisonWindow* PoisonCounter(MapKey key) // poisonLock held
     return &poisonWindows[key];
 }
 
-void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes)
+std::uint64_t NowMs();
+
+// One follow answer's routes; `held`: it held the bot `guid` on its own spot there.
+void NotePoisonRoutes(MapKey key, PoisonRoutes const& routes, std::uint32_t guid, std::optional<HazardPoint> held)
 {
-    if (key.first != 533 || (!routes.attempts && !routes.waits)) return;
+    if (key.first != 533) return;
+    std::uint64_t const now = NowMs();
     std::lock_guard<std::mutex> lock(poisonLock);
+    std::uint64_t heldMs = 0;
+    if (held)
+        heldMs = HazardHoldFor(followHolds[guid], now);
+    else
+        followHolds.erase(guid);
+    if (!routes.attempts && !routes.waits && !routes.yielded) return;
     auto* counter = PoisonCounter(key);
     if (!counter) return;
+    if (held)
+    {
+        counter->heldMembers.insert(guid);
+        if (heldMs >= counter->holdMaxMs)
+        {
+            counter->holdMaxMs = heldMs;
+            counter->holdAt = *held;
+        }
+    }
     auto& total = counter->routes;
+    total.heldShut += routes.heldShut;
+    total.heldRefused += routes.heldRefused;
+    total.heldThreat += routes.heldThreat;
+    total.yielded += routes.yielded;
+    total.yieldedShut += routes.yieldedShut;
+    total.raySkipped += routes.raySkipped;
     total.attempts += routes.attempts;
     total.pathRejected += routes.pathRejected;
     total.endRejected += routes.endRejected;
@@ -548,6 +587,13 @@ struct BlastScanner
 {
     Player* bot;
     std::vector<HazardBlaster>& npcs;
+    HazardScanSkips* skips = nullptr;
+
+    void Skip(std::uint32_t HazardScanSkips::*why) const
+    {
+        if (skips)
+            ++(skips->*why);
+    }
 
     static float RadiusOf(std::uint32_t spellId, Creature const* unit)
     {
@@ -566,16 +612,33 @@ struct BlastScanner
         for (auto itr = m.begin(); itr != m.end(); ++itr)
         {
             Creature* unit = itr->GetSource();
-            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->GetExactDist2d(bot) > kScanYards
-                || !(unit->GetPhaseMask() & bot->GetPhaseMask()) || bot->IsFriendlyTo(unit))
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive())
                 continue;
             auto const rule = ProximityHazardFor(unit->GetEntry());
             if (!rule)
                 continue;
+            if (unit->GetExactDist2d(bot) > kScanYards)
+            {
+                Skip(&HazardScanSkips::beyond);
+                continue;
+            }
+            if (!(unit->GetPhaseMask() & bot->GetPhaseMask()))
+            {
+                Skip(&HazardScanSkips::phase);
+                continue;
+            }
+            if (bot->IsFriendlyTo(unit))
+            {
+                Skip(&HazardScanSkips::friendly);
+                continue;
+            }
             Movement::MoveSpline const* spline = unit->movespline;
             bool const walking = spline && spline->Initialized() && !spline->Finalized();
             if (!walking && !rule->walks)
+            {
+                Skip(&HazardScanSkips::standing);
                 continue;
+            }
             float const burst = HazardBurstRadius(*rule, RadiusOf(rule->burst, unit), RadiusOf(rule->blast, unit),
                 unit->GetCombatReach());
             std::optional<HazardPoint> next;
@@ -718,29 +781,45 @@ std::vector<HazardZone> MovingZonesFor(std::shared_ptr<Snapshot const> const& cu
     return out;
 }
 
-// What the exit's guard judges a bot by, from one published snapshot: where it stands, the end of the walk it is on
+// What the exit's guard judges a bot by, from one published snapshot: where it stands, the rest of the walk it is on
 // (another mover's, if any) and every zone that concerns it (its phases, its tank reading), moving or not, as the exit
 // reads them; none when no moving zone concerns it.
 struct GuardView
 {
     HazardPoint at;
-    std::optional<HazardPoint> heading;
+    std::vector<HazardPoint> path;
     std::vector<HazardZone> zones;
 };
+// The walk the bot is on, for HazardMovingThreat: its spline's points still ahead, from the end of the segment under
+// way, until they run kHazardMovingNearYards past the bot (empty when it is not walking). The core's path bends (round
+// a ledge, say), so the straight line to its final end can leave clear while the bot walks on into a slime; and it
+// lays a point every 4 yards or so, so the segment under way alone ends mid-lane on a walk across one.
+std::vector<HazardPoint> WalkUnderWay(Player* bot)
+{
+    std::vector<HazardPoint> path;
+    if (!bot->isMoving() || !bot->movespline || !bot->movespline->Initialized() || bot->movespline->Finalized())
+        return path;
+    Movement::MoveSpline::MySpline const& spline = bot->movespline->_Spline();
+    HazardPoint from = PointOf(bot);
+    float yards = 0.0f;
+    for (int i = bot->movespline->_currentSplineIdx() + 1; i <= spline.last() && yards < kHazardMovingNearYards; ++i)
+    {
+        G3D::Vector3 const& point = spline.getPoint(i);
+        path.push_back({point.x, point.y, point.z});
+        yards += std::hypot(point.x - from.x, point.y - from.y);
+        from = path.back();
+    }
+    return path;
+}
+
 std::optional<GuardView> GuardViewOf(std::shared_ptr<Snapshot const> const& current, Player* bot)
 {
     if (MovingZonesFor(current, bot).empty())
         return std::nullopt;
     auto const member = current->aware.find(bot->GetGUID().GetCounter());
     auto const zones = current->zones.find(member->second);
-    GuardView view{PointOf(bot), std::nullopt,
+    return GuardView{PointOf(bot), WalkUnderWay(bot),
         HazardZonesFor(zones->second, bot->GetPhaseMask(), current->tanks.contains(member->first))};
-    if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
-    {
-        G3D::Vector3 const end = bot->movespline->FinalDestination();
-        view.heading = HazardPoint{end.x, end.y, end.z};
-    }
-    return view;
 }
 
 // The exit's last answer for the bot, if it has one (map threads write it, the world thread reads it between them).
@@ -838,7 +917,7 @@ void WakeHeldMembers(std::vector<Player*> const& aware)
         if (!ai || !ai->IsActionDurationActive() || !bot->IsAlive())
             continue;
         std::optional<GuardView> const view = GuardViewOf(current, bot);
-        if (!view || !HazardWakeHeld(view->at, view->heading, view->zones, bot->GetCombatReach(),
+        if (!view || !HazardWakeHeld(view->at, view->path, view->zones, bot->GetCombatReach(),
                 ExitStateAt(bot, view->at)))
             continue;
         HazardWakeFacts const held = WakeFactsOf(bot, ai, false);
@@ -871,9 +950,11 @@ void Summarise(std::uint64_t windowMs, OfflineFighters const& offline)
     std::map<MapKey, PoisonWindow> poison;
     std::uint64_t overflow = 0;
     {
+        std::uint64_t const now = NowMs();
         std::lock_guard<std::mutex> lock(poisonLock);
         poison.swap(poisonWindows);
         overflow = std::exchange(poisonOverflow, 0);
+        std::erase_if(followHolds, [now](auto const& hold) { return now > hold.second.lastMs + kHoldForgetMs; });
     }
     for (auto const& [key, counts] : poison)
     {
@@ -881,10 +962,13 @@ void Summarise(std::uint64_t windowMs, OfflineFighters const& offline)
             key.first, key.second, windowMs, counts.hitEvents, counts.botSamples, counts.hazardSamples,
             counts.allHitEvents, OfflineMembersIn(key, offline));
         auto const& routes = counts.routes;
-        if (routes.attempts || routes.waits)
-            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={}",
+        if (routes.attempts || routes.waits || routes.yielded)
+            LOG_INFO("module.leeroy", "living_poison_routes map={} instance={} attempts={} path_rejected={} end_rejected={} collision_rejected={} budget_rejected={} waits={} rejected_types={} max_height_error_mm={} held_refused={} held_shut={} held_threat={} hold_max_ms={} held_members={} hold_at={},{},{} yielded={} yielded_shut={} ray_skipped={}",
                 key.first, key.second, routes.attempts, routes.pathRejected, routes.endRejected,
-                routes.collisionRejected, routes.budgetRejected, routes.waits, routes.rejectedTypes, routes.maxHeightErrorMm);
+                routes.collisionRejected, routes.budgetRejected, routes.waits, routes.rejectedTypes,
+                routes.maxHeightErrorMm, routes.heldRefused, routes.heldShut, routes.heldThreat, counts.holdMaxMs, counts.heldMembers.size(),
+                std::lround(counts.holdAt.x), std::lround(counts.holdAt.y), std::lround(counts.holdAt.z),
+                routes.yielded, routes.yieldedShut, routes.raySkipped);
     }
     if (overflow)
         LOG_WARN("module.leeroy", "living_poison_overflow window_ms={} unrecorded_updates={}", windowMs, overflow);
@@ -972,6 +1056,84 @@ std::vector<HazardZone> const* ZonesFor(Player* bot, PlayerbotAI*& ai, std::shar
         return &zones->second;
     own = HazardZonesFor(zones->second, phase, tank);
     return own.empty() ? nullptr : &own;
+}
+
+// Map threads, once a minute, in Naxxramas (map 533), for a member the last pass made aware or one his bots follow:
+// what follow's hazard filter had to go on there, beside what a scan made at that moment holds (counts only). The
+// zones from the last pass that concern it, the moving ones, and those within kHazardMovingNearYards on its floor (the
+// moving leg's condition, HazardMovingLeg); then a blaster scan round it (HazardBlastersNear): the npcs it kept,
+// walking and lane walkers among them, and the ones it passed over, by why. Group rez logs the same scan counts at a
+// cast (`group_rez_scan`), so one run shows whether both miss the slimes. It samples the first time a slime is around
+// (HazardSampleNext): a moving zone in the snapshot, or a fresh scan that finds one, kept or passed over for its phase,
+// friendliness or standing (not `beyond`: those lie past kScanYards in a visited cell).
+std::atomic<std::uint64_t> followScanLoggedMs{0}, followScanProbedMs{0};
+
+void NoteFollowScan(Player* bot, PlayerbotAI* ai)
+{
+    std::uint64_t const now = NowMs();
+    std::uint64_t last = followScanLoggedMs.load(std::memory_order_relaxed);
+    if (last && now - last < kHazardSampleLineMs)
+        return; // this minute's line is spent
+    std::uint32_t const guid = bot->GetGUID().GetCounter();
+    Player* master = ai ? ai->GetMaster() : nullptr;
+    std::uint32_t const owner = awareMaster.load(std::memory_order_relaxed);
+    bool const ownerLed = master && owner && master->GetGUID().GetCounter() == owner;
+    std::shared_ptr<Snapshot const> current;
+    {
+        std::lock_guard<std::mutex> lock(snapshotLock);
+        current = snapshot;
+    }
+    bool aware = false;
+    std::uint32_t zones = 0, moving = 0, nearMoving = 0;
+    HazardPoint const at = PointOf(bot);
+    if (current)
+    {
+        auto const member = current->aware.find(guid);
+        if (member != current->aware.end() && member->second == KeyOf(bot))
+        {
+            aware = true;
+            bool const tank = current->tanks.contains(guid);
+            if (auto const found = current->zones.find(member->second); found != current->zones.end())
+                for (HazardZone const& zone : found->second)
+                {
+                    if (!HazardApplies(zone, bot->GetPhaseMask(), tank))
+                        continue;
+                    ++zones;
+                    if (!zone.moving)
+                        continue;
+                    ++moving;
+                    if (std::fabs(zone.z - at.z) <= kHazardHeightYards
+                        && std::hypot(zone.x - at.x, zone.y - at.y) <= kHazardMovingNearYards)
+                        ++nearMoving;
+                }
+        }
+    }
+    if (!aware && !ownerLed)
+        return; // not one of his members
+    std::uint64_t probed = followScanProbedMs.load(std::memory_order_relaxed);
+    HazardSampleStep const step = HazardSampleNext(now, last, probed, moving);
+    if (step == HazardSampleStep::Wait)
+        return;
+    HazardScanSkips skips;
+    std::vector<HazardBlaster> npcs;
+    if (step == HazardSampleStep::Scan)
+    {
+        if (!followScanProbedMs.compare_exchange_strong(probed, now, std::memory_order_relaxed))
+            return; // another map thread scanned just now
+        npcs = HazardBlastersNear(bot, &skips);
+        if (npcs.empty() && !skips.phase && !skips.friendly && !skips.standing)
+            return; // no slime around yet
+    }
+    if (!followScanLoggedMs.compare_exchange_strong(last, now, std::memory_order_relaxed))
+        return; // another map thread logged this minute
+    if (step == HazardSampleStep::Log)
+        npcs = HazardBlastersNear(bot, &skips);
+    HazardScanCounts const counts = HazardCountScan(at, npcs, bot->GetCombatReach(), 0.0f);
+    LOG_INFO("module.leeroy",
+        "hazard_follow_scan bot={} owner_led={} aware={} zones={} moving={} near_moving={} blasters={} walkers={} "
+        "lane_walkers={} beyond={} phase={} friendly={} standing={}",
+        guid, ownerLed ? 1 : 0, aware ? 1 : 0, zones, moving, nearMoving, counts.blasters, counts.walkers,
+        counts.laneWalkers, skips.beyond, skips.phase, skips.friendly, skips.standing);
 }
 
 // The first candidate the navmesh reaches from `from` that lands clear, no farther than the maximum shift and,
@@ -1119,6 +1281,8 @@ public:
         std::vector<HazardZone> own;
         std::uint64_t selection = 0;
         std::vector<HazardZone> const* zones = ZonesFor(bot, ai, hold, own, selection);
+        if (bot->GetMapId() == 533)
+            NoteFollowScan(bot, ai);
         // The humanizer's normal delay: a start from rest waits its draw where it stands, unless a hazard concerns it
         // (the zones' own legs, waits and step-asides come first).
         if (HumanizerDelayOn() && FollowWaits(bot, ai, zones, HazardPoint{x, y, z}))
@@ -1178,10 +1342,17 @@ public:
         // Near a moving npc, short legs (or a wait), so follow plans again from each fresh pass.
         unsigned pathChecks = 0;
         PoisonRoutes routes;
+        std::vector<HazardCutRay> cut; // the rays from `at` the navmesh cut short
+        std::optional<HazardPoint> landed; // the last spot passed, at the navmesh's own height there
         auto const reachable = [&](HazardPoint const& candidate)
         {
             if (std::hypot(candidate.x - at.x, candidate.y - at.y) < 0.01f)
                 return true; // waiting does not need a new route
+            if (HazardOnCutRay(cut, at, candidate))
+            {
+                ++routes.raySkipped; // the same boundary cuts it short: no check of its own
+                return false;
+            }
             if (++pathChecks > kCandidates)
             {
                 ++routes.budgetRejected;
@@ -1196,38 +1367,80 @@ public:
             {
                 ++routes.pathRejected;
                 routes.rejectedTypes |= path.GetPathType();
+                if (path.GetPathType() & PATHFIND_INCOMPLETE)
+                    HazardNoteCutRay(cut, at, candidate);
                 return false;
             }
             // The core's raycast branch normalizes its path points but does not
             // update GetActualEndPosition(). Inspect the actual walking endpoint.
             auto const& end = path.GetPath().back();
-            if (std::hypot(end.x - candidate.x, end.y - candidate.y) > 0.25f
-                || std::fabs(end.z - candidate.z) > 0.25f)
+            // The walk must end where it was asked to, in the plane. Its height is the navmesh's own floor there,
+            // not the straight line between the bot and its goal that the candidate's height came from (up to 2
+            // yards off in the hall, 2026-12-11), so it is kept, and the gap only counted.
+            routes.maxHeightErrorMm = std::max(routes.maxHeightErrorMm,
+                static_cast<std::uint32_t>(std::min(1000000.0f, std::fabs(end.z - candidate.z) * 1000.0f)));
+            if (std::hypot(end.x - candidate.x, end.y - candidate.y) > 0.25f)
             {
                 ++routes.endRejected;
-                routes.maxHeightErrorMm = std::max(routes.maxHeightErrorMm,
-                    static_cast<std::uint32_t>(std::min(1000000.0f, std::fabs(end.z - candidate.z) * 1000.0f)));
+                return false;
+            }
+            HazardPoint const ground{candidate.x, candidate.y, end.z};
+            // The leg judged the spot at the line's height: a floor height that puts it on another level is judged
+            // again there.
+            if (!HazardStandClear(ground, *zones, reach))
+            {
+                ++routes.endRejected;
                 return false;
             }
             float const height = bot->GetCollisionHeight() * 0.5f;
             // The route is already complete. Check collision trees directly;
             // CheckCollisionAndGetValidCoords would build a second navmesh ray.
             bool const clear = bot->GetMap()->GetMapCollisionData().GetStaticTree().isInLineOfSight(
-                       at.x, at.y, at.z + height, candidate.x, candidate.y, candidate.z + height,
+                       at.x, at.y, at.z + height, ground.x, ground.y, ground.z + height,
                        VMAP::ModelIgnoreFlags::Nothing)
                 && bot->GetMap()->GetDynamicMapTree().isInLineOfSight(
-                       at.x, at.y, at.z + height, candidate.x, candidate.y, candidate.z + height,
+                       at.x, at.y, at.z + height, ground.x, ground.y, ground.z + height,
                        bot->GetPhaseMask(), VMAP::ModelIgnoreFlags::Nothing);
-            if (!clear) ++routes.collisionRejected;
+            if (!clear)
+                ++routes.collisionRejected;
+            else
+                landed = ground;
             return clear;
         };
-        if (auto const leg = HazardMovingLeg(at, goal.answer, waypoint, *zones, reach, step, std::cref(reachable)))
+        HazardLegReason why = HazardLegReason::None;
+        std::optional<HazardPoint> held;
+        // Only out of combat does a navmesh refusal give the walk back: in combat follow's long path would keep the
+        // exit's escape waiting for it.
+        bool const mayYield = ai->GetState() == BOT_STATE_NON_COMBAT;
+        if (auto const leg = HazardMovingLeg(
+                at, goal.answer, waypoint, *zones, reach, step, std::cref(reachable), &why, mayYield))
         {
             target = *leg;
             changed = true;
-            if (std::hypot(target.x - at.x, target.y - at.y) < 0.01f) ++routes.waits;
+            if (landed && std::hypot(target.x - landed->x, target.y - landed->y) < 0.01f)
+                target.z = landed->z; // where the navmesh put the walk's end
+            if (std::hypot(target.x - at.x, target.y - at.y) < 0.01f)
+            {
+                ++routes.waits;
+                switch (why)
+                {
+                    case HazardLegReason::Shut: ++routes.heldShut; break;
+                    case HazardLegReason::Refused:
+                    case HazardLegReason::RefusedShut: ++routes.heldRefused; break;
+                    case HazardLegReason::Threat: ++routes.heldThreat; break;
+                    case HazardLegReason::None: break;
+                }
+                if (why != HazardLegReason::None)
+                    held = at;
+            }
         }
-        NotePoisonRoutes(KeyOf(bot), routes);
+        else if (why == HazardLegReason::Refused || why == HazardLegReason::RefusedShut)
+        {
+            ++routes.yielded;
+            if (why == HazardLegReason::RefusedShut)
+                ++routes.yieldedShut;
+        }
+        NotePoisonRoutes(KeyOf(bot), routes, guid, held);
         if (!changed)
             return false;
         x = target.x;
@@ -1252,18 +1465,18 @@ public:
         for (HazardZone const& zone : *zones)
             if (InHazard(at, zone, reach))
                 standing.push_back(zone);
-        // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own) leaves in time.
-        std::optional<HazardPoint> heading;
-        if (bot->isMoving() && bot->movespline && !bot->movespline->Finalized())
+        // A moving npc coming onto the bot's spot, unless another mover's walk (not this exit's own, which ends where
+        // the exit sent it) leaves in time along the path under way.
+        std::vector<HazardPoint> path = WalkUnderWay(bot);
+        if (!path.empty())
         {
             G3D::Vector3 const end = bot->movespline->FinalDestination();
-            heading = HazardPoint{end.x, end.y, end.z};
             std::lock_guard<std::mutex> lock(memoLock);
             if (auto const exit = exitMemo.find(guid); exit != exitMemo.end() && exit->second.moved
                 && std::hypot(exit->second.answer.x - end.x, exit->second.answer.y - end.y) < 2.0f)
-                heading.reset();
+                path.clear();
         }
-        bool const threat = HazardMovingThreat(at, heading, *zones, reach);
+        bool const threat = HazardMovingThreat(at, path, *zones, reach);
         if (standing.empty() && !threat)
         {
             std::optional<std::uint64_t> const clearAt = HumanizerDelayOn() ? std::optional(NowMs()) : std::nullopt;
@@ -1513,13 +1726,13 @@ void TickHazards(std::uint32_t diffMs)
     InterruptHeldCasts(aware);
 }
 
-std::vector<HazardBlaster> HazardBlastersNear(Player* bot)
+std::vector<HazardBlaster> HazardBlastersNear(Player* bot, HazardScanSkips* skips)
 {
     std::vector<HazardBlaster> npcs;
     Map* map = bot && bot->IsInWorld() ? bot->GetMap() : nullptr;
     if (!map || !ContextEnabled())
         return npcs;
-    BlastScanner scanner{bot, npcs};
+    BlastScanner scanner{bot, npcs, skips};
     Cell::VisitObjects(bot->GetPositionX(), bot->GetPositionY(), map, scanner, kScanYards);
     return npcs;
 }
@@ -1532,7 +1745,7 @@ bool HazardThreatenedFor(Player* bot)
         current = snapshot;
     }
     std::optional<GuardView> const view = GuardViewOf(current, bot);
-    return view && HazardMovingThreat(view->at, view->heading, view->zones, bot->GetCombatReach());
+    return view && HazardMovingThreat(view->at, view->path, view->zones, bot->GetCombatReach());
 }
 
 std::uint32_t HazardContextOwner()

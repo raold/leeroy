@@ -208,19 +208,66 @@ bool HazardFirstCrossingMoves(HazardPoint from, HazardPoint goal, std::vector<Ha
 // kHazardMovingLegYards but never shorter than `minLeg` (HazardDetourStep: a nearer spot would stop follow), when
 // the walk is clear; else the bot's own spot to wait, if HazardStandClear, or the nearest such spot to step aside
 // to. nullopt when no moving zone is near, when the bot stands in a zone (the exit's job), when a zone that stays
-// shuts the way (follow as before), or when no spot to wait on is in reach. With
-// a reachability filter, candidates must pass it; failure holds the current spot
-// instead of returning an unchecked follow goal.
+// shuts the way (follow as before), or when no spot to wait on is in reach. With a reachability filter, candidates
+// must pass it. A hold is for a moving npc, never for the navmesh: where only the filter refused a spot the walk
+// reaches clear and the bot may stand where it is, nullopt (follow walks the core's own path, guarded each tick by
+// the exit, HazardMovingThreat along the path under way); with `yieldRefused` false (in combat, where follow's long
+// path would keep the exit's escape waiting up to 5 s) it holds its spot instead. A bot in a moving npc's way with no
+// reachable step aside holds its spot instead of an unchecked follow goal. `reason`, when given, says why it held or
+// gave the walk back (HazardLegReason).
+// Why HazardMovingLeg answered the bot's own spot (a hold) or nullopt for the navmesh: Shut, a moving npc shuts the
+// straight walk before any spot to stand on (a hold); Refused, only the reachability filter refused a spot the walk
+// reaches clear (nullopt, or a hold with `yieldRefused` false); RefusedShut, as Refused, and a moving npc shuts the
+// straight walk farther on (a mixed yield: only the exit's guard carries the core's path past it); Threat, a moving
+// npc comes onto the bot's spot and no reachable step aside was found (a hold: the exit's guard moves it). None:
+// anything else.
+enum class HazardLegReason : std::uint8_t
+{
+    None,
+    Shut,
+    Refused,
+    RefusedShut,
+    Threat,
+};
 std::optional<HazardPoint> HazardMovingLeg(HazardPoint at, HazardPoint goal, std::optional<HazardPoint> waypoint,
     std::vector<HazardZone> const& zones, float reach, float minLeg,
-    std::function<bool(HazardPoint const&)> const& reachable = {});
+    std::function<bool(HazardPoint const&)> const& reachable = {}, HazardLegReason* reason = nullptr,
+    bool yieldRefused = true);
+// How long a member has held its own spot (a HazardMovingLeg hold), for the routes line: held answers are one hold
+// while they come no more than kHazardHoldGapMs apart (follow asks a few times a second; a member its AI kept busy
+// longer starts a fresh one). The caller drops the clock on an answer that does not hold.
+inline constexpr std::uint64_t kHazardHoldGapMs = 2000;
+struct HazardHoldClock
+{
+    bool started = false;
+    std::uint64_t startMs = 0, lastMs = 0;
+};
+// A held answer at `now`: how long the member has held so far.
+std::uint64_t HazardHoldFor(HazardHoldClock& clock, std::uint64_t now);
+// The straight rays from one spot that the navmesh cut short (the core's raycast path came back
+// PATHFIND_INCOMPLETE: it met a wall or a ledge before the point). Every farther point along such a ray meets the
+// same boundary, so it is refused without a path check of its own and the per-answer budget reaches the step-aside
+// spots (2026-12-19: from a bot against a ledge, all six checks went to one ray toward him).
+struct HazardCutRay
+{
+    float ux = 0, uy = 0, yards = 0; // its direction from the spot, and how far out the refused point lay
+};
+// The path check from `from` to `to` came back cut short (nothing for a `to` on `from` itself).
+void HazardNoteCutRay(std::vector<HazardCutRay>& cut, HazardPoint from, HazardPoint to);
+// `to` lies on a ray from `from` that was cut short, at least as far out as the point refused on it.
+bool HazardOnCutRay(std::vector<HazardCutRay> const& cut, HazardPoint from, HazardPoint to);
 
 // The exit also guards a bot from moving npcs whoever moves it: in a dungeon-clear run follow never asks the follow
 // spot (dungeon-clear holds, rests, rezzes and glides his group itself), and a bot parked in a slime's lane met each
 // slime there. A moving npc will come onto the bot's spot (HazardStandClear's test: its own radius plus the bot's
-// reach plus kHazardMarginYards within kHazardStandSeconds), and the walk the bot is on (to `heading`, another
-// mover's) does not reach a spot to wait on, within kHazardMovingNearYards, before it meets anything.
-bool HazardMovingThreat(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+// reach plus kHazardMarginYards within kHazardStandSeconds), and the walk the bot is on (another mover's, along
+// `path`) does not reach a spot to wait on, within kHazardMovingNearYards of path, before it meets anything. `path` is
+// the rest of the walk under way, point by point (the end of the segment under way first), never the straight line
+// to its final end: the core's path bends (round a ledge, say), and that line can leave clear while the bot walks on
+// into a slime; nor only the segment under way: the core lays a point every 4 yards or so, and a walk across a lane
+// runs on past it to its spot to wait on. Each piece is judged with the npcs where they will be when the bot starts
+// it, at kHazardWalkSpeed. Empty when the bot is not walking.
+bool HazardMovingThreat(HazardPoint at, std::vector<HazardPoint> const& path, std::vector<HazardZone> const& zones,
     float reach);
 // A spot to leave such a threat, or a moving npc's zone, for: one to wait on (HazardStandClear) that no moving npc
 // comes near (its radius, the reach and kHazardMarginYards) for the rest of its walk, so the bot leaves the lane and
@@ -284,6 +331,22 @@ bool HazardOutOfBands(HazardPoint spot, std::vector<HazardLaneBand> const& bands
 // that spawns after the scan, on a stretch of its lane now empty behind the caster, would pass it within its blast).
 // Every cast spot (HazardRezSpots) is out of the bands, so a rezzer refused for a band always has somewhere to go.
 bool HazardRezStartRefused(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// What one scan of such npcs holds for a spot, for group rez's and follow's scan lines (counts only): every npc it
+// kept, those walking (a velocity and time left on it), the lane walkers among those, and the two halves of
+// HazardRezStartRefused's answer there (`blast`: HazardBlastComes; `band`: in a lane walker's band).
+struct HazardScanCounts
+{
+    std::uint32_t blasters = 0, walkers = 0, laneWalkers = 0;
+    bool blast = false, band = false;
+};
+HazardScanCounts HazardCountScan(HazardPoint at, std::vector<HazardBlaster> const& npcs, float reach, float seconds);
+// When follow's scan line (HazardJob.cpp, map 533) samples: at most one line every kHazardSampleLineMs, taken the first
+// time a slime is around the member. `Log` when its snapshot holds a moving zone; otherwise `Scan`, a fresh blaster scan
+// at most once every kHazardSampleScanMs, logged only if it finds one; `Wait` else. `lineMs`/`scanMs`: the last line's
+// and the last scan's time, 0 for never.
+inline constexpr std::uint64_t kHazardSampleLineMs = 60000, kHazardSampleScanMs = 2000;
+enum class HazardSampleStep { Wait, Scan, Log };
+HazardSampleStep HazardSampleNext(std::uint64_t now, std::uint64_t lineMs, std::uint64_t scanMs, std::uint32_t movingZones);
 // Where a rezzer so refused walks to cast from instead of the body: spots on a kHazardRezGridYards grid round the
 // body, within `range` of it (the rez spell's range less a margin) and out of every band, the nearest the rezzer in
 // each of kHazardRezSectors sectors round the body (so the job's navmesh and sight checks try every side, not one
@@ -341,8 +404,8 @@ HazardExitState HazardExitStateForCast(std::optional<HazardExitAnswer> const& an
 // A bot whose AI an action holds (playerbots' food cheat sits it down to eat and drink for up to 20 s, SetActionDuration;
 // dungeon-clear's Smart Rest sits a whole party down) never asks the exit until the hold ends. Whether to wake it: the
 // exit would move it now (HazardMovingThreat over every zone that concerns it, moving or not, as the exit reads them;
-// `heading` the walk it is on, if any), unless the exit found no way out from here (it would only sit down again).
-bool HazardWakeHeld(HazardPoint at, std::optional<HazardPoint> heading, std::vector<HazardZone> const& zones,
+// `path` the walk it is on, if any), unless the exit found no way out from here (it would only sit down again).
+bool HazardWakeHeld(HazardPoint at, std::vector<HazardPoint> const& path, std::vector<HazardZone> const& zones,
     float reach, HazardExitState exit);
 // What held a member's AI when a pass ended that hold (the wake, or a cast interrupt), read before the reset. Between
 // two of its updates a free bot's AI waits too (playerbots' react delay, 0.1 s plus a stagger of up to 0.2 s per bot),
