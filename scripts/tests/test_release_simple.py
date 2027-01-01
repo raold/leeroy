@@ -249,6 +249,14 @@ class FailedSetsTest(SimpleCase):
         self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: failed bars: G6 ({self.WEAK}); bars without "
                                        f"data: G7, C1; 1 of 3 full runs lost, and 1 more that the guard held. {SIGNED}")
 
+    def test_one_that_the_guard_held_and_that_was_won_is_not_called_lost(self):
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run()), change=lambda state: (
+            state.update(voids=[dict(state["runs"].pop(), void="game", at="12:00:05", state="open")])))
+        self.verdict(*self.BARS)
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
+        self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: failed bars: G6 ({self.WEAK}); bars without "
+                                       f"data: G7. {SIGNED}")
+
     def test_it_begins_with_it_whatever_else_there_is_to_say(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
         self.full(LATER, ("A", 19, good.run()), source=other)

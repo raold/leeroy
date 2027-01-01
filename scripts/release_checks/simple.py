@@ -1,7 +1,8 @@
 """The simpler rule for Blackrock Caverns, by one signed word of the PM's: the build's last stimuli passed, no world of
 the build crashed without a line that says why, and at least three full runs on its rows killed every boss before the
-restart test. The sets' verdict and the three readings aren't asked, and the yes says so. Sets that failed are its first
-line, and each of their failed bars needs a line of its own (PM, 2027-01-01).
+restart test. The sets' verdict and the three readings aren't asked, and the yes says so. Sets that failed, or
+whose verdict nobody can read, are its first line, and each failed bar or missing verdict needs a line of its own (PM,
+2027-01-01).
 
 Nobody has to name the full runs: every one that was played on the build is looked for, and a lost one needs a line of
 its own, also if the guard held it. Only those of rounds and sets count; one of a reading, or for a person to read, is
@@ -279,9 +280,6 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
                     + ", which is Obsidius's death and no word of the other four" * won)
         elif own and result:
             text = _went(result, own)
-        elif own and entry not in stopped:  # the judge's code reads none that the runner took out for the guard
-            text = _went(dict(done=own.get("bossesKilled"), killed=own.get("bossesKilled"), seconds=own.get(
-                "durationS"), deaths=len(own.get("deaths") or [])), own)
         elif record:
             text = (f"{STOPPED}, and " * (entry in stopped) + f"dungeon-clear's own list says: {word}"
                     + "; nobody checked what its group wore and how it rested" * won)
@@ -376,15 +374,16 @@ def _verdict(files: Files, its: sets.Kept) -> str:
 
 
 def _failed(its: sets.Kept, full: list[Full]) -> tuple[list[str], Needs]:
-    """What the sets' own report has against them: a line for the yes to begin with, and what each failed bar needs.
-    A bar without data didn't fail, so the yes only names it."""
+    """What the sets' own report has against them, or that nobody can read a verdict: a line for the yes to begin with,
+    and what each failed bar or the missing verdict needs. A bar without data didn't fail, so the yes only names it."""
     name, report = its.folder.name, its.records.get("report.json")
-    if report is None:
-        return [], {}
+    if report is None and not full:
+        return [], {}  # nobody played them
+    gates, passed = (report or {}).get("gates") or [], (report or {}).get("ok") is True
     bars = [(str(gate.get("name")), gate.get("verdict"), _plain(gate.get("detail")))
-            for gate in report.get("gates") or [] if gate.get("verdict") not in sets.GOOD_GATES]
+            for gate in gates if gate.get("verdict") not in sets.GOOD_GATES]
     failed = [bar for bar in bars if bar[1] != NO_DATA]
-    if report.get("ok") is True and not failed:
+    if passed and gates and not failed:
         return [], {}
     lost, held = sum(run.what == "lost" for run in full), sum(run.what == "held" and bool(run.needs) for run in full)
     said = [what + ", ".join(names) for what, names in (
@@ -393,10 +392,16 @@ def _failed(its: sets.Kept, full: list[Full]) -> tuple[list[str], Needs]:
     if lost or held:
         said.append(f"{lost} of {sum(run.what in ('cleared', 'lost') for run in full)} full runs lost"
                     + f", and {held} more that the guard held" * bool(held))
-    how = "; ".join(said) + ". Each failed bar and each lost run has its own signed line below."
-    return [f"THE NORMAL TESTS FAILED, {name}: {how if said else 'its report says no more than that.'}"], {
-        ("failed_bar", name, bar): Need(f"a bar of the sets that says {verdict}: {detail}", reason=ALL_THE_SAME)
-        for bar, verdict, detail in failed}
+    needs = {("failed_bar", name, bar): Need(f"a bar of the sets that says {verdict}: {detail}", reason=ALL_THE_SAME)
+             for bar, verdict, detail in failed}
+    if why := ("they left no report" if report is None else "their report has no bar" if not gates else
+               "" if said else "their report doesn't say why"):
+        said.insert(0, why)
+        needs["no_verdict", name] = Need(f"sets whose verdict nobody can read: {why}", reason=ALL_THE_SAME)
+    head = ("THE NORMAL TESTS FAILED" if failed or report and not passed else
+            "NOBODY KNOWS WHETHER THE NORMAL TESTS PASSED")
+    return [f"{head}, {name}: {'; '.join(said)}. Each of these has its own signed line below; only a bar without data "
+            "needs none."], needs
 
 
 def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon: str, signed: Path,
