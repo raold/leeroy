@@ -3,6 +3,7 @@
 #include "DojoOffline.h"
 #include "DojoFixtureWatch.h"
 #include "DojoHuman.h"
+#include "DojoBesideRun.h"
 #include "DojoLead.h"
 #include "DojoVehicle.h"
 #include "DojoSota.h"
@@ -2061,6 +2062,7 @@ void AddSC_dojo_raid()
     AddSC_dojo_human();
     AddSC_dojo_fixture_watch();
     AddSC_dojo_lead();
+    AddSC_dojo_beside();
     AddSC_dojo_vehicle();
     AddSC_dojo_sota();
     AddSC_dojo_yogg();

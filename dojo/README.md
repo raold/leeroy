@@ -1084,6 +1084,26 @@ This checks native command handling and game behaviour; it does not exercise
 Discord or the mind's natural-language recognition. Reports and timestamped
 observations are saved under `<data>/runs/*-lead-*/`.
 
+### A dead bot raised beside its owner
+
+`realm --layout <layout> beside [--case 5]...` plays the cases for
+`Leeroy.GroupRez.RaiseBesideOwner` with the same synthetic guild and build: the
+owner and four fixed bots at level 80 in a fresh copy of Blackrock Caverns.
+Every case is played twice, each time in a world of its own, about two hours for
+all of them. `beside.py` has the cases and the rule each one is judged by.
+
+The harness makes the deaths. For case 2 it holds Rom'ogg at full health and the
+living out of danger for 90 seconds, then it takes the living back to the
+entrance, leaves the body in the boss's room and ends the fight. What happens
+after a death is the server's own doing. The first `dojo_beside struck` line of a
+command has to say `dead=1`; otherwise stop it, since no run would show anything.
+
+`mod_leeroy.conf` is changed for each run and put back. Should the command itself
+be killed in between, the original lies in the run's folder as
+`mod_leeroy.conf.original`; until it is back, the cases refuse to start. Runs are
+kept in `<data>/runs/*-beside-*/`: `report.json`, and for each one its
+`Server.log` and the driver's status lines.
+
 ### The level 90 foundation's in-world checks
 
 `realm --layout <layout> found` runs phase 0's in-world stimuli (brc-dojo-gate
