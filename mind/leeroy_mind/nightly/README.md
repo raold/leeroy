@@ -62,7 +62,7 @@ stage. Table `night_stage` holds what each run's stages did.
 `python -m leeroy_mind nightly --data-dir "$D" status` shows the last nights; `run`, `ledger`, `undo`,
 `enrich` and `veto` are its other commands.
 
-# GPU admission and requested photos
+## GPU admission and requested photos
 
 The arbiter keeps live leases in event order and serializes model administration under one
 lock. Ordinary nightly image stages still require no live leases. Requested-photo borrowing
@@ -105,13 +105,12 @@ time to copied deadlines. The credit covers safe cleanup/reload as well as the b
 image work, and does not extend unrelated queue waits. The off path attaches no borrow gate
 or credit tokens and keeps the ordinary deadline behavior.
 
-# Slang and `lexicon clean-junk`
+## Slang and `lexicon clean-junk`
 
 The `slang` stage (`vocab.py`) promotes a word that three public speakers used within 14 days
-of its first public use. The first night read the whole history at once, so every word then
-looked new, and ordinary words ("you", "now", "the") became slang: each adopter got a
-"Picked up 'X' from Y." memory, and the guard's gag ration then rewrote any draft holding the
-word. A word is now slang only when `vocab.junk_reason` finds none of:
+of its first public use. Newness alone is not enough: on a first night over a whole history every word
+looks new, and an ordinary word as slang makes the guard ration it. So a word is slang only when
+`vocab.junk_reason` finds none of:
 
 - `common`: an everyday word (`talk/everyday.py`): about 45,000 English words from SCOWL
   levels 10 to 40, capitalised ones lowercased (weekdays, months, holidays, nationalities, "tv";
@@ -133,7 +132,7 @@ Coined words and game slang stay possible ("zugzug", "gank", "kekw"). Each night
 met). `spread` never revives or spreads a retired slang term or an everyday or typo one, and
 the guard never rations a one-word everyday or typo slang term (a running joke it rations).
 
-Stored junk from before the fix is retired by a data step, never deleted:
+Stored junk terms are retired by a data step, never deleted:
 
 ```bash
 python -m leeroy_mind lexicon clean-junk --data-dir "$D"            # dry run: counts and a sample
@@ -153,11 +152,10 @@ terms (lexicon's adoption limit) gets no adoption back, nor its copy. Vocab rows
 `slang = 1`, nicknames and jokes are untouched, and member nicknames an old junk term displaced
 from their 8 adoption slots are not reactivated.
 
-## Relationship notes (`personas clean-notes`)
+### Relationship notes (`personas clean-notes`)
 
-The `notes` stage had already written sentences from those copies into `relationship.notes`
-("I picked up '<word>' and '<word>' from him"; "... hear him say '<word>' to me"), which
-every prompt with the other end in the talk shows. Since then the stage neither reads a slang
+A junk slang copy must not reach `relationship.notes` ("I picked up '<word>' from him"), which
+every prompt with the other end in the talk shows. So the `notes` stage neither reads a slang
 copy whose word is everyday (`relations._everyday_slang`, notes evidence and pins) nor keeps such
 a sentence in what the model writes (`personas/clean_notes.strip`: a sentence citing an
 everyday or typo word as picked up, any word of a quoted list, or as said "to me"). The stored
@@ -175,10 +173,10 @@ rest stays as written; a note of nothing else is left empty) and writes receipt
 `personas:clean-notes:<stamp>` with each changed row's note before and after. `--undo STAMP
 --go` puts back each note still as the run left it and marks the receipt undone.
 
-# Life beats: he lives far away
+## Life beats: he lives far away
 
-The night's life beats invented his texts, notes in her flat and visits, and those memories
-surfaced in chat as real. Now every life prompt ends on `life.FAR_AWAY` (after the built-in
+A life beat must never invent contact with him, since its memory surfaces in chat as real. Every
+life prompt ends on `life.FAR_AWAY` (after the built-in
 prompt or the owner's overlay): he lives far away, they only talk in the game and on the guild's
 Discord. Once her romance arc has met him in person (stage weekend or after, an `arc_meetup`
 row) it reads `FAR_AWAY_MET` instead: no "never met", still no invented contact in her everyday
@@ -199,10 +197,10 @@ evidence `beat:<id>`) that meets him (status `archived`, never deleted) and rais
 open life-beat memory that names him or touches her secret to private with him. The night's
 encounters and the romance arc's weekend and visit memories (meetings by design) are never
 touched. Receipts: meta `life_contact:retired:<id>` and `life_contact:rescoped:<id>` with the
-earlier status or scope. Chat and extraction memories that repeated an invented contact ("you
-texted me about my sandwich") stay active: the step does not reach them.
+earlier status or scope. Chat and extraction memories that repeat an invented contact stay active:
+the step does not reach them.
 
-# Structured reflection replies
+## Structured reflection replies
 
 The JSON answer pass starts with 1,024 output tokens. If an invalid answer's
 model diagnostics explicitly report `done_reason=length`, the existing correction
@@ -217,6 +215,5 @@ evidence that exceeds that estimate fails the unit before a model request.
 
 `nightly_json_cut` records attempt number and token/character counts.
 `nightly_json_failed` records failure class and the last reply's termination
-reason and counts. Neither carries the answer, notes or model error text. These
-diagnostics distinguish confirmed truncation from malformed replies; older
-`ReflectionError` records alone do not establish that truncation caused them.
+reason and counts. Neither carries the answer, notes or model error text. Only these lines show a
+truncation; a `ReflectionError` record alone does not.

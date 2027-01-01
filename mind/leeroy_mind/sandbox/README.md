@@ -24,7 +24,7 @@ It prints `sandbox: http://127.0.0.1:N` once the mind is up and has been greeted
 Ctrl+C or `POST /stop` stops it. `--online` starts with him in game (else he is out of the game
 and only DMs are possible until `POST /login`). `--reuse` runs on the snapshot already in `OUT`
 instead of copying the live data again: the way to replay a conversation on the same state with
-different code. library.db (about 1.6 GB) is copied once per `OUT`; `--fresh-library` copies it
+different code. library.db (the game library, large) is copied once per `OUT`; `--fresh-library` copies it
 again.
 
 `--fast` waits out no reading delay and no typing time: each line goes out as soon as the model

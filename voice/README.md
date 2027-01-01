@@ -14,8 +14,7 @@ voice is a blend of synthetic stock voices: none is cloned from a real person.
 
 Optional [Discord DM voice notes](../mind/leeroy_mind/voice_notes/README.md) use this service
 to render native audio files or transcribe an uploaded recording. They never open a room or
-microphone, and those files are kept indefinitely. The feature is on by default; restart
-voice, mind and console together when deploying its new wire types.
+microphone, and those files are kept indefinitely. The feature is on by default.
 
 ## Running it
 
@@ -31,7 +30,8 @@ uv pip install --python .venv/Scripts/python.exe -e ".[audio,tts,stt,test]"
 
 Its settings and data live outside the repo, in `LEEROY_VOICE_DATA` (default: `voice-data/`
 beside the repo): `voice.toml` (ports, devices, push-to-talk, sound), `decision.toml` and
-`ui-state.json`. The defaults name no audio device: sound plays on the Windows default device,
+`ui-state.json`. Every setting and its default is in `leeroy_voice/config.py`, class `VoiceConfig`. The
+defaults name no audio device: sound plays on the Windows default device,
 and no microphone opens until `voice.toml` names one.
 
 Audio defaults to the engine's native sound: `[sound] effects_enabled = false`. Model expression
