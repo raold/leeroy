@@ -518,10 +518,11 @@ struct ZealotSeen
     Spot at;
     uint32_t stacks;   // of its own Evolution
 };
-// Whom Karsh attacks: a member, or anything else (a pet, a guardian), which has no guid here.
+// Whom Karsh attacks: a member, or anything else (a pet, a guardian) by its entry.
 struct VictimNow
 {
     std::optional<uint64_t> member;
+    uint32_t entry = 0;
 };
 struct PullNow
 {

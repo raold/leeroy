@@ -204,6 +204,11 @@ int main()
             check(actual == name, std::string("the action built for \"") + name + "\" is named \"" + actual + "\"");
     }
 
+    // Patch 0126: the Army of the Dead is held by its name as well, so every action built for it must carry that name.
+    check(built.count("army of the dead") &&
+              built.at("army of the dead") == std::vector<std::string>{ "army of the dead" },
+          "the Army of the Dead's action is not named so");
+
     // The strategy's triggers and actions are in the dungeon's contexts, and each action carries its key.
     fs::path const brc = ai / "Dungeon" / "BRC";
     std::set<std::string> const triggers = KeysIn(brc / "BRCTriggerContext.h", "Trigger");

@@ -2183,7 +2183,7 @@ DOJO_TEST(BrcStateTellsWhomKarshAttacks)
         return fields.count("victim") ? fields.at("victim") : std::string("no field");
     };
     CHECK_EQ(victim(Boss::Karsh, VictimNow{ 1003 }), std::string("1003"));
-    CHECK_EQ(victim(Boss::Karsh, VictimNow{}), std::string("other"));
+    CHECK_EQ(victim(Boss::Karsh, VictimNow{ std::nullopt, 24207 }), std::string("other/24207"));  // an army's ghoul
     CHECK_EQ(victim(Boss::Karsh, std::nullopt), std::string("none"));
     CHECK_EQ(victim(Boss::Beauty, VictimNow{ 1003 }), std::string("no field"));
 }
@@ -2431,7 +2431,8 @@ std::string FormatDiag(nlohmann::json const& c)
                                          m.value("target", 0u),
                                          { m.at("x").get<float>(), m.at("y").get<float>(), m.at("z").get<float>() } });
     if (nlohmann::json const victim = f.value("victim", nlohmann::json()); !victim.is_null())
-        now.victim = victim == "other" ? VictimNow{} : VictimNow{ victim.get<uint64_t>() };
+        now.victim = victim.is_object() ? VictimNow{ std::nullopt, victim.at("entry").get<uint32_t>() }
+                                        : VictimNow{ victim.get<uint64_t>() };
     for (nlohmann::json const& z : f.value("zealots", nlohmann::json::array()))
         now.zealots.push_back(ZealotSeen{ z.at("guid").get<uint64_t>(), z.at("entry").get<uint32_t>(),
                                           z.at("hp").get<double>(),

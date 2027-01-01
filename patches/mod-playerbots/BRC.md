@@ -1,4 +1,4 @@
-# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118, 0124 and 0125)
+# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118 and 0124 to 0126)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);
@@ -21,7 +21,8 @@ list of units that are no target, playerbots' own pick with it, and "brc leave z
 `tests/BrcBeamWiring.cpp` (0105) has the walk to a post as well, with a ramp that no straight line leaves (0118).
 `tests/BrcDefenses.cpp` and `tests/BrcDefenseWiring.cpp` hold 0115's rules and its real functions, with
 the spells as the client's data has them. `tests/BrcKarshWiring.cpp` (0125) compiles Karsh's real tank plan and plays its
-rule through 14 recorded fights. The `patches` workflow builds them all against the patched
+rule through 14 recorded fights. `tests/BrcPositionMultiplier.cpp` has all the holds on stock actions, the army's (0126)
+with them. The `patches` workflow builds them all against the patched
 module.
 
 A switch here (`Playerbots.Brc...`) changed in the file takes effect after `.reload config` and then
@@ -67,6 +68,22 @@ six small waves as it is heated again.
 
 Heroic has no such limit yet. There his Bound Flames come each time the armour runs out, and nobody has looked at whether
 the party can take them.
+
+## No Army of the Dead on a boss (0126)
+
+The army is up to eight ghouls (24207) for 40 s. Each second every one of them taunts whatever stands within 15 yd
+(43263). The game spares only creatures with the boss flag in `type_flags`, and none of the five bosses here has it, so
+the army takes them off the tank. At Karsh that means nobody walks him back into the lava: in three of 14 recorded
+fights his armour ran out by itself and he stood off it for 10 to 25 s. Each of the three had a death knight. Whether
+the army was out then, those logs don't say; the dojo's log now names whoever he is on, a ghoul by its entry.
+
+So while one of the five is fighting within 100 yd of the bot, `BrcBurstMultiplier` holds "army of the dead" for every
+bot, the blood tank with low health included, on normal and heroic. On trash it stays allowed. An army called on trash
+less than 40 s before a boss still comes along; nothing stops that.
+
+Nothing else the bots call taunts a boss here. By the spells' data three more could: Twin Howl (58857) of an enhancement
+shaman's Spirit Wolves and Taunt (53477) of a hunter's tanking pet, both of which playerbots switches off in a dungeon
+group (`PetsAction.cpp`), and the Greater Earth Elemental, which no bot calls.
 
 ## The way down Corla's ramp (0118)
 
@@ -282,7 +299,7 @@ None of this has run in game. The checklist for the dojo gates (plan Task 10):
 - Karsh: whether he really stops inside 5 yd of the middle, whether 5 stacks and the 5 s
   refresh suit the healer, and the tank's path back in through the lava. Whether he comes along as soon
   as his armour has run out (0125): in three recorded fights it ran out by itself, and he then stood 7 to 15 yd
-  from the lava for 10 to 25 s, probably on somebody other than the tank. Whether the
+  from the lava for 10 to 25 s, probably on somebody other than the tank (0126). Whether the
   fallback spots stay inside the forge, and whether the tank is ever released.
 - Beauty: whether the 8 yd spread fights with stock ranged positioning in her small cave.
 - Obsidius: whether the shadow walk keeps healers in reach, and whether stock melee hits a

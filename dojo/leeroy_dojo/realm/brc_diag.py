@@ -484,9 +484,9 @@ def states(lines, boss: str, pull: int) -> list[dict]:
 
 def coolings(lines, pull: int) -> list[dict] | str | None:
     """Each time Karsh's armour ran out in his pull: when, for how long (to the fight's end where it was not heated
-    again) and whom the state lines in that time say he was on: a member's role, `other`, `none` or a guid that is no
-    member's. None: the log is from before 2026-12-31 and doesn't tell. `unreadable`: it tells nothing that can be read,
-    which changes nothing in what the try counts as."""
+    again) and whom the state lines in that time say he was on: a member's role, `other/` and the entry of a pet or a
+    guardian, `none` or a guid that is no member's. None: the log is from before 2026-12-31 and doesn't tell.
+    `unreadable`: it tells nothing that can be read, which changes nothing in what the try counts as."""
     found = _pull_lines(lines, "dojo_brc_karsh", "karsh", pull)
     if len(found) != 1 or not {"armour_ended_ms", "cold_ms"} & found[0].keys():
         return None

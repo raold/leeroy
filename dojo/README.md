@@ -1684,7 +1684,7 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   also have `zealots`, those she summoned (two, on heroic three), as guid/entry/health %/x/y/stacks (50284 kneels, 39987
   has evolved; the stacks are of its own Evolution). They leave with her, so her
   `at=end` line shows them as last read while she fought. Karsh's lines since 2026-12-31 have `victim`, whom he attacks: a
-  member's guid, `other` (a pet, a guardian) or `none`.
+  member's guid, `other/` and the entry of a pet or guardian (24207 is a ghoul of the Army of the Dead) or `none`.
 - `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
   `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
   own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the
