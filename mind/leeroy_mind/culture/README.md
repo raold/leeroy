@@ -27,10 +27,9 @@ screened library/receipt and encounter facts; unknown names stay generic. Each
 coin attempt is a separate nightly unit: a nonfatal model failure stays retryable
 and does not prevent later stages from running.
 
-### Origins from the life he leads now (2026-11-17)
+### Origins without his raids
 
-He has not raided since 2026-11-13, so no night produced an origin: no joke was ever
-coined and `culture_meme_plan` ended `no_joke` every night. Still code-built facts only:
+Jokes also come from nights he does not raid. These are code-built facts too:
 
 - **Wipes across nights.** The first-dead rule looks back 14 days (`WIPE_LOOKBACK`): the
   raids the members run by themselves wipe once a night, so two wipes on one boss span
@@ -52,10 +51,7 @@ coined and `culture_meme_plan` ended `no_joke` every night. Still code-built fac
   rows retire the joke as any missing origin does.
 - The scan logs `culture_origins night= found= room= by_kind=` (counts only).
 
-Not added: day-plan facts (three late shifts running has a 4% daily draw, and a plan has
-no stored row a term could be rooted on) and teased typos (the Discord rows hold no
-correction to build one from). Offline-raid loot gives no origin while every receipt
-ends unclaimed.
+Day plans and typos give no origin: neither leaves a stored row a term could be rooted on.
 
 Banter folds each old joke-use receipt into lifetime usage once when culture
 first consults that joke or the nightly fade runs. Delivered banter consumes lifetime usage; dropped
@@ -65,10 +61,6 @@ legacy lexicon birth/spread/fade behavior remain in use.
 Rewarded public lines and screened candidate jokes still create line-origin terms
 with culture enabled. Historical terms with restricted origins remain frozen,
 including their lifetime counters and holders' memories.
-
-The culture migration adds the lexicon fields and reserves the discord_meme table for
-later culture work. It does not publish memes or add a native key. Release is
-mind-only. Parallel migration-number collisions must be renumbered at merge.
 
 With culture enabled, targeted joke banter requires affinity at least 30 and refuses
 cruel teasers, hurt moods or emotions, active feuds and current owner hurts.
@@ -100,8 +92,8 @@ Two more switches inside enabled culture, both true by default and read once at 
 ```toml
 [culture]
 enabled = true
-calendar = false   # the server's own events in Discord talk and the awareness card
-loot = false       # close awards, raiders' wishes, and item tooltips in the console
+calendar = true    # the server's own events in Discord talk and the awareness card
+loot = true        # close awards, raiders' wishes, and item tooltips in the console
 ```
 
 A wrong type disables the whole culture table, Part A included. Older code reading a
@@ -157,9 +149,7 @@ raiders' equipment through the guild armory, and keeps for each raider the large
 `upgrade_gain` (the loot system's own rule; ties to the lower item id) in
 `culture:loot:wish`, recomputed every 12 hours or when the raid night changes. A raider
 whose equipment cannot be read wishes for nothing. Her role and stat family come from her
-talents (2026-11-24: wishes had followed her persona's raid role or a stale tree, a one-hand
-dagger for an Arms warrior, agility legs for a Restoration druid, a tank's neck for a Balance
-druid): the armory reads her active talent group from the characters database and the
+talents: the armory reads her active talent group from the characters database and the
 server's `Talent.dbc`/`TalentTab.dbc` (worldserver.conf `DataDir`; `guild/talents.py`, the page
 with most points as playerbots counts it), online or not; without that read the cast snapshot's
 tree stands, and with neither her persona's raid role, as before. A tree that fights with a
@@ -168,7 +158,7 @@ shield or off-hand item. The cache carries the version of the code that computed
 `culture/loot.py`, `guild/upgrades.py`, `guild/roles.py`, `guild/talents.py`): a cache another
 version computed is never read (seeds, console) and is recomputed at the next tick he is out of
 game (`culture_loot_wish_outdated event=`), so a release that changes the rule never serves the
-old wishes (the re-measure found a pre-#394 cache read until 03:01 the next night). Each wish seeds "<name> needs [<item>]
+old wishes. Each wish seeds "<name> needs [<item>]
 from <boss>" in #loot-and-dkp and the member's class channel, opened by that member; all
 wishes together weigh about three ordinary subjects. Item names pass the real-name screen.
 Legendary progress and BiS lists are not reachable: no data for either exists. Loot from
@@ -184,21 +174,20 @@ plain text. Several items share many names (10/25, normal/heroic): the guild's o
 that drops at its raid's size and difficulty by the library's loot chunks; failing both the
 popover lists the levels ("Item level 264 / 277") rather than guessing one.
 
-No migration, no native change and no model call. Release is mind and console only
-(`bash scripts/ac-release.sh <commit>`).
+Neither switch makes a model call.
 
 ## Part C: server bots, the guild's own emoji and original memes
 
 Three more switches inside enabled culture, each true by default and read once at mind start
-(restart the mind, and the console for `emoji`, after changing them; shipped features default on
-since 2026-11-25). Each can be turned off on its own:
+(restart the mind, and the console for `emoji`, after changing them). Each can be turned off on
+its own:
 
 ```toml
 [culture]
 enabled = true
-bots = false          # the server bots post the guild's real events
-emoji = false         # the guild's own role and class emoji in the console
-memes = false         # text memes, and image memes where the selfie worker renders
+bots = true           # the server bots post the guild's real events
+emoji = true          # the guild's own role and class emoji in the console
+memes = true          # text memes, and image memes where the selfie worker renders
 memes_per_week = 3    # image memes in any seven days (0-14; 0: text memes only)
 ```
 
@@ -282,7 +271,5 @@ images are left for later.
 Both meme stages are extension stages in the night's budget (one call for the plan; about 40 s
 of image work for each meme to render), counted only on a runner that has them.
 
-No migration (the `discord_meme` table is 0043's) and no native change. Release: mind, console and
-selfie worker (`bash scripts/ac-release.sh <commit>`); the selfie worker gains the bundled font and
-Pillow use for captions (`.venv/Scripts/python -m leeroy_selfie doctor` after the release reads
-the font). The console serves `/static/emoji/*.svg` from this release on.
+`.venv/Scripts/python -m leeroy_selfie doctor` in `selfie/` checks the bundled font the captions
+are drawn with.

@@ -103,8 +103,8 @@ D=F:/azerothcore/mind-data
   at a time (`keep_alive` 5m per call, the model unloaded when the next begins), then the
   reflection model for the judge, and unloads every model it used at the end, an interrupted run
   (Ctrl+C) included. Models that are not pulled are listed as missing and skipped; the tool never
-  pulls one. Native mod-ollama-chat can still load Orion while it runs (bot chatter near a
-  player): for clean timings stop the worldserver too.
+  pulls one. If native mod-ollama-chat uses the same Ollama, it can still load its model
+  while this runs (bot chatter near a player): for clean timings stop the worldserver too.
 - **Which turns.** Captured turns of the last 14 days (the 14 before the stored plan's end on a
   resumed run) whose every line is in the Turing corpus (typed, not spoken, not deleted), of
   the chosen `--kinds` (`whisper`, `dm`, `gdm`, `discord`, `guild`, `officer`, `party`, `raid`,

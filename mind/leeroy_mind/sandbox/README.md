@@ -140,7 +140,7 @@ there itself (with its own settings over QUIET) and starts `sandbox --lab --reus
 
 ## The GPU
 
-The sandbox uses the GPU through the shared Ollama: the live model (Orion) that the live mind
+The sandbox uses the GPU through the shared Ollama: the live model that the live mind
 keeps loaded, with the same requests and context size, so nothing is reloaded or unloaded, and
 the embedding model, which the live mind pins too. Its requests queue beside the live mind's in
 Ollama's four slots, so a busy sandbox can slow the live guild's answers a little. If the copy
