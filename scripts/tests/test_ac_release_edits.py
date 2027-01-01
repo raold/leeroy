@@ -379,14 +379,19 @@ class MergeTest(Checkout):
 talk = pathlib.Path("leeroy_mind/talk.py")
 here = [path for path in pathlib.Path(".").rglob("*") if path.is_file()]
 files = {path.as_posix(): path.read_bytes().decode("latin-1") for path in here}
-pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files]))
-for word in (b"broken", b"cracked"):
-    if word in talk.read_bytes():
-        print(f"FAILED tests/test_talk.py::test_it[{word.decode()} - so] - assert 1 == 2")
-if b"worse" in talk.read_bytes():
-    print("FAILED tests/test_talk.py::test_it[broken - so]_more - assert 1 == 2")
-print("2 passed in 0.1s")
-sys.exit(2 if b"halted" in talk.read_bytes() else b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
+pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files, os.environ.get("PYTEST_ADDOPTS")]))
+text, failed = talk.read_bytes(), {}
+for word, test in ((b"broken", "[broken - so]"), (b"cracked", "[cracked - so]"), (b"worse", "[broken - so]_more")):
+    if word in text:
+        failed["tests/test_talk.py::test_it" + test] = True
+        print(f"FAILED tests/test_talk.py::test_it{test} - AssertionError: assert 'her private words'")
+# As the real one keeps them: each failed test by its whole name, and nothing of what it said.
+for folder in [arg.partition("=")[2] for arg in sys.argv if arg.startswith("cache_dir=")]:
+    kept = pathlib.Path(folder, "v/cache/lastfailed")
+    kept.parent.mkdir(parents=True)
+    kept.write_text(json.dumps(failed))
+print("INTERNALERROR> her private words" if b"halted" in text else "2 passed in 0.1s")
+sys.exit(2 if b"halted" in text else bool(failed))
 """
     COMMITTED = {TALK: LINES, FAR: LINES, BOOTH: LINES, "mind/leeroy_mind/__init__.py": b"", "mind/pytest.py": PYTEST,
                  "mind/tests/test_talk.py": b"from leeroy_mind import talk\n",
@@ -479,7 +484,7 @@ sys.exit(2 if b"halted" in talk.read_bytes() else b"broken" in talk.read_bytes()
                                self.BOOTH: None})
         self.rehearse({self.TALK: self.THEIRS, "mind/leeroy_mind/brought.py": b"brought\n"})
         self.check()
-        asked, files = json.loads(self.seen.read_text(encoding="utf-8"))
+        asked, files, _ = json.loads(self.seen.read_text(encoding="utf-8"))
         named = ["tests/test_many.py", "tests/test_talk.py"]
         self.assertEqual(sorted(arg for arg in asked if arg.endswith(".py")), named)
         self.assertEqual(files["leeroy_mind/talk.py"].encode("latin-1"), self.BOTH)
@@ -494,7 +499,7 @@ sys.exit(2 if b"halted" in talk.read_bytes() else b"broken" in talk.read_bytes()
         self.write(self.root, {name: self.COMMITTED[name] + b"mine\n"})
         self.rehearse({name: b"theirs\n" + self.COMMITTED[name]})
         self.check()
-        asked, _ = json.loads(self.seen.read_text(encoding="utf-8"))
+        asked, _, _ = json.loads(self.seen.read_text(encoding="utf-8"))
         self.assertIn("tests/test_far.py", asked)
 
     def test_a_merged_file_that_no_test_names_is_named(self):
@@ -536,6 +541,43 @@ sys.exit(2 if b"halted" in talk.read_bytes() else b"broken" in talk.read_bytes()
         self.write(self.root, {self.TALK: self.MINE})
         self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
         self.refused_check("tests of mind fail on the merged tree: 2 passed")
+
+    def test_what_a_test_said_stays_out_of_the_release_s_log(self):
+        """An assertion on a prompt or a persona holds its text."""
+        self.write(self.root, {self.TALK: self.MINE})
+        for word in (b"broken", b"halted"):
+            with self.subTest(word):
+                self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", word + b"\n")})
+                said = self.check(rc=1)
+                self.assertNotIn("private", said)
+                self.assertIn("tests of mind fail", said)
+        self.rehearse({self.TALK: self.THEIRS, "mind/leeroy_mind/__init__.py": b"raise ValueError('her private words')\n"})
+        said = self.check(rc=1)
+        self.assertIn("leeroy_mind is not from the merged tree: ValueError", said)
+        self.assertNotIn("private", said)
+
+    def test_no_setting_of_this_machine_ends_the_tests_early(self):
+        """With a known failure first, the ones behind it would never have run."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        with patch.dict(os.environ, PYTEST_ADDOPTS="-x"):
+            self.check()
+        asked, _, more = json.loads(self.seen.read_text(encoding="utf-8"))
+        self.assertIsNone(more)
+        self.assertIn("--maxfail=0", asked)
+
+    def test_a_save_during_the_merge_is_an_edit_since(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        merged, newer = self.script._merged, self.MINE + b"one more\n"
+
+        def saves(*texts):
+            self.put(self.root / self.TALK, newer)
+            return merged(*texts)
+        with patch.object(self.script, "_merged", saves):
+            self.check()
+        self.aside_refused(f"{self.TALK} was edited since the check", "--merge", self.plan)
+        self.assertEqual((self.root / self.TALK).read_bytes(), newer)
 
     def test_a_failure_that_a_person_knows_is_named_and_kept(self):
         """Live's own edits may have taken away what a new test on main is about."""
@@ -662,6 +704,13 @@ sys.exit(2 if b"halted" in talk.read_bytes() else b"broken" in talk.read_bytes()
     def test_line_ends_come_home_as_the_owner_had_them(self):
         self.merged({self.TALK: self.MINE.replace(b"\n", b"\r\n")}, {self.TALK: self.THEIRS})
         self.assertEqual((self.root / self.TALK).read_bytes(), self.BOTH.replace(b"\n", b"\r\n"))
+
+    def test_the_same_text_with_other_line_ends_is_written_too(self):
+        """Git sees no edit there, so only the bytes say that it isn't home yet."""
+        mine = self.MINE.replace(b"\n", b"\r\n")
+        self.merged({self.TALK: mine}, {self.TALK: self.MINE})
+        self.assertEqual((self.root / self.TALK).read_bytes(), mine)
+        self.assertEqual(self.script.changed(self.root, self.out), [])
 
     def test_an_edit_that_the_release_brings_itself_is_none_any_more(self):
         edits = {self.TALK: self.MINE, "mind/new.py": b"new\n", self.BOOTH: None}
