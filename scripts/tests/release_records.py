@@ -358,9 +358,13 @@ class JudgedCase(unittest.TestCase):
     def log(self, folder, end=None, up=True):
         """The Server.log that a run kept of a session, and its hash as the runner writes it down."""
         folder.mkdir(parents=True, exist_ok=True)
-        played = _whole()[1].get(folder.name, []) if "-sets-" in folder.parent.name else []
-        (folder / "Server.log").write_text("\n".join([*[UP] * up, *played, end or ENDED, ""]), encoding="utf-8")
+        (folder / "Server.log").write_text("\n".join([*[UP] * up, *self.played(folder), end or ENDED, ""]),
+                                           encoding="utf-8")
         return {"Server.log": sha(folder / "Server.log")}
+
+    def played(self, session):
+        """The lines of the runs that were played in this session's folder."""
+        return _whole()[1].get(session.name, []) if "-sets-" in session.parent.name else []
 
     def stim(self, folder, lines=None, ends=(ENDED, ENDED), kept=None, **more):
         """A stimulus run, with its two boots."""
@@ -435,7 +439,10 @@ class JudgedCase(unittest.TestCase):
                 self.report["attempts"] = sets.attempts(layout, sets.BRC, self.runs / SETS, self.source)
             except Exception:  # noqa: BLE001 - a source that is damaged on purpose
                 self.report["attempts"] = []
-        run = self.play(SETS, self.report, self.state)
+        return self.ask(self.play(SETS, self.report, self.state), change)
+
+    def ask(self, run, change=lambda: None):
+        """What the command says of the report in this folder, with the lines that are signed."""
         covered, signed = self.data / "covered.txt", self.data / "approvals.txt"
         covered.write_text(self.guard or "", encoding="utf-8")
         lines = [f"release {self.build} {sha(run / 'report.json')}"]
