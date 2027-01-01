@@ -919,10 +919,12 @@ public:
                 run->TrashHit(mob->GetGUID().GetRawValue(), Now());
             return;
         }
-        run->Damaged(victim->GetGUID().GetRawValue(), attacker ? attacker->GetGUID().GetRawValue() : 0,
-                     FiledOf(attacker, victim), damage, victim->GetHealth(), Now());
-        if (PlayerbotAI::IsTank(victim->ToPlayer()))
-            run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth());
+        BlowKind const kind = run->Damaged(victim->GetGUID().GetRawValue(),
+                                           attacker ? attacker->GetGUID().GetRawValue() : 0,
+                                           FiledOf(attacker, victim), damage, victim->GetHealth(), Now());
+        if (PlayerbotAI::IsTank(victim->ToPlayer()))  // no attacker is no boss: BossOf(null) finds one not loaded
+            run->TankDamage(damage, victim->GetHealth(), victim->GetMaxHealth(),
+                            attacker ? BossOf(ScriptOf(victim->FindMap()), attacker) : std::nullopt, kind);
     }
     void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
     {

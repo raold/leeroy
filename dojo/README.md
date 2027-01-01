@@ -1713,6 +1713,11 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   Neither line has a `boss=` field: `brc_diag.py` takes a line with one for his fight's own.
 - `dojo_brc_trash`, a trash mob joining the pull or dying in it: `event`, `entry`, `spawn` and `reason`, the first that
   holds of `fighting` (before the boss did), `call_for_help`, `hit` (a member's damage started it) and `unknown`.
+- `dojo_brc_tank` (2027-01-01), right behind the fight line of a pull that cost the tank health: the parts of its
+  `tank_loss_pct_s`, in the same unit. `swing_pct_s` and `spell_pct_s` are the boss's own (a spell's ticks are spell);
+  `other_swing_pct_s` and `other_spell_pct_s` everybody else's: adds, what he summoned, the tank itself;
+  `untold_pct_s` the hits that no hook named, as lava or a fall. `swings` counts his that landed with damage, one of
+  two schools twice. His DamageModifier is in `swing_pct_s` alone. Each part is rounded by itself.
 - `dojo_brc_end`, a pull's last line: `result=kill|wipe|reset|lost|unknown` (`reset`: the boss left the fight with
   members alive; `lost`: the party left), the boss's last health in the fight, the members `alive`, and `raz`, his area
   as the pull began. Once a reading has found the whole party dead, the pull is a `wipe` with `alive=0` and the boss's

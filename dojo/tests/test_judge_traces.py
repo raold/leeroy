@@ -138,6 +138,8 @@ class BlackrockTest(TraceCase):
     EACH = {  # a line of any boss, who stands in it
         "brc_encounter": "brc_encounter boss={} event=wipe ms=40000 alive=0 deaths=5",
         "dojo_brc_fight": "dojo_brc_fight boss={} pull=1 result=wipe ms=40000 tank_loss_pct_s=4.00",
+        "dojo_brc_tank": "dojo_brc_tank instance=7 pull=1 boss={} swings=9 swing_pct_s=2.00 spell_pct_s=1.00 "
+                         "other_swing_pct_s=0.50 other_spell_pct_s=0.50 untold_pct_s=0.00",
         "dojo_brc_end": "dojo_brc_end instance=7 pull=1 boss={} result=wipe ms=40000 boss_pct=9.50 alive=0 raz=2",
         "dojo_brc_state": "dojo_brc_state instance=7 pull=1 boss={} ms=0 at=engage boss_pct=100.00 trash=none m=none",
         "dojo_brc_trash": "dojo_brc_trash instance=7 pull=1 boss={} ms=900 event=join entry=39994 spawn=1 reason=hit",
@@ -492,7 +494,8 @@ class EntryTest(EarlyRuns, unittest.TestCase):
         "a place or a distance": "box camp_yd danger_yd dist home_yd moved x xy y yd yd_at_free",
         "a health, a power, damage or a share":
             "blow_dmg boss_pct damage dmg_d dmg_h dmg_t enslaved_hp ghursha_hp heal5 hit_max hp hp_pct low_hp max "
-            "max_hp min_pct nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total",
+            "max_hp min_pct nazjar_hp overkill pct pet_dmg pets power raw_dmg tank_loss_pct_s total "
+            "swing_pct_s spell_pct_s other_swing_pct_s other_spell_pct_s untold_pct_s",
         "a count, a number or an amount":
             "absent adds_alive amount anchor beast breath_tank_raw carrying chain chain_bots chains chains_killed "
             "chains_up changed charge_d charge_h charge_t cleave_nontank dead dead_kills deaths dps_alive dps_hit "
@@ -501,7 +504,7 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             "moving needed no_los of on_chain paying_kills phase pool progress pull pups_at_engage pups_joined "
             "ranged_on_chain reheat_stacks roar_fears roar_fears_t rooted_in_reach rooted_out run_bots runty_hit "
             "sapper shadow_melee shadows_engage shadows_t1 shadows_t2 skull_begun skull_hits skull_landed spawned "
-            "splash_hits stacks stuck_bots tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t "
+            "splash_hits stacks stuck_bots swings tank_hit twitchy_d twitchy_h twitchy_t veil_max_d veil_max_h veil_max_t "
             "wave wave_alive"}
     # No proof of his pull: a mob of a boss's room or fight that can be fought without him, or nobody knows it can't,
     # or whose lines tell of him without its entry.
