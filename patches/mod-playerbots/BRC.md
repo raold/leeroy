@@ -1,4 +1,4 @@
-# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118 and 0124 to 0127)
+# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118 and 0124 to 0128)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);
@@ -22,9 +22,9 @@ list of units that are no target, playerbots' own pick with it, and "brc leave z
 `tests/BrcDefenses.cpp` and `tests/BrcDefenseWiring.cpp` hold 0115's rules and its real functions, with
 the spells as the client's data has them. `tests/BrcKarshWiring.cpp` (0125) compiles Karsh's real tank plan and plays its
 rule through 14 recorded fights. `tests/BrcKarshFirst.cpp` (0127) runs the strategy's list and the stock picks of a melee
-bot and a caster with it. `tests/BrcPositionMultiplier.cpp` has all the holds on stock actions, the army's (0126)
-with them. The `patches` workflow builds them all against the patched
-module.
+bot and a caster with it. `tests/BrcKarshPath.cpp` (0128) has his tank's way round a corner: the limits, the memory of
+the last answer, and the real plan and order on a made-up ramp. `tests/BrcPositionMultiplier.cpp` has all the holds on
+stock actions, the army's (0126) with them. The `patches` workflow builds them all against the patched module.
 
 A switch here (`Playerbots.Brc...`) changed in the file takes effect after `.reload config` and then
 `playerbots rndbot reload`: the first only rereads the file. A value that is neither on nor off means off (0117).
@@ -122,6 +122,44 @@ read counts as not so, and then everybody picks as before.
 
 `Playerbots.BrcKarshFirst = 0` switches it off. How long his fights get with it, and whether he stays on the tank while
 three damage dealers are on him, only a run can show.
+
+## Karsh's tank on the ramp (0128)
+
+A run in the dojo ended at its 60 minutes with Karsh at half health. Its tank had dragged him up the ramp east of the
+forge, 49 yd from the lava. From there all six straight lines into the lava end at the ramp's foot, after about a yard.
+So the plan had no spot, the tank stood still, his armour never got hot, and he took almost no damage. The navmesh has
+a way of 50 yd.
+
+Now a tank that none of the six straight lines takes into the lava asks the navmesh. It takes the way if all of this is
+so:
+
+- The way is whole, touches no lava or slime on its course, and ends within 1 yd of the spot and 2 yd of its height
+  (0118's check).
+- It is at most 70 yd long (`KARSH_WAY_MAX`) and at most 10 yd longer than the straight line (`KARSH_WAY_EXTRA`).
+- **No idle enemy stands within 20 yd of any part of it** (`KARSH_WAY_CLEAR`), or the tank would bring Karsh to the next
+  group. His own two Conflagrations don't count, nor does anything that fights already, is dead or can't be attacked.
+
+Anything that can't be read counts as not so, and then the tank stays where it is, as before. So it does on the west
+side of the forge, where most ways lead past the slaves at work. Where a straight line is free nothing is searched, and
+the way out of the lava stays as it was. Heroic has the rule as well.
+
+The plan is asked for with each of the bot's movements, so an answer holds for half a second (`BRCKarshWay.h`), for that
+tank in that instance only. If somebody walks up to the way, the next answer gives no new order; one that is under way
+is walked to its end. Once the tank hasn't had him for 5 s the fight is over, and the next one starts from nothing.
+
+To the server his lava is plain floor. The forge's model has magma, but 1.5 yd below it, and the core counts a point as
+in it only from 0.1 yd above the surface down. So no part of the way had to be exempt from the check on lava.
+
+`brc_karsh_way instance bot yd way_yd` in `Playerbots.log` says that the way was taken: the tank's yards to the lava in
+a straight line and those of the way. `brc_karsh_no_way instance bot yd why enemy` says why none was: `no_path`, `lava`,
+`level` and `short` as in 0118, `long` or `detour` for the two limits, `enemy` with the entry of who stands there; or
+playerbots refused the order: `cannot_move`, `earlier_move` or `refused`. Each comes once for a fight, and
+`earlier_move` only until a way was taken: Karsh walks behind the tank, so the spot shifts a little with every answer,
+and the order that still moves it is the walk's own. It doesn't use up the line for a real reason either. With neither
+line a straight line was free, or the switch is off.
+
+`Playerbots.BrcKarshPath = 0` turns it off. The places come from one recorded fight and the navmesh; no world has run it
+yet.
 
 ## The way down Corla's ramp (0118)
 
