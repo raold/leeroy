@@ -75,6 +75,13 @@ class SimpleCase(records.JudgedCase):
         change(state)
         path.write_text(json.dumps(state), encoding="utf-8")
 
+    def verdict(self, *gates, folder=SETS, **more):
+        """The report of the sets in this folder, with these bars: each one's name, verdict and detail."""
+        path = self.runs / folder / "report.json"
+        path.write_text(json.dumps(dict(dict(source=self.source, ok=False, gates=[
+            dict(zip(("name", "verdict", "detail"), gate)) for gate in gates]), **more)), encoding="utf-8")
+        return path
+
     def answer(self, change=lambda: None):
         approvals, self.approvals = self.approvals, [*self.simple, *self.approvals]
         try:
@@ -182,14 +189,83 @@ class YesTest(SimpleCase):
                 self.approvals = []
 
     def test_a_report_of_the_sets_is_named_with_each_bar_that_did_not_pass(self):
-        gates = [dict(name="G2", verdict="fail"), dict(name="G3", verdict="pass"), dict(name="C6", verdict="report"),
-                 dict(name="C7", verdict="no data")]
-        path = self.runs / SETS / "report.json"
-        path.write_text(json.dumps(dict(source=self.source, gates=gates)), encoding="utf-8")
+        path = self.verdict(("G2", "fail"), ("G3", "pass"), ("C6", "report"), ("C7", "no data"))
+        self.approvals = [f"failed_bar {SETS} G2 the next build repairs it"]
         self.assertIn(f"sets {SETS} {sha(path)}, whose verdict was NOT asked: G2 fail, C7 no data\n", self.goes_on())
-        for gates, said in (([dict(name="G2", verdict="pass")], "no bar of it failed"), ([], "it has no bar")):
-            path.write_text(json.dumps(dict(source=self.source, gates=gates)), encoding="utf-8")
+        self.approvals = []
+        for gates, said in (([("G2", "pass")], "no bar of it failed"), ([], "it has no bar")):
+            self.verdict(*gates)
             self.assertIn(f"{sha(path)}, whose verdict was NOT asked: {said}\n", self.goes_on())
+
+
+class FailedSetsTest(SimpleCase):
+    """Sets that ended in order and failed: nobody may sign for them without having read what failed."""
+    WEAK = "1 bosses at 2%/s or more (needs 3): karsh=4.28"
+    BARS = ("G3", "pass", "3/5"), ("G6", "fail", WEAK), ("G7", "no data", "never above 0"), ("C6", "report", "x=1")
+
+    def first(self):
+        return self.goes_on().splitlines()[0]
+
+    def test_each_failed_bar_needs_a_line_of_its_own(self):
+        self.verdict(*self.BARS, ("C2", "fail", "no free spot"))
+        line = f"failed_bar {SETS} G6 <why it may go live all the same, at least 3 words>"
+        said = self.refused(f"failed_bar: no signed line for {SETS} G6 [(]a bar of the sets that says fail: "
+                            f"{self.WEAK.replace('(', '[(]').replace(')', '[)]')}[)]; write: {line}")
+        self.assertIn(f"no signed line for {SETS} C2", said)
+        for name in ("G3", "G7", "C6"):
+            self.assertNotIn(f"{SETS} {name} ", said)
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
+        self.assertNotIn(f"no signed line for {SETS} G6", self.refused(f"no signed line for {SETS} C2"))
+        self.approvals.append(f"failed_bar {SETS} C2 the owner knows it")
+        self.assertIn(f"used: failed_bar {SETS} G6 the owner knows it\n    for: a bar of the sets that says fail: "
+                      f"{self.WEAK}\n", self.goes_on())
+
+    def test_a_word_that_nobody_here_knows_is_no_pass(self):
+        for word in ("partial", None):
+            self.verdict(("G6", word, "half of it"))
+            self.refused(f"failed_bar: no signed line for {SETS} G6 [(]a bar of the sets that says {word}: half of it")
+
+    def test_a_line_for_a_bar_that_did_not_fail_fits_nothing(self):
+        self.verdict(*self.BARS)
+        self.approvals = [f"failed_bar {SETS} {name} the owner knows it" for name in ("G6", "G7")]
+        self.refused(f"a line lacks anything here that it fits: failed_bar {SETS} G7")
+
+    def test_the_yes_begins_with_it_in_plain_words(self):
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run(**LOST)),
+                  ("A", 20, good.run(**LOST)), change=lambda state: state.update(
+                      voids=[dict(state["runs"].pop(), void="game", at="12:00:05", state="open")]))
+        self.verdict(*self.BARS, ("C1", "no data", "-"))
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it", f"lost_run {SETS} tp-19-3 the owner knows it",
+                          f"lost_run {SETS} tp-20-4 the owner knows it"]
+        self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: failed bars: G6 ({self.WEAK}); bars without "
+                                       "data: G7, C1; 1 of 3 full runs lost, and 1 more that the guard held. Each "
+                                       "failed bar and each lost run has its own signed line below.")
+
+    def test_a_no_without_a_failed_bar_is_said_too(self):
+        for bars, more in (((), {}), ((("G3", "pass", "3/5"),), {}), ((), dict(ok=None))):
+            self.verdict(*bars, **more)
+            self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: its report says no more than that.")
+        self.verdict(("G3", "pass", "3/5"), ok=True)
+        self.assertNotIn("THE NORMAL TESTS FAILED", self.goes_on())
+        self.verdict(*self.BARS, ok=True)
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
+        self.assertIn("THE NORMAL TESTS FAILED", self.first())
+
+    def test_a_detail_in_any_letters_can_be_printed(self):
+        self.verdict(("G6", "fail", "karsh \u2014 \u2192 4.28"))
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
+        self.assertIn("G6 (karsh - ? 4.28)", self.first())
+
+    def test_every_folder_of_sets_is_asked_but_one_on_other_rows(self):
+        self.full(LATER, ("A", 19, good.run()), source=dict(self.source, worldserver_sha256="9" * 64))
+        self.verdict(("G6", "fail", "x"), folder=LATER, source=dict(self.source, worldserver_sha256="9" * 64))
+        self.refused(f"failed_bar: no signed line for {LATER} G6")
+        other = dict(self.source, rows_sha256="8" * 64)
+        self.full(LATER, ("A", 19, good.run()), source=other, sql={"other": "1"})
+        path = self.verdict(("G6", "fail", "x"), folder=LATER, source=other)
+        said = self.goes_on()
+        self.assertNotIn("THE NORMAL TESTS FAILED", said)
+        self.assertIn(f"sets {LATER} {sha(path)}, whose verdict was NOT asked: G6 fail\n", said)
 
 
 class FullRunTest(SimpleCase):
@@ -224,10 +300,17 @@ class FullRunTest(SimpleCase):
         self.listed(dict(planId="tp-20-3", result="wipe", failReason="party wiped on Corla"))
         self.refused(f"lost_run: no signed line for {SETS} tp-20-3 .*own list says: wipe; party wiped on Corla[)]")
 
-    def test_one_that_the_guard_held_counts_for_nothing_and_needs_no_line(self):
-        for run in (good.run(), good.run(**LOST)):
+    def test_one_that_the_guard_held_counts_for_nothing_and_needs_a_line_if_it_was_lost(self):
+        setup = good.run(**LOST)
+        setup.record["result"] = "setup_failed"
+        for run, line in ((good.run(), []), (setup, []), (good.run(**LOST), [
+                f"lost_run {SETS} tp-19-3 the group pulled two packs"])):
             self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, run))
             self.hold_in(SETS, "tp-19-3")
+            if line:
+                self.refused(f"lost_run: no signed line for {SETS} tp-19-3 [(]a full run on this build and these rows "
+                             "that was lost and held by the guard [(]game[)], 2 of 5 bosses dead in 1800 s, 5 deaths")
+            self.approvals = line
             said = self.goes_on()
             self.assertIn("3 cleared, 0 lost, 1 held, 0 broken off", said)
             self.assertIn(f"  held {SETS} A 19 tp-19-3: by the guard (game)", said)
@@ -244,6 +327,22 @@ class FullRunTest(SimpleCase):
             state["voids"] = [dict(state["runs"].pop(), void="game", at="12:00:05", state="open")]
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run()), change=held)
         self.assertIn(f"  held {SETS} A 19 tp-19-3: by the guard (game)", self.goes_on())
+        lost = good.run(**LOST)
+        lost.record["failReason"] = "party wiped on Karsh"
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, lost), change=held)
+        said = (f"{SETS} tp-19-3 [(]a full run on this build and these rows that was lost and held by the guard "
+                "[(]game[)], 2 of 5 bosses dead in 1800 s, 5 deaths, level 82; party wiped on Karsh[)]")
+        self.refused(f"lost_run: no signed line for {said}")
+
+    def test_one_that_the_runner_took_out_without_its_record_counts_by_dungeon_clear_s_own_list(self):
+        def held(state):
+            state["voids"] = [dict(state["runs"].pop(), record=None, void="game", at="12:00:05", state="open")]
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run()), change=held)
+        self.listed(dict(planId="tp-18-2", result="success"))
+        self.assertIn(f"  held {SETS} A 19 tp-19-3: by the guard (game), it left no record\n", self.goes_on())
+        self.listed(dict(planId="tp-19-3", result="wipe", failReason="party wiped on Corla"))
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*lost and held by the guard [(]game[)], "
+                     "dungeon-clear's own list says: wipe; party wiped on Corla[)]")
 
     def test_one_whose_world_crashed_needs_that_world_s_line_and_no_other(self):
         self.ends[SETS, 1] = self.ends[SETS, "s1"] = CRASHED
@@ -471,7 +570,10 @@ class FullRunTest(SimpleCase):
         self.assertIn(f"  no run {SETS} A 19 tp-19-9: record: the run's setup failed\n", self.goes_on())
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[dict(fault, void="game")])
         self.assertIn(f"  held {SETS} A 19 tp-19-9: by the guard (game)", self.goes_on())
-
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[
+            dict(fault, void="game", why="gear", result="wiped")])
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-9 .*lost and held by the guard [(]game[)], gear; its "
+                     "result: wiped")
 
     def test_a_part_that_nobody_here_knows_may_be_one(self):
         """Wherever the runner wrote it down: a new part of the rounds or of a reading."""
@@ -789,6 +891,10 @@ class WholeSetsTest(records.JudgedCase):
     def test_a_lost_run_can_t_be_signed_there(self):
         self.approvals = [f"lost_run {SETS} tp-A-17 the group pulled two packs"]
         self.refused("a line lacks anything here that it fits: lost_run")
+
+    def test_nor_can_a_failed_bar(self):
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
+        self.refused("a line lacks anything here that it fits: failed_bar")
 
     def test_nor_can_a_lost_run_of_strand_s_test(self):
         lost = self.realm.strand(4, SMALL, source=self.source, spoil={"sa-normal-1": "behavior"})
