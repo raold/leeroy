@@ -108,9 +108,9 @@ class YesTest(SimpleCase):
         self.assertRegex(said, f"G1 pass, by the judge's own code, in the boots of {ROUNDS}: 1 boots, 3 error and "
                                "warning lines, none names a Blackrock Caverns id\n")
         self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost, 0 held, 0 broken off\n", said)
-        for text in (f"{ROUNDS} full-rows 59 tp-59-1: 5 of 5 dead in 1800 s, 0 deaths, level 82",
-                     f"{SETS} A 17 tp-17-1: 5 of 5 dead in 1800 s, 0 deaths, level 82",
-                     f"{SETS} A 18 tp-18-2: 5 of 5 dead in 1800 s, 1 death, level 82"):
+        for text in (f"{ROUNDS} full-rows 59 tp-59-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82",
+                     f"{SETS} A 17 tp-17-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82",
+                     f"{SETS} A 18 tp-18-2: 5 of 5 bosses dead in 1800 s, 1 death, level 82"):
             self.assertIn(f"  cleared {text}\n", said)
         self.assertIn("rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % "
                       "health and smart rest off\n", said)
@@ -198,10 +198,10 @@ class FullRunTest(SimpleCase):
         self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
 
     def test_a_lost_one_needs_a_line_of_its_own_and_is_named(self):
-        for run, text in ((good.run(**LOST), "2 of 5 dead in 1800 s, 5 deaths, level 82"),
-                          (good.run(duration=2701), "5 of 5 dead in 2701 s"),
-                          (good.run(manual=True), "5 of 5 dead in 1800 s, 0 deaths, level 82, stopped at the runner's"),
-                          (good.run(killed=5, skip=("karsh",)), "4 of 5 dead by its lines and 5 by its record")):
+        for run, text in ((good.run(**LOST), "2 of 5 bosses dead in 1800 s, 5 deaths, level 82"),
+                          (good.run(duration=2701), "5 of 5 bosses dead in 2701 s"),
+                          (good.run(manual=True), "5 of 5 bosses dead in 1800 s, 0 deaths, level 82, stopped at the"),
+                          (good.run(killed=5, skip=("karsh",)), "4 of 5 bosses dead by its lines and 5 by its record")):
             with self.subTest(text=text):
                 self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, run))
                 self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*{text}")
@@ -210,6 +210,19 @@ class FullRunTest(SimpleCase):
                 self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
                 self.assertRegex(said, f"  lost {SETS} A 19 tp-19-3: {text}")
                 self.approvals = []
+
+    def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
+        """In letters that every console can print."""
+        why = "run disabled: Onges died and no one left alive\ncan resurrect \u2014 killed by Rom'ogg \u2192 his chains"
+        said = "run disabled: Onges died and no one left alive can resurrect - killed by Rom'ogg . his chains"
+        lost = good.run(**LOST)
+        lost.record["failReason"] = why
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, lost))
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*2 of 5 bosses dead in 1800 s, 5 deaths, level 82; "
+                     f"{said}[)]")
+        self.broke(("A", 17, good.run()), ("A", 18, good.run()))
+        self.listed(dict(planId="tp-20-3", result="wipe", failReason="party wiped on Corla"))
+        self.refused(f"lost_run: no signed line for {SETS} tp-20-3 .*own list says: wipe; party wiped on Corla[)]")
 
     def test_one_that_the_guard_held_counts_for_nothing_and_needs_no_line(self):
         for run in (good.run(), good.run(**LOST)):
@@ -318,7 +331,7 @@ class FullRunTest(SimpleCase):
         for folder, name in ((LIKE, "like-live"), (ALONE, "A")):
             with self.subTest(folder=folder):
                 self.full(folder, (name, 66, good.run(**LOST)))
-                self.refused(f"lost_run: no signed line for {folder} tp-66-1 .*2 of 5 dead")
+                self.refused(f"lost_run: no signed line for {folder} tp-66-1 .*2 of 5 bosses dead")
                 self.approvals = [f"lost_run {folder} tp-66-1 the group pulled two packs at once"]
                 self.assertIn("3 cleared, 1 lost", self.goes_on())
                 self.approvals = []
@@ -326,7 +339,7 @@ class FullRunTest(SimpleCase):
                 said = self.goes_on()
                 self.assertIn("3 cleared, 0 lost", said)
                 self.assertIn(f"  cleared, not counted {folder} {name} 66 tp-66-1: a reading, or a run for a person to "
-                              "read, 5 of 5 dead", said)
+                              "read, 5 of 5 bosses dead", said)
         self.full(SETS, ("A", 17, good.run()))
         self.refused("full runs: 2 cleared")
 
@@ -389,7 +402,7 @@ class FullRunTest(SimpleCase):
             said = self.goes_on()
             self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
             self.assertRegex(said, "not counted, on other rows: 20261220_070000-brc-rounds-ffffffff full-again 58 "
-                                   "tp-58-1: [25] of 5 dead")
+                                   "tp-58-1: [25] of 5 bosses dead")
 
     def put_rounds(self, folder, source):
         report = json.loads(self.beside_file["rounds"].read_text(encoding="utf-8"))
@@ -567,6 +580,23 @@ class EvidenceTest(SimpleCase):
         self.refused(f"crash: no signed line for {name} ")
         self.approvals.append(f"crash {name} {sha(self.realm.logs / name)} that test killed it on purpose")
         self.assertIn(f"not in order: {name}, worldserver-20261220_184100.out, by the restart test\n", self.goes_on())
+
+    def test_a_restart_test_that_broke_off_or_was_tried_out_is_known_and_its_killed_world_asked(self):
+        """Its runner gives the folder one of these names then. It says nothing about the build, so the world that it
+        killed needs its own line, and the newest test that has the name stays the one."""
+        for hour, name in ((14, "broken-off"), (20, "trial")):
+            with self.subTest(name=name):
+                folder = self.restarted(hour).parent
+                (folder / "restart.txt").unlink()
+                (folder / "report.json").write_text(json.dumps(dict(
+                    kind="dojo-brc-restart", format=1, build=self.source["worldserver_sha256"], sets=None,
+                    end="the test could not go on, which says nothing about the build", why="a bot is missing",
+                    proof=[], worlds=[])), encoding="utf-8")
+                folder.rename(folder.with_name(folder.name.replace("-restart", f"-{name}")))
+                killed = f"worldserver-20261220_{hour}4100.out"
+                self.refused(f"crash: no signed line for {killed} ")
+                self.approvals.append(f"crash {killed} {sha(self.realm.logs / killed)} that test killed it on purpose")
+                self.assertIn("worldserver-20261220_184100.out, by the restart test", self.goes_on())
 
     def test_another_build_s_world_is_not_asked(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40))
