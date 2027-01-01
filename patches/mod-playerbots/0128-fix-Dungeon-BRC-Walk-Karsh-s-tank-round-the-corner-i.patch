@@ -17,14 +17,14 @@ fight that the way was taken or why not.
 
 Playerbots.BrcKarshPath = 0 turns it off.
 ---
- conf/playerbots.conf.dist          |   5 ++
+ conf/playerbots.conf.dist          |   5 +
  src/Ai/Dungeon/BRC/BRCActions.cpp  |  21 ++++-
- src/Ai/Dungeon/BRC/BRCKarshWay.h   | 138 +++++++++++++++++++++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp |  76 +++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCKarshWay.h   | 146 +++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 103 +++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCTriggers.h   |   9 ++
  src/PlayerbotAIConfig.cpp          |   1 +
  src/PlayerbotAIConfig.h            |   1 +
- 7 files changed, 249 insertions(+), 2 deletions(-)
+ 7 files changed, 284 insertions(+), 2 deletions(-)
  create mode 100644 src/Ai/Dungeon/BRC/BRCKarshWay.h
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
@@ -77,10 +77,10 @@ index 02590cc7..4612b855 100644
  bool BrcKarshLavaAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCKarshWay.h b/src/Ai/Dungeon/BRC/BRCKarshWay.h
 new file mode 100644
-index 00000000..515b8732
+index 00000000..b0b87250
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCKarshWay.h
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,146 @@
 +/*
 + * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
 + * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
@@ -133,13 +133,20 @@ index 00000000..515b8732
 +// Whether `who` stands clear of a way. One whose points can't be read is clear of nobody.
 +inline bool ClearOfWay(std::vector<Place> const& way, Place who)
 +{
-+    return way.empty() || !(who.x > 1e9f);
++    for (std::size_t i = 1; i < way.size(); ++i)
++        if (!(YardsToLeg(way[i - 1], way[i], who) > KARSH_WAY_CLEAR))
++            return false;
++    return way.size() > 1;
 +}
 +
 +// Why the way to a spot isn't taken, or null. A length nobody can read is too long.
 +inline char const* KarshWayRefused(EscapePath const& way, Point spot, float straight)
 +{
-+    return way.length + spot.x + straight > 1e9f ? "long" : nullptr;
++    if (char const* why = WayRefused(way, spot))
++        return why;
++    return !(way.length <= KARSH_WAY_MAX)                ? "long"
++           : !(way.length <= straight + KARSH_WAY_EXTRA) ? "detour"
++                                                         : nullptr;
 +}
 +
 +// What the last search found: the spot and the yards of the way to it, or why there is none, and the entry of the enemy
@@ -171,14 +178,15 @@ index 00000000..515b8732
 +    std::optional<KarshWay> Known(std::uint32_t instance, std::uint64_t tank, std::uint32_t nowMs)
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
-+        return fights[{ instance, tank + nowMs }].way;
++        Fight const& fight = fights[{ instance, tank }];
++        return fight.way && nowMs - fight.askedMs < KARSH_WAY_ASK_MS ? fight.way : std::nullopt;
 +    }
 +
 +    // The last answer, however old.
 +    std::optional<KarshWay> Last(std::uint32_t instance, std::uint64_t tank)
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
-+        return fights[{ instance + 1, tank }].way;
++        return fights[{ instance, tank }].way;
 +    }
 +
 +    void Keep(std::uint32_t instance, std::uint64_t tank, std::uint32_t nowMs, KarshWay const& way)
@@ -193,8 +201,8 @@ index 00000000..515b8732
 +    bool Tells(std::uint32_t instance, std::uint64_t tank, bool taken)
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
-+        Fight const& fight = fights[{ instance, tank }];
-+        return taken ? fight.tookTold : fight.noWayTold;
++        Fight& fight = fights[{ instance, tank }];
++        return !std::exchange(taken ? fight.tookTold : fight.noWayTold, true);
 +    }
 +
 +private:
@@ -220,7 +228,7 @@ index 00000000..515b8732
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index e4c9c84b..a05ad138 100644
+index e4c9c84b..69bc6f00 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -17,6 +17,10 @@
@@ -234,7 +242,7 @@ index e4c9c84b..a05ad138 100644
  #include "LastSpellCastValue.h"
  #include "Map.h"
  #include "PathGenerator.h"
-@@ -204,10 +208,53 @@ Creature* KarshTankedBy(Player* bot)
+@@ -204,10 +208,80 @@ Creature* KarshTankedBy(Player* bot)
      return karsh && karsh->GetVictim() == bot ? karsh : nullptr;
  }
  
@@ -244,15 +252,42 @@ index e4c9c84b..a05ad138 100644
 +// Patch 0128. A living enemy that fights nobody yet and stands too near a way, or none. Karsh's own two don't count.
 +Unit* IdleEnemyBy(Player* bot, std::vector<BrcRules::Place> const& way)
 +{
-+    return way.empty() ? bot : nullptr;
++    float const range = BrcRules::KARSH_WAY_MAX + BrcRules::KARSH_WAY_CLEAR;
++    std::list<Unit*> enemies;
++    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, range);
++    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, enemies, check);
++    Cell::VisitObjects(bot, searcher, range);
++    for (Unit* enemy : enemies)
++        if (!enemy->IsInCombat() && enemy->GetEntry() != NPC_CONFLAGRATION &&
++            enemy->isTargetableForAttack(false, bot) &&
++            !BrcRules::ClearOfWay(way, { enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ() }))
++            return enemy;
++    return nullptr;
 +}
 +
 +// The navmesh's way into the lava. The first spot with a whole way decides, since the others lie within 4 yd of it.
 +BrcRules::KarshWay SearchKarshWay(Player* bot, std::vector<BrcRules::Point> const& spots, float z)
 +{
 +    BrcRules::KarshWay found;
-+    if (spots.empty() && IdleEnemyBy(bot, {}))
-+        found.yards = z;
++    PathGenerator path(bot);
++    for (BrcRules::Point spot : spots)
++    {
++        BrcRules::EscapePath const way = WayOnFloor(bot, path, spot, z, z);
++        std::vector<BrcRules::Place> points;
++        for (G3D::Vector3 const& point : path.GetPath())
++            points.push_back({ point.x, point.y, point.z });
++        char const* const broken = points.size() > 1 ? BrcRules::WayRefused(way, spot) : "no_path";
++        float const straight = BrcRules::Distance(PointOf(bot->GetPosition()), spot);
++        found = { spot, way.length, broken ? broken : BrcRules::KarshWayRefused(way, spot, straight), 0 };
++        if (broken)
++            continue;
++        if (Unit* enemy = found.why ? nullptr : IdleEnemyBy(bot, points))
++        {
++            found.why = "enemy";
++            found.enemy = enemy->GetEntry();
++        }
++        break;
++    }
 +    return found;
 +}
 +
@@ -288,7 +323,7 @@ index e4c9c84b..a05ad138 100644
      Aura* armor = karsh->GetAura(SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
      int const stacks = armor ? armor->GetStackAmount() : 0;
      int const msLeft = armor ? armor->GetDuration() : 0;
-@@ -217,7 +264,8 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+@@ -217,7 +291,8 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
      {
          if (karsh->GetExactDist2d(KARSH_LAVA) <= KARSH_HEATS - 1.0f)
              return BrcRules::MovePlan::Stay;
@@ -298,7 +333,7 @@ index e4c9c84b..a05ad138 100644
              return BrcRules::MovePlan::Stuck;
          return bot->GetExactDist2d(to) <= KARSH_SPOT_REACHED ? BrcRules::MovePlan::Stay : BrcRules::MovePlan::Go;
      }
-@@ -468,6 +516,32 @@ bool BrcTooCloseToLava(Player* bot)
+@@ -468,6 +543,32 @@ bool BrcTooCloseToLava(Player* bot)
             bot->GetExactDist2d(KARSH_LAVA) < LAVA_KEEP_AWAY;
  }
  
