@@ -894,6 +894,30 @@ what = "an offline ToC run that ended with no kill (guild_raid; code: its outcom
 db = { from = "guild_raid", where = "offline = 1 AND raid_key = 'toc' AND ended IS NOT NULL AND kills = 0", time = "ended", unit = "s", code = "outcome" }
 
 [[feature]]
+id = "dc_wipe_handback"
+name = "Dungeon-clear hands a wipe back to him and records each boss pull's bars"
+prs = [584]
+note = "Dungeon-clear's own lines reach Playerbots.log only while its channel falls back there; mod_dungeon_clear.conf routes it to DungeonClear.log, which has no times and is not read, so both are observed only. A hand-back needs a group he is in (offline raids still regroup), so the first live one is the only proof of that path."
+
+[[feature.evidence]]
+id = "handback"
+kind = "observed"
+what = "a wipe in a group he was in was handed back: dungeon-clear revived and moved nobody and turned off (dc_raid_wipe_handback; code: wipe, or unreachable for the Oculus drake driver)"
+log = "playerbots"
+token = "dc_raid_wipe_handback "
+pattern = '^dc_raid_wipe_handback map=\d+ instance=\d+ members=\d+ dead=\d+ cause=(?P<code>wipe|unreachable)'
+example = "2026-12-12 22:30:00 dc_raid_wipe_handback map=631 instance=1840 members=25 dead=23 cause=wipe"
+
+[[feature.evidence]]
+id = "boss_contact"
+kind = "observed"
+what = "dungeon-clear recorded the group's health and mana as the objective boss touched it (dc_boss_contact, at most once per 120 s per boss)"
+log = "playerbots"
+token = "dc_boss_contact "
+pattern = '^dc_boss_contact entry=\d+ '
+example = '2026-12-12 22:29:00 dc_boss_contact entry=36855 boss="Lady Deathwhisper" contact=Tankbot dist=14.6 tank=Tankbot target=none room_trash=0 pull_phase=0 members=2 dead=0 fighting=2 | Tankbot 80/31 f 15; Healbot 100/53 i 25;'
+
+[[feature]]
 id = "offline_ulduar"
 name = "Offline raids in Ulduar (Flame Leviathan passed)"
 prs = [397]
