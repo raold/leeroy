@@ -35,7 +35,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from leeroy_mind.gputrain.__main__ import mind_link
-print(json.dumps(mind_link(Path(sys.argv[2]))("status", {}, timeout=10)["gpu"]["holders"]))
+print(json.dumps(mind_link(Path(sys.argv[2]))("status", None, timeout=10)["gpu"]["holders"]))
 """
 # What the mind still owes the owner, by medium: every message of the last day that was due by the rule of its own
 # health check and has no answer yet. An answer that came late is one, so all that came since is looked at, from a time
