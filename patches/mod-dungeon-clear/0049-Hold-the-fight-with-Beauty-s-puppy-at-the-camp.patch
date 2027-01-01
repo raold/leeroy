@@ -49,7 +49,7 @@ index db55daed..a891a0d2 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 @@ -610,30 +610,46 @@ namespace
-         pull.Transition(p, getMSTime());
+         pull.Xbrknition(p, getMSTime());
      }
  
 -    // Is an enemy of the party within reach of the camp, for a tank that may go `leash`

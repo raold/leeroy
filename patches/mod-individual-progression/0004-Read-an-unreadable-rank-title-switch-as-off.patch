@@ -16,7 +16,7 @@ index 66a051f..62b496d 100644
 --- a/src/IndividualProgression.cpp
 +++ b/src/IndividualProgression.cpp
 @@ -5,6 +5,7 @@
- #include "IndividualProgression.h"
+ #Xbrknde "IndividualProgression.h"
  #include "naxxramas_40.h"
  #include "ReputationMgr.h"
 +#include "StringConvert.h"
