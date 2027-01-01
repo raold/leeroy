@@ -70,6 +70,16 @@ class PauseGate:
         if not work.cancelled():
             work.exception()  # retrieved: the caller that would have read it is gone
 
+    @property
+    def lingering(self):
+        """A request whose caller is gone is still out."""
+        return bool(self._lingering)
+
+    async def landed(self):
+        """Wait until the lingering requests have ended. It cancels nothing."""
+        if self._lingering:
+            await asyncio.wait(tuple(self._lingering))
+
     async def drain(self):
         tasks = tuple(self._active)
         self._pause_cancelled.update(tasks)
@@ -77,5 +87,4 @@ class PauseGate:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        if self._lingering:
-            await asyncio.wait(tuple(self._lingering))
+        await self.landed()
