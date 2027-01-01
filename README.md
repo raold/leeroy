@@ -803,7 +803,7 @@ The voice service and the photo worker are optional; their setup is in
 
 ```bash
 ./ac-update.sh [--dry-run]   # pull core + git modules, rebasing local patches
-./ac-backup.sh [label]       # mysqldump all four databases
+./ac-backup.sh [label]       # mysqldump all four databases; keeps the newest five sets of each label
 ./ac-build.sh                # preflight checks, configure, build
 ./ac-release.sh [--native] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
 ./ac-server.sh start|stop|status # the game servers and the mind; stops the worldserver cleanly over local SOAP
