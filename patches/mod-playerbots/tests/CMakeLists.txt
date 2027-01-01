@@ -298,11 +298,17 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnKneelingZealot(Player* bot, U
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcLeaveZealotTrigger::IsActive()" BrcLeaveZealotTrigger)
 extract_method("${brc}/BRCActions.cpp" "bool BrcLeaveZealotAction::Execute(Event /*event*/)" BrcLeaveZealotExecute)
 add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
-# Patch 0127: Karsh before his two Conflagrations: the rule, the strategy's list, and the picks of a melee bot and a
-# caster with it.
+# Patch 0127: Karsh before his two Conflagrations: the rule, the strategy's list, and the whole pick of a melee bot and a
+# caster with it, a person's marks and orders included.
 extract_method("${brc}/BRCTriggers.cpp" "Creature* BrcEngagedBoss(Player* bot, uint32 entry)" BrcKarshEngagedBoss)
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnLivingTank(Unit* mob)" BrcOnLivingTank)
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcKarshFirst(Player* bot)" BrcKarshFirst)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcAskedFor(PlayerbotAI* botAI, Unit* mob)" BrcAskedFor)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/RtiTargetValue.cpp"
+    "int32 RtiTargetValue::GetRtiIndex(std::string const rti)" BrcRtiIndex)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "bool FindTargetStrategy::IsHighPriority(Unit* attacker)" BrcHighPriority)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp" "Unit* DpsTargetValue::Calculate()" BrcDpsTarget)
 extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::SpareConflagrations(GuidSet& exclusions)"
     BrcSpareConflagrations)
 extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp"
