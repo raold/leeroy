@@ -662,7 +662,8 @@ class EvidenceTest(SimpleCase):
     def test_a_folder_of_a_kind_that_nobody_here_knows_refuses_with_its_name(self):
         """The next new command may play full runs in it. A name without a date is none of a runner's."""
         for name in ("20261220_170000-brc-again-12345678", "20261220_170000-brc-restart-2nd", "20261220_170000-x",
-                     "20261220_170000-tjs-sets-12345678", "20261220_170000-brc-sets", "runs by hand"):
+                     "20261220_170000-tjs-sets-12345678", "20261220_170000-sc-full", "20261220_170000-brc-sets",
+                     "runs by hand"):
             with self.subTest(name=name):
                 (self.runs / name).mkdir()
                 self.refused(f"{name}: nobody here knows what is played in a folder of this kind, and it may be full "
@@ -671,7 +672,7 @@ class EvidenceTest(SimpleCase):
 
     def test_every_kind_that_is_played_on_the_machine_is_known(self):
         for kind in ("brc-diag", "brc-control", "tott-stim", "tott-sets", "tott-reading-ozumat", "tott-tries-ghursha",
-                     "tottdiag-stim", "beside"):
+                     "tottdiag-stim", "tjs-full", "sc-full", "beside"):
             (self.runs / f"20261220_170000-{kind}-12345678").mkdir()
         self.goes_on()
 
