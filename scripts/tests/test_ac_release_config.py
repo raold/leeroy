@@ -214,10 +214,10 @@ class StrandLaterTest(ConfigTest):
         self.before = self.bytes()
 
     def test_switched_off_by_the_release_before_they_go_on_and_the_way_back_knows_it(self):
-        for was in ("0", "false", '"No"'):
+        for was, *words in (("0",), ("false", "--judged-rest"), ('"No"',)):
             with self.subTest(was=was):
                 self.there(f"Playerbots.SotaTactics = {was}")
-                said = self.run_config("plan").splitlines()
+                said = self.run_config("plan", *words).splitlines()
                 self.assertIn(f"{self.KEY}: {was} -> 1", said)
                 self.assertIn(f"{self.KEY} was {was}, its test has passed: it takes the build's default again, 1", said)
                 self.assertEqual(self.bytes(), self.before)
