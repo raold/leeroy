@@ -2085,7 +2085,8 @@ DOJO_TEST(BrcRunKeepsEachBossCountersWhenPullsOverlap)
     CHECK(!lines.empty() && Fields(lines[0]).at("boss") == "karsh");
     lines = run.Tick(With(Boss::Karsh, Fail), 0, false, 4000);
     CHECK(LineOf(lines, "dojo_brc_karsh") == "dojo_brc_karsh instance=77 pull=1 heatwave_hits=1 heatwave_nontank=1 "
-                                            "reheat_stacks=none cleave_nontank=0");
+                                            "reheat_stacks=none cleave_nontank=0 armour_ended_ms=none "
+                                            "cold_ms=none");
 }
 
 // Review M7 on #722: the observer checks a spell or aura against these before it takes the lock or a role.
