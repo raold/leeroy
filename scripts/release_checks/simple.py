@@ -1,8 +1,8 @@
 """The simpler rule for Blackrock Caverns, by one signed word of the PM's: the build's last stimuli passed, no world of
 the build crashed without a line that says why, and at least three full runs on its rows killed every boss before the
 restart test. The sets' verdict and the three readings aren't asked, and the yes says so. Sets that failed, or
-whose verdict nobody can read, are its first line, and each failed bar or missing verdict needs a line of its own (PM,
-2027-01-01).
+whose verdict nobody can read, are its first line. Each failed bar needs a line of its own, and so has every other no
+(PM, 2027-01-01).
 
 Nobody has to name the full runs: every one that was played on the build is looked for, and a lost one needs a line of
 its own, also if the guard held it. Only those of rounds and sets count; one of a reading, or for a person to read, is
@@ -31,6 +31,11 @@ KIND = re.compile(rf"{worlds.FOLDER.pattern}-(?:{DUNGEON}-(?:({'|'.join(COUNTED 
 # What dungeon-clear writes of a won run: of a plan's, and in its lab. There it is the scenario's goal, in the clash
 # Obsidius's death. `objective-killed` is a win of a scenario with an objective, and the clash has none (DcLabJob.cpp).
 WON, LAB_WON, NEVER_BEGAN = "success", "goal", "setup_failed"
+# The stages of a setup at which nobody of the group can be inside yet. One that failed later is a lost run, since a
+# death may be why: the dojo's own rule (SETUP_FAULTS).
+NOBODY_INSIDE = ("spawning_bots", "provisioning", "grouping")
+# What a report of the sets says for a no that isn't its bars'.
+OWN_WORDS = ("error", "void_error", "judge_error", "settle_error", "shutdown_error", "paused", "stopped_early", "left")
 STOPPED = "its runner stopped before it wrote down how it ended"
 REST = {"live-rest": beside.LIVE_REST, "judged-rest": beside.JUDGED_REST}  # the word behind `simple`
 WHY = "a release without the sets' verdict and without the three readings"
@@ -222,11 +227,11 @@ def _open(state: dict) -> list[dict]:
 
 
 def _told(files: Files, folder: Path, state: dict, realm: Path) -> tuple[dict[str, dict], str]:
-    """What dungeon-clear itself wrote down of each run that its runner stopped under, or took out for the guard
-    without a record, by the plan: in its list in the realm, or its lab's in the run's folder. That counts (PM,
-    2026-12-31). And a line of these that nobody can read: it may be one of them, and an unknown end is a lost one."""
-    held = [entry for entry in state.get("voids", []) if not entry.get("record")]
-    plans, found, torn = {entry["plan"] for entry in [*_open(state), *held]}, {}, ""
+    """What dungeon-clear itself wrote down of each run that its runner stopped under or has no record of, by the
+    plan: in its list in the realm, or its lab's in the run's folder. That counts (PM, 2026-12-31). And a line of these
+    that nobody can read: it may be one of them, and an unknown end is a lost one."""
+    bare = [entry for entry in [*state["runs"], *state.get("voids", [])] if not entry.get("record")]
+    plans, found, torn = {entry["plan"] for entry in [*_open(state), *bare]}, {}, ""
     for path, key in ((realm.parent / "dc_testruns.jsonl", "planId"),
                       (folder / "lab" / "labruns.jsonl", "batchId")) if plans else ():
         try:
@@ -272,7 +277,8 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
         if not parts[entry["set"]]:
             continue
         plan, own = entry["plan"], entry.get("record")
-        record, result = own or its.told.get(plan) or {}, results.get(plan)
+        by = held.get(plan) or entry.get("void")  # why the guard held it
+        record, result = own or (its.told.get(plan) if by or entry in stopped else None) or {}, results.get(plan)
         names, lab = f"{name} {entry['set']} {entry['seed']} {plan}", "batchId" in record
         won = (word := record.get("end" if lab else "result")) == (LAB_WON if lab else WON)
         if lab:
@@ -284,15 +290,16 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
             text = (f"{STOPPED}, and " * (entry in stopped) + f"dungeon-clear's own list says: {word}"
                     + "; nobody checked what its group wore and how it rested" * won)
         else:
-            text = f"{STOPPED}, and {its.torn}" if entry in stopped and its.torn else "it left no record"
+            text = (STOPPED if entry in stopped else "it left no record") + f", and {its.torn}" * bool(its.torn)
         if why := _plain(record.get("failReason")):
             text += f"; {why}"
         if entry.get("manual"):
             text += ", stopped at the runner's own limit"
         full = Full("lost", names, text, name, level=record.get("level"), needs=("lost_run", name, plan))
         if plan in held or "void" in entry:
-            full = full._replace(what="held", needs=full.needs if record and not won and word != NEVER_BEGAN else (),
-                                 text=f"by the guard ({held.get(plan) or entry['void']}), {text}")
+            began = word != NEVER_BEGAN or record.get("setupStage") not in NOBODY_INSIDE
+            full = full._replace(what="held", text=f"by the guard ({by}), {text}",
+                                 needs=full.needs if (record or its.torn) and not won and began else ())
         elif entry in stopped and not record and not its.torn:
             full = full._replace(what="broken off", needs=(), text=STOPPED)
         elif (entry.get("crashed") or entry.get("gone") and not own) and _crashed(entry, its):
@@ -375,33 +382,41 @@ def _verdict(files: Files, its: sets.Kept) -> str:
 
 def _failed(its: sets.Kept, full: list[Full]) -> tuple[list[str], Needs]:
     """What the sets' own report has against them, or that nobody can read a verdict: a line for the yes to begin with,
-    and what each failed bar or the missing verdict needs. A bar without data didn't fail, so the yes only names it."""
+    and what each failed bar needs, and every other no. A bar without data has no line of its own, so the yes names
+    it."""
     name, report = its.folder.name, its.records.get("report.json")
     if report is None and not full:
         return [], {}  # nobody played them
     gates, passed = (report or {}).get("gates") or [], (report or {}).get("ok") is True
+    names = [gate.get("name") for gate in gates]
+    if odd := [str(of) for of in dict.fromkeys(names) if not of or names.count(of) > 1]:
+        raise Refused([f"{name}/report.json: a check without a name, or one that is there twice: {', '.join(odd)}"])
     bars = [(str(gate.get("name")), gate.get("verdict"), _plain(gate.get("detail")))
             for gate in gates if gate.get("verdict") not in sets.GOOD_GATES]
     failed = [bar for bar in bars if bar[1] != NO_DATA]
     if passed and gates and not failed:
         return [], {}
     lost, held = sum(run.what == "lost" for run in full), sum(run.what == "held" and bool(run.needs) for run in full)
-    said = [what + ", ".join(names) for what, names in (
-        ("failed bars: ", [f"{bar} ({detail})" for bar, _, detail in failed]),
-        ("bars without data: ", [bar for bar, verdict, _ in bars if verdict == NO_DATA])) if names]
+    said = [f"{len(of)} check{'s' * (len(of) > 1)} {what}: {', '.join(of)}" for what, of in (
+        ("failed", [f"{bar} ({detail})" for bar, _, detail in failed]),
+        ("measured nothing", [bar for bar, verdict, _ in bars if verdict == NO_DATA])) if of]
     if lost or held:
-        said.append(f"{lost} of {sum(run.what in ('cleared', 'lost') for run in full)} full runs lost"
-                    + f", and {held} more that the guard held" * bool(held))
+        said.append(f"{lost} of {sum(run.what in ('cleared', 'lost') for run in full)} full runs "
+                    + ("was" if lost == 1 else "were") + " lost" + (
+                        f", and {held} more that do{'es' * (held == 1)}n't count because "
+                        f"{'it was' if held == 1 else 'they were'} disturbed") * bool(held))
     needs = {("failed_bar", name, bar): Need(f"a bar of the sets that says {verdict}: {detail}", reason=ALL_THE_SAME)
              for bar, verdict, detail in failed}
-    if why := ("they left no report" if report is None else "their report has no bar" if not gates else
-               "" if said else "their report doesn't say why"):
-        said.insert(0, why)
-        needs["no_verdict", name] = Need(f"sets whose verdict nobody can read: {why}", reason=ALL_THE_SAME)
+    own = "; ".join(f"{word}: {_plain(report[word])}" for word in OWN_WORDS if report and report.get(word))
+    if why := ("they left no report" if report is None else own or (
+            "their report has no check" if not gates else
+            "" if failed else "no check failed, and their report says no all the same")):
+        said.insert(0, f"Why: {why}")
+        needs["no_verdict", name] = Need(f"sets without a yes: {why}", reason=ALL_THE_SAME)
     head = ("THE NORMAL TESTS FAILED" if failed or report and not passed else
             "NOBODY KNOWS WHETHER THE NORMAL TESTS PASSED")
-    return [f"{head}, {name}: {'; '.join(said)}. Each of these has its own signed line below; only a bar without data "
-            "needs none."], needs
+    return [f"{head}, {name}. {'. '.join(said)}. Each loss, each failed check and each missing yes has its own signed "
+            "reason below; a check that measured nothing has none."], needs
 
 
 def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon: str, signed: Path,

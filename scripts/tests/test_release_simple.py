@@ -292,6 +292,7 @@ class FailedSetsTest(SimpleCase):
                 self.approvals.append(f"no_verdict {SETS} the owner knows it")
                 self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}. Why: {why}. {rest}1 of 3 full runs "
                                                f"was lost. {SIGNED}")
+        self.approvals = [f"lost_run {SETS} tp-19-3 the owner knows it"]
         for word in ("error", "judge_error", "settle_error", "paused", "stopped_early"):
             self.verdict(("G3", "pass", "3/5"), **{word: "the reason"})
             self.refused(f"no_verdict: no signed line for {SETS} [(]sets without a yes: {word}: the reason[)]")
@@ -391,19 +392,20 @@ class FullRunTest(SimpleCase):
 
     def test_one_that_the_guard_held_counts_for_nothing_and_needs_a_line_if_it_was_lost(self):
         """Only where nobody can have been inside yet did it never begin: the dojo's own rule (SETUP_FAULTS)."""
-        line, ran = [f"lost_run {SETS} tp-19-3 the group pulled two packs"], [(good.run(), []), (good.run(**LOST), ...)]
-        for stage, needs in (("spawning_bots", []), ("provisioning", []), ("grouping", []), ("teleporting", ...),
-                             ("starting", ...), (None, ...)):
+        ran = [(good.run(), False), (good.run(**LOST), True)]
+        for stage, lost in (("spawning_bots", False), ("provisioning", False), ("grouping", False),
+                            ("teleporting", True), ("starting", True), (None, True)):
             setup = good.run(**LOST)
             setup.record.update(result="setup_failed", setupStage=stage)
-            ran.append((setup, needs))
-        for run, line in ((run, line if needs is ... else needs) for run, needs in ran):
+            ran.append((setup, lost))
+        for run, lost in ran:
+            self.approvals = []
             self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, run))
             self.hold_in(SETS, "tp-19-3")
-            if line:
+            if lost:
                 self.refused(f"lost_run: no signed line for {SETS} tp-19-3 [(]a full run on this build and these rows "
                              "that was lost and held by the guard [(]game[)], 2 of 5 bosses dead in 1800 s, 5 deaths")
-            self.approvals = line
+                self.approvals = [f"lost_run {SETS} tp-19-3 the group pulled two packs"]
             said = self.goes_on()
             self.assertIn("3 cleared, 0 lost, 1 held, 0 broken off", said)
             self.assertIn(f"  held {SETS} A 19 tp-19-3: by the guard (game)", said)
