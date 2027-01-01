@@ -22,6 +22,7 @@ Leeroy.Decisions.BankRestock.Enable
 Leeroy.Enable
 Leeroy.ExcludeFromOllamaChat
 Leeroy.GroupRez.Enable
+Leeroy.GroupRez.RaiseBesideOwner
 Leeroy.GuildAdd.FollowRoster
 Leeroy.Hazards.Enable
 Leeroy.Humanizer.Delay

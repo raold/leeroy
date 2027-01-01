@@ -210,10 +210,7 @@ bool Bring(Player* bot, Player* human, std::size_t index, std::size_t count)
     Map* map = human->GetMap();
     if (bot->GetMap() == map && bot->IsWithinDistInMap(human, 40.0f))
         return true;
-    if (map->Instanceable()
-        && (sInstanceSaveMgr->PlayerGetDestinationInstanceId(bot, map->GetId(), map->GetDifficulty())
-                != map->GetInstanceId()
-            || sMapMgr->PlayerCannotEnter(map->GetId(), bot, false) != Map::CAN_ENTER))
+    if (map->Instanceable() && !GuildAddMayEnter(bot, human))
         return false;
     constexpr float pi = 3.14159265358979323846f;
     float const angle = pi * (0.5f + static_cast<float>(index) / static_cast<float>(count ? count : 1));
@@ -647,6 +644,14 @@ std::string GuildAddJoinRefusal(Player* human, Player* bot, std::string const& d
 }
 
 bool GuildAddBring(Player* bot, Player* human) { return Bring(bot, human, 0, 1); }
+
+bool GuildAddMayEnter(Player* bot, Player* human)
+{
+    Map const* map = human->GetMap();
+    return sInstanceSaveMgr->PlayerGetDestinationInstanceId(bot, map->GetId(), map->GetDifficulty())
+            == map->GetInstanceId()
+        && sMapMgr->PlayerCannotEnter(map->GetId(), bot, false) == Map::CAN_ENTER;
+}
 
 void RegisterGuildAddRosterHandler() { RegisterCommand(std::string(kGuildAddRosterType), HandleGuildAddRoster); }
 
