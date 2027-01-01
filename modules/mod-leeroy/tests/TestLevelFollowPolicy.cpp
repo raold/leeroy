@@ -146,10 +146,10 @@ LEEROY_TEST(LevelFollow_ReadsTheMapList)
 
 LEEROY_TEST(LevelFollow_DefaultMapsAreTheDungeonsPastLevel80)
 {
-    // Temple of the Jade Serpent (960), Blackrock Caverns (645), Throne of the Tides (643) and The Stonecore (725): the
-    // compiled-in default, which mod_leeroy.conf.dist repeats.
+    // Temple of the Jade Serpent (960), Blackrock Caverns (645), Throne of the Tides (643), The Stonecore (725) and The
+    // Vortex Pinnacle (657): the compiled-in default, which mod_leeroy.conf.dist repeats.
     auto const maps = ParseLevelFollowMaps(kLevelFollowMapsDefault);
-    CHECK(maps.ids == std::set<std::uint32_t>({643, 645, 725, 960}));
+    CHECK(maps.ids == std::set<std::uint32_t>({643, 645, 657, 725, 960}));
     CHECK_EQ(maps.bad, 0u);
 }
 
