@@ -250,6 +250,21 @@ class StrandTest(ReleaseCase):
                 self.doCleanups()
 
 
+class StrandLaterTest(ReleaseCase):
+    """A build after that one, whose Strand's test has passed."""
+    KEYS = test_ac_release_config.StrandLaterTest.KEYS
+
+    def test_what_the_release_before_left_switched_off_goes_on_and_comes_back_as_it_was(self):
+        self.put(self.bots, "Playerbots.Old = 7\r\nPlayerbots.SotaTactics = 0\r\n"
+                            f"{test_ac_release_config.ITEMS}1,2,3\r\n")
+        self.before = self.bytes()
+        self.run_()
+        self.assertIn(b"\nPlayerbots.SotaTactics = 1\r\n", self.bytes()["playerbots.conf"])
+        self.run_("after")
+        self.run_("back")
+        self.untouched(restarted=True)
+
+
 class RehearsalTest(ReleaseCase):
     def refuses(self, words):
         self.run_(refuses=words)

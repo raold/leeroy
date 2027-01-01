@@ -184,21 +184,86 @@ class StrandTest(ConfigTest):
                 self.run_config("undo")
                 self.assertEqual(self.bytes(), self.before)
 
-    def test_what_stands_there_already_has_to_be_the_value_to_write(self):
-        for there, words, other in (("0", ("--strand-off",), None), ("1", ("--strand-off",), "0"), ("0", (), "1")):
-            with self.subTest(there=there, words=words):
-                self.out = self.root.parent / f"release-{there}-{other}"
+    def test_switched_off_it_has_to_be_off_already_or_absent(self):
+        for there, refuses in (("0", False), ("1", True)):
+            with self.subTest(there=there):
+                self.out = self.root.parent / f"release-{there}"
                 self.put(self.bots, f"Playerbots.SotaTactics = {there}\n{ITEMS}1,2,3\n")
-                if other is None:
-                    self.assertNotIn("SotaTactics", self.run_config("plan", *words))
+                if refuses:
+                    self.refused("Playerbots.SotaTactics is there with another value than the one to write, 0", "plan",
+                                 "--strand-off")
                 else:
-                    self.refused(f"Playerbots.SotaTactics is there with another value than the one to write, {other}",
-                                 "plan", *words)
+                    self.assertNotIn("SotaTactics", self.run_config("plan", "--strand-off"))
+
+    def test_switched_off_by_hand_before_the_build_came_they_go_on_as_well(self):
+        self.put(self.bots, f"Playerbots.SotaTactics = 0\n{ITEMS}1,2,3\n")
+        self.assertIn("modules/playerbots.conf: Playerbots.SotaTactics: 0 -> 1", self.run_config("plan").splitlines())
 
 
-# The other config's tests are not this one's.
+class StrandLaterTest(ConfigTest):
+    """A later build: live's own code has the tactics and their default already, and the release before this one may
+    have left them switched off. Now it rests on their own test, which has passed (Codex and the PM, 2026-12-31)."""
+    KEYS = {**Judged.KEYS, "mod-playerbots": ["Playerbots.Old = 1\nPlayerbots.SotaTactics = 1", "Playerbots.New = 1",
+                                              "Playerbots.Later = 1"]}
+    kept = None
+    KEY = "modules/playerbots.conf: Playerbots.SotaTactics"
+
+    def there(self, *lines):
+        self.out = self.root.parent / f"release-{len(list(self.root.parent.iterdir()))}"
+        self.put(self.bots, "".join(f"{line}\r\n" for line in ("Playerbots.Old = 7", *lines, f"{ITEMS}1,2,3", "#end")))
+        self.before = self.bytes()
+
+    def test_switched_off_by_the_release_before_they_go_on_and_the_way_back_knows_it(self):
+        for was in ("0", "false", '"No"'):
+            with self.subTest(was=was):
+                self.there(f"Playerbots.SotaTactics = {was}")
+                said = self.run_config("plan").splitlines()
+                self.assertIn(f"{self.KEY}: {was} -> 1", said)
+                self.assertIn(f"{self.KEY} was {was}, its test has passed: it takes the build's default again, 1", said)
+                self.assertEqual(self.bytes(), self.before)
+                self.run_config("write")
+                self.assertEqual(self.bytes()["playerbots.conf"], self.before["playerbots.conf"].replace(
+                    f"Tactics = {was}".encode(), b"Tactics = 1").replace(b"1,2,3", b"3") + b"Playerbots.New = 1\r\n")
+                self.run_config("undo")
+                self.assertEqual(self.bytes(), self.before)
+
+    def test_switched_on_already_they_stay_so_without_a_word(self):
+        self.there("Playerbots.SotaTactics = 1")
+        self.assertNotIn("SotaTactics", self.run_config("plan"))
+        self.run_config("write")
+        self.assertIn(b"\r\nPlayerbots.SotaTactics = 1\r\n", self.bytes()["playerbots.conf"])
+
+    def test_a_missing_key_is_written_with_the_default(self):
+        self.there()
+        said = self.run_config("plan")
+        self.assertIn(f"{self.KEY}: absent -> 1", said.splitlines())
+        self.assertNotIn("its test has passed", said)
+        self.run_config("write")
+        self.assertIn(b"\r\nPlayerbots.SotaTactics = 1\r\n", self.bytes()["playerbots.conf"])
+
+    def test_a_key_that_is_there_twice_or_says_nothing_known_refuses(self):
+        """The game takes every word that it doesn't know for a no, and a person has to see what was meant."""
+        for lines, words in ((("0", "0"), "stands there 2 times"), (("1", "1"), "stands there 2 times"),
+                             (("2",), "is there with another value than the one to write, 1"),
+                             (("",), "is there with another value than the one to write, 1"),
+                             (("0 # until its test",), "is there with another value than the one to write, 1")):
+            with self.subTest(lines=lines):
+                self.there(*(f"Playerbots.SotaTactics = {value}" for value in lines))
+                self.refused(f"Playerbots.SotaTactics {words}", "plan")
+                self.assertEqual(self.bytes(), self.before)
+
+    def test_without_the_passed_test_all_stays_as_it_was(self):
+        self.there("Playerbots.SotaTactics = 0")
+        self.assertNotIn("SotaTactics", self.run_config("plan", "--strand-off"))
+        self.there("Playerbots.SotaTactics = 1")
+        self.refused("Playerbots.SotaTactics is there with another value than the one to write, 0", "plan",
+                     "--strand-off")
+
+
+# The other config's tests are not these ones'.
 for _name in [name for name in dir(ConfigTest) if name.startswith("test_")]:
     setattr(StrandTest, _name, None)
+    setattr(StrandLaterTest, _name, None)
 
 
 if __name__ == "__main__":
