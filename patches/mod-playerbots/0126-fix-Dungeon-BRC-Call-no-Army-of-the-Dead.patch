@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 00:23:26 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Call no Army of the Dead
+
+For 40s each of its ghouls taunts everything within 15yd once a second. The
+game spares only creatures it flags as a boss, and none of Blackrock
+Caverns' five is, so the army takes them off the tank. In three recorded
+fights Karsh's armour ran out and he stood off the lava for 10 to 25s, and
+all three parties had a death knight. Whether the army was out, those logs
+don't say.
+
+- No bot calls it anywhere in the dungeon, on normal and heroic, the blood
+  tank with low health included. A hold that starts with the boss comes too
+  late: 15 of 18 recorded Obsidius pulls had a pack big enough for the army
+  in the 44s before him. On trash the ghouls also taunt packs that still
+  stand at their spawn.
+- Nothing else the bots call taunts a boss: the Spirit Wolves' Twin Howl is
+  already off in dungeon groups, and no bot calls an Earth Elemental.
+---
+ src/Ai/Dungeon/BRC/BRCMultipliers.cpp | 4 ++++
+ src/Ai/Dungeon/BRC/BRCMultipliers.h   | 3 ++-
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+index 19f60b7a..78846435 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.cpp
+@@ -24,6 +24,10 @@ float BrcChainsOfWoeMultiplier::GetValue(Action* action)
+ 
+ float BrcBurstMultiplier::GetValue(Action* action)
+ {
++    // Patch 0126: each ghoul of the army taunts everything within 15 yd once a second. That takes a boss off its tank,
++    // since the game spares only creatures it flags as one and none of the five here is, and on trash it wakes more.
++    if (action->getName() == "army of the dead")
++        return 0.0f;
+     if (!BrcRules::HeldForChain(action->getName()))
+         return 1.0f;
+     bool const noChain = BrcHoldsBurst(bot);  // Rom'ogg is engaged and no chain is up
+diff --git a/src/Ai/Dungeon/BRC/BRCMultipliers.h b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+index f7de8094..85e89ecd 100644
+--- a/src/Ai/Dungeon/BRC/BRCMultipliers.h
++++ b/src/Ai/Dungeon/BRC/BRCMultipliers.h
+@@ -18,7 +18,8 @@ public:
+     float GetValue(Action* action) override;
+ };
+ 
+-// Rom'ogg: the boosts and trinkets wait for a chain, so each lands in a chain's window.
++// Rom'ogg: the boosts and trinkets wait for a chain, so each lands in a chain's window. Patch 0126: no bot calls the
++// Army of the Dead anywhere in here.
+ class BrcBurstMultiplier : public Multiplier
+ {
+ public:

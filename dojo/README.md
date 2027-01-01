@@ -1659,7 +1659,10 @@ Every time in them is from his engage: Call for Help's cast begun (`OnSpellPrepa
   - `dojo_brc_karsh`: `heatwave_hits` and `heatwave_nontank`, Heat Wave (75851) hits on members and on those not the
     tank; `reheat_stacks`, the Superheated (75846) stack each reheat reached, a reheat ending when no stack comes for 2
     s (`none` without one). Round 3 (registered 2026-12-24, before its run) adds `cleave_nontank`, his Cleave (15284)
-    hits on members not the tank.
+    hits on members not the tank. Since 2026-12-31 `armour_ended_ms`, when his armour ran out, in ms from his engage,
+    and `cold_ms`, how long he then had none (to the end of the fight where it wasn't heated again), two lists in the
+    same order, `none` if it never did. The tries' report (`realm diag`) tells each time with whom he was on by the
+    state lines. No bar reads them.
 
 Round 3's diagnosis (registered 2026-12-24, before any run) adds lines on how each pull went, for every boss. No gate
 reads them, and they change nothing the bots do. A run from the entrance differs only by them. Their fields and exact text
@@ -1680,7 +1683,8 @@ are in `modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl`, with the meaning 
   in the order of `m`; it is a field of its own because a reader from before it wants eight parts in `m`. Corla's lines
   also have `zealots`, those she summoned (two, on heroic three), as guid/entry/health %/x/y/stacks (50284 kneels, 39987
   has evolved; the stacks are of its own Evolution). They leave with her, so her
-  `at=end` line shows them as last read while she fought.
+  `at=end` line shows them as last read while she fought. Karsh's lines since 2026-12-31 have `victim`, whom he attacks: a
+  member's guid, `other/` and the entry of a pet or guardian (24207 is a ghoul of the Army of the Dead) or `none`.
 - `dojo_brc_unbeamed` (2026-12-25), one for each stretch over 15 s in which nobody stood in a zealot's beam: `zealot`,
   `x` and `y`, where it kneels (its post is 3 yd before it), and `from_ms` and `to_ms`, the first and the last of its
   own stacks from her engage. `ended` says how: `taken` (somebody stepped into the beam), `evolved` or `died` (the

@@ -309,6 +309,16 @@ std::vector<ZealotSeen> ZealotsOf(Creature* corla)
     return zealots;
 }
 
+// Whom Karsh attacks: his tank walks him into the lava only while it is the tank.
+std::optional<VictimNow> VictimOf(Creature* karsh)
+{
+    Unit* victim = karsh->GetVictim();
+    if (!victim)
+        return std::nullopt;
+    return victim->IsPlayer() ? VictimNow{ victim->GetGUID().GetRawValue() }
+                              : VictimNow{ std::nullopt, victim->GetEntry() };
+}
+
 // Beauty's puppies, alive, as she is engaged. She summons them, and the map has none of its own.
 std::vector<PupNow> PupsOf(Unit* beauty)
 {
@@ -338,6 +348,8 @@ PullNow PullOf(Map* map, InstanceScript* script, Boss which)
         now.trash.push_back(mob.second);
     if (boss && which == Boss::Corla)
         now.zealots = ZealotsOf(boss);
+    if (boss && which == Boss::Karsh)
+        now.victim = VictimOf(boss);
     map->DoForAllPlayers([&](Player* player) {
         MemberNow member{};
         member.guid = player->GetGUID().GetRawValue();

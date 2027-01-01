@@ -486,7 +486,8 @@ class EntryTest(EarlyRuns, unittest.TestCase):
             "alive burst_on_chain charmed cut died died_in_cast early engaged feared half heal held hostile in_danger "
             "in_reach killed live los on past post range rooted sel shield spirit summon tank",
         "a time":
-            "after after_ms at at_ms back_ms blow_ms channel_end_ms died_ms end_ms first_d_ms first_h_ms first_t_ms "
+            "after after_ms armour_ended_ms at at_ms back_ms blow_ms channel_end_ms cold_ms died_ms end_ms first_d_ms "
+            "first_h_ms first_t_ms "
             "free_min free_ms from_ms held_ms left_ms ms out_ms pup_deaths_ms raised_ms renewed_ms s since_shield_ms "
             "to_ms up_ms",
         "a place or a distance": "box camp_yd danger_yd dist home_yd moved x xy y yd yd_at_free",

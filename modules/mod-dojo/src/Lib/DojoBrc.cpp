@@ -355,13 +355,17 @@ std::string FormatState(StateLine const& line)
         hers += (hers.empty() ? "" : ";") + std::to_string(zealot.guid) + "/" + std::to_string(zealot.entry) + "/" +
                 Rate(zealot.healthPct) + "/" + Rate(zealot.at.x) + "/" + Rate(zealot.at.y) + "/" +
                 std::to_string(zealot.stacks);
+    std::string const victim = !line.now.victim           ? "none"
+                               : !line.now.victim->member ? "other/" + std::to_string(line.now.victim->entry)
+                                                          : std::to_string(*line.now.victim->member);
     return "dojo_brc_state instance=" + std::to_string(line.instance) + " pull=" + std::to_string(line.pull) +
            " boss=" + BossName(line.boss) + " ms=" + std::to_string(line.ms) +
            " at=" + Moments[static_cast<std::size_t>(line.at)] + " boss_pct=" + OrNa(line.now.bossPct) +
            " trash=" + (mobs.empty() ? std::string("none") : mobs) +
            " m=" + (members.empty() ? std::string("none") : members) +
            " xy=" + (places.empty() ? std::string("none") : places) +
-           (line.boss == Boss::Corla ? " zealots=" + (hers.empty() ? std::string("none") : hers) : std::string());
+           (line.boss == Boss::Corla ? " zealots=" + (hers.empty() ? std::string("none") : hers) : std::string()) +
+           (line.boss == Boss::Karsh ? " victim=" + victim : std::string());
 }
 
 CastOn ReadCast(std::optional<TargetNow> const& target, bool self)
@@ -633,7 +637,7 @@ std::vector<std::string> Run::Tick(std::array<uint8_t, BossCount> const& states,
             }
             if (Open(boss))
             {
-                std::vector<std::string> const laterLines = LaterLines(boss, line->pull);
+                std::vector<std::string> const laterLines = LaterLines(boss, *line);
                 lines.insert(lines.end(), laterLines.begin(), laterLines.end());
             }
             bool const anyAlive = reading.last && std::any_of(reading.last->members.begin(), reading.last->members.end(),
@@ -1048,10 +1052,10 @@ void Run::ShadowVictims(std::vector<std::optional<Role>> const& victims, uint64_
             later.shadowReads[i] = read;
 }
 
-std::vector<std::string> Run::LaterLines(Boss boss, uint32_t pull) const
+std::vector<std::string> Run::LaterLines(Boss boss, FightLine const& line) const
 {
     LaterPull const& later = laterPulls[static_cast<std::size_t>(boss)];
-    std::string const head = " instance=" + std::to_string(instance) + " pull=" + std::to_string(pull);
+    std::string const head = " instance=" + std::to_string(instance) + " pull=" + std::to_string(line.pull);
     auto const read = [&later](std::size_t i) {
         return i < later.shadowReads.size() && later.shadowReads[i] ? *later.shadowReads[i] : std::string("none");
     };
@@ -1091,10 +1095,19 @@ std::vector<std::string> Run::LaterLines(Boss boss, uint32_t pull) const
             std::string stacks;
             for (uint32_t reached : later.reheats)
                 stacks += (stacks.empty() ? "" : ",") + std::to_string(reached);
+            std::string ended, cold;
+            for (LaterPull::Cold const& time : later.cold)  // one still open lasts to the end of the fight
+            {
+                ended += (ended.empty() ? "" : ",") + std::to_string(time.atMs);
+                cold += (cold.empty() ? "" : ",") +
+                        std::to_string(time.lasted.value_or(line.ms > time.atMs ? line.ms - time.atMs : 0));
+            }
             return { "dojo_brc_karsh" + head + " heatwave_hits=" + std::to_string(later.heatWaveHits) +
                      " heatwave_nontank=" + std::to_string(later.heatWaveNonTank) +
                      " reheat_stacks=" + (stacks.empty() ? std::string("none") : stacks) +
-                     " cleave_nontank=" + std::to_string(later.cleaveNonTank) };
+                     " cleave_nontank=" + std::to_string(later.cleaveNonTank) +
+                     " armour_ended_ms=" + (ended.empty() ? std::string("none") : ended) +
+                     " cold_ms=" + (cold.empty() ? std::string("none") : cold) };
         }
         default:
             return {};
@@ -1600,6 +1613,8 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
                 else
                     his.reheats.back() = stacks;
                 his.lastHeatMs = nowMs;
+                if (!his.cold.empty() && !his.cold.back().lasted)
+                    his.cold.back().lasted = PullMs(Boss::Karsh, nowMs) - his.cold.back().atMs;
             }
         }
     }
@@ -1615,6 +1630,9 @@ std::vector<std::string> Run::AuraApplied(Who who, uint32_t spell, uint32_t stac
 
 void Run::AuraRemoved(Who who, uint32_t spell, uint32_t stacks, bool expired, uint64_t nowMs)
 {
+    // His death takes the armour off as well: only one that expired has run out.
+    if (who.entry == Id::Karsh && spell == Id::SuperheatedArmour && expired && Open(Boss::Karsh))
+        Later(Boss::Karsh).cold.push_back({ PullMs(Boss::Karsh, nowMs), std::nullopt });
     if (!who.IsPlayer())
         return;
     if (spell == Id::TwilightEvolution)
@@ -1724,7 +1742,7 @@ std::vector<std::string> Run::Close(uint64_t nowMs)
             }
             if (Open(static_cast<Boss>(i)))
             {
-                std::vector<std::string> const laterLines = LaterLines(static_cast<Boss>(i), line->pull);
+                std::vector<std::string> const laterLines = LaterLines(static_cast<Boss>(i), *line);
                 lines.insert(lines.end(), laterLines.begin(), laterLines.end());
             }
             if (static_cast<Boss>(i) == Boss::Corla)

@@ -482,6 +482,25 @@ def states(lines, boss: str, pull: int) -> list[dict]:
             for f in _pull_lines(lines, "dojo_brc_state", boss, pull)]
 
 
+def coolings(lines, pull: int) -> list[dict] | str | None:
+    """Each time Karsh's armour ran out in his pull: when, for how long (to the fight's end where it was not heated
+    again) and whom the state lines in that time say he was on: a member's role, `other/` and the entry of a pet or a
+    guardian, `none` or a guid that is no member's. None: the log is from before 2026-12-31 and doesn't tell.
+    `unreadable`: it tells nothing that can be read, which changes nothing in what the try counts as."""
+    found = _pull_lines(lines, "dojo_brc_karsh", "karsh", pull)
+    if len(found) != 1 or not {"armour_ended_ms", "cold_ms"} & found[0].keys():
+        return None
+    ended, cold = (found[0].get(name, "") for name in ("armour_ended_ms", "cold_ms"))
+    if ended == cold == "none":
+        return []
+    if not all(re.fullmatch(r"\d+(?:,\d+)*", text) for text in (ended, cold)) or ended.count(",") != cold.count(","):
+        return "unreadable"
+    seen = [(int(f["ms"]), {m["guid"]: m["role"] for m in members(f.get("m", ""))}.get(f["victim"], f["victim"]))
+            for f in _pull_lines(lines, "dojo_brc_state", "karsh", pull) if "victim" in f]
+    return [dict(at_ms=at, ms=ms, on=list(dict.fromkeys(who for when, who in seen if at <= when <= at + ms)))
+            for at, ms in zip(map(int, ended.split(",")), map(int, cold.split(",")))]
+
+
 def _living(text: str) -> dict[int, int] | None:
     """A state line's `trash`, the living in the fight by entry; None where it can't be read."""
     if text == "none":
@@ -774,7 +793,7 @@ def _fought(part: Part, entry: dict, found: Try, server, mine: list[str], ends: 
                        avoidable=_counters(mine, tag, avoidable, part.boss, pull),
                        counted=_counters(mine, tag, counted, part.boss, pull))
     if part.boss == "karsh":
-        found.shown["near_30s"] = near_early(readings)
+        found.shown.update(near_30s=near_early(readings), cooled=coolings(mine, pull))
     if part.boss == "romogg":
         found.shown["chains"] = chains(mine, pull)
     if part.boss == "obsidius" and end["raz"] != RAZ_AT_OBSIDIUS:
@@ -1216,6 +1235,18 @@ def _voids_text(report: dict) -> list[str]:
         for v in report["voids"])] * bool(report["voids"])
 
 
+def _cooled_note(row: dict) -> list[str]:
+    """When Karsh's armour ran out in a try; nothing for an older log, which doesn't tell."""
+    if (cooled := row.get("cooled")) is None:
+        return []
+    if cooled == "unreadable":
+        return [f"seed {row['seed']}: when his armour ran out can't be read"]
+    times = ", ".join(f"at {c['at_ms'] / 1000:.1f} s for {c['ms'] / 1000:.1f} s ("
+                      + (f"he was on {', '.join(c['on'])}" if c["on"] else "no state line says whom he was on") + ")"
+                      for c in cooled)
+    return [f"seed {row['seed']}: his armour " + (f"ran out {times}" if times else "never ran out")]
+
+
 def _tries_text(boss: dict) -> list[str]:
     """A boss's table and its notes."""
     head = ["seed", "end", "time", "boss health", "alive", "first death", "hits",
@@ -1224,7 +1255,7 @@ def _tries_text(boss: dict) -> list[str]:
     limits = sorted({str(row.get("pause_s")) for row in boss["tries"]})
     out.append(f"  a paused run gives up after, by the records: {', '.join(limits)} s")
     out += _zone_note(boss)
-    out += [f"  {note}" for row in boss["tries"] for note in _notes(row)]
+    out += [f"  {note}" for row in boss["tries"] for note in _cooled_note(row) + _notes(row)]
     return out + (_beam_notes(boss) if "beams" in boss else [])
 
 
