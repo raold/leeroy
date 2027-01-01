@@ -164,9 +164,9 @@ class Machine:
             found[name] = int(pids[0]) if pids[0] else None
         return found
 
-    def script(self, name: str, *args, log: Path | None = None, begun=None) -> tuple[int, str]:
+    def script(self, name: str, *args, log: Path | None = None, begun=None, **more) -> tuple[int, str]:
         """One of live's own scripts, however long it takes: how it ended and all that it said. `begun` hears the number
-        of its process as soon as it runs.
+        of its process as soon as it runs, and `more` is for its environment.
 
         It writes into a file, `log` if it is to stay, and the file is shown as it grows. A pipe would stay open for as
         long as a server runs that the script started, and a script whose pipe breaks dies at its next word, in its own
@@ -177,7 +177,7 @@ class Machine:
             with path.open("wb") as file:
                 running = subprocess.Popen(
                     [self.bash, str(self.root / "scripts" / name), *map(str, args)], stdin=subprocess.DEVNULL,
-                    stdout=file, stderr=subprocess.STDOUT, cwd=self.root, env=self._env(), start_new_session=True,
+                    stdout=file, stderr=subprocess.STDOUT, cwd=self.root, env=self._env(**more), start_new_session=True,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             broken_off = _follow(running, path, begun)
             said = again(path.read_bytes).decode("utf-8", "replace")

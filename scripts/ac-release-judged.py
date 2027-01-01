@@ -16,6 +16,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -49,6 +50,7 @@ native, imported, edits, config = map(_part, ("ac-release-native", "ac-release-i
                                               "ac-release-config"))
 DATABASES = ("acore_auth", "acore_characters", "acore_world", "acore_playerbots")
 FREE_GB = 10
+KEEP = 12  # sets that ac-backup.sh leaves at a release: its usual five would all be new ones after a few tries
 INSIDE_S = 900
 # The core's battlegrounds and arenas. `instance_template` lists them too, and bots always queue for one.
 FIELDS = frozenset((30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628))
@@ -92,11 +94,11 @@ class Release:
 
     # what every step may need
 
-    def _live(self, name: str, *args, log: Path | None = None) -> tuple[int, str]:
+    def _live(self, name: str, *args, log: Path | None = None, **more) -> tuple[int, str]:
         """One of live's own scripts. It goes on when this process is killed, so the notes name it while it runs."""
         what = " ".join([name, *map(str, args)])
         ran = self.machine.script(name, *args, log=log,
-                                  begun=lambda pid: self._names([what, pid, self.machine.now()]))
+                                  begun=lambda pid: self._names([what, pid, self.machine.now()]), **more)
         self._names(None)
         return ran
 
@@ -117,10 +119,10 @@ class Release:
             raise Refused([f"whether {what} (pid {pid}) still runs can't be read ({type(error).__name__})"]) from error
         if began is not None and began <= since:  # a later one only got its number
             raise Refused([f"{what} (pid {pid}), which an earlier run began, still runs: take it back once it has "
-                           "ended"])
+                           "ended. Wait for it. Ending that program alone doesn't end the script."])
 
-    def _script(self, name: str, *args, log: Path | None = None) -> str:
-        code, said = self._live(name, *args, log=log)
+    def _script(self, name: str, *args, log: Path | None = None, **more) -> str:
+        code, said = self._live(name, *args, log=log, **more)
         if code:
             raise Refused([f"{name} {' '.join(map(str, args))} ended with {code}"])
         return said
@@ -240,7 +242,10 @@ class Release:
     # the release
 
     def dump(self) -> None:
-        said = self._script("ac-backup.sh", f"pre-{self.args.dungeon}")
+        keep = os.environ.get("AC_KEEP") or str(KEEP)
+        if re.fullmatch("[1-9][0-9]*", keep):  # anything else it refuses itself
+            keep = str(max(KEEP, int(keep)))
+        said = self._script("ac-backup.sh", f"pre-{self.args.dungeon}", AC_KEEP=keep)
         named = re.findall(r"done: .*/([^/\s]+)\s*$", said)
         folder = self.root / "db_backup" / (named[-1] if named else "")
         bad = [name for name in DATABASES if not named or not self._whole(folder / f"{name}.sql")]
@@ -254,9 +259,13 @@ class Release:
             print(f"  from earlier releases, and no script deletes them: {', '.join(older)}")
 
     def dumps_back(self) -> None:
-        """The last of a way back. Until the old servers run again the set keeps the name that no script deletes."""
+        """The last of a way back. Until the old servers run again the set keeps the name that no script deletes. It
+        keeps it for good if the new one may have run: whoever played on it may still want a database from before."""
         if not self.notes.holds("dumps") or not (kept := Path(self.notes.kept("dumps"))).is_dir():
             return
+        if self.notes.holds("since"):
+            return print(f"  {kept.name} keeps its name, so no script deletes it: ac-release.sh was started, and "
+                         "somebody may still want a database from before")
         folder = kept.with_name(kept.name.removesuffix("-keep"))
         try:
             again(lambda: kept.rename(folder))
@@ -510,8 +519,9 @@ class Release:
                  NOTHING, self.rehearse),
             Step("gate", "look twice, five minutes apart: the owner is out of the game and the machine is free",
                  NOTHING, self.gate),
-            Step("dumps", "dump the four game databases; ac-backup.sh deletes all but its newest five sets, and this "
-                 "one gets a name that it leaves alone", "the dumps stay, and last of all they get their old name back",
+            Step("dumps", f"dump the four game databases; ac-backup.sh leaves its newest {KEEP} sets or more, and "
+                 "this one gets a name that it never deletes",
+                 "the dumps stay, and last of all they get their old name back, unless ac-release.sh was started",
                  self.dump, self.dumps_back),
             Step("old server", "note that live's servers and its mind run", "start them, if they are down",
                  self.running_now, self.start_old),
