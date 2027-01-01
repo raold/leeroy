@@ -11,6 +11,7 @@ from .worlds import FOLDER
 FIRST = "brc"  # Blackrock Caverns, for which the rule was made: it has rounds and readings, and the others have none
 OTHERS = ("sc", "tjs", "tott")
 STOPS = "(?:restart|broken-off|trial)"  # the restart test kills its worlds, so none of its runs counts
+LISTED = {"sc": "stonecore"}  # dungeon-clear's name for one in `dc test list`, where it isn't the dojo's
 BEFORE_ANY_BOSS = {FIRST: "the way to Rom'ogg"}  # what the restart test leaves open
 
 

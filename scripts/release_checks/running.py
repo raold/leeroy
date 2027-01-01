@@ -11,6 +11,7 @@ import subprocess
 import time
 from typing import Callable, NamedTuple
 
+from . import dungeons
 from .approvals import Refused
 from .steps import Dead
 
@@ -118,10 +119,10 @@ def _boot(_machine, judged: Judged) -> list[str]:
 
 
 def _listed(machine, judged: Judged) -> list[str]:
-    said = machine.say("dc test list")
-    named = re.search(rf"(?m)^\s+{re.escape(judged.key)}\s.*\(map {judged.map_id}\b", said)
+    said, name = machine.say("dc test list"), dungeons.LISTED.get(judged.key, judged.key)
+    named = re.search(rf"(?m)^\s+{re.escape(name)}\s.*\(map {judged.map_id}\b", said)
     return [] if named and said.startswith("Supported test dungeons") else [
-        f"`dc test list` doesn't name {judged.key} on map {judged.map_id}"]
+        f"`dc test list` doesn't name {name} on map {judged.map_id}"]
 
 
 def _health(machine, judged: Judged) -> list[str]:
