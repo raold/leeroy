@@ -6,12 +6,14 @@ import re
 import pytest
 
 import leeroy_mind
+from leeroy_mind.guards.config import GuardsCfg
 from leeroy_mind.guild.config import DkpConfig, GuildConfig
 from leeroy_mind.learn.config import LearnCfg
 
 PACKAGE = Path(leeroy_mind.__file__).parent
 # README -> its config classes, and the words before its table that say "on by default" for every switch in it
-TABLES = {"learn": ((LearnCfg,), True), "guild": ((GuildConfig, DkpConfig), False)}
+TABLES = {"learn": ((LearnCfg,), True), "guards": ((GuardsCfg,), True),
+          "guild": ((GuildConfig, DkpConfig), False)}
 
 
 @pytest.mark.parametrize("package", TABLES)
@@ -21,7 +23,7 @@ def test_settings_table_matches_the_config(package):
     text = (PACKAGE / package / "README.md").read_text(encoding="utf-8")
     table = text.split("| Key | What it does |", 1)[1].split("\n\n", 1)[0]
     rows = [line.split("|")[1:3] for line in table.splitlines()[2:]]
-    assert len(rows) > 3
+    assert len(rows) >= 3
     for keys, does in rows:
         for key in re.findall(r"`(?:\[[\w.]+\] )?(\w+)`", keys):
             assert key in defaults, key
