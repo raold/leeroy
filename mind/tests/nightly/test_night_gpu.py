@@ -1040,7 +1040,7 @@ class Loading:
     def __init__(self, h, monkeypatch):
         self.h, self.listed = h, [h.EMB]
         self.started, self.go, self.fails = threading.Event(), threading.Event(), False
-        self.ps_takes = 0.0
+        self.ps_takes, self.keeps = 0.0, None       # how long the model stays once it has landed
         self.sent = capture_urlopen(monkeypatch, answer=self._answer)
         self.admin = HttpOllamaAdmin("http://localhost:11434")
         self.admin.gpu_gate = PauseGate()
@@ -1057,7 +1057,9 @@ class Loading:
             assert self.go.wait(5)
             if self.fails:
                 raise urllib.error.URLError("the runner ended")
-            self.listed.append(body["model"])
+            if body["model"] not in self.listed:
+                self.listed.append(body["model"])
+            self.keeps = body["keep_alive"]
         return b'{"done": true}'
 
     async def stopped_while_loading(self, *, holder="server") -> None:
@@ -1084,11 +1086,16 @@ def loading(h, monkeypatch):
     out.go.set()        # a red test must not leave the thread waiting
 
 
-def leave_after(loading, caplog, *held, land=None, began=None) -> float:
-    """leave() once the stop has cancelled the load; `land`: the load ends that many seconds later.
-    The seconds it took."""
+def leave_after(loading, caplog, *held, land=None, began=None, landed=False) -> float:
+    """leave() once the stop has cancelled the load; `land`: the load ends that many seconds later,
+    `landed`: it ended in the meantime. The seconds it took."""
     async def go():
         await loading.stopped_while_loading(holder=held[0] if held else "server")
+        await loading.arb.settled()
+        if landed:
+            loading.go.set()
+            await loading.admin.gpu_gate.landed()
+            await asyncio.sleep(0)
         loop = asyncio.get_running_loop()
         if land is not None:
             loop.call_later(land, loading.go.set)
@@ -1145,6 +1152,41 @@ def test_a_load_that_fails_leaves_nothing_to_unload(h, loading, caplog):
     assert h.LIVE not in loading.asked()
 
 
-def test_a_clean_stop_does_not_wait_for_a_load_whose_model_stays(h, loading, caplog):
+@pytest.mark.parametrize("holder", ["voice_gpu", "human"])
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_load_that_lands_for_another_holder_does_not_stay_for_ever(h, loading, caplog, holder, landed):
+    """The let-go of its lease found no model yet, so the load kept its pin. `landed`: it ended
+    after that let-go and before the last step."""
+    leave_after(loading, caplog, holder, land=None if landed else 0.2, landed=landed)
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason={holder}"]
+    assert loading.listed == [h.EMB, h.LIVE] and loading.keeps == "10m" and h.LIVE not in loading.asked()
+    assert loading.sent[-1][1]["options"] == {"num_ctx": LIVE_PRESET.options["num_ctx"]}   # no reload
+    assert loading.sent.timeouts[-2:] == [gpu.LEAVE_SOCKET_S] * 2
+
+
+def test_a_load_for_another_holder_that_outlasts_the_wait_says_both(h, loading, caplog, monkeypatch):
+    monkeypatch.setattr(gpu, "LOAD_UNTIL_S", 0.1)
     assert leave_after(loading, caplog, "voice_gpu") < 2
-    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu,still_loading"]
+
+
+def test_a_pin_that_could_not_be_shortened_is_said(h, caplog):
+    arb = GpuArbiter(DownAdmin([h.LIVE]), h.settings)
+    async def go():
+        arb.hold("voice_gpu")
+        await arb.release_live("voice_gpu")
+        await arb.leave(frozenset({"voice_gpu"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu,ollama_failed"]
+
+
+def test_a_lease_that_still_stands_is_not_waited_for(h, loading, caplog):
+    async def go():
+        await loading.stopped_while_loading(holder="voice_gpu")
+        loading.arb.hold("offline_raid")
+        await asyncio.wait_for(loading.arb.leave(frozenset({"offline_raid"})), 2)
+        loading.go.set()
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=offline_raid"]
