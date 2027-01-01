@@ -17,7 +17,7 @@ KILLED = "R3"  # the case whose world is killed
 STOOD, STARTS = timedelta(minutes=15), 4  # for how long a world stands after each start, and how many starts there are
 FILE = "restart.txt"
 WHY = ("the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded "
-       "twice, the way to Rom'ogg, and whether the guard held a world: that time isn't taken off its 15 minutes")
+       "twice, the way to Rom'ogg, and whether a world was held: that time isn't taken off its 15 minutes")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 

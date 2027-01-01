@@ -656,7 +656,7 @@ class RestartTest(BesideCase):
         for line in self.text.splitlines():
             self.assertIn(f"restart test: {line}", said)
         self.assertRegex(said, "the restart test with bots inside.*NOT checked by this script: that no bot was loaded "
-                               "twice, the way to Rom'ogg, and whether the guard held a world: that time isn't taken "
+                               "twice, the way to Rom'ogg, and whether a world was held: that time isn't taken "
                                "off its 15 minutes")
 
     def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
