@@ -60,18 +60,15 @@ while excluding unrelated subjects; they are heuristics, not calibrated scores.
 Expected check cost is `O(512 × N)` vector work for this member's N live/indexed
 claims, indexed row filtering, and at most eight short text comparisons. Expect
 a few milliseconds for hundreds of claims on a local SSD, not a latency guarantee.
-A local Python 3.14/Windows smoke benchmark of 500 checks over two invented
-members with 500 claims each measured 0.75 ms median and 1.17 ms p95 (warm cache,
-synthetic vectors, eight returned neighbours).
 Embedding the proposed line is a separate caller cost. `async judge(reasoner,
 text, conflict)` is an optional single JSON confirmation call; nothing calls it
 automatically. A future integration must decide its own failure/timeout policy.
 
-## The persona outranks chat (identity audit, 2026-11-15)
+## The persona outranks chat
 
-A member could say his answer back as hers (he has two cats, so now she has two cats) or invent
-a sister her persona does not have; both were stored as her claims, and `claim_conflict` would then have
-defended the inventions. Now:
+A member can say his answer back as hers (he has two cats, so now she has two cats) or invent
+a sister her persona does not have. Stored as her claims, `claim_conflict` would then defend the
+inventions. So:
 
 - Extraction never reads a line that echoes his last line in its conversation (his whisper
   to her, his line in the same DM, group DM or channel, within 10 minutes; the guard's
@@ -110,9 +107,7 @@ state; `--undo <stamp>` (same conditions, its own snapshot) puts each row back t
 still as the run left it (a lesson only while it still carries this run's expiry, so one the
 Lab vetoed or expired since stays) and marks the receipt undone. Trust already added for a
 retired disclosure is not taken back. The persona's facts include the owner's own edits, and
-the slip and persona rules are the guard's. Measured on a scratch copy of the live database
-(2026-11-15): 14 contaminated lines (4 echoes, 4 slips, 6 persona); it would retire 4 claims,
-1 disclosure, 9 memories and 2 lessons.
+the slip and persona rules are the guard's.
 
 ## CLI and evaluation
 

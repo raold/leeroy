@@ -3,7 +3,9 @@
 These commands export private data and evaluate supplied outputs. They do not
 train, download or load a model, start a service, change a live model or deploy
 anything. Training is a separate owner decision on an isolated machine or while
-the live GPU is not in use. Keep the current model available for rollback.
+the live GPU is not in use; a run on this machine's GPU needs a prepared plan and
+the owner's go ([GPU runs](../gputrain/README.md)). Keep the current model available
+for rollback.
 
 ## Make datasets
 

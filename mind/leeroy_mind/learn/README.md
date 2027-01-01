@@ -1,3 +1,23 @@
+# Learning from how he answers
+
+Each line a member sends gets a numeric reward from what he did with it. From the rewards the night
+learns which way of writing works with him: a bandit over a few fixed variants (length, questions,
+humour and others), short style notes from a coach, and a weekly cycle that promotes, retires or
+rolls back. Live talk uses the result through `apply`.
+
+The switches are in `[learn]` of `mind.toml`, read at start and on by default unless the table says otherwise:
+
+| Key | What it does |
+|---|---|
+| `enabled` | recipes and rewards; off, nothing below runs |
+| `bandit` | credits the variants each night |
+| `coach` | writes style notes each night |
+| `auto_lessons` | a new note is active at once, up to five a member; off, it waits for an approval in the Lab |
+| `apply` | live talk uses variants and active notes |
+| `cycle` | the weekly promotion, retirement and rollback |
+| `capture_preferences` | keeps guard rewrites and vectors for an export ([FINETUNE.md](FINETUNE.md)) |
+| `freeze`, `frozen_members`, `frozen_families` | off by default: stop learning for all, for some members or for some variants |
+
 # Numeric line rewards
 
 `[learn] enabled = true` enables recipe writes and the model-free `rewards` night
@@ -125,8 +145,7 @@ evidence first, then unscored lines he answered or reacted to, then the newest o
 with a 14-day lookback. A night scores 500 lines until one night has measured what a line costs
 (`reward_timing`, the dearer of the lexical and embedding modes), then as many as fit 900
 seconds at that cost, at most 4,000; the stage also
-stops starting units after 1,800 seconds and leaves the rest pending. (A fixed 500 against
-about 500 new lines a day never drained: the audit of 2026-11-17 found 2,374 left over.) A
+stops starting units after 1,800 seconds and leaves the rest pending. A
 Discord reply or emoji that arrives after a line was scored, a removed emoji, and backfilled
 observations are changed evidence: the line is rescored with a new revision. A saved selection survives resumes. Later
 signals or a changed owner vote revisit an existing score even outside that
@@ -175,8 +194,7 @@ identifiable recent owner line is omitted. Choosing one room per night is a
 deliberate privacy boundary; other rooms may be coached on later nights.
 
 The payload carries the member's own `member_pronoun` (She or He, from the player's
-gender), and a note opening with the other pronoun is refused at storage and at use
-(identity audit, 2026-11-15: two active lessons called a man She).
+gender), and a note opening with the other pronoun is refused at storage and at use.
 
 The strict schema accepts up to two third-person style notes of at most 25 words,
 a no-manipulation attestation and a minimum forward dial. Real-name, explicit,
@@ -184,8 +202,8 @@ manipulation, person, scope and dial screens apply before storage. These are
 bounded rule-based screens, not a proof that arbitrary prose is safe. The later
 live-talk integration must recheck scope and current dials before using lessons.
 
-Lessons are proposed by default. `auto_lessons = true` allows up to five active
-lessons per member; overflow stays proposed. Both expire after fourteen days.
+With `auto_lessons` (the default) a member's new lessons are active at once, up to five;
+overflow, and every lesson with it off, stays proposed. Both expire after fourteen days.
 The model receives numeric per-lesson counts and mean rewards with versus without
 the lesson in the same room, and can reinforce displayed IDs (extend expiry) or
 drop them (expire immediately). These are observational comparisons, not causal
@@ -199,7 +217,7 @@ registry, the schema requires a null arm; coaching still works.
 `python -m leeroy_mind learn lessons --data-dir <data> [--guid N]` opens the
 database read-only, without migration, and prints unexpired active/proposed notes
 to the terminal. Text never enters logs. The stage only stores notes; the `apply`
-switch below, on by default, is what brings approved ones into live prompts. The Lab
+switch below, on by default, is what brings active ones into live prompts. The Lab
 provides approve, veto, expire and freeze controls.
 
 The central outgoing-line commit writes one recipe per generation, anchored to
@@ -271,8 +289,8 @@ The caller owns its transaction, and captures the choice IDs and `context.key`
 in the generation's recipe Snapshot. A live turn's unit (`apply.prepare`) takes the write lock
 first (`Store.write_first()`): `choose` reads, then seeds the arms, and a read-first write is
 refused at once, not waited for, while another connection (the signals' capture thread, writing
-its observation of the very line being answered) holds the lock; that killed the reply
-(CI 2026-12-05). Disabled/frozen choices return stable control
+its observation of the very line being answered) holds the lock, and that would cost the reply.
+Disabled/frozen choices return stable control
 IDs without writes or randomness, even on an old schema. Enabled choices reserve
 an attempted turn, so cancellation cannot inflate the exploration allowance.
 No more than floor(turns/5) choices per member explore an unqualified arm. Other
@@ -327,7 +345,7 @@ bandit = true
 apply = true
 ```
 
-With `apply = true` (the default; restart after a change) the table applies active arms and approved lessons to every
+With `apply = true` (the default; restart after a change) the table applies active arms and active lessons to every
 model-generated pipeline turn: game chat, whispers, voice, banter, Discord answers,
 DMs and autonomous server conversations. It defaults to true; an invalid value
 disables the learning table. Deterministic templates and tuning previews retain
@@ -369,11 +387,9 @@ quotas; successful first fragments record use atomically, even if learning froze
 after composition. That delivery accounting preserves the 14-day reuse rest.
 Those quotas still
 require an active recorded owner-play session, so unattended server conversations
-do not receive callbacks while the owner is offline. One exception (2026-11-17): on a
+do not receive callbacks while the owner is offline. One exception: on a
 Discord turn, his own Discord post within the last hour counts as him being there, and
-the quota window is that hour (`memory/callbacks.py` `_discord_floor`). Until then
-`callback_use` held no row: he had talked to members only through Discord DMs, with no
-game session, for four days. The shared-actor rule still holds (he must be a reader of
+the quota window is that hour (`memory/callbacks.py` `_discord_floor`). The shared-actor rule still holds (he must be a reader of
 the turn), so in practice this is her DM with him.
 
 Lesson provenance uses `learn:lesson:evidence:<lesson-id>` in meta, with
@@ -405,7 +421,7 @@ receipts, avoiding a scan of accumulated Discord history. Each turn shares a
 512-node provenance memo across lessons and typing; the coach memoizes source
 expansion within a night. Nested generated lines expand their recalled memories.
 
-The walk has a horizon (2026-11-17). A note's own sources, its lines and the memories
+The walk has a horizon. A note's own sources, its lines and the memories
 her generated lines carried, pass the strict per-line gates above. A memory is admitted
 as recall admits it (`Recall._shareable`: its stored scope, own or open, the restricted
 lines it rests on at any depth, the pair rule, no missing cited line; an open memory
@@ -417,8 +433,7 @@ not opened. A memory's scope at every gate is its **effective** one (`_effective
 stricter of what is stored and what `privacy._derive` gives from its evidence, with each
 memory it cites, at any depth through `memory:` refs, read the same way (a fixed point, so
 a cycle settles at its strictest member; past 4,096 memories a turn it fails closed).
-Stored scopes are not always as strict as their evidence (review-365: 281 open memories
-cite a non-open one, 434 reach a private line through memory refs), so the horizon never
+Stored scopes are not always as strict as their evidence, so the horizon never
 rests on a stored scope alone. The one source of the effective scope is the stored check
 (`memory/AUDIENCES.md`, "A scope is never wider than its evidence": `derived_scope`,
 `derived_with`, `derived_at`, kept by `memory/scopes.py` and the `scope_evidence` triggers): a
@@ -428,13 +443,11 @@ whose evidence is malformed or cites a missing memory at any depth carries `deri
 = 0` and is refused like an unchecked one: unknown is never open here.
 "At any depth" means through `memory:` refs. One route stays outside it: a memory below
 the note's own sources that cites a *public line* whose prompt carried a private memory
-still derives open (3 such lines live, 2026-11-17). The scope rule reads a public line as
+still derives open. The scope rule reads a public line as
 public evidence (what was said on a public channel is public, ruling B2), and the line's own
 text passed the guards when it was sent; the note's own source lines do have their carried
-memories opened and gated. Before the horizon the walk was unbounded:
-on live data one note reached 100-1,200 nodes over 12 levels (lines she never read,
-night refs, the 512-node cap), so no lesson passed on any turn and `talk_recipe` never
-recorded one. A cycle within the horizon still fails closed.
+memories opened and gated. Without the horizon nearly every note reaches the 512-node cap
+and is refused, so no lesson would ever apply. A cycle within the horizon still fails closed.
 The regression benchmark uses 20,000 receipts and 300 candidate typing lines,
 with a 250 ms smoke-test ceiling; this is a test guard, not a production timeout.
 
