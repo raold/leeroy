@@ -484,7 +484,7 @@ def test_a_snapshot_logs_how_long_it_took_and_its_last_step(tmp_path, store, mon
     n = len(steps)
     assert n == 1 if pages == 1_000_000 else n > 2
     assert [r.getMessage() for r in caplog.records] == [
-        f"snapshot_made: label=x bytes={path.stat().st_size} seconds={n * (n + 1) / 2} last_step={float(n)}"]
+        f"snapshot_made: bytes={path.stat().st_size} seconds={n * (n + 1) / 2} last_step={float(n)}"]
 
 
 def test_writes_during_a_snapshot_neither_restart_it_nor_get_into_it(tmp_path, store, monkeypatch):

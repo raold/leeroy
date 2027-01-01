@@ -239,7 +239,8 @@ def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
                 left.unlink(missing_ok=True)
         raise
     # The last step writes the whole copy out and cannot be stopped: a shutdown may wait for it.
-    log("snapshot_made", label=label, bytes=dest.stat().st_size, seconds=round(ended - began, 1),
+    # Without the label, which can be what somebody typed in the console.
+    log("snapshot_made", bytes=dest.stat().st_size, seconds=round(ended - began, 1),
         last_step=round(ended - last_step, 1))
     _prune(dir, keep, label)
     return dest
