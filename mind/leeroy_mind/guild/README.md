@@ -1,3 +1,18 @@
+# The guild
+
+Raids, loot and DKP, the offline raids the members run while he is away, and gear. The settings are
+the tables `[guild]` and `[guild.dkp]` in `mind.toml`; their defaults and limits are in `config.py`,
+classes `GuildConfig` and `DkpConfig`. The ones that change what he notices:
+
+| Key | What it does |
+|---|---|
+| `offline_raids_per_day` | how many raids the members run without him in a day; 0 turns them off |
+| `offline_window`, `offline_min_away_min` | when such a raid may start, and how long he must have been away |
+| `offline_rotation` | the raids they take in turn; `toc` and `ulduar` only run on a worldserver that offers them |
+| `offline_max_wipes`, `offline_max_wipes_per_boss`, `offline_timeout_min` | when they give up |
+| `[guild.dkp] claim_window_s` | how long he can claim a drop |
+| `[guild.dkp] prices`, `kill`, `attendance`, `standby`, `decay` | what items cost, what raiding earns, and the weekly loss |
+
 # Guild loot
 
 ## Claiming a drop
@@ -80,8 +95,8 @@ answer is unproven: the slot is held, with native's code as its `error`. The rea
 | `unique`, `bags_full`, `cannot_store` | the winner cannot hold it |
 | `admission_changed` | the bridge, owner or guild changed while the reservation was written |
 
-Chests are handed out like corpses. The core opens every chest with its skinning loot type, which
-native refused as `no_source` until 2026-12-19: no chest item on record had been handed out.
+Chests are handed out like corpses; the core opens every chest with its skinning loot type, and
+native accepts that.
 
 ## Loot off master loot
 
@@ -128,11 +143,8 @@ excluded= held=`. Each start is still one of the day's `MAX_ATTEMPTS` (8).
 
 The guild service searches for a new offline run once a minute, and wakes once more as soon as the day's
 `next_try` passes (`OfflineRaids.retry_at`), so a `RETRY_S` replan goes about 60 s after the refusal instead of
-the next minute tick after it (11-29: a 60 s `driver_pending` retry went 120 s later). Before planning, the
+the next minute tick after it. Before planning, the
 same tick asks native for a fresh cast snapshot (`get_cast`: every online member's live map and zone) and
 waits for it to land in the store (polling every `CAST_POLL_S`, at most `CAST_WAIT_S`, 10 s), so
 `in_dungeon` sees members still inside an instance; with no snapshot in time or a failed request it plans
 from the stored one. The snapshot has no dead, combat, battleground or flight state: those come from native's refusal list.
-On 2026-11-29 six members inside his ICC copy cost 92 minutes, one refusal a quarter hour; on 2026-11-30
-three `setup:grouping:too_few` (dead, in combat, in flight, the reserves in PvP) named nobody and the same
-roster went again a quarter hour later, 60 minutes in all.
