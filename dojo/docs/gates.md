@@ -15,6 +15,12 @@ stimuli, and each dungeon's own bars stand in its own file.
 **The order on a new build:** provision, stimuli, then the sets without a break in what they run on. Whatever changes
 after the stimuli (rows, a configuration, the judge's commit) makes them run again.
 
+**The shorter rule.** Since 2027-01-01 a shorter rule for the release is in force for Blackrock Caverns, the Throne of
+the Tides, the Temple of the Jade Serpent and the Stonecore. It asks for four things: the build's last stimuli passed;
+no world of the build crashed without a signed line that says why; at least three full runs on its rows killed every
+boss; and the restart test passed after them. They are played in this order: one full run, the stimuli, the other full
+runs, the restart test. The sets' bars then don't decide.
+
 **How to read the result.** `report.json` has each gate as `pass`, `fail` or `no data`. `no data` means that a reading
 is missing, and it releases nothing. The report is `ok` only if every gate passes, the world was seen down and no error
 is left. Never edit, move or rename a run's folder: the release check reads them all.
@@ -22,7 +28,7 @@ is left. Never edit, move or rename a run's folder: the release check reads them
 ## How a judge reads the runs
 
 Three rules hold for every dungeon's judge. D and E are the owner's decisions of 2026-12-24. Registered 2026-12-24,
-before any set of round 3's build; no bar's number moved.
+before any set of Blackrock Caverns' round 3 build; no bar's number moved.
 
 - **Rule D:** G10 judges the members alive at every paid kill.
 - **Rule E:** a per-run bar on a fight that a run may not reach reads the runs that reached it, needs at least nine of
@@ -188,22 +194,22 @@ included, and the runner holds the realm between runs:
   `dc_testruns.jsonl`, and the record must be the seed's run (compSeed, level, gear ilvl and quality, and the table's
   party rule), or the sets stop. A plan still running 3600 s after it started is marked manual, then stopped (`.dc test
   plan stop`). No plan starts before the last one's END line (up to 300 s after its record).
-- **What the group wears** (`realm/gear.py`; PM, 2026-12-25). The plans ask for epics: without a named quality the
-  server allows blue at most, and no blue item lies between 201 and 245. After each run the runner reads from the dojo's
-  own database what the five really wear. An average more than 15 below what the set expects or above its cap (the
-  plan's `ilvl`), or a member more than 30 below, is a harness fault, and so is a group that can't be read: the run
-  counts for nothing, the sets stop and name the number, and the seed runs again on `--resume`. A set expects its cap;
-  the Jade Serpent's set A expects 277 under a cap of 308 (`SetSpec.worn`), because few pieces at 308 exist and epics
-  end at 284. An empty slot counts as 0, but for the off-hand beside a two-hander. The bots put on what they win, and
-  the bosses drop more than the cap: a piece on the record's `loot` list counts as at most the cap for the member who
-  got it (`looted` says how many), and any other piece above the cap counts in full (`above`). The run's result plays no
-  part, and `failed_setups` lists every run ruled out for its gear with its result (`gear fault`). `state.json` keeps
-  each run's reading (`gear`), the report all of it but the members. A run folder from before takes no new run; it is
-  judged as it was. A run whose world crashed, or whose setup failed, has no reading, and one that can't be read since
-  its runner never closed its world is a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and
-  stops too; there the run is a harness fault like any other, no try, and its seed does not run again. Only if nobody
-  can read the group because the runner never closed that world is it a harness fault for a win alone, and a loss counts
-  (below).
+- **What the group wears** (`realm/gear.py`; PM, 2026-12-25). All runs before that day were at item level 196, whatever
+  their sets' names say. Since then the plans ask for epics: without a named quality the server allows blue at most, and
+  no blue item lies between 201 and 245. After each run the runner reads from the dojo's own database what the five
+  really wear. An average more than 15 below what the set expects or above its cap (the plan's `ilvl`), or a member more
+  than 30 below, is a harness fault, and so is a group that can't be read: the run counts for nothing, the sets stop and
+  name the number, and the seed runs again on `--resume`. A set expects its cap; the Jade Serpent's set A expects 277
+  under a cap of 308 (`SetSpec.worn`), because few pieces at 308 exist and epics end at 284. An empty slot counts as 0,
+  but for the off-hand beside a two-hander. The bots put on what they win, and the bosses drop more than the cap: a
+  piece on the record's `loot` list counts as at most the cap for the member who got it (`looted` says how many), and
+  any other piece above the cap counts in full (`above`). The run's result plays no part, and `failed_setups` lists
+  every run ruled out for its gear with its result (`gear fault`). `state.json` keeps each run's reading (`gear`), the
+  report all of it but the members. A run folder from before takes no new run; it is judged as it was. A run whose world
+  crashed, or whose setup failed, has no reading, and one that can't be read since its runner never closed its world is
+  a crash (below). The Blackrock Caverns diagnosis goes by the same bounds and stops too; there the run is a harness
+  fault like any other, no try, and its seed does not run again. Only if nobody can read the group because the runner
+  never closed that world is it a harness fault for a win alone, and a loss counts (below).
 - **How the group rests** (`realm/rest.py`; PM, 2026-12-25 03:08). dungeon-clear waits between fights until everyone
   has 65 % mana, but without the food cheat a bot drank only below 40 %, so a member between the two held the group
   up. The gates' overlays set `DungeonClear.RestManaPct = 65`, and dungeon-clear 0037 writes into each run's

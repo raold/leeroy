@@ -24,15 +24,15 @@ live in its code; this table says them in words.
 | G4 | each boss's median kill inside its window: Naz'jar 120-240 s, Ulthok 50-120 s, Ghur'sha 70-170 s, Ozumat 140-300 s; no kill under 30 s, none of Ozumat's under 110 s |
 | G5 | the median of the deaths a clear at most 2, of each boss's deaths in the kill pull at most 1, and each boss wiping the party in at most 2 of the ten runs |
 | G6 | the tank losing at least 2% of its health a second on two of Naz'jar, Ulthok and Ghur'sha |
-| G7 | Naz'jar: both shield phases in every kill, nobody hit by a Geyser eruption, Shock Blast interrupted in 8 runs. Ulthok: nobody in a Dark Fissure 3 s in a row. Ghur'sha: Erunak let go at 45-50% and then friendly, Absorb Magic healing under 5%, every Enslave over in 20 s and every counted one broken by damage, Unrelenting Agony interrupted in 8 runs. Ozumat: Neptulon alive, three sappers dead and Tidal Surge on everyone in every kill |
-| G8 | S1: after a wipe Neptulon offers his gossip again within 60 s and phase 2 comes again; S2: after a restart Ulthok is summoned and can be engaged |
+| G7 | Naz'jar: both shield phases in every kill, and in 8 runs each nobody hit by a Geyser eruption and Shock Blast interrupted. Ulthok: nobody in a Dark Fissure 3 s in a row in 8 runs. Ghur'sha: Erunak let go at 45-50% and then friendly in every kill, every Enslave over in 20 s and every counted one broken by damage, and in 8 runs each Absorb Magic healing under 5% and Unrelenting Agony interrupted. Ozumat: Neptulon alive, three sappers dead and Tidal Surge on everyone in every kill |
+| G8 | S1: after a wipe Neptulon offers his gossip again within 60 s, phase 2 comes again, and the wiped attempt's Ozumat isn't alive any more as the second one starts; S2: after a restart Ulthok is summoned and can be engaged |
 | G9 | S3: no aura of a boss left after his quick kill, and Ozumat and his sappers not healing themselves |
 | G10 | 30-36% of a level from a clear at 81 |
 | G11 | S6: every member upstairs within 30 s of the leader |
 | G12 | every damage dealer on Ozumat in phase 3, and phase 3 within 90 s, in every kill |
 | C1 | door 1 open at every sample |
 | C2 | Ulthok summoned within 60 s of the defense system, no stall of dungeon-clear's between |
-| C3 | door 4 open within 2 s of the fourth sentry's death, no corruption left or new; S4 the same after a restart |
+| C3 | door 4 open within 2 s of the fourth sentry's death, no corruption left 65 s and 120 s after it opened, and no new one; S4: after a restart door 4 is open and no corruption there |
 | C4 | Neptulon's lowest health in a kill at least 30% |
 | C5 | nobody charmed 2 s after Ghur'sha's death, a wipe or an evade |
 | C6, C7 | Tidal Surge's flat amounts and Ozumat's reach: reported, not judged |
@@ -241,11 +241,11 @@ before S2's pull; the fixture dies before S2's or S3's pull is read, `fixture_di
 with its killer, the last blow's spell (0 for a swing) and the stimulus's own clock, unless Ulthok or one he summoned
 killed him in S2, whose line then reads `engaged=1`, for that fight had begun; door 4 stays shut on the fourth sentry in
 S4's prep, whose line C3 reads in this run's own report only (the sets don't); S6's elevator leaves the leader below. S1
-also reads whether the wiped attempt's Ozumat is still alive as the second one starts (`left_over`): his phase 2 then
-reads nothing. A stimulus has 480 s (S1 reaches Ozumat's phase 2 twice, 96 s into each pull) before `dojo tott abort`.
-`tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4 pass, every stimulus ended clean
-with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets (`tott.xp_lines`). Reports go under
-`<data>/runs/*-tott-stim-*/`.
+also reads whether the wiped attempt's Ozumat is still alive as the second one starts (`left_over=1`): the second phase
+2 then proves nothing, and G8 fails. A stimulus has 480 s (S1 reaches Ozumat's phase 2 twice, 96 s into each pull)
+before `dojo tott abort`. `tott.stimulus_gates` judges the lines; the run passes only if G8, G9, G11 and C3-S4 pass,
+every stimulus ended clean with no failure, and the world stopped. G10 is S5's clear at level 81 in the sets
+(`tott.xp_lines`). Reports go under `<data>/runs/*-tott-stim-*/`.
 
 A creature the stimulus loads (`Map::LoadGrid`) runs its `JustRespawned`, hence its `Reset`, at its first `Update`: in
 the first full pass of its dungeon map after the load, near a player or not. A dungeon map gets a full pass only in

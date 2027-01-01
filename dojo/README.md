@@ -70,7 +70,7 @@ runs and not moved after them.
 | [`docs/gate-blackrock-caverns.md`](docs/gate-blackrock-caverns.md) | Blackrock Caverns: bars, observer, stimuli, diagnosis, rounds, control runs, readings |
 | [`docs/gate-throne-of-the-tides.md`](docs/gate-throne-of-the-tides.md) | The Throne of the Tides: bars, observer, stimuli, and a capture that is no gate |
 | [`docs/gate-jade-serpent.md`](docs/gate-jade-serpent.md) | The Temple of the Jade Serpent: bars, observer, stimuli |
-| [`docs/gate-stonecore.md`](docs/gate-stonecore.md) | The Stonecore: stimuli; its bars are in the judge's docstring |
+| [`docs/gate-stonecore.md`](docs/gate-stonecore.md) | The Stonecore: bars and stimuli |
 | [`docs/scenarios.md`](docs/scenarios.md) | Open-world leading, a raise beside the owner, falls through the floor, a death beside a patrolling boss |
 | [`docs/raids.md`](docs/raids.md) | Single raid mechanics, offline raids, vehicles, Strand of the Ancients, Yogg-Saron, Valithria |
 | [`docs/living-poison.md`](docs/living-poison.md) | The Living Poison hall in Naxxramas |

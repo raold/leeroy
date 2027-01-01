@@ -134,16 +134,14 @@ walk). If the band kills, the first lever is the smaller urgent class (tau 0.08,
   hold opened that standing window. Busy starts (at the fall-behind and in the hold, apart), carried starts, the casts
   begun inside a hold and the set-out timing are reported per side.
 
-  | poison-follow | Line | |---|---| | `not_exercised` | unless every treatment run drew at least 30 follow delays and
-  timed at least 30 starts from fall-behind over at least 8 members, and the pairs ran on distinct salts (both arms
-  staged the same one and each run's log states it); never a keep | | K1 (kill) | the mean follow draw, pooled over the
-  treatment, outside 1250-1750 ms, judged over at least 100 draws; fewer is a miss | | K2 (kill) | more than 1% of the
-  treatment's moved starts not busy when they fell behind (busy only inside the hold counts) more than 4000 ms + the
-  control's p90 over the same kind of starts + that member's AI update (100 + guid % 201 ms) + one world tick after
-  their own fall-behind: a hold that outlives its draw (a never-moved start has no first move: it is K3's) | | K3 (kill)
-  | the treatment's never-moved share over the control's by more than 1 percentage point (arrived legs out on both
-  sides, busy and carried starts in) | | K4 (kill) | the shared hits, deaths and cost lines | | keep | the median shift
-  from fall-behind, treatment minus control, within 800-1600 ms; under 800 is a miss, over 1600 a kill |
+  | poison-follow | Line |
+  |---|---|
+  | `not_exercised` | unless every treatment run drew at least 30 follow delays and timed at least 30 starts from fall-behind over at least 8 members, and the pairs ran on distinct salts (both arms staged the same one and each run's log states it); never a keep |
+  | K1 (kill) | the mean follow draw, pooled over the treatment, outside 1250-1750 ms, judged over at least 100 draws; fewer is a miss |
+  | K2 (kill) | more than 1% of the treatment's moved starts not busy when they fell behind (busy only inside the hold counts) more than 4000 ms + the control's p90 over the same kind of starts + that member's AI update (100 + guid % 201 ms) + one world tick after their own fall-behind: a hold that outlives its draw (a never-moved start has no first move: it is K3's) |
+  | K3 (kill) | the treatment's never-moved share over the control's by more than 1 percentage point (arrived legs out on both sides, busy and carried starts in) |
+  | K4 (kill) | the shared hits, deaths and cost lines |
+  | keep | the median shift from fall-behind, treatment minus control, within 800-1600 ms; under 800 is a miss, over 1600 a kill |
 
   The order: absolute kills (K4, K1); then pairs not on distinct salts, `not_exercised` before K2, K3 or the shift can
   decide (their counts carry replayed draws; a kill they would have made is named in a note, even when K1 or K4 kills);
@@ -222,25 +220,17 @@ profiles: plumbing), as must every `humanizer_member` line.
   member's median over 24 starts is too noisy for its line (a correct build was modelled to trip it in about 14% of
   3-pair A/Bs, 5% at 5 pairs).
 
-  | poison-follow, profiles flip | Line | |---|---| | K4 (kill) | hits per member-minute over `max(1.2 × control,
-  control + 0.1)`: the flip's own +20% above the shared floor, and below it the floor (against a control without hits,
-  the treatment over 0.100 a member-minute); a treatment death beyond the control's; the shared cost lines | | K1 (kill)
-  | the treatment's mean follow draw outside 1250-1750 ms over at least 100 draws, since the profiles keep the
-  population's mean; fewer is a miss | | gates | `not_exercised` on missing, equal or unechoed salts, or fewer than 5
-  pairs, the relative reasons set aside in a note | | K2 (kill) | over 1% of the moved starts free at their fall-behind
-  (busy rules as the enable flip's) past 4000 ms + two of that member's AI updates (2 × (100 + guid % 201) ms: the arm
-  and the release) + one world tick. No control p90: the humanized control's already holds the humanizer's draw, so it
-  cannot stand in for un-held latency. A scaled or lapsed draw stays within the class's 4.0 s | | K3 (kill) | the enable
-  flip's: the never-moved share over the control's by more than 1 point | | population shift (kill) | the treatment's
-  median start from fall-behind more than 250 ms above the control's; more than 250 ms below is a miss (the profiles
-  made everyone faster) | | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (the
-  first window's population median 1254 ms x the slowest reaction scale 1.3 + 250, rounded up: 1254 x 1.3 + 250 = 1880)
-  and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with
-  fewer than 5 in the treatment (or none, a member only the control timed) not judged, a note naming each; the receipt
-  lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) | | floors | every treatment run
-  drew 30 follow delays and timed 30 starts from fall-behind over 8 members (else `not_exercised`); the follow spread is
-  measurable, 8 members with 5 or more follow draws on both sides (else a miss) | | keep | the follow spread at least
-  0.25, its members apart and apart more than in the control beyond chance, and no kill |
+  | poison-follow, profiles flip | Line |
+  |---|---|
+  | K4 (kill) | hits per member-minute over `max(1.2 × control, control + 0.1)`: the flip's own +20% above the shared floor, and below it the floor (against a control without hits, the treatment over 0.100 a member-minute); a treatment death beyond the control's; the shared cost lines |
+  | K1 (kill) | the treatment's mean follow draw outside 1250-1750 ms over at least 100 draws, since the profiles keep the population's mean; fewer is a miss |
+  | gates | `not_exercised` on missing, equal or unechoed salts, or fewer than 5 pairs, the relative reasons set aside in a note |
+  | K2 (kill) | over 1% of the moved starts free at their fall-behind (busy rules as the enable flip's) past 4000 ms + two of that member's AI updates (2 × (100 + guid % 201) ms: the arm and the release) + one world tick. No control p90: the humanized control's already holds the humanizer's draw, so it cannot stand in for un-held latency. A scaled or lapsed draw stays within the class's 4.0 s |
+  | K3 (kill) | the enable flip's: the never-moved share over the control's by more than 1 point |
+  | population shift (kill) | the treatment's median start from fall-behind more than 250 ms above the control's; more than 250 ms below is a miss (the profiles made everyone faster) |
+  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (the first window's population median 1254 ms x the slowest reaction scale 1.3 + 250, rounded up: 1254 x 1.3 + 250 = 1880) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment (or none, a member only the control timed) not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
+  | floors | every treatment run drew 30 follow delays and timed 30 starts from fall-behind over 8 members (else `not_exercised`); the follow spread is measurable, 8 members with 5 or more follow draws on both sides (else a miss) |
+  | keep | the follow spread at least 0.25, its members apart and apart more than in the control beyond chance, and no kill |
 
   The order: K4 and K1, the salt and pairs gates, the relative kills, the floors, then `hold` or `keep`. Stacking,
   herd, facing, the set-out timing and busy at the fall-behind against busy in the hold are reported, not judged.

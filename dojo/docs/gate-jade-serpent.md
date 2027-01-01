@@ -22,17 +22,17 @@ unread run**; the numbers live in its code, and this table says them in words.
 | G4 | each boss's median kill inside its window: Mari 100-240 s, Lorewalker 60-180 s in either story, Liu 70-180 s, the Sha 90-220 s; no kill under 30 s, none of Mari's under 60 s |
 | G5 | the median of the deaths a clear at most 2, of each boss's deaths in the kill pull at most 1, and each boss wiping the party in at most 2 of the ten runs |
 | G6 | the tank losing at least 2% of its health a second on two of Liu, the Sha and the trial |
-| G7 | Mari: four waters and then Bubble Burst, and no damage on her while bubbled, in every kill; Hydrolance on at most 3 members a volley and nobody hit by Wash Away more than 4 times in 8 runs. Lorewalker: five suns dead and then Zao corrupted in every suns kill; Ultimate Power at most once in 4 of the trial's 5. Liu: Jade Essence at 65-70% and Yu'lon at 25-30% in every kill, nobody in Jade Fire 3 s in a row in 8 runs. The Sha: every Bounds ended by its figments, Release Doubt at most once and Touch of Nothingness dispelled in 8 runs. And S5 and S7 |
-| G8 | S1: after a wipe every summon is gone, Liu back in 60 s and her phase 2 again; S2: Liu within 10 s after a restart; S4: Lorewalker's fight reset within 10 s, and won next |
-| G9 | S3: no aura of a boss left after his quick kill |
+| G7 | Mari: four waters and then Bubble Burst, and no damage on her while bubbled, in every kill; Hydrolance on at most 3 members a volley and nobody hit by Wash Away more than 4 times in 8 runs. Lorewalker: five suns dead and then Zao corrupted in every suns kill; Ultimate Power at most once in 4 of the trial's 5. Liu: Jade Essence at 65-70% and Yu'lon at 25-30% in every kill, nobody in Jade Fire 3 s in a row in 8 runs. The Sha: every Bounds ended by its figments, Release Doubt at most once and Touch of Nothingness dispelled in 8 runs. S5: one figment for each living member, the Bounds held as long as one of them lives, ended by the last one's death and within 1 s of it, and he fights again within 10 s. S7 (a): one Ultimate Power within 3 s of the tenth stack, its aura seen on Strife and no Intensity left; S7 (b): Release Doubt heals the Sha exactly once, and its figment is dead within 2 s of that |
+| G8 | S1: after a wipe in her phase 3 every summon is gone, Liu back in 60 s and her phase 2 again; S2: after a restart the nine courtyard kills are kept, door 213544 is open, and Liu comes within 10 s of the 17th; S4: Lorewalker's fight reset within 10 s and won next, with five sun triggers in the next suns pull, and after the death of one of the trial's two foes the end comes only at the second's |
+| G9 | S3: each boss killed within 5 s of the pull, and a second later no aura of that boss's own left and none that a creature of the temple cast, but for the buffs of a won fight; a slower kill reads nothing |
 | G10 | 30-36% of a level from each clear of set A |
 | G11 | S6: the fixture through the entrance and back, each within 1 yd of the spot, its four bots after it in 30 s, and level 79 refused |
 | G12 | suns kills: every sun dead within 60 s, and five Haunting Shas, each dead within 30 s with a melee hit |
-| C1 | each door shut and open when it should be, in the sets and after a restart |
+| C1 | door 213545 shut exactly while Mari fights; door 213544 and both exits open within 2 s of the second of Mari's and Lorewalker's ends, and none before it; door 213548 shut while the Sha fights. `C1-S2`: 213544 and both exits open after a restart. `C1-S4`: a wipe more than 310 s after the Scroll's death, its gold unlooted, brings the Scroll back within 10 s by its spawn id, once, and the story starts again; and one of S4's other cases shows the object path, once |
 | C2 | Liu summoned within 10 s of the 17th courtyard kill, in the sets and after a restart |
-| C3 | each boss's loot and credit in every kill |
+| C3 | Mari's and Liu's loot and credit in every kill; in every kill of Lorewalker's his credit, and the loot on its right holder: Zao in the suns, and in the trial one of its two foes, with the first list empty. Nothing reads the Sha's loot and credit |
 | C4 | one figment for each living member at each Bounds |
-| C5 | no chain stuck: Bubble Burst within 7 s of the fourth water and the bubble gone 2 s after it; Liu done within 10 s of the breath, and the breath within 15 s of Yu'lon's lethal hit |
+| C5 | no chain stuck: Bubble Burst within 7 s of the fourth water and the bubble gone 2 s after it; Liu done within 10 s of the breath, and the breath within 15 s of Yu'lon's lethal hit; no pull of Mari's stuck in her bubble, lost ones included, and no kill of Liu's by one of the script's guards (`breath_retry` with `no_kill` or `no_breath`) |
 | C6 | no Corrupted Waters hit on dry floor |
 | C7 | hit sizes, Mari's reach and wading hits: reported, not judged |
 | C8 | one holder of Touch of Nothingness at a time |
@@ -170,7 +170,7 @@ resurrects and heals every member, so S5's dead bot does not stop S6. Every repo
     the Sha next swung at a member or began Wither Will on one (`fights_ms`, `na` after 10 s without), and why they
     ended (`reason`): `figments` by the last one's death, `expired` when the aura ran out by itself, `reset` when he
     evaded before the line was written, `early` when neither was heard and a figment lived or none was ever made, `na`
-    while they still hold. `G7-S5` judges it and needs `reason=figments` and one figment for each living member.
+    while they still hold. `G7-S5` judges it by all four (the table has the limits).
   - A member's death before that ends S5 with `party_lost` or `fixture_died`, unless he was at fault already: then the
     line is written. Figments killed by another hand leave no line of the first Bounds (`first_bounds` in the report
     says `figments_gone`), and S5 goes on to the second. No stimulus shows a figment of an earlier Bounds beside a later

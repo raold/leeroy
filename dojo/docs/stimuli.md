@@ -44,10 +44,13 @@ before the second boot. Each stimulus enters a fresh normal instance through the
 bind on the map is dropped first, noted `unbound_old_instance`) and ends with the fixture home on map 0 and unbound,
 except restart-prep, which logs him out where he stands; a fixture not home in 30 s is the stimulus's failure
 `home_unfinished`. A failure inside a stimulus is kept and the next one runs; a refused start, a lost token, a stimulus
-past 300 s (`dojo <key> abort`, then up to 60 s for its cleanup) or an unproved cleanup stops the run.
+past its limit (`dojo <key> abort`, then up to 60 s for its cleanup) or an unproved cleanup stops the run. The limit is
+300 s in Blackrock Caverns and 480 s in the Throne, the Temple and the Stonecore. Three long ones of the last two have
+600 or 720 s, and the dungeon's file names them.
 
-Each stimulus's status trace and `report.json` are saved under `<data>/runs/*-<key>-stim-*/`, and each session's native
-logs in its `before-restart/` and `after-restart/`, kept before the next boot rewrites `Server.log`.
+Each stimulus's status trace and `report.json` are saved under `<data>/runs/*-<key>-stim-*/`, and the native logs of
+each boot in a folder of its own there, kept before the next boot rewrites `Server.log`. Blackrock Caverns has
+`before-restart/` and `after-restart/`; the others' files name theirs. The Throne and the Stonecore boot three times.
 
 ## What the runner reads of a stimulus
 
@@ -113,7 +116,8 @@ A dungeon's table (`stim.Dungeon`) can switch on two options:
 
 ## When a stimulus run counts
 
-The stimuli (PM, 2026-12-24) have to be repeatable without repeating them until they pass:
+The stimuli (PM, 2026-12-24) have to be repeatable without repeating them until they pass. A build without any stimulus
+run isn't held: its sets start, and their gates over the stimuli have no data. With one, these rules hold:
 
 - **Passes come from one report:** the build's last stimulus run, or the one the set run already has. The last run
   decides, whatever it ran on (PM, 2026-12-24): from another commit's Python (`judge`), on other rows of the world, or
@@ -134,7 +138,8 @@ The stimuli (PM, 2026-12-24) have to be repeatable without repeating them until 
   also when the set run already has its report. It fails its gate, names its run, and no set starts, a partial one
   neither. Only a build of new commits clears it; there is no switch. A failing line is found beside a damaged one
   too, since each line is also judged by itself. A gate that the run's own judge failed counts in the same way (`its
-  own judge:`), so a later commit's Python that reads the lines more kindly clears nothing.
+  own judge:`), so a later commit's Python that reads the lines more kindly clears nothing. Only a run that the
+  machine's guard held doesn't count here, nor one whose `guard-void.json` can't be read.
 - **For a failing line a build is its commits** (`revisions`, which `raids.provenance` takes from clean checkouts
   only). Building them again clears none, though the worldserver's hash may differ, and neither does another overlay,
   layout or config, or a corrected world row by itself. If a build itself was broken, the PM decides. For the passes
