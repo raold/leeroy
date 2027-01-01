@@ -1041,6 +1041,29 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
         self.assertEqual(self.git("rev-parse", "HEAD"), root_head)
         self.assertEqual(self.git_at(repo, "rev-parse", "HEAD"), module_head)
 
+    def test_a_build_can_be_asked_for_although_nothing_is_missing(self):
+        """What a judged release brings is on the branch already, and it may bring no module patch."""
+        repo, _ = self.module("mod-playerbots")
+        selected = self.publish({"modules/native.cpp": "newer native\n"}, parent=self.base)
+        self.git("cherry-pick", selected)
+        head, without = self.git("rev-parse", "HEAD"), self.run_release("--native", selected)
+        self.assertRegex(without, "ok: all commits already applied; no release changes(.|\n)*no rollback required")
+        self.assertIn("FAIL: --build requires --native", self.run_release("--build", selected, rc=1))
+        plan = self.run_release("--native", "--build", "--dry-run", selected)
+        self.assertRegex(plan, r"Plan: stop services; .*cherry-pick 0 commit\(s\); .*apply 0 missing module "
+                               r"patch\(es\); .*build .*, although nothing is missing \(--build\); migrate")
+        self.assertEqual(self.actions(), "")
+        self.run_release("--native", "--build", selected, rc=2, FAIL_BUILD="1")
+        self.assertEqual((self.bin / "worldserver.exe").read_text(), "old binary")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertIn("ok: release complete", self.run_release("--native", "--build", selected))
+        self.assertIn("started binary: new binary", self.actions())
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        patches = self.publish(self.series(repo, [{"payload.txt": "patched\n"}]), parent=self.base)
+        plan = self.run_release("--native", "--build", "--dry-run", patches)
+        self.assertIn("apply 1 missing module patch(es)", plan)
+        self.assertNotIn("although", plan)
+
     def test_failed_native_build_restores_both_module_repositories(self):
         playerbots, pb_head = self.module("mod-playerbots")
         dungeon, dc_head = self.module("mod-dungeon-clear")

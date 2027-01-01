@@ -198,9 +198,75 @@ class InsideTest(StoppedCase):
     def ac_release(self, does):
         """`does` stands for ac-release.sh itself, but not for its dry run."""
         script = self.machine.script
-        self.machine.script = lambda name, *args, log=None: does(script, name, *args, log=log) if (
-            name == "ac-release.sh" and "--dry-run" not in args) else script(name, *args, log=log)
+        self.machine.script = lambda name, *args, log=None, **more: does(script, name, *args, log=log) if (
+            name == "ac-release.sh" and "--dry-run" not in args) else script(name, *args, log=log, **more)
         return script
+
+    def outlived(self, *what):
+        """The process ends while live's script `what` runs, and that one goes on."""
+        script = self.machine.script
+
+        def runs(name, *args, begun=None, **more):
+            if (name, *args)[:len(what)] != what or "--dry-run" in args:
+                return script(name, *args, begun=begun, **more)
+            self.machine.scripts[4711] = self.machine.now()
+            if begun:
+                begun(4711)
+            raise Killed
+        self.machine.script = runs
+        self.killed()
+        self.machine.script = script
+
+    def test_a_stop_that_goes_on_behind_a_killed_run_is_waited_for(self):
+        """The servers still run as `back` looks: it would end well, and then they would go down."""
+        self.outlived("ac-server.sh", "stop")
+        self.run_("back", refuses=r"ac-server.sh stop \(pid 4711\), .* still runs: .*once it has ended")
+        self.assertEqual((self.machine.actions(), self.looks[1:]), (["backup pre-brc"], []))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.machine.script("ac-server.sh", "stop")
+        self.machine.scripts = {}
+        self.assertIn("the old server answers", self.run_("back"))
+        self.untouched(restarted=True)
+
+    def test_a_later_program_with_a_script_s_number_isn_t_that_script(self):
+        self.outlived("ac-server.sh", "stop")
+        self.machine.scripts = {4711: self.machine.now() + 1}
+        self.run_("back")
+        self.untouched(restarted=False)
+
+    def test_a_kill_as_the_dumps_get_their_name_leaves_them_none_that_stays(self):
+        again = self.judged.again
+        for how in ("before", "after"):
+            with self.subTest(how=how):
+                self.setUp()
+
+                def stops(does):
+                    if how == "after":
+                        again(does)
+                    raise Killed
+                with mock.patch.object(self.judged, "again", stops):
+                    self.killed()
+                self.run_("back")
+                self.assertEqual(self.sets(), [test_ac_release_judged.SET])
+                self.untouched(restarted=False)
+                self.doCleanups()
+
+    def test_a_release_that_goes_on_behind_a_killed_run_is_waited_for(self):
+        self.outlived("ac-release.sh")
+        self.run_("back", refuses=r"ac-release.sh --native \w+ \(pid 4711\), .* still runs: ")
+        self.assertFalse(any(self.machine.servers().values()))
+
+    def test_whether_a_script_still_runs_has_to_be_known(self):
+        self.outlived("ac-server.sh", "stop")
+        self.machine.began = mock.Mock(side_effect=OSError("the program ended with 1"))
+        self.run_("back", refuses=r"whether ac-server.sh stop \(pid 4711\) still runs can't be read")
+        self.assertEqual(self.machine.actions(), ["backup pre-brc"])
+
+    def test_a_script_that_has_ended_is_asked_about_no_more(self):
+        self.run_()
+        self.machine.began = mock.Mock(side_effect=AssertionError("asked"))
+        self.run_("back")
+        self.untouched(restarted=True)
 
     def test_a_kill_before_ac_release_changed_anything_is_taken_back(self):
         """Its line "Plan:" comes before its first change."""
@@ -246,8 +312,12 @@ class InsideTest(StoppedCase):
             (self.root / name).mkdir(parents=True)
         self.run_("back", refuses="ac-release.sh still runs, or was killed(.|\n)*ps -ef(.|\n)*rmdir "
                                   ".*ac-release.lock.*live-build.lock")
+        self.shut = ["locks: ac-release.sh (.git/ac-release.lock)"]  # the new server runs, so the gate answers first
+        self.run_("back", refuses="^gate: locks: ac-release.sh .*\n(.|\n)*ps -ef(.|\n)*rmdir "
+                                  ".*ac-release.lock.*live-build.lock")
         for name in (".git/ac-release.lock", ".superpowers/live-build.lock"):
             (self.root / name).rmdir()
+        self.shut = []
         self.run_("back")
         self.untouched(restarted=True)
 

@@ -32,6 +32,9 @@ printf '\\033[1;34m==>\\033[0m done: %s\\n' "$out"
 '''
 
 
+SET = "pre-brc_20261231_070000"  # the folder that it makes
+
+
 class MadeUpMachine:
     """Live's two servers and its mind are up or down as the scripts' own log of what they did says."""
     def __init__(self, case):
@@ -42,7 +45,7 @@ class MadeUpMachine:
         self.patches = [dict(name=name, file=str(file := case.client / f"patch-{name}.MPQ"), command=f"put.py {name}",
                              sha256=hashlib.sha256(file.read_bytes()).hexdigest()) for name in "SWY"]
         self.clock, self.pids, self.inside, self.last_login = 1_798_700_000.0, 100, [], "5"
-        self.commits, self.dead_after, self.env = [case.later], None, {}
+        self.commits, self.dead_after, self.env, self.scripts = [case.later], None, {}, {}
 
     def now(self):
         return self.clock
@@ -76,6 +79,10 @@ class MadeUpMachine:
 
     def _env(self):
         return {**self.case.env, **self.env}
+
+    def began(self, pid):
+        """When a script that a killed run started began, by its number."""
+        return self.scripts.get(pid)
 
     def mysql_runs(self):
         return False
@@ -165,6 +172,9 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         self.said = out.getvalue()
         return self.said
 
+    def sets(self):
+        return sorted(folder.name for folder in (self.root / "db_backup").iterdir())
+
     def in_world(self):
         return json.loads(self.installer.with_name("world.json").read_text(encoding="utf-8"))["in"]
 
@@ -209,6 +219,23 @@ class GoTest(ReleaseCase):
         for words in ("Still to do by hand: the mind's own release", "way back: ", "the client's patches stay"):
             self.assertIn(words, said)
         self.assertEqual(said.count("the client's patches: all three are the noted ones"), 4)
+
+    def test_a_build_that_brings_no_module_patch_is_built_all_the_same(self):
+        """The import is on the branch by then, so ac-release.sh finds nothing that is missing."""
+        for name, text in self.patches(2).items():
+            self.write(self.root / name, text)
+        self.git("add", "patches")
+        self.git("commit", "-qm", "Live has each second patch")
+        for name, repo in self.repos.items():
+            self.install(repo, name, 2)
+        self.assertRegex(self.run_(), "(?s)Plan: .*although nothing is missing.*ok: dry-run complete.*Plan: .*although "
+                                      "nothing is missing.*ok: release complete")
+        self.assertIn("started binary: new binary", self.machine.actions())
+        self.assertEqual((self.root / "modules/mod-leeroy/src/changed.cpp").read_text(), "new\n")
+        self.run_("back")
+        self.assertEqual((self.bin / "worldserver.exe").read_text(), "old binary")
+        self.assertEqual((self.root / "modules/mod-leeroy/src/changed.cpp").read_text(), "old\n")
+        self.assertEqual({(repo / "payload.txt").read_text() for repo in self.repos.values()}, {"two\n"})
 
     def test_check_changes_nothing(self):
         for name in ("mod-transmog", "mod-ah-bot-plus"):
@@ -307,6 +334,22 @@ class DryRunTest(ReleaseCase):
                 else:
                     self.assertRaises(self.refused_, self.release.dry_run)
 
+    def test_only_a_build_without_a_missing_patch_is_asked_for_by_its_word(self):
+        """Live's own ac-release.sh may be one that doesn't know it yet."""
+        self.release.notes.keep("since", 0)
+        for patches, more in ((dict(a=[1], b=[]), []), (dict(a=[], b=[]), ["--build"])):
+            with self.subTest(patches=patches):
+                self.patch(self.judged.imported, "_rehearsed", lambda _: dict(merge="m", patches=patches))
+                asked = []
+                self.machine.script = lambda *args, **_: asked.append(args) or (
+                    0, f"Plan: apply {len(patches['a'])} missing module patch(es);\nok: dry-run complete\n"
+                       "ok: release complete")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.release.dry_run()
+                    self.release.release()
+                self.assertEqual(asked, [("ac-release.sh", "--native", "--dry-run", *more, "m"),
+                                         ("ac-release.sh", "--native", *more, "m")])
+
 
 class BackTest(ReleaseCase):
     """A step that fails takes itself and everything before it back."""
@@ -317,13 +360,23 @@ class BackTest(ReleaseCase):
 
     def test_a_whole_dump_is_kept_when_later_ones_push_the_others_out(self):
         """ac-backup.sh deletes all but its newest five, by their names."""
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
             self.release.dump()
+        self.assertNotIn("earlier", said.getvalue())
         [folder] = (self.root / "db_backup").iterdir()
-        self.assertEqual((folder.name, self.release.notes.kept("dumps")), ("pre-brc_20261231_070000-keep", str(folder)))
+        self.assertEqual((folder.name, self.release.notes.kept("dumps")), (f"{SET}-keep", str(folder)))
         its = re.search(r"grep -E '(.*)'", (Path(__file__).parents[1] / "ac-backup.sh").read_text(encoding="utf-8"))[1]
-        self.assertRegex("db_backup/pre-brc_20261231_070000/", its)
+        self.assertRegex(f"db_backup/{SET}/", its)
         self.assertNotRegex(f"db_backup/{folder.name}/", its)
+
+    def test_dumps_that_earlier_releases_kept_are_named(self):
+        """No script deletes them, so somebody has to."""
+        for name in ("pre-sota_20261201_070000-keep", "pre-brc_20261230_070000", "pre-brc_20261230_080000-keep"):
+            (self.root / "db_backup" / name).mkdir(parents=True)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.release.dump()
+        self.assertRegex(said.getvalue(), "earlier releases.*: pre-brc_20261230_080000-keep, "
+                                          "pre-sota_20261201_070000-keep\n")
 
     def test_a_gate_that_shuts_before_the_stop_leaves_the_servers_up(self):
         self.shut = ["owner: the account is logged in"]
@@ -423,6 +476,7 @@ class BackTest(ReleaseCase):
         self.run_(refuses="release: .*left the old server's files as they were(.|\n)*was taken back")
         self.untouched(restarted=True)
         self.assertIn("the old modules and binaries are in place already", self.said)
+        self.assertEqual(self.sets(), [SET])
 
     def test_a_new_server_that_dies_is_taken_back_with_the_saved_binaries(self):
         self.machine.dead_after = self.machine.clock + 60
@@ -458,6 +512,8 @@ class BackTest(ReleaseCase):
         self.machine.last_login = str(self.machine.clock + 1)
         self.shut = ["owner: the account is logged in"]
         self.run_("back", refuses="gate: owner")
+        self.assertNotIn("rmdir", self.why)
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
         self.assertEqual(self.in_world(), [MAP, CREATURES])
         self.shut = []
         self.assertRegex(self.run_("back"), "The owner HAS been in the game(.|\n)*the client's patches stay(.|\n)*"
@@ -465,6 +521,8 @@ class BackTest(ReleaseCase):
         self.assertEqual(self.machine.actions()[-2:], ["started binary: old binary", "the guild console again"])
         self.assertEqual((self.client / "patch-S.MPQ").read_text(), "the client's S\n")
         self.untouched(restarted=True)
+        self.assertEqual(self.sets(), [SET])
+        self.assertRegex(self.said, f"(?s)the old server answers.*{SET}: ac-backup.sh deletes it in its turn")
         self.assertEqual(self.run_("back").strip(), "nothing to take back")
 
     def test_a_way_back_that_fails_ends_there_and_says_what_is_left(self):
@@ -474,6 +532,24 @@ class BackTest(ReleaseCase):
         self.run_("back", refuses="taking release back: ac-release-patches.py rollback: mod-playerbots isn't at its "
                                   "commit(.|\n)*still in place: .*import.*release")
         self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
+
+    def test_the_dumps_keep_their_name_until_the_old_servers_run(self):
+        """They are what somebody reads if the way back leaves something behind."""
+        self.run_()
+        with mock.patch.object(self.judged.running, "up", side_effect=self.refused_(["the world doesn't answer"])):
+            self.run_("back", refuses="taking old server back: the world doesn't answer(.|\n)*"
+                                      "still in place: dumps, old server$")
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
+        self.run_("back")
+        self.assertEqual(self.sets(), [SET])
+
+    def test_dumps_that_can_t_be_renamed_hold_up_nothing(self):
+        self.run_()
+        with mock.patch.object(self.judged, "again", side_effect=PermissionError(13, "in use by another program")):
+            self.assertRegex(self.run_("back"), f"{SET}-keep keeps its name .PermissionError")
+        self.untouched(restarted=True)
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
 
     def test_a_log_that_doesn_t_name_what_was_saved_takes_nothing_back(self):
         """It isn't the same as a release that never came so far."""

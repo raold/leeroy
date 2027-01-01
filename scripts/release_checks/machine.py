@@ -121,6 +121,9 @@ class Machine:
             raise ValueError("the list of programs was cut off")
         return [(name, path or None) for _pid, name, path in (line.split("\t") for line in lines[:-1])]
 
+    def began(self, pid: int) -> float | None:
+        """When the program with this number began, or None if there is none."""
+
     def mysql_runs(self) -> bool:
         """Whether a client is asking MySQL something, whoever started it."""
         return any(name.lower() == "mysql.exe" for name, _path in self.programs())
@@ -153,7 +156,7 @@ class Machine:
             found[name] = int(pids[0]) if pids[0] else None
         return found
 
-    def script(self, name: str, *args, log: Path | None = None) -> tuple[int, str]:
+    def script(self, name: str, *args, log: Path | None = None, begun=None) -> tuple[int, str]:
         """One of live's own scripts, however long it takes: how it ended and all that it said.
 
         It writes into a file, `log` if it is to stay, and the file is shown as it grows. A pipe would stay open for as
