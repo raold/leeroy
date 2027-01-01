@@ -583,6 +583,7 @@ class GpuArbiter:
                     gate.fail()
                 self._borrow = None
                 # The reload above pinned the live model. If this was the last lease, its let-go follows.
+                # It has no suspension point, and must not get one: a cancellation there would skip done.
                 await self.release_live(holder)
                 room.done.set()
                 if cancelled:
@@ -626,19 +627,28 @@ class GpuArbiter:
             if (self.paused or self._holders or self.run_hold is not None or
                     self.live_admission is not None and self.live_admission.blocked):
                 return
-            await self._unpin(self.admin, await self._ours(self.admin))
+            await self._unpin(self.admin, *await self._ours(self.admin))
 
-    async def _ours(self, admin) -> list[str]:
-        """The live model and any a reload retired, as far as Ollama lists them."""
-        return [n for n in await admin.loaded_models() if norm(n) in self._pinned]
+    async def _ours(self, admin) -> tuple[list[str], bool]:
+        """The live model and any a reload retired, as far as Ollama lists them, and whether that is
+        all of them: a load under way as it was asked may have landed since, or not yet."""
+        whole = self._landing is None
+        return [n for n in await admin.loaded_models() if norm(n) in self._pinned], whole
 
-    async def _unpin(self, admin, ours: list[str]) -> None:
-        """The let-go's requests: these models stay RELEASED_KEEP_ALIVE longer. One that is still
-        loading is not among them, so the let-go stays due (leave)."""
+    async def _unpin(self, admin, ours: list[str], whole: bool) -> None:
+        """The let-go's requests: these models stay RELEASED_KEEP_ALIVE longer. Where the list was not
+        whole, a load that landed during them gets a second look, the last one: no hand-over begins
+        another under the lock. One that is still loading keeps the let-go due (leave)."""
+        options = {"num_ctx": LIVE_PRESET.options["num_ctx"]}
         for name in ours:
-            await admin.preload(name, RELEASED_KEEP_ALIVE,
-                                options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
-        if ours and self._landing is None:
+            await admin.preload(name, RELEASED_KEEP_ALIVE, options=options)
+        if not whole and self._landing is None:
+            seen = ours
+            ours, whole = await self._ours(admin)
+            for name in ours:
+                if name not in seen:
+                    await admin.preload(name, RELEASED_KEEP_ALIVE, options=options)
+        if ours and whole:
             self._let_go_due = False
 
     @property
@@ -810,7 +820,7 @@ class GpuArbiter:
                             limit.reschedule(now() + LEAVE_S)
                         brief = getattr(self.admin, "brief", None)
                         admin = self.admin if brief is None else brief(LEAVE_SOCKET_S)
-                        ours = await self._ours(admin)
+                        ours, whole = await self._ours(admin)
                         models = [live if norm(n) == norm(live) else n for n in ours] or models
                         reason = ",".join(others if ours else [*others, "not_loaded"])
                         if not others:
@@ -818,7 +828,7 @@ class GpuArbiter:
                                 await admin.unload(name)
                                 gone.append(model)
                         elif self._let_go_due and not stands:
-                            await self._unpin(admin, ours)
+                            await self._unpin(admin, ours, whole)
         except TimeoutError:
             reason = ",".join([*others, "timeout"])
         except Exception:

@@ -1506,6 +1506,23 @@ def test_a_lease_taken_again_keeps_the_pin(h, loading, caplog):
     assert loading.keeps == {h.LIVE: -1}
 
 
+def test_a_let_go_that_finds_nothing_stays_due(h, loading):
+    """The restore after a GPU run pins the model for a lease, without the arbiter's lock. Its caller waits
+    for it, so it does not count as a load left behind."""
+    async def go():
+        loading.arb.hold("human")
+        restore = asyncio.create_task(loading.admin.preload(h.LIVE, -1))
+        while not loading.started.is_set():
+            await asyncio.sleep(0.001)
+        await loading.arb.release_live("human")
+        await loading.arb.settled()
+        loading.go.set()
+        await restore
+        await loading.arb.leave(frozenset({"human"}))
+    run(go())
+    assert loading.keeps == {h.LIVE: "10m"}
+
+
 def test_a_release_runs_through_without_giving_up_control(h):
     """The end of a photo awaits it before it says that it is done: a cancellation in between would hang
     whoever waits for that."""
