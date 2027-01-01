@@ -1,5 +1,7 @@
 """The judge of the cases for a raise beside the owner (beside.py), by the rule written down before any run."""
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,6 +141,7 @@ UNKNOWN = {
     "never released": ("5", without("5", "released")),
     "the condition never came": ("1b", without("1b", "met")),
     "the condition broke": ("1a", before("1a", "group_rez", "dojo_beside broken ms=30000", "dojo_beside met ms=31000")),
+    "the condition broke and stayed so": ("1b", before("1b", "last", "dojo_beside broken ms=200000")),
     "no end": ("1b", without("1b", "last")),
     "no fight": ("2", without("2", "fight on")),
     "the fight has no end": ("2", without("2", "fight off")),
@@ -222,18 +225,112 @@ def test_a_case_5_that_stays_unknown_ends_it_all():
     assert runs == ["5.1", "5.2"] and not answer["ok"] and "PM" in answer["stopped"]
 
 
-def test_a_build_without_the_switch_is_refused(tmp_path):
+CONF = {"Leeroy.Enable": "0", "Leeroy.GuildId": "0", "Leeroy.HumanGuid": "0", "Leeroy.Bridge.Host": "127.0.0.1",
+        "Leeroy.Bridge.Port": "17878", "Leeroy.GroupRez.Enable": "1", "Leeroy.GroupRez.ReleaseSeconds": "60",
+        "Leeroy.GroupRez.RaiseBesideOwner": "1"}
+
+
+def configured(tmp_path, **changed):
     conf = tmp_path / "modules" / "mod_leeroy.conf"
-    conf.parent.mkdir()
-    conf.write_text("Leeroy.Enable = 0\nLeeroy.GroupRez.Enable = 1\nLeeroy.GroupRez.ReleaseSeconds = 60\n")
-    with pytest.raises(LayoutError, match="RaiseBesideOwner"):
-        beside.settings_before(tmp_path)
-    conf.write_text(conf.read_text() + "Leeroy.GroupRez.RaiseBesideOwner = 1\nLeeroy.GuildId = 0\n"
-                    "Leeroy.HumanGuid = 0\n")
-    assert beside.settings_before(tmp_path)["Leeroy.GroupRez.RaiseBesideOwner"] == "1"
-    conf.write_text(conf.read_text().replace("Leeroy.Enable = 0", "Leeroy.Enable = 1"))
-    with pytest.raises(LayoutError, match="Leeroy.Enable"):
-        beside.settings_before(tmp_path)
+    conf.parent.mkdir(exist_ok=True)
+    rows = CONF | {f"Leeroy.{key.replace('_', '.')}": value for key, value in changed.items()}
+    conf.write_text("".join(f"{key} = {value}\n" for key, value in rows.items() if value is not None))
+    return conf
+
+
+@pytest.mark.parametrize("changed,says", [
+    (dict(GroupRez_RaiseBesideOwner=None), "RaiseBesideOwner"), (dict(Enable="1"), "Leeroy.Enable"),
+    (dict(Bridge_Port="7878"), "bridge"), (dict(Bridge_Host="0.0.0.0"), "bridge"), (dict(Bridge_Port=None), "bridge")])
+def test_a_realm_that_cannot_play_them_is_refused(tmp_path, changed, says):
+    configured(tmp_path, **changed)
+    with pytest.raises(LayoutError, match=says):
+        beside.settings_before(tmp_path, 17878)
+
+
+def test_the_settings_as_they_were(tmp_path):
+    configured(tmp_path)
+    assert beside.settings_before(tmp_path, 17878) == {
+        key: CONF[key] for key in CONF if not key.startswith("Leeroy.Bridge")}
+
+
+@pytest.fixture
+def realm(tmp_path, monkeypatch):
+    """A made-up realm: its driver answers from the case's good lines. `realm.breaks` makes a step of it fail."""
+    conf, played = configured(tmp_path), []
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "dojo-configure.json").write_text('{"offline_acceptance": true}')
+    layout = SimpleNamespace(configs=tmp_path, data=tmp_path, logs=tmp_path / "logs", ports=dict(leeroy=17878),
+                             roots=dict(build=tmp_path / "build"), server=SimpleNamespace(root_cnf=None))
+    made = SimpleNamespace(layout=layout, conf=conf, played=played, breaks=None, up=False)
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def command(self, said):
+            if made.breaks == "driver":
+                raise OSError("the line is dead")
+            if said.startswith("dojo beside start"):
+                word, token = said.split()[3:]
+                case = next(case for case, its in beside.WORDS.items() if its == word)
+                played.append((case, conf.read_text()))
+                lines = [f"dojo_beside start token={token} case={word}", *GOOD[case], f"dojo_beside done token={token}"]
+                (layout.logs / "Server.log").write_text("\n".join(lines) + "\n")
+                return "dojo beside: started"
+            return "dojo-beside " + json.dumps(status())
+
+    def start(*_, **__):
+        made.up = True
+        if made.breaks == "start":
+            raise beside.world.WorldError("it doesn't start")
+
+    monkeypatch.setattr(beside.world, "running", lambda _: made.up)
+    monkeypatch.setattr(beside.world, "start", start)
+    monkeypatch.setattr(beside.world, "stop", lambda *_, **__: setattr(made, "up", False))
+    monkeypatch.setattr(beside.world, "preflight", lambda _: {})
+    monkeypatch.setattr(beside.world, "ra", lambda _: Client())
+    monkeypatch.setattr(beside.mysql, "Client", lambda *_: None)
+    monkeypatch.setattr(beside.mysql, "verify_identity", lambda *_: None)
+    monkeypatch.setattr(beside.raids, "provenance", lambda _: {})
+    monkeypatch.setattr(beside.offline, "_fixture_accounts", lambda *_: None)
+    monkeypatch.setattr(beside.offline, "prepare_fixture", lambda *_: (dict(guild=4, owner=9), "digest"))
+    return made
+
+
+def test_a_whole_run(realm):
+    before = realm.conf.read_text()
+    report = beside.run(realm.layout, log=lambda _: None)
+    assert report["ok"] and [case for case, _ in realm.played] == [case for case in beside.ORDER for _ in range(2)]
+    for case, conf in realm.played:
+        assert "Leeroy.Enable = 1\n" in conf and "Leeroy.HumanGuid = 9\n" in conf
+        assert f"RaiseBesideOwner = {0 if case in ('5', '1b') else 1}\n" in conf
+    assert realm.conf.read_text() == before and not realm.up
+    kept = json.loads((Path(report["out"]) / "report.json").read_text())
+    assert kept["ok"] and len(kept["runs"]) == 12 and (Path(report["out"]) / "4-2" / "Server.log").is_file()
+
+
+@pytest.mark.parametrize("breaks", ["driver", "start"])
+def test_whatever_fails_the_world_is_down_and_the_settings_are_back(realm, breaks):
+    before, realm.breaks = realm.conf.read_text(), breaks
+    report = beside.run(realm.layout, log=lambda _: None)
+    assert not report["ok"] and [run["verdict"] for run in report["runs"]] == ["unknown"] * 2 and report["stopped"]
+    assert realm.conf.read_text() == before and not realm.up
+
+
+def test_an_old_log_is_not_this_runs(realm):
+    realm.breaks = "start"
+    (realm.layout.logs / "Server.log").write_text("dojo_beside start token=old case=told\ndojo_beside done token=old\n")
+    assert beside.run(realm.layout, ["1a"], log=lambda _: None)["runs"][0]["lines"] is None
+
+
+def test_a_build_without_the_fixtures_is_refused(realm):
+    (realm.layout.roots["build"] / "dojo-configure.json").write_text("{}")
+    with pytest.raises(LayoutError, match="OfflineAcceptance"):
+        beside.run(realm.layout, log=lambda _: None)
 
 
 def test_the_switch_of_each_case():

@@ -206,14 +206,18 @@ def play_all(cases, play) -> dict:
     return answer
 
 
-def settings_before(configs) -> dict[str, str]:
-    """mod-leeroy's settings that a run changes, as they are; refused when this build has no such switch."""
+def settings_before(configs, bridge_port: int) -> dict[str, str]:
+    """mod-leeroy's settings that a run changes, as they are. Refused: a build without the switch, a module that is on,
+    and a guild bridge that isn't this realm's own, which the live guild's mind could dial."""
     found = read_conf(Path(configs) / CONF)
-    if missing := [key for key in settings_for("5", dict(guild=0, owner=0)) if key not in found]:
+    keys = settings_for("5", dict(guild=0, owner=0))
+    if missing := [key for key in keys if key not in found]:
         raise LayoutError(f"{CONF} has no {', '.join(missing)}: this build can't play the cases")
     if found["Leeroy.Enable"] != "0":
         raise LayoutError(f"{CONF}: Leeroy.Enable is {found['Leeroy.Enable']}; 'realm provision' sets it to 0")
-    return {key: found[key] for key in settings_for("5", dict(guild=0, owner=0))}
+    if (found.get("Leeroy.Bridge.Host"), found.get("Leeroy.Bridge.Port")) != ("127.0.0.1", str(bridge_port)):
+        raise LayoutError(f"{CONF}: the bridge isn't this realm's own (127.0.0.1:{bridge_port})")
+    return {key: found[key] for key in keys}
 
 
 def settings_for(case: str, fixture: dict) -> dict[str, str]:
@@ -250,7 +254,10 @@ def run(layout, cases=ORDER, log=print) -> dict:
         raise world.WorldError(f"the cases need a stopped dedicated dojo realm{world.given_text(layout)}")
     preflight = world.preflight(layout)
     mysql.verify_identity(layout, mysql.Client(layout, layout.server.root_cnf))
-    before = settings_before(layout.configs)
+    configured = json.loads((Path(layout.roots["build"]) / "dojo-configure.json").read_text(encoding="utf-8"))
+    if not configured.get("offline_acceptance"):
+        raise LayoutError("the cases need an OfflineAcceptance build")
+    before = settings_before(layout.configs, layout.ports.get("leeroy"))
     source = raids.provenance(layout)
     offline._fixture_accounts(layout, log)
     out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-beside-{uuid.uuid4().hex[:8]}"

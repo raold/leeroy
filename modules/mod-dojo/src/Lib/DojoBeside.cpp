@@ -67,6 +67,8 @@ std::vector<std::string> Watch::Read(uint32_t ms, bool met, std::vector<Member> 
         auto const [entry, fresh] = seen.try_emplace(now.guid, now);
         Member const before = entry->second;
         entry->second = now;
+        if (!fresh && !now.landed)
+            entry->second.map = before.map;  // on its way: it is there once it lands
         bool& rises = rising[now.guid];
         if (!fresh && !before.alive && now.alive)
         {
