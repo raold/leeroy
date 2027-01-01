@@ -26,7 +26,14 @@ from .db import error_code, latest_version, snapshot_off_loop
 LABEL = "start"
 META = "start_copy"  # {"at": unix seconds, "code": why it failed, or null for a whole copy}
 OWN_LABELS = (LABEL, "night")  # made by the running mind alone, under its instance lock
-_LEFT = re.compile(rf"mind-(?:{'|'.join(OWN_LABELS)})(?:-\d+)?-\d{{8}}-\d{{6}}\.db\.partial(?:-journal)?")
+_OWN = rf"(?:{'|'.join(OWN_LABELS)})(?:-\d+)?"  # with a number: a second copy in the same second
+_LEFT = re.compile(rf"mind-{_OWN}-\d{{8}}-\d{{6}}\.db\.partial(?:-journal)?")
+NOTE_AGAIN_S = 60.0  # between two tries to write the result
+
+
+def own_label(label: str) -> bool:
+    """Would a copy with this label read as one of the running mind's own, here or for its prune?"""
+    return re.fullmatch(_OWN, label) is not None
 
 
 class StartCopy:
@@ -88,11 +95,18 @@ class StartCopy:
 
     @staticmethod
     async def _note(copy: asyncio.Task, store) -> None:
+        """Keep the copy's result, however long that takes: until then the last start's is shown."""
         code = await copy
-        try:
-            store.set_meta(META, json.dumps({"at": time.time(), "code": code}))
-        except sqlite3.Error as e:
-            log("start_copy_not_noted", level=logging.WARNING, code=error_code(e))
+        value, said = json.dumps({"at": time.time(), "code": code}), False
+        while True:
+            try:
+                store.set_meta(META, value)
+                return
+            except sqlite3.Error as e:
+                if not said:
+                    log("start_copy_not_noted", level=logging.WARNING, code=error_code(e))
+                said = True
+            await asyncio.sleep(NOTE_AGAIN_S)
 
     async def close(self) -> None:
         """End the copy if it still runs; it no longer reads mind.db afterwards."""
@@ -102,15 +116,16 @@ class StartCopy:
 
 
 def clear_left_overs(folder: Path) -> None:
-    """Delete what a killed copy left half written, by exact name and only of OWN_LABELS: under
+    """Delete what a killed copy left half written, by exact name and only of own_label()s: under
     the instance lock no such copy can be in the making (`db snapshot` refuses these labels)."""
     if not folder.is_dir():
         return
     for p in sorted(folder.iterdir()):
         if not _LEFT.fullmatch(p.name) or p.is_symlink() or not p.is_file():
             continue
-        size = p.stat().st_size
+        size = None
         try:
+            size = p.stat().st_size
             p.unlink()
         except OSError as e:
             log("snapshot_partial_kept", level=logging.WARNING, file=p.name, bytes=size,

@@ -579,8 +579,8 @@ def cmd_db(args) -> int:
         from .storage.prune_cli import run
         return run(root, go=args.go, vacuum=args.vacuum, as_of=args.as_of)
     if args.action == "snapshot":
-        from .storage.startcopy import OWN_LABELS
-        if args.label in OWN_LABELS:
+        from .storage.startcopy import own_label
+        if own_label(args.label):
             print(f"the label {args.label!r} is the running mind's own; choose another", file=sys.stderr)
             return 1
         if not path.exists():
