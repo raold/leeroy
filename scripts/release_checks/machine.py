@@ -18,6 +18,10 @@ from .approvals import again, Refused, _once
 
 SETTINGS = dict(root=str, client=str, mysql=str, bash=str, owner=int, open=list, rows=dict, health=list, patches=list)
 ROWS = dict(installer=str, map=str, creatures=str, map_id=int)
+# A release without a build has no judged map and creatures alone, but parts in their order (parts.py), and the data
+# folder of the realm that they were played in. A part's `data` holds the map files that it brings, if it does.
+PARTS, PART = dict(map_id=int, parts=list, played=str), dict(kind=str, of=str, file=str, installer=str, data=str)
+KINDS = ("scale", "exit", "package")
 PATCH = dict(name=str, file=str, sha256=str, command=str)
 CLIENT = ["S", "W", "Y"]  # the client's own patches that a dungeon of ours lies in
 REPO = "raold/leeroy"
@@ -289,6 +293,14 @@ def _pattern(said) -> bool:
         return False
 
 
+def _parts(said: dict) -> bool:
+    if not _formed(said, PARTS) or not all(isinstance(part, dict) for part in said["parts"]):
+        return False
+    return (bool(files := [part.get("file") for part in said["parts"]]) and len(set(files)) == len(files)
+            and all(_formed(dict(part, data=part["data"] or "none") if part.get("data") == "" else part, PART)
+                    and part["kind"] in KINDS and re.fullmatch(r"[\w-]+\.sql", part["file"]) for part in said["parts"]))
+
+
 def _patches(said: list, client: str) -> bool:
     """Whether they are the client's own three. A staged copy would say nothing of what the client has."""
     return (all(_formed(patch, PATCH) and re.fullmatch("[0-9a-f]{64}", patch["sha256"])
@@ -296,11 +308,12 @@ def _patches(said: list, client: str) -> bool:
             and sorted(patch["name"] for patch in said) == CLIENT)
 
 
-def read(path: Path, run=subprocess.run) -> Machine:
+def read(path: Path, run=subprocess.run, parts: bool = False) -> Machine:
+    """`parts`: for a release without a build, whose `rows` is another one."""
     said = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_once)
-    if (not _formed(said, SETTINGS) or not _formed(said["rows"], ROWS) or not all(map(_pattern, said["health"]))
-            or not _patches(said["patches"], said["client"])):
+    if (not _formed(said, SETTINGS) or not (_parts(said["rows"]) if parts else _formed(said["rows"], ROWS))
+            or not all(map(_pattern, said["health"])) or not _patches(said["patches"], said["client"])):
         raise Refused([f"{Path(path).name}: it names {', '.join(SETTINGS)}, each once, and nothing else; rows names "
-                       f"{', '.join(ROWS)}; health holds patterns; patches holds {', '.join(CLIENT)}, "
+                       f"{', '.join(PARTS if parts else ROWS)}; health holds patterns; patches holds {', '.join(CLIENT)}, "
                        f"each with {', '.join(PATCH)}, and its file is the one in the client"])
     return Machine(**said, run=run)

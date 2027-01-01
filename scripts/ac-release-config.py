@@ -152,12 +152,38 @@ def _opened(copy: Path, name: str, tool: dict) -> None:
         raise Refused([f"{name}: the tool changed more than {', '.join(tool['keys'])}"])
 
 
+def other_rest(root: Path, build: str) -> list[str]:
+    """Which of live's rest settings aren't those that the judged runs were played with."""
+    file = "modules/mod_dungeon_clear.conf"
+    judged = json.loads(_git(root, "show", f"{build}:{RULES}"))["overlays"][OVERLAY]["files"].get(file, {})
+    usual = _defaults(root / "azerothcore-wotlk/modules/mod-dungeon-clear", "HEAD", "")
+    bad = []
+    for name in REST:
+        usually = usual.get(Key(file, name))
+        want = judged.get(name, {}).get("value", usually)
+        there = _values(_text(root / CONFIGS / file), name).get(name, [usually])
+        if want is None or there[-1] is None:
+            raise Refused([f"the build has no judged value for {name}"])
+        if not _same(there[-1], want):
+            bad.append(f"{name} is {there[-1]}, not {want}")
+    return bad
+
+
 def plan(root: Path, out: Path, settings: Path, rest: bool, strand_off: bool) -> None:
+    _plan(root, out, settings, lambda: _wanted(root, out, rest, strand_off))
+
+
+def plan_open(root: Path, out: Path, settings: Path) -> None:
+    """Without a build there are no new keys: only the settings file's tools have something to write."""
+    _plan(root, out, settings, lambda: ({}, {}))
+
+
+def _plan(root: Path, out: Path, settings: Path, asked) -> None:
     tell(f"plan the new keys of the configs below {root / CONFIGS} on copies in {out / 'config'}",
          "none needed: no config changes")
     if (out / PLAN).exists():
         raise Refused([f"{out / PLAN} is there already: another plan needs another folder"])
-    wanted, free = _wanted(root, out, rest, strand_off)
+    wanted, free = asked()
     tools = json.loads(settings.read_text(encoding="utf-8"))["open"]
     copies, files, keys = out / "config", [], set()
     shutil.rmtree(copies, ignore_errors=True)  # of a plan that was refused
