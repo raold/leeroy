@@ -10,7 +10,9 @@ from .worlds import FOLDER
 
 FIRST = "brc"  # Blackrock Caverns, for which the rule was made: it has rounds and readings, and the others have none
 OTHERS = ("sc", "tjs", "tott")
-STOPS = "(?:restart|broken-off|trial)"  # the restart test kills its worlds, so none of its runs counts
+# A restart test that broke off or was only tried out gets another name from its runner. It is always named, and never
+# the test that a release needs. Such a test kills its worlds, so none of its runs counts.
+TRIED = f"(?:{'|'.join((FIRST, *OTHERS))})-(?:broken-off|trial)"
 BEFORE_ANY_BOSS = {FIRST: "the way to Rom'ogg"}  # what the restart test leaves open
 
 
@@ -28,9 +30,10 @@ def _first() -> Dungeon:
     counted, named = ("sets", "rounds"), ("live", "full")
     # No other kind has a full run: each try of it is stopped on its way, or it is played somewhere else.
     return Dungeon(counted, named, _pattern(
-        rf"{FIRST}-(?:(?P<full>{'|'.join(counted + named)})|stim|diag|control)-.+", rf"{FIRST}-{STOPS}", "sota-.+",
-        "tott-.+", "tottdiag-stim-.+", "(?:tjs|sc)-full-.+", "beside-.+",
-        rf"(?P<other>(?:tjs|sc)-(?:stim-.+|{STOPS})|{FIRST}-karsh-(?:armour|first|ramp)-.+)"))
+        rf"(?P<other>{TRIED}|(?:{'|'.join(OTHERS)})-restart|(?:tjs|sc)-stim-.+"
+        rf"|{FIRST}-karsh-(?:armour|first|ramp)-.+)",
+        rf"{FIRST}-(?:(?P<full>{'|'.join(counted + named)})|stim|diag|control)-.+", rf"{FIRST}-restart", "sota-.+",
+        "tott-.+", "tottdiag-stim-.+", "(?:tjs|sc)-full-.+", "beside-.+"))
 
 
 def _later(key: str) -> Dungeon:
@@ -39,7 +42,7 @@ def _later(key: str) -> Dungeon:
     return Dungeon(counted, (), _pattern(
         rf"{key}-(?:(?P<full>{'|'.join(counted)})|stim)-.+", rf"{key}-restart",
         rf"(?P<other>{FIRST}-(?:sets|rounds|live|full|stim|diag|control|karsh-(?:armour|first|ramp))-.+"
-        rf"|(?:{beside})-(?:full|stim)-.+|(?:{FIRST}|{beside})-{STOPS}|{key}-(?:broken-off|trial)"
+        rf"|(?:{beside})-(?:full|stim)-.+|(?:{FIRST}|{beside})-restart|{TRIED}"
         "|tott-(?:reading|tries)-.+|tottdiag-stim-.+|sota-.+|beside-.+" + "|tott-sets-.+" * (key != "tott") + ")"))
 
 
