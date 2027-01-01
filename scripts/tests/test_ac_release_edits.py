@@ -386,7 +386,7 @@ for word in (b"broken", b"cracked"):
 if b"worse" in talk.read_bytes():
     print("FAILED tests/test_talk.py::test_it[broken - so]_more - assert 1 == 2")
 print("2 passed in 0.1s")
-sys.exit(b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
+sys.exit(2 if b"halted" in talk.read_bytes() else b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
 """
     COMMITTED = {TALK: LINES, FAR: LINES, BOOTH: LINES, "mind/leeroy_mind/__init__.py": b"", "mind/pytest.py": PYTEST,
                  "mind/tests/test_talk.py": b"from leeroy_mind import talk\n",
@@ -556,6 +556,11 @@ sys.exit(b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
                 self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n%s\n" % more)})
                 self.refused_check(words, "--known", "tests/test_talk.py::test_it[broken - so]")
 
+    def test_a_run_that_was_cut_short_is_no_known_failure(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\nhalted\n")})
+        self.refused_check("tests of mind fail", "--known", "tests/test_talk.py::test_it[broken - so]")
+
     def test_a_temporary_folder_in_the_checkout_refuses_at_once(self):
         """The mind's own tests refuse to write into a checkout, and would say so only after minutes."""
         self.write(self.root, {self.TALK: self.MINE})
@@ -633,6 +638,17 @@ sys.exit(b"broken" in talk.read_bytes() or b"cracked" in talk.read_bytes())
         self.refused(f"the release changed {self.TALK}", "back")
         self.assertEqual(self.state(), clean)
         self.assertEqual(self.script.state(self.out), "away")
+
+    def test_a_damaged_result_refuses_before_anything_is_written(self):
+        self.write(self.root, {self.TALK: self.MINE, self.FAR: b"mine\n"})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        self.run_it("aside", "--merge", self.plan)
+        self.real({self.TALK: self.THEIRS})
+        next(self.out.glob("*.onto")).write_bytes(b"other\n")
+        clean = self.state()
+        self.refused(f"the copy of {self.TALK} isn't what was copied", "back")
+        self.assertEqual(self.state(), clean)
 
     def test_a_release_that_never_came_gives_the_first_bytes(self):
         self.write(self.root, {self.TALK: self.MINE, self.FAR: b"mine\n"})
