@@ -381,7 +381,8 @@ here = [path for path in pathlib.Path(".").rglob("*") if path.is_file()]
 files = {path.as_posix(): path.read_bytes().decode("latin-1") for path in here}
 pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files, os.environ.get("PYTEST_ADDOPTS")]))
 text, failed = talk.read_bytes(), {}
-for word, test in ((b"broken", "[broken - so]"), (b"cracked", "[cracked - so]"), (b"worse", "[broken - so]_more")):
+for word, test in ((b"broken", "[broken - so]"), (b"cracked", "[cracked - so]"), (b"worse", "[broken - so]_more"),
+                   (b"quoted", "[her private words]")):
     if word in text:
         failed["tests/test_talk.py::test_it" + test] = True
         print(f"FAILED tests/test_talk.py::test_it{test} - AssertionError: assert 'her private words'")
@@ -545,12 +546,19 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
     def test_what_a_test_said_stays_out_of_the_release_s_log(self):
         """An assertion on a prompt or a persona holds its text."""
         self.write(self.root, {self.TALK: self.MINE})
-        for word in (b"broken", b"halted"):
+        for word in (b"broken", b"quoted", b"halted"):
             with self.subTest(word):
                 self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", word + b"\n")})
                 said = self.check(rc=1)
                 self.assertNotIn("private", said)
                 self.assertIn("tests of mind fail", said)
+        quoted = "tests/test_talk.py::test_it[her private words]"
+        self.assertNotIn("private", self.check("--known", quoted, rc=1))
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"quoted\n")})
+        self.assertNotIn("private", self.check("--known", quoted))
+        self.assertNotIn("private", self.run_it("aside", "--merge", self.plan))
+        self.run_it("back")
+        self.plan, self.out = self.root / "release/another", self.root / "release/more"
         self.rehearse({self.TALK: self.THEIRS,
                        "mind/leeroy_mind/__init__.py": b"raise ValueError('her private words')\n"})
         said = self.check(rc=1)
@@ -585,19 +593,27 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         broken, cracked = (f"tests/test_talk.py::test_it[{word} - so]" for word in ("broken", "cracked"))
         self.write(self.root, {self.TALK: self.MINE})
         self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
-        self.refused_check(r"test_it\[broken - so\]", "--known", cracked)
-        self.refused_check(r"test_it\[cracked - so\] doesn't fail", "--known", broken, "--known", cracked)
-        self.assertIn(f"fails, and that is known: {broken}", self.check("--known", broken))
+        self.refused_check(r"test_it\[...\] fails", "--known", cracked)
+        self.assertEqual(self.failed(), [broken])
+        self.refused_check(r"test_it\[...\] doesn't fail", "--known", broken, "--known", cracked)
+        self.assertIn("fails, and that is known: tests/test_talk.py::test_it[...]", self.check("--known", broken))
+        self.assertFalse((self.plan / "failed.json").exists())
         kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
         self.assertEqual(kept["tests"]["mind"]["known"], [broken])
-        self.assertIn(f"fails, and that is known: {broken}", self.run_it("aside", "--merge", self.plan))
+        self.assertIn("fails, and that is known: tests/test_talk.py::test_it[...]",
+                      self.run_it("aside", "--merge", self.plan))
+
+    def failed(self):
+        """The exact names, for --known: in the plan's folder, since a test can have a text in its name."""
+        return json.loads((self.plan / "failed.json").read_text(encoding="utf-8"))
 
     def test_one_known_failure_hides_no_other(self):
         self.write(self.root, {self.TALK: self.MINE})
-        for words, more in ((r"test_it\[cracked - so\]", b"cracked"), (r"test_it\[broken - so\]_more", b"worse")):
+        for name, more in (("test_it[cracked - so]", b"cracked"), ("test_it[broken - so]_more", b"worse")):
             with self.subTest(more):
                 self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n%s\n" % more)})
-                self.refused_check(words, "--known", "tests/test_talk.py::test_it[broken - so]")
+                self.refused_check(r"test_it\[...\] fails", "--known", "tests/test_talk.py::test_it[broken - so]")
+                self.assertEqual(self.failed(), [f"tests/test_talk.py::{name}"])
 
     def test_a_run_that_was_cut_short_is_no_known_failure(self):
         self.write(self.root, {self.TALK: self.MINE})
