@@ -1199,3 +1199,47 @@ def test_a_lease_that_still_stands_is_not_waited_for(h, loading, caplog):
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         run(go())
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=offline_raid"]
+
+
+@pytest.mark.parametrize("when", ["loaded", "loading"])
+@pytest.mark.parametrize("holder", ["server", "voice_gpu"])
+def test_a_live_model_changed_in_the_settings_does_not_keep_its_pin(h, loading, caplog, when, holder):
+    """The reload names another model and no hand-over ran since, so the old one is what is pinned."""
+    async def go():
+        new = replace(h.settings, live_model="new-live:latest")
+        if when == "loaded":
+            loading.go.set()
+            await loading.arb.acquire_live(holder)
+            loading.arb.reconfigure(new)
+            await loading.arb.release_live(holder)
+        else:
+            await loading.stopped_while_loading(holder=holder)
+            loading.arb.reconfigure(new)
+            asyncio.get_running_loop().call_later(0.2, loading.go.set)
+        await loading.arb.settled()
+        await loading.arb.leave(frozenset({holder}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    if holder == "server":
+        assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"] and loading.listed == [h.EMB]
+    else:
+        assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=voice_gpu"]
+        assert loading.listed == [h.EMB, h.LIVE] and loading.keeps == "10m"
+
+
+@pytest.mark.parametrize("night", [False, True])
+def test_a_retired_live_model_that_a_hand_over_unloaded_is_forgotten(h, loading, caplog, night):
+    """Loaded again later by somebody else, or as the night's model, it is no model of the stop's."""
+    async def go():
+        loading.go.set()
+        await loading.arb.acquire_live("server")
+        loading.arb.reconfigure(replace(h.settings, live_model="new-live:latest",
+                                        reflection_model=h.LIVE if night else h.settings.reflection_model))
+        await loading.arb.hand_over()
+        assert loading.listed == [h.EMB, "new-live:latest"]
+        loading.listed.append(h.LIVE)
+        await loading.arb.release_live("server")
+        await loading.arb.leave(frozenset({"server"}))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == ["mind_model_unloaded: model=new-live:latest"] and loading.listed == [h.EMB, h.LIVE]
