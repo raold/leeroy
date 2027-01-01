@@ -31,8 +31,9 @@ runs and rules on a disputed reading, and a "PM ruling" is such a decision, with
 | check the arena, control, resets and the protocol | `acceptance`, `control-acceptance`, `reset-acceptance`, `g1` | [the protocol](docs/protocol.md) |
 
 Without a realm: `protocol-smoke`, `verify-episode` and `replay` ([the protocol](docs/protocol.md)), `scenario`
-([Scenarios and fixtures](#scenarios-and-fixtures)), and `python -m leeroy_dojo.microsim`
-([the micro-sim](docs/micro-sim.md)).
+([Scenarios and fixtures](#scenarios-and-fixtures)), `python -m leeroy_dojo.microsim`
+([the micro-sim](docs/micro-sim.md)), and `python -m leeroy_dojo.prefs`, in which the owner picks the more human of two
+replays ([preference tuning](leeroy_dojo/prefs/README.md)).
 
 ## How to read a result
 
