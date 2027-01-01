@@ -1206,3 +1206,4 @@ add_test(NAME tott_forced_member_test COMMAND tott_forced_member_test)
 add_test(NAME portal_wiring_test COMMAND portal_wiring_test)
 
 # Trial only, never merged: the break runs of patch 0127.
+include(breaks.cmake)

@@ -1,7 +1,8 @@
 # Trial only, never merged: brc_karsh_first_test once for each way to break patch 0127. A break is caught when the test
 # says so itself; one that crashes or never ends is not.
 set(first_parts BRCRules.h BrcKarshEngagedBoss.inc BrcOnLivingTank.inc BrcKarshFirst.inc BrcTargetExclusions.inc
-    BrcSpareConflagrations.inc BrcMeleePick.inc BrcCasterPick.inc BrcFindTarget.inc)
+    BrcSpareConflagrations.inc BrcMeleePick.inc BrcCasterPick.inc BrcFindTarget.inc BrcAskedFor.inc BrcRtiIndex.inc
+    BrcHighPriority.inc BrcDpsTarget.inc)
 function(break_first name part old new)
     set(folder "${CMAKE_CURRENT_BINARY_DIR}/first-${name}")
     file(MAKE_DIRECTORY "${folder}")
@@ -52,3 +53,14 @@ break_first(dead_one BrcSpareConflagrations.inc "one->IsAlive() && " "")
 break_first(whoever_has_it BrcSpareConflagrations.inc " && BrcOnLivingTank(one)" "")
 break_first(both_or_none BrcSpareConflagrations.inc "conflagrations[one->GetGUID()]" "conflagrations[bot->GetGUID()]")
 break_first(karsh_too BrcSpareConflagrations.inc "exclusions.insert(one->GetGUID());" "exclusions.insert(BrcEngagedBoss(bot, NPC_KARSH_STEELBENDER)->GetGUID());")
+# A person's marks and orders
+set(asked BrcAskedFor.inc)
+break_first(no_skull ${asked} "group->GetTargetIcon(RtiTargetValue::skullIndex) == guid || " "")
+break_first(no_own_mark ${asked} " || (own >= 0 && group->GetTargetIcon(own) == guid)" "")
+break_first(any_mark ${asked} "group->GetTargetIcon(own) == guid" "group->GetTargetIcon(6) == guid")
+break_first(ninth_mark ${asked} "own >= 0 && " "")
+break_first(no_order ${asked} "!= ordered.end()" "!= ordered.end() && false")
+break_first(all_asked_for ${asked} "!= ordered.end()" "== ordered.end()")
+break_first(order_in_groups_only ${asked} "    GuidVector const ordered" "    if (!botAI->GetBot()->GetGroup())\n        return false;\n    GuidVector const ordered")
+break_first(asking_stops_the_hold BrcSpareConflagrations.inc "BrcOnLivingTank(one), now" "BrcOnLivingTank(one) && !BrcAskedFor(botAI, one), now")
+break_first(nobody_asks BrcSpareConflagrations.inc " && !BrcAskedFor(botAI, one)" "")
