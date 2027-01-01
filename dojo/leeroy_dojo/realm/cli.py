@@ -47,6 +47,9 @@ def add_parser(sub) -> None:
     offline.add_argument("--toc-worm-support", action="store_true", help="measure the candidate worm support in this isolated run")
     offline.add_argument("--profile", action="store_true", help="capture isolated native bot timings without changing verdict limits")
     cmds.add_parser("lead-acceptance", help="observe native open-world leading, following, waiting and restoration")
+    beside_cases = cmds.add_parser("beside", help="the cases for a dead bot raised beside its owner, mod-leeroy on")
+    beside_cases.add_argument("--case", action="append", choices=("5", "1a", "1b", "2", "3", "4"),
+                              help="repeat to select cases; defaults to all, case 5 first")
     cmds.add_parser("found", help="the level 90 foundation's in-world stimuli (F4, F6-F10) under brc-foundation-stim")
     cmds.add_parser("brc-stim", help="the Blackrock Caverns gate's in-world stimuli (S1-S4: G8, G9, C8), mod-leeroy off")
     cmds.add_parser("tott-stim",
@@ -341,6 +344,15 @@ def run(args: argparse.Namespace) -> int:
             from .lead import run as run_lead
             report = run_lead(layout)
             print(f"Lead acceptance: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
+            return 0 if report["ok"] else 1
+        elif command == "beside":
+            from . import beside
+            report = beside.run(layout, [case for case in beside.CASES if not args.case or case in args.case])
+            print(beside.headline(report))
+            for played in report["runs"]:
+                print(f"     {beside.line_of(played)}")
+            if report["stopped"]:
+                print(f"     {report['stopped']}")
             return 0 if report["ok"] else 1
         elif command == "found":
             from . import found_run

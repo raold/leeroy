@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from conftest import run
-from nightly.conftest import IDENT
+from nightly.conftest import IDENT, HeldCopy
 from leeroy_mind.config import load_config
 from leeroy_mind.eval import asker as module
 from leeroy_mind.llm.client import LLMError
@@ -29,6 +29,25 @@ async def opened(h, llm=None, **kwargs):
 def live_rows(h):
     return {name: [tuple(r) for r in h.store.conn.execute(f"SELECT * FROM {name}")]
             for name in ("chat_line", "utterance", "memory", "relationship", "persona_state", "meta", "bit_use")}
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_the_loop_goes_on_during_the_copy_and_a_stop_ends_it(h, monkeypatch, stopped):
+    copy = HeldCopy(monkeypatch)
+
+    async def go():
+        opening = asyncio.create_task(opened(h))
+        await copy.begun()
+        assert not opening.done() and copy.order == []  # the copy is held, the loop is here
+        if stopped:
+            opening.cancel()
+        copy.go.set()
+        if not stopped:
+            return await (await opening).aclose()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+    run(go())
+    assert copy.order == ["copy over"] and list((h.settings.data_dir / "scratch").iterdir()) == []
 
 
 def closed(store):

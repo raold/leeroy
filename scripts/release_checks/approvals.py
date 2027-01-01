@@ -16,7 +16,8 @@ WORDS = 3  # with a letter in them, of a reason, at least
 FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, but never in the released one"}
 # How many words of a line name its thing, behind the first.
 NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, restart_run=1, rows_unknown=1, merges=2, strand=2,
-             crash=2, set_run=3, rounds_run=1)
+             crash=2, set_run=3, rounds_run=1, simple=1, without=1, lost_run=2, reading_run=2, failed_bar=2,
+             no_verdict=1)
 
 
 def again(does, tries: int = 5):
@@ -185,6 +186,15 @@ def folders(files: Files, needs: Needs, path: Path) -> list[tuple[str, Path, str
         if need and need.tells and len(rest) > names:
             found.append((what, Path(rest[names]).resolve(), need.file))
     return found
+
+
+def said(files: Files, path: Path, *begins: str) -> list[list[str]]:
+    """The words of every line that begins with these, whether it fits or not: `signed` says that."""
+    try:
+        lines, _ = _lines(files.read(path))
+    except OSError:
+        return []  # `signed` says so
+    return [words for line in lines[1:] if tuple((words := line.split())[:len(begins)]) == begins]
 
 
 def _lacks(files: Files, needs: Needs, what: str, rest: list[str]) -> tuple[tuple[str, ...], str | None, str]:

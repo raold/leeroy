@@ -4,7 +4,6 @@ counts. Everything else is refused as before, and without an allowed name nothin
 real server on a free port; the mind, voice and probes are fakes. The name is a made-up one."""
 import asyncio
 import logging
-import socket
 from contextlib import asynccontextmanager
 
 import pytest
@@ -41,13 +40,6 @@ def run(coro):
 
 def remote(data, **kw):
     return make_app(data, allow_hosts=(NAME,), **kw)
-
-
-def free_port() -> str:
-    """A port nothing listens on just now, for a console built from its options."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return str(s.getsockname()[1])
 
 
 def request(app, *, host, origin=None, forwarded=None, method="GET", path="/api/state"):
@@ -281,7 +273,7 @@ def test_a_bad_console_table_allows_no_name_from_it_and_says_so(data, tmp_path, 
 
 def test_the_start_line_adds_the_tailnet_url(data, tmp_path, capsys):
     app, _ = cli.build(args("--data-dir", str(data), "--no-control", "--root",
-                            str(tmp_path / "c"), "--port", free_port(), "--voice-ui-port", "1",
+                            str(tmp_path / "c"), "--port", "17881", "--voice-ui-port", "1",
                             "--allow-host", NAME), platform="linux")
     printed = start_line(app, capsys)
     key = app.s.key
@@ -293,7 +285,7 @@ def test_the_start_line_adds_the_tailnet_url(data, tmp_path, capsys):
 
 def test_without_an_allowed_name_the_start_line_is_as_before(data, tmp_path, capsys):
     app, _ = cli.build(args("--data-dir", str(data), "--no-control", "--root",
-                            str(tmp_path / "c"), "--port", free_port(), "--voice-ui-port", "1"),
+                            str(tmp_path / "c"), "--port", "17881", "--voice-ui-port", "1"),
                        platform="linux")
     printed = start_line(app, capsys)
     assert printed[0] == f"console: http://127.0.0.1:{app.s.port}/#key={app.s.key}"
@@ -302,6 +294,8 @@ def test_without_an_allowed_name_the_start_line_is_as_before(data, tmp_path, cap
 
 def start_line(app, capsys) -> list[str]:
     """What run() prints once it listens; then it is stopped as Ctrl+C would."""
+    app.s.port = 0  # any free one, chosen as it binds
+
     async def go():
         task = asyncio.create_task(cli.run(app))
         for _ in range(500):

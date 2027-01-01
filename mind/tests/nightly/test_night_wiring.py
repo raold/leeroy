@@ -5,13 +5,16 @@ from dataclasses import replace
 import pytest
 
 from conftest import run
-from nightly.conftest import FakeAdmin
+from nightly.conftest import FakeAdmin, HeldCopy
+import leeroy_mind.app as app_module
 from leeroy_mind.app import MindApp
 from leeroy_mind.config import load_config
 from leeroy_mind.memory.extract import Extractor
 from leeroy_mind.memory.threads import ClosedThread
 from leeroy_mind.nightly.gpu import NullAdmin
+from leeroy_mind.nightly.runner import Stage, stage_snapshot
 from leeroy_mind.protocol import Hello, Login, Logout
+import leeroy_mind.storage.db as db_module
 from leeroy_mind.testing.fake_llm import FakeLLM
 from leeroy_mind.llm.scheduler import Expired
 from leeroy_mind.talk.turns import Turn, TurnKind
@@ -39,6 +42,26 @@ def test_learning_flag_remains_the_startup_choice_on_night_reload(h,enabled):
         assert ("rewards" in {s.name for s in app.night_runner.stages}) is enabled
     finally:
         run(app.stop())
+
+
+def test_stopping_the_mind_ends_the_nights_snapshot_before_its_checkpoints(h, monkeypatch):
+    """A checkpoint waits for whoever still reads mind.db, 5 s each and on the loop."""
+    app = app_for(h)
+    app.night_runner.stages = (Stage("snapshot", stage_snapshot, None),)
+    copy = HeldCopy(monkeypatch)
+    for module in (app_module, db_module):  # the shutdown's own, then the store's as it closes
+        monkeypatch.setattr(module, "checkpoint", lambda conn, real=module.checkpoint: (
+            copy.order.append("checkpoint"), real(conn)))
+
+    async def go():
+        app._start_background(app.nightly.run_forever)
+        app.nightly._start(h.night)
+        await copy.begun()
+        asyncio.get_running_loop().call_later(0.1, copy.go.set)
+        await app.stop()
+    run(go())
+    assert copy.order == ["copy over", "checkpoint", "checkpoint"]
+    assert h.snapshots() == []
 
 
 def test_attachment_registers_without_starting_and_reuses_app_dependencies(h):

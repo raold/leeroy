@@ -5,6 +5,7 @@ at once ("database is locked") when the signals' writer connection held the lock
 stayed dispatched holding 145 members. These use real WAL files and a real second writer.
 """
 import asyncio
+import itertools
 import json
 import logging
 import sqlite3
@@ -224,6 +225,11 @@ def calendar_post(realm, ref="raid:tue"):
     return cmd
 
 
+def unhurried(realm):
+    """A turn whose budget (BUDGET_S) no slow machine uses up (issue 916): one turn is enough for all that waits."""
+    realm.receipts.monotonic = lambda: 0.0
+
+
 def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(realm, roster, other, clock,
                                                                                caplog):
     caplog.set_level(logging.INFO)
@@ -249,6 +255,7 @@ def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(
     assert roster.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 1000
     assert [h.ident for h in realm.receipts._held] == ["rearm", post.id]
     other.execute("COMMIT")
+    unhurried(realm)
     run(clock.advance(1, step=1))
     run(realm.tick())  # the Realm's tick applies them
     assert not realm.receipts.holding
@@ -273,11 +280,74 @@ def test_a_kept_ack_settles_the_transport_and_its_terminal_waits_behind_it(realm
     assert realm.action_store.get("late").transport_state == "inflight"
     assert realm.on_job(done("late", ())) is True
     other.execute("COMMIT")
+    unhurried(realm)
     run(clock.advance(1, step=1))
     realm.receipts.replay()
     row = realm.action_store.get("late")
     assert (row.transport_state, row.state, row.result_ok) == ("settled", "completed", True)
     assert json.loads(row.evidence)["ack"] == {"ok": True, "error": ""}
+
+
+def one_a_turn(realm):
+    """A machine so slow that the first receipt uses up each turn's budget."""
+    realm.receipts.monotonic = itertools.count(0, BUDGET_S * 0.6).__next__
+
+
+@pytest.mark.parametrize("then", ["tick", "close"])
+def test_a_terminal_behind_a_slow_ack_keeps_its_hold_and_lands_at_the_next_turn(realm, roster, other, clock, then):
+    """In between it looks as if native had not answered yet, which it is for every command for a while."""
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    cmd = rearm(realm.action_store, "late", CAST[:5], ack=False)
+    other.execute("BEGIN IMMEDIATE")
+    realm.on_ack(cmd, Ack(0, "late", True, ""))
+    run(clock.advance(0.5, step=0.5))
+    arrived = clock.now()
+    realm.on_job(done("late", ()))
+    other.execute("COMMIT")
+    one_a_turn(realm)
+    run(clock.advance(1, step=1))
+    run(realm.tick())
+    assert realm.action_store.get("late").transport_state == "settled"
+    assert state(realm.action_store, "late") == ("dispatched", None, "") and realm.receipts.holds("late")
+    assert held(realm.action_store) == set(CAST[:5])
+    run(clock.advance(1, step=1))
+    run(realm.tick() if then == "tick" else realm.close())
+    assert state(realm.action_store, "late") == ("completed", True, "") and not realm.receipts.holding
+    assert realm.action_store.get("late").updated == arrived and held(realm.action_store) == set()
+
+
+def test_close_applies_all_that_waits_however_slow_the_writes_are(realm, roster, other):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    cmd = rearm(realm.action_store, "late", CAST[:5], ack=False)
+    other.execute("BEGIN IMMEDIATE")
+    realm.on_ack(cmd, Ack(0, "late", True, ""))
+    realm.on_job(done("late", ()))
+    other.execute("COMMIT")
+    one_a_turn(realm)
+    asyncio.run(realm.close())  # no later turn comes: it has no budget
+    assert state(realm.action_store, "late") == ("completed", True, "")
+
+
+def test_a_direct_command_whose_job_waits_a_turn_is_never_prepared_again(realm, roster, other, clock):
+    roster.conn.execute("PRAGMA busy_timeout=100")
+    direct = realm.parts["direct"]
+    context = ActionContext(True, True, True, 3, realm._process_id, 11, 50, 10)
+    again = p.CalendarPost(uuid.uuid4().hex, 201, "Raid night", event_type="raid", at=1800000000)
+
+    def prepared():
+        return direct.prepare(again, owner="calendar", ref="raid:tue", context=context, expects_job=True)
+    post = calendar_post(realm)
+    other.execute("BEGIN IMMEDIATE")
+    realm.on_ack(post, Ack(0, post.id, True, ""))
+    realm.on_job(p.RealmJob(1, post.id, "calendar_post", "done", "", 201, 4242))
+    other.execute("COMMIT")
+    one_a_turn(realm)
+    seen = [(direct.state("calendar", "raid:tue"), prepared())]
+    for _ in range(2):
+        run(clock.advance(1, step=1))
+        run(realm.tick())
+        seen.append((direct.state("calendar", "raid:tue"), prepared()))
+    assert seen == [(("dispatched", None, None), None), (("acked", None, None), None), (("acked", None, 4242), None)]
 
 
 def test_realm_keeps_refused_announcement_and_readmission_acks(realm, roster, other, clock):
@@ -293,6 +363,7 @@ def test_realm_keeps_refused_announcement_and_readmission_acks(realm, roster, ot
     assert realm.on_ack(readmit, Ack(0, readmit.id, True, "")) is True
     assert h.row(plan)[2] == "dispatched" and rig.states()[2] == "dispatched"
     other.execute("COMMIT")
+    unhurried(realm)
     run(clock.advance(1, step=1))
     realm.receipts.replay()
     assert h.row(plan)[2:] == ("sent", "none")

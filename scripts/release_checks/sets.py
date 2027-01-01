@@ -32,6 +32,7 @@ OF_SHOWN = ("control-report.json", "rounds-report.json")
 RULINGS = "rulings.json"
 RESUMED = ("after every `--resume` comes `realm sets --judge <run>`, with a `--shown-by <folder>` for each run that "
            "showed it a counter, from the judge's checkout")
+AFTER_BEGUN = "a stimulus run after the sets had begun; it takes them their ground (gate rule F)"
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError)
 # Runs in the judge's own code: argv is its dojo/, the repository, the sets' folder and the table's key.
 ASK = r'''
@@ -404,8 +405,8 @@ def _deciding(report: dict | None, folder: Path, key: str, said: dict) -> list[s
     return bad
 
 
-def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str, realm: Path,
-             said: dict) -> tuple[list[worlds.World], Found]:
+def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str, realm: Path, said: dict,
+             later: str = AFTER_BEGUN) -> tuple[list[worlds.World], Found]:
     """Every stimulus run of the build and how its worlds ended, and the worlds of the one that the passes rest on."""
     watched, found = [], Found([], {}, [])
     for folder, records, another in kept.values():
@@ -414,8 +415,7 @@ def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str
         report, progress = records.get("report.json"), records.get("progress.json")
         decides = folder.name == used
         if folder.name[:15] > run.name[:15]:
-            found.bad.append(f"{folder.name}: a stimulus run after the sets had begun; it takes them their ground "
-                             "(gate rule F)")
+            found.bad.append(f"{folder.name}: {later}")
         if decides:
             found.bad.extend(f"{used}: {why}" for why in _deciding(report, folder, key, said))
         which = "" if decides else "older, "
