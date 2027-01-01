@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 15:08:03 -0500
+Date: Fri, 1 Jan 2027 15:08:02 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Walk Karsh's tank round the corner into the
  lava
 
@@ -76,7 +76,7 @@ index 02590cc7..014b6c9a 100644
  bool BrcKarshLavaAction::Execute(Event /*event*/)
 diff --git a/src/Ai/Dungeon/BRC/BRCKarshWay.h b/src/Ai/Dungeon/BRC/BRCKarshWay.h
 new file mode 100644
-index 00000000..8c2b3cfb
+index 00000000..18c8b7ff
 --- /dev/null
 +++ b/src/Ai/Dungeon/BRC/BRCKarshWay.h
 @@ -0,0 +1,158 @@
@@ -212,8 +212,8 @@ index 00000000..8c2b3cfb
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
 +        Fight& fight = fights[{ instance, tank }];
-+        if (line == KarshLine::EarlierMove)
-+            line = KarshLine::NoWay;
++        if (line == KarshLine::EarlierMove && fight.told[std::size_t(KarshLine::Way)])
++            return false;
 +        return !std::exchange(fight.told[std::size_t(line)], true);
 +    }
 +
@@ -239,7 +239,7 @@ index 00000000..8c2b3cfb
 +
 +#endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index e4c9c84b..f1303938 100644
+index e4c9c84b..02552282 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -17,6 +17,10 @@
@@ -263,7 +263,7 @@ index e4c9c84b..f1303938 100644
 +// Patch 0128. A living enemy that fights nobody yet and stands too near a way, or none. Karsh's own two don't count.
 +Unit* IdleEnemyBy(Player* bot, std::vector<BrcRules::Place> const& way)
 +{
-+    float const range = BrcRules::KARSH_WAY_MAX;
++    float const range = BrcRules::KARSH_WAY_MAX + BrcRules::KARSH_WAY_CLEAR;
 +    std::list<Unit*> enemies;
 +    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, range);
 +    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, enemies, check);
@@ -292,7 +292,7 @@ index e4c9c84b..f1303938 100644
 +        found = { spot, way.length, broken ? broken : BrcRules::KarshWayRefused(way, spot, straight), 0 };
 +        if (broken)
 +            continue;
-+        if (Unit* enemy = found.why ? nullptr : IdleEnemyBy(bot, { points.front(), points.back() }))
++        if (Unit* enemy = found.why ? nullptr : IdleEnemyBy(bot, points))
 +        {
 +            found.why = "enemy";
 +            found.enemy = enemy->GetEntry();
