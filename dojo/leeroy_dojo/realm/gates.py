@@ -24,7 +24,7 @@ import math
 import re
 import statistics
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, ClassVar
 
 FIELD = re.compile(r"(\w+)=(\S*)")
@@ -211,24 +211,40 @@ def late_kills(run: Run, done, entries: dict[str, int]) -> set[str]:
 
 
 def after_regroups(gates_of, sets: tuple[list, ...], entries: dict[str, int]) -> dict[str, Gate]:
-    """The bars over the judge's parsed runs, `gates_of(*sets)`, read twice when any run regrouped: as they are, and
+    """The bars over the judge's parsed runs, `gates_of(*sets)`, read twice when any run regrouped: as if none had, and
     without what came after a regroup. The worse verdict stands. So a late kill or clear never helps a bar and is never
     one of the needed ones, and a late line that breaks a bar still fails the set (PM 2026-12-24). An unknown record
-    counts for no kill at all. What was left out is printed beside every bar it changes."""
-    full = gates_of(*sets)
+    counts for no kill at all, and no fail of the first reading becomes no data. What was left out is printed beside
+    every bar it changes."""
     counted, left_out = [], []
     for letter, runs in zip("ABCDEFGH", sets):
         read = [_counted(p, entries) for p in runs]
         counted.append([p for p, _ in read])
         left_out += [f"{letter}{i} ({what})" for i, (_, what) in enumerate(read, 1) if what]
     if not left_out:
-        return full
+        return gates_of(*sets)
+    full = gates_of(*[[_as_if_none(p) for p in runs] for runs in sets])
     clean, note = gates_of(*counted), "not counted, after a regroup: " + ", ".join(left_out)
     return {name: _worse(gate, clean[name], note) for name, gate in full.items()}
 
 
+def _as_if_none(p):
+    """A parsed run with its record read as if it had no regroup in it, known or not."""
+    if not isinstance(p.run.record, dict):
+        return p
+    q = copy.copy(p)
+    q.run = replace(p.run, record={**p.run.record, "regroups": []})
+    q.bad = {kind: why for kind, why in p.bad.items() if kind != "record"}
+    try:
+        q._record()
+    except Malformed as why:
+        q.bad["record"] = str(why)
+    return q
+
+
 def _counted(p, entries: dict[str, int]):
     """A parsed run as the bars may count it, and what that leaves out; the run itself and "" without a regroup."""
+    p = getattr(p, "met_one", p)
     try:
         if not regroups(p.run):
             return p, ""
@@ -387,8 +403,6 @@ def met_no_boss(run: Run, mobs, most: int) -> None:
     """The same for a run without an encounter line, which ended before the first boss: its record tells of no kill of a
     boss either, and of no second of a fight with one, in a timeline whose every row says what the run did."""
     got_no_further(run, mobs, most)
-    if regroups(run):  # only at a boss's disc
-        raise Malformed("its party regrouped at a boss")
     record = run.record
     status = record.get("statusTimeline")
     if not isinstance(status, list) or not status or \
@@ -418,24 +432,38 @@ def leave_out_early(runs: list, first: str, early, parse) -> list:
     fight leaves it out, his own too: rule E for late bosses, the owner's decision of 2026-12-30 for the first one, on
     the same conditions (PM, 2026-12-25). Those over the whole run read it as it is, and in G2 it is a non-clear.
     early(p) raises Malformed for a run that doesn't prove it. At most one is read so, for nine of the ten have to have
-    reached him, as their lines show with the end of each pull: else each stays unread for want of one."""
+    reached him, as their lines show with the end of each pull: else each stays unread for want of one. One whose record
+    names a regroup, or doesn't say, may have met a boss: after_regroups reads it both ways."""
     alone = []
     for i, p in enumerate(runs):
         if not p.no_encounter:
             continue
         try:
-            if "record" in p.bad:
+            if "record" in (read := _as_if_none(p)).bad:
                 raise Malformed("its record cannot be read")
-            early(p)
+            early(read)
             alone.append(i)
         except Malformed as e:
             p.bad["encounter"] += f" ({e})"
     why = too_few(runs, first, alone, lambda p: first in p.engaged | p.wiped | set(p.done))
     if not why:
-        return [parse(p, True) if i in alone else p for i, p in enumerate(runs)]
+        return [_both_ways(p, parse(p, True)) if i in alone else p for i, p in enumerate(runs)]
     for i in alone:
         runs[i].bad["encounter"] += f" ({why})"
     return runs
+
+
+def _both_ways(unread, left_out):
+    """The run as one that fought nothing, and with a regroup beside it (`met_one`) as the unread one that it is then:
+    a party regroups only at a boss's disc."""
+    try:
+        why = "its party regrouped at a boss" if regroups(unread.run) else ""
+    except Malformed as e:
+        why = str(e)
+    if why:
+        unread.bad["encounter"] += f" ({why})"
+        left_out.met_one = unread
+    return left_out
 
 
 def too_few(runs: list, first: str, alone: list[int], shows) -> str:

@@ -1400,13 +1400,14 @@ alive at every paid kill.
 dungeon-clear 0028 a party gives up raising its dead beside a boss and starts again at the entrance; its record holds
 when, and at which boss (`regroups`, from schema 15 on). From that second on nothing helps a bar: a kill is none of the
 needed ones and carries no median, and the clear is no clean one. A line that breaks a bar still fails it. So the bars
-are read twice, with the late kills and without them, and the worse verdict stands; what was left out is printed beside
-every bar that it changes. A kill left out was seen, so its lines aren't lost. A kill that the record doesn't time is
-late once the run regrouped. A record of schema 15 without the field leaves the run unread, and an older one could not
-regroup. Such a run is never left out as one that ended before the first boss, for a party regroups only at a boss. And
-a regroup at a boss says that the run got to him: without a line of his pull, the run is unread in his bars and in those
-of the bosses before him that it didn't kill (`gates.unsaid`). Blackrock's C1 reads a run with five kills after a
-regroup as it reads a clear over the time limit: its breaches count, it isn't one of the nine.
+are read twice, as if no run had regrouped and without what came after a regroup, and the worse verdict stands, so no
+fail becomes `no data`; what was left out is printed beside every bar that it changes. A kill left out was seen, so its
+lines aren't lost. A kill that the record doesn't time is late once the run regrouped. A record of schema 15 without the
+field leaves the run unread, and an older one could not regroup. Such a run is never left out as one that ended before
+the first boss, for a party regroups only at a boss. And a regroup at a boss says that the run got to him: without a
+line of his pull, the run is unread in his bars and in those of the bosses before him that it didn't kill
+(`gates.unsaid`). Blackrock's C1 reads a run with five kills after a regroup as it reads a clear over the time limit:
+its breaches count, it isn't one of the nine.
 
 - C3 reads the runs that engaged Obsidius under rule E and names those that didn't, as G7's bars over every kill, C1
   and C9 read theirs. C1 reads each run with five kills in its record and in its lines, one over the time limit too;
