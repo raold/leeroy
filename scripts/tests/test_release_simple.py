@@ -168,13 +168,13 @@ class YesTest(SimpleCase):
         """Also one that broke off behind its answer."""
         folder, name, says = records.BESIDE["reading corla"]
         run = self.sessions(folder)
-        for paused in (None, "the owner is in the game"):
-            with self.subTest(paused=paused):
-                (run / name).write_text(json.dumps(dict(says, format=1, source=self.source, paused=paused,
-                                                        answer="the release waits")), encoding="utf-8")
+        for more in ({}, dict(paused="the owner is in the game", left=[65]), dict(error="RA dropped")):
+            with self.subTest(more=more):
+                (run / name).write_text(json.dumps(dict(dict(says, format=1, source=self.source,
+                                                             answer="the release waits"), **more)), encoding="utf-8")
                 key = f"reading_run {folder} {sha(run / name)}"
                 self.refused(f"reading_run: no signed line for {folder} {sha(run / name)} .*corla-human.*the release "
-                             "waits")
+                             "waits" + "; it lacks a report of a run that came to its end" * bool(more))
                 self.approvals = [f"{key} he plays a hunter and stands in no beam"]
                 said = self.goes_on()
                 self.assertIn(f"{key} he plays a hunter and stands in no beam", said)
