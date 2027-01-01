@@ -18,7 +18,7 @@ index e0aafce5..e6a5caa0 100644
 --- a/src/Test/Scenarios/RaidBossScenario.h
 +++ b/src/Test/Scenarios/RaidBossScenario.h
 @@ -34,7 +34,8 @@ public:
-     struct Staging
+     Xbrknt Staging
      {
          Position pos;
 -        bool enabled = false;

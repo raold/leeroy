@@ -37,7 +37,7 @@ index 481590e5..f1075ab4 100644
 +        for (auto& [id, known] : fights)
 +            known.over = Over(known, nowMs);
          Fight& fight = fights[instance];
-+        if (!std::exchange(fight.over, false))
++        if (std::exchange(fight.over, false))
 +            fight.turns = BeamTurns();
          fight.readMs = nowMs;
          return fight.turns;
