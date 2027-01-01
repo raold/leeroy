@@ -24,7 +24,7 @@ CLEARS = 3
 COUNTED, NAMED = ("sets", "rounds"), ("live", "full")  # the kinds with full runs; those of the last two are only named
 # No other kind has one: each try of it is stopped on its way, or it is played somewhere else.
 KIND = re.compile(rf"{worlds.FOLDER.pattern}-(?:{DUNGEON}-(?:({'|'.join(COUNTED + NAMED)})|stim|diag|control)-.+|"
-                  rf"{DUNGEON}-restart|sota-.+|tott-.+|tottdiag-stim-.+)")
+                  rf"{DUNGEON}-(?:restart|broken-off|trial)|sota-.+|tott-.+|tottdiag-stim-.+)")
 # What dungeon-clear writes of a won run: of a plan's, and in its lab. There it is the scenario's goal, in the clash
 # Obsidius's death. `objective-killed` is a win of a scenario with an objective, and the clash has none (DcLabJob.cpp).
 WON, LAB_WON = "success", "goal"
@@ -238,7 +238,7 @@ def _told(files: Files, folder: Path, state: dict, realm: Path) -> tuple[dict[st
 
 def _went(result: dict, record: dict) -> str:
     done, killed, deaths = result["done"], result["killed"], result["deaths"]
-    dead = f"{done} of 5 dead" + (f" by its lines and {killed} by its record" if killed != done else "")
+    dead = f"{done} of 5 bosses dead" + (f" by its lines and {killed} by its record" if killed != done else "")
     return f"{dead} in {result['seconds']} s, {deaths} death{'' if deaths == 1 else 's'}, level {record.get('level')}"
 
 
@@ -274,6 +274,8 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
                     + "; nobody checked what its group wore and how it rested" * won)
         else:
             text = f"{STOPPED}, and {its.torn}" if entry in stopped and its.torn else "it left no record"
+        if why := " ".join(str(record.get("failReason") or "").replace("\u2014", "-").split()):
+            text += f"; {why.encode('ascii', 'replace').decode()}"  # any console prints that
         if entry.get("manual"):
             text += ", stopped at the runner's own limit"
         full = Full("lost", names, text, name, level=record.get("level"), needs=("lost_run", name, plan))
