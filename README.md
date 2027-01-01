@@ -842,9 +842,9 @@ The voice service and the photo worker are optional; their setup is in
 
 ```bash
 ./ac-update.sh [--dry-run]   # pull core + git modules, rebasing local patches
-./ac-backup.sh [label]       # mysqldump all four databases
+./ac-backup.sh [label]       # mysqldump all four databases; keeps the newest five sets of each label
 ./ac-build.sh                # preflight checks, configure, build
-./ac-release.sh [--native] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
+./ac-release.sh [--native [--build]] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
 ./ac-server.sh start|stop|status # the game servers and the mind; stops the worldserver cleanly over local SOAP
                              # (only this install's servers, by executable path: never a dojo's)
 ./ac-voice.sh start|stop|status  # the voice service; a stop holds it down until his next login
@@ -932,7 +932,9 @@ Reapplying a reverted change requires a new patch entry. The playerbot pin guard
 is checked before services stop and again before building. Dirty module repos,
 unfinished Git operations and failed rehearsal refuse the release. Even if all
 requested commits are already live, missing module patches still trigger the
-native release and build; a complete no-op leaves services alone.
+native release and build; a complete no-op leaves services alone. `--build`,
+only with `--native`, builds even then: what a judged release brings to
+`modules/` is on the live branch before this script runs.
 
 After preflight, the tool stops services, snapshots the mind database, applies
 the release, and builds native code when requested, with `AC_JOBS` sized to the
