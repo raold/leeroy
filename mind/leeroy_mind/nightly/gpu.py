@@ -139,9 +139,9 @@ class HttpOllamaAdmin:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def brief(self, timeout: float) -> "HttpOllamaAdmin":
-        """This admin with `timeout` for /api/ps and an unload."""
+        """This admin with `timeout` for every request, a preload included: for a model that is loaded."""
         out = copy.copy(self)
-        out._timeout = timeout
+        out._timeout = out._preload_timeout = timeout
         return out
 
     def _request(self, path: str, body: dict | None, timeout: float) -> bytes:
@@ -261,6 +261,7 @@ class GpuArbiter:
         self._preempt: Callable[[], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()
         self._letting_go: set[asyncio.Task] = set()
+        self._let_go_due = False  # the last lease ended, and the live model has kept its pin so far
         self.paused = False
         self.on_login = None
         self.needs_live_reload = False
@@ -599,6 +600,7 @@ class GpuArbiter:
             return
         self._holders.discard(holder)
         if not self._holders:
+            self._let_go_due = True
             task = asyncio.get_running_loop().create_task(self._let_go(), name="gpu-let-go")
             self._letting_go.add(task)
             task.add_done_callback(self._let_go_done)
@@ -612,11 +614,17 @@ class GpuArbiter:
             if (self.paused or self._holders or self.run_hold is not None or
                     self.live_admission is not None and self.live_admission.blocked):
                 return
-            for name in await self.admin.loaded_models():
-                if norm(name) == norm(self._live):
-                    await self.admin.preload(name, RELEASED_KEEP_ALIVE,
-                                             options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
-                    return
+            await self._unpin(self.admin)
+
+    async def _unpin(self, admin) -> None:
+        """The let-go's requests: a live model Ollama lists stays RELEASED_KEEP_ALIVE longer. One that
+        is still loading is not listed, so its let-go stays due (leave)."""
+        for name in await admin.loaded_models():
+            if norm(name) == norm(self._live):
+                await admin.preload(name, RELEASED_KEEP_ALIVE,
+                                    options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
+                self._let_go_due = False
+                return
 
     def _let_go_done(self, task: asyncio.Task) -> None:
         self._letting_go.discard(task)
@@ -743,8 +751,10 @@ class GpuArbiter:
 
         The shutdown cancels a hand-over, not its request: that load still lands and pins the model,
         and Ollama lists a model only from then on. So a load under way is waited for, until LOAD_UNTIL_S
-        after the stop began (`began`, in the loop's time; None: now)."""
-        live, reason, loading = self._live, None, False
+        after the stop began (`began`, in the loop's time; None: now). That goes for another holder's model
+        too, if its let-go found nothing to unpin yet: it is made up for here. Where that fails, the
+        line names the holder and the failure."""
+        live, reason, loading, others = self._live, None, False, []
         now = asyncio.get_running_loop().time
         try:
             async with asyncio.timeout(LEAVE_S) as limit:
@@ -755,7 +765,7 @@ class GpuArbiter:
                         reason = "gpu_run"
                     elif self.paused:
                         reason = "gpu_paused"
-                    elif others:
+                    elif others and (self._holders or not self._let_go_due):
                         reason = ",".join(others)
                     elif norm(live) == norm(self._embedding):
                         reason = "embedding"
@@ -769,14 +779,18 @@ class GpuArbiter:
                             limit.reschedule(now() + LEAVE_S)
                         brief = getattr(self.admin, "brief", None)
                         admin = self.admin if brief is None else brief(LEAVE_SOCKET_S)
-                        listed = [n for n in await admin.loaded_models() if norm(n) == norm(live)]
-                        for name in listed:
-                            await admin.unload(name)
-                        reason = None if listed else "not_loaded"
+                        if others:
+                            await self._unpin(admin)
+                            reason = ",".join(others)
+                        else:
+                            listed = [n for n in await admin.loaded_models() if norm(n) == norm(live)]
+                            for name in listed:
+                                await admin.unload(name)
+                            reason = None if listed else "not_loaded"
         except TimeoutError:
-            reason = "still_loading" if loading else "timeout"
+            reason = ",".join([*others, "still_loading" if loading else "timeout"])
         except Exception:
-            reason = "ollama_failed"
+            reason = ",".join([*others, "ollama_failed"])
         if reason is None:
             log("mind_model_unloaded", model=live)
         else:

@@ -70,7 +70,9 @@ offline raid or a requested photo held the GPU as the stop began; Ollama then dr
 by itself ten minutes later. A stop while the model is still loading waits for that load
 first, until 45 seconds after the stop began. mind.log has one line, `mind_model_unloaded` or
 `mind_model_kept` with the reason; `still_loading` means that the load outlasted the wait, so
-the model may be on the card afterwards. When the mind's control endpoint is off or does not
+the model may be on the card afterwards. A reason such as `voice_gpu,still_loading` names a
+holder and a failure: the model was kept for it, but may not be dropped after ten minutes.
+When the mind's control endpoint is off or does not
 answer, or the shutdown takes over 60 seconds, the process is ended by force: nothing is
 unloaded then, and the model stays loaded until something unloads it.
 
