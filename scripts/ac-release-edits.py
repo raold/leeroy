@@ -33,7 +33,7 @@ sys.modules[spec.name] = release
 spec.loader.exec_module(release)
 Refused, tell, _git = release.Refused, release.tell, release._git
 
-RECORD, MERGE = "edits.json", "merge.json"
+RECORD, MERGE, FAILED = "edits.json", "merge.json", "failed.json"
 COUNTS = re.compile(r"\d+ [a-z]+(?:, \d+ [a-z]+)* in [\d.]+s(?: \([\d:]+\))?")  # pytest's last line
 SUITES = ("mind", "selfie", "voice", "picker")  # the folders with tests and an environment of their own
 CONFLICTS = ("DD", "AU", "UD", "UA", "DU", "AA", "UU")
@@ -54,7 +54,7 @@ def _index(root: Path, path: str) -> str:
     return _git(root, "--literal-pathspecs", "ls-files", "-s", "-z", "--", path).rstrip("\0") or f"0 {'0' * 40}\t{path}"
 
 
-def _keep(out: Path, record: dict, name: str = RECORD) -> None:
+def _keep(out: Path, record: dict | list, name: str = RECORD) -> None:
     pending = out / f"{name}.tmp"
     with pending.open("w", encoding="utf-8") as file:
         json.dump(record, file, indent=1)
@@ -180,10 +180,16 @@ def _python(root: Path, top: str) -> Path:
     return root / top / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def _prove(root: Path, tree: Path, top: str, tests: list[str], known: list[str]) -> dict:
+def _short(test: str) -> str:
+    """A test's name for the log: what it was given stands in brackets, and can be a text."""
+    return test.partition("[")[0] + "[...]" * ("[" in test)
+
+
+def _prove(root: Path, tree: Path, top: str, tests: list[str], known: list[str], out: Path) -> dict:
     """What these tests say on the merged tree. The environment's own package is the live checkout's, so the first
     question is which one they would read. `known` are failures that a person has read. What a test says can hold a
-    prompt or a persona, so only names and counts get out of here; the names are from pytest's own list of failures."""
+    prompt or a persona, so the log gets only short names and counts. The exact names, which `known` needs, are from
+    pytest's own list of failures and go into `out`."""
     python, package = _python(root, top), f"leeroy_{top}"
     if not python.exists():
         raise Refused([f"{python} is missing, so the tests of {top} can't run"])
@@ -203,7 +209,11 @@ def _prove(root: Path, tree: Path, top: str, tests: list[str], known: list[str])
     failed = list(json.loads(kept.read_text(encoding="utf-8"))) if kept.is_file() else []
     left, met = [test for test in failed if test not in known], [test for test in failed if test in known]
     if left or not said or done.returncode and not (done.returncode == 1 and met):
-        raise Refused([*(f"{test} fails" for test in left),
+        if left:
+            out.mkdir(parents=True, exist_ok=True)
+            _keep(out, left, FAILED)
+        raise Refused([*(f"{_short(test)} fails" for test in left),
+                       *([f"their exact names, for --known, are in {out / FAILED}"] if left else []),
                        f"the tests of {top} fail on the merged tree: {said or f'no count, exit {done.returncode}'}"])
     return dict(files=tests, said=said, known=met)
 
@@ -269,15 +279,16 @@ def check(root: Path, onto: Path, out: Path, known: list[str] = []) -> None:
             else:
                 plan["unnamed"].append(path)
         for top, files in tests.items():
-            plan["tests"][top] = _prove(root, tree, top, sorted(files), known)
+            plan["tests"][top] = _prove(root, tree, top, sorted(files), known, out)
         met = [test for ran in plan["tests"].values() for test in ran["known"]]
-        if bad := [f"{test} doesn't fail, so it needs no --known" for test in known if test not in met]:
+        if bad := [f"{_short(test)} doesn't fail, so it needs no --known" for test in known if test not in met]:
             raise Refused(bad)
     out.mkdir(parents=True, exist_ok=True)
     for row in plan["files"]:
         if row["sha"]:
             (out / row["copy"]).write_bytes(texts[row["path"]])
     _keep(out, plan, MERGE)
+    (out / FAILED).unlink(missing_ok=True)
     _tell_tests(plan)
     print(f"checked: {len(texts)} of {len(status)} edited files meet the release, and each has one answer")
 
@@ -286,7 +297,7 @@ def _tell_tests(plan: dict) -> None:
     for top, ran in plan["tests"].items():
         print(f"  tests of {top} on the merged tree: {ran['said']}")
         for test in ran["known"]:
-            print(f"  fails, and that is known: {test}")
+            print(f"  fails, and that is known: {_short(test)}")
     for path in plan["unnamed"]:
         print(f"  no test names {path}: read it yourself")
 
