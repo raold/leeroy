@@ -220,7 +220,8 @@ class InsideTest(StoppedCase):
     def test_a_stop_that_goes_on_behind_a_killed_run_is_waited_for(self):
         """The servers still run as `back` looks: it would end well, and then they would go down."""
         self.outlived("ac-server.sh", "stop")
-        self.run_("back", refuses=r"ac-server.sh stop \(pid 4711\), .* still runs: .*once it has ended")
+        self.run_("back", refuses=r"ac-server.sh stop \(pid 4711\), .* still runs: .*once it has ended\. Wait for it\. "
+                                  r"Ending that program alone doesn't end the script\.$")
         self.assertEqual((self.machine.actions(), self.looks[1:]), (["backup pre-brc"], []))
         with contextlib.redirect_stdout(io.StringIO()):
             self.machine.script("ac-server.sh", "stop")

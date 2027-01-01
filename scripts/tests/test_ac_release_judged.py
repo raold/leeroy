@@ -7,9 +7,12 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -33,6 +36,7 @@ printf '\\033[1;34m==>\\033[0m done: %s\\n' "$out"
 
 
 SET = "pre-brc_20261231_070000"  # the folder that it makes
+MYSQLDUMP = "#!/usr/bin/env bash\nprintf 'INSERT;\\n-- Dump completed on 2026-12-31  7:00:00\\n'\n"
 
 
 class MadeUpMachine:
@@ -77,8 +81,8 @@ class MadeUpMachine:
 
     script, bash = records.part("machine").Machine.script, BASH  # the real one: its log grows as a script speaks
 
-    def _env(self):
-        return {**self.case.env, **self.env}
+    def _env(self, **more):
+        return {**self.case.env, **self.env, **more}
 
     def began(self, pid):
         """When a script that a killed run started began, by its number."""
@@ -476,7 +480,7 @@ class BackTest(ReleaseCase):
         self.run_(refuses="release: .*left the old server's files as they were(.|\n)*was taken back")
         self.untouched(restarted=True)
         self.assertIn("the old modules and binaries are in place already", self.said)
-        self.assertEqual(self.sets(), [SET])
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
 
     def test_a_new_server_that_dies_is_taken_back_with_the_saved_binaries(self):
         self.machine.dead_after = self.machine.clock + 60
@@ -521,8 +525,9 @@ class BackTest(ReleaseCase):
         self.assertEqual(self.machine.actions()[-2:], ["started binary: old binary", "the guild console again"])
         self.assertEqual((self.client / "patch-S.MPQ").read_text(), "the client's S\n")
         self.untouched(restarted=True)
-        self.assertEqual(self.sets(), [SET])
-        self.assertRegex(self.said, f"(?s)the old server answers.*{SET}: ac-backup.sh deletes it in its turn")
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
+        self.assertRegex(self.said, f"(?s)the old server answers.*{SET}-keep keeps its name, so no script deletes it: "
+                                    "ac-release.sh was started")
         self.assertEqual(self.run_("back").strip(), "nothing to take back")
 
     def test_a_way_back_that_fails_ends_there_and_says_what_is_left(self):
@@ -534,21 +539,26 @@ class BackTest(ReleaseCase):
         self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
         self.assertEqual(self.sets(), [f"{SET}-keep"])
 
+    def broken_off(self):
+        """A release that ends before ac-release.sh starts, and whose own way back ends at the old servers."""
+        self.shut = ["owner: the account is logged in"]
+        with mock.patch.object(self.judged.running, "up", side_effect=self.refused_(["the world doesn't answer"])):
+            self.run_(refuses="stop: gate: owner(.|\n)*taking old server back: the world doesn't answer(.|\n)*"
+                              "still in place: dumps, old server$")
+        self.assertEqual(self.sets(), [f"{SET}-keep"])
+        self.shut = []
+
     def test_the_dumps_keep_their_name_until_the_old_servers_run(self):
         """They are what somebody reads if the way back leaves something behind."""
-        self.run_()
-        with mock.patch.object(self.judged.running, "up", side_effect=self.refused_(["the world doesn't answer"])):
-            self.run_("back", refuses="taking old server back: the world doesn't answer(.|\n)*"
-                                      "still in place: dumps, old server$")
-        self.assertEqual(self.sets(), [f"{SET}-keep"])
-        self.run_("back")
+        self.broken_off()
+        self.assertRegex(self.run_("back"), f"(?s)the old server answers.*{SET}: ac-backup.sh deletes it in its turn")
         self.assertEqual(self.sets(), [SET])
 
     def test_dumps_that_can_t_be_renamed_hold_up_nothing(self):
-        self.run_()
+        self.broken_off()
         with mock.patch.object(self.judged, "again", side_effect=PermissionError(13, "in use by another program")):
             self.assertRegex(self.run_("back"), f"{SET}-keep keeps its name .PermissionError")
-        self.untouched(restarted=True)
+        self.untouched(restarted=False)
         self.assertEqual(self.sets(), [f"{SET}-keep"])
 
     def test_a_log_that_doesn_t_name_what_was_saved_takes_nothing_back(self):
@@ -581,6 +591,83 @@ class BackTest(ReleaseCase):
         (self.root / ".git/ac-release.lock").mkdir()
         self.run_("back", refuses="ac-release.sh still runs, or was killed")
         self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
+
+
+class DumpsTest(ReleaseCase):
+    """The real ac-backup.sh with a stand-in for mysqldump: which sets are there once it has deleted others."""
+    def setUp(self):
+        super().setUp()
+        self.write(self.root / "scripts/ac-backup.sh",
+                   (Path(__file__).parents[1] / "ac-backup.sh").read_text(encoding="utf-8"))
+        self.write(dump := self.root.parent / "mysqldump", MYSQLDUMP)
+        dump.chmod(0o755)
+        self.write(self.bin / "configs/worldserver.conf",
+                   'WorldDatabaseInfo = "127.0.0.1;3306;fake;SECRET_SENTINEL;acore_world"\n')
+        self.env.update(AC_MYSQLDUMP=dump.as_posix(), MYSQL_DIR=(self.root.parent / "none").as_posix())
+        self.env.pop("AC_KEEP", None)
+        self.dated = []
+
+    def date(self):
+        """The newest set gets a name of its own day: two that are made in one second would share one."""
+        [new] = {name for name in self.sets() if not name.endswith("-keep")} - set(self.dated)
+        self.dated.append(f"{new.split('_')[0]}_202612{len(self.dated) + 10}_070000")
+        (self.root / "db_backup" / new).rename(self.root / "db_backup" / self.dated[-1])
+
+    def backup(self, days=0):
+        """One that somebody makes, some days ago."""
+        done = subprocess.run([BASH, (self.root / "scripts/ac-backup.sh").as_posix(), "by-hand"], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout.decode("utf-8", "replace"))
+        self.date()
+        os.utime(self.root / "db_backup" / self.dated[-1], (then := time.time() - days * 86400, then))
+
+    def try_(self, *steps):
+        """The release's own dumps, then what else is named."""
+        dumps = [step for step in self.release.steps() if step.name == "dumps"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                self.judged.go([*dumps, *steps], self.release.notes)
+            except self.refused_ as error:
+                self.assertEqual(error.reasons, ["later: it fails", "everything before it was taken back"])
+        return dumps
+
+    def test_dumps_of_a_release_that_was_started_outlast_every_later_backup(self):
+        """Somebody may have played on it, and whether a database is restored from them is decided later."""
+        started = self.judged.Step("started", "", "", lambda: self.release.notes.keep("since", 1), lambda: None)
+        dumps = self.try_(started)
+        kept = Path(self.release.notes.kept("dumps")).name
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.judged.back([*dumps, started], self.release.notes)
+        self.assertEqual(self.sets(), [kept])
+        self.assertIn(f"  {kept} keeps its name, so no script deletes it: ac-release.sh was started", said.getvalue())
+        for _ in range(5):
+            self.backup()
+        self.assertEqual(self.sets(), sorted([kept, *self.dated]))
+
+    def test_repeated_tries_push_out_no_set_that_was_there_before(self):
+        for days in range(9, 4, -1):
+            self.backup(days)
+
+        def fails():
+            raise self.refused_(["it fails"])
+        for number in range(6):
+            self.release = self.judged.Release(self.machine, self.out.with_name(f"try-{number}"), self.release.args,
+                                               self.machine.wait)
+            self.try_(self.judged.Step("later", "", "", fails))
+            self.date()
+        self.assertEqual(self.sets(), sorted(self.dated))
+        self.assertEqual(len(self.dated), 11)
+
+    def test_only_a_higher_number_of_sets_from_outside_stays(self):
+        """One that is no number goes on as it is: ac-backup.sh refuses it."""
+        for outside, hears in ((None, "12"), ("", "12"), ("3", "12"), ("13", "13"), ("100", "100"), ("all", "all")):
+            with self.subTest(outside=outside), mock.patch.dict(os.environ):
+                os.environ.pop("AC_KEEP", None)
+                os.environ.update({} if outside is None else dict(AC_KEEP=outside))
+                heard = []
+                self.machine.script = lambda name, *_, **more: heard.append((name, more.get("AC_KEEP"))) or (1, "")
+                self.assertRaises(self.refused_, self.release.dump)
+                self.assertEqual(heard, [("ac-backup.sh", hears)])
 
 
 class MainTest(ReleaseCase):
