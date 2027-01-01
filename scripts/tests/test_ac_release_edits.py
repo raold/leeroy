@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ac-release-edits.py"
 
@@ -71,6 +72,16 @@ class EditsTest(unittest.TestCase):
         self.root = Path(self.temp.name) / self.id().rsplit(".", 1)[1][:40]
         shutil.copytree(self.template, self.root)
         self.out = self.root / "release/edits"
+
+    def test_a_commit_here_starts_no_maintenance_of_git_s_own(self):
+        """On Linux it runs on after the commit, and its lock file can vanish while setUp copies the folder."""
+        trace = self.root / "release/trace.txt"
+        trace.parent.mkdir()
+        with patch.dict(os.environ, GIT_TRACE=str(trace)):
+            self.git("commit", "-q", "--allow-empty", "-m", "Traced")
+        said = trace.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("commit", said)
+        self.assertNotIn("maintenance", said)
 
     def edit(self):
         """One of each kind of edit, with both sorts of line ends."""

@@ -517,6 +517,15 @@ class PatchTests(unittest.TestCase):
             with self.assertRaisesRegex(release.Refused, "repository_identity_changed"):
                 action(self.journal)
 
+    def test_a_commit_here_starts_no_maintenance_of_git_s_own(self):
+        """On Linux it runs on after the commit, and its lock file can vanish while a test copies the folder."""
+        trace = self.root / "trace.txt"
+        with patch.dict(os.environ, GIT_TRACE=str(trace)):
+            self.git(self.repos["mod-playerbots"], "commit", "-q", "--allow-empty", "-m", "Traced")
+        said = trace.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("commit", said)
+        self.assertNotIn("maintenance", said)
+
     def test_replaced_git_directory_is_not_treated_as_owned_repository(self):
         self.series_for("mod-playerbots", ("one\n",))
         self.prepare()
