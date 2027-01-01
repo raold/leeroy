@@ -1125,17 +1125,24 @@ def test_an_ollama_that_hangs_after_the_load_is_a_timeout_and_no_longer_loading(
     assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=timeout"]
 
 
-def test_a_load_that_outlasts_the_wait_is_named_and_not_called_not_loaded(h, loading, caplog, monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_load_that_takes_too_long_is_named_and_still_waited_for(h, loading, caplog, monkeypatch, fails):
+    """The process cannot end before that request does, so giving up would only leave the model. The
+    first line is for a stop that is ended by force meanwhile, the second says what became of it."""
     monkeypatch.setattr(gpu, "LOAD_UNTIL_S", 0.1)
-    assert leave_after(loading, caplog) < 2
-    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading"]
-    assert h.LIVE not in loading.asked()
+    loading.fails = fails
+    assert leave_after(loading, caplog, land=0.4) >= 0.3
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading",
+                            f"mind_model_kept: model={h.LIVE} reason=not_loaded" if fails
+                            else f"mind_model_unloaded: model={h.LIVE}"]
+    assert loading.listed == [h.EMB]
 
 
-def test_the_wait_for_a_load_counts_from_the_start_of_the_stop(h, loading, caplog):
-    """A shutdown that has spent the time itself leaves none for the load."""
-    assert leave_after(loading, caplog, began=gpu.LOAD_UNTIL_S + 1) < 2
-    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading"]
+def test_a_load_is_named_by_the_time_since_the_stop_began(h, loading, caplog):
+    """A shutdown that has spent the time itself: the force is near, so the line comes at once."""
+    leave_after(loading, caplog, began=gpu.LOAD_UNTIL_S + 1, land=0.2)
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=still_loading",
+                            f"mind_model_unloaded: model={h.LIVE}"]
 
 
 def test_a_load_that_fails_leaves_nothing_to_unload(h, loading, caplog):

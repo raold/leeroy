@@ -1420,8 +1420,8 @@ def test_a_clean_stop_ends_the_same_without_ollama(tmp_path, caplog):
 
 
 @pytest.mark.parametrize("late", [False, True])
-def test_a_clean_stop_waits_for_a_load_only_for_what_the_stop_has_left(tmp_path, caplog, late):
-    """`late`: the shutdown itself took a minute, so a load still under way is only named."""
+def test_a_clean_stop_waits_for_a_load_and_names_it_when_the_stop_takes_long(tmp_path, caplog, late):
+    """`late`: the shutdown itself took a minute, so a load still under way is named at once."""
     def prepare(app):
         admin = ShutAdmin(app)
         admin.gpu_gate, loop = app.gpu.gate, asyncio.get_running_loop()
@@ -1433,9 +1433,16 @@ def test_a_clean_stop_waits_for_a_load_only_for_what_the_stop_has_left(tmp_path,
             admin.loaded.append(app.cfg.models.live)
             load.set_result(None)
 
+        def once_named():
+            if "still_loading" in caplog.text:
+                land()
+            else:
+                loop.call_later(0.01, once_named)
+
         async def drain():
             if late:
                 app.stop_began -= 60
+                once_named()
             else:
                 loop.call_later(0.5, land)
         app.register_shutdown_drain(drain)
@@ -1443,9 +1450,9 @@ def test_a_clean_stop_waits_for_a_load_only_for_what_the_stop_has_left(tmp_path,
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         code, admin = _served(tmp_path, prepare)
     live = admin.app.cfg.models.live
-    assert code == 0 and admin.calls == ([] if late else [("unload", live)])
-    assert _stop_lines(caplog) == ["shutdown_complete", f"mind_model_kept: model={live} reason=still_loading"
-                                   if late else f"mind_model_unloaded: model={live}"]
+    assert code == 0 and admin.calls == [("unload", live)]
+    named = [f"mind_model_kept: model={live} reason=still_loading"] if late else []
+    assert _stop_lines(caplog) == ["shutdown_complete", *named, f"mind_model_unloaded: model={live}"]
 
 
 def test_an_app_that_is_not_the_service_leaves_the_model_alone(tmp_path):

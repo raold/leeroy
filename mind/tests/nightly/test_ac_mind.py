@@ -233,7 +233,8 @@ def test_the_limit_leaves_room_for_every_budget_of_the_shutdown():
     from leeroy_mind.nightly import gpu
     ordinary = (app.EXTRACT_BUDGET_S + app.ACTIVITY_BUDGET_S + bridge.BridgeClient.DRAIN_S + gpu.LEAVE_S)
     assert ordinary + 20 <= GRACEFUL_S  # 20: playstyle/service.py's close, taking members' styles back
-    # A load still under way is waited for until LOAD_UNTIL_S after the stop began, then LEAVE_S more
+    # A load still under way is named LOAD_UNTIL_S after the stop began: before the force, and with the
+    # time to unload one that lands then
     assert gpu.LOAD_UNTIL_S + gpu.LEAVE_S + 5 <= GRACEFUL_S
 
 
