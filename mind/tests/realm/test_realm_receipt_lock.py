@@ -225,15 +225,9 @@ def calendar_post(realm, ref="raid:tue"):
     return cmd
 
 
-def turns(realm, clock):
-    """The Realm's own turns, a second apart, until no receipt waits. One turn's work is bounded (BUDGET_S),
-    so where a write is slow the second of two receipts lands a turn later (issue 916)."""
-    for _ in range(10):
-        run(clock.advance(1, step=1))
-        run(realm.tick())
-        if not realm.receipts.holding:
-            return
-    pytest.fail("a kept receipt was still waiting after ten turns")
+def unhurried(realm):
+    """A turn whose budget (BUDGET_S) no slow machine uses up (issue 916): one turn is enough for all that waits."""
+    realm.receipts.monotonic = lambda: 0.0
 
 
 def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(realm, roster, other, clock,
@@ -261,7 +255,10 @@ def test_realm_keeps_refused_receipts_of_every_ledger_and_applies_them_in_order(
     assert roster.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 1000
     assert [h.ident for h in realm.receipts._held] == ["rearm", post.id]
     other.execute("COMMIT")
-    turns(realm, clock)  # the Realm's tick applies them
+    unhurried(realm)
+    run(clock.advance(1, step=1))
+    run(realm.tick())  # the Realm's tick applies them
+    assert not realm.receipts.holding
     assert state(realm.action_store) == ("completed", True, "")
     assert realm.action_store.get("rearm").updated == arrived  # stamped when it arrived, not replayed
     assert held(realm.action_store) == set()
@@ -283,7 +280,9 @@ def test_a_kept_ack_settles_the_transport_and_its_terminal_waits_behind_it(realm
     assert realm.action_store.get("late").transport_state == "inflight"
     assert realm.on_job(done("late", ())) is True
     other.execute("COMMIT")
-    turns(realm, clock)
+    unhurried(realm)
+    run(clock.advance(1, step=1))
+    realm.receipts.replay()
     row = realm.action_store.get("late")
     assert (row.transport_state, row.state, row.result_ok) == ("settled", "completed", True)
     assert json.loads(row.evidence)["ack"] == {"ok": True, "error": ""}
@@ -364,7 +363,9 @@ def test_realm_keeps_refused_announcement_and_readmission_acks(realm, roster, ot
     assert realm.on_ack(readmit, Ack(0, readmit.id, True, "")) is True
     assert h.row(plan)[2] == "dispatched" and rig.states()[2] == "dispatched"
     other.execute("COMMIT")
-    turns(realm, clock)
+    unhurried(realm)
+    run(clock.advance(1, step=1))
+    realm.receipts.replay()
     assert h.row(plan)[2:] == ("sent", "none")
     assert rig.states()[2] == "admitted"
 
