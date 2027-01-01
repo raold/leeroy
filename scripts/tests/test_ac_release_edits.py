@@ -1,4 +1,5 @@
-"""The owner's uncommitted edits, set aside for a release and brought back byte for byte, in made-up repositories."""
+"""The owner's uncommitted edits, set aside for a release and brought back byte for byte or merged, in made-up
+repositories."""
 from __future__ import annotations
 
 import contextlib
@@ -29,13 +30,10 @@ def load():
     return module
 
 
-class EditsTest(unittest.TestCase):
+class Checkout(unittest.TestCase):
     COMMITTED = {"mind/app.py": b"one\ntwo\n", "mind/lf.py": b"lf\n", "mind/gone.py": b"gone\n",
                  "mind/staged.py": b"s\n", "mind/staged-gone.py": b"sg\n", "mind/both.py": b"b\n",
                  "docs.txt": b"kept\n", ".gitignore": b"release/\n", "modules/mod-leeroy/src/a.cpp": b"a\n"}
-    WANT = {" M mind/app.py", " M mind/lf.py", " D mind/gone.py", "M  mind/staged.py", "D  mind/staged-gone.py",
-            "MM mind/both.py", "A  mind/new-staged.py", "?? mind/new file \u00fc.py", "?? mind/deep/er/new.bin"}
-
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="ac-edits-")
@@ -73,6 +71,33 @@ class EditsTest(unittest.TestCase):
         shutil.copytree(self.template, self.root)
         self.out = self.root / "release/edits"
 
+    def state(self):
+        """What git sees, the index's own rows, and each file's bytes."""
+        rows = self.git("status", "--porcelain", "-z", "--untracked-files=all", "--no-renames").split("\0")[:-1]
+        files = {path.relative_to(self.root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                 for path in self.root.rglob("*") if path.is_file()
+                 and path.relative_to(self.root).parts[0] not in (".git", "release")}
+        return set(rows), self.git("ls-files", "-s"), files
+
+    def run_it(self, command, *more, rc=0):
+        self.assertIsNotNone(self.script, "there is no such script")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = self.script.main([command, "--root", str(self.root), "--out", str(self.out), *map(str, more)])
+        self.assertEqual(code, rc, out.getvalue())
+        return out.getvalue()
+
+    def refused(self, words, command, *more):
+        self.assertRegex(self.run_it(command, *more, rc=1), f"REFUSED: .*{words}")
+
+    def release(self, name="modules/mod-leeroy/src/a.cpp", data=b"released\n"):
+        self.put(self.root / name, data)
+        self.git("commit", "-qm", "Released", "--", name)
+
+
+class EditsTest(Checkout):
+    WANT = {" M mind/app.py", " M mind/lf.py", " D mind/gone.py", "M  mind/staged.py", "D  mind/staged-gone.py",
+            "MM mind/both.py", "A  mind/new-staged.py", "?? mind/new file \u00fc.py", "?? mind/deep/er/new.bin"}
+
     def test_a_commit_here_starts_no_maintenance_of_git_s_own(self):
         """On Linux it runs on after the commit, and its lock file can vanish while setUp copies the folder."""
         trace = self.root / "release/trace.txt"
@@ -96,28 +121,6 @@ class EditsTest(unittest.TestCase):
         self.put(self.root / "mind/new file \u00fc.py", b"new\r\n")
         self.put(self.root / "mind/deep/er/new.bin", bytes(range(256)))
         return self.state()
-
-    def state(self):
-        """What git sees, the index's own rows, and each file's bytes."""
-        rows = self.git("status", "--porcelain", "-z", "--untracked-files=all", "--no-renames").split("\0")[:-1]
-        files = {path.relative_to(self.root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                 for path in self.root.rglob("*") if path.is_file()
-                 and path.relative_to(self.root).parts[0] not in (".git", "release")}
-        return set(rows), self.git("ls-files", "-s"), files
-
-    def run_it(self, command, rc=0):
-        self.assertIsNotNone(self.script, "there is no such script")
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = self.script.main([command, "--root", str(self.root), "--out", str(self.out)])
-        self.assertEqual(code, rc, out.getvalue())
-        return out.getvalue()
-
-    def refused(self, words, command):
-        self.assertRegex(self.run_it(command, rc=1), f"REFUSED: .*{words}")
-
-    def release(self, name="modules/mod-leeroy/src/a.cpp", data=b"released\n"):
-        self.put(self.root / name, data)
-        self.git("commit", "-qm", "Released", "--", name)
 
     def test_every_kind_of_edit_goes_and_comes_back_byte_for_byte(self):
         clean = self.state()
@@ -365,6 +368,354 @@ class EditsTest(unittest.TestCase):
         self.assertEqual(self.state(), clean)
         (self.out / "edits.json").write_text("{}", encoding="utf-8")
         self.refused("can be read", "back")
+
+
+class MergeTest(Checkout):
+    """What the owner edited and the release changed too: merged before the release, or refused before it."""
+    TALK, FAR, BOOTH = (f"mind/leeroy_mind/{name}.py" for name in ("talk", "far", "booth"))
+    LINES = b"".join(b"line %d\n" % number for number in range(12))
+    # Stands for pytest: `python -m pytest` in mind/ finds it there first.
+    PYTEST = b"""import json, os, pathlib, sys
+talk = pathlib.Path("leeroy_mind/talk.py")
+here = [path for path in pathlib.Path(".").rglob("*") if path.is_file()]
+files = {path.as_posix(): path.read_bytes().decode("latin-1") for path in here}
+pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files]))
+print("2 passed in 0.1s")
+sys.exit(b"broken" in talk.read_bytes())
+"""
+    COMMITTED = {TALK: LINES, FAR: LINES, BOOTH: LINES, "mind/leeroy_mind/__init__.py": b"", "mind/pytest.py": PYTEST,
+                 "mind/tests/test_talk.py": b"from leeroy_mind import talk\n",
+                 "mind/tests/test_many.py": b"from leeroy_mind import (\n    booth,\n    talk,\n)\n",
+                 "mind/tests/test_far.py": b"from leeroy_mind import far, talker\n",
+                 "README.md": LINES, ".gitignore": b"release/\n"}
+    MINE, THEIRS = LINES.replace(b"line 1\n", b"mine\n"), LINES.replace(b"line 9\n", b"theirs\n")
+    BOTH = MINE.replace(b"line 9\n", b"theirs\n")
+
+    def setUp(self):
+        super().setUp()
+        self.plan, self.clone = self.root / "release/merge", self.root.with_name(f"{self.root.name}-clone")
+        self.seen = self.root / "release/seen.json"
+        self.seen.parent.mkdir()
+        for it in (patch.dict(os.environ, SEEN=str(self.seen)),
+                   patch.object(self.script, "_python", lambda root, top: Path(sys.executable), create=True)):
+            it.start()
+            self.addCleanup(it.stop)
+
+    def write(self, root, files):
+        for name, data in files.items():
+            (root / name).unlink() if data is None else self.put(root / name, data)
+
+    @staticmethod
+    def remove(folder):
+        if folder.exists():
+            shutil.rmtree(folder, onexc=lambda does, path, _: (os.chmod(path, 0o700), does(path)))
+
+    def rehearse(self, files):
+        """The release in a clone, as its rehearsal leaves it."""
+        self.remove(self.clone)
+        self.git_at(self.root, "clone", "-q", "--shared", "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                    "-c", "core.autocrlf=false", "-c", "maintenance.auto=false", str(self.root), str(self.clone))
+        self.write(self.clone, files)
+        self.git_at(self.clone, "add", "-A")
+        self.git_at(self.clone, "commit", "-qm", "Rehearsed")
+
+    def real(self, files):
+        """The same on live: a commit of another name, with the same content."""
+        self.write(self.root, files)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Released")
+
+    def check(self, rc=0):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = self.script.main(["check", "--root", str(self.root), "--onto", str(self.clone),
+                                     "--out", str(self.plan)])
+        self.assertEqual(code, rc, out.getvalue())
+        return out.getvalue()
+
+    def merged(self, edits, released):
+        """Up to the end of a release with these edits on live. What live looked like before it, and after it."""
+        self.write(self.root, edits)
+        self.rehearse(released)
+        before = self.state()
+        self.check()
+        self.run_it("aside", "--merge", self.plan)
+        self.assertEqual(self.state()[0], set())
+        self.real(released)
+        self.run_it("back")
+        return before, self.state()
+
+    def bytes_of(self, *names):
+        return {name: (self.root / name).read_bytes() for name in names}
+
+    def test_a_file_that_both_sides_changed_comes_home_merged(self):
+        edits = {self.TALK: self.MINE, self.FAR: b"all mine\r\n", "mind/new.py": b"new\n"}
+        before, after = self.merged(edits, {self.TALK: self.THEIRS, self.BOOTH: b"released\n"})
+        self.assertEqual(self.bytes_of(*edits), {**edits, self.TALK: self.BOTH})
+        self.assertEqual((self.root / self.BOOTH).read_bytes(), b"released\n")
+        self.assertEqual(after[0], before[0])
+        self.assertEqual(self.script.state(self.out), "home")
+        self.assertEqual(self.script.changed(self.root, self.out), [])
+        self.assertIn("already back", self.run_it("back"))
+
+    def test_the_check_changes_nothing_and_says_what_would_be_merged(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        before, commit = self.state(), self.git_at(self.clone, "rev-parse", "HEAD")
+        said = self.check()
+        self.assertRegex(said, rf"{self.TALK}: .*owner \+1 -1.*release \+1 -1")
+        self.assertRegex(said, r"(?s)WILL: .+WAY BACK: .+2 passed")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.git("stash", "list"), "")
+        self.assertEqual(self.git_at(self.clone, "status", "--porcelain"), "")
+        self.assertEqual(self.git_at(self.clone, "rev-parse", "HEAD"), commit)
+
+    def test_the_tests_that_name_a_merged_file_see_the_whole_merged_tree(self):
+        self.write(self.root, {self.TALK: self.MINE, self.FAR: b"mine too\n", "mind/new.py": b"new\n",
+                               self.BOOTH: None})
+        self.rehearse({self.TALK: self.THEIRS, "mind/leeroy_mind/brought.py": b"brought\n"})
+        self.check()
+        asked, files = json.loads(self.seen.read_text(encoding="utf-8"))
+        named = ["tests/test_many.py", "tests/test_talk.py"]
+        self.assertEqual(sorted(arg for arg in asked if arg.endswith(".py")), named)
+        self.assertEqual(files["leeroy_mind/talk.py"].encode("latin-1"), self.BOTH)
+        self.assertEqual((files["leeroy_mind/far.py"], files["new.py"], files["leeroy_mind/brought.py"]),
+                         ("mine too\n", "new\n", "brought\n"))
+        self.assertNotIn("leeroy_mind/booth.py", files)
+        kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))["tests"]
+        self.assertEqual(kept["mind"], {"files": named, "said": "2 passed in 0.1s"})
+
+    def test_a_merged_test_is_run_itself(self):
+        name = "mind/tests/test_far.py"
+        self.write(self.root, {name: self.COMMITTED[name] + b"mine\n"})
+        self.rehearse({name: b"theirs\n" + self.COMMITTED[name]})
+        self.check()
+        asked, _ = json.loads(self.seen.read_text(encoding="utf-8"))
+        self.assertIn("tests/test_far.py", asked)
+
+    def test_a_merged_file_that_no_test_names_is_named(self):
+        self.write(self.root, {"README.md": self.MINE})
+        self.rehearse({"README.md": self.THEIRS})
+        self.assertIn("no test names README.md", self.check())
+        self.assertFalse(self.seen.exists())
+        self.assertIn("no test names README.md", self.run_it("aside", "--merge", self.plan))
+
+    def refused_check(self, words):
+        before = self.state()
+        self.assertRegex(self.check(rc=1), f"REFUSED: .*{words}")
+        self.assertFalse((self.plan / "merge.json").exists())
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.git("stash", "list"), "")
+
+    def test_what_has_no_sure_answer_refuses_before_the_release(self):
+        other = self.LINES.replace(b"line 1\n", b"theirs\n")
+        added = self.LINES.replace(b"line 1\n", b"line 1\nthe same\n")
+        for words, mine, theirs in (
+                ("conflict", self.MINE, other), ("count of lines", added.replace(b"line 5\n", b"5\n"), added),
+                ("the release deletes it", self.MINE, None), ("the owner deleted it", None, self.THEIRS),
+                ("no text", b"\0" + self.LINES, self.THEIRS),
+                ("line ends", self.MINE.replace(b"\n", b"\r\n", 3), self.THEIRS)):
+            with self.subTest(words):
+                self.write(self.root, {self.TALK: mine})
+                self.rehearse({self.TALK: theirs})
+                self.refused_check(f"{self.TALK}: .*{words}")
+                self.git("checkout", "-q", "--", self.TALK)
+        self.write(self.root, {"mind/new.py": b"mine\n"})
+        self.rehearse({"mind/new.py": b"theirs\n"})
+        self.refused_check("mind/new.py: .*both added it")
+        self.write(self.root, {self.TALK: self.MINE, "mind/new.py": None})
+        self.git("add", self.TALK)
+        self.rehearse({self.TALK: self.THEIRS})
+        self.refused_check(f"{self.TALK}: .*index")
+
+    def test_tests_that_fail_on_the_merged_tree_refuse(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
+        self.refused_check("tests of mind fail on the merged tree: 2 passed")
+
+    def test_tests_that_would_read_another_checkout_refuse(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        with patch.dict(os.environ, PYTHONSAFEPATH="1"):  # the folder they run in no longer comes first
+            self.refused_check("leeroy_mind .*not from the merged tree")
+        self.assertFalse(self.seen.exists())
+
+    def test_a_clone_that_isn_t_on_top_of_live_refuses(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.release(self.FAR)
+        self.refused_check("isn't on top of live")
+
+    def aside_refused(self, words, *more):
+        before = self.state()
+        self.refused(words, "aside", *more)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.git("stash", "list"), "")
+
+    def test_a_plan_whose_tests_never_ran_refuses_before_anything_is_cleared(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
+        del kept["tests"]["mind"]
+        (self.plan / "merge.json").write_text(json.dumps(kept), encoding="utf-8")
+        self.aside_refused("no test ran on the merged tree", "--merge", self.plan)
+        del kept["tests"]
+        (self.plan / "merge.json").write_text(json.dumps(kept), encoding="utf-8")
+        self.aside_refused("no plan that can be read", "--merge", self.plan)
+
+    def test_what_changed_since_the_check_refuses_before_anything_is_cleared(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS, self.FAR: self.THEIRS})
+        self.check()
+        for name, old in ((self.TALK, self.MINE), (self.FAR, self.LINES)):
+            with self.subTest(name):
+                self.put(self.root / name, b"newer\n")
+                self.aside_refused(f"{name} was edited since the check", "--merge", self.plan)
+                self.put(self.root / name, old)
+        copy = next(self.plan.glob("0*"))
+        data = copy.read_bytes()
+        copy.write_bytes(b"other\n")
+        self.aside_refused(f"{self.TALK} isn't what was merged", "--merge", self.plan)
+        copy.write_bytes(data)
+        self.git("commit", "-q", "--allow-empty", "-m", "Live moved")
+        self.aside_refused("live has moved", "--merge", self.plan)
+
+    def test_an_edit_the_release_doesn_t_touch_may_go_on_after_the_check(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        self.put(self.root / self.FAR, b"newer\n")
+        self.run_it("aside", "--merge", self.plan)
+        self.real({self.TALK: self.THEIRS})
+        self.run_it("back")
+        self.assertEqual(self.bytes_of(self.TALK, self.FAR), {self.TALK: self.BOTH, self.FAR: b"newer\n"})
+
+    def test_another_release_than_the_checked_one_gets_nothing(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        self.run_it("aside", "--merge", self.plan)
+        self.real({self.TALK: self.THEIRS, self.FAR: b"one more\n"})
+        clean = self.state()
+        self.refused(f"the release changed {self.TALK}", "back")
+        self.assertEqual(self.state(), clean)
+        self.assertEqual(self.script.state(self.out), "away")
+
+    def test_a_release_that_never_came_gives_the_first_bytes(self):
+        self.write(self.root, {self.TALK: self.MINE, self.FAR: b"mine\n"})
+        self.rehearse({self.TALK: self.THEIRS})
+        before = self.state()
+        self.check()
+        self.run_it("aside", "--merge", self.plan)
+        self.run_it("back")
+        self.assertEqual(self.state(), before)
+
+    def test_line_ends_come_home_as_the_owner_had_them(self):
+        self.merged({self.TALK: self.MINE.replace(b"\n", b"\r\n")}, {self.TALK: self.THEIRS})
+        self.assertEqual((self.root / self.TALK).read_bytes(), self.BOTH.replace(b"\n", b"\r\n"))
+
+    def test_an_edit_that_the_release_brings_itself_is_none_any_more(self):
+        edits = {self.TALK: self.MINE, "mind/new.py": b"new\n", self.BOOTH: None}
+        _, after = self.merged(edits, edits)
+        self.assertEqual(after[0], set())
+        self.assertEqual(self.bytes_of(self.TALK, "mind/new.py"), {self.TALK: self.MINE, "mind/new.py": b"new\n"})
+        self.assertFalse((self.root / self.BOOTH).exists())
+
+    # the way back
+
+    EDITS = {TALK: MINE.replace(b"\n", b"\r\n"), FAR: MINE, BOOTH: b"mine alone\r\nmixed\n", "mind/new.py": b"new\n",
+             "mind/alone.bin": bytes(range(256)), "README.md": MINE}
+    RELEASED = {TALK: THEIRS, FAR: THEIRS, "README.md": MINE, "mind/new.py": b"new\n", "mind/brought.py": b"brought\n"}
+
+    def dying(self, after):
+        """A kill instead of the write that follows `after` whole ones."""
+        replace, left = os.replace, [after]
+
+        def dies(*args):
+            if not left[0]:
+                raise KeyboardInterrupt
+            left[0] -= 1
+            return replace(*args)
+        return patch.object(self.script.os, "replace", dies)
+
+    def undone(self, kill=None):
+        """A whole release with merged edits, and its way back. The state before, and the one at the end."""
+        before, _ = self.merged(self.EDITS, self.RELEASED)
+        first, old = self.out, self.git("rev-parse", "HEAD~1").strip()
+        self.out = self.root / "release/undo"
+        self.run_it("aside", "--undo", first)
+        self.assertEqual(self.state()[0], set())
+        self.git("checkout", "-q", old)
+        if kill is not None:
+            with self.dying(kill), self.assertRaises(KeyboardInterrupt):
+                self.run_it("back")
+            self.assertEqual(self.script.state(self.out), "away")
+        self.run_it("back")
+        return before, self.state()
+
+    def test_a_rollback_gives_back_the_owner_s_first_bytes(self):
+        before, after = self.undone()
+        self.assertEqual(after, before)
+        self.assertEqual(self.bytes_of(*self.EDITS), self.EDITS)
+        self.assertEqual(self.script.state(self.out), "home")
+
+    def test_a_kill_anywhere_in_bringing_back_loses_nothing(self):
+        """Each of the six files, and the record after them."""
+        for kill in range(7):
+            with self.subTest(kill=kill):
+                before, after = self.undone(kill)
+                self.assertEqual(after, before)
+                self.assertEqual(self.bytes_of(*self.EDITS), self.EDITS)
+            self.remove(self.root)
+            self.setUp()
+            self.out = self.root / "release/edits"
+
+    def test_a_kill_in_the_middle_of_bringing_merged_edits_home_is_picked_up(self):
+        edits = {self.TALK: self.MINE, self.FAR: self.MINE}
+        released = dict.fromkeys(edits, self.THEIRS)
+        for kill in range(3):
+            with self.subTest(kill=kill):
+                self.write(self.root, edits)
+                self.rehearse(released)
+                self.check()
+                self.run_it("aside", "--merge", self.plan)
+                self.real(released)
+                with self.dying(kill), self.assertRaises(KeyboardInterrupt):
+                    self.run_it("back")
+                self.run_it("back")
+                self.assertEqual(self.bytes_of(*edits), dict.fromkeys(edits, self.BOTH))
+            self.remove(self.root)
+            self.setUp()
+
+    def test_a_rollback_refuses_what_the_first_copies_lack(self):
+        self.merged(self.EDITS, {**self.RELEASED, "mind/leeroy_mind/__init__.py": b"released\n"})
+        first, self.out = self.out, self.root / "release/undo"
+        for name, words in ((self.TALK, "was edited since it was merged"),
+                            ("README.md", "was edited since it was merged"),
+                            ("mind/leeroy_mind/__init__.py", "was edited since the release, which changed it too")):
+            with self.subTest(name):
+                old = (self.root / name).read_bytes()
+                self.put(self.root / name, old + b"newer\n")
+                before, stashes = self.state(), self.git("stash", "list")
+                self.refused(f"{name} {words}", "aside", "--undo", first)
+                self.assertEqual((self.state(), self.git("stash", "list")), (before, stashes))
+                self.put(self.root / name, old)
+
+    def test_a_rollback_keeps_what_was_edited_since_elsewhere(self):
+        self.merged(self.EDITS, self.RELEASED)
+        first, self.out = self.out, self.root / "release/undo"
+        self.put(self.root / self.BOOTH, b"newer\n")
+        self.run_it("aside", "--undo", first)
+        self.git("checkout", "-q", "HEAD~1")
+        self.run_it("back")
+        self.assertEqual(self.bytes_of(*self.EDITS), {**self.EDITS, self.BOOTH: b"newer\n"})
+
+    def test_a_rollback_of_edits_that_were_never_merged_needs_none_of_this(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.run_it("aside")
+        self.run_it("back")
+        first, self.out = self.out, self.root / "release/undo"
+        self.refused("nothing was merged", "aside", "--undo", first)
 
 
 if __name__ == "__main__":
