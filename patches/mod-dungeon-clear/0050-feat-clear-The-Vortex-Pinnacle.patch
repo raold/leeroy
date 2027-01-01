@@ -1,0 +1,2001 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 08:52:33 -0500
+Subject: [PATCH] feat: clear The Vortex Pinnacle
+
+Map 657, the fourth Cataclysm dungeon on this core: three islands with a
+boss at the end of each and no walkable way between them.
+
+- Slipstreams (hook 81): a bot never sends an area trigger, so the leader's
+  hook walks each bot into the box and sends its trigger through its own
+  session, the leader last. A human is waited for and never moved. A bot
+  that does not get across is carried, and a line names it. Due by where
+  the party stands, so a wipe or a fresh `dc on` takes the shortcut beside
+  the entrance.
+- Howling Gales (hook 82): past each one while it is quiet, with a stop
+  between the two; the ranged bots' hits are mod-playerbots' rule.
+- Followers stand down from their own follow while either hook drives.
+- Test row, gear tier, never-target rows (the gales, the stalkers and the
+  two groups of Skyfall Stars), fight-in-place zones for the three bosses.
+
+The floor under the boxes and the three stands at the gales are guessed
+until the map is converted; each is marked GUESS in the route's header.
+---
+ mod-dungeon-clear.cmake                       |   2 +
+ .../DungeonClear/Action/DcFollowerActions.cpp |  16 +
+ .../Data/DcNeverTargetRegistry.cpp            |  21 +
+ .../Data/DungeonEventRegistry.cpp             |   1 +
+ .../Data/Events/DungeonEventTables.h          |  12 +
+ .../Data/Events/VortexPinnacleEvents.cpp      |  60 ++
+ .../Data/FightInPlaceRegistry.cpp             |  12 +
+ src/Ai/Dungeon/DungeonClear/DcRunState.h      |  23 +
+ .../Overrides/ObjectiveHookRegistry.cpp       |   1 +
+ .../Overrides/ObjectiveHookRegistry.h         |   5 +
+ .../Overrides/VortexPinnacleDriver.cpp        | 370 +++++++++++
+ .../DungeonClear/Util/DcVortexPinnacleRoute.h | 424 ++++++++++++
+ .../Util/DungeonEventExecutor.cpp             |   5 +
+ .../DungeonClear/Util/DungeonEventExecutor.h  |   6 +
+ src/TestRun/DcTestDungeonRegistry.cpp         |   1 +
+ src/TestRun/DcTestGearTiers.cpp               |   2 +-
+ src/TestRun/DcTestGearTiers.h                 |   2 +-
+ t/TestEventRegistry.cpp                       |  32 +
+ t/TestVortexPinnacle.cpp                      | 119 ++++
+ t/TestVortexPinnacleEvents.cpp                | 609 ++++++++++++++++++
+ 20 files changed, 1721 insertions(+), 2 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Data/Events/VortexPinnacleEvents.cpp
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Overrides/VortexPinnacleDriver.cpp
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h
+ create mode 100644 t/TestVortexPinnacle.cpp
+ create mode 100644 t/TestVortexPinnacleEvents.cpp
+
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index eb3faae..0772d93 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -178,6 +178,8 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestThroneOfTheTidesEvents.cpp"
+             "${MOD_PATH}/t/TestStonecore.cpp"
+             "${MOD_PATH}/t/TestStonecoreEvents.cpp"
++            "${MOD_PATH}/t/TestVortexPinnacle.cpp"
++            "${MOD_PATH}/t/TestVortexPinnacleEvents.cpp"
+             "${MOD_PATH}/t/TestTempleOfTheJadeSerpent.cpp"
+             "${MOD_PATH}/t/TestTempleOfTheJadeSerpentEvents.cpp"
+             "${MOD_PATH}/t/TestTestRunRecord.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
+index 7fc1844..674ce64 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp
+@@ -284,6 +284,22 @@ bool DungeonClearFollowTankAction::Execute(Event /*event*/)
+         return true;
+     }
+ 
++    // THE VORTEX PINNACLE'S CROSSINGS: the leader's hook walks every bot into the
++    // slipstream's box, or from stand to stand past the gales, and both are spots
++    // the scout lag below would hold this one 15yd short of. Claim the tick and
++    // stand still: on the far side of a slipstream there is no way back to a tank
++    // that has not crossed yet, and a follow would walk to the island's edge
++    // looking for one. A MoveFollow from before is cleared once, as for the rezzer.
++    if (VpLeaderDrivesFollower(bot, tank))
++    {
++        MotionMaster* mm = bot->GetMotionMaster();
++        if (mm && mm->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
++            DcMovement::StopBot(bot, DcMovement::Stop::Hold);
++        followedTank = tank->GetGUID();
++        DcFollowerLifecycle::MarkFollowing(bot->GetGUID());
++        return true;
++    }
++
+     // Loot yield (with commit-timeout). Followers run ONLY this action while DC
+     // is active (their own DC is never enabled — `dc on` is tank-only — so the
+     // advance/engage triggers are all inactive for them; follow-tank, relevance
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+index 430e67d..67e6c2e 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.cpp
+@@ -449,6 +449,27 @@ namespace
+         { 725, 43537, 1144.0f, 1162.0f, 870.0f, 900.0f },  // The Stonecore — Stonecore Earthshaper, last group
+         { 725, 43391, 1144.0f, 1162.0f, 870.0f, 900.0f },  // The Stonecore — Millhouse Manastorm, at his last spot
+ 
++        // --- The Vortex Pinnacle (657): the encounters' stalkers, the gales and the stars
++        //
++        // Class 1: the gales never take damage and never fight; a hit on one is
++        // mod-playerbots' own rule (its ranged bots quiet them), never a target.
++        // The stalkers and triggers are of no use as targets either: insurance.
++        { 657, 45572 },  // The Vortex Pinnacle — Howling Gale
++        { 657, 45981 },  // The Vortex Pinnacle — Skyfall
++        { 657, 46007 },  // The Vortex Pinnacle — Ertan's Vortex
++        { 657, 46387 },  // The Vortex Pinnacle — Storm Target (Asaad's)
++        { 657, 46492 },  // The Vortex Pinnacle — Unstable Grounding Field (Asaad's)
++        { 657, 47000 },  // The Vortex Pinnacle — Grounding Field (Asaad's)
++        { 657, 47085 },  // The Vortex Pinnacle — Grounding Field, the prism's
++        { 657, 42844 },  // The Vortex Pinnacle — Invisible Stalker
++        { 657, 47305 },  // The Vortex Pinnacle — Air Current (Altairus's)
++        { 657, 21252 },  // The Vortex Pinnacle — World Trigger
++        // Class 2: two groups of eight Skyfall Stars stand on the third island and
++        // start nothing by themselves, but one hit wakes all eight of a group. The
++        // party walks past them. The star Asaad calls is another entry, 52019, and
++        // has to die: no row.
++        { 657, 45932 },  // The Vortex Pinnacle — Skyfall Star, the groups of eight
++
+         // --- Temple of the Jade Serpent (960): its friends, and the encounters' stalkers
+         //
+         // Class 1, the friends: Lorewalker Stonestep, whose encounter is the
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+index 4f8f143..6192c36 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+@@ -622,6 +622,7 @@ namespace
+             RegisterBlackrockCavernsEvents(t);
+             RegisterThroneOfTheTidesEvents(t);
+             RegisterStonecoreEvents(t);
++            RegisterVortexPinnacleEvents(t);
+             RegisterTempleOfTheJadeSerpentEvents(t);
+             return t;
+         }();
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+index ca43c29..ac131f1 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+@@ -2387,6 +2387,18 @@ namespace DcStonecore
+ 
+ void RegisterStonecoreEvents(std::vector<DungeonEvent>& out);
+ 
++// --- The Vortex Pinnacle (map 657) --------------------------------------------
++// Two conditional events, the slipstreams between its islands and the two Howling
++// Gales. Their numbers and decisions are in Util/DcVortexPinnacleRoute.h; the
++// predicates and the hooks that carry them out are in VortexPinnacleDriver.cpp.
++bool VpSlipstreamDue(Player* bot, AiObjectContext* context);
++bool VpGalesDue(Player* bot, AiObjectContext* context);
++// True while the tank's hook walks this follower itself: its own follow-tank
++// stands down.
++bool VpLeaderDrivesFollower(Player* bot, Player* tank);
++
++void RegisterVortexPinnacleEvents(std::vector<DungeonEvent>& out);
++
+ // --- Temple of the Jade Serpent (map 960) --------------------------------------
+ // The numbers TempleOfTheJadeSerpentEvents.cpp's events and roster patch share
+ // with t/TestTempleOfTheJadeSerpent*. Positions are from the dungeon's staged
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/VortexPinnacleEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/VortexPinnacleEvents.cpp
+new file mode 100644
+index 0000000..56517d5
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/VortexPinnacleEvents.cpp
+@@ -0,0 +1,60 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h"
++
++#include <vector>
++
++// --- The Vortex Pinnacle (map 657) -------------------------------------------
++// A Cataclysm dungeon ported onto this 3.3.5 core, run by mod-leeroy's scripts.
++// The clear: Ertan; the slipstream to the second island; its trash, the two
++// Howling Gales, Altairus; the slipstream to the third; Asaad.
++//
++// The three bosses have spawn rows and encounter bits in that order, so the
++// derived roster is the route and there is no patch. What it lacks is the way
++// from island to island, and that is no objective: an objective is done on
++// arrival at a fixed spot, and the spot a party is on after a slipstream is on
++// another island than the one the party left. The two events below are due by
++// where the party stands and which bosses are dead, whenever that is true: on
++// the way through, after a wipe has put everybody back at the entrance, and
++// after `dc on` in the middle.
++
++namespace
++{
++    using namespace DcVortexPinnacle;
++
++    // Bounds on waits, never targets. A crossing has its own, shorter ones for each
++    // bot (PassLimitMs); past these the run stalls and says so.
++    constexpr uint32 SLIPSTREAM_TIMEOUT_MS = 180000;
++    constexpr uint32 GALES_TIMEOUT_MS = 120000;
++}
++
++void RegisterVortexPinnacleEvents(std::vector<DungeonEvent>& out)
++{
++    // OwnsThePull, both: a pull's camp is stamped behind the tank, and behind it is
++    // a box to step into, or a wind. PanelAfterBoss and never PanelBeforeBoss: a
++    // repeatable event is never latched, so the pull would be held for good
++    // (HallsOfLightningEvents.cpp).
++    out.push_back(EventBuilder(MAP_ID, EVENT_SLIPSTREAM, "Take the slipstream")
++                      .Conditional(&VpSlipstreamDue)
++                      .Repeatable()
++                      .OwnsThePull()
++                      .StepsOwnMovement()
++                      .PanelAfterBoss(NPC_ERTAN)
++                      .Custom(HOOK_VP_SLIPSTREAM)
++                          .Timeout(SLIPSTREAM_TIMEOUT_MS)
++                      .Build());
++
++    out.push_back(EventBuilder(MAP_ID, EVENT_GALES, "Pass the Howling Gales")
++                      .Conditional(&VpGalesDue)
++                      .Repeatable()
++                      .OwnsThePull()
++                      .StepsOwnMovement()
++                      .PanelAfterBoss(NPC_ERTAN)
++                      .Custom(HOOK_VP_GALES)
++                          .Timeout(GALES_TIMEOUT_MS)
++                      .Build());
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
+index 562c6ca..43d055a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.cpp
+@@ -179,6 +179,18 @@ namespace
+         // camp on her floor, and a no-pull zone there would stand down the pull
+         // pipeline that pulls her (BossPullbackRegistry).
+         { 725, 1490.0f, 1526.0f, 1055.0f, 1091.0f },
++        // The Vortex Pinnacle (657), from its creature rows and the bounds its
++        // instance script gives the bosses: a boss taken past them resets. Ertan's
++        // ring, 60yd round (-719.4, 4.3); the nearest trash (x -653, y -48) stays
++        // outside and is pulled as ever.
++        { 657, -780.0f, -660.0f, -55.0f, 65.0f },
++        // Altairus's platform, 50yd round (-1215.8, 64.4), less its edge toward the
++        // pack before him: that pack (x -1185 and beyond, and one at y 19) is
++        // pulled away from him.
++        { 657, -1268.0f, -1188.5f, 30.0f, 115.0f },
++        // Asaad's platform, 45yd round (-622.7, 503.5); the group of stars before it
++        // (x -690 and beyond) stays outside.
++        { 657, -670.0f, -576.0f, 457.0f, 550.0f },
+         // Temple of the Jade Serpent (960), from its creature and gameobject
+         // rows and mod-leeroy's scripts. Mari's fountain room: she never moves,
+         // and her Corrupt Living Waters come from its four fountains; the box
+diff --git a/src/Ai/Dungeon/DungeonClear/DcRunState.h b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+index c9ee6e9..2f13ff2 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcRunState.h
++++ b/src/Ai/Dungeon/DungeonClear/DcRunState.h
+@@ -6,6 +6,7 @@
+ #ifndef _PLAYERBOT_DCRUNSTATE_H
+ #define _PLAYERBOT_DCRUNSTATE_H
+ 
++#include <array>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -27,6 +28,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunProgress.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcThrottle.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h"
+ 
+ // The authoritative, leader-owned state of one dungeon-clear RUN — the run's
+ // identity/mode, its current manual-override objective, and the two cross-bot
+@@ -614,6 +616,27 @@ struct DcRunState
+     // DcKaraLibraryPit.h), published as the `karaPitRescues` test extra.
+     uint32 karaPitRescues = 0;
+ 
++    // The Vortex Pinnacle's crossings (VortexPinnacleDriver.cpp). On each bot's own
++    // state: the slipstream it is on its way through, and how long it has been
++    // behind the gales with its leader past them. On the leader's: when it last
++    // drove the party, its last look, how long a human has been waited for, each
++    // gale's last waking, and the last order its log line said.
++    struct VpCrossing
++    {
++        uint32 trigger = 0;  // 0: none
++        uint32 heldMs = 0;
++        uint32 limitMs = 0;
++        uint32 sends = 0;
++        uint32 sentMs = 0;
++    };
++    VpCrossing vpCrossing;
++    uint32 vpBehindGalesMs = 0;
++    uint32 vpDrivingMs = 0;
++    uint32 vpTickMs = 0;
++    uint32 vpHumanWaitMs = 0;
++    std::array<DcVortexPinnacle::GaleWatch, 2> vpGales;
++    uint32 vpGaleSaid = 0;
++
+     void ClearPoolExit()
+     {
+         poolExitLeg.clear();
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
+index 6b2cc7d..c465e0a 100644
+--- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.cpp
+@@ -869,6 +869,7 @@ namespace
+             RegisterBlackfathomDeepsHooks(t);
+             RegisterThroneOfTheTidesHooks(t);
+             RegisterStonecoreHooks(t);
++            RegisterVortexPinnacleHooks(t);
+             g_buildDuplicates = nullptr;
+             return t;
+         }();
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
+index 0862daa..695d82d 100644
+--- a/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h
+@@ -246,4 +246,9 @@ void RegisterThroneOfTheTidesHooks(ObjectiveHookRegistry::HookTable& out);
+ // be fought. See StonecoreDriver.cpp.
+ void RegisterStonecoreHooks(ObjectiveHookRegistry::HookTable& out);
+ 
++// The Vortex Pinnacle (map 657) — the slipstreams between its islands, whose area
++// triggers a bot cannot send (hook 81), and the way past the two Howling Gales
++// (hook 82). See VortexPinnacleDriver.cpp.
++void RegisterVortexPinnacleHooks(ObjectiveHookRegistry::HookTable& out);
++
+ #endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Overrides/VortexPinnacleDriver.cpp b/src/Ai/Dungeon/DungeonClear/Overrides/VortexPinnacleDriver.cpp
+new file mode 100644
+index 0000000..98484ab
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Overrides/VortexPinnacleDriver.cpp
+@@ -0,0 +1,370 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "ObjectiveHookRegistry.h"
++
++#include <algorithm>
++#include <array>
++#include <vector>
++
++#include "Group.h"
++#include "InstanceScript.h"
++#include "Log.h"
++#include "MotionMaster.h"
++#include "Player.h"
++#include "PlayerbotAI.h"
++#include "Playerbots.h"
++#include "Timer.h"
++#include "WorldPacket.h"
++#include "WorldSession.h"
++#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcSuppressionTransit.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
++
++// --- The Vortex Pinnacle (map 657) — two crossings a bot cannot make alone ---
++//
++//   81  DriveSlipstream  — every bot into a slipstream's box, its area trigger
++//                          sent through its own session, the leader last
++//   82  DriveGales       — past the two Howling Gales, each while it is quiet
++//
++// Who goes where is decided in Util/DcVortexPinnacleRoute.h, which is pure and
++// tested whole; here it is read off the world and carried out. Both hooks run on
++// the leader and move the other bots as well: while one drives, each follower's
++// own follow-tank stands down (VpLeaderDrivesFollower), or its scout lag would
++// hold the bot 15 yd short of the box. A human is never moved.
++//
++// A bot that does not get across is teleported to where the slipstream lands,
++// and a line names it: the run goes on, and the dojo's judge counts it.
++
++namespace
++{
++    using namespace DcVortexPinnacle;
++    using VpCrossing = DcRunState::VpCrossing;
++
++    // One forged trigger per bot and this long: the core needs a moment to move it.
++    constexpr uint32 SEND_FLOOR_MS = 2000;
++    // The most one look adds to a bot's time, so that a fight or a rest between two
++    // looks is not counted.
++    constexpr uint32 TICK_CAP_MS = 3000;
++    // A leader drives this long after its last look.
++    constexpr uint32 DRIVING_FRESH_MS = 4000;
++    // Well inside GALE_AT_STAND and a box's side: where a walk ends counts.
++    constexpr float WALK_LEASH = 0.7f;
++    constexpr float BOX_LEASH  = 0.5f;
++
++    Spot SpotOf(Player* who) { return { who->GetPositionX(), who->GetPositionY(), who->GetPositionZ() }; }
++
++    DoneBosses ReadDone(InstanceScript* inst)
++    {
++        return { inst->GetBossState(SLOT_ERTAN) == DONE, inst->GetBossState(SLOT_ALTAIRUS) == DONE,
++                 inst->GetBossState(SLOT_ASAAD) == DONE };
++    }
++
++    // The leader and everybody of its group in this instance, the leader first.
++    std::vector<Player*> Party(Player* leader)
++    {
++        std::vector<Player*> party = { leader };
++        if (Group* group = leader->GetGroup())
++            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++            {
++                Player* member = ref->GetSource();
++                if (member && member != leader && member->IsInWorld() && member->GetMap() == leader->GetMap())
++                    party.push_back(member);
++            }
++        return party;
++    }
++
++    PassFact FactOf(Player* member, Player* leader)
++    {
++        PassFact f;
++        PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
++        f.leader = member == leader;
++        f.bot = memberAI != nullptr;
++        f.alive = member->IsAlive();
++        f.landing = member->IsBeingTeleported();
++        f.at = SpotOf(member);
++        if (memberAI)
++        {
++            VpCrossing const& c = DcRun::Of(memberAI).vpCrossing;
++            f.heldMs = c.heldMs;
++            f.limitMs = c.limitMs;
++            f.sends = c.sends;
++        }
++        return f;
++    }
++
++    // Time since the leader's last look, at most TICK_CAP_MS.
++    uint32 TickMs(DcRunState& run)
++    {
++        uint32 const since = run.vpTickMs ? GetMSTimeDiffToNow(run.vpTickMs) : 0;
++        run.vpTickMs = std::max<uint32>(getMSTime(), 1);
++        return std::min(since, TICK_CAP_MS);
++    }
++
++    // Walk a bot, out of its chair first. One in a cast finishes it: the cast may
++    // be the hit that quiets a gale.
++    void WalkTo(Player* member, PlayerbotAI* memberAI, Spot const& to, float leash)
++    {
++        if (member->IsNonMeleeSpellCast(false))
++            return;
++        if (member->IsSitState())
++            member->SetStandState(UNIT_STAND_STATE_STAND);
++        DcTransit::TravelTo(member, memberAI, to.x, to.y, to.z, leash);
++    }
++
++    void ForgeAreaTrigger(Player* member, uint32 triggerId)
++    {
++        if (!member->GetSession())
++            return;
++
++        WorldPacket p(CMSG_AREATRIGGER);
++        p << uint32(triggerId);
++        p.rpos(0);
++        member->GetSession()->HandleAreaTriggerOpcode(p);
++    }
++
++    void CarryOver(Player* member, Spot const& to, float facing)
++    {
++        member->GetMotionMaster()->Clear();
++        member->NearTeleportTo(to.x, to.y, to.z, facing);
++    }
++
++    void CarryOut(Player* leader, Player* member, PassOrder const& order, uint32 tickMs)
++    {
++        PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
++        if (!memberAI)
++            return;
++        VpCrossing& c = DcRun::Of(memberAI).vpCrossing;
++        Slipstream const& s = *order.stream;
++        uint32 const guid = member->GetGUID().GetCounter();
++        switch (order.act)
++        {
++            case PassAct::Walk:
++                c.heldMs += tickMs;
++                WalkTo(member, memberAI, { s.box.x, s.box.y, s.box.z - BOX_ABOVE_FLOOR }, BOX_LEASH);
++                break;
++            case PassAct::Send:
++                c.heldMs += tickMs;
++                if (c.sends && GetMSTimeDiffToNow(c.sentMs) < SEND_FLOOR_MS)
++                    break;
++                ++c.sends;
++                c.sentMs = getMSTime();
++                LOG_INFO("playerbots.dungeonclear",
++                         "[DC:{}] VortexPinnacle — hook {} fired: trigger={} guid={} send={} "
++                         "from ({:.1f},{:.1f},{:.1f})",
++                         leader->GetName(), HOOK_VP_SLIPSTREAM, s.trigger, guid, c.sends, member->GetPositionX(),
++                         member->GetPositionY(), member->GetPositionZ());
++                ForgeAreaTrigger(member, s.trigger);
++                break;
++            case PassAct::Carry:
++                LOG_WARN("playerbots.dungeonclear", "[DC:{}] {}", leader->GetName(),
++                         CarryLine(HOOK_VP_SLIPSTREAM, s.trigger, guid, order.reason));
++                CarryOver(member, s.land, s.facing);
++                c.heldMs = 0;  // a teleport that does not take is asked for again, not every tick
++                c.sends = 0;
++                break;
++            case PassAct::None:
++            case PassAct::Landing:
++            case PassAct::Wait:
++            case PassAct::WaitForHuman:
++                break;
++        }
++    }
++
++    // A bot's own record of the crossing it is on: opened when it needs one, closed
++    // with a line once it stands on the right island.
++    void KeepRecord(Player* leader, Player* member, DoneBosses const& done)
++    {
++        PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
++        if (!memberAI)
++            return;
++        VpCrossing& c = DcRun::Of(memberAI).vpCrossing;
++        Slipstream const* const s = member->IsAlive() ? SlipstreamFor(SpotOf(member), done) : nullptr;
++        if (s && c.trigger == s->trigger)
++            return;
++        if (!s && c.trigger && member->IsAlive())
++            LOG_INFO("playerbots.dungeonclear",
++                     "[DC:{}] VortexPinnacle — hook {} done: trigger={} guid={} sends={} after {} ms",
++                     leader->GetName(), HOOK_VP_SLIPSTREAM, c.trigger, member->GetGUID().GetCounter(), c.sends,
++                     c.heldMs);
++        c = VpCrossing{};
++        if (!s)
++            return;
++        c.trigger = s->trigger;
++        c.limitMs = PassLimitMs(Flat(SpotOf(member), s->box));
++    }
++
++    ObjectiveArriveResult DriveSlipstream(Player* bot, AiObjectContext* context, DungeonBossInfo const& /*info*/)
++    {
++        PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
++        InstanceScript* inst = bot ? DcTargeting::GetInstanceScript(bot) : nullptr;
++        if (!botAI || !inst)
++            return ObjectiveArriveResult::Done;
++
++        DcRunState& run = DcRun::Of(context);
++        DoneBosses const done = ReadDone(inst);
++        std::vector<Player*> const party = Party(bot);
++        bool const leaderWasCrossing = run.vpCrossing.trigger != 0;
++        std::vector<PassFact> facts;
++        for (Player* member : party)
++        {
++            KeepRecord(bot, member, done);
++            facts.push_back(FactOf(member, bot));
++        }
++        // The leader has just moved a long way: what it knew of its route is stale.
++        if (leaderWasCrossing && !run.vpCrossing.trigger)
++            DungeonEventExecutor::ForgetRoutes(context);
++
++        // Not ready: rest, loot and gather come first, and they are Advance's and the
++        // rest rung's to do. Both hold before they look for a way.
++        if (!PassMayStart(facts, DcPartyState::IsBetweenPullsReady(bot, context, /*requireNoLoot=*/true)))
++            return ObjectiveArriveResult::Done;
++
++        uint32 const tickMs = TickMs(run);
++        std::vector<PassOrder> const orders = PlanPass(facts, done, run.vpHumanWaitMs);
++        bool driving = false;
++        for (std::size_t i = 0; i < orders.size(); ++i)
++        {
++            if (orders[i].act == PassAct::None)
++                continue;
++            driving = true;
++            if (orders[i].act == PassAct::WaitForHuman)
++            {
++                if (!run.vpHumanWaitMs)
++                    DcStatusPublisher::SendAddonMessage(
++                        botAI,
++                        "CHAT\tThe slipstream here takes us to the next island. Step in; I follow in 20 seconds.");
++                run.vpHumanWaitMs += std::max<uint32>(tickMs, 1);
++            }
++            CarryOut(bot, party[i], orders[i], tickMs);
++        }
++        if (!driving)
++        {
++            run.vpHumanWaitMs = 0;
++            run.vpTickMs = 0;
++            return ObjectiveArriveResult::Done;
++        }
++        run.vpDrivingMs = std::max<uint32>(getMSTime(), 1);
++        return ObjectiveArriveResult::Running;
++    }
++
++    ObjectiveArriveResult DriveGales(Player* bot, AiObjectContext* context, DungeonBossInfo const& /*info*/)
++    {
++        PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
++        InstanceScript* inst = bot ? DcTargeting::GetInstanceScript(bot) : nullptr;
++        if (!botAI || !inst)
++            return ObjectiveArriveResult::Done;
++
++        DcRunState& run = DcRun::Of(context);
++        uint32 const now = getMSTime();
++        std::array<uint32, 2> age{};
++        for (std::size_t i = 0; i < age.size(); ++i)
++            age[i] = QuietAge(run.vpGales[i], inst->GetData(GALE_SPAWNS[i]), now);
++
++        // Before the first gale a party that is not ready rests first, as before any
++        // pull. Between the gales it cannot.
++        Spot const at = SpotOf(bot);
++        if (GaleAlong(at) < GALE_STANDS[0] + GALE_AT_STAND &&
++            !DcPartyState::IsBetweenPullsReady(bot, context, /*requireNoLoot=*/true))
++            return ObjectiveArriveResult::Done;
++
++        uint32 const tickMs = TickMs(run);
++        std::vector<Player*> const party = Party(bot);
++        bool const gathered = std::all_of(party.begin(), party.end(), [&](Player* member)
++                                          { return !GET_PLAYERBOT_AI(member) || !member->IsAlive() ||
++                                                   Flat(SpotOf(member), at) <= GALE_GATHERED; });
++        GaleOrder const lead = GaleStep(at, age, 2, gathered);
++        uint32 const said = 1 + static_cast<uint32>(lead.stand) * 2 + (lead.walk ? 1 : 0);
++        if (run.vpGaleSaid != said)
++        {
++            run.vpGaleSaid = said;
++            LOG_INFO("playerbots.dungeonclear",
++                     "[DC:{}] VortexPinnacle — hook {} {} stand {}: gathered={} phases {} {} quiet for {} {} ms",
++                     bot->GetName(), HOOK_VP_GALES, lead.walk ? "walks to" : "holds on", lead.stand, gathered ? 1 : 0,
++                     inst->GetData(GALE_SPAWNS[0]), inst->GetData(GALE_SPAWNS[1]), age[0], age[1]);
++        }
++
++        for (Player* member : party)
++        {
++            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
++            if (!memberAI || !member->IsAlive() || member->IsBeingTeleported())
++                continue;
++            GaleOrder const order = member == bot ? lead : GaleStep(SpotOf(member), age, lead.stand, true);
++            uint32& heldMs = DcRun::Of(memberAI).vpBehindGalesMs;
++            bool const behind = !lead.walk && lead.stand == 2 && member != bot && BehindTheGales(SpotOf(member));
++            heldMs = behind ? heldMs + tickMs : 0;
++            if (heldMs >= GALE_BEHIND_LIMIT_MS)
++            {
++                heldMs = 0;
++                LOG_WARN("playerbots.dungeonclear",
++                         "[DC:{}] VortexPinnacle — hook {} carried: guid={} from ({:.1f},{:.1f},{:.1f})",
++                         bot->GetName(), HOOK_VP_GALES, member->GetGUID().GetCounter(), member->GetPositionX(),
++                         member->GetPositionY(), member->GetPositionZ());
++                CarryOver(member, SpotOf(bot), member->GetOrientation());
++                continue;
++            }
++            // Advance's own glide runs on past a stand unless it is ended here.
++            if (!order.walk && member == bot)
++                DcMovement::ResolveEscortConflict(bot);
++            WalkTo(member, memberAI, GaleStand(order.stand), WALK_LEASH);
++        }
++        run.vpDrivingMs = std::max<uint32>(now, 1);
++        return ObjectiveArriveResult::Running;
++    }
++}
++
++bool VpSlipstreamDue(Player* bot, AiObjectContext* /*context*/)
++{
++    InstanceScript* inst = bot && bot->GetMapId() == MAP_ID ? DcTargeting::GetInstanceScript(bot) : nullptr;
++    if (!inst)
++        return false;
++    DoneBosses const done = ReadDone(inst);
++    for (Player* member : Party(bot))
++        if (PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member))
++            // One look more once a bot is across, to close its record.
++            if (DcRun::Of(memberAI).vpCrossing.trigger ||
++                (member->IsAlive() && SlipstreamFor(SpotOf(member), done)))
++                return true;
++    return false;
++}
++
++bool VpGalesDue(Player* bot, AiObjectContext* /*context*/)
++{
++    InstanceScript* inst = bot && bot->GetMapId() == MAP_ID ? DcTargeting::GetInstanceScript(bot) : nullptr;
++    if (!inst)
++        return false;
++    std::vector<Spot> bots;
++    for (Player* member : Party(bot))
++        if (member != bot && member->IsAlive() && GET_PLAYERBOT_AI(member))
++            bots.push_back(SpotOf(member));
++    return GalesDue(SpotOf(bot), bots, ReadDone(inst));
++}
++
++bool VpLeaderDrivesFollower(Player* bot, Player* tank)
++{
++    if (!bot || !tank || bot == tank || bot->GetMapId() != MAP_ID)
++        return false;
++    PlayerbotAI* tankAI = GET_PLAYERBOT_AI(tank);
++    if (!tankAI)
++        return false;
++    uint32 const last = DcRun::Of(tankAI).vpDrivingMs;
++    return last && GetMSTimeDiffToNow(last) <= DRIVING_FRESH_MS;
++}
++
++// Ids 81 and 82 (DcVortexPinnacleRoute.h). Ids are one flat space across every
++// dungeon: AddHook keeps the first registration of an id and drops the second,
++// logged at boot, and EveryAuthoredObjectiveHookIdIsRegistered lists every id.
++void RegisterVortexPinnacleHooks(ObjectiveHookRegistry::HookTable& out)
++{
++    ObjectiveHookRegistry::AddHook(out, HOOK_VP_SLIPSTREAM, &DriveSlipstream);
++    ObjectiveHookRegistry::AddHook(out, HOOK_VP_GALES, &DriveGales);
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h b/src/Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h
+new file mode 100644
+index 0000000..de07113
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h
+@@ -0,0 +1,424 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCVORTEXPINNACLEROUTE_H
++#define _PLAYERBOT_DCVORTEXPINNACLEROUTE_H
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++#include <optional>
++#include <string>
++#include <vector>
++
++// The Vortex Pinnacle (map 657): which way a party goes, and when.
++//
++// Three islands in the air, a boss at the end of each, and no walkable way from
++// one to the next: a slipstream carries a player across, which on this core is
++// an area trigger with a teleport (mod-leeroy's at_vp_slipstream lets it through
++// once the boss before it is dead). A bot never sends an area trigger, so the
++// driver sends each bot's for it (VortexPinnacleDriver.cpp). On the second
++// island two Howling Gales stand in the way, whose wind throws whoever comes
++// near; a hit quiets one for 10 seconds, and mod-playerbots' ranged bots land
++// that hit. What is decided here is who goes where and when it is safe to walk.
++//
++// Everything below is pure, so t/TestVortexPinnacleEvents.cpp runs it whole.
++//
++// GUESSED UNTIL THE MAP IS CONVERTED (2027-01-01), all of them marked GUESS: the
++// floor under each slipstream box, and the three stands at the gales. Everything
++// else is from the dungeon's converted creature and areatrigger rows or from
++// mod-leeroy's instance script.
++namespace DcVortexPinnacle
++{
++    inline constexpr std::uint32_t MAP_ID = 657;
++
++    inline constexpr std::uint32_t NPC_ERTAN    = 43878;  // Grand Vizier Ertan
++    inline constexpr std::uint32_t NPC_ALTAIRUS = 43873;
++    inline constexpr std::uint32_t NPC_ASAAD    = 43875;
++
++    // The instance's boss slots, in the order of the route.
++    inline constexpr std::uint32_t SLOT_ERTAN    = 0;
++    inline constexpr std::uint32_t SLOT_ALTAIRUS = 1;
++    inline constexpr std::uint32_t SLOT_ASAAD    = 2;
++
++    struct Spot
++    {
++        float x = 0.0f;
++        float y = 0.0f;
++        float z = 0.0f;
++    };
++
++    inline float Flat(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
++
++    // --- the islands -----------------------------------------------------------
++
++    enum class Island : std::uint8_t { Ertan, Altairus, Asaad };
++
++    // By position alone. The islands lie far apart: Ertan's has x -310 to -776,
++    // Altairus's x -906 to -1272 with y at most 126, Asaad's y from 466.
++    inline Island IslandOf(Spot const& at)
++    {
++        if (at.y > 300.0f)
++            return Island::Asaad;
++        return at.x > -840.0f ? Island::Ertan : Island::Altairus;
++    }
++
++    struct DoneBosses
++    {
++        bool ertan = false;
++        bool altairus = false;
++        bool asaad = false;
++    };
++
++    // The island of the first boss still standing; none once all three are dead.
++    inline std::optional<Island> IslandNeeded(DoneBosses const& done)
++    {
++        if (!done.ertan)
++            return Island::Ertan;
++        if (!done.altairus)
++            return Island::Altairus;
++        if (!done.asaad)
++            return Island::Asaad;
++        return std::nullopt;
++    }
++
++    // --- the slipstreams -------------------------------------------------------
++
++    // A slipstream's area trigger: the middle of its box (4 x 4 yd on the ground
++    // and 6 yd high, not turned) and where it lands. The fifth, 30006 from Asaad
++    // back to the entrance, is for leaving: the run ends with him.
++    struct Slipstream
++    {
++        std::uint32_t trigger;
++        Island from;
++        Island to;
++        Spot box;
++        Spot land;
++        float facing;
++    };
++
++    inline constexpr float BOX_HALF_SIDE   = 2.0f;
++    inline constexpr float BOX_HALF_HEIGHT = 3.0f;
++    // GUESS: the boxes' rows put their middle this far above the floor.
++    inline constexpr float BOX_ABOVE_FLOOR = 1.5f;
++
++    inline constexpr std::array<Slipstream, 4> SLIPSTREAMS = { {
++        // Ertan's own, by his ring, and the one by the entrance that opens with
++        // him: both lead to the second island's start.
++        { 30004, Island::Ertan, Island::Altairus, { -775.517f, -70.9323f, 641.812f },
++          { -906.08f, -176.514f, 664.505f }, 2.86234f },
++        { 30007, Island::Ertan, Island::Altairus, { -310.458f, -29.7448f, 626.583f },
++          { -906.08f, -176.514f, 664.505f }, 2.86234f },
++        // Altairus's own, and the one by the entrance that opens with him.
++        { 30005, Island::Altairus, Island::Asaad, { -1190.88f, 125.203f, 739.124f },
++          { -1193.67f, 472.835f, 634.865f }, 0.506145f },
++        { 30008, Island::Ertan, Island::Asaad, { -382.441f, 42.316f, 626.583f },
++          { -1193.67f, 472.835f, 634.865f }, 0.506145f },
++    } };
++
++    // The slipstream for somebody standing at `at`: from their island to the one
++    // the run needs next, the nearest if two do. None on the right island, and
++    // none where no slipstream leads there (back to a boss passed over): then the
++    // ordinary ladder says what it cannot reach.
++    inline Slipstream const* SlipstreamFor(Spot const& at, DoneBosses const& done)
++    {
++        std::optional<Island> const needed = IslandNeeded(done);
++        Island const here = IslandOf(at);
++        if (!needed || *needed == here)
++            return nullptr;
++        Slipstream const* best = nullptr;
++        for (Slipstream const& s : SLIPSTREAMS)
++            if (s.from == here && s.to == *needed && (!best || Flat(at, s.box) < Flat(at, best->box)))
++                best = &s;
++        return best;
++    }
++
++    // Inside a slipstream's box, with a quarter yard to spare: the core takes a
++    // trigger only from inside it (Player::IsInAreaTriggerRadius).
++    inline bool InBox(Spot const& at, Slipstream const& s)
++    {
++        constexpr float kSpare = 0.25f;
++        return std::fabs(at.x - s.box.x) <= BOX_HALF_SIDE - kSpare &&
++               std::fabs(at.y - s.box.y) <= BOX_HALF_SIDE - kSpare &&
++               std::fabs(at.z - s.box.z) <= BOX_HALF_HEIGHT - kSpare;
++    }
++
++    // --- who crosses, and when -------------------------------------------------
++
++    // What the driver knows of one member on this map.
++    struct PassFact
++    {
++        bool leader = false;
++        bool bot = true;       // false: a human, who walks and crosses by themself
++        bool alive = true;
++        bool landing = false;  // the server is moving it right now
++        Spot at;
++        std::uint32_t heldMs = 0;   // driven this long toward this slipstream
++        std::uint32_t limitMs = 0;  // and no longer than this
++        std::uint32_t sends = 0;    // its trigger sent this often
++    };
++
++    enum class PassAct : std::uint8_t
++    {
++        None,          // on the right island, dead, or a human
++        Landing,       // on its way: leave it alone
++        Walk,          // to the box
++        Send,          // its trigger, from inside the box
++        Wait,          // the leader, in the box, for the other bots
++        WaitForHuman,  // the leader, in the box, for a human on this island
++        Carry,         // over its limit: a teleport, and a line that says so
++    };
++
++    struct PassOrder
++    {
++        Slipstream const* stream = nullptr;
++        PassAct act = PassAct::None;
++        char const* reason = "";  // for Carry
++    };
++
++    // 20 seconds, and 1 more for each 5 yards to the box at the start.
++    inline constexpr std::uint32_t PASS_LIMIT_MS = 20000;
++    inline std::uint32_t PassLimitMs(float yards)
++    {
++        return PASS_LIMIT_MS + static_cast<std::uint32_t>(std::max(0.0f, yards) * 200.0f);
++    }
++
++    // A human gets this long to step in once every bot is across.
++    inline constexpr std::uint32_t HUMAN_WAIT_MS = 20000;
++
++    // A carry's reason: its trigger was never sent, so it never reached the box;
++    // or it was sent and did not take.
++    inline char const* CarryReason(std::uint32_t sends) { return sends ? "refused" : "stuck"; }
++
++    // One order per member, in the order of `facts`. Each living bot walks into
++    // its box and has its trigger sent; the leader goes last, so that nobody is
++    // left without a driver; a human is never moved, only waited for.
++    inline std::vector<PassOrder> PlanPass(std::vector<PassFact> const& facts, DoneBosses const& done,
++                                           std::uint32_t humanWaitedMs)
++    {
++        std::vector<PassOrder> orders(facts.size());
++        bool botsLeft = false;
++        std::optional<Island> leaderHere;
++        for (std::size_t i = 0; i < facts.size(); ++i)
++        {
++            PassFact const& f = facts[i];
++            if (!f.alive || !f.bot)
++                continue;
++            Slipstream const* const s = SlipstreamFor(f.at, done);
++            if (!s)
++                continue;
++            PassOrder& order = orders[i];
++            order.stream = s;
++            if (f.leader)
++                leaderHere = s->from;
++            else
++                botsLeft = true;
++            if (f.landing)
++                order.act = PassAct::Landing;
++            else if (f.limitMs && f.heldMs >= f.limitMs)
++            {
++                order.act = PassAct::Carry;
++                order.reason = CarryReason(f.sends);
++            }
++            else
++                order.act = InBox(f.at, *s) ? PassAct::Send : PassAct::Walk;
++        }
++        if (!leaderHere)
++            return orders;
++
++        bool const humansLeft = humanWaitedMs < HUMAN_WAIT_MS &&
++            std::any_of(facts.begin(), facts.end(), [&](PassFact const& f)
++                        { return !f.bot && f.alive && !f.landing && IslandOf(f.at) == *leaderHere; });
++        if (!botsLeft && !humansLeft)
++            return orders;
++        for (std::size_t i = 0; i < facts.size(); ++i)
++            if (facts[i].leader && (orders[i].act == PassAct::Send || orders[i].act == PassAct::Carry))
++            {
++                orders[i].act = botsLeft ? PassAct::Wait : PassAct::WaitForHuman;
++                orders[i].reason = "";
++            }
++        return orders;
++    }
++
++    // A crossing starts with a party that is ready (rested, looted, together).
++    // Once somebody is across it goes on: they stand there alone.
++    inline bool PassMayStart(std::vector<PassFact> const& facts, bool ready)
++    {
++        if (ready)
++            return true;
++        std::optional<Island> leader;
++        for (PassFact const& f : facts)
++            if (f.leader)
++                leader = IslandOf(f.at);
++        return leader && std::any_of(facts.begin(), facts.end(), [&](PassFact const& f)
++                                     { return !f.leader && f.alive && IslandOf(f.at) != *leader; });
++    }
++
++    // The line of a teleport in place of a slipstream. The dojo's judge reads it
++    // (dojo/leeroy_dojo/realm/vortex_pinnacle.py) and allows one in 15 runs.
++    inline std::string CarryLine(std::uint32_t hook, std::uint32_t trigger, std::uint32_t guid, char const* reason)
++    {
++        return "VortexPinnacle \xe2\x80\x94 hook " + std::to_string(hook) + " fallback: trigger=" +
++               std::to_string(trigger) + " guid=" + std::to_string(guid) + " reason=" + reason;
++    }
++
++    // --- the two Howling Gales -------------------------------------------------
++    //
++    // They stand 28.8 yd apart on the only way to Altairus. A strong gale throws
++    // whoever is within 17 yd, a weak one within 5; mod-playerbots keeps bots 2 yd
++    // further out. A hit makes one quiet for 10 s and weak for 5 s more. The
++    // ranged bots shoot a gale within 40 yd of their leader and within their own
++    // range, so from before the first the second cannot be quieted: 48 yd away.
++    // So the crossing is two walks: to a stand between the two while the first is
++    // quiet, and on from there while the second is. Between them no spot is out of
++    // both gales' strong reach; the stand is out of the second's, and out of the
++    // first's weak one, which leaves the time until the first is strong again.
++
++    // The instance publishes each gale's phase under its spawn id; any other
++    // value reads strong.
++    inline constexpr std::array<std::uint32_t, 2> GALE_SPAWNS = { 5404055, 5404056 };
++    inline constexpr std::uint32_t GALE_QUIET  = 0;
++    inline constexpr std::uint32_t GALE_WEAK   = 1;
++    inline constexpr std::uint32_t GALE_STRONG = 2;
++
++    inline constexpr std::array<Spot, 2> GALES = { { { -1052.99f, -56.2396f, 700.569f },
++                                                     { -1073.38f, -35.9635f, 700.558f } } };
++    inline constexpr float GALE_APART = 28.755f;
++
++    inline constexpr float GALE_STRONG_REACH = 17.0f;
++    inline constexpr float GALE_WEAK_REACH   = 5.0f;
++    inline constexpr float GALE_MARGIN       = 2.0f;
++    inline constexpr std::uint32_t GALE_QUIET_LASTS_MS = 10000;
++
++    // How far along the line through both gales: 0 at the first, 28.8 at the
++    // second; and how far beside it.
++    inline float GaleAlong(Spot const& at)
++    {
++        return ((at.x - GALES[0].x) * (GALES[1].x - GALES[0].x) + (at.y - GALES[0].y) * (GALES[1].y - GALES[0].y)) /
++               GALE_APART;
++    }
++
++    inline float GaleBeside(Spot const& at)
++    {
++        return std::fabs((at.y - GALES[0].y) * (GALES[1].x - GALES[0].x) -
++                         (at.x - GALES[0].x) * (GALES[1].y - GALES[0].y)) / GALE_APART;
++    }
++
++    // GUESS: the three stands, before, between and behind, lie on that line, and
++    // the floor there is as high as under the gales.
++    inline constexpr std::array<float, 3> GALE_STANDS = { -21.5f, 8.9f, 50.0f };
++
++    inline Spot GaleStand(std::size_t stand)
++    {
++        float const part = GALE_STANDS[std::min<std::size_t>(stand, 2)] / GALE_APART;
++        return { GALES[0].x + (GALES[1].x - GALES[0].x) * part, GALES[0].y + (GALES[1].y - GALES[0].y) * part,
++                 GALES[0].z };
++    }
++
++    inline constexpr float GALE_AT_STAND = 2.0f;  // this near a stand counts as on it
++    inline constexpr float GALE_GATHERED = 6.0f;  // and a party this near its leader as gathered
++
++    // A walk past a gale starts within this long of the hit: 30 yd to its weak
++    // reach's far side take 4.1 s, and the last bot a little longer.
++    inline constexpr std::uint32_t GALE_FRESH_MS = 4000;
++    inline constexpr std::uint32_t GALE_AGE_UNKNOWN = std::numeric_limits<std::uint32_t>::max();
++
++    // When a gale was last seen awake. Its quiet began after that, so the time
++    // since is the most its quiet can have lasted. A gale that was quiet at the
++    // first look has an unknown age, which is never fresh.
++    struct GaleWatch
++    {
++        bool seenAwake = false;
++        std::uint32_t awakeMs = 0;
++    };
++
++    inline std::uint32_t QuietAge(GaleWatch& watch, std::uint32_t phase, std::uint32_t nowMs)
++    {
++        if (phase != GALE_QUIET)
++        {
++            watch.seenAwake = true;
++            watch.awakeMs = nowMs;
++            return GALE_AGE_UNKNOWN;
++        }
++        return watch.seenAwake ? nowMs - watch.awakeMs : GALE_AGE_UNKNOWN;
++    }
++
++    struct GaleOrder
++    {
++        bool walk = false;      // false: hold on `stand`
++        std::size_t stand = 0;  // 0 before the gales, 1 between, 2 behind
++    };
++
++    // Where somebody at `at` goes. `upTo` is the stand they may go to: 2 for the
++    // leader, the leader's own stand for everybody else. `gathered` is whether the
++    // leader has the party around; a bot of it passes true.
++    inline GaleOrder GaleStep(Spot const& at, std::array<std::uint32_t, 2> const& quietAgeMs, std::size_t upTo,
++                              bool gathered)
++    {
++        auto const to = [upTo](std::size_t stand) { return GaleOrder{ true, std::min(stand, upTo) }; };
++        float const along = GaleAlong(at);
++        for (std::size_t stand = 0; stand < 2; ++stand)
++        {
++            if (Flat(at, GaleStand(stand)) <= GALE_AT_STAND)
++            {
++                if (stand < upTo && gathered && quietAgeMs[stand] <= GALE_FRESH_MS)
++                    return to(stand + 1);
++                return { false, stand };
++            }
++            // Short of this stand or beside it: to it. Past it, a walk under way is
++            // finished: to stop in the wind is the one wrong answer.
++            if (along < GALE_STANDS[stand] + GALE_AT_STAND)
++                return to(stand);
++        }
++        return along < GALE_STANDS[2] - GALE_AT_STAND ? to(2) : GaleOrder{ false, 2 };
++    }
++
++    // The crossing is due from 60 yd before the first gale, in time for a tank
++    // that walks 20 yd between two looks, until the stand behind the second.
++    inline constexpr float GALE_DUE_FROM   = -60.0f;
++    inline constexpr float GALE_DUE_BESIDE = 30.0f;
++
++    inline bool GalesAhead(Spot const& at, DoneBosses const& done)
++    {
++        if (!done.ertan || done.altairus || IslandOf(at) != Island::Altairus)
++            return false;
++        float const along = GaleAlong(at);
++        return along >= GALE_DUE_FROM && along < GALE_STANDS[2] - GALE_AT_STAND && GaleBeside(at) <= GALE_DUE_BESIDE;
++    }
++
++    // A bot on this island that is not past the gales yet, however far back.
++    inline bool BehindTheGales(Spot const& at)
++    {
++        return IslandOf(at) == Island::Altairus && GaleAlong(at) < GALE_STANDS[2] - GALE_AT_STAND;
++    }
++
++    // ... and the leader on the stand behind them waits there for such a bot.
++    inline bool GalesDue(Spot const& leader, std::vector<Spot> const& bots, DoneBosses const& done)
++    {
++        if (GalesAhead(leader, done))
++            return true;
++        return done.ertan && !done.altairus && IslandOf(leader) == Island::Altairus &&
++               Flat(leader, GaleStand(2)) <= GALE_AT_STAND && std::any_of(bots.begin(), bots.end(), BehindTheGales);
++    }
++
++    // So long, and then the bot is carried over and a line says so.
++    inline constexpr std::uint32_t GALE_BEHIND_LIMIT_MS = 30000;
++
++    // --- the events ------------------------------------------------------------
++
++    inline constexpr std::uint32_t EVENT_SLIPSTREAM = 1;
++    inline constexpr std::uint32_t EVENT_GALES      = 2;
++
++    // Hook ids are one flat space across every dungeon, listed whole in
++    // EveryAuthoredObjectiveHookIdIsRegistered (TestEventRegistry.cpp): The
++    // Stonecore has 76 and 77, Stormstout Brewery's route asks for 78 to 80.
++    inline constexpr std::uint32_t HOOK_VP_SLIPSTREAM = 81;
++    inline constexpr std::uint32_t HOOK_VP_GALES      = 82;
++}
++
++#endif  // _PLAYERBOT_DCVORTEXPINNACLEROUTE_H
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
+index c4685cb..167fcdf 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.cpp
+@@ -386,6 +386,11 @@ void DungeonEventExecutor::RelocateParty(Player* bot, AiObjectContext* context,
+     // the teleport tick, or TeleportParty's bounded hold expiring). Everything
+     // the party was fighting is now on the far side of the break.
+     DropCombatLeftBehind(bot);
++    ForgetRoutes(context);
++}
++
++void DungeonEventExecutor::ForgetRoutes(AiObjectContext* context)
++{
+     // The leader just moved a long way in zero ticks: every cached route
+     // artifact — the long-path polyline, its follower cursor, and any
+     // in-flight async build (submitted from the PRE-teleport position) —
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
+index 20e418b..c13e9fa 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h
+@@ -274,6 +274,12 @@ public:
+     // that rescue a party from a pit it cannot path out of.
+     static void RelocateParty(Player* bot, AiObjectContext* context, float lx, float ly, float lz);
+ 
++    // IMPURE: drop every cached route artifact of a leader that has just moved a
++    // long way in no time, and the cached next boss with them. The last part of
++    // RelocateParty, for a move this module did not make itself: the slipstreams
++    // of the Vortex Pinnacle, which the server teleports through.
++    static void ForgetRoutes(AiObjectContext* context);
++
+     // IMPURE: drive the gossip OPCODES to open `npc`'s menu and select `option`,
+     // returning true once the select has been sent (false while the menu/option
+     // is not yet populated). Shared by the Gossip step and the EscortCreature
+diff --git a/src/TestRun/DcTestDungeonRegistry.cpp b/src/TestRun/DcTestDungeonRegistry.cpp
+index 36dabbf..3aa5410 100644
+--- a/src/TestRun/DcTestDungeonRegistry.cpp
++++ b/src/TestRun/DcTestDungeonRegistry.cpp
+@@ -133,6 +133,7 @@ namespace DcTestDungeonRegistry
+             { "brc",             "Blackrock Caverns",             645,   209.90f,  1133.02f,  205.57f, 4.677f, 82, "" },
+             { "tott",            "Throne of the Tides",           643,  -601.151f, 809.526f,  244.809f, 0.0f,  82, "" },
+             { "stonecore",       "The Stonecore",                 725,   851.052f, 986.474f,  317.266f, 0.0f,  84, "" },
++            { "vortex-pinnacle", "The Vortex Pinnacle",           657,  -337.627f, 15.3073f,  626.979f, 3.89208f, 84, "" },
+             // --- Mists of Pandaria, ported to this core ------------------
+             // Temple of the Jade Serpent: bosses 87, trash 85-86, normal only.
+             // The arrival is pandaria's target for its entrance trigger 7854.
+diff --git a/src/TestRun/DcTestGearTiers.cpp b/src/TestRun/DcTestGearTiers.cpp
+index 8d31f18..ca20eab 100644
+--- a/src/TestRun/DcTestGearTiers.cpp
++++ b/src/TestRun/DcTestGearTiers.cpp
+@@ -119,7 +119,7 @@ namespace DcTestGearTiers
+             {269, 532, 540, 542, 543, 545, 546, 547, 552, 553, 554, 555, 556, 557, 558, 560, 565, 585};
+         static std::set<std::uint32_t> const wotlk =
+             {249, 574, 575, 576, 578, 595, 599, 600, 601, 602, 604, 608, 619, 632, 650, 658, 668};
+-        static std::set<std::uint32_t> const cata = {643, 645, 725};
++        static std::set<std::uint32_t> const cata = {643, 645, 657, 725};
+         static std::set<std::uint32_t> const mop = {960};
+ 
+         if (cata.count(mapId))
+diff --git a/src/TestRun/DcTestGearTiers.h b/src/TestRun/DcTestGearTiers.h
+index aadc7f1..bcc778d 100644
+--- a/src/TestRun/DcTestGearTiers.h
++++ b/src/TestRun/DcTestGearTiers.h
+@@ -41,7 +41,7 @@ namespace DcTestGearTiers
+         Tbc,
+         Wotlk,
+         // A Cataclysm dungeon ported onto this core (Blackrock Caverns, map 645; Throne of the Tides, 643; The
+-        // Stonecore, 725). Its Map.dbc row says expansion 2, so only this kernel knows it.
++        // Stonecore, 725; The Vortex Pinnacle, 657). Its Map.dbc row says expansion 2, so only this kernel knows it.
+         Cata,
+         // A Mists of Pandaria dungeon ported onto this core (Temple of the Jade Serpent, 960), the same way.
+         Mop,
+diff --git a/t/TestEventRegistry.cpp b/t/TestEventRegistry.cpp
+index 0a5b717..e66c932 100644
+--- a/t/TestEventRegistry.cpp
++++ b/t/TestEventRegistry.cpp
+@@ -407,6 +407,18 @@ namespace
+             // RescueFromLibraryPit) teleports the party out and reports Done.
+             // Repeatable: never latched, a second fall re-fires it.
+             {532, 4},
++            // The Vortex Pinnacle "Take the slipstream": a POSITION is the gate —
++            // VpSlipstreamDue reads true only while a living bot stands on another
++            // island than the next living boss (or has just landed and its record is
++            // open) — and its lone step (hook 81, DriveSlipstream) owns the walk into
++            // the box. Done is its yield. Repeatable: never latched, a wipe that puts
++            // the party back at the entrance re-fires it.
++            {657, 1},
++            // The Vortex Pinnacle "Pass the Howling Gales": a POSITION is the gate —
++            // VpGalesDue reads true only from 60yd before the first gale to the stand
++            // behind the second — and its lone step (hook 82, DriveGales) owns the walk
++            // from stand to stand. Repeatable: thrown back, the party passes again.
++            {657, 2},
+         };
+         for (Row const& r : kRows)
+             if (r.mapId == mapId && r.eventId == eventId)
+@@ -1516,6 +1528,13 @@ TEST(DungeonEventIntegrityTest, StepsOwnMovementIsConfinedToVettedEvents)
+         // Karazhan "Climb out from under the Guardian's Library": hook 65 teleports
+         // the party back up; the per-tick hold has no anchor to hold it at.
+         {532, 4},
++        // The Vortex Pinnacle "Take the slipstream" and "Pass the Howling Gales":
++        // hooks 81 and 82 walk the tank into the slipstream's box and from stand to
++        // stand past the gales, up to 93yd, which the per-tick hold would cancel. Done
++        // has to yield: while the party is not ready, its rest and loot are the
++        // ordinary ladder's.
++        {657, 1},
++        {657, 2},
+     };
+ 
+     for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
+@@ -1714,6 +1733,10 @@ namespace
+         // there starts from an area trigger or a gossip. The next hook is 78.
+         { 76, 725, "The Stonecore — SendCorborusIntro" },
+         { 77, 725, "The Stonecore — SendSlabhideIntro" },
++        // 78 to 80 are Stormstout Brewery's, whose route is its own patch; after
++        // the two here the next is 83.
++        { 81, 657, "The Vortex Pinnacle — DriveSlipstream" },
++        { 82, 657, "The Vortex Pinnacle — DriveGales" },
+     };
+ 
+     HookRow const* FindHookRow(uint32 id)
+@@ -2846,6 +2869,15 @@ TEST(DungeonEventIntegrityTest, PullOwningEventsAreVetted)
+         // champion or twin, the driver makes itself. The advanced pull's drag-back
+         // camp would walk the raid away from the stage the holds keep it on.
+         {649, 6},
++        // The Vortex Pinnacle "Take the slipstream". A crossing of 4 x 4yd boxes at an
++        // island's edge: a camp stamped behind the tank would take the party out of
++        // them again, and the scout-lag holds the bots 15yd short of them.
++        {657, 1},
++        // The Vortex Pinnacle "Pass the Howling Gales". The next pack stands 40yd past
++        // the second gale: pulled from before the first, it is dragged through both
++        // winds, and the camp behind the tank is in one. A tank 15yd ahead of its
++        // party leaves them in the first gale while it waits for the second.
++        {657, 2},
+     };
+ 
+     for (DungeonEvent const& ev : DungeonEventRegistry::AllEvents())
+diff --git a/t/TestVortexPinnacle.cpp b/t/TestVortexPinnacle.cpp
+new file mode 100644
+index 0000000..2ed72a7
+--- /dev/null
++++ b/t/TestVortexPinnacle.cpp
+@@ -0,0 +1,119 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DcNeverTargetRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcAggroDisc.h"
++#include "TestRun/DcTestDungeonRegistry.h"
++#include "TestRun/DcTestGearTiers.h"
++
++// The Vortex Pinnacle (map 657), the fourth Cataclysm dungeon ported to this 3.3.5 core. The positions below are its
++// converted creature rows and mod-leeroy's instance script (2027-01-01).
++namespace
++{
++    constexpr std::uint32_t VP = 657;
++
++    std::vector<std::uint32_t> Ilvls(std::vector<DcTestGearTiers::Choice> const& choices)
++    {
++        std::vector<std::uint32_t> out;
++        for (DcTestGearTiers::Choice const& c : choices)
++            out.push_back(c.ilvl);
++        return out;
++    }
++}
++
++TEST(VortexPinnacle, RunsFromItsPortal)
++{
++    DcTestDungeonRegistry::Row const* row = DcTestDungeonRegistry::Find("vortex-pinnacle");
++    ASSERT_NE(row, nullptr) << "no .dc test row for The Vortex Pinnacle";
++    EXPECT_EQ(row->mapId, VP);
++    EXPECT_EQ(row->recommendedLevel, 84u) << "its bosses are 84, its trash 82-83";
++    EXPECT_EQ(row->heroicLevel, 0u) << "the port is normal only";
++    EXPECT_LT(std::hypot(row->x - -337.627f, row->y - 15.3073f), 1.0f);
++    EXPECT_LT(std::fabs(row->z - 626.979f), 1.0f);
++}
++
++TEST(VortexPinnacle, GearIsNotClassic)
++{
++    using namespace DcTestGearTiers;
++    EXPECT_EQ(ExpansionOf(VP), Expansion::Cata);
++
++    std::vector<Choice> const leveling = Ladder(VP, 84);
++    ASSERT_EQ(leveling.size(), 3u);
++    EXPECT_EQ(leveling[1].ilvl, 313u);
++    EXPECT_EQ(Ilvls(Ladder(VP, 85)), (std::vector<std::uint32_t>{ 245, 264, 308 }));
++}
++
++TEST(VortexPinnacle, StalkersAreNeverTargets)
++{
++    for (std::uint32_t const entry : { 45572u,    // Howling Gale
++                                       45981u,    // Skyfall
++                                       46007u,    // Ertan's Vortex
++                                       46387u,    // Storm Target, Asaad's
++                                       46492u,    // Unstable Grounding Field, Asaad's
++                                       47000u,    // Grounding Field, Asaad's
++                                       47085u,    // Grounding Field, the prism's
++                                       42844u,    // Invisible Stalker
++                                       47305u,    // Air Current, Altairus's
++                                       21252u })  // World Trigger
++        EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(VP, entry)) << entry;
++
++    for (std::uint32_t const entry : { 43878u, 43873u, 43875u,    // the three bosses
++                                       45477u, 45912u, 45915u, 45917u, 45919u, 45922u, 45924u, 45926u, 45928u, 45930u,
++                                       45935u,                    // the trash
++                                       45704u })                  // Lurking Tempest, killed when it attacks
++        EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(VP, entry)) << entry;
++
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(0, 45572));
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(725, 45572));
++}
++
++// Two groups of eight Skyfall Stars stand on the third island. They start nothing by themselves, and one hit wakes a
++// whole group: no bot may pick one. The star Asaad calls in his fight is another creature, and it has to die.
++TEST(VortexPinnacle, TheStarGroupsAreWalkedPastAndAsaadsStarIsKilled)
++{
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(VP, 45932));
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(VP, 45932, -697.6f, 500.2f)) << "the group before Asaad";
++    EXPECT_TRUE(DcNeverTargetRegistry::IsNeverTarget(VP, 45932, -918.0f, 567.0f)) << "the group on the way";
++    EXPECT_FALSE(DcNeverTargetRegistry::IsNeverTarget(VP, 52019)) << "Asaad's own star";
++}
++
++TEST(VortexPinnacle, BossesFightWhereTheyStand)
++{
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(VP, -719.587f, 4.33f)) << "Ertan";
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(VP, -1192.2f, 54.165f)) << "Altairus";
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(VP, -1215.796f, 64.425f)) << "the middle of his platform";
++    EXPECT_TRUE(FightInPlaceRegistry::IsNoPullZone(VP, -622.729f, 503.509f)) << "Asaad";
++
++    struct Spot
++    {
++        char const* what;
++        float x, y;
++    };
++    // Pulled as on any way: what stands nearest to each of them, and the places a crossing needs.
++    for (Spot const& s : { Spot{ "the Tempest before Ertan", -653.0f, -48.0f },
++                           Spot{ "the slipstream by his ring", -775.5f, -70.9f },
++                           Spot{ "a Squall before Altairus", -1184.9f, 25.7f },
++                           Spot{ "a Squall before Altairus", -1166.5f, 69.7f },
++                           Spot{ "an Assassin before Altairus", -1195.6f, 19.2f },
++                           Spot{ "the slipstream behind him", -1190.9f, 125.2f },
++                           Spot{ "the star nearest to Asaad", -690.5f, 500.7f },
++                           Spot{ "the first gale", -1053.0f, -56.2f },
++                           Spot{ "the entrance", -337.6f, 15.3f } })
++        EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(VP, s.x, s.y)) << s.what;
++    EXPECT_FALSE(FightInPlaceRegistry::IsNoPullZone(0, -719.587f, 4.33f));
++}
++
++// No script here widens a creature's notice test, so a resurrection's aggro discs need no wider scan.
++TEST(VortexPinnacle, CombatDistanceIsZero)
++{
++    EXPECT_FLOAT_EQ(DcAggroDisc::MapCombatDistance(VP), 0.0f);
++}
+diff --git a/t/TestVortexPinnacleEvents.cpp b/t/TestVortexPinnacleEvents.cpp
+new file mode 100644
+index 0000000..92305ba
+--- /dev/null
++++ b/t/TestVortexPinnacleEvents.cpp
+@@ -0,0 +1,609 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <optional>
++#include <regex>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
++#include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Overrides/ObjectiveHookRegistry.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBossOrdering.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcVortexPinnacleRoute.h"
++
++// The Vortex Pinnacle (657): three islands and no walkable way from one to the next. A slipstream is an area trigger,
++// which a bot never sends, and on the second island two Howling Gales throw whoever passes them unquieted. What is
++// tested here needs no map: who crosses where and when, in what order, and how long a walk past a gale may take. What
++// needs the map (the floor under the boxes and the three stands) is marked GUESS in DcVortexPinnacleRoute.h.
++#ifndef DC_FIXTURE_DIR
++#define DC_FIXTURE_DIR "."
++#endif
++
++using namespace DcVortexPinnacle;
++
++namespace
++{
++    constexpr Spot ENTRANCE = { -337.627f, 15.3073f, 626.979f };
++    constexpr Spot ERTAN = { -719.587f, 4.32986f, 635.756f };
++    constexpr Spot ALTAIRUS = { -1192.2f, 54.1649f, 724.132f };
++    constexpr Spot ASAAD = { -622.729f, 503.509f, 646.714f };
++    constexpr Spot SECOND_START = { -906.08f, -176.514f, 664.505f };
++    constexpr Spot THIRD_START = { -1193.67f, 472.835f, 634.865f };
++
++    DoneBosses Done(int bosses) { return { bosses > 0, bosses > 1, bosses > 2 }; }
++
++    DungeonEvent const* Event(std::uint32_t id) { return DungeonEventRegistry::Find(MAP_ID, id); }
++
++    std::uint32_t Trigger(Spot const& at, int bossesDone)
++    {
++        Slipstream const* s = SlipstreamFor(at, Done(bossesDone));
++        return s ? s->trigger : 0;
++    }
++
++    Slipstream const& StreamOf(std::uint32_t trigger)
++    {
++        for (Slipstream const& s : SLIPSTREAMS)
++            if (s.trigger == trigger)
++                return s;
++        return SLIPSTREAMS[0];
++    }
++
++    PassFact Member(Spot const& at, bool leader = false)
++    {
++        PassFact f;
++        f.at = at;
++        f.leader = leader;
++        f.limitMs = PASS_LIMIT_MS;
++        return f;
++    }
++
++    PassFact Human(Spot const& at)
++    {
++        PassFact f = Member(at);
++        f.bot = false;
++        f.limitMs = 0;
++        return f;
++    }
++
++    std::vector<PassAct> Acts(std::vector<PassOrder> const& orders)
++    {
++        std::vector<PassAct> acts;
++        for (PassOrder const& o : orders)
++            acts.push_back(o.act);
++        return acts;
++    }
++
++    DungeonBossInfo Derived(std::uint32_t entry, std::uint32_t bit, Spot const& at)
++    {
++        DungeonBossInfo b;
++        b.entry = entry;
++        b.encounterIndex = bit;
++        b.mapId = MAP_ID;
++        b.x = at.x;
++        b.y = at.y;
++        b.z = at.z;
++        b.kind = DungeonAnchorKind::Boss;
++        return b;
++    }
++
++    // The boss the picker heads to with this many of them dead.
++    std::uint32_t Picked(int bossesDone)
++    {
++        std::vector<DungeonBossInfo> left = { Derived(NPC_ERTAN, 0, ERTAN), Derived(NPC_ALTAIRUS, 1, ALTAIRUS),
++                                              Derived(NPC_ASAAD, 2, ASAAD) };
++        left.erase(left.begin(), left.begin() + bossesDone);
++        std::optional<DungeonBossInfo> const pick = DcBossOrdering::PickTarget(left, 0u, 0u, false);
++        return pick ? pick->entry : 0u;
++    }
++
++    std::string Source(char const* relative)
++    {
++        std::filesystem::path const root = std::filesystem::path(DC_FIXTURE_DIR).parent_path().parent_path();
++        std::ifstream in(root / relative, std::ios::binary);
++        std::ostringstream text;
++        text << in.rdbuf();
++        return text.str();
++    }
++
++    std::size_t Count(std::string const& text, std::string const& needle)
++    {
++        std::size_t n = 0;
++        for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1))
++            ++n;
++        return n;
++    }
++
++    Spot OnTheWay(float along, float beside = 0.0f)
++    {
++        float const ux = (GALES[1].x - GALES[0].x) / GALE_APART;
++        float const uy = (GALES[1].y - GALES[0].y) / GALE_APART;
++        return { GALES[0].x + ux * along - uy * beside, GALES[0].y + uy * along + ux * beside, GALES[0].z };
++    }
++}
++
++// The whole clear: each boss in turn, and after each the slipstream from where it died to the next one's island.
++TEST(VortexPinnacleEvents, RouteOrder)
++{
++    for (BossRosterPatch const& p : BossRosterRegistry::AllPatches())
++        EXPECT_NE(p.mapId, MAP_ID) << "the three bosses are derived from their spawn rows and bits, in route order";
++
++    EXPECT_EQ(Picked(0), NPC_ERTAN);
++    EXPECT_EQ(Trigger(ENTRANCE, 0), 0u) << "a fresh party walks to Ertan";
++
++    EXPECT_EQ(Picked(1), NPC_ALTAIRUS);
++    EXPECT_EQ(Trigger(ERTAN, 1), 30004u) << "Ertan dead: his slipstream";
++    EXPECT_EQ(Trigger(StreamOf(30004).land, 1), 0u) << "landed: nothing more to take";
++    EXPECT_FALSE(GalesAhead(SECOND_START, Done(1))) << "the trash before the gales first";
++    EXPECT_TRUE(GalesAhead(OnTheWay(-40.0f), Done(1)));
++    EXPECT_FALSE(GalesAhead(OnTheWay(60.0f), Done(1))) << "past them: on to Altairus";
++
++    EXPECT_EQ(Picked(2), NPC_ASAAD);
++    EXPECT_EQ(Trigger(ALTAIRUS, 2), 30005u) << "Altairus dead: his slipstream";
++    EXPECT_EQ(Trigger(StreamOf(30005).land, 2), 0u);
++
++    EXPECT_EQ(Picked(3), 0u);
++    EXPECT_EQ(Trigger(ASAAD, 3), 0u) << "Asaad dead: the run is over";
++    EXPECT_EQ(Trigger(ENTRANCE, 3), 0u);
++}
++
++TEST(VortexPinnacleEvents, BothEventsAreDueByPositionAndNeverLatch)
++{
++    std::uint32_t const hooks[] = { HOOK_VP_SLIPSTREAM, HOOK_VP_GALES };
++    for (std::uint32_t const id : { EVENT_SLIPSTREAM, EVENT_GALES })
++    {
++        DungeonEvent const* ev = Event(id);
++        ASSERT_NE(ev, nullptr) << id;
++        EXPECT_EQ(ev->activation, EventActivation::Conditional) << ev->name;
++        EXPECT_TRUE(static_cast<bool>(ev->condition)) << ev->name;
++        EXPECT_TRUE(ev->repeatable) << ev->name << ": a wipe puts the party back at the entrance";
++        EXPECT_TRUE(ev->required) << ev->name;
++        EXPECT_TRUE(ev->stepsOwnMovement) << ev->name;
++        EXPECT_TRUE(ev->ownsThePull) << ev->name;
++        EXPECT_FALSE(ev->drivesInCombat) << ev->name << ": a fight is the combat engine's";
++        ASSERT_EQ(ev->steps.size(), 1u) << ev->name;
++        EXPECT_EQ(ev->steps[0].kind, EventStepKind::Custom) << ev->name;
++        EXPECT_EQ(ev->steps[0].hookId, hooks[id - 1]) << ev->name;
++        // Longer than any one bot's own limit, so a bot is carried before the run stalls.
++        EXPECT_GT(ev->steps[0].timeoutMs, std::max(PassLimitMs(400.0f), GALE_BEHIND_LIMIT_MS)) << ev->name;
++    }
++}
++
++TEST(VortexPinnacleEvents, HookIdsAreUnique)
++{
++    EXPECT_EQ(HOOK_VP_SLIPSTREAM, 81u);
++    EXPECT_EQ(HOOK_VP_GALES, 82u);
++    EXPECT_TRUE(ObjectiveHookRegistry::Has(HOOK_VP_SLIPSTREAM));
++    EXPECT_TRUE(ObjectiveHookRegistry::Has(HOOK_VP_GALES));
++    for (std::uint32_t const id : ObjectiveHookRegistry::DuplicateIds())
++        EXPECT_TRUE(id != HOOK_VP_SLIPSTREAM && id != HOOK_VP_GALES) << "hook " << id << " was registered twice";
++}
++
++// The island comes from the position alone: the bosses, the outermost creatures of each island, each slipstream's box
++// and each landing.
++TEST(VortexPinnacleEvents, EveryPlaceLiesOnItsIsland)
++{
++    for (Spot const& s : { ENTRANCE, ERTAN, Spot{ -357.0f, 26.0f, 627.0f }, Spot{ -503.0f, -186.0f, 640.0f },
++                           Spot{ -565.0f, -191.0f, 640.0f }, Spot{ -669.0f, -64.0f, 635.0f } })
++        EXPECT_EQ(IslandOf(s), Island::Ertan) << s.x << " " << s.y;
++    for (Spot const& s : { SECOND_START, ALTAIRUS, GALES[0], GALES[1], Spot{ -934.0f, -120.9f, 677.5f },
++                           Spot{ -1271.7f, 87.3f, 740.1f }, Spot{ -1192.9f, 120.0f, 740.1f } })
++        EXPECT_EQ(IslandOf(s), Island::Altairus) << s.x << " " << s.y;
++    for (Spot const& s : { THIRD_START, ASAAD, Spot{ -1124.0f, 471.0f, 645.0f }, Spot{ -822.0f, 474.0f, 700.0f },
++                           Spot{ -918.0f, 567.0f, 717.0f } })
++        EXPECT_EQ(IslandOf(s), Island::Asaad) << s.x << " " << s.y;
++    for (Slipstream const& s : SLIPSTREAMS)
++    {
++        EXPECT_EQ(IslandOf(s.box), s.from) << s.trigger;
++        EXPECT_EQ(IslandOf(s.land), s.to) << s.trigger;
++    }
++}
++
++// Back at the entrance after a wipe, or after `dc on` there: the slipstream beside the arrival that opened with the
++// last boss, never the way through the island again. On the island already, nothing; and with a boss passed over, no
++// slipstream leads back to it, so none is taken.
++TEST(VortexPinnacleEvents, ReentryFromTheArrivalTakesTheShortcut)
++{
++    EXPECT_EQ(Trigger(ENTRANCE, 1), 30007u) << "Ertan dead: to the second island";
++    EXPECT_EQ(Trigger(ENTRANCE, 2), 30008u) << "Altairus dead: to the third";
++    EXPECT_EQ(Trigger(ERTAN, 2), 30008u) << "the only one from the first island to the third";
++
++    EXPECT_EQ(Trigger(SECOND_START, 1), 0u);
++    EXPECT_EQ(Trigger(THIRD_START, 2), 0u);
++
++    EXPECT_EQ(Trigger(SECOND_START, 0), 0u) << "Ertan stands, and nothing leads back to him";
++    EXPECT_EQ(SlipstreamFor(ENTRANCE, { false, true, false }), nullptr) << "Ertan passed over: he is next";
++    EXPECT_EQ(SlipstreamFor(THIRD_START, { true, false, false }), nullptr);
++}
++
++// The core takes a trigger only from inside its box: 4 x 4 yd and 6 yd high, its middle 1.5 yd over the floor.
++TEST(VortexPinnacleEvents, TheTriggerIsSentFromInsideItsBox)
++{
++    for (Slipstream const& s : SLIPSTREAMS)
++    {
++        Spot const b = s.box;
++        EXPECT_TRUE(InBox({ b.x, b.y, b.z - BOX_ABOVE_FLOOR }, s)) << s.trigger << ": on the floor";
++        EXPECT_TRUE(InBox({ b.x + 1.7f, b.y - 1.7f, b.z }, s)) << s.trigger;
++        EXPECT_FALSE(InBox({ b.x + 1.9f, b.y, b.z }, s)) << s.trigger << ": on its very side";
++        EXPECT_FALSE(InBox({ b.x, b.y - 2.1f, b.z }, s)) << s.trigger;
++        EXPECT_FALSE(InBox({ b.x, b.y, b.z + 2.9f }, s)) << s.trigger;
++        EXPECT_FALSE(InBox(s.land, s)) << s.trigger;
++    }
++    // Where the five stand in the trigger rows.
++    EXPECT_LT(Flat(StreamOf(30004).box, { -775.517f, -70.9323f, 0.0f }), 0.1f);
++    EXPECT_LT(Flat(StreamOf(30005).box, { -1190.88f, 125.203f, 0.0f }), 0.1f);
++    EXPECT_LT(Flat(StreamOf(30007).box, { -310.458f, -29.7448f, 0.0f }), 0.1f);
++    EXPECT_LT(Flat(StreamOf(30008).box, { -382.441f, 42.316f, 0.0f }), 0.1f);
++}
++
++// Each of the five walks into the box and has its own trigger sent, and the leader goes last: it is the one that
++// drives, and a bot it leaves behind has nobody to send for it.
++TEST(VortexPinnacleEvents, LegsForgeTheTriggerForEveryMember)
++{
++    Slipstream const& s = StreamOf(30004);
++    Spot const floor = { s.box.x, s.box.y, s.box.z - BOX_ABOVE_FLOOR };
++    std::vector<PassFact> facts = { Member(ERTAN, true), Member(ERTAN), Member(ERTAN), Member(ERTAN), Member(ERTAN) };
++    std::vector<int> sent(5, 0);
++    std::vector<std::size_t> across;
++    for (int look = 0; look < 60 && across.size() < 5; ++look)
++    {
++        std::vector<PassOrder> const orders = PlanPass(facts, Done(1), 0);
++        ASSERT_EQ(orders.size(), 5u);
++        for (std::size_t i = 0; i < 5; ++i)
++        {
++            PassOrder const& o = orders[i];
++            bool const here = IslandOf(facts[i].at) == Island::Ertan;
++            ASSERT_EQ(o.stream != nullptr, here) << "member " << i;
++            if (o.act == PassAct::Walk)  // 7 yd a look, and member 3 comes late
++            {
++                float const left = Flat(facts[i].at, floor);
++                float const step = look < 20 && i == 3 ? 0.0f : std::min(7.0f, left);
++                facts[i].at.x += (floor.x - facts[i].at.x) * step / std::max(left, 0.01f);
++                facts[i].at.y += (floor.y - facts[i].at.y) * step / std::max(left, 0.01f);
++                facts[i].at.z = floor.z;
++            }
++            else if (o.act == PassAct::Send)
++            {
++                EXPECT_TRUE(InBox(facts[i].at, s)) << "member " << i;
++                EXPECT_EQ(o.stream->trigger, 30004u);
++                ++sent[i];
++                facts[i].at = o.stream->land;
++                across.push_back(i);
++            }
++            else if (here)
++                EXPECT_TRUE(i == 0 && o.act == PassAct::Wait) << "member " << i << " does nothing";
++        }
++    }
++    EXPECT_EQ(sent, (std::vector<int>{ 1, 1, 1, 1, 1 }));
++    ASSERT_EQ(across.size(), 5u);
++    EXPECT_EQ(across.back(), 0u) << "the leader goes last";
++    EXPECT_EQ(across[3], 3u) << "and waits for the one that comes late";
++    EXPECT_EQ(Acts(PlanPass(facts, Done(1), 0)), std::vector<PassAct>(5, PassAct::None));
++}
++
++// A bot the leader has left behind is still driven: put back at the entrance by a release, say.
++TEST(VortexPinnacleEvents, AStragglerIsSentAfterItsLeader)
++{
++    std::vector<PassFact> facts = { Member(THIRD_START, true), Member(ENTRANCE), Member(THIRD_START) };
++    std::vector<PassOrder> const orders = PlanPass(facts, Done(2), 0);
++    ASSERT_EQ(orders.size(), 3u);
++    EXPECT_EQ(Acts(orders), (std::vector<PassAct>{ PassAct::None, PassAct::Walk, PassAct::None }));
++    ASSERT_NE(orders[1].stream, nullptr);
++    EXPECT_EQ(orders[1].stream->trigger, 30008u);
++    EXPECT_TRUE(PassMayStart(facts, false)) << "the party is not together, and waiting does not bring it together";
++}
++
++TEST(VortexPinnacleEvents, TheDeadAndTheLandingAreLeftAlone)
++{
++    Slipstream const& s = StreamOf(30007);
++    std::vector<PassFact> facts = { Member(s.box, true), Member(s.box), Member(ENTRANCE) };
++    facts[1].landing = true;
++    facts[2].alive = false;
++    EXPECT_EQ(Acts(PlanPass(facts, Done(1), 0)),
++              (std::vector<PassAct>{ PassAct::Wait, PassAct::Landing, PassAct::None }))
++        << "the leader waits for the one on its way and not for the dead";
++}
++
++// A human walks and crosses by themself, and their own client sends their trigger. The leader waits in the box until
++// they are gone, 20 seconds at most, and only once the bots are across.
++TEST(VortexPinnacleEvents, AHumanIsWaitedForAndNeverMoved)
++{
++    Slipstream const& s = StreamOf(30004);
++    std::vector<PassFact> facts = { Member(s.box, true), Human(ERTAN), Member(s.box) };
++    EXPECT_EQ(Acts(PlanPass(facts, Done(1), 0)),
++              (std::vector<PassAct>{ PassAct::Wait, PassAct::None, PassAct::Send }));
++    facts[2].at = s.land;
++    EXPECT_EQ(Acts(PlanPass(facts, Done(1), 0)),
++              (std::vector<PassAct>{ PassAct::WaitForHuman, PassAct::None, PassAct::None }));
++    EXPECT_EQ(PlanPass(facts, Done(1), HUMAN_WAIT_MS - 1)[0].act, PassAct::WaitForHuman);
++    EXPECT_EQ(PlanPass(facts, Done(1), HUMAN_WAIT_MS)[0].act, PassAct::Send);
++    facts[1].at = s.land;
++    EXPECT_EQ(PlanPass(facts, Done(1), 0)[0].act, PassAct::Send) << "the human is across";
++    facts[1] = Human(ERTAN);
++    facts[1].alive = false;
++    EXPECT_EQ(PlanPass(facts, Done(1), 0)[0].act, PassAct::Send) << "a dead human is not waited for here";
++    facts[1] = Human(s.box);
++    facts[1].heldMs = 999999;
++    facts[1].limitMs = 1;
++    EXPECT_EQ(PlanPass(facts, Done(1), 0)[1].act, PassAct::None) << "nor carried";
++}
++
++// A bot that does not get across is carried, and the line names it as the dojo's judge reads it
++// (dojo/leeroy_dojo/realm/vortex_pinnacle.py, FALLBACK and its fields).
++TEST(VortexPinnacleEvents, ABotThatIsNotAcrossInTimeIsCarriedAndNamed)
++{
++    EXPECT_EQ(PassLimitMs(0.0f), 20000u);
++    EXPECT_EQ(PassLimitMs(100.0f), 40000u) << "100 yd take a bot 14 s";
++
++    std::vector<PassFact> facts = { Member(StreamOf(30005).box, true), Member(ALTAIRUS), Member(StreamOf(30005).box) };
++    facts[1].heldMs = facts[2].heldMs = PASS_LIMIT_MS - 1;
++    facts[2].sends = 3;
++    EXPECT_EQ(Acts(PlanPass(facts, Done(2), 0)), (std::vector<PassAct>{ PassAct::Wait, PassAct::Walk, PassAct::Send }));
++    facts[1].heldMs = facts[2].heldMs = PASS_LIMIT_MS;
++    std::vector<PassOrder> const orders = PlanPass(facts, Done(2), 0);
++    EXPECT_EQ(Acts(orders), (std::vector<PassAct>{ PassAct::Wait, PassAct::Carry, PassAct::Carry }));
++    EXPECT_STREQ(orders[1].reason, "stuck") << "it never reached the box";
++    EXPECT_STREQ(orders[2].reason, "refused") << "it was sent and did not go";
++
++    // The leader too, once nobody is left, and not before.
++    facts[0].heldMs = PASS_LIMIT_MS;
++    EXPECT_EQ(PlanPass(facts, Done(2), 0)[0].act, PassAct::Wait);
++    facts[1].at = facts[2].at = THIRD_START;
++    EXPECT_EQ(PlanPass(facts, Done(2), 0)[0].act, PassAct::Carry);
++
++    std::string const line = "[DC:Tank] " + CarryLine(HOOK_VP_SLIPSTREAM, 30005, 105, orders[1].reason);
++    std::regex const judge("\\bVortexPinnacle \\S+ hook (\\d+) fallback:\\s+trigger=(\\d+) guid=(\\d+) "
++                           "reason=[a-z][a-z0-9_-]*\\s*$");
++    std::smatch read;
++    ASSERT_TRUE(std::regex_search(line, read, judge)) << line;
++    EXPECT_EQ(read[1], "81");
++    EXPECT_EQ(read[2], "30005");
++    EXPECT_EQ(read[3], "105");
++}
++
++// A crossing begins with a party that has rested and looted. Once one is across it goes on.
++TEST(VortexPinnacleEvents, ACrossingStartsReadyAndIsFinished)
++{
++    std::vector<PassFact> facts = { Member(ERTAN, true), Member(ERTAN), Human(ERTAN) };
++    EXPECT_FALSE(PassMayStart(facts, false));
++    EXPECT_TRUE(PassMayStart(facts, true));
++    facts[1].at = SECOND_START;
++    EXPECT_TRUE(PassMayStart(facts, false));
++    facts[1].alive = false;
++    EXPECT_FALSE(PassMayStart(facts, false)) << "the dead are not waiting over there";
++}
++
++// --- the gales ---------------------------------------------------------------
++
++TEST(VortexPinnacleEvents, TheStandsAreWhereTheWindIsNot)
++{
++    EXPECT_NEAR(Flat(GALES[0], GALES[1]), GALE_APART, 0.01f);
++    for (std::size_t stand = 0; stand < 3; ++stand)
++    {
++        EXPECT_NEAR(GaleAlong(GaleStand(stand)), GALE_STANDS[stand], 0.01f);
++        EXPECT_NEAR(GaleBeside(GaleStand(stand)), 0.0f, 0.01f);
++    }
++    float const strong = GALE_STRONG_REACH + GALE_MARGIN;
++    float const weak = GALE_WEAK_REACH + GALE_MARGIN;
++    // Before and behind: out of both, and the first in range of a 30 yd spell for a party gathered there.
++    EXPECT_GT(Flat(GaleStand(0), GALES[0]) - GALE_AT_STAND, strong);
++    EXPECT_LT(Flat(GaleStand(0), GALES[0]) + GALE_GATHERED, 30.0f);
++    EXPECT_GT(Flat(GaleStand(2), GALES[1]) - GALE_AT_STAND, strong);
++    // Between: out of the second's strong reach and the first's weak one, and the second in range.
++    EXPECT_GT(Flat(GaleStand(1), GALES[1]), strong);
++    EXPECT_GT(Flat(GaleStand(1), GALES[0]), weak);
++    EXPECT_LT(Flat(GaleStand(1), GALES[1]) + GALE_GATHERED, 30.0f);
++    // And why there are two walks: no spot is out of both strong reaches, and from before the first gale the second is
++    // out of the 40 yd in which the bots shoot one.
++    EXPECT_LT(GALE_APART, 2 * strong);
++    EXPECT_GT(Flat(GaleStand(0), GALES[1]), 40.0f);
++    // The last of a gathered party, off at the last moment, is out of a gale's weak reach before its quiet ends.
++    for (std::size_t gale = 0; gale < 2; ++gale)
++    {
++        float const yards = Flat(GaleStand(gale), GALES[gale]) + GALE_GATHERED + weak;
++        EXPECT_LT(GALE_FRESH_MS + yards / 7.0f * 1000.0f, GALE_QUIET_LASTS_MS) << "gale " << gale + 1;
++    }
++}
++
++TEST(VortexPinnacleEvents, GalesWaitForTheQuietWindow)
++{
++    std::array<std::uint32_t, 2> const awake = { GALE_AGE_UNKNOWN, GALE_AGE_UNKNOWN };
++    std::array<std::uint32_t, 2> const first = { 1000, GALE_AGE_UNKNOWN };
++    std::array<std::uint32_t, 2> const second = { 9000, 1000 };
++    auto const is = [](GaleOrder const& o, bool walk, std::size_t stand) { return o.walk == walk && o.stand == stand; };
++
++    EXPECT_TRUE(is(GaleStep(OnTheWay(-55.0f), awake, 2, true), true, 0)) << "to the stand before them";
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), awake, 2, true), false, 0)) << "the first blows";
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), { GALE_AGE_UNKNOWN, 0 }, 2, true), false, 0)) << "the second is no help";
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), first, 2, false), false, 0)) << "the bots are not there yet";
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), first, 2, true), true, 1));
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), { GALE_FRESH_MS, 0 }, 2, true), true, 1));
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), { GALE_FRESH_MS + 1, 0 }, 2, true), false, 0)) << "too late for this one";
++
++    EXPECT_TRUE(is(GaleStep(OnTheWay(-10.0f), awake, 2, false), true, 1)) << "nobody stops in the wind";
++    EXPECT_TRUE(is(GaleStep(GaleStand(1), first, 2, true), false, 1)) << "the second blows";
++    EXPECT_TRUE(is(GaleStep(GaleStand(1), second, 2, false), false, 1)) << "the bots are still at the first";
++    EXPECT_TRUE(is(GaleStep(GaleStand(1), second, 2, true), true, 2));
++    EXPECT_TRUE(is(GaleStep(OnTheWay(25.0f), awake, 2, false), true, 2));
++    EXPECT_TRUE(is(GaleStep(GaleStand(2), awake, 2, true), false, 2));
++    EXPECT_TRUE(is(GaleStep(OnTheWay(8.9f, 12.0f), awake, 2, true), true, 1)) << "thrown aside: back to the stand";
++
++    // A bot goes no further than the stand its leader is on or walks to.
++    EXPECT_TRUE(is(GaleStep(GaleStand(0), first, 0, true), false, 0));
++    EXPECT_TRUE(is(GaleStep(GaleStand(1), second, 1, true), false, 1));
++    EXPECT_TRUE(is(GaleStep(OnTheWay(-40.0f), first, 2, true), true, 0)) << "one far behind stops before the first";
++}
++
++// The window is counted from the last look at which the gale was awake, which is never too late; a gale found quiet has
++// been so for nobody knows how long.
++TEST(VortexPinnacleEvents, AnUnknownQuietIsNoWindow)
++{
++    GaleWatch watch;
++    EXPECT_EQ(QuietAge(watch, GALE_QUIET, 5000), GALE_AGE_UNKNOWN);
++    EXPECT_EQ(QuietAge(watch, GALE_WEAK, 6000), GALE_AGE_UNKNOWN);
++    EXPECT_EQ(QuietAge(watch, GALE_STRONG, 7000), GALE_AGE_UNKNOWN);
++    EXPECT_EQ(QuietAge(watch, 77, 8000), GALE_AGE_UNKNOWN) << "an unknown phase is no quiet one";
++    EXPECT_EQ(QuietAge(watch, GALE_QUIET, 9500), 1500u) << "since the last look at which it was awake";
++    EXPECT_EQ(QuietAge(watch, GALE_QUIET, 12000), 4000u);
++    GaleWatch wrapped;
++    QuietAge(wrapped, GALE_STRONG, 0xFFFFFF00u);
++    EXPECT_EQ(QuietAge(wrapped, GALE_QUIET, 0x100u), 0x200u) << "the clock starts over every 49 days";
++}
++
++TEST(VortexPinnacleEvents, TheGalesAreDueOnTheirWayOnly)
++{
++    DoneBosses const now = Done(1);
++    EXPECT_FALSE(GalesAhead(OnTheWay(-61.0f), now));
++    EXPECT_TRUE(GalesAhead(OnTheWay(-59.0f), now)) << "20 yd are 3 s, the longest between two looks";
++    EXPECT_TRUE(GalesAhead(OnTheWay(0.0f, 25.0f), now)) << "thrown aside";
++    EXPECT_FALSE(GalesAhead(OnTheWay(0.0f, 35.0f), now));
++    EXPECT_FALSE(GalesAhead(GaleStand(2), now));
++    EXPECT_FALSE(GalesAhead(OnTheWay(-30.0f), Done(0)));
++    EXPECT_FALSE(GalesAhead(OnTheWay(-30.0f), Done(2))) << "Altairus dead: nobody goes back";
++    EXPECT_FALSE(GalesAhead(ENTRANCE, now));
++
++    // No trash on that stretch: the creatures nearest to it, along the line through the gales.
++    for (Spot const& s : { Spot{ -1039.2f, -151.2f, 694.9f }, Spot{ -989.7f, -119.9f, 695.0f },
++                           Spot{ -1101.8f, 21.7f, 704.7f }, Spot{ -1125.7f, 1.5f, 704.7f } })
++        EXPECT_FALSE(GalesAhead(s, now)) << s.x << " " << s.y;
++
++    // The leader, past them, waits for a bot that is not.
++    EXPECT_TRUE(GalesDue(GaleStand(2), { GaleStand(2), OnTheWay(5.0f) }, now));
++    EXPECT_TRUE(GalesDue(GaleStand(2), { SECOND_START }, now));
++    EXPECT_FALSE(GalesDue(GaleStand(2), { GaleStand(2), GaleStand(2) }, now));
++    EXPECT_FALSE(GalesDue(GaleStand(2), {}, now));
++    EXPECT_FALSE(GalesDue(GaleStand(2), { ENTRANCE }, now)) << "that one needs a slipstream";
++    EXPECT_FALSE(GalesDue(OnTheWay(80.0f), { OnTheWay(5.0f) }, now)) << "the leader is long past";
++    EXPECT_FALSE(GalesDue(GaleStand(2), { OnTheWay(5.0f) }, Done(2)));
++}
++
++// The crossing played out: five bots at 7 yd a second, the gales as mod-leeroy's script runs them (quiet 10 s after a
++// hit, weak 5 s more, the next hit takes 10 s after the last), the shots as mod-playerbots fires them (one at a time at
++// each, within 40 yd of the leader and 30 of the shooter, 2.5 s from the start of the cast to the hit). However rarely
++// the leader looks and however few can shoot, all come across and nobody is in a wind.
++TEST(VortexPinnacleEvents, NobodyIsInTheWindOnTheWayAcross)
++{
++    constexpr std::size_t kBots = 5;
++    for (int const lookMs : { 200, 1000, 2000, 2500, 3000 })
++        for (std::size_t const shooters : { 1u, 3u })
++            for (int const reactMs : { 300, 1000, 2000 })
++            {
++                SCOPED_TRACE("a look every " + std::to_string(lookMs) + " ms, " + std::to_string(shooters) +
++                             " shooters, each every " + std::to_string(reactMs) + " ms");
++                std::array<Spot, kBots> at, goal;
++                for (std::size_t i = 0; i < kBots; ++i)
++                    at[i] = goal[i] = OnTheWay(-58.0f - 3.75f * static_cast<float>(i));
++                std::array<int, kBots> castUntil{};
++                std::array<int, 2> hitAt = { -100000, -100000 };
++                std::array<int, 2> landsAt = { -1, -1 };
++                std::array<GaleWatch, 2> watch;
++                auto const phase = [&](std::size_t g, int t)
++                { return t - hitAt[g] < 10000 ? GALE_QUIET : t - hitAt[g] < 15000 ? GALE_WEAK : GALE_STRONG; };
++
++                int across = -1;
++                int inWind = 0;
++                for (int t = 0; t < 90000 && across < 0; t += 100)
++                {
++                    if (t % lookMs == 0)
++                    {
++                        std::array<std::uint32_t, 2> age{};
++                        for (std::size_t g = 0; g < 2; ++g)
++                            age[g] = QuietAge(watch[g], phase(g, t), static_cast<std::uint32_t>(t + 1));
++                        bool const gathered = std::all_of(at.begin(), at.end(), [&](Spot const& s)
++                                                          { return Flat(s, at[0]) <= GALE_GATHERED; });
++                        GaleOrder const lead = GaleStep(at[0], age, 2, gathered);
++                        if (!lead.walk && lead.stand == 2 && std::none_of(at.begin(), at.end(), BehindTheGales))
++                            across = t;
++                        for (std::size_t i = 0; i < kBots; ++i)
++                            if (castUntil[i] <= t)
++                                goal[i] = GaleStand((i ? GaleStep(at[i], age, lead.stand, true) : lead).stand);
++                    }
++                    for (std::size_t i = 1; i <= shooters; ++i)
++                        if ((t + static_cast<int>(i) * 100) % reactMs == 0 && castUntil[i] <= t &&
++                            Flat(at[i], goal[i]) <= 0.7f)
++                            for (std::size_t g = 0; g < 2; ++g)
++                                if (phase(g, t) != GALE_QUIET && landsAt[g] < 0 && Flat(at[0], GALES[g]) <= 40.0f &&
++                                    Flat(at[i], GALES[g]) <= 30.0f)
++                                {
++                                    landsAt[g] = t + 2500;
++                                    castUntil[i] = t + 2000;
++                                    break;
++                                }
++                    for (std::size_t g = 0; g < 2; ++g)
++                        if (landsAt[g] >= 0 && t >= landsAt[g])
++                        {
++                            landsAt[g] = -1;
++                            if (t - hitAt[g] >= 10000)
++                                hitAt[g] = t;
++                        }
++                    for (std::size_t i = 0; i < kBots; ++i)
++                    {
++                        float const left = Flat(at[i], goal[i]);
++                        if (castUntil[i] <= t && left > 0.7f)
++                        {
++                            float const part = std::min(0.7f, left - 0.65f) / left;
++                            at[i].x += (goal[i].x - at[i].x) * part;
++                            at[i].y += (goal[i].y - at[i].y) * part;
++                        }
++                        for (std::size_t g = 0; g < 2; ++g)
++                        {
++                            float const reach = phase(g, t) == GALE_STRONG ? GALE_STRONG_REACH
++                                : phase(g, t) == GALE_WEAK ? GALE_WEAK_REACH : 0.0f;
++                            inWind += Flat(at[i], GALES[g]) < reach ? 1 : 0;
++                        }
++                    }
++                }
++                EXPECT_EQ(inWind, 0);
++                EXPECT_GE(across, 0) << "not across in 90 s";
++                EXPECT_LT(across, 60000);
++            }
++}
++
++// --- what the hooks do with it -------------------------------------------------
++
++// Every trigger goes through the session of the bot it is for (the core looks at where that session's player stands), a
++// human is out before anything is done with an order, and there is one teleport, which Carry and the bot left behind
++// the gales share.
++TEST(VortexPinnacleEvents, TheDriverSendsEachBotThroughItsOwnSession)
++{
++    std::string const code = Source("src/Ai/Dungeon/DungeonClear/Overrides/VortexPinnacleDriver.cpp");
++    ASSERT_FALSE(code.empty());
++    EXPECT_EQ(Count(code, "HandleAreaTriggerOpcode("), 1u);
++    EXPECT_EQ(Count(code, "member->GetSession()->HandleAreaTriggerOpcode(p);"), 1u);
++    EXPECT_EQ(Count(code, "ForgeAreaTrigger(member, s.trigger);"), 1u);
++    EXPECT_EQ(Count(code, "NearTeleportTo("), 1u);
++    EXPECT_EQ(Count(code, "TeleportTo("), 1u);
++
++    std::size_t const carryOut = code.find("void CarryOut(");
++    ASSERT_NE(carryOut, std::string::npos);
++    std::size_t const human = code.find("if (!memberAI)\n            return;", carryOut);
++    ASSERT_NE(human, std::string::npos);
++    EXPECT_LT(human, code.find("switch (order.act)", carryOut));
++}
++
++// The bots are walked by their leader's hook, so their own follow stands down first: before the loot yield, the scout
++// lag that holds a bot 15 yd behind the tank, and the follow itself.
++TEST(VortexPinnacleEvents, AFollowerStandsDownWhileItsLeaderDrives)
++{
++    std::string const code = Source("src/Ai/Dungeon/DungeonClear/Action/DcFollowerActions.cpp");
++    std::size_t const action = code.find("bool DungeonClearFollowTankAction::Execute(");
++    ASSERT_NE(action, std::string::npos);
++    std::size_t const stand = code.find("if (VpLeaderDrivesFollower(bot, tank))", action);
++    ASSERT_NE(stand, std::string::npos);
++    EXPECT_LT(stand, code.find("DcLootPolicy::StripSkippedLoot(botAI);", action));
++    EXPECT_LT(stand, code.find("IsLeaderDynamicScouting(bot)", action));
++    EXPECT_LT(code.find("return true;", stand), code.find("DcLootPolicy::StripSkippedLoot(botAI);", action));
++}
