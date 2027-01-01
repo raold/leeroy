@@ -94,19 +94,25 @@ async def serve(root: Path, *, make_llm=None, ollama_conf: Path | None = None,
 
 async def _serve(root: Path, *, make_llm=None, ollama_conf: Path | None = None,
                  ready=None) -> int:
-    """The `run` command inside asyncio.run: a "start" snapshot, the app, its startup checks,
-    then MindApp.run() until Ctrl+C or stop(). `ready(app)` is told about the app (tests)."""
-    from .app import MindApp, startup_checks
+    """The `run` command inside asyncio.run: a "start" snapshot (beside the app, or before it when
+    a migration waits for it: storage/startcopy.py), the app, its startup checks, then
+    MindApp.run() until Ctrl+C or stop(). `ready(app)` is told about the app (tests)."""
     from .config import ConfigError, load_config
-    from .storage.db import EmbeddingMismatch
-    if (root / "mind.db").exists():
-        _snapshot_file(root / "mind.db", root / "snapshots", "start")
+    from .storage.startcopy import StartCopy
     try:
         cfg = load_config(root / "mind.toml")
     except ConfigError as e:
         log.error("config_invalid: %s", e)
         return 1
+    async with StartCopy(root) as copy:
+        return await _serve_app(cfg, root, copy, make_llm=make_llm, ollama_conf=ollama_conf, ready=ready)
+
+
+async def _serve_app(cfg, root: Path, copy, *, make_llm, ollama_conf, ready) -> int:
+    from .app import MindApp, startup_checks
+    from .storage.db import EmbeddingMismatch
     app = MindApp(cfg, root, llm=(make_llm or _default_llm)(cfg))
+    copy.attach(app)
     if ready is not None:
         ready(app)
     try:
@@ -275,7 +281,9 @@ def _doctor_db(root: Path, latest: int, cfg=None) -> list[tuple[bool | None, str
         if human is not None:
             lines += _doctor_notes(store, personas, human, cfg)
         lines += _doctor_tuning(conn, cfg)
-        return lines
+        from .storage.startcopy import result
+        made, text = result(conn)
+        return lines + ([(False, text)] if made is False else [])
     except sqlite3.Error as e:
         return [(False, f"mind.db cannot be read: {e}"), (False, "personas: not read")]
     finally:
@@ -571,6 +579,10 @@ def cmd_db(args) -> int:
         from .storage.prune_cli import run
         return run(root, go=args.go, vacuum=args.vacuum, as_of=args.as_of)
     if args.action == "snapshot":
+        from .storage.startcopy import OWN_LABELS
+        if args.label in OWN_LABELS:
+            print(f"the label {args.label!r} is the running mind's own; choose another", file=sys.stderr)
+            return 1
         if not path.exists():
             print(f"no mind.db at {path}", file=sys.stderr)
             return 1

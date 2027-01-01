@@ -8,6 +8,7 @@ import time
 from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import sqlite_vec
 
@@ -170,12 +171,13 @@ def snapshot(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
 
 
 async def snapshot_off_loop(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
-                            now: float | None = None) -> Path:
-    """snapshot() in a thread, so the loop goes on meanwhile. A cancel ends the copy at its next
+                            now: float | None = None, *, begun: Callable[[], None] | None = None) -> Path:
+    """snapshot() in a thread, so the loop goes on meanwhile. `begun` is called there once the
+    copy reads: nothing written later gets into it. A cancel ends the copy at its next
     step and is passed on once the thread is over: whoever cancelled may checkpoint or close the
     database next, and a checkpoint waits for a copy that still reads."""
     stop = threading.Event()
-    work = asyncio.ensure_future(asyncio.to_thread(_copy, _main_file(conn), dir, label, keep, now, stop))
+    work = asyncio.ensure_future(asyncio.to_thread(_copy, _main_file(conn), dir, label, keep, now, stop, begun))
     try:
         await asyncio.wait({work})
     except asyncio.CancelledError:
@@ -193,7 +195,7 @@ def _main_file(conn: sqlite3.Connection) -> Path:
 
 
 def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
-          stop: threading.Event | None = None) -> Path:
+          stop: threading.Event | None = None, begun: Callable[[], None] | None = None) -> Path:
     def step(*_) -> None:
         if stop is not None and stop.is_set():
             raise SnapshotStopped(label)
@@ -217,6 +219,8 @@ def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
             # starts the copy over, and a steady writer would keep it from ever ending.
             src.execute("BEGIN")
             src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            if begun is not None:
+                begun()
             src.backup(out, pages=SNAPSHOT_PAGES, progress=step)
         os.replace(tmp, dest)
     except BaseException:

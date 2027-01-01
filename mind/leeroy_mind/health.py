@@ -30,6 +30,8 @@ What it looks at:
 - the Realm on in mind.toml with a screen that cannot be ready (realm/blocklist.txt unavailable, or
   no cached guild name: a FAIL), the newest weekly evaluation incomplete, no secret probe ever
   recorded while secrets exist, and offline raids blocked on each of the last 3 days (notes);
+- the copy of mind.db the newest start made (storage/startcopy.py): a FAIL while the last finished
+  one failed, since the mind runs on without it;
 - GPU runs (gputrain): a FAIL while a run's live model is marked not restored
   (restore_failed.json) or a run held the GPU with its detector blind (detector_blind.json),
   each named by its code; a note while a run is under way (active.json);
@@ -1237,6 +1239,19 @@ def _weekly_eval(conn) -> Check:
     return _table_check(name, check)
 
 
+def _start_copy(conn) -> Check:
+    """The copy of mind.db the newest start made (storage/startcopy.py): a FAIL while the last
+    finished one failed, which the mind itself outlives."""
+    name = "start-copy"
+    from .storage.startcopy import META, result
+
+    def check():
+        made, text = result(conn)
+        unread = made is None and conn.execute("SELECT 1 FROM meta WHERE key = ?", (META,)).fetchone()
+        return Check(name, FAIL if made is False else NOTE if unread else OK, text)
+    return _table_check(name, check)
+
+
 def _secret_gate(conn) -> Check:
     """No secret probe was ever recorded (probe_run) while a secret memory or fact exists: the
     secret gate (nightly.knowledge.secret_probe_passed) stays closed, so secrets never spread,
@@ -1302,6 +1317,7 @@ def _activity(root: Path, data: Path, now: float, open_log=None) -> list[Check]:
                 _guarded("unvoiced", _unvoiced, conn),
                 _guarded("realm-screen", _realm_screen, conn, data),
                 _guarded("weekly-eval", _weekly_eval, conn),
+                _guarded("start-copy", _start_copy, conn),
                 _guarded("secret-gate", _secret_gate, conn),
                 _guarded("offline-days", _offline_days, conn, now),
                 _guarded("training-lab", _training_lab, conn, now),
