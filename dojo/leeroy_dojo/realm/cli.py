@@ -78,6 +78,11 @@ def add_parser(sub) -> None:
     once.add_argument("--mode", choices=MODES,
                       help="read (the default) runs everything; proof starts no run once a set's clear bar is out of "
                            "reach. A resume keeps the run's mode")
+    full = cmds.add_parser("full-run", help="one run of a dungeon from its entrance to its end, for a person to read: "
+                           "bosses, deaths, time and where it stopped; never a gate",
+                           epilog="It needs no stimuli and forces nothing. Ctrl+C stops the world and writes the report.")
+    full.add_argument("--dungeon", required=True, choices=sorted(TABLES))
+    full.add_argument("--seed", required=True, type=int, help="its party's; one that no registered plan has")
     from .brc_diag import FOLLOW_AT, NAMES as DIAG_PARTS
     diag = cmds.add_parser("diag", help="the Blackrock Caverns diagnosis: a few tries at each boss, some from later "
                            "starts, and the follower check; never a gate",
@@ -462,6 +467,11 @@ def run(args: argparse.Namespace) -> int:
                 print(f"     {line}")
             for gate in report.get("gates", []):
                 print(f"     {gate['name']}: {gate['verdict']} ({gate['detail']})")
+            return 0 if report["ok"] else 1
+        elif command == "full-run":
+            from . import full_run, sets
+            report = full_run.run(layout, sets.TABLES[args.dungeon], args.seed)
+            print(full_run.text(report), end="")
             return 0 if report["ok"] else 1
         elif command == "diag":
             from . import brc_diag
