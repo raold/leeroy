@@ -132,6 +132,52 @@ GroupRezDecision DecideGroupRez(GroupRezBody const& body, bool fightNear,
     std::vector<GroupRezCandidate> const& candidates, GroupRezMemory& memory, GroupRezCasters const& casters,
     std::uint64_t now, std::uint64_t releaseMs);
 
+// -- A dead bot stands up beside the owner (Leeroy.GroupRez.RaiseBesideOwner), in a five-man only ------------------
+//
+// Inside an instance no body is released, and a ghost never finds the way back in. With no living rezzer there, or for
+// one already released, nothing would ever raise it.
+
+// A dead rezzer's own soulstone or reincarnation goes first for this long: one held back for good must not hold up
+// the rest.
+inline constexpr std::uint64_t kGroupRezSelfResMs = 180000;
+// A rezzer raised outside is on no map until it has arrived beside him; for this long it counts as there.
+inline constexpr std::uint64_t kGroupRezArriveMs = 10000;
+// Health and mana it stands up with.
+inline constexpr float kGroupRezBesidePart = 0.5f;
+// It stands this far from him.
+inline constexpr float kGroupRezBesideYards = 3.0f;
+
+// A dead bot of his group whose body lies in his copy of the instance.
+struct GroupRezFallen
+{
+    std::uint32_t guid = 0;
+    bool ghost = false;   // released: no rez is cast on it
+    bool rezzer = false;  // knows a rez spell
+    bool selfRes = false; // soulstone or reincarnation ready
+    bool waiting = false; // a rez is being cast on it, or landed and waits for an answer
+    bool fenced = false;  // left alone: a Realm lease or training owns it, or it could not be raised a moment ago
+};
+
+// He and his copy of the instance.
+struct GroupRezBeside
+{
+    bool here = false;    // he stands alive in a five-man dungeon
+    bool fight = false;   // he is in combat, a living member there is engaged, or a boss encounter is in progress
+    bool busy = false;    // he casts, is on a lift, a vehicle or a taxi, is being teleported, or has no floor under him
+    bool rezzer = false;  // a living member who knows a rez and is not fenced is there, or on its way there
+};
+
+// Which of them stands up beside him now; 0 for nobody. One at a time, so never two in one tick.
+//
+// Only after quietMs with him there and no fight (0 never); either restarts the clock, his being busy only waits. The
+// released ones all stand up, rezzers first. Of those lying there one does, a rezzer, who then raises the others by the
+// rules above; without a dead rezzer all do. Nobody lying there does while a living rezzer is there.
+std::uint32_t DecideGroupRezBeside(GroupRezBeside const& his, std::vector<GroupRezFallen> const& fallen,
+    std::optional<std::uint64_t>& quietSince, std::uint64_t now, std::uint64_t quietMs);
+
+// Is there a floor at this height? `ground` is the one found from there.
+bool GroupRezOnFloor(float z, float ground);
+
 // How the way to a body, or to a spot to cast from, came back.
 struct GroupRezWay
 {

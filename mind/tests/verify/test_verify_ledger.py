@@ -307,7 +307,7 @@ def test_the_dist_sets_every_native_switch_to_its_compiled_default():
         pytest.skip("not a full checkout: modules/ is absent")
     text = "\n".join(p.read_text("utf-8", errors="replace") for p in sorted(src.rglob("*.cpp")))
     compiled = dict(re.findall(r'(?:BoolSwitch|FeatureOn|GuardOn)\("(Leeroy\.[A-Za-z.]+)",\s*(true|false)\b', text))
-    assert len(compiled) == 41 and set(compiled.values()) == {"true"}
+    assert len(compiled) == 42 and set(compiled.values()) == {"true"}
     written = dict(re.findall(r"^(Leeroy\.[A-Za-z.]+) = ([01])$", dist.read_text("utf-8"), re.MULTILINE))
     assert {"Leeroy.Telemetry.Enable", "Leeroy.Training.Enable"} <= set(compiled)
     assert {k: compiled[k] for k in ("Leeroy.CastGuard", "Leeroy.GuildAdd.FollowRoster")} ==         {"Leeroy.CastGuard": "true", "Leeroy.GuildAdd.FollowRoster": "true"}
