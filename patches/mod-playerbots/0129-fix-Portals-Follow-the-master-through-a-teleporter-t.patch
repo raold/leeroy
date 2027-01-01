@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 15:09:51 -0500
+Date: Fri, 1 Jan 2027 15:09:50 -0500
 Subject: [PATCH] fix(Portals): Follow the master through a teleporter that
  only a script opens
 
@@ -91,7 +91,7 @@ index 6f11f9a4..3cfe16ea 100644
      if (portalWaits && (!portal || tick == portalTick))
 diff --git a/src/Ai/Base/Util/ScriptedPortals.h b/src/Ai/Base/Util/ScriptedPortals.h
 new file mode 100644
-index 00000000..32757896
+index 00000000..3392f7c3
 --- /dev/null
 +++ b/src/Ai/Base/Util/ScriptedPortals.h
 @@ -0,0 +1,35 @@
@@ -120,8 +120,8 @@ index 00000000..32757896
 +{
 +    // The Stonecore's two teleporters, which answer once Slabhide is dead (mod-leeroy, LeeroyStonecorePolicy.cpp).
 +    static constexpr ScriptedPortal portals[] = {
-+        { 30003, 1310.539f, 1230.38f, 247.286f },  // at the entrance, to Slabhide's room
-+        { 30002, 860.858f, 999.752f, 317.399f }    // there, back to the entrance
++        { 30002, 1310.539f, 1230.38f, 247.286f },  // at the entrance, to Slabhide's room
++        { 30003, 860.858f, 999.752f, 317.399f }    // there, back to the entrance
 +    };
 +    for (ScriptedPortal const& portal : portals)
 +        if (portal.trigger == trigger)

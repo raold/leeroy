@@ -134,9 +134,11 @@ the core has no row that says where they lead. A bot took them for a trigger lik
 where it stood, and the core dropped it. Then it ran after its leader on foot.
 
 Now a bot whose leader took one walks to it and steps on it, as with any other portal (0107). It knows both by
-`src/Ai/Base/Util/ScriptedPortals.h`, and that the leader went through by where he is: within 40 yd of where it leads.
-While Slabhide lives the script refuses him, he stays where he is, and nobody walks anywhere. A teleporter that leads to
-where the bot already is isn't taken. There is no switch: nothing else on the server uses the two ids.
+`src/Ai/Base/Util/ScriptedPortals.h`, and that the leader went through by where he is: nearer to where it leads than to
+the teleporter. The two are some 515 yd apart. A bot that eats or drinks hears of it up to 27 s later, and its leader
+may have run 190 yd by then, in any direction. While Slabhide lives the script refuses him, he stays on his side, and
+nobody walks anywhere. A teleporter that leads to where the bot already is isn't taken. There is no switch: nothing else
+on the server uses the two ids. Bots still outside the dungeon when the leader takes it walk; `summon` brings them.
 
 A group that dungeon-clear leads doesn't take it, because its tank is a bot and sends no area trigger of its own.
 
