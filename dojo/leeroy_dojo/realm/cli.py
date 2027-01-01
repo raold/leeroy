@@ -350,7 +350,7 @@ def run(args: argparse.Namespace) -> int:
             report = beside.run(layout, [case for case in beside.CASES if not args.case or case in args.case])
             print(f"Raise beside the owner: {'passed' if report['ok'] else 'NOT passed'} ({report['out']})")
             for played in report["runs"]:
-                print(f"     {played['case']}.{played['number']}: {played['verdict']} ({played['why'] or 'as written'})")
+                print(f"     {beside.line_of(played)}")
             if report["stopped"]:
                 print(f"     {report['stopped']}")
             return 0 if report["ok"] else 1

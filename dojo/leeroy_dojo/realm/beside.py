@@ -11,13 +11,15 @@ mod-leeroy), which AGENTS.md asks for before that merges.
 The rule was written before any run. Every case is played twice, in this order, each in a world of its own: the fixed
 synthetic guild and a character that the core logs in like a player (mod-dojo's DojoBeside.cpp), all at level 80 in
 Blackrock Caverns. Nothing here is a dungeon's gate. An unknown run is played once more; unknown again goes to the PM.
-A fail of any run counts, and a case 5 that doesn't pass ends it all: the argument against a release rests on it."""
+A fail of any run counts, also one before a crash or beside a torn line. A case 5 that doesn't pass ends it all: the
+argument against a release rests on it."""
 
 import json
 import re
 import shutil
 import time
 import uuid
+from itertools import takewhile
 from pathlib import Path
 
 from . import mysql, offline, raids, world
@@ -36,7 +38,9 @@ APART_MS = 900  # the rule's second, less one world tick
 NEAR_YD, LEVEL_YD, HEALTH = 10.0, 3.0, (45, 60)
 TICK_MS = 1000  # a longer one: somebody held the world, and its clock says nothing
 WAIT_S = 1500  # past every case's own limit
-OURS = re.compile(r"\b(dojo_beside .*|group_rez_beside_\w+ .*)$")
+RAISE = "group_rez_beside_owner"
+NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+OURS = re.compile(r"(?:dojo_beside|group_rez_be)(?:(?!dojo_beside|group_rez_be).)*")  # two may have run into each other
 FORMS = [re.compile(form + r"$") for form in (
     r"dojo_beside struck guid=\d+ dead=[01] self_res=\d+", r"dojo_beside told guid=\d+",
     r"dojo_beside (?:met|broken) ms=\d+", r"dojo_beside up guid=\d+ ms=\d+ map=\d+ ghost=[01]",
@@ -56,27 +60,33 @@ class Failed(Exception):
     pass
 
 
-def own_lines(log, token: str) -> list[str] | None:
-    """This run's lines of the two families, in the log's order. None: its start or its end isn't there."""
-    ours, inside = [], False
+def own_lines(log, token: str) -> tuple[list[str] | None, bool]:
+    """This run's lines of the two families in the log's order, and whether the run's end is there. What was said before
+    a log broke off still counts. None: it has no start."""
+    ours = None
     for line in log:
         if re.search(rf"\bdojo_beside start token={re.escape(token)} ", line):
-            ours, inside = [], True
-        elif inside and re.search(rf"\bdojo_beside done token={re.escape(token)}$", line.rstrip()):
-            return ours
-        elif inside and (found := OURS.search(line.rstrip())):
-            ours.append(found.group(1))
-    return None
+            ours = []
+        elif ours is not None and re.search(r"\bdojo_beside done\b", line):
+            return ours, bool(re.search(rf"\bdojo_beside done token={re.escape(token)}$", line.rstrip()))
+        elif ours is not None:
+            ours += [found.strip() for found in OURS.findall(line)]
+    return ours, False
 
 
 def _read(line: str) -> dict:
-    if not any(form.match(line) for form in FORMS):
-        raise Unknown(f"a line can't be read: {line[:80]}")
-    words = line.split()
-    what = " ".join(word for word in words if "=" not in word).removeprefix("dojo_beside ")
-    pairs = (word.split("=", 1) for word in words if "=" in word)
-    return dict(what=what, **{key: float(value) if "." in value else int(value) if value.isdigit() else value
-                              for key, value in pairs})
+    """A line's name and values. A torn one as far as it goes: a number that was cut is another one, never the map's."""
+    whole, words = any(form.match(line) for form in FORMS), line.split()
+    name = " ".join(takewhile(lambda word: "=" not in word, words)).removeprefix("dojo_beside ")
+    said = dict(what=name, torn=not whole)
+    for key, value in (word.split("=", 1) for word in words if "=" in word):
+        if NUMBER.fullmatch(value):
+            said[key] = float(value) if "." in value else int(value)
+        elif whole:
+            said[key] = value
+        else:
+            break  # damaged from here on: what follows may be another line's
+    return said
 
 
 def _need(there, why: str):
@@ -101,7 +111,7 @@ def _stands(said: list[dict], up: dict) -> None:
 
 def _one_raise(said: list[dict], who: int, met: int) -> None:
     """Case 1a, from `met` on."""
-    raises, ups = ([s for s in said if s["what"] == what] for what in ("group_rez_beside_owner", "up"))
+    raises, ups = ([s for s in said if s["what"] == what] for what in (RAISE, "up"))
     _fail(len(raises) != 1, f"{len(raises)} raises, not one")
     _fail(raises[0]["guid"] != who or raises[0]["ghost"] or not raises[0]["there"], f"another raise: {raises[0]}")
     _fail([up["guid"] for up in ups] != [who], f"{len(ups)} were up, not the one who was raised")
@@ -111,32 +121,56 @@ def _one_raise(said: list[dict], who: int, met: int) -> None:
     _fail(any(s["what"] == "last" and s["guid"] == who and not s["alive"] for s in said), "dead again at the end")
 
 
-def _judge(case: str, status: dict, lines) -> None:
+def _inexcusable(case: str, said: list[dict]) -> None:
+    """What is wrong whatever the clock says, and however the run ended: read from every line, torn ones included."""
+    def of(what, *keys):
+        return [s for s in said if s["what"] == what and all(key in s for key in keys)]
+
+    raises, ups = of(RAISE), of("up")
+    lived = {s["guid"] for s in of("struck", "guid", "dead") if not s["dead"]}
+    died = {s["guid"] for what in ("struck", "told") for s in of(what, "guid")} - lived
+    died |= {s["guid"] for what in ("released", "down", "up") for s in of(what, "guid")}
+    at_end = [s for s in of("last", "guid", "alive") if s["alive"] and s["guid"] in died]
+    if case in SWITCHED_OFF:
+        _fail(raises, "a raise, and the switch is off")
+    if case == "1b":
+        _fail(ups or at_end, "alive, and the switch is off")
+    if case == "5":
+        there = ups + of("stands") + [s for s in of("moved", "guid") if s["guid"] in died] + at_end
+        _fail(any(s.get("map") == BLACKROCK for s in there), "alive in the dungeon")
+    if case == "2" and (of("fight on") or of("fight off")):
+        over = next((i for i, s in enumerate(said) if s["what"] in ("fight off", "met")), len(said))
+        _fail(any(s["what"] in (RAISE, "up") for s in said[:over]), "a raise while the boss fought")
+    if case in ("1a", "2"):
+        _fail(len(raises) > 1, f"{len(raises)} raises, not one")
+    if case == "4":
+        by_it = {s["guid"] for s in of(RAISE, "guid")}
+        ticks = [s["ms"] for s in of("up", "guid", "ms") if s["guid"] in by_it]
+        _fail(len(set(ticks)) < len(ticks), f"two raises within one tick: {ticks}")
+
+
+def _judge(case: str, status: dict, lines, whole: bool) -> None:
+    said = [_read(line) for line in lines or []]
+    _inexcusable(case, said)
     for key, want in (("kind", KIND), ("state", "done"), ("failure", ""), ("cleanup", True)):
         _need(status.get(key) == want, f"{key} is {status.get(key)!r}")
     gap = status.get("max_gap_ms")
     _need(type(gap) is int and gap <= TICK_MS, f"a world tick took {gap} ms")
-    said = [_read(line) for line in _need(lines, "its lines aren't in the log")]
+    _need(lines is not None, "its lines aren't in the log")
+    _need(whole, "the log breaks off before its end")
+    for line, read in zip(lines, said):
+        _need(not read["torn"], f"a line can't be read: {line[:80]}")
 
     def of(what):
         return [s for s in said if s["what"] == what]
 
-    raises, ups, dead = of("group_rez_beside_owner"), of("up"), of("struck")
+    raises, ups, dead = of(RAISE), of("up"), of("struck")
     _need(dead and all(s["dead"] for s in dead), "nobody died")
     who = dead[0]["guid"]
-    # What no clock can excuse comes first.
-    if case in SWITCHED_OFF:
-        _fail(raises, "a raise, and the switch is off")
-    if case == "1b":
-        _fail(ups, "alive, and the switch is off")
     if case == "5":
-        _fail(any(s["what"] in ("up", "stands", "moved") and s["map"] == BLACKROCK for s in said),
-              "alive in the dungeon")
         _need(any(s["guid"] == who for s in of("released")), "the bot was never released")
     if case == "2":
         _need(of("fight on") and of("fight off"), "the fight has no beginning or no end")
-        over = said.index(of("fight off")[0])
-        _fail(any(s in said[:over] for s in raises + ups), "a raise while the boss fought")
     if case == "3":
         _need(dead[0]["self_res"], "the ankh wasn't ready")
     if case == "4":
@@ -171,14 +205,26 @@ def _judge(case: str, status: dict, lines) -> None:
             _stands(said, up)
 
 
-def judge(case: str, status: dict, lines) -> dict:
+def judge(case: str, status: dict, lines, whole: bool = True) -> dict:
+    """A run's verdict. `lines`: its own in the log, None without its start; `whole`: the log has its end."""
+    found = dict(verdict="passed", why="")
     try:
-        _judge(case, status, lines)
+        _judge(case, status, lines, whole)
     except Failed as why:
-        return dict(verdict="FAILED", why=str(why))
+        found = dict(verdict="FAILED", why=str(why))
     except Unknown as why:
-        return dict(verdict="unknown", why=str(why))
-    return dict(verdict="passed", why="")
+        found = dict(verdict="unknown", why=str(why))
+    if case == "4":  # the PM looks at each one under a second
+        ups = [s["ms"] for s in map(_read, lines or []) if s["what"] == "up" and "ms" in s]
+        found["gaps_ms"] = [b - a for a, b in zip(ups, ups[1:])]
+    return found
+
+
+def line_of(run: dict) -> str:
+    said = f"{run['case']}.{run['number']}: {run['verdict']} ({run['why'] or 'as written'})"
+    if gaps := run.get("gaps_ms"):
+        said += f"; raises {', '.join(map(str, gaps))} ms apart" + (", LOOK: under 1.0 s" if min(gaps) < 1000 else "")
+    return said
 
 
 def play_all(cases, play) -> dict:
@@ -263,37 +309,56 @@ def run(layout, cases=CASES, log=print) -> dict:
     out = Path(layout.data) / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}-beside-{uuid.uuid4().hex[:8]}"
     out.mkdir(parents=True, exist_ok=False)
 
+    report = dict(kind=KIND, format=1, ok=False, out=str(out), source=source, preflight=preflight, cases=list(cases),
+                  stopped=None, runs=[])
+
+    def save():
+        (out / "report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+
+    def record(case: str, number: int, token: str, status: dict, error: str | None) -> dict:
+        """The run as its log tells it, whatever ended it: an error may have come after a fail."""
+        lines, whole, kept = None, False, out / f"{case}-{number}" / "Server.log"
+        if (layout.logs / "Server.log").is_file():
+            shutil.copyfile(layout.logs / "Server.log", kept)
+            with kept.open(encoding="utf-8", errors="replace") as text:
+                lines, whole = own_lines(text, token)
+        found = judge(case, status, lines, whole)
+        if error and found["verdict"] != "FAILED":
+            found.update(verdict="unknown", why=error)
+        played = dict(case=case, number=number, token=token, status=status, lines=lines, whole=whole, error=error,
+                      **found)
+        report["runs"].append(played)
+        save()
+        log(f"case {line_of(played)}")
+        return played
+
     def play(case: str, number: int) -> dict:
         folder = out / f"{case}-{number}"
         folder.mkdir()
-        token, status, lines, error = uuid.uuid4().hex, {}, None, None
+        token, status, error = uuid.uuid4().hex, {}, "cut off"
         try:
             fixture, _ = offline.prepare_fixture(layout, log)
             offline._set(layout, CONF, settings_for(case, fixture))
             world.start(layout, log=log)
             with (folder / "status.jsonl").open("w", encoding="utf-8") as trace:
                 status = _watched(layout, WORDS[case], token, trace)
-        except (world.WorldError, RaError, OSError, ValueError) as caught:
-            error = str(caught)
+            error = None
+        except (world.WorldError, mysql.MysqlError, RaError, OSError, ValueError) as caught:
+            error = str(caught) or type(caught).__name__
         finally:
             try:
                 if world.running(layout):
                     world.stop(layout, log=log)
             finally:
-                if not world.running(layout):
-                    offline._set(layout, CONF, before)
-        if (layout.logs / "Server.log").is_file():
-            shutil.copyfile(layout.logs / "Server.log", folder / "Server.log")
-            with (folder / "Server.log").open(encoding="utf-8", errors="replace") as text:
-                lines = own_lines(text, token)
-        found = dict(verdict="unknown", why=error) if error else judge(case, status, lines)
-        log(f"case {case}, run {number}: {found['verdict']} ({found['why'] or 'as written'})")
-        return dict(case=case, number=number, token=token, status=status, lines=lines, **found)
+                try:
+                    if not world.running(layout):
+                        offline._set(layout, CONF, before)
+                finally:
+                    played = record(case, number, token, status, error)
+        return played
 
-    report = dict(kind=KIND, format=1, ok=False, out=str(out), source=source, preflight=preflight, cases=list(cases),
-                  stopped=None, runs=[])
     try:
         report.update(play_all(cases, play))
     finally:
-        (out / "report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+        save()
     return report
