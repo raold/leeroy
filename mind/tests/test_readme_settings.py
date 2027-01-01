@@ -9,10 +9,12 @@ import leeroy_mind
 from leeroy_mind.guards.config import GuardsCfg
 from leeroy_mind.guild.config import DkpConfig, GuildConfig
 from leeroy_mind.learn.config import LearnCfg
+from leeroy_mind.training.config import TrainingConfig
 
 PACKAGE = Path(leeroy_mind.__file__).parent
 # README -> its config classes, and the words before its table that say "on by default" for every switch in it
 TABLES = {"learn": ((LearnCfg,), True), "guards": ((GuardsCfg,), True),
+          "training": ((TrainingConfig,), True),
           "guild": ((GuildConfig, DkpConfig), False)}
 
 
