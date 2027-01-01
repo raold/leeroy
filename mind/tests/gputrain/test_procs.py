@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -523,6 +524,20 @@ def make_ollama(server, *, run=None, up_after_s=3, **kw):
     spawn = FakeSpawn(server, up_after_s)
     run = run or FakeRun()
     return Ollama(server.url, run=run, spawn=spawn, parents=run.parents, env=lambda: {"OLLAMA_MODELS": "F:/m"}, **kw), spawn
+
+
+def test_the_fake_server_keeps_its_port_while_it_is_down():
+    """Tests run side by side: a port that is let go and bound again later may be another one's by then."""
+    server = FakeOllamaServer()
+    try:
+        o, _ = make_ollama(server)
+        with pytest.raises(OSError):
+            socket.create_server(("127.0.0.1", server.port)).close()
+        assert run(o.running()) is False
+        server.up()
+        assert run(o.running()) is True
+    finally:
+        server.down()
 
 
 def test_ollama_stop_then_start_with_fakes():
