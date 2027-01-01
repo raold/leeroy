@@ -305,6 +305,56 @@ def test_a_torn_line_hides_who_was_raised_and_then_that_is_no_fail():
     assert asked("4", [line for line in GOOD["4"] if "struck guid=35" not in line])[0] == "unknown"
 
 
+def fell(*guids, ms=150000):
+    return [f"dojo_beside broken ms={ms} end"] + [f"dojo_beside down guid={guid} ms={ms} map=645 end" for guid in guids]
+
+
+AGAIN = {  # somebody dies once more, in a fight that nobody asked for
+    "1a: the priest revives another": ("1a", fell(33) + up(33, 160000, hp=100)),
+    "2: the priest revives another": ("2", fell(33, ms=250000) + up(33, 260000, hp=100)),
+    "4: all fall again, the priest is raised as they lie and revives the others": (
+        "4", fell(HEALER, *OTHERS) + [raised(HEALER)] + up(HEALER, 215000)
+        + [line for i, guid in enumerate(OTHERS) for line in up(guid, 220000 + 5000 * i, hp=100)]),
+}
+
+
+@pytest.mark.parametrize("name", AGAIN)
+def test_who_falls_once_more_makes_the_run_unknown_and_no_fail(name):
+    """The PM, 2026-12-31: another death isn't the harness's, so how that one rises says nothing about the raise."""
+    case, more = AGAIN[name]
+    assert asked(case, before(case, "last", *more))[0] == "unknown"
+
+
+def test_the_raise_of_one_who_was_never_struck_but_fell_is_no_fail():
+    end = last(391000, g31=(0, 645), **LIVING)
+    raise_33 = [raised(33)] + up(33, 215000)
+    assert asked("1a", struck(HEALER) + met() + fell(33) + raise_33 + end)[0] == "unknown"
+    assert asked("1a", struck(HEALER) + met() + fell(34) + raise_33 + end) == (
+        "FAILED", "33 was raised, and never struck")
+
+
+def test_another_death_excuses_only_what_comes_after_it_and_only_that_bot():
+    case, more = AGAIN["1a: the priest revives another"]
+    late = [line for line in more if " down " not in line] + [line for line in more if " down " in line]
+    assert asked(case, before(case, "last", *late)) == ("FAILED", "33 was up, and by no raise")
+    other = [line.replace("down guid=33", "down guid=34") for line in more]
+    assert asked(case, before(case, "last", *other)) == ("FAILED", "33 was up, and by no raise")
+    case, more = AGAIN["4: all fall again, the priest is raised as they lie and revives the others"]
+    for good, bad in (("there=1", "there=0"), ("quiet_ms=60500", "quiet_ms=59999"), ("dist=2.50", "dist=10.01")):
+        wrong = [line.replace(good, bad) for line in more]
+        assert asked(case, before(case, "last", *wrong))[0] == "FAILED", bad
+
+
+def test_a_second_raise_after_another_death_still_fails_and_says_so():
+    twice = [raised(HEALER), *up(HEALER, 215000)]
+    assert asked("1a", before("1a", "last", *twice)) == ("FAILED", "2 raises, not one")
+    assert asked("1a", before("1a", "last", *fell(HEALER), *twice)) == (
+        "FAILED", "2 raises, not one: 31 died again at 150.0 s")
+    assert asked("1a", before("1a", "last", *twice, *fell(HEALER, ms=250000))) == ("FAILED", "2 raises, not one")
+    for torn in ("dojo_beside down gui", "dojo_beside down guid=31 ms=15"):  # a cut line says neither who nor when
+        assert asked("1a", before("1a", "last", torn, *twice)) == ("FAILED", "2 raises, not one")
+
+
 def test_the_raise_after_the_ankhs_time_is_no_fail():
     lines = before("3", "up guid", raised(SHAMAN, quiet=180000))
     assert beside.judge("3", status(cleanup=False), lines)["verdict"] == "unknown"
