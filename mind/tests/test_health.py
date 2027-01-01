@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -254,6 +255,7 @@ def test_a_healthy_install_is_all_ok_with_its_notes(rig):
         "authserver": OK, "worldserver": OK, "server-log": OK, "realm-lists": OK, "mind": OK,
         "mind-log": OK, "mind-critical": OK, "endpoint": OK, "features": OK, "console": OK, "voice": OK,
         "ollama": OK, "ollama-models": NOTE, "telemetry": OK, "training-gate": OK, "realm-holds": OK,
+        "realm-scripts": OK,
         "unvoiced": OK,
         "offline-raid": OK, "guild-raids": OK, "night-failures": NOTE,
         "evidence-cycles": OK, "selfie-queue": OK, "realm-screen": OK, "weekly-eval": OK,
@@ -277,11 +279,11 @@ def test_the_command_prints_one_line_each_or_json_and_exits_by_the_fails(rig, ca
     argv = ["--root", str(rig.root), "--data-dir", str(rig.data)]
     assert health.main(argv, probes=rig.probes()) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 33 and lines[0].startswith("ok   authserver.exe running")
+    assert len(lines) == 34 and lines[0].startswith("ok   authserver.exe running")
     assert all(line[:5] in ("ok   ", "note ") for line in lines)
     assert health.main(argv + ["--json"], probes=rig.probes()) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and len(out["checks"]) == 33
+    assert out["ok"] is True and len(out["checks"]) == 34
     assert out["checks"][0] == {"name": "authserver", "status": "ok",
                                 "text": out["checks"][0]["text"]}
     rig.servers = [s for s in rig.servers if s.image != "authserver.exe"]
@@ -1126,12 +1128,69 @@ def test_new_checks_on_an_empty_old_schema(tmp_path):
         pass
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
         for fn, args in [(health._offline_raid, (NOW,)), (health._guild_raids, (NOW,)),
+                         (health._realm_scripts, (tmp_path,)),
                          (health._night_failures, (tmp_path, lambda p: open(p, "rb"))),
                          (health._evidence_cycles, ()), (health._selfie_queue, (NOW,)),
                          (health._weekly_eval, ()), (health._secret_gate, ()),
                          (health._offline_days, (NOW,))]:
             result = fn(conn, *args)
             assert result.status == NOTE and "not set up" in result.text
+
+
+UNSUPPORTED = "calendar_scripts_unsupported"
+
+
+def direct(rig, kind, at, reason=None):
+    """A settled direct command: accepted, or refused for `reason`."""
+    ms = int(at * 1000)
+    rig.db("INSERT INTO realm_direct (command_id, owner, ref, kind, payload_sha256, guild, human, process_id, "
+           "expects_job, state, reason, prepared_ms, dispatched_ms, settled_ms) "
+           "VALUES (?, 'calendar', ?, ?, ?, 1, 1, 'p', 0, ?, ?, ?, ?, ?)",
+           (uuid.uuid4().hex, f"made:{uuid.uuid4().hex}", kind, "0" * 64, "refused" if reason else "acked", reason,
+            ms, ms, ms))
+
+
+def test_realm_commands_refused_over_an_unknown_script_fail(rig):
+    # 2026-12-15 to 12-30: a module update brought a packet script mod-leeroy did not know, and no calendar command
+    # was accepted for 17 days without a line here.
+    direct(rig, "calendar_post", NOW - 20 * 86400)
+    for days in (17, 3, 2):
+        direct(rig, "calendar_post", NOW - days * 86400, UNSUPPORTED)
+    direct(rig, "calendar_update", NOW - 5 * 86400, UNSUPPORTED)
+    direct(rig, "calendar_post", NOW - 60, "busy_training_cleanup")  # a later refusal for another reason hides nothing
+    direct(rig, "mail_send", NOW - 60)
+    result = readonly_check(rig, health._realm_scripts, rig.root)
+    assert result.status == FAIL
+    assert result.text == (
+        f"realm commands: the game server refuses calendar_post (3 since {health._when(NOW - 17 * 86400)}), "
+        f"calendar_update (1 since {health._when(NOW - 5 * 86400)}) as calendar_scripts_unsupported: "
+        "an installed module has a script that mod-leeroy's list does not know")
+    assert rig.run()["realm-scripts"].status == FAIL
+
+
+def test_realm_commands_accepted_again_are_ok(rig):
+    direct(rig, "calendar_post", NOW - 3 * 86400, UNSUPPORTED)
+    direct(rig, "calendar_update", NOW - 3 * 86400, UNSUPPORTED)
+    direct(rig, "calendar_post", NOW - 86400)
+    assert "calendar_post" not in readonly_check(rig, health._realm_scripts, rig.root).text
+    direct(rig, "calendar_update", NOW - 86400)
+    result = readonly_check(rig, health._realm_scripts, rig.root)
+    assert result.status == OK and result.text == "realm commands: none refused over a module's script"
+    direct(rig, "mail_send", NOW - 60, "mail_scripts_unsupported")  # mail has lists of its own
+    result = readonly_check(rig, health._realm_scripts, rig.root)
+    assert result.status == FAIL and "mail_send (1 since" in result.text and "mail_scripts_unsupported" in result.text
+
+
+def test_realm_commands_an_older_worldserver_refused_say_nothing_of_this_one(rig):
+    # A repaired server has nothing to post for up to a week: its build clears the old refusals.
+    direct(rig, "calendar_post", NOW - 2 * 86400, UNSUPPORTED)
+    server = rig.bin / "worldserver.exe"
+    server.write_bytes(b"")
+    os.utime(server, (NOW - 86400, NOW - 86400))
+    assert readonly_check(rig, health._realm_scripts, rig.root).status == OK
+    direct(rig, "calendar_post", NOW - 3600, UNSUPPORTED)
+    result = readonly_check(rig, health._realm_scripts, rig.root)
+    assert result.status == FAIL and "calendar_post (1 since" in result.text
 
 
 def realm_on(rig, blocklist="blockedword\n", guild={"guild": 50, "name": "Testguild", "at": 1.0}):

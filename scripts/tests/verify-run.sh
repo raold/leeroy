@@ -409,6 +409,80 @@ has 'FAIL patches: mod-individual-progression: the series (1) no longer applies 
 leftovers
 g "$leeroy" checkout --quiet main
 
+# listeners: a script of an installed module that listens to sent packets must be in the calendar's list, or the
+# game server refuses every calendar command (2026-12-15: mod-ollama-chat's update brought one, seen after 17 days).
+"$python" "$scripts/tests/test_packet_listeners.py" 2>"$scratch/listeners.log" || fail "$(cat "$scratch/listeners.log")"; ok
+g "$leeroy" checkout --quiet -b listeners
+mkdir -p "$leeroy/modules/mod-leeroy/src/Realm"
+cp "$scripts"/../modules/mod-leeroy/src/Lib/LeeroyRealmCalendar.{h,cpp} "$leeroy/modules/mod-leeroy/src/Lib/"
+printf 'std::string Reason() { return "calendar_scripts_unsupported"; }\n' > "$leeroy/modules/mod-leeroy/src/Realm/RealmCalendar.cpp"
+commit "$leeroy" "the calendar and its list"
+g "$leeroy" checkout --quiet -b listeners-series
+listener() { printf 'class S : public ServerScript { S() : ServerScript("%s", {SERVERHOOK_ON_PACKET_SENT}) { } };\n' "$1"; }
+g "$work" checkout --quiet -B listeners "$pb_head"
+listener PlayerbotsServerScript > "$work/src/Bot/Hooks.cpp"
+new_patch "Listen to sent packets"
+commit "$leeroy" "a series entry with a known listener"
+export VERIFY_UPSTREAM_PLAYERBOTS="$scratch/upstream-playerbots.git"
+run --ci --only patches listeners; expect 0
+has "ok   listeners: 1 scripts listen to sent packets, all in the calendar's list"
+listener NewPlayerbotsScript > "$work/src/Bot/Hooks.cpp"
+new_patch "Listen under a new name"
+commit "$leeroy" "a series entry with an unknown listener"
+run --ci --only patches listeners; expect 1
+has "FAIL listeners: a module's script is not in the calendar's list"
+has "mod-playerbots/src/Bot/Hooks.cpp:1: NewPlayerbotsScript listens to sent packets and is not in the calendar's list"
+leftovers
+# A module update may change nothing but its pinned commit, and mod-ollama-chat's is read from build.yml.
+oc="$scratch/ollama-work"
+git init --quiet --initial-branch=main "$oc"
+mkdir -p "$oc/src"
+printf 'one\r\n' > "$oc/src/Chat.cpp"
+commit "$oc" upstream
+oc_old=$(g "$oc" rev-parse HEAD)
+listener AnotherNewScript > "$oc/src/Autopilot.cpp"
+commit "$oc" "an update with a listener"
+oc_new=$(g "$oc" rev-parse HEAD)
+git clone --quiet --bare "$oc" "$scratch/upstream-oc.git"
+export VERIFY_UPSTREAM_OLLAMA_CHAT="$scratch/upstream-oc.git"
+printf 'two\r\n' >> "$oc/src/Chat.cpp"
+commit "$oc" "a local patch to a CRLF file"
+g "$leeroy" checkout --quiet listeners
+mkdir -p "$leeroy/patches/mod-ollama-chat"
+g "$oc" format-patch --quiet -1 -o "$leeroy/patches/mod-ollama-chat" HEAD
+pin() { printf 'env:\n          OLLAMA_SHA: %s\n' "$1" > "$leeroy/.github/workflows/build.yml"; commit "$leeroy" "pin $1"; }
+pin "$oc_old"
+g "$leeroy" checkout --quiet -b listeners-pin
+run --ci --plan listeners; expect 0; has 'checks: none'
+pin "$oc_new"
+run --ci --only patches listeners; expect 1
+has 'ok   patches: mod-ollama-chat: 1 patch(es) apply to upstream base '"${oc_new:0:8}"
+has "mod-ollama-chat/src/Autopilot.cpp:1: AnotherNewScript listens to sent packets and is not in the calendar's list"
+leftovers
+# mod-leeroy's own scripts, and its list, are checked when they change.
+g "$leeroy" checkout --quiet listeners
+g "$leeroy" checkout --quiet -b listeners-own
+listener OwnNewScript > "$leeroy/modules/mod-leeroy/src/Realm/RealmNew.cpp"
+commit "$leeroy" "a listener of our own"
+run --ci --only patches listeners; expect 1
+has "mod-leeroy/src/Realm/RealmNew.cpp:1: OwnNewScript listens to sent packets"
+# A clone that fails leaves a module unread, which is no pass.
+VERIFY_UPSTREAM_OLLAMA_CHAT="$scratch/nowhere.git" run --ci --only patches listeners
+has 'skip patches: mod-ollama-chat: upstream clone failed'
+has 'skip listeners: not every module could be read'
+# On the live install every module there is read, mod-leeroy from the checkout.
+mkdir -p "$live/azerothcore-wotlk/modules/mod-zip/src" "$live/azerothcore-wotlk/modules/mod-leeroy/src"
+listener ZipScript > "$live/azerothcore-wotlk/modules/mod-zip/src/Zip.cpp"
+listener OldLeeroyScript > "$live/azerothcore-wotlk/modules/mod-leeroy/src/Old.cpp"
+run --only patches listeners; expect 1
+has "mod-zip/src/Zip.cpp:1: ZipScript listens to sent packets"
+has "mod-leeroy/src/Realm/RealmNew.cpp:1: OwnNewScript listens to sent packets"
+lacks OldLeeroyScript
+rm -r -- "$live/azerothcore-wotlk/modules/mod-zip" "$live/azerothcore-wotlk/modules/mod-leeroy"
+unset VERIFY_UPSTREAM_PLAYERBOTS VERIFY_UPSTREAM_OLLAMA_CHAT
+leftovers
+g "$leeroy" checkout --quiet main
+
 # mod-dungeon-clear: a test file in t/ that mod-dungeon-clear.cmake does not list in dungeon_clear_tests is never
 # compiled, so its failure can never show (dc 0006's room test, and #760's first commit). Each one is named.
 dc="$scratch/dc-work"
