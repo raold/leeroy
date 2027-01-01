@@ -9,12 +9,14 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from leeroy_dojo.realm import sets
 import release_records as records
 
 START = 1_798_700_000.0
 READY = "2026-12-31 07:00:00 WORLD: World Initialized In 1 Minutes 12 Seconds"
 SHA = "A" * 40
-LISTED = "Supported test dungeons:\n  brc  Blackrock Caverns (map 645, level 82)\n  other  Another (map 1, level 80)\n"
+LISTED = ("Supported test dungeons:\n  brc  Blackrock Caverns (map 645, level 82)\n"
+          "  stonecore  The Stonecore (map 725, level 84)\n  other  Another (map 1, level 80)\n")
 
 
 class MadeUpServer:
@@ -139,14 +141,15 @@ class JudgedTest(RunningCase):
         (bin_ / "worldserver.exe").write_bytes(b"new")
         self.log, self.made_at = [READY, "2026-12-31 07:00:01 all is well"], 60
         self.trees, self.left = {"mod-a": "1" * 40, "mod-b": "2" * 40}, 0
-        self.found, self.boot = dict(self.trees), list
+        self.found, self.boot, self.dungeon = dict(self.trees), list, ("brc", 645)
 
     def reasons(self, only: str) -> str:
         (self.machine.binaries / "Server.log").write_text("\n".join([*self.log, ""]), encoding="utf-8")
         os.utime(self.machine.binaries / "worldserver.exe", (START + self.made_at,) * 2)
+        key, on_map = self.dungeon
         judged = self.made.Judged(since=START, trees=self.trees, tree_of=self.found.get, keys=["Made.Up", "Made.Too"],
                                   sql={"items_a.sql": SHA}, rows_left=lambda: self.left, health=self.machine.checked,
-                                  boot=self.boot, key="brc", map_id=645)
+                                  boot=self.boot, key=key, map_id=on_map)
         found = self.does(self.made.look, self.machine, judged)
         self.assertEqual({why.split(":")[0] for why in found} - {only}, set(), found)
         return "\n".join(found)
@@ -204,6 +207,18 @@ class JudgedTest(RunningCase):
             with self.subTest(listed=listed):
                 self.machine.listed = listed
                 self.assertRegex(self.reasons("listed"), "brc")
+
+    def test_the_list_s_own_name_of_a_dungeon_is_looked_for(self):
+        """dungeon-clear calls the Stonecore otherwise than the dojo, whose key is what a report names."""
+        self.dungeon = ("sc", 725)
+        self.assertEqual(self.reasons("listed"), "")
+        self.machine.listed = LISTED.replace("  stonecore ", "  sc ")
+        self.assertRegex(self.reasons("listed"), "doesn't name stonecore on map 725")
+
+    def test_every_dungeon_is_called_as_the_dojo_calls_it_there(self):
+        names = getattr(records.part("dungeons"), "LISTED", {})
+        self.assertEqual({key: names.get(key, key) for key in records.part("dungeons").DUNGEONS},
+                         {key: sets.TABLES[key].token or key for key in records.part("dungeons").DUNGEONS})
 
     def test_a_health_line_that_live_did_not_have_is_named(self):
         self.machine.healthy = (1, "ok   mind: runs\nFAIL bridge: down\nFAIL realm screen: the blocklist is empty\n")
