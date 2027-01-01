@@ -62,6 +62,13 @@ class FullRunTest(Fixture):
         self.assertIsNone(brc_rounds._launched(folder))
         self.assertIn("not a gate", full_run.text(report).splitlines()[0])
 
+    def test_its_first_line_says_the_one_place_where_it_counts(self):
+        """The owner's shorter rule (2027-01-01): three groups of bots have cleared the dungeon. Nothing else may read it."""
+        first = full_run.text(self.play()).splitlines()[0]
+        self.assertIn("one of the three clears of the owner's shorter rule, and nowhere else", first)
+        self.assertIn("no set and no gate of a set may read it", first)
+        self.assertNotIn("no gate may read it", first)
+
     def test_no_story_is_forced_and_no_party_refused(self):
         """The Jade Serpent's sets choose the Lorewalker's story and refuse some healers; here the instance chooses, as
         it does on live."""
