@@ -24,7 +24,8 @@ CLEARS = 3
 COUNTED, NAMED = ("sets", "rounds"), ("live", "full")  # the kinds with full runs; those of the last two are only named
 # No other kind has one: each try of it is stopped on its way, or it is played somewhere else.
 KIND = re.compile(rf"{worlds.FOLDER.pattern}-(?:{DUNGEON}-(?:({'|'.join(COUNTED + NAMED)})|stim|diag|control)-.+|"
-                  rf"{DUNGEON}-(?:restart|broken-off|trial)|sota-.+|tott-.+|tottdiag-stim-.+)")
+                  rf"{DUNGEON}-(?:restart|broken-off|trial)|sota-.+|tott-.+|tottdiag-stim-.+|"
+                  r"beside-.+)")
 # What dungeon-clear writes of a won run: of a plan's, and in its lab. There it is the scenario's goal, in the clash
 # Obsidius's death. `objective-killed` is a win of a scenario with an objective, and the clash has none (DcLabJob.cpp).
 WON, LAB_WON = "success", "goal"
