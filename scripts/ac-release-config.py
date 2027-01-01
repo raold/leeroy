@@ -33,6 +33,7 @@ SECRET = ("DatabaseInfo", "Secret", "Token", "ApiKey", "Password")
 LEEROY = "modules/mod-leeroy"
 RULES, OVERLAY = "scripts/dojo/training-rules.json", "dungeon-gate"  # what the judged sets' realm was set to
 REST = ("DungeonClear.SmartRest", "DungeonClear.RestManaPct", "DungeonClear.RestHealthPct")
+STRAND = ("modules/playerbots.conf", "Playerbots.SotaTactics")  # a build that has the tactics switches them on
 LINE = re.compile(r"[ \t]*([^\s#\[=][^=\r\n]*?)[ \t]*=[ \t]*(.*?)[ \t]*\r?")
 
 
@@ -90,7 +91,7 @@ def _patched(module: dict, tree: str) -> tuple[dict[Key, str], dict[Key, str]]:
         return _defaults(clone, module["head"], ""), _defaults(clone, tree, "")
 
 
-def _wanted(root: Path, out: Path, rest: bool) -> tuple[dict[Key, str], set[Key]]:
+def _wanted(root: Path, out: Path, rest: bool, strand_off: bool) -> tuple[dict[Key, str], set[Key]]:
     """The keys to write with their values, and those that may replace a value that is there."""
     record = release._rehearsed(out)
     old, new = _defaults(root, record["live"], f"{LEEROY}/"), _defaults(root, record["build"], f"{LEEROY}/")
@@ -98,6 +99,10 @@ def _wanted(root: Path, out: Path, rest: bool) -> tuple[dict[Key, str], set[Key]
         before, after = _patched(module, record["modules"][module["name"]])
         old, new = {**old, **before}, {**new, **after}
     wanted = {key: value for key, value in new.items() if key not in old}
+    if strand_off:
+        if Key(*STRAND) not in new:
+            raise Refused([f"the build has no {STRAND[1]} to switch off"])
+        wanted[Key(*STRAND)] = "0"
     if not rest:
         return wanted, set()
     judged = json.loads(_git(root, "show", f"{record['build']}:{RULES}"))["overlays"][OVERLAY]["files"]
@@ -119,7 +124,8 @@ def _put(text: str, keys: dict[Key, str], free: set[Key]) -> str:
             text += ("" if text.endswith("\n") or not text else end) + f"{key.name} = {value}{end}"
         elif not _same(there[0], value):
             if key not in free:
-                bad.append(f"{key.file}: {key.name} is there with another value than the build's default")
+                bad.append(f"{key.file}: {key.name} is there with another value than the one to write, "
+                           f"{_shown(key.name, value)}")
             text = re.sub(rf"(?m)^([ \t]*{re.escape(key.name)}[ \t]*=[ \t]*)[^\r\n]*", lambda hit: hit[1] + value, text)
     if bad:
         raise Refused(bad)
@@ -142,12 +148,12 @@ def _opened(copy: Path, name: str, tool: dict) -> None:
         raise Refused([f"{name}: the tool changed more than {', '.join(tool['keys'])}"])
 
 
-def plan(root: Path, out: Path, settings: Path, rest: bool) -> None:
+def plan(root: Path, out: Path, settings: Path, rest: bool, strand_off: bool) -> None:
     tell(f"plan the new keys of the configs below {root / CONFIGS} on copies in {out / 'config'}",
          "none needed: no config changes")
     if (out / PLAN).exists():
         raise Refused([f"{out / PLAN} is there already: another plan needs another folder"])
-    wanted, free = _wanted(root, out, rest)
+    wanted, free = _wanted(root, out, rest, strand_off)
     tools = json.loads(settings.read_text(encoding="utf-8"))["open"]
     copies, files, keys = out / "config", [], set()
     shutil.rmtree(copies, ignore_errors=True)  # of a plan that was refused
@@ -222,8 +228,10 @@ def main(argv: list[str]) -> int:
         if does is plan:
             command.add_argument("--judged-rest", action="store_true",
                                  help="the judged sets' rest settings in place of live's; on the PM's word alone")
+            command.add_argument("--strand-off", action="store_true",
+                                 help="Strand's tactics switched off: their own test hasn't passed yet")
     args = parser.parse_args(argv)
-    more = (args.settings, args.judged_rest) if args.does is plan else ()
+    more = (args.settings, args.judged_rest, args.strand_off) if args.does is plan else ()
     return release.answer(args.does, args.root, args.out, *more)
 
 

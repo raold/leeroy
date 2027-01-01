@@ -182,11 +182,14 @@ def _evidence(files: Files, folder: Path, report: dict | None, state: dict | Non
     found.needs.update(needs)
 
 
-def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> Found:
+def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path, simple: bool = False) -> Found:
     """The lines that a release on the sets in `run` needs beside them, how the worlds under each run ended that one of
-    the lines in `signed` names, and every other folder of rounds or of a reading of the same build."""
+    the lines in `signed` names, and every other folder of rounds or of a reading of the same build. By the simpler
+    rule there are no sets and no readings to sign, and every world of the build is asked elsewhere."""
     source = report["source"] if isinstance(report.get("source"), dict) else {}
     found = Found([], needs(source), [UNASKED])
+    if simple:
+        found = Found([], {key: need for key, need in found.needs.items() if key == ("rounds",)}, [])
     try:
         realm = worlds.logs(report)
     except sets.UNREAD:
@@ -201,7 +204,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> 
                 continue
             state = files.record(folder / "state.json")
             _evidence(files, folder, said, state, realm, found)
-            if what == "rounds" and any(worlds.stamp(session["started_at"]) >= run.name[:15]
+            if not simple and what == "rounds" and any(worlds.stamp(session["started_at"]) >= run.name[:15]
                                         for session in (state or {}).get("sessions", [])):
                 found.bad.append(f"{folder.name}: these rounds went on after the sets had begun")
         except Refused as error:

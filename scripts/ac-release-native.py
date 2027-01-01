@@ -3,6 +3,9 @@
 both ran in and what the PM signed (`report`), and patch numbers below an installed one (`numbers`). The checks are in
 release_checks/.
 
+Blackrock Caverns can also go live by a simpler rule, if the PM signs it: then `report` gets the stimuli's report, and
+release_checks/simple.py asks for three cleared full runs in the place of the sets' verdict and the readings.
+
 It only reads, and names every reason. A yes prints everything it rests on."""
 from __future__ import annotations
 
@@ -13,17 +16,22 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True  # it is started in the live checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_checks import approvals, beside, judge, numbers, restart, sets, strand, worlds  # noqa: E402
+from release_checks import approvals, beside, judge, numbers, restart, sets, simple, strand, worlds  # noqa: E402
 from release_checks.approvals import Refused  # noqa: E402
 
 
 class Yes(NamedTuple):
     used: dict[str, str]  # the approval lines, each with what it allows
     rests: list[str]
-    judged_rest: bool  # whether live gets the judged rest settings, by the reading of a full run's mana
+    judged_rest: bool  # whether live gets the judged rest settings: by the reading of a run's mana, or the PM's word
+    strand_off: bool  # whether Strand's tactics go live switched off, before their own test has passed
+    core: str
+    judge: str
+    sql: dict[str, str]  # the files of the dungeon's rows, each with its hash, as they were played
 
 
-def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, build: str) -> approvals.Found:
+def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, build: str,
+            without: bool) -> approvals.Found:
     """Strand's own test, in the folder that was named and in the sets' own."""
     commit = realm = None
     try:
@@ -32,26 +40,38 @@ def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, 
     except sets.UNREAD:
         pass  # the sets' own check says so
     return strand.check(files, runs, report.get("source"), realm, lambda *asked: judge.ask(
-        repo, commit, strand.FINISHED, *asked) if commit else dict(error="nobody knows the judge"))
+        repo, commit, strand.FINISHED, *asked) if commit else dict(error="nobody knows the judge"), without)
 
 
 def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:
     """What the release of `dungeon` as `build` rests on. Refused, with every reason, if the sets' report in `run`, the
-    one with this hash, is no whole pass, if Strand's runs in `runs` are none, or if a line lacks in `signed`."""
+    one with this hash, is no whole pass, if Strand's runs in `runs` are none, or if a line lacks in `signed`. Where
+    that is the stimuli's report, the simpler rule is asked in the place of the sets and the readings, and it takes a
+    line of its own (`simple`)."""
     files, run, signed = approvals.Files(), Path(run).resolve(), Path(signed)
     if (found := files.sha(run / "report.json")) != digest:
         raise Refused([f"report.json has the sha256 {found}, not {digest}"])
     report = files.record(run / "report.json")
-    mine = sets.check(files, Path(repo), run, report, build, dungeon)
-    test = _strand(files, Path(repo), [run.parent, Path(runs)], report, build)
-    after, others = restart.check(files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)
-    needs = approvals.findings() | mine.needs | test.needs | after.needs | others.needs
+    without = bool(approvals.said(files, signed, "without", "strand"))
+    if str(report.get("kind")).endswith("-stim"):
+        words = approvals.said(files, signed, "simple")
+        mine, sql = simple.check(files, Path(repo), run, report, build, dungeon, signed, words)
+        parts, report = [mine], simple.named(report)
+    else:
+        parts, sql = [sets.check(files, Path(repo), run, report, build, dungeon), restart.check(
+            files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)], report.get("sql")
+    parts.insert(1, _strand(files, Path(repo), [run.parent, Path(runs)], report, build, without))
+    needs = approvals.findings()
+    for part in parts:
+        needs |= part.needs
     used, wrong = approvals.signed(files, needs, signed, build, digest)
-    if bad := mine.bad + test.bad + after.bad + others.bad + wrong:
+    if bad := [*dict.fromkeys(why for part in parts for why in part.bad), *wrong]:
         raise Refused(bad)
     files.unchanged()
-    return Yes(used, [*mine.rests, *test.rests, *after.rests, *others.rests, f"approvals {files.sha(signed)}"],
-               any(beside.JUDGED_REST in why for why in used.values()))
+    return Yes(used, [*(line for part in parts for line in part.rests), f"approvals {files.sha(signed)}"],
+               any(beside.JUDGED_REST in why for why in used.values()) or ("simple", "judged-rest") in {
+                   tuple(line.split()[:2]) for line in used}, without,
+               report["source"]["revisions"]["core"], report["source"]["judge"], sql)
 
 
 def _report(args: argparse.Namespace) -> None:
@@ -69,7 +89,8 @@ def _numbers(args: argparse.Namespace) -> None:
 
 COMMANDS = {
     "report": (_report, "the sets' report", dict(
-        repo="the repository that holds main", run="the sets' folder", sha="its report's sha256",
+        repo="the repository that holds main", run="the sets' folder, or the stimuli's by the simpler rule",
+        sha="its report's sha256",
         strand="the folder of Strand's runs", build="the judged build's commit",
         dungeon="its key, brc for Blackrock Caverns", approvals="the PM's signed lines")),
     "numbers": (_numbers, "the planned patches", dict(

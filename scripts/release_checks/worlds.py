@@ -78,6 +78,11 @@ def times(run: Path, sessions=()) -> list[tuple[str, str]]:
     return [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
 
 
+def later(folder: Path, began: str) -> bool:
+    """Whether another world has started in this realm since."""
+    return any(name[1] > began for path in folder.glob("worldserver-*.out") if (name := OUTPUT.fullmatch(path.name)))
+
+
 def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
     """Every world that began in the run's time, whoever started it."""
     spans = times(run, sessions)

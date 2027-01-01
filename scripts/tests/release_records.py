@@ -375,7 +375,7 @@ class JudgedCase(unittest.TestCase):
             self.realm.world(at + timedelta(minutes=10 * n + 1), end)
             session = ("before-restart", "after-restart")[n]
             logs[session] = self.log(run / session, kept)
-        said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows=ROWS,
+        said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows=ROWS, merges=[],
                     preflight=self.preflight, out=str(run), stopped=True, native_logs=logs,
                     gates=[dict(name="G8", verdict="pass", detail="")],
                     stimuli=[dict(name=name, token=name, observation=dict(lines=of))

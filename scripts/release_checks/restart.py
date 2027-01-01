@@ -73,9 +73,9 @@ def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
     return None
 
 
-def _lacks(files: Files, source, realm: Path, newest: Path, path: Path, data: bytes) -> str | None:
+def _lacks(files: Files, source, realm: Path, newest: Path, before: str, path: Path, data: bytes) -> str | None:
     if path.parent.resolve() != newest.resolve():
-        return f"the newest restart test since the sets, {newest.name}"
+        return f"the newest restart test since {before}, {newest.name}"
     text = data.decode("utf-8", "replace")
     try:
         return _build(source, text) or _cases(text) or _worlds(files, newest, realm, text)
@@ -83,36 +83,58 @@ def _lacks(files: Files, source, realm: Path, newest: Path, path: Path, data: by
         return f"a report of the sets and worlds that can be read ({type(error).__name__})"
 
 
+def is_one(folder: Path, dungeon: str) -> bool:
+    return bool(re.fullmatch(rf"\d{{8}}_\d{{6}}-{re.escape(dungeon)}-restart", folder.name))
+
+
+def first(runs: Path, dungeon: str, last: str) -> str:
+    """When the first restart test since `last` began, or "9"."""
+    return min((path.name[:15] for path in runs.iterdir() if is_one(path, dungeon) and path.name[:15] > last),
+               default="9")
+
+
+def _none(dungeon: str, before: str) -> Found:
+    whose = f"{before}'" if before.endswith("s") else f"{before}'s"
+    none = (f"a folder <date>_<time>-{dungeon}-restart beside {whose}, made after them and before its first world "
+            "started")
+    return Found([], {("restart",): Need(WHY, file=FILE, proves=lambda path, data: none)}, [])
+
+
 def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
     """The line of the newest restart test since the last world of the sets in `run` ended, and one for each before it:
     one failure stops the release, so another try stands beside it for the PM to read. One between the stimuli and the
     end of the sets changed the characters that they played on. A folder that only looks like a test's refuses, or a
     second try under another name would go by in silence."""
-    kind = f"<date>_<time>-{dungeon}-restart"
-    none = f"a folder {kind} beside the sets', made after them and before its first world started"
-    found = Found([], {("restart",): Need(WHY, file=FILE, proves=lambda path, data: none)}, [])
     try:
-        like = [path for path in sorted(run.parent.iterdir()) if path.is_dir() and re.search(
-            rf"(?<![a-z0-9]){re.escape(dungeon)}(?![a-z0-9]).*restart", path.name, re.I)]
-        there = [path for path in like if re.fullmatch(rf"\d{{8}}_\d{{6}}-{re.escape(dungeon)}-restart", path.name)]
         realm, began = worlds.logs(report), [worlds.stamp(session["started_at"])
                                              for session in files.record(run / "state.json")["sessions"]]
         last = max(began + [worlds.stamp(world.last) for world in worlds.of(files, run, realm, began)])
-        since = [path for path in there if path.name[:15] > last]
-        found.bad.extend(f"{path.name}: it looks like a restart test, and one is a folder {kind}" for path in like
-                         if path not in there and not (worlds.FOLDER.match(path.name)
-                                                       and path.name[:15] < report["stimuli_report"][:15]))
-        found.bad.extend(f"{path.name}: a restart test between the stimuli and the end of the sets" for path in there
-                         if report["stimuli_report"][:15] < path.name[:15] <= last)
+        stimuli = report["stimuli_report"][:15]
     except (Refused, *UNREAD):
-        return found  # the sets' own check says so
-    if since:
-        *before, newest = since
+        return _none(dungeon, "the sets")  # the sets' own check says so
+    return since(files, run.parent, realm, report.get("source"), dungeon, stimuli, last)
+
+
+def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: str, last: str,
+          before: str = "the sets") -> Found:
+    """The same for what ended at `last`, whatever it was: `before` names it, and `stimuli` is when the run began that
+    it all rests on."""
+    found = _none(dungeon, before)
+    like = [path for path in sorted(runs.iterdir()) if path.is_dir() and re.search(
+        rf"(?<![a-z0-9]){re.escape(dungeon)}(?![a-z0-9]).*restart", path.name, re.I)]
+    there = [path for path in like if is_one(path, dungeon)]
+    found.bad.extend(f"{path.name}: it looks like a restart test, and one is a folder <date>_<time>-{dungeon}-restart"
+                     for path in like if path not in there and not (
+                         worlds.FOLDER.match(path.name) and path.name[:15] < stimuli))
+    found.bad.extend(f"{path.name}: a restart test between the stimuli and the end of {before}" for path in there
+                     if stimuli < path.name[:15] <= last)
+    if tests := [path for path in there if path.name[:15] > last]:
+        *older, newest = tests
         if (newest / FILE).is_file():
             found.rests.extend(f"restart test: {line.strip()}" for line in files.read(newest / FILE).decode(
                 "utf-8", "replace").splitlines() if line.strip())
         found.needs["restart",] = Need(WHY, file=FILE, proves=partial(
-            _lacks, files, report.get("source"), realm, newest))
-        found.needs.update({("restart_run", path.name): Need("another restart test since the sets",
-                                                              reason="what became of it") for path in before})
+            _lacks, files, source, realm, newest, before))
+        found.needs.update({("restart_run", path.name): Need(f"another restart test since {before}",
+                                                              reason="what became of it") for path in older})
     return found

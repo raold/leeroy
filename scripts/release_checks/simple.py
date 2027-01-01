@@ -1,0 +1,386 @@
+"""The simpler rule for Blackrock Caverns, by one signed word of the PM's: the build's last stimuli passed, no world of
+the build crashed without a line that says why, and at least three full runs on its rows killed every boss before the
+restart test. The sets' verdict and the three readings aren't asked, and the yes says so.
+
+Nobody has to name the full runs: every one that was played on the build in rounds or sets is looked for, and a lost
+one needs a line of its own. What counts as cleared is the judge's own code to say, as in the sets (`judge`).
+
+What this can't know: a run whose folder is gone, and one in the data folder of another realm."""
+from __future__ import annotations
+
+from datetime import timedelta
+import json
+from pathlib import Path
+from typing import NamedTuple
+
+from . import beside, judge, restart, sets, worlds
+from .approvals import Files, Found, Need, Needs, Refused
+
+DUNGEON = "brc"  # the only one that the rule is for
+CLEARS = 3
+REST = {"live-rest": beside.LIVE_REST, "judged-rest": beside.JUDGED_REST}  # the word behind `simple`
+WHY = "a release without the sets' verdict and without the three readings"
+LATER = "a later stimulus run, and the release has to name the last"
+NOT_MEASURED = ("a person in the group at Corla", "mod-leeroy's rules in a boss fight", "a group at level 80")
+# Runs in the judge's own code: argv is its dojo/, the repository, the stimuli's folder and, as JSON, the names of the
+# folders beside it that full runs may have been played in, and of those on the build's rows.
+ASK = r'''
+from pathlib import Path
+from types import SimpleNamespace
+from leeroy_dojo.realm import basis, brc, brc_rounds, brc_stim, ids, sets
+from leeroy_dojo.realm.stim import stimuli_of
+repo, run = sys.argv[2], Path(sys.argv[3])
+played, here = ([run.parent / name for name in json.loads(names)] for names in sys.argv[4:])
+basis.TREE, table, layout = Path(repo), sets.BRC, SimpleNamespace(data=run.parent.parent)
+def read(folder, name="report"):
+    return json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
+report = read(run)
+source = report["source"]
+# Each part that a folder of rounds or sets may hold, and whether it is a full run.
+parts = {part.name: not part.boss for part in brc_rounds.BY_NAME.values()} | {spec.name: True for spec in table.specs}
+def rows(folder, name):
+    of = read(folder, name)
+    return basis.digest(of["rows"]) == of["source"]["rows_sha256"]
+def results(folder):
+    said = {}
+    for entry, its in sets._paired(folder, read(folder, "state"), table):
+        if entry["set"] not in parts:
+            raise ValueError(f"nobody knows whether {entry['set']} is a full run")
+        if parts[entry["set"]]:
+            of = brc._Parsed.of(its)
+            whole = len(of.done) == len(brc.BOSSES) and "encounter" not in of.bad and not of.torn
+            said[entry["plan"]] = dict(cleared=whole and of.cleared() is True, done=len(of.done), killed=of.killed,
+                                       seconds=of.duration, deaths=of.deaths)
+    return said
+def boots(folder):
+    state = read(folder, "state")
+    paths, layers = sets._paths(layout, table)
+    if ids.fingerprints(paths + layers) != state["sql"]:
+        raise ValueError("the rows' files are not those that it was played on")
+    of = sets.assemble(folder, state, table)[1]
+    [gate] = [gate for gate in table.judge([], [], {}, of, ids.load_ids(paths, layers=layers)) if gate.name == "G1"]
+    return [gate.verdict, gate.detail]
+def gates():
+    # A runner that wrote no instances goes with a judge that takes none.
+    lines = stimuli_of(report["stimuli"], *[report[name] for name in ("instances",) if name in report])
+    judged = {gate.name: gate.verdict for gate in table.stim_gates(lines)}
+    return [[name, judged[name]] for name in brc_stim.GATES]
+folders = [*sorted(run.parent.glob(f"*-{table.key}-stim-*")), *played]
+answer(voids={folder.name: ask(sets.voids, folder) for folder in folders}, parts=ask(lambda: parts), gates=ask(gates),
+       results={folder.name: ask(results, folder) for folder in played},
+       boots={folder.name: ask(boots, folder) for folder in here},
+       rows={folder.name: ask(rows, folder, "state") for folder in here}, stimuli_rows=ask(rows, run, "report"),
+       last=ask(lambda: sets.stim_report(layout, table, source, report["rows"])["stimuli_report"]),
+       merges=ask(basis.merges, source["revisions"]["source"], source["judge"]),
+       **{name: ask(getattr(sets, name), layout, table, source) for name in ("failing", "uncleared", "rows_unknown")})
+'''
+
+
+class Full(NamedTuple):
+    """A full run on the build."""
+    what: str  # cleared, lost, held, broken off or no run
+    names: str  # its folder, set, seed and plan
+    text: str  # how it went
+    folder: str
+    counts: bool = False
+    level: int | None = None
+    needs: tuple[str, ...] = ()  # the line that it lacks otherwise
+
+
+class Played(NamedTuple):
+    """A folder of rounds or sets of the build."""
+    folder: Path
+    state: dict
+    sessions: list[sets.Session]
+    own: list[worlds.World]  # the worlds that its runs were played in
+    other: bool  # it isn't the stimuli's build, server and rows in everything
+    elsewhere: bool  # it was played on other rows
+
+
+def named(report: dict) -> dict:
+    """The stimuli's report with its judge under the name that the sets' report has for it. It has no other."""
+    source = report.get("source")
+    return dict(report, judged_by=source.get("judge"), rows_unknown=[]) if isinstance(source, dict) else report
+
+
+def _word(lines: list[list[str]]) -> tuple[str | None, str, Needs]:
+    """Which rest settings go live, the PM's reason, and the line that says it. It has to be there once."""
+    words = [line for line in lines if line[1:2] and line[1] in REST]
+    if len(words) != 1:
+        return None, "", {("simple", f"<{' or '.join(REST)}>"): Need(WHY)}
+    _, word, *reason = words[0]
+    return word, " ".join(reason), {("simple", word): Need(WHY)}
+
+
+def _commits(files: Files, folder: Path) -> set[str]:
+    """The source commits that a run's records name, as far as they can be read. Who rests on them reads them again."""
+    found = set()
+    for name in sets.OF_A_BUILD:
+        try:
+            found.add(judge.commit_of(files.record(folder / name)))
+        except Refused:
+            pass
+    return found - {None}
+
+
+def _since(files: Files, runs: Path, build: str) -> set[Path]:
+    """Every run's folder that may be the build's, whatever was played in it: from its first one on. One before that
+    which names no build is another's only if a run of another build came after it."""
+    folders = sorted(path for path in runs.iterdir() if path.is_dir() and worlds.FOLDER.match(path.name))
+    commits = [_commits(files, folder) for folder in folders]
+    first = next((n for n, of in enumerate(commits) if build in of), len(folders))
+    return set(folders[max((n + 1 for n in range(first) if commits[n]), default=0):])
+
+
+def _report(records: dict[str, dict]) -> dict | None:
+    return next((records[name] for name in ("report.json", *sets.OF_SHOWN) if name in records), None)
+
+
+def _being_played(state: dict, its: list[worlds.World], folder: Path, realm: Path) -> bool:
+    """Its last session was never closed, and no other world has started in the realm since. Two can't run at once."""
+    last = max((world.began for world in its), default=folder.name[:15])
+    return bool(state["sessions"]) and not state["sessions"][-1].get("closed") and not worlds.later(realm, last)
+
+
+def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict,
+            found: Found) -> tuple[list[Played], dict[str, str]]:
+    """How every world of the build ended, whatever was played in it: the folders that full runs may be in, and each
+    world with what a yes says of its end. The stimuli's worlds and the restart test's have their own checks."""
+    played, every = [], {}
+    for folder, records, _ in kept:
+        state = records.get("state.json")
+        full = any(f"-{DUNGEON}-{kind}-" in folder.name for kind in ("sets", "rounds"))
+        if full and state is None:
+            if any(folder.iterdir()):
+                found.bad.append(f"{folder.name}: no state.json, so nobody knows which full runs it had")
+            continue
+        try:
+            home = sets._realm(_report(records), realm)
+            sessions = sets._sessions(state) if state and {"runs", "sessions"} <= state.keys() else []
+            its = worlds.of(files, folder, home, [f"{of.start:{worlds.STAMP}}" for of in sessions])
+            tests = restart.is_one(folder, DUNGEON)
+            every.update({world.file: "" if world.up and world.ended else
+                          f"{world.file}{', by the restart test' * tests}" for world in its})
+            if tests or f"-{DUNGEON}-stim-" in folder.name:
+                continue
+            if sessions and _being_played(state, its, folder, home):
+                of = [entry["seed"] for entry in _open(state)]
+                found.bad.append(f"{folder.name}: {f'seed {of[-1]}' if of else 'it'} is still being played")
+                continue
+            own, against, needs = sets._sets_worlds(
+                files, folder, home, sessions, decides=False, shown=full) if sessions else (
+                    [], *worlds.ended(its, folder))
+        except sets.UNREAD as error:
+            found.bad.append(f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})")
+            continue
+        found.bad.extend(against)
+        found.needs.update(needs)
+        if full:
+            of = state["source"] if isinstance(state.get("source"), dict) else {}
+            played.append(Played(folder, state, sessions, own, any(
+                of.get(name) != source.get(name) for name in beside.BUILT), bool(of.get("rows_sha256")) and (
+                    of["rows_sha256"] != source.get("rows_sha256"))))
+    return played, every
+
+
+def _open(state: dict) -> list[dict]:
+    """The runs that nobody wrote an end for."""
+    cut = state.get("inflight")
+    return [*(entry for entry in state["runs"] if "pending" in entry), *([cut] if cut else [])]
+
+
+def _went(result: dict, record: dict) -> str:
+    done, killed, deaths = result["done"], result["killed"], result["deaths"]
+    dead = f"{done} of 5 dead" + (f" by its lines and {killed} by its record" if killed != done else "")
+    return f"{dead} in {result['seconds']} s, {deaths} death{'' if deaths == 1 else 's'}, level {record.get('level')}"
+
+
+def _crashed(entry: dict, its: Played) -> bool:
+    """Whether a world of its session didn't end in order. That world's own line says why."""
+    starts = [f"{of.start:{worlds.STAMP}}" for of in its.sessions if of.name == entry["session"]]
+    until = min((of for session in its.sessions if starts and (of := f"{session.start:{worlds.STAMP}}") > starts[0]),
+                default="9")
+    return any(not (world.up and world.ended) for world in its.own if starts and starts[0] <= world.began < until)
+
+
+def _runs(its: Played, said: dict, until: str) -> list[Full]:
+    """The full runs of this folder. `until`: when the restart test began, which kills a world: a run that ended later
+    counts for nothing."""
+    name, state, found = its.folder.name, its.state, []
+    held = {plan: void["void"] for plan, void in said["voids"][name]["said"].items()}
+    parts, results = said["parts"]["said"], said["results"][name]["said"]
+    unsettled = {entry["plan"] for entry in _open(state)}
+    for entry in [*state["runs"], *state.get("voids", []), *([state["inflight"]] if state.get("inflight") else [])]:
+        if not parts[entry["set"]]:
+            continue
+        plan, record = entry["plan"], entry.get("record") or {}
+        names, result = f"{name} {entry['set']} {entry['seed']} {plan}", results.get(plan)
+        text = _went(result, record) if record and result else "it left no record"
+        if entry.get("manual"):
+            text += ", stopped at the runner's own limit"
+        full = Full("lost", names, text, name, level=record.get("level"), needs=("lost_run", name, plan))
+        if plan in held or "void" in entry:
+            full = full._replace(what="held", needs=(),
+                                 text=f"by the guard ({held.get(plan) or entry['void']}), {text}")
+        elif plan in unsettled:
+            full = full._replace(what="broken off", needs=(),
+                                 text="its runner stopped before it wrote down how it ended")
+        elif entry.get("crashed") and _crashed(entry, its):
+            full = full._replace(text="its world crashed", needs=())
+        elif record and result and result["cleared"]:
+            ended = f"{sets._played(record) + timedelta(seconds=record['durationS']):{worlds.STAMP}}"
+            why = ("on other rows" if its.elsewhere else
+                   "not on the stimuli's server, commits and rows" if its.other else
+                   "after the restart test had begun" if ended >= until else "")
+            full = full._replace(what="cleared", counts=not why, needs=(),
+                                 text=f"{why}, {text}" if why and not its.elsewhere else text)
+        found.append(full)
+    for entry in state.get("faults", []):
+        if not parts[entry["set"]]:
+            continue
+        names, why = f"{name} {entry['set']} {entry['seed']} {entry.get('plan')}", str(entry.get("why"))
+        if "void" in entry:
+            found.append(Full("held", names, f"by the guard ({entry['void']}), {why}", name))
+        elif entry.get("result") in (None, "success"):
+            found.append(Full("no run", names, why, name))
+        else:
+            found.append(Full("lost", names, f"{why}; its result: {entry['result']}", name,
+                              needs=("lost_run", name, str(entry.get("plan")))))
+    return found
+
+
+def _said(run: Path, report: dict, said: dict) -> list[str]:
+    """What the judge's own code has against the stimuli and the folders of full runs."""
+    bad = [f"judge, {what}: {its['error']}" for what, its in said.items()
+           if what not in ("voids", "results", "boots", "rows") and "error" in its]
+    bad += [f"judge, {what} of {name}: {its['error']}" for what in ("voids", "results", "boots", "rows")
+            for name, its in said[what].items() if "error" in its]
+    bad += [f"{name}: its rows aren't those that its source was hashed from" for name, its in said["rows"].items()
+            if its.get("said") is False]
+    its, now = ([" ".join(map(str, gate)) for gate in gates] for gates in (
+        [[gate.get("name"), gate.get("verdict")] for gate in report.get("gates") or []],
+        said["gates"].get("said") or []))
+    if its != now:
+        bad.append(f"stimuli: its gates are {', '.join(its) or 'none'}, and the judge says {', '.join(now) or 'none'}")
+    if said["voids"][run.name].get("said"):
+        bad.append(f"stimuli: the guard held {run.name}")
+    if said["last"].get("said", run.name) != run.name:
+        bad.append(f"stimuli: the build's last are {said['last']['said']}")
+    bad += [f"failing stimulus line, {gate} in {folder}: {detail}"
+            for gate, by in (said["failing"].get("said") or {}).items() for folder, detail in by.items()]
+    return bad + [f"lines nobody could read and no person cleared, in {folder}"
+                  for folder in said["uncleared"].get("said") or {}]
+
+
+def _rest(word: str | None, counted: list[Played]) -> str:
+    how = {"{restManaPct} % mana, {restHealthPct} % health and smart rest {}".format(
+        "on" if its.state["settings"]["smartRest"] else "off", **its.state["settings"]) for its in counted}
+    return (f"{REST[word]}, by the PM's word" if word else "rest settings: nobody said which") + (
+        f"; the full runs were played with {' or '.join(sorted(how))}" if how else "")
+
+
+def _not_measured(files: Files, kept: list[sets.Kept], full: list[Full]) -> list[str]:
+    seen = [(files.record(its.folder / beside.LIVE_FILE) or {}) for its in kept
+            if f"-{DUNGEON}-live-" in its.folder.name]
+    corla = any(its.get("reading") == beside.READINGS["corla"] and its.get("answer") for its in seen)
+    return [what for what, was in zip(NOT_MEASURED, (corla, False, any(
+        run.level == 80 and run.what in ("cleared", "lost") for run in full))) if not was]
+
+
+def _verdict(files: Files, its: sets.Kept) -> str:
+    """What the sets' own report says, for the yes: this rule doesn't ask it."""
+    name, report = its.folder.name, its.records.get("report.json")
+    if report is None:
+        return f"sets {name}: no report, so no verdict"
+    lost = [f"{gate.get('name')} {gate.get('verdict')}" for gate in report.get("gates") or []
+            if gate.get("verdict") not in sets.GOOD_GATES]
+    return (f"sets {name} {files.sha(its.folder / 'report.json')}, whose verdict was NOT asked: "
+            + (", ".join(lost) or "no bar of it failed"))
+
+
+def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon: str, signed: Path,
+          words: list[list[str]]) -> tuple[Found, dict[str, str]]:
+    """Whether the stimuli in `run` and the full runs beside them let Blackrock go live as `build`, by the PM's `words`
+    behind `simple`; and the rows' files that those runs were played on."""
+    word, reason, needs = _word(words)
+    found, sql = Found([], needs | {("guard",): worlds.watch([])}, []), {}
+    try:
+        if dungeon != DUNGEON or f"-{DUNGEON}-stim-" not in run.name:
+            raise Refused([f"dungeon: the simpler rule is for {DUNGEON} and its stimuli alone, not for {dungeon} and "
+                           f"{run.name}"])
+        report = named(report)
+        kept, damaged, rests = sets._kept(files, run, dungeon, build, _since(files, run.parent, build))
+        found.rests.extend(rests)
+        by, wrong = sets.commits(repo, report, build)
+        found.bad.extend(wrong)
+        if damaged:
+            raise Refused(damaged)  # nothing that rests on them can be asked
+        if by is not None:
+            sql = _look(files, repo, run, report, [its for its in kept.values() if not its.another], kept, build, by,
+                        (word, reason), signed, found)
+    except Refused as error:
+        found.bad.extend(error.reasons)
+    except sets.UNREAD as error:
+        found.bad.append(f"a record of {run.name} or beside it can't be read ({type(error).__name__}: {error})")
+    return found, sql
+
+
+def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kept], kept: dict[str, sets.Kept],
+          build: str, by: str, word: tuple[str | None, str], signed: Path, found: Found) -> dict[str, str]:
+    """What the judge's own code and the build's folders say, into `found`."""
+    realm, source = worlds.logs(report), report["source"]
+    played, every = _worlds(files, mine, realm, source, found)
+    said = judge.ask(repo, by, ASK, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
+        [its.folder.name for its in played if not its.other]))
+    found.bad.extend(sets._also_read(files, run.parent.parent, said.pop("opened")))
+    found.bad.extend(_said(run, report, said))
+    watched, stimuli = sets._stimuli(files, run, kept, DUNGEON, run.name, realm, said, LATER)
+    last = max([run.name[:15], *(worlds.stamp(world.last) for world in watched)])
+    until = restart.first(run.parent, DUNGEON, last)
+    runs = {its.folder.name: _runs(its, said, until) for its in played
+            if "said" in said["voids"][its.folder.name] and "said" in said["results"][its.folder.name]
+            and "said" in said["parts"]}
+    here = [full for its in played if not its.elsewhere for full in runs.get(its.folder.name, [])]
+    there = [full for its in played if its.elsewhere for full in runs.get(its.folder.name, [])]
+    counted = [its for its in played if any(full.counts for full in runs.get(its.folder.name, []))]
+    for its in counted:
+        found.bad.extend(sets._boot_logs(files, its.folder, its.state, its.sessions))
+        verdict, detail = said["boots"][its.folder.name].get("said") or ("unread", "see above")
+        if verdict != "pass":
+            found.bad.append(f"G1 {verdict} in the boots of {its.folder.name}: {detail}")
+        stimuli.rests.append(f"G1 {verdict}, by the judge's own code, in the boots of {its.folder.name}: {detail}")
+    if len({json.dumps(its.state["sql"], sort_keys=True) for its in counted}) > 1:
+        found.bad.append("full runs: they were played on different files of the rows")
+    many = {what: sum(full.what == what for full in here) for what in ("lost", "held", "broken off")}
+    clears = sum(full.counts for full in here)
+    if clears < CLEARS:
+        found.bad.append(f"full runs: {clears} cleared on this build and these rows before the restart test, and it "
+                         f"takes {CLEARS}")
+    found.needs.update({full.needs: Need(f"a full run on this build and these rows that was lost: {full.text}",
+                                         reason="why it may go live all the same") for full in here if full.needs})
+    found.needs["guard",] = worlds.watch([*watched, *(world for its in counted for world in its.own)])
+    bars = ", ".join(str(gate["name"]) for gate in report.get("gates") or [])
+    found.rests.extend([
+        f"{DUNGEON}: build {build} by the SIMPLE rule, for the PM's reason: {word[1]}",
+        "NOT asked: whether the sets passed (G2 to G7, G10, C1 to C7, C9), and the readings of Corla with a person, of "
+        "live's rest settings and of a clash",
+        f"NOT known: how often a group wins. {clears} cleared and {many['lost']} lost says little about that",
+        f"NOT measured by anybody on this build: {'; '.join(_not_measured(files, mine, here))}",
+        *(line + (f": {bars}, by the judge {by}; they are the build's last ones"
+                  if line.startswith(f"stimuli {run.name} ") else "") for line in stimuli.rests),
+        f"full runs on this build and these rows: {clears} cleared, "
+        + ", ".join(f"{count} {what}" for what, count in many.items()),
+        *(f"  {full.what}{', not counted' * (full.what == 'cleared' and not full.counts)} {full.names}: {full.text}"
+          for full in here),
+        *(f"not counted, on other rows: {full.names}: {full.text}" for full in there),
+        *(_verdict(files, its) for its in mine if f"-{DUNGEON}-sets-" in its.folder.name),
+        f"worlds of this build: {len(every)}, in {len(mine)} run folders; not in order: "
+        + (", ".join(filter(None, every.values())) or "none"),
+        _rest(word[0], counted)])
+    for part in (sets._signable(report, said), stimuli._replace(rests=[]),
+                 restart.since(files, run.parent, realm, source, DUNGEON, run.name[:15], last, "the stimuli"),
+                 beside.check(files, run, report, DUNGEON, signed, simple=True)):
+        found.bad.extend(part.bad)
+        found.needs.update(part.needs)
+        found.rests.extend(part.rests)
+    return counted[0].state["sql"] if counted else {}
