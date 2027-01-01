@@ -3,7 +3,8 @@ started, and after the sets the three readings (PM, 2026-12-31). The restart tes
 
 A line names a folder and the hash of the report in it, and the report's own fields are asked, never its prose. What
 its runner leaves to the PM needs a reason behind the hash. A world that crashed under any of them needs its own line,
-as one of the sets' does, and so does each other folder of rounds of the same build that says no yes."""
+as one of the sets' does, and so does each other folder of rounds of the same build that says no yes. Another reading
+of the build is named."""
 from __future__ import annotations
 
 from functools import partial
@@ -26,7 +27,7 @@ BUILT = ("revisions", "worldserver_sha256", "rows_sha256")  # what makes two run
 STOPPED = ("error", "paused", "shutdown_error")
 JUDGED_REST, LIVE_REST = "rest settings: the judged ones", "rest settings: live's own"
 CHOSEN = "judged-rest"  # the word by which the PM chooses them, whatever the reading says
-ROUNDS_FILE = "rounds-report.json"
+ROUNDS_FILE, LIVE_FILE = "rounds-report.json", "live-report.json"
 UNASKED = ("NOT read: how the worlds of this build's other runs ended, as tries, diagnosis and control runs; a crash "
            "in a run that no signed line names goes by in silence")
 
@@ -98,16 +99,18 @@ def needs(source: dict) -> Needs:
     """The lines that a release of the build with this `source` needs beside its sets."""
     found = {("rounds",): Need("the rounds before the sets", tells=partial(_report, ROUNDS, source, _rounds),
                                file=ROUNDS_FILE)}
-    found |= {("reading", what): Need(f"the reading {name}", file="live-report.json", tells=partial(
+    found |= {("reading", what): Need(f"the reading {name}", file=LIVE_FILE, tells=partial(
         _report, LIVE, source, partial(_reading, what))) for what, name in READINGS.items()}
     found["reading", "rest"] = found["reading", "rest"]._replace(choice=(CHOSEN, partial(
         _report, LIVE, source, partial(_reading, "rest", judged=True))))
     return found
 
 
-def _revisions(record: dict):
+def _revisions(record: dict) -> dict | None:
+    """The commits that a record names, if it does: one without them may be this build's."""
     source = record.get("source")
-    return source.get("revisions") if isinstance(source, dict) else None
+    named = source.get("revisions") if isinstance(source, dict) else None
+    return named if isinstance(named, dict) and named.get("source") else None
 
 
 def _counted_though_held(files: Files, folder: Path, report: dict) -> list[str]:
@@ -123,11 +126,11 @@ def _counted_though_held(files: Files, folder: Path, report: dict) -> list[str]:
     return [f"{folder.name}: the guard held {plan}, and its report counts it" for plan in sorted(held & counted)]
 
 
-def _other_rounds(files: Files, folder: Path, source: dict, realm: Path, found: Found) -> None:
-    """A folder of rounds that no line of the kind `rounds` names, into `found`. Which plans a build needs stands in no
-    file, so a yes names each one that was played on it, on whatever rows."""
+def _unnamed(files: Files, folder: Path, report: str, source: dict, found: Found) -> dict[str, dict] | None:
+    """What stands in a folder that no line names, by file: its `report` and its state. None for another build's, and
+    for a damaged one, which `found` then says."""
     records, damaged = {}, {}
-    for name in (ROUNDS_FILE, "state.json"):
+    for name in (report, "state.json"):
         try:
             if (record := files.record(folder / name)) is not None:
                 records[name] = record
@@ -136,9 +139,28 @@ def _other_rounds(files: Files, folder: Path, source: dict, realm: Path, found: 
     named = [_revisions(record) for record in records.values()]
     if named and None not in named and source.get("revisions") not in named:
         found.rests.extend(f"{folder.name} is another build's, and its {name} can't be read" for name in damaged)
-        return
+        return None
     found.bad.extend(why for reasons in damaged.values() for why in reasons)
-    if damaged:
+    return None if damaged else records
+
+
+def _other_reading(files: Files, folder: Path, source: dict, found: Found) -> None:
+    """A folder of a reading that no line names, into `found`. The runner plays none twice on a build, so somebody made
+    it by hand, and the line names the one they chose (PM, 2026-12-31)."""
+    if (records := _unnamed(files, folder, LIVE_FILE, source, found)) is None:
+        return
+    report = records.get(LIVE_FILE)
+    told = Told("", f"a report: no {LIVE_FILE}") if report is None else _report(
+        LIVE, source, lambda said: Told(f"{said['reading']}: {said['answer'] or 'no answer'}"), report,
+        built=("revisions",))
+    found.rests.append(f"another reading of this build, which no line names: {folder.name}: "
+                       + (f"lacks {told.lacks}" if told.lacks else told.says))
+
+
+def _other_rounds(files: Files, folder: Path, source: dict, realm: Path, found: Found) -> None:
+    """A folder of rounds that no line of the kind `rounds` names, into `found`. Which plans a build needs stands in no
+    file, so a yes names each one that was played on it, on whatever rows."""
+    if (records := _unnamed(files, folder, ROUNDS_FILE, source, found)) is None:
         return
     if not any(folder.iterdir()):
         found.rests.append(f"rounds {folder.name}: empty")
@@ -162,7 +184,7 @@ def _evidence(files: Files, folder: Path, report: dict | None, state: dict | Non
 
 def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> Found:
     """The lines that a release on the sets in `run` needs beside them, how the worlds under each run ended that one of
-    the lines in `signed` names, and every other folder of rounds of the same build."""
+    the lines in `signed` names, and every other folder of rounds or of a reading of the same build."""
     source = report["source"] if isinstance(report.get("source"), dict) else {}
     found = Found([], needs(source), [UNASKED])
     try:
@@ -186,8 +208,11 @@ def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> 
             found.bad.extend(error.reasons)
         except sets.UNREAD:
             pass  # `_evidence` says so
-    signed_rounds = {folder for what, folder, _ in named if what == "rounds"}
+    folders = {folder for _, folder, _ in named}
     for folder in sorted(run.parent.glob(f"*-{dungeon}-rounds-*")):
-        if folder not in signed_rounds:
+        if folder not in folders:
             _other_rounds(files, folder, source, realm, found)
+    for folder in sorted(run.parent.glob(f"*-{dungeon}-live-*")):
+        if folder not in folders:
+            _other_reading(files, folder, source, found)
     return found

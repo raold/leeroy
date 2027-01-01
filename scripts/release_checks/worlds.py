@@ -71,11 +71,16 @@ def logs(report: dict) -> Path:
     return folder
 
 
-def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
-    """Every world that began in the run's time, whoever started it: from the run's own folder, or one of its sessions,
-    to the next run's folder. Sets that go on after a break run on beside later folders."""
+def times(run: Path, sessions=()) -> list[tuple[str, str]]:
+    """The run's time: from its own folder, or one of its sessions, to the next run's folder. Sets that go on after a
+    break run on beside later folders."""
     later = sorted(path.name[:15] for path in run.parent.iterdir() if path.name != run.name and FOLDER.match(path.name))
-    spans = [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
+    return [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
+
+
+def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
+    """Every world that began in the run's time, whoever started it."""
+    spans = times(run, sessions)
     outputs = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
     if strange := [path.name for path, name in outputs.items() if name is None]:
         raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")

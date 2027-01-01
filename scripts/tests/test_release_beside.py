@@ -385,7 +385,7 @@ class ReadingTest(BesideCase):
                 if on:
                     self.goes_on()
                 else:  # then only a world that began soon is its own
-                    self.refused(f"{self.corla.parent.name}/s1 none .*no output of its world is there")
+                    self.refused(f"{self.corla.parent.name}: s1: no output of its world is there")
 
     def test_two_disturbed_tries_can_be_signed_as_the_runner_leaves_them(self):
         def disturbed(test):

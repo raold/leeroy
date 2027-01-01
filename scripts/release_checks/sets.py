@@ -318,6 +318,13 @@ def _signable(report: dict, said: dict) -> Found:
         "what shows the rows that this stimulus run ran on", proves=lambda path, data: None) for folder in unknown}, [])
 
 
+def _played(record: dict) -> datetime | None:
+    """When a run was being played: at its start, or at the end of a try of dungeon-clear's lab, which names no start.
+    What the lab writes of a group that never came or went away names neither."""
+    at = record.get("endedAt") if "batchId" in record else record["startedAtMs"]
+    return None if at is None else datetime.fromtimestamp(at / 1000)
+
+
 def _sessions(state: dict) -> list[Session]:
     """The run's sessions. One whose runner was stopped before it wrote down that its world came up had one if a run
     was begun in it, and else nobody knows (PM, 2026-12-31)."""
@@ -331,8 +338,8 @@ def _sessions(state: dict) -> list[Session]:
             for session in state["sessions"]}
     return [Session(str(session["name"]), datetime.fromtimestamp(int(session["started_at"])),
                     booted[session["name"]], dict(session.get("native_logs") or {}),
-                    min((datetime.fromtimestamp(record["startedAtMs"] / 1000) for record in runs[session["name"]]
-                         if record), default=None), len(runs[session["name"]]))
+                    min(filter(None, (_played(record) for record in runs[session["name"]] if record)), default=None),
+                    len(runs[session["name"]]))
             for session in state["sessions"]]
 
 

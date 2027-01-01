@@ -17,7 +17,7 @@ KILLED = "R3"  # the case whose world is killed
 STOOD, STARTS = timedelta(minutes=15), 4  # for how long a world stands after each start, and how many starts there are
 FILE = "restart.txt"
 WHY = ("the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded "
-       "twice, and the way to Rom'ogg")
+       "twice, the way to Rom'ogg, and whether the guard held a world: that time isn't taken off its 15 minutes")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
@@ -53,6 +53,10 @@ def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
     if len(killed) != 1 or not killed[0].up or killed[0].ended:
         return (f"in its {KILLED} line the output of the one world that it killed, worldserver-<date>_<time>.out, one "
                 f"that began in the time of {folder.name}")
+    (begun, until), = worlds.times(folder)
+    if dumps := [path.name for path in sorted((realm.parent / "bin" / "Crashes").glob("*.dmp"))
+                 if begun <= worlds.stamp(path.stat().st_mtime) < until]:  # the output has no word of such a crash
+        return f"a time in which no world crashed: {', '.join(dumps)}"
     if killed[0].broke:
         return f"a world that somebody killed: {killed[0].file} says itself why it ended"
     if bad := [world.file for world in its if world is not killed[0] and not (world.up and world.ended)]:
