@@ -1,0 +1,631 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:14:08 -0500
+Subject: [PATCH] Fight where the tank stands when a fight-in-place room's own
+ is on the party
+
+Some rooms are never pulled out of (FightInPlaceRegistry): a boss who needs
+something in his room, or doors that close on his fight. The pull mode asks
+that list about the tank's own place and about the mob it is going to pull.
+It never asked about the one who is fighting. Karsh Steelbender notices the
+scouting tank 28yd before he is reached, 16yd outside his box, and the
+unplanned aggro was dragged to a camp away from the lava he has to stand in.
+Corla joined a pack's drag 2s after it had begun, and went along.
+
+The maneuver now asks once, before a drag begins and on each step of one:
+is anybody who fights a living member, or a member's pet, at home in such a
+room? Then the camp is dropped, the fight is where the tank stands and the
+party is released in the same step. With nobody from a room the maneuver
+runs as before, and so it does when there is no answer (no map, no home, no
+enemies). A pull-back and a scripted stage keep their camp.
+
+One line names who it was, who else was fighting, what the tank was doing
+and how far the camp was. Switch: PullFightInPlace, on by default.
+---
+ README.md                                     |   4 +
+ conf/mod_dungeon_clear.conf.dist              |  16 ++
+ mod-dungeon-clear.cmake                       |   1 +
+ .../DungeonClear/Action/DcPullActions.cpp     |  15 ++
+ src/Ai/Dungeon/DungeonClear/DcPullContext.h   |   5 +-
+ .../Settings/DcSettingsRegistry.h             |   3 +
+ src/Ai/Dungeon/DungeonClear/Util/DcBoxFight.h | 106 ++++++++
+ .../DungeonClear/Util/DcBoxFightLive.cpp      |  90 +++++++
+ .../DungeonClear/Util/DcBoxFightLive.h        |  20 ++
+ t/TestBoxFight.cpp                            | 234 ++++++++++++++++++
+ 10 files changed, 492 insertions(+), 2 deletions(-)
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBoxFight.h
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.cpp
+ create mode 100644 src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.h
+ create mode 100644 t/TestBoxFight.cpp
+
+diff --git a/README.md b/README.md
+index ab92b3b..7f3b428 100644
+--- a/README.md
++++ b/README.md
+@@ -104,6 +104,10 @@ out-gear, or **Advanced** in harder content where every pull matters.
+ See the [Pull modes](https://github.com/jrad7/mod-dungeon-clear/wiki/Pull-Modes)
+ wiki page for how each mode works in detail and how to tune Dynamic.
+ 
++Some boss rooms are fought in and never pulled out of, in every mode. When somebody
++from such a room is on the party, no drag begins and one under way ends
++(`DungeonClear.PullFightInPlace`; a line of it that can't be read counts as off).
++
+ ## Scripted dungeon events
+ 
+ Many instances gate progress behind a scripted step the party must perform: pull
+diff --git a/conf/mod_dungeon_clear.conf.dist b/conf/mod_dungeon_clear.conf.dist
+index 1e8dac0..508ccc7 100644
+--- a/conf/mod_dungeon_clear.conf.dist
++++ b/conf/mod_dungeon_clear.conf.dist
+@@ -1130,6 +1130,22 @@ DungeonClear.PullPlantEnable = 1
+ 
+ DungeonClear.PullPlantGlueRadius = 6.0
+ 
++#
++#    DungeonClear.PullFightInPlace
++#        Some rooms are fought in, never pulled out of (a boss who needs something
++#        in his room, doors that close on his fight). This keeps it that way when
++#        somebody from such a room is on the party without having been the pull's
++#        target: a boss who notices the tank on its way, or joins another pack's
++#        drag. No drag begins then, one under way ends, and the party fights where
++#        the tank stands. Pulls a boss's plan asks for keep their camp. 0 = they
++#        are dragged to the camp like anybody else. A line that is neither on nor
++#        off counts as 0.
++#
++#        Default: 1 (enabled)
++#
++
++DungeonClear.PullFightInPlace = 1
++
+ #
+ #    DungeonClear.PullCcAssist
+ #        Advanced/dynamic pull only. When the leader tank is crowd-controlled while
+diff --git a/mod-dungeon-clear.cmake b/mod-dungeon-clear.cmake
+index b924c34..92baf74 100644
+--- a/mod-dungeon-clear.cmake
++++ b/mod-dungeon-clear.cmake
+@@ -169,6 +169,7 @@ if (BUILD_TESTING)
+             "${MOD_PATH}/t/TestRoomDifficulty.cpp"
+             "${MOD_PATH}/t/TestBeautysRoom.cpp"
+             "${MOD_PATH}/t/TestBossRound.cpp"
++            "${MOD_PATH}/t/TestBoxFight.cpp"
+             "${MOD_PATH}/t/TestRoundWait.cpp"
+             "${MOD_PATH}/t/TestRoundFight.cpp"
+             "${MOD_PATH}/t/TestFloor.cpp"
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+index a891a0d..aa048ed 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
+@@ -47,6 +47,7 @@
+ #include "Ai/Dungeon/DungeonClear/Util/DungeonEventExecutor.h"
+ #include "Ai/Dungeon/DungeonClear/Util/ChunkedPathfinder.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcBossRoundLive.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcDoorPolicy.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcFloorLive.h"
+ #include "Ai/Dungeon/DungeonClear/Util/DcMovement.h"
+@@ -2743,6 +2744,20 @@ bool DungeonClearPullManeuverAction::Execute(Event /*event*/)
+         return false;   // on the camp — the rotation owns the tick
+     }
+ 
++    // Somebody whose home is a fight-in-place room is on the party: no drag begins, and one
++    // under way ends here. The pull mode asked that about the tank's place and the pull's
++    // target only, so a boss who noticed the scouting tank, or joined another pack's drag,
++    // was taken out of his room. Hard-pinned because a run-home in flight would go on.
++    if (DcBoxFightLive::StaysHere(bot, context, pull))
++    {
++        DcMovement::StopBot(bot, DcMovement::Stop::HardPin);
++        DcMovement::ClearMovementWait(bot);
++        pull.LetRoomCampGo();
++        pull.FightHere(Position(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()), now);
++        DcSetPullPhase(context, DcPullPhase::Engage);
++        return false;
++    }
++
+     // First combat tick of the pull: aggro confirmed, turn around for camp.
+     // Forming counts too — combat can be taken while the tank holds at the commit
+     // spot waiting for the party to set (the pack wandered into it / a patrol).
+diff --git a/src/Ai/Dungeon/DungeonClear/DcPullContext.h b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+index 07d1644..62c3b8a 100644
+--- a/src/Ai/Dungeon/DungeonClear/DcPullContext.h
++++ b/src/Ai/Dungeon/DungeonClear/DcPullContext.h
+@@ -639,8 +639,9 @@ struct DcPullContext
+         campPublishedMs = nowMs;
+     }
+ 
+-    // The room's boss joined before the pull began (DcBossRound::FightsHere): its camp goes, and with it the mob it was
+-    // for. Left standing, the end of his fight would count that mob's pull as one that came to nothing.
++    // The room's boss joined before the pull began (DcBossRound::FightsHere), or somebody from a fight-in-place room
++    // is on the party (DcBoxFight::StaysHere): the pull's camp goes, and with it the mob it was for. Left standing, the
++    // end of his fight would count that mob's pull as one that came to nothing.
+     void FightHere(Position const& here, uint32 nowMs)
+     {
+         PublishCamp(here, nowMs);
+diff --git a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+index 334a97e..37000d8 100644
+--- a/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h
+@@ -570,6 +570,9 @@ inline constexpr DcSettingDef kDcSettings[] =
+     // on at least half the return leg covered. The plant point becomes the new camp.
+     { "PullPlantEnable",       DcType::Bool,   1,   0,    1,  true  },
+     { "PullPlantGlueRadius",   DcType::Float, 6.0,  2,   20,  true  },
++    // Nobody whose home is a fight-in-place room is dragged to a camp, whoever pulled him
++    // and whenever he joined: the fight stays where the tank is (DcBoxFight::StaysHere).
++    { "PullFightInPlace",      DcType::Bool,   1,   0,    1,  true, kDcNoHeroic, kDcNoRaid, true },
+ 
+     { "PullCcAssist",          DcType::Bool,   1,   0,    1,  true  },
+     { "PullCcAssistGrace",     DcType::Float, 1.0,  0,   10,  true  },
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBoxFight.h b/src/Ai/Dungeon/DungeonClear/Util/DcBoxFight.h
+new file mode 100644
+index 0000000..e8be804
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBoxFight.h
+@@ -0,0 +1,106 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCBOXFIGHT_H
++#define _PLAYERBOT_DCBOXFIGHT_H
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "Ai/Dungeon/DungeonClear/Data/FightInPlaceRegistry.h"
++#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
++#include "DcBossRound.h"
++
++// Nobody is dragged out of a fight-in-place room (pure; DcBoxFightLive.h reads the live side).
++//
++// The pull mode asks FightInPlaceRegistry about the tank's own place and about the mob it is going to pull. It never
++// asked about the one who is fighting: a boss who noticed the tank on its way, or joined another pack's drag, was
++// dragged to that pull's camp.
++namespace DcBoxFight
++{
++    // Somebody a living member fights.
++    struct Enemy
++    {
++        std::uint32_t entry = 0;
++        bool fights = true;     // alive, in combat and not on the way home
++        bool homeKnown = true;
++        float homeX = 0.0f;
++        float homeY = 0.0f;
++    };
++
++    struct Facts
++    {
++        bool enabled = true;    // PullFightInPlace
++        bool authored = false;  // a pull-back or a scripted stage: its camp is where that fight belongs
++        DcPullPhase phase = DcPullPhase::Idle;
++        std::uint32_t mapId = 0;
++        std::vector<Enemy> enemies;
++    };
++
++    // Is there a drag to ask about: one that would begin now, or one under way?
++    inline bool Asks(DcPullPhase phase, bool authored)
++    {
++        return !authored && phase != DcPullPhase::Engage;
++    }
++
++    inline bool FromARoom(std::uint32_t mapId, Enemy const& enemy)
++    {
++        return enemy.homeKnown && FightInPlaceRegistry::IsNoPullZone(mapId, enemy.homeX, enemy.homeY);
++    }
++
++    // Does this fight stay where the tank is?
++    inline bool StaysHere(Facts const& facts)
++    {
++        return facts.enabled && Asks(facts.phase, facts.authored) &&
++               std::any_of(facts.enemies.begin(), facts.enemies.end(), [&facts](Enemy const& enemy)
++                           { return enemy.fights && FromARoom(facts.mapId, enemy); });
++    }
++
++    // The entries of those who fight and are at home in such a room, or aren't.
++    inline std::string Entries(Facts const& facts, bool fromARoom)
++    {
++        std::string entries;
++        for (Enemy const& enemy : facts.enemies)
++            if (enemy.fights && FromARoom(facts.mapId, enemy) == fromARoom)
++                entries += (entries.empty() ? "" : ",") + std::to_string(enemy.entry);
++        return entries.empty() ? "none" : entries;
++    }
++
++    inline char const* Doing(DcPullPhase phase)
++    {
++        switch (phase)
++        {
++            case DcPullPhase::Idle:      return "scouting";
++            case DcPullPhase::Forming:   return "forming";
++            case DcPullPhase::Advancing: return "tag";
++            case DcPullPhase::Returning: return "drag";
++            case DcPullPhase::Engage:    return "engage";
++        }
++        return "?";
++    }
++
++    // `who` is at home in such a room, `others` fight as well and aren't. `from` is what the tank was doing.
++    inline std::string Format(Facts const& facts, DcBossRound::Place const& here,
++                              std::optional<DcBossRound::Place> const& oldCamp)
++    {
++        char buf[128];
++        std::snprintf(buf, sizeof(buf), "box-fight: stays at=%.1f,%.1f,%.1f from=%s", here.x, here.y, here.z,
++                      Doing(facts.phase));
++        std::string line = buf;
++        line += " who=" + Entries(facts, true) + " others=" + Entries(facts, false);
++        if (!oldCamp)
++            return line + " old_camp=none";
++        std::snprintf(buf, sizeof(buf), " old_camp=%.1f,%.1f,%.1f off=%.1f", oldCamp->x, oldCamp->y, oldCamp->z,
++                      std::hypot(here.x - oldCamp->x, here.y - oldCamp->y, here.z - oldCamp->z));
++        return line + buf;
++    }
++}
++
++#endif
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.cpp b/src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.cpp
+new file mode 100644
+index 0000000..6f6259b
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.cpp
+@@ -0,0 +1,90 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "DcBoxFightLive.h"
++
++#include <optional>
++#include <vector>
++
++#include "Creature.h"
++#include "Group.h"
++#include "Log.h"
++#include "Map.h"
++#include "Player.h"
++#include "Playerbots.h"
++#include "Ai/Dungeon/DungeonClear/DcPullContext.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcBoxFight.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
++#include "Ai/Dungeon/DungeonClear/Util/DcTargeting.h"
++#include "Ai/Dungeon/DungeonClear/Util/DungeonClearUtil.h"
++
++namespace
++{
++    // The tank's enemies first. A pet's count like its owner's: a boss on the hunter's pet is in this fight.
++    std::vector<Unit*> HoldersOfTheParty(Player* bot, Map const* map)
++    {
++        std::vector<Unit*> holders;
++        auto const add = [&](Player* member)
++        {
++            if (!member || !member->IsAlive() || member->FindMap() != map)
++                return;
++            DcTargeting::CollectCombatHolders(member, holders);
++            for (Unit* const pet : member->m_Controlled)
++                if (pet && pet->IsAlive())
++                    DcTargeting::CollectCombatHolders(pet, holders);
++        };
++        add(bot);
++        if (Group* const group = bot->GetGroup())
++            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++                if (ref->GetSource() != bot)
++                    add(ref->GetSource());
++        return holders;
++    }
++
++    std::vector<DcBoxFight::Enemy> EnemiesOfTheParty(Player* bot, Map const* map)
++    {
++        std::vector<DcBoxFight::Enemy> enemies;
++        for (Unit* const holder : HoldersOfTheParty(bot, map))
++        {
++            Creature const* const creature = holder ? holder->ToCreature() : nullptr;
++            if (!creature || creature->FindMap() != map || creature->GetCharmerOrOwnerPlayerOrPlayerItself())
++                continue;
++            Position const& home = creature->GetHomePosition();
++            DcBoxFight::Enemy enemy;
++            enemy.entry = creature->GetEntry();
++            // The member's own target is in the list as well, and it may not have noticed anybody yet.
++            enemy.fights = creature->IsAlive() && creature->IsInCombat() && !creature->IsInEvadeMode();
++            enemy.homeX = home.GetPositionX();
++            enemy.homeY = home.GetPositionY();
++            enemy.homeKnown = enemy.homeX != 0.0f || enemy.homeY != 0.0f;
++            enemies.push_back(enemy);
++        }
++        return enemies;
++    }
++}
++
++bool DcBoxFightLive::StaysHere(Player* bot, AiObjectContext* ctx, DcPullContext const& pull)
++{
++    DcBoxFight::Facts facts;
++    facts.phase = pull.phase;
++    facts.authored = pull.bossPullback || pull.scriptedStage >= 0;
++    Map const* const map = bot->FindMap();
++    if (!map || !DcBoxFight::Asks(facts.phase, facts.authored))
++        return false;
++    facts.enabled = DcSettings::GetBool(bot, "PullFightInPlace");
++    facts.mapId = map->GetId();
++    facts.enemies = EnemiesOfTheParty(bot, map);
++    if (!DcBoxFight::StaysHere(facts))
++        return false;
++
++    DcRun::Of(ctx).AddTestExtra("boxFightHere");
++    std::optional<DcBossRound::Place> oldCamp;
++    if (pull.HasCamp())
++        oldCamp = DcBossRound::Place{ pull.camp.GetPositionX(), pull.camp.GetPositionY(), pull.camp.GetPositionZ() };
++    DC_PULL_INFO("[DC:{}] {}", bot->GetName(), DcBoxFight::Format(
++                 facts, { bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ() }, oldCamp));
++    return true;
++}
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.h b/src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.h
+new file mode 100644
+index 0000000..a52f5ba
+--- /dev/null
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcBoxFightLive.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DCBOXFIGHTLIVE_H
++#define _PLAYERBOT_DCBOXFIGHTLIVE_H
++
++class AiObjectContext;
++class Player;
++struct DcPullContext;
++
++// The live side of DcBoxFight: everybody who fights a living member of the party on the tank's map, and his home.
++namespace DcBoxFightLive
++{
++    // Has the drag that would begin now, or is under way, to end where the tank is? Logs and counts each yes.
++    bool StaysHere(Player* bot, AiObjectContext* ctx, DcPullContext const& pull);
++}
++
++#endif
+diff --git a/t/TestBoxFight.cpp b/t/TestBoxFight.cpp
+new file mode 100644
+index 0000000..6e683d1
+--- /dev/null
++++ b/t/TestBoxFight.cpp
+@@ -0,0 +1,234 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#include "gtest/gtest.h"
++
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "DcBoxFight.h"
++#include "Ai/Dungeon/DungeonClear/Settings/DcSettingsRegistry.h"
++#include "SourceText.h"
++
++using DcBoxFight::Enemy;
++using DcBoxFight::Facts;
++
++namespace
++{
++    constexpr std::uint32_t kCaverns = 645;
++    constexpr std::uint32_t kThrone = 643;
++
++    Enemy At(std::uint32_t entry, float x, float y)
++    {
++        Enemy enemy;
++        enemy.entry = entry;
++        enemy.homeX = x;
++        enemy.homeY = y;
++        return enemy;
++    }
++
++    // Karsh Steelbender, at home in his box, and a pack on the ramp before it.
++    Enemy Karsh() { return At(39698, 246.0f, 789.0f); }
++    Enemy Zealot() { return At(39708, 300.0f, 806.0f); }
++
++    Facts Fight(DcPullPhase phase, std::vector<Enemy> enemies, std::uint32_t mapId = kCaverns)
++    {
++        Facts facts;
++        facts.phase = phase;
++        facts.mapId = mapId;
++        facts.enemies = std::move(enemies);
++        return facts;
++    }
++
++    std::vector<DcPullPhase> const kDrags = { DcPullPhase::Idle, DcPullPhase::Forming, DcPullPhase::Advancing,
++                                              DcPullPhase::Returning };
++}
++
++// Blackrock Caverns, 2026-12-31: Karsh noticed the scouting tank 28yd before his box, and the drag took him away from
++// his lava to the camp of the last pull.
++TEST(DcBoxFightTest, ABossWhoNoticesTheTankOnItsWayIsFoughtWhereItStands)
++{
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { Karsh() })));
++}
++
++// Corla joined 2s after the zealots' drag had begun.
++TEST(DcBoxFightTest, ABossWhoJoinsADragUnderWayEndsIt)
++{
++    Enemy const corla = At(39679, 573.0f, 981.0f);
++    EXPECT_FALSE(DcBoxFight::StaysHere(Fight(DcPullPhase::Returning, { Zealot(), Zealot() })));
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Returning, { Zealot(), Zealot(), corla })));
++}
++
++TEST(DcBoxFightTest, ItIsAskedInEveryPhaseThatHasADragAheadOfIt)
++{
++    for (DcPullPhase const phase : kDrags)
++    {
++        EXPECT_TRUE(DcBoxFight::Asks(phase, /*authored*/ false)) << static_cast<int>(phase);
++        EXPECT_TRUE(DcBoxFight::StaysHere(Fight(phase, { Karsh() }))) << static_cast<int>(phase);
++    }
++    EXPECT_FALSE(DcBoxFight::Asks(DcPullPhase::Engage, false)) << "the drag is over";
++    EXPECT_FALSE(DcBoxFight::StaysHere(Fight(DcPullPhase::Engage, { Karsh() })));
++}
++
++// Whoever lives in the room is meant, not the boss alone: it is why the room is on the list.
++TEST(DcBoxFightTest, APackOfTheRoomIsFoughtWhereTheTankStandsToo)
++{
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { At(24688, 222.3f, -18.0f) }, 585)));
++}
++
++// Ulthok's doors close on his fight, 60yd to one side of him and 57yd to the other. He noticed the tank at 28 and 30yd:
++// it stood 27yd inside the nearer one, and the drag to a camp is what would have led out of it.
++TEST(DcBoxFightTest, UlthokIsFoughtBetweenHisDoors)
++{
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { At(40765, 51.6f, 802.7f) }, kThrone)));
++}
++
++// The list holds rooms of dungeons and raids that have been running for long. Each of them with a fight of somebody
++// from outside its box: dragged as ever, in every phase.
++TEST(DcBoxFightTest, WithNobodyFromARoomEveryFightIsDraggedAsBefore)
++{
++    std::vector<std::pair<std::uint32_t, Enemy>> const fights = {
++        { 585, At(1, 182.3f, 0.0f) },       // Magisters' Terrace
++        { 601, At(1, 529.6f, 646.2f) },     // Azjol-Nerub
++        { 600, At(1, -290.0f, -717.5f) },   // Drak'Tharon Keep
++        { 599, At(1, 1200.0f, 667.0f) },    // Halls of Stone
++        { 668, At(1, 5350.0f, 2116.0f) },   // Halls of Reflection
++        { 230, At(1, 1330.0f, -600.0f) },   // Blackrock Depths
++        { 645, Zealot() },                  // Blackrock Caverns
++        { 643, At(1, 36.0f, 802.0f) },      // Throne of the Tides
++        { 725, At(1, 1135.0f, 840.0f) },    // The Stonecore
++        { 960, At(1, 1000.0f, -2560.0f) },  // Temple of the Jade Serpent
++        { 574, At(1, 246.0f, 789.0f) },     // Utgarde Keep has no such room
++    };
++    for (auto const& [mapId, enemy] : fights)
++        for (DcPullPhase const phase : kDrags)
++            EXPECT_FALSE(DcBoxFight::StaysHere(Fight(phase, { enemy, enemy }, mapId))) << mapId;
++    // The same maps say yes to one of their own, so the noes above aren't empty.
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { At(1, 1270.0f, 667.0f) }, 599)));
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { At(1, 5413.9f, 2116.5f) }, 668)));
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { At(1, 1380.0f, -630.0f) }, 230)));
++}
++
++// No answer is as before, with the drag.
++TEST(DcBoxFightTest, WhatCantBeAnsweredIsDraggedAsBefore)
++{
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { Karsh() })));
++    EXPECT_FALSE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, {}))) << "nobody";
++    Enemy homeless = Karsh();
++    homeless.homeKnown = false;
++    EXPECT_FALSE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { homeless }))) << "no home";
++    EXPECT_FALSE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { Karsh() }, 0))) << "no map";
++    // One without a home doesn't hide the one who has it.
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { homeless, Karsh() })));
++}
++
++TEST(DcBoxFightTest, OneWhoDoesntFightDoesntCount)
++{
++    Enemy quiet = Karsh();
++    quiet.fights = false;
++    EXPECT_FALSE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { quiet, Zealot() })));
++    EXPECT_TRUE(DcBoxFight::StaysHere(Fight(DcPullPhase::Idle, { quiet, Zealot(), Karsh() })));
++}
++
++// Ghaz'an's pull-back and the stages of Selin's room: the camp is the only good place for the fight.
++TEST(DcBoxFightTest, AnAuthoredPullKeepsItsCamp)
++{
++    for (DcPullPhase const phase : kDrags)
++    {
++        Facts facts = Fight(phase, { Karsh() });
++        EXPECT_TRUE(DcBoxFight::StaysHere(facts));
++        facts.authored = true;
++        EXPECT_FALSE(DcBoxFight::StaysHere(facts));
++        EXPECT_FALSE(DcBoxFight::Asks(phase, /*authored*/ true));
++    }
++}
++
++TEST(DcBoxFightTest, SwitchedOffEveryFightIsDraggedAsBefore)
++{
++    Facts facts = Fight(DcPullPhase::Returning, { Karsh() });
++    EXPECT_TRUE(DcBoxFight::StaysHere(facts));
++    facts.enabled = false;
++    EXPECT_FALSE(DcBoxFight::StaysHere(facts));
++
++    DcSettingDef const* const d = FindDcSetting("PullFightInPlace");
++    ASSERT_NE(d, nullptr);
++    EXPECT_EQ(d->type, DcType::Bool);
++    EXPECT_EQ(d->defVal, 1);
++    EXPECT_TRUE(d->unreadableIsOff);
++}
++
++// One line for each: who it was, who came along, what the tank was doing and how far the camp was.
++TEST(DcBoxFightTest, TheLineNamesWhoWasThereAndTheCampThatWasDropped)
++{
++    DcBossRound::Place const here{ 280.0f, 807.0f, 97.5f };
++    Enemy quiet = At(39990, 573.0f, 981.0f);
++    quiet.fights = false;
++    std::string const line =
++        DcBoxFight::Format(Fight(DcPullPhase::Returning, { Zealot(), Karsh(), Zealot(), quiet }), here,
++                           DcBossRound::Place{ 297.0f, 807.0f, 97.5f });
++    EXPECT_EQ(line, "box-fight: stays at=280.0,807.0,97.5 from=drag who=39698 others=39708,39708 "
++                    "old_camp=297.0,807.0,97.5 off=17.0");
++}
++
++TEST(DcBoxFightTest, WithoutNeighbourAndCampTheLineSaysNone)
++{
++    DcBossRound::Place const here{ 280.0f, 807.0f, 97.5f };
++    EXPECT_EQ(DcBoxFight::Format(Fight(DcPullPhase::Idle, { Karsh() }), here, std::nullopt),
++              "box-fight: stays at=280.0,807.0,97.5 from=scouting who=39698 others=none old_camp=none");
++    EXPECT_NE(DcBoxFight::Format(Fight(DcPullPhase::Forming, { Karsh() }), here, std::nullopt).find(" from=forming "),
++              std::string::npos);
++    EXPECT_NE(DcBoxFight::Format(Fight(DcPullPhase::Advancing, { Karsh() }), here, std::nullopt).find(" from=tag "),
++              std::string::npos);
++}
++
++// Asked once, before the drag begins and on each step of it, and ahead of everything either would do: with a no the
++// maneuver runs as if the question weren't there. A yes goes to the fight in the same step, as a drag of 0yd would.
++TEST(DcBoxFightWiringTest, TheManeuverAsksBeforeItDrags)
++{
++    std::string const pull = SourceText::Of("Action/DcPullActions.cpp");
++    std::string const maneuver = SourceText::From(pull, "bool DungeonClearPullManeuverAction::Execute(");
++    std::string const begins = "if (phase == DcPullPhase::Advancing || phase == DcPullPhase::Forming || "
++                               "phase == DcPullPhase::Idle)";
++    EXPECT_TRUE(SourceText::Has(
++        maneuver, ("if (DcBoxFightLive::StaysHere(bot, context, pull)) { "
++                   "DcMovement::StopBot(bot, DcMovement::Stop::HardPin); "
++                   "DcMovement::ClearMovementWait(bot); "
++                   "pull.LetRoomCampGo(); "
++                   "pull.FightHere(Position(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()), now); "
++                   "DcSetPullPhase(context, DcPullPhase::Engage); "
++                   "return false; } " +
++                   begins)
++                      .c_str()));
++    EXPECT_EQ(SourceText::Count(pull, "DcBoxFightLive::"), 1);
++}
++
++// The live side looks at everybody who fights a living member of the party or that member's pet, and a no has changed
++// nothing: the pull comes in as const, and the line and the count come after the last way out.
++TEST(DcBoxFightWiringTest, TheLiveSideAsksAboutTheWholePartyAndANoChangesNothing)
++{
++    std::string const live = SourceText::Of("Util/DcBoxFightLive.cpp");
++    std::string const stays = SourceText::From(
++        live, "bool DcBoxFightLive::StaysHere(Player* bot, AiObjectContext* ctx, DcPullContext const& pull)");
++    ASSERT_FALSE(stays.empty());
++    EXPECT_TRUE(SourceText::Has(stays, "facts.enabled = DcSettings::GetBool(bot, \"PullFightInPlace\");"));
++    EXPECT_TRUE(SourceText::Has(stays, "facts.authored = pull.bossPullback || pull.scriptedStage >= 0;"));
++    std::string const before = SourceText::Between(stays, "{", "if (!DcBoxFight::StaysHere(facts)) return false;");
++    ASSERT_FALSE(before.empty());
++    for (char const* change : { "AddTestExtra", "LOG", "DC_PULL", "Set(", "Reset(" })
++        EXPECT_FALSE(SourceText::Has(before, change)) << change;
++    EXPECT_TRUE(SourceText::InOrder(stays, "if (!DcBoxFight::StaysHere(facts)) return false;",
++                                    "DcRun::Of(ctx).AddTestExtra(\"boxFightHere\");"));
++    EXPECT_TRUE(SourceText::InOrder(stays, "if (!DcBoxFight::StaysHere(facts)) return false;",
++                                    "DC_PULL_INFO(\"[DC:{}] {}\", bot->GetName(), DcBoxFight::Format("));
++
++    EXPECT_TRUE(SourceText::Has(live, "if (!member || !member->IsAlive() || member->FindMap() != map) return;"));
++    EXPECT_TRUE(SourceText::Has(live, "DcTargeting::CollectCombatHolders(member, holders);"));
++    EXPECT_TRUE(SourceText::Has(live, "for (Unit* const pet : member->m_Controlled) "
++                                      "if (pet && pet->IsAlive()) "
++                                      "DcTargeting::CollectCombatHolders(pet, holders);"));
++    EXPECT_TRUE(SourceText::Has(live, "ref = group->GetFirstMember()"));
++}
