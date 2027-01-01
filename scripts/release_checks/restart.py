@@ -109,7 +109,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
         realm, began = worlds.logs(report), [worlds.stamp(session["started_at"])
                                              for session in files.record(run / "state.json")["sessions"]]
         last = max(began + [worlds.stamp(world.last) for world in worlds.of(files, run, realm, began)])
-        stimuli = report["stimuli_report"][:15]
+        stimuli = worlds.FOLDER.match(report["stimuli_report"])[0]
     except (Refused, *UNREAD):
         return _none(dungeon, "the sets")  # the sets' own check says so
     return since(files, run.parent, realm, report.get("source"), dungeon, stimuli, last)

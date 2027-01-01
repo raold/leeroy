@@ -165,7 +165,8 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict,
                 continue
             if sessions and _being_played(state, its, folder, home):
                 of = [entry["seed"] for entry in _open(state)]
-                found.bad.append(f"{folder.name}: {f'seed {of[-1]}' if of else 'it'} is still being played")
+                found.bad.append(f"{folder.name}: {f'seed {of[-1]}' if of else 'it'} is still being played, so none of "
+                                 "its runs are counted yet")
                 continue
             own, against, needs = sets._sets_worlds(
                 files, folder, home, sessions, decides=False, shown=full) if sessions else (
@@ -305,9 +306,10 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
     word, reason, needs = _word(words)
     found, sql = Found([], needs | {("guard",): worlds.watch([])}, []), {}
     try:
-        if dungeon != DUNGEON or f"-{DUNGEON}-stim-" not in run.name:
-            raise Refused([f"dungeon: the simpler rule is for {DUNGEON} and its stimuli alone, not for {dungeon} and "
-                           f"{run.name}"])
+        if dungeon != DUNGEON:
+            raise Refused([f"dungeon: the simpler rule is for {DUNGEON} alone, not for {dungeon}"])
+        if f"-{DUNGEON}-stim-" not in run.name:
+            raise Refused([f"kind: {run.name} says that it is {report.get('kind')}, and its name says something else"])
         report = named(report)
         kept, damaged, rests = sets._kept(files, run, dungeon, build, _since(files, run.parent, build))
         found.rests.extend(rests)

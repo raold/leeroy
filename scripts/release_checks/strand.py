@@ -441,9 +441,9 @@ def check(files: Files, folders: list[Path], source: dict, realm: Path | None, f
     wrong, decides = _decide(same, judged)
     late = [f"{name}: {why}; {AFTER}" for name, why in sorted(after.items())
             if any(run[:15] <= name[:15] for run in decides)]
-    needs["without", "strand"] = Need("a release before Strand of the Ancients' own test, which "
-                                      f"{'has not passed' if same else 'was NOT played'} on this build", required=False)
     if without:
+        needs["without", "strand"] = Need("a release before Strand of the Ancients' own test, which "
+                                          f"{'has not passed' if same else 'was NOT played'} on this build")
         passed = not (wrong or bad or late)
         wrong, late, decides = ["its own test passed on this build, so `without strand` has no place"] * passed, [], {}
     bad += late
