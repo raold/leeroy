@@ -567,7 +567,7 @@ class EvidenceTest(SimpleCase):
 
     def test_every_kind_that_is_played_on_the_machine_is_known(self):
         for kind in ("brc-diag", "brc-control", "tott-stim", "tott-sets", "tott-reading-ozumat", "tott-tries-ghursha",
-                     "tottdiag-stim"):
+                     "tottdiag-stim", "beside"):
             (self.runs / f"20261220_170000-{kind}-12345678").mkdir()
         self.goes_on()
 
