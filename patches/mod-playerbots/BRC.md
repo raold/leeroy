@@ -105,8 +105,8 @@ read counts as not so, and then everybody picks as before.
 
 - **One that turns to somebody else** than a tank, a healer or a pet too, is a target in that same moment. The other one
   still waits.
-- **A person's word comes first.** A bot goes to a Conflagration that carries the skull or the bot's own mark, or that it
-  was ordered to attack. The other one still waits, and once the mark or the order is gone the bot goes back to Karsh at
+- **A person's word comes first.** A bot goes to a Conflagration that carries the skull or the bot's own mark, or that
+  it was ordered to attack. The other one still waits, and once the mark or the order is gone the bot goes back to Karsh at
   once. The game doesn't say who set a mark. So a tank that marks by itself (the strategy `mark rti`, which the guild's
   tanks get in raids only) would count as a person here.
 - **No going back and forth.** What ends the rule ends it at once, and it begins again only after 3 s without a break
