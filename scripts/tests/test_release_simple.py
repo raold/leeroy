@@ -17,6 +17,7 @@ LIKE, CLASH = "20261220_140000-brc-live-like-live-eeeeeeee", "20261220_150000-br
 ALONE = "20261220_170000-brc-full-eeeeeeee"  # `realm full-run`, for a person to read
 REASON = "the owner takes the simpler rule"
 LOST = dict(good.ended("karsh"), deaths=5)  # two bosses dead, and then no more
+SIGNED = "Each of these has its own signed line below; only a bar without data needs none."
 GATES = [dict(name=name, verdict="pass", detail="") for name in ("G8", "G9", "C8")]
 SETTINGS = dict(restManaPct=65, restHealthPct=0, smartRest=False, pauseGraceS=60)
 STRAND_OFF = ("Strand of the Ancients stays as it is today; its new tactics are in but switched off until their own "
@@ -24,7 +25,7 @@ STRAND_OFF = ("Strand of the Ancients stays as it is today; its new tactics are 
 
 
 class SimpleCase(records.JudgedCase):
-    """The stimuli, one full run in the rounds before them and two in sets that nobody finished, and a restart test."""
+    """The stimuli, one full run in the rounds before them and two in sets that passed, and a restart test."""
 
     def setUp(self):
         self.lines = {}
@@ -44,8 +45,9 @@ class SimpleCase(records.JudgedCase):
     def played(self, session):
         return self.lines.get(session.parent.name, [])
 
-    def full(self, folder, *ran, change=None, minutes=50, **more):
-        """A folder that full runs are played in, in whose one session these were: each one's set, seed and run."""
+    def full(self, folder, *ran, change=None, minutes=50, report=..., **more):
+        """A folder that full runs are played in, in whose one session these were: each one's set, seed and run. Sets
+        say that they passed, unless they get another report or None."""
         self.lines[folder], entries = [], []
         for n, (name, seed, run) in enumerate(ran, 1):
             self.lines[folder] += [] if run.crashed else records.in_instance(run, n)
@@ -59,7 +61,11 @@ class SimpleCase(records.JudgedCase):
         state.update(more)
         if change:
             change(state)
-        return self.play(folder, None, state, sessions=1, minutes=minutes)
+        if report is ...:
+            report = dict(source=state["source"], ok=True, gates=[
+                dict(name="G3", verdict="pass", detail="3/5")]) if "-sets-" in folder else None
+        (self.runs / folder / "report.json").unlink(missing_ok=True)
+        return self.play(folder, report, state, sessions=1, minutes=minutes)
 
     def listed(self, *lines, path=None):
         """Dungeon-clear's own list of the plans in the realm, or that of its lab: a record or a text for each line."""
@@ -122,7 +128,9 @@ class YesTest(SimpleCase):
         self.assertIn("rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % "
                       "health and smart rest off\n", said)
         self.assertIn("restart test: R1 passed: five bots inside", said)
-        self.assertIn(f"sets {SETS}: no report, so no verdict\n", said)
+        self.assertIn(f"sets {SETS} {sha(self.runs / SETS / 'report.json')}, whose verdict was NOT asked: no bar of it "
+                      "failed\n", said)
+        self.assertNotIn("THE NORMAL TESTS", said)
         self.assertNotIn("goes by in silence", said)  # every world of the build was asked
 
     def test_what_the_release_takes_from_it_comes_from_the_stimuli_and_the_full_runs(self):
@@ -192,10 +200,11 @@ class YesTest(SimpleCase):
         path = self.verdict(("G2", "fail"), ("G3", "pass"), ("C6", "report"), ("C7", "no data"))
         self.approvals = [f"failed_bar {SETS} G2 the next build repairs it"]
         self.assertIn(f"sets {SETS} {sha(path)}, whose verdict was NOT asked: G2 fail, C7 no data\n", self.goes_on())
-        self.approvals = []
-        for gates, said in (([("G2", "pass")], "no bar of it failed"), ([], "it has no bar")):
-            self.verdict(*gates)
-            self.assertIn(f"{sha(path)}, whose verdict was NOT asked: {said}\n", self.goes_on())
+        self.verdict()
+        self.approvals = [f"no_verdict {SETS} the judge was never asked"]
+        self.assertIn(f"{sha(path)}, whose verdict was NOT asked: it has no bar\n", self.goes_on())
+        path.unlink()
+        self.assertIn(f"sets {SETS}: no report, so no verdict\n", self.goes_on())
 
 
 class FailedSetsTest(SimpleCase):
@@ -238,18 +247,54 @@ class FailedSetsTest(SimpleCase):
         self.approvals = [f"failed_bar {SETS} G6 the owner knows it", f"lost_run {SETS} tp-19-3 the owner knows it",
                           f"lost_run {SETS} tp-20-4 the owner knows it"]
         self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: failed bars: G6 ({self.WEAK}); bars without "
-                                       "data: G7, C1; 1 of 3 full runs lost, and 1 more that the guard held. Each "
-                                       "failed bar and each lost run has its own signed line below.")
+                                       f"data: G7, C1; 1 of 3 full runs lost, and 1 more that the guard held. {SIGNED}")
 
-    def test_a_no_without_a_failed_bar_is_said_too(self):
-        for bars, more in (((), {}), ((("G3", "pass", "3/5"),), {}), ((), dict(ok=None))):
-            self.verdict(*bars, **more)
-            self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: its report says no more than that.")
-        self.verdict(("G3", "pass", "3/5"), ok=True)
-        self.assertNotIn("THE NORMAL TESTS FAILED", self.goes_on())
+    def test_it_begins_with_it_whatever_else_there_is_to_say(self):
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        self.full(LATER, ("A", 19, good.run()), source=other)
+        (self.runs / LATER / "report.json").write_text("{", encoding="utf-8")
+        self.verdict(*self.BARS)
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
+        self.assertIn(f"{LATER} is another build's, and its report.json can't be read\n", self.goes_on())
+        self.assertIn(f"THE NORMAL TESTS FAILED, {SETS}: ", self.first())
+
+    def test_bars_say_more_than_the_report_s_own_word(self):
         self.verdict(*self.BARS, ok=True)
         self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
         self.assertIn("THE NORMAL TESTS FAILED", self.first())
+        self.verdict(("G7", "no data", "never above 0"))
+        self.approvals = []
+        self.assertEqual(self.first(), f"THE NORMAL TESTS FAILED, {SETS}: bars without data: G7. {SIGNED}")
+
+    def test_sets_without_a_verdict_need_a_line_and_are_said_first_too(self):
+        failed, unknown = "THE NORMAL TESTS FAILED", "NOBODY KNOWS WHETHER THE NORMAL TESTS PASSED"
+        ran = [("A", 17, good.run()), ("A", 18, good.run())]
+        passed = [dict(name="G3", verdict="pass", detail="3/5")]
+        for report, head, why in ((None, unknown, "they left no report"),
+                                  (dict(ok=True, gates=[]), unknown, "their report has no bar"),
+                                  (dict(ok=True), unknown, "their report has no bar"),
+                                  (dict(ok=False, gates=[]), failed, "their report has no bar"),
+                                  (dict(ok=False, gates=passed), failed, "their report doesn't say why"),
+                                  (dict(gates=passed), failed, "their report doesn't say why")):
+            with self.subTest(report=report):
+                self.full(SETS, *ran, report=report and dict(report, source=self.source))
+                self.approvals = []
+                self.refused(f"no_verdict: no signed line for {SETS} [(]sets whose verdict nobody can read: {why}[)]; "
+                             f"write: no_verdict {SETS} <why it may go live all the same, at least 3 words>")
+                self.approvals = [f"no_verdict {SETS} the owner knows it"]
+                self.assertEqual(self.first(), f"{head}, {SETS}: {why}. {SIGNED}")
+        self.full(SETS, *ran, ("A", 19, good.run(**LOST)), report=None)
+        self.approvals.append(f"lost_run {SETS} tp-19-3 the owner knows it")
+        self.assertEqual(self.first(), f"{unknown}, {SETS}: they left no report; 1 of 3 full runs lost. {SIGNED}")
+
+    def test_sets_that_passed_or_that_nobody_played_need_none(self):
+        self.full(LATER, report=None)
+        self.assertNotIn("THE NORMAL TESTS", self.goes_on())
+        self.full(LATER, ("A", 19, good.run()), report=None, source=dict(self.source, rows_sha256="8" * 64),
+                  sql={"other": "1"})
+        self.assertNotIn("THE NORMAL TESTS", self.goes_on())
+        self.full(LATER, ("A", 19, good.run()), report=None)
+        self.refused(f"no_verdict: no signed line for {LATER}")
 
     def test_a_detail_in_any_letters_can_be_printed(self):
         self.verdict(("G6", "fail", "karsh \u2014 \u2192 4.28"))
@@ -353,7 +398,7 @@ class FullRunTest(SimpleCase):
         self.approvals = [f"crash {name} {sha(path)} the power went out here" for name, path in zip(
             (logs[0].name, f"{SETS}/s1/Server.log"), logs)]
         self.assertIn(f"  lost {SETS} A 19 tp-19-3: its world crashed", self.goes_on())
-        self.verdict()
+        self.verdict(("G3", "pass", "3/5"))
         self.assertIn(f"THE NORMAL TESTS FAILED, {SETS}: 1 of 3 full runs lost. ", self.goes_on())
 
     def test_one_without_a_record_whose_world_ended_in_order_is_a_lost_one(self):
@@ -895,9 +940,10 @@ class WholeSetsTest(records.JudgedCase):
         self.approvals = [f"lost_run {SETS} tp-A-17 the group pulled two packs"]
         self.refused("a line lacks anything here that it fits: lost_run")
 
-    def test_nor_can_a_failed_bar(self):
-        self.approvals = [f"failed_bar {SETS} G6 the owner knows it"]
-        self.refused("a line lacks anything here that it fits: failed_bar")
+    def test_nor_can_a_failed_bar_or_a_missing_verdict(self):
+        for line in (f"failed_bar {SETS} G6", f"no_verdict {SETS}"):
+            self.approvals = [f"{line} the owner knows it"]
+            self.refused(f"a line lacks anything here that it fits: {line}")
 
     def test_nor_can_a_lost_run_of_strand_s_test(self):
         lost = self.realm.strand(4, SMALL, source=self.source, spoil={"sa-normal-1": "behavior"})
