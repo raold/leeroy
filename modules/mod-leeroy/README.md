@@ -22,6 +22,66 @@ connects to: newline-delimited JSON on `127.0.0.1:7878` (`Leeroy.Bridge.*`), one
 
 Each section below documents one feature.
 
+## Contents
+
+- [Switches without a section of their own](#switches-without-a-section-of-their-own)
+- [Ambient chat combat fence](#ambient-chat-combat-fence)
+- [Offline raid stop and progress](#offline-raid-stop-and-progress)
+- [Offline raid admission reserves](#offline-raid-admission-reserves)
+- [Offline raid admission: every unavailable member at once](#offline-raid-admission-every-unavailable-member-at-once)
+- [Trial of the Crusader and Ulduar offline raids (patches/mod-dungeon-clear)](#trial-of-the-crusader-and-ulduar-offline-raids-patchesmod-dungeon-clear)
+- [Offline raids dungeon-clear cannot run, and named stalls](#offline-raids-dungeon-clear-cannot-run-and-named-stalls)
+- [Offline raid ownership and stuck cleanup](#offline-raid-ownership-and-stuck-cleanup)
+- [Offline raid roster rules and full wipes](#offline-raid-roster-rules-and-full-wipes)
+- [Kills in raids whose script keeps no boss states](#kills-in-raids-whose-script-keeps-no-boss-states)
+- [Rezzes in the owner's group](#rezzes-in-the-owners-group)
+- [The owner's own auras (`Leeroy.OwnerAuras`)](#the-owners-own-auras-leeroyownerauras)
+- [His instance map (`Leeroy.InstanceMap.Enable`)](#his-instance-map-leeroyinstancemapenable)
+- [The aura browser (client addon)](#the-aura-browser-client-addon)
+- [Gear-up and the one-time regear](#gear-up-and-the-one-time-regear)
+- [His group follows his level (`Leeroy.LevelFollow.*`)](#his-group-follows-his-level-leeroylevelfollow)
+- [The raid lead (his orders to his own group)](#the-raid-lead-his-orders-to-his-own-group)
+- [Ground hazards in the owner's group](#ground-hazards-in-the-owners-group)
+- [Boss mechanics at cast start (the mechanic responder)](#boss-mechanics-at-cast-start-the-mechanic-responder)
+- [The humanizer (`Leeroy.Humanizer.*`)](#the-humanizer-leeroyhumanizer)
+- [The owner's strings in game](#the-owners-strings-in-game)
+- [Realm job receipts](#realm-job-receipts)
+- [Calendar writes take no body fence](#calendar-writes-take-no-body-fence)
+- [World persona roster and speech](#world-persona-roster-and-speech)
+- [The posted lineup in the owner's add picker](#the-posted-lineup-in-the-owners-add-picker)
+- [The play-style table (`playstyle_table`)](#the-play-style-table-playstyle_table)
+- [Arena sign-up at level 80 (`Leeroy.ArenaSignup.Enable`)](#arena-sign-up-at-level-80-leeroyarenasignupenable)
+- [Vanilla PvP ranks by standing (`Leeroy.PvpStanding.Enable`)](#vanilla-pvp-ranks-by-standing-leeroypvpstandingenable)
+- [Battlegrounds the mind sees (`Leeroy.Battleground.*`) and his `.bot`](#battlegrounds-the-mind-sees-leeroybattleground-and-his-bot)
+- [Levels 81-90 in the client](#levels-81-90-in-the-client)
+- [Level data for 81-90](#level-data-for-81-90)
+- [Ported dungeon scripts (`src/Dungeons`)](#ported-dungeon-scripts-srcdungeons)
+
+# Switches without a section of their own
+
+Every other key has its section below or is explained in `conf/mod_leeroy.conf.dist`. "Guard": an unreadable value
+leaves it on.
+
+| Key | Default | What |
+|---|---|---|
+| `Leeroy.GuildId` | 21 | The cast's guild; set it to yours |
+| `Leeroy.Bridge.Host`, `Leeroy.Bridge.Port` | `127.0.0.1`, 7878 | The bridge's address. Any host but loopback refuses to start |
+| `Leeroy.BringCastOnline` | 1 | Pins every cast member as an online random bot |
+| `Leeroy.KeepCast` (guard) | 1 | Keeps the cast from being randomized, refreshed or teleported, also on a revive |
+| `Leeroy.CastGuard` (guard) | 1 | A member who left the guild, or whom anyone but `Leeroy.HumanGuid` removed, is added again at the old rank. His own kick stands |
+| `Leeroy.ExcludeFromOllamaChat` (guard) | 1 | Keeps mod-ollama-chat from voicing cast members |
+| `Leeroy.QueueFence.Enable` (guard) | 1 | Refuses random queues for a member something else holds ([QUEUE_FENCE.md](QUEUE_FENCE.md)) |
+| `Leeroy.CastDeathLoop.Enable` | 1 | Rescues a solo member after three deaths in 15 minutes, once alive and out of combat, at most once an hour. It resurrects nobody |
+| `Leeroy.DayPlans.Enable` | 1 | Members' day plans in the world. Needs `Leeroy.Realm.Enable` |
+| `Leeroy.Decisions.BankMail.Enable` | 1 | Allows deliveries from the guild bank to cast members by mail |
+| `Leeroy.Decisions.BankRestock.Enable` | 1 | Allows weekly top-ups of the bank by a guild maker |
+| `Leeroy.LootReceipts.Enable` | 1 | Durable reservations and receipts for handed-out loot. Needs the mind's `[guild] loot_receipts` too |
+| `Leeroy.OwnerMove.Enable`, `Leeroy.OwnerMove.Hz` | 1, 10 | The tap of his own movement, at most `Hz` samples a second (2 to 20), sent only to a mind that arms it |
+| `Leeroy.Realm.Announce` | 1 | Lets the mind announce the guild's boss kills to the realm, each only against a kill the server recorded |
+| `Leeroy.Realm.MaxActionsPerTick` | 5 | Body steps a world tick, 1 to 20 |
+| `Leeroy.Realm.PlacesFile`, `Leeroy.Realm.ItemsFile` | `leeroy_places.csv`, `leeroy_items.csv` | The places and items the Realm may use. A missing or invalid file leaves its list empty |
+| `Leeroy.Telemetry.Enable`, `Leeroy.Training.Enable` | 1 | The training ground's kill switches ([its README](src/Training/README.md)) |
+
 # Ambient chat combat fence
 
 Native advertises `combat_quiet` in `hello`. A `say` command may include
@@ -87,8 +147,7 @@ leader/member loss, wipe limits and timeouts keep their existing priority.
 Old native lacks these fields: the mind logs unsupported once per run and keeps
 the existing timeout. A command-level unsupported response has the same fallback.
 After mind restart no saved heartbeat authorizes a stop; fresh native evidence is
-required. Lost-terminal handling (deadline plus 15 minutes) is unchanged. No schema
-migration. **Deploying this feature requires a native rebuild and updated mind.**
+required. Lost-terminal handling is the deadline plus 15 minutes.
 
 # Offline raid admission reserves
 
@@ -96,9 +155,8 @@ The planner already fills all 10 or 25 raid seats. Members can become unavailabl
 before native grouping, which used to start at the 80% minimum without drawing
 from the bench. `[guild] offline_reserves = 2` allows up to two eligible bench
 members to fill those setup losses; `1` allows one, and the default `0` preserves
-the current behavior. This requires an updated mind and a **native rebuild**
-advertising `offline_raid_reserves`; the mind omits reserves on older servers.
-No migration is needed.
+the current behavior. The mind omits reserves on a server that doesn't advertise
+`offline_raid_reserves`.
 
 Native tries the pre-approved reserves only while forming an offline raid, until
 it has the minimum plus the requested reserve count (capped at the raid's normal
@@ -253,8 +311,7 @@ stuck at a door we couldn't open"), and any other code reads "the raid is over".
 Every offline raid enters a new copy: Teleporting unbinds every member from the map's four
 difficulties before the leader's worldport, so a leader's earlier saves can never leave a
 planned raid with nothing fresh to kill (members saved to the owner's copy are already left
-out by the mind). `no_fresh_encounters` on 2026-11-05 was the TO_BE_DECIDED misreading fixed
-that day. **Native rebuild and updated mind required; no migration.**
+out by the mind).
 
 # Offline raid ownership and stuck cleanup
 
@@ -298,7 +355,7 @@ tearing down is never a guild add's or string's handoff: a stop cannot end it, s
 members keep their own fences and the add fills from others. `Leeroy.CastArenaTeams.Leave` (default 1)
 takes pinned cast members out of rated teams the owner does not captain
 (`cast_arena_team_left`); a cast captain of a bot team is kept (`cast_arena_team_kept`).
-Logs carry raid ids, guids, team ids and counts only. **Native rebuild required.**
+Logs carry raid ids, guids, team ids and counts only.
 
 # Offline raid roster rules and full wipes
 
@@ -320,7 +377,7 @@ When every member inside is dead, no boss is engaged and dungeon-clear is still 
 run its rez recovery or regroup (2026-11-15, ICC 10: all nine died at Lady Deathwhisper and lay there until the
 mind's 30-minute stall stop). The job switches dungeon-clear off (`full_wipe dead= inside= restarts= kills=`),
 and its existing `dc_stopped` restart revives the raid at the entrance 30 s later, within the run's restart and
-wipe limits. Benchmarks never take this full-wipe regroup. **Native rebuild required.**
+wipe limits. Benchmarks never take this full-wipe regroup.
 
 # Kills in raids whose script keeps no boss states
 
@@ -332,7 +389,7 @@ now reports that credit (`OnAfterUpdateEncounterState`, policy `CreditedKill`) a
 `killed`, with `boss_id` the encounter's `DungeonEncounter.dbc` bit (VoA's own order: Archavon 0, Emalon 1,
 Koralon 2, Toravon 3) and `boss_name` the DBC's name. Only in a raid whose script has no boss states, so a script
 that sets DONE is never reported twice; only when the mask gained the bit just now, so a re-kill, a reload or an
-evade reports nothing. Such raids still send no `engaged` or `wiped`. **Native rebuild required.**
+evade reports nothing. Such raids still send no `engaged` or `wiped`.
 
 # Rezzes in the owner's group
 
@@ -395,7 +452,7 @@ A bot outside a dungeon or raid that has lain dead through `Leeroy.GroupRez.Rele
 playerbots' own auto-release does, and runs back from the graveyard (`group_rez_released`);
 a fight nearby restarts that clock. Inside an instance it waits for a rez, as before (stock
 playerbots never releases a bot there while he is on the map). Reloadable with `.reload config`.
-Logs carry guids, spell ids, counts and codes only. **Native rebuild required.**
+Logs carry guids, spell ids, counts and codes only.
 
 # The owner's own auras (`Leeroy.OwnerAuras`)
 
@@ -434,8 +491,6 @@ he dies like any aura. `Leeroy.OwnerAuras` (a comma list of spell ids, default e
   `.reload config`) is the only way to keep its aura off: `.unaura` or a cancel is undone.
 - **Bots.** A character a playerbot plays (`GET_PLAYERBOT_AI`, his own self-bot excepted) takes
   nothing (`bot`), should `Leeroy.HumanGuid` ever name one.
-
-**Native rebuild required.**
 
 ## His pet's auras (`Leeroy.OwnerPetAuras`)
 
@@ -531,8 +586,6 @@ Water, or the summoned 510), all on by default (`Guild/OwnerAuras`, pure policy
   `Leeroy.Enable = 0` stops the passes and the GCD hook; carriers already on stay until the pet is
   next summoned (passive auras are not saved with it).
 
-**Native rebuild required.**
-
 ## His instant bolts (`Leeroy.Owner.InstantBolts`)
 
 Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner's character
@@ -597,8 +650,6 @@ Fireball, Frostbolt and Frostfire Bolt, every rank, cast instantly for the owner
   world but still carries it (a passive aura survives a map change), so the passes go on every 2 s
   until one finds him in the world, or he logs out. `Leeroy.Enable = 0` stops the pass;
   a carrier already on stays until he logs out.
-
-**Native rebuild required.**
 
 # His instance map (`Leeroy.InstanceMap.Enable`)
 
@@ -694,8 +745,6 @@ mod-leeroy sends the owner's character (`Leeroy.HumanGuid`) his own position and
 - **Rollback.** `Leeroy.InstanceMap.Enable = 0`, then `.reload config`: nothing more is sent
   (`Leeroy.Enable = 0` stops it too). The addon then has no position and M behaves as before:
   Atlas where the client has no map levels, else the normal world map.
-
-**Native rebuild required.**
 
 # The aura browser (client addon)
 
@@ -805,7 +854,7 @@ that older behavior is outside the capped gear pass.
 - Items already at or above the cap are protected before selection, including their enchants
   and gems. A two-handed main-hand candidate is refused while the offhand is protected, so the
   offhand stays equipped even with full bags. Compatible one-handers and unrelated slots can
-  still upgrade. This needs playerbots patch `0015` and a native rebuild.
+  still upgrade. This needs playerbots patch `0015`.
 - Anything this gear-up put on above the cap is stripped, and the slot is refilled from the capped
   search with the same original protections (pure policies `GearUpSlotStep`, `GearUpProtectedSlots`).
 - Nothing it equips is above its cap, and nothing the bot already holds at or above it is removed.
@@ -945,7 +994,7 @@ set**, and the leader flag is never touched.
   result; the mind's `guid: 0` and `icon: ""` mean none. The ready check stays the existing
   `raid_control ready_check` with him as `leader_guid`.
 
-Logs carry ids, guids and codes only. **Native rebuild required** (`ac-release.sh --native`).
+Logs carry ids, guids and codes only.
 ## Members' heroic parties
 
 `Leeroy.MemberDungeon.Enable = 1` enables the guild party runner after `.reload config`. It defaults to 1. The separate `Leeroy.Strings.Enable` key controls the owner's in-game strings. The mind's `[life] dungeons` switch admits a party after members agree on Discord. Halls of Lightning heroic uses normal entry and a dedicated DungeonClear test driver. The party tank leads. The native receipt records the original start, party, copy and return evidence in the characters database. Deploy the native module and mind together with `ac-release.sh --native`.
@@ -973,8 +1022,7 @@ entire cast: known outstanding, unreadable or unverified receipts still fence th
 (an unreadable receipt without a recoverable roster remains conservative). Offline returns use a
 0.01 coordinate tolerance for MySQL FLOAT round trips, while still requiring the same offline,
 groupless character, map, instance, difficulty, flags and exact receipt revision. The character return
-and its handback proof share one guarded transaction. No migration or configuration change is needed;
-this follow-up requires a native rebuild before enabling member heroics.
+and its handback proof share one guarded transaction.
 Restart recovery still retains a partial party whose identity cannot be proved: a reused numeric
 group ID, leader and roster subset do not authorize disband. Live cancellation can instead restore
 each independently owned member through the existing handback path.
@@ -990,286 +1038,144 @@ character, inventory or mail snapshot.
 Independent persisted readback remains the proof of completion, including when the transaction
 callback reports failure. Realm mail accepts only the existing exact mail, attachment, source and
 money evidence; failed, absent or mismatched readback remains unknown without another transfer.
-This compatibility fix needs a native rebuild before enabling member heroics or Realm mail;
-it adds no migration or setting and does not enable either feature.
 
 # Ground hazards in the owner's group
 
-Stock playerbots adds its `avoid aoe` strategy to the combat engine only (`AutoAvoidAoe` with a game-client
-master). Between pulls the non-combat engine runs, including while a bot takes damage from a hazard it never
-attacked, and `follow` walks it to its formation spot beside him, through and into fire or poison. Stock
-`avoid aoe` is also reactive (a dynamic object's area only once its aura is on the bot; a trap or trigger npc
-only when its centre is within 15 yards) and ignores anything above `Playerbots.MaxAoeAvoidRadius` (15).
+Stock playerbots runs its `avoid aoe` strategy in the combat engine only, leaves an area only once its aura is on the
+bot, and ignores anything above `Playerbots.MaxAoeAvoidRadius` (15 yards). Between pulls `follow` walks a bot through
+fire or poison.
+`Leeroy.Hazards.Enable` (default 1, `.reload config`) changes that for the cast bots of his group only (`HazardJob`,
+pure policy `Lib/LeeroyHazardPolicy.*`, unit tests and replays in `TestHazardPolicy.cpp`).
 
-`Leeroy.Hazards.Enable` (default 1, `.reload config`) changes that for the cast bots of his group only
-(`HazardJob`, pure policy `LeeroyHazardPolicy`). A member qualifies while it is a cast bot (not a self-bot),
-in his group (not a battleground or battlefield group) with him as its master; a Realm lease, offline raid,
-training state or pending bot command leaves the body to its owner (nothing added or removed).
+- **Who.** A cast bot (not a self-bot) in his group (not a battleground or battlefield group) with him as its
+  master. A Realm lease, offline raid, training state or pending bot command leaves the body to its owner: nothing
+  is added or removed.
+- **Needs** playerbots patches `0011` (`PlayerbotHazardFilter`) and `0069` (an exit that holds against other
+  modules' movers). Without `0011` the start log says the filter is unavailable, and only the non-combat strategy works.
 
-- **Out of combat too.** Every 500 ms the world tick adds `avoid aoe` to a qualifying member's non-combat engine
-  where it is absent, and so does `RaidHabits` right after its strategy reset (the owner's `add5/10/25/40`, a
-  raid night he leads). The journal holds only additions this job made, per body, AI and session: a strategy
-  someone else added is never removed, a reset that dropped ours is forgotten and re-added while the member
-  still qualifies (`hazard_avoid_readded`, the first and every 50th), and a member who stops qualifying (left
-  his group, another master, key off) loses only ours (`hazard_avoid_off guid= reason=`). A logout forgets it;
-  a member between maps is decided when it lands.
-- **Zones** (needs the local playerbots patch `0011`, `PlayerbotHazardFilter`, and `0069` for an exit that holds
-  against other modules' movers; without `0011` the start log says the filter is unavailable and only the
-  non-combat strategy works). Each pass scans 70 yards around him and around
-  any member farther than 15 yards from him for the three kinds stock knows, measured as stock measures them:
-  a hostile persistent area dealing damage (`DynamicObject` radius; dummy marker areas are left to stock's
-  reactive case), a damaging trap that a player can see (half its diameter), and an unselectable hostile trigger
-  npc whose periodic aura triggers a damage spell (that spell's radius plus the npc's own reach, as stock's edge
-  to edge distance counts it). Each counts up to `Playerbots.MaxAoeAvoidRadius`, never one on
-  `Playerbots.AoeAvoidSpellWhitelist`, plus the allow-list below, which matches a spell's difficulty versions
-  (and, for a trigger npc, the spell its aura's first difficulty version triggers) as well as the listed id.
-  A fourth kind stock never sees: an add (a selectable, attackable unit) whose own periodic aura triggers an
-  allow-listed damage spell (`HeldAuraHazard`; today the Living Inferno's Blazing Aura, 75886/75887, heroic 25-man
-  Halion), that spell's radius plus the add's reach, up to 35 yards. A tank holds such an add in its fire, so its
-  zone concerns everyone but bots playerbots reads as tanks (`held`). A fifth: an allow-listed npc that goes off
-  when a player comes near (`ProximityHazardFor`, by creature entry, below), its trigger distance or its blast's
-  radius (this difficulty's version of the spell) when larger; nobody holds one, so tanks keep out too. Such npcs
-  walk, so each pass places the zone where the npc is and, while its spline runs, stretches it a second ahead
-  toward its next path point (`HazardLeadZone`: the circle round both). Each zone keeps its object's phase mask and
-  a body meets only the zones of its own phases (Halion's two realms share the room; `HazardApplies`), where the
-  scan used to keep only what the owner's phase saw. Map threads read that snapshot; its version changes only
-  when the zones do, so answers are reused between passes.
-- **Follow spots and detours.** `FollowAction` lets the filter move a formation spot that lies within a zone's
-  radius plus the bot's reach plus 1.5 yards to the nearest spot clear of every zone (straight out first, then
-  rings of 2 yards up to 40 yards, ties toward the bot), checked against the navmesh. While the straight walk
-  from the bot to that spot (moved or not) would cross a zone, follow walks to a waypoint round it instead: on a
-  ring 1 yard beyond the clearance, the shorter way round first, as far round as a clear straight line reaches
-  (at most 90 degrees a step), beyond the distance at which follow stops (its follow distance past the bot's reach, plus half a yard; at least 2.5), navmesh-checked
-  and kept until the bot is near it. A bot behind a hazard he walked through goes round it. With no way round
-  that makes progress (a second hazard shutting both ways), or once six waypoints in a row gain less than a
-  yard on the goal (a pocket between hazards, where greedy steps would circle), it walks straight as stock until
-  his spot moves 3 yards.
-- **Moving npcs** (2026-11-24). A zone that moves is never a pocket: while the first zone across the straight way
-  moves (`HazardFirstCrossingMoves`) the detour never gives up, and with no way round it the bot waits for the way
-  to clear, but only where it may stand: no moving npc comes within its own radius, the bot's reach and 1.5 yards in
-  the next 2 s (`HazardStandClear`); else it steps aside, up to 10 yards, to the nearest such spot, rather than
-  leave a bot waiting in a slime's way to the exit. While a moving zone lies within 20 yards, follow walks short
-  legs (`HazardMovingLeg`): playerbots commits a bot to the leg it sets out on for that leg's walk time, up to
-  `Playerbots.MaxWaitForMove` (5 s, 35 yards at run speed), so a short leg makes it plan again from each fresh pass.
-  A leg is 4 yards, or longer to lie beyond where follow stops: the bot's own formation distance from its edge
-  (`FollowStop`; playerbots' default chaos formation widens `Playerbots.FollowDistance` by up to 3.5 yards every
-  3 s), and so is a detour step; a nearer spot made follow judge itself done, and the bot stood still beside the
-  lanes. Across a lane a leg runs on to the first spot where the bot may stand, so it crosses in one walk instead of
-  stopping in a slime's path. A walk (a leg, a detour step, a crossing) is judged as both move
-  (`HazardSegmentClear`): the bot at run speed to its end and standing there a second, the npc on its way from a
-  pass up to 500 ms old; it is not clear when they come within the npc's own radius plus the bot's reach, so
-  stepping into a slime's way is refused and passing behind it is not. Map threads take only the bots of the master
-  whose group the last pass made aware (before, `Leeroy.HumanGuid`'s, which left the dojo's synthetic leader's bot
-  without zones).
-- **Exits.** `avoid aoe` (after its three stock cases, in combat as well) walks a bot standing in a zone to the
-  nearest clear spot and keeps that exit while it stays clear. Out of combat the exit ranks by the follow goal:
-  one from which the goal is in plain view (his side) beats a nearer one unless the nearer saves more than 4
-  yards, so a bot just inside the near edge steps back and goes round, and one past the middle finishes the
-  crossing. In combat, ties go toward him. An exit never loops with a lower-relevance mover (follow, or
-  dungeon-clear's `.dc on` route at relevance 15-57) that walks the bot back into the same hazard: entries are
-  counted per hazard, into a hazard the bot did not stand in at its last answer (an exit planned again inside the
-  same hazards counts nothing; a bot walked from one overlapping hazard into the other counts each) and never into
-  a moving npc's zone, which walked onto the bot (`NoteHazardZoneEntry`; it is always stepped out of), and a
-  hazard's third entry within 20 seconds yields it to the bot's own movers for 20
-  seconds; a bot standing only in yielded hazards is let through, overlapping ones included
-  (`hazard_exit_yield guid= zones=`). A moving npc coming onto its spot overrides that yield for its escape only
-  (`HazardExitPlanFor`, EscapeOnly: no exit from the yielded hazards, whose entries still count and whose yield holds
-  for the answers after), so a yielded bot is not left in a slime's way.
-- **The exit guards against moving npcs, whoever moves the bot** (2026-12-05). In a dungeon-clear run follow never
-  runs (dungeon-clear zeroes playerbots' `FollowAction` for every member of an active run and holds, rests, rezzes and
-  glides the group itself), so the follow rules above never reached his bots: dungeon-clear parked them where the
-  Living Poison lanes end and each slime walked onto them, its 5-yard blast catching several (28 hits, 9 deaths
-  between 04:52 and 05:00, 23 of the hits in the last minute). So the exit also answers when a moving npc will come
-  onto the bot's spot, within its own radius, the bot's reach and 1.5 yards in the next 2 s, and the walk another
-  mover has the bot on does not reach a spot to wait on first (`HazardMovingThreat`; the bot's own movement's end,
-  unless it is the exit's own walk). Near a moving npc, in its zone or so threatened, it escapes as the step aside
-  does (`HazardEscapeSpots`): rings of 2 yards out to 10, to a spot no npc comes near for the rest of its walk, by a
-  walk that crosses no zone it is not in and never comes nearer a moving npc than its radius plus the bot's reach (or,
-  a bot already that near, than it is now), not "straight out" down a lane ahead of the slime; navmesh-checked by the
-  same test, 12 candidates, and when walls clip every one of the strict ones, the other tier; the escape under way is
-  kept while its spot stays one to wait on and the rest of the walk keeps out of the npc's own radius and crosses no
-  zone that stays. Only a bot standing in a zone with no escape at all falls back to the exit as before. A Living
-  Poison at its lane's end (it stands there until it despawns) stays a mover (`ProximityHazardRule::walks`,
-  `HazardHaltedZone`): never yielded, no spot near it one to wait on. The local playerbots patch 0069 keeps the exit's
-  tick while the bot walks to the spot the exit last set out for (dungeon-clear's follow-tank, relevance 25, otherwise
-  replaced the walk 0.1 s in); while the exit's own move is the last one recorded, its wait and duplicate are cleared
-  and it sets out, for a fresh answer during its walk or after a mover that records none (a module's point move, a
-  follow, a glide) took the bot elsewhere; another mover's recorded walk, at any priority, leaves the tick to the
-  other actions as before (and a combat or forced walk is not replaced until its own wait ends); and while a cast
-  holds the bot where it stands (`Unit::IsMovementPreventedByCasting`) it sends no move at all. A bot cannot move
-  while it casts: playerbots waits a cast-time spell out, and a channel without the action-allowed attribute holds the
-  bot where it stands (the core's point move stalls until it ends). Each pass (`HazardInterruptCast`;
-  `RequestSpellInterrupt`; `interrupt_members=`) interrupts a cast-time spell that would still run when a moving npc
-  arrives, less the escape it then needs, unless the exit found no way out from where the bot stands, an answer that was
-  fresh (2 s) when the cast began (`HazardExitStateForCast`: a casting bot asks the exit nothing, so it stands for the
-  whole cast; lapsing mid-cast, it let a 10 s rez be cut every 2 s for nothing); and a channel only when the exit would
-  move the bot now (a moving npc within the guard's 2 s and an exit spot for it), so a long channel is not cut seconds
-  early; a channel the bot may move in is left alone; the request ends any hold on the bot's AI, so it is taken at once.
-  The exit runs in the bot's own AI update, which an action can hold for seconds: playerbots' food cheat sits a bot down
-  to eat and drink for up to 20 s, dungeon-clear's Smart Rest sits the whole party down where it stopped, and an item
-  used on an item (a warlock's spellstone) holds it for the cast. Each pass (`HazardWakeHeld`) ends the hold of a member
-  the exit would move now (a moving npc comes onto its spot within the guard's 2 s and its own walk, if any, does not
-  take it off first, judged on every zone that concerns it, moving or not, as the exit and group rez's walk-in release
-  judge it: `HazardThreatenedFor`), unless the exit found no way out from where it stands in the last 2 s
-  (`HazardExitStateAt`: a held bot asks the exit nothing, so an older answer would stand for its whole hold while a
-  later slime may leave it a way); it then stands up, steps aside and sits down again off the lane. Between two of its
-  updates a free bot's AI waits too (playerbots' react delay, 0.1 s plus up to 0.2 s per bot), so a pass brings nearly
-  every threatened member's next update forward, which is harmless; `wake_members=` counts only a member whose real hold
-  a pass ended (`HazardWakeCounts`): seated (the food cheat's sit or a meal; not a bot that sits only because its master
-  sits, which playerbots does each update with no hold), a cast-time spell whose interrupt the pass also requested (a
-  woken caster's next update just waits its cast out; such a member is in `interrupt_members=` too; a channel never
-  holds the AI), or held at least playerbots' MaxWaitForMove (5 s, the only hold length playerbots shows; a shorter
-  walk's wait is woken but not counted). The dojo gate (#583,
-  2026-12-10) showed the hole: in the rest case every member sat in the lane, its AI held for the whole wait, and the
-  exit never ran; in a crossing a warlock parked in a lane applied its spellstone, held for the cast, and the slime it
-  set off caught three members that had stepped aside (`Hazard_ADungeonClearSmartRestInALaneSetsNoSlimeOff`, the ring
-  latched on its slots in each lane, 120 runs: nothing waking a held member 347 slimes set off, 2012 members caught;
-  woken, 0, the party within 12 yards of its park 99.9% of the time). Group rez does not begin a rez where a walking
-  npc's blast reaches the caster before the cast and 1 s after it end (`HazardBlastComes`: the caster stands still all
-  that time, and anyone setting a slime off near it catches it): Living Poison's Explode, 5 yards (`burst` 28433), plus
-  the caster's reach, not the 1.5-yard trigger the step aside keeps (dojo 065000 began a 10 s rez 4.5 yards off a
-  slime's walk); a walker with no burst spell counts its zone plus the margin. It is judged on a scan round the caster
-  at that moment (`HazardBlastersNear`, once a rezzer a pass), not the last pass: dojo 072354 began a 10 s Redemption
-  2.5 yards off the middle lane on a pass that missed the slime spawned 0.08 s before the cast. Nor does it begin one
-  where the caster stands in a lane band (below; `HazardRezStartRefused`): the scan sees only the slimes there now, and
-  the next one spawning at the head of a stretch now empty behind it would pass it within its blast. That rezzer walks
-  on (`group_rez_blocked reason=hazard`) to the nearest spot it may cast from (`group_rez_spot guid= body= yards=`, once
-  a rezzer and body): within the spell's range of the body less 2 yards, in sight of it, reached by the navmesh, and out
-  of every lane band; the job tries the nearest in each of 8 sectors round the body, so a wall or pillar at the nearest
-  exit leaves the other side of the lane, and keeps the spot it walks to while it stays in range, out of the bands and
-  in sight (`HazardRezSpotHolds`), searching again only when it does not (`HazardLaneBands`, `HazardRezSpots`: each
-  slime the scan sees marks its lane, the line through where it is and where it walks to, carried 40 yards back toward
-  its head, 6.5 yards wide, so the spot stays clear of the slimes that spawn after the scan too; only lane walkers, a
-  rule's `walks`, mark lanes: Yogg-Saron's circling Ominous Clouds mark none and are judged by their blast alone, with
-  no spot search); to the body only when there is no such spot. Round 5 walked it to the body: the step aside left it
-  4.5-6 yards off the line, still in the band, follow took it back, and with dungeon-clear off the body was never raised
-  (`Hazard_AGroupRezInTheHallWithDungeonClearOffRaisesTheBody`: he stands by a member dead on a lane, his two rezzers
-  following him, 90 runs: round 5 raised 0 in 60 s; walked to a spot, 90, the slowest 12 s, no cast within 6.5 yards of
-  a lane's walk, no slime set off). The walk-in is on no approach clock, so a passing slime never benches it as
-  unreachable (with no path, it waits and casts once its spot is clear), and a walker whose AI the walk-in holds is let
-  go, every world tick, the moment a moving npc threatens it (`HazardThreatenedFor`), for the exit to step it aside;
-  left free near a lane regardless (round 1), follow took the walk back each tick and the rezzer never came into range.
-  A replay of the dungeon-clear
-  rest (`Hazard_ADungeonClearRestInTheHallSetsNoSlimeOff`: the tank parked in each lane, six members round it, a
-  rezzer and a member raised on a body in the lane, 120 runs): as released 747 slimes set off, 5061 members caught;
-  the guard alone 759; 0069 alone 0 (with its own wait cleared, the exit as released also clears this open floor; the
-  hall's walls and the casts are the guard's); both 0, the party within 12 yards of its park 97% of the time. With the
-  rezzer's 10 s rez cast modelled: as released 710 set off, 4764 caught; guard and 0069 without the cast rules 6 and
-  19 (the rezzer frozen in a lane); all 0, the body raised within the 30 s in 106 of 120 runs. With a ring member
-  channelling an 8 s Blizzard wherever it stands: never cut, 38 set off (the channeller frozen in a lane); cut at its
-  remaining time plus 1 s, 0 and 1287 s channelled; cut only when it must move, 0 and 1475 s. A rezzer walked in from
-  out of range (`Hazard_AGroupRezWalkInNearALaneStillComesIntoRange`, 80 runs): round 1's rule rezzed 0, holding it
-  and letting it go on a threat 80, nothing set off. The dojo's hall crossing replay with the guard still sets none
-  off and stalls no crossing. Moving npcs elsewhere (Yogg-Saron's Ominous Clouds) now move bots out of their way
-  before they arrive, too.
-- Logs once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
-  escape_members= interrupt_members= wake_members= offline=` (escapes from moving npcs; casts they would have outlasted;
-  members whose real hold a pass ended: seated while its master is not, an interrupted cast, or held 5 s or more;
-  `offline=` is the running offline raid's fighters in its instance, whom the tick does not cover yet).
-- Living Poison emits `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples=
-  all_hit_events= offline_members=`. `hit_events` and the samples are for the hazard-aware bots of the owner's group,
-  including zero-hit windows with observed poison. `all_hit_events` counts every player hit in that instance, aware
-  or not (the owner and offline raid members included), so an instance where only uncovered players are hit gets its
-  own line with `bot_samples=0`. `offline_members` is how many of the running offline raid's fighters are in that
-  instance at the minute's end (0 elsewhere, and in the shutdown flush). Counts come
-  from positive native damage events by creature 16027, before final health application; they are not damage
-  totals or proof of a lethal hit. Fully absorbed/immune events and god-mode actors do not count. Exposure is
-  sampled by the existing 500 ms hazard scan; a zero without exposure does not prove a safe crossing. Counters
-  drain every 60 seconds of world time and at shutdown, with the actual interval recorded. At most 64 instance
-  windows are retained; `living_poison_overflow ... unrecorded_updates=` makes any loss explicit.
-  Near moving hazards, at most six navmesh raycasts check candidate legs/step-aside spots per answer, with
-  dynamic collision checks and no incomplete/direct-path fallback. If none is reachable, the filter returns
-  the current position instead of an unchecked follow goal. `living_poison_routes` reports attempted routes,
-  path/endpoint/collision refusals, exhausted candidate budgets and requested waits for the same instance
-  window; these are planning decisions, not proof the bot stopped or avoided damage. Endpoint diagnostics
-  retain the maximum height discrepancy in millimetres and rejected path-type flags. Hazard geometry is
-  evaluated outside the shared memo and snapshot locks.
+## What counts as a hazard
 
-**Larger hazards (measured, 2026-11-14).** From the live `Spell.dbc`/`SpellRadius.dbc` and the core's raid
-scripts and world SQL for Naxxramas, Ulduar, Trial of the Crusader, Icecrown Citadel, the Obsidian Sanctum, the
-Eye of Eternity and the Vault of Archavon, the ground-effect damage spells with a radius above 15 and up to 35:
+Every 500 ms a pass scans 70 yards around him and around any member farther than 15 yards from him:
 
-| Spell (aura -> damage) | Where | Radius | Decision |
-|---|---|---|---|
-| 28158/54362 -> 28241/54363 Poison | Naxx, Grobbulus's cloud (10/25) | 30 (script hits within the cloud's reach, 2 -> 17 over 60 s) | **allowed**, radius = the cloud's combat reach |
-| 69788 -> 69789 Ooze Flood (71215, 71587, 71588) | ICC, Rotface's flooded corner | 25 | **allowed** (see below) |
-| 57428 -> 57429 Static Field | EoE, Malygos phase 3 | 30 | no: the raid rides drakes |
-| 70460 -> 70461 Coldflame Trap | ICC, jets after Saurfang | 25 (cone target) | no: a jet line, not a circle |
-| 62016 -> 62017 Lightning Shock | Ulduar, Thorim's charged pillar | 35 | no: arena mechanic |
-| 62393 -> 62392 Lightning Destruction | Ulduar, Thorim's gauntlet orb | 35 | no: an orb sweeping a corridor |
-| 29350 -> 30122 Plague Cloud, 61887/61869 Tendrils/Overload, 62546 Scorch, 64167 Lunatic Gaze, 65084 Self Destruct | Heigan, Brundir, Ignis, Yogg-Saron, a mob | 18-30 | no: on a selectable boss or mob, not a ground hazard |
+| Kind | Its zone |
+|---|---|
+| A hostile persistent area dealing damage | The `DynamicObject`'s radius. Dummy marker areas are left to stock |
+| A damaging trap a player can see | Half its diameter |
+| An unselectable hostile trigger npc whose periodic aura triggers a damage spell | That spell's radius plus the npc's reach |
+| An attackable add whose own periodic aura triggers an allow-listed damage spell (`HeldAuraHazard`) | That spell's radius plus the add's reach. A tank holds the add in its fire, so it concerns everyone but tanks |
+| An allow-listed npc that goes off when a player comes near (`ProximityHazardFor`) | Its trigger distance, or its blast if larger. Nobody holds one, so tanks keep out too |
 
-**Burning adds (Ruby Sanctum, 2026-11-20).** The Living Inferno (40681) that each heroic 25-man meteor wakes
-carries Blazing Aura (75885, also its creature addon aura), triggering 75886 every 2 s (75887 on 25-man), 15
-yards round it; the boss tank holds it beside Halion, where his melee stand. Stock's trigger npc case and this
-scan's skip it (it is selectable), so it is allow-listed as a held hazard: 15 yards plus its reach, never for a
-tank. Halion's meteor crater (40029, 74713 -> 74712) and the flames its script spreads (40041-40044, 40055,
-74718 -> 74717), Combustion (40001) and Consumption (40135) are unselectable trigger npcs within 15 yards and
-were measured already.
+The first three count up to `Playerbots.MaxAoeAvoidRadius`, never one on `Playerbots.AoeAvoidSpellWhitelist`. Larger
+ones, and the last two kinds, count only when `LeeroyHazardPolicy.cpp` lists them, in every difficulty version of the
+spell. Above 35 yards nothing is ever fled.
 
-**Npcs that go off when a player comes near (2026-11-21).** In Naxxramas the owner's bots walked straight into
-the Living Poison of the Construct Quarter's hall (`hazards_minute ... zones=0`): an unselectable npc with no
-aura, so none of the four kinds saw it. From the core's scripts, the live `Spell.dbc`/`SpellRadius.dbc` with the
-core's `SpellInfoCorrections` and the world database (`creature_template`, its addon auras and SmartAI rows):
+| Listed | Where | Zone |
+|---|---|---|
+| 28241, 54363 Poison | Naxxramas, Grobbulus's cloud | The cloud's combat reach, which grows |
+| 69789, 71215, 71587, 71588 Ooze Flood | Icecrown Citadel, Rotface's flooded corner | 25 yards |
+| 75886, 75887 Blazing Aura, on the Living Inferno (40681) | Ruby Sanctum, heroic 25-man Halion | 15 yards plus its reach, never for a tank |
+| 16027 Living Poison | Naxxramas, Construct Quarter hall | 1.5 yards, its trigger: its 5-yard blast would shut every lane. A rezzer, which can't move, keeps out of the blast |
+| 34362 Proximity Mine | Ulduar, Mimiron | 3 yards, the blast |
+| 33292 Ominous Cloud | Ulduar, Yogg-Saron phase 1 | 6 yards plus its reach |
+| 39137 Shadow Trap | Icecrown Citadel, the Lich King phase 1 | 10 yards, the blast |
 
-| Npc | Where | Script: what sets it off | Then | Zone |
-|---|---|---|---|---|
-| 16027 Living Poison | Naxx, Construct Quarter hall | `npc_living_poison`: `SelectNearestTarget(1.5)`, a player's centre within 1.5 yards; it walks one of three lanes (`LivingPoisonDataList`, one every 5 s each, 2.5 yards a second, gone after ~15 s) | Explode 28433, 5 yards (radius index 8), ~30k nature, and it dies | **1.5**: the trigger, not the blast: 5 yards round slimes 12.5 yards apart would shut every lane, and a bot that sets none off is caught in none of its own; a rez caster, which cannot move, keeps out of the blast (`burst`) |
-| 34362 Proximity Mine | Ulduar, Mimiron phase 1 (ten from the Leviathan Mk II at a time) | `npc_ulduar_proximity_mine`: a player within 1.9 yards (`SelectTargetFromPlayerList`), checked every 500 ms; else it goes off after 35 s | Mine Explosion 66351 (63009 on 25-man), 3 yards (index 15) | **3**, the blast |
-| 33292 Ominous Cloud | Ulduar, Yogg-Saron phase 1 | `boss_yoggsaron_cloud`: drifts in circles round the room (`MoveCirclePath`); every 500 ms a player within 6 yards of its edge (`SelectNearbyTarget(6)`) | Summon Guardian of Yogg-Saron 63031 | **6 + its reach** |
-| 39137 Shadow Trap | ICC, the Lich King phase 1 | its periodic aura 73525 casts the searcher 74282 every 500 ms, 3 yards by the core's correction | 73529, 10 yards of damage (index 13) and a knockback (10 yards by correction) | **10**, the blast; playerbots' own Lich King strategy also keeps 12 yards |
+Left out on purpose:
 
-A replay of the hall from `LivingPoisonDataList` (`Hazard_AFollowerCrossesTheLivingPoisonLanesWithoutSettingOneOff`:
-a follower at run speed across all three lanes, 120 starts over every phase of the waves, the zones 500 ms old)
-reaches the far side every time and never comes within 3 yards of a slime; walking straight sets one off in 57.
-Its first run counted each re-planned exit as an entry (the job counted whenever its exit memo was not reusable),
-so a slime walking onto a bot yielded the bot to follow within a second; hence the per-hazard entry rule above.
-`Hazard_TheDojoHallCrossingSetsNoSlimeOff` replays the dojo's crossing (below) with legs committed as playerbots
-commits them, a turn of the bot's AI every 0.1 s and both formations, over 200 phases of the waves: no slime goes
-off and no crossing stalls; #424's rules alone set off 5, stock 954. A slime that appears on a bot standing at its
-pipe (a lane's start) is not foreseen. While such an npc is within the scan the zones change every pass, so follow
-spots and detours are worked out again every 500 ms (as when an area appears or ends).
+- what isn't a circle or has its own mechanic: Static Field (the raid rides drakes), Coldflame Trap, Thorim's pillar
+  and gauntlet orb;
+- an effect on a selectable boss or mob, and an add the raid kills inside its own cloud;
+- an npc that chases a chosen player or is meant to be touched: Bomb Bot, Vengeful Shade, Volatile Ooze, Gas Cloud,
+  Kinetic Bomb, the Twin Val'kyr's orbs, Valithria's Dream Clouds;
+- Putricide's Slime Puddle and the Lich King's Defile, which playerbots' own strategies handle, and Algalon's black
+  holes, which the mechanic responder does.
 
-**The dojo's crossing (#452, 2026-11-24).** The isolated raid dojo walks a stock bot after a held leader across the
-hall for 70 s. As first measured it set off 3-6 slimes a run: the filter took only `Leeroy.HumanGuid`'s bots
-(the dojo leaves it 0), so the bot walked straight. Given its zones (#424 as released) it still set off 2-5 a run:
-long legs walked blind and crossings given up as pockets. With the rules above every crossing out of combat was
-clean, but 7 of 24 runs still set off 2-4: a Sludge Belcher patrol pulls the leader into combat about 55 s in, and
-the bot's combat engine, built under a bot master, had no `avoid aoe`, so no exit ran while it stood on lane 1.
-Given it, as playerbots gives it under a game client master: 0 in 14 runs (43 crossings, two full gate runs among
-them), nearest 1.7 yards; the stock control set off one in 9 of 10. The filter serves bots whose master is the
-owner, a game client, whose AI takes a turn every 0.1 s; under a bot master playerbots waits 1-3 s between turns
-out of combat (`GetReactDelay`), which no bot of his group meets, so the dojo holds its leader as a self-bot (its
-own master) between teleports to measure that cadence.
+A zone keeps its object's phase mask, and a body meets only the zones of its own phases. A walking npc's zone is where
+it is now, stretched a second ahead toward its next path point (`HazardLeadZone`). Map threads read a snapshot whose
+version changes only when the zones do, and take only the bots of the master whose group the last pass read.
 
-Looked at and left out: Fallout Slime (16290, Grobbulus) and Sewage Slime (16375, Construct Quarter trash) carry
-Disease Cloud (28156 -> 28153, 15 yards) and Embalming Slime (16024) casts Embalming Cloud in combat, but each is
-an attackable add the raid kills inside its cloud; Mimiron's Bomb Bot (33836, SmartAI: explodes within 3 yards of
-its victim), Lady Deathwhisper's Vengeful Shade (38222: Vengeful Blast procs on its one fixated target),
-Putricide's Volatile Ooze and Gas Cloud and the Blood Princes' Kinetic Bomb chase or are struck by chosen players
-(playerbots' ICC strategies); the Twin Val'kyr's orbs (34628/34630: `SelectNearestPlayer(2.75)`) are collected by
-colour; Valithria's Dream Clouds (`SelectNearestPlayer(5)`) are flown through on purpose; Sapphiron's Blizzard
-(16474, `trigger_periodic`) drops 3-yard Chill areas the dynamic object kind already sees; Algalon's black holes
-are the mechanic responder's (`nearest` areas). The same search of the Northrend 5-man scripts and SmartAI rows
-found none (Xevozz's Ethereal Spheres empower him, not a player).
+## What the bots do
 
-Rotface's own playerbots strategy (`IccRotfaceMultiplier`) zeroes every `avoid aoe` action, this exit included,
-for a bot with Rotface on its threat list, so in that fight Ooze Flood mainly moves the follow spots of members
-not yet engaged. No dynamic object in those raids exceeds 15 yards in the DBC (the largest are 13: Rune of Death,
-Ulduar trash Blizzard). Putricide's Slime Puddle (70346, 2.5 x the puddle's scale) and the Lich King's Defile
-(72754, 10 x its scale) are sized by their scripts with DBC radii of 100 and 200; playerbots' own ICC strategies
-handle them, so the generic rule leaves them alone. Above 35 (Shroud of Sorrow 40, Remorseless Winter 45, Unholy
-Aura 45, the spews 55, ...) nothing is ever fled. Allowed spells still stop at 35 yards.
+- **Out of combat too.** The world tick adds `avoid aoe` to a member's non-combat engine where it is absent, and
+  `RaidHabits` does so right after its strategy reset. The job keeps a list of its own additions per body, AI and
+  session: a strategy someone else added is never removed, one a reset dropped is added again, and a member who stops
+  qualifying loses only ours. A logout forgets it; a member between maps is decided when it lands.
+- **Follow spots.** A formation spot within a zone's radius plus the bot's reach plus 1.5 yards moves to the nearest
+  spot clear of every zone: straight out first, then rings of 2 yards up to 40, checked against the navmesh.
+- **Detours.** When the straight walk to that spot would cross a zone, follow walks to a waypoint round it: 1 yard
+  beyond the clearance, the shorter way first, at most 90 degrees a step, and far enough that follow doesn't stop
+  short of it. With no way round that makes progress, or once six waypoints in a row gain less than a yard, it walks
+  straight as stock until his spot moves 3 yards.
+- **Moving npcs.** A zone that moves is never given up on. With no way round it the bot waits, but only where no
+  moving npc comes within its radius, the bot's reach and 1.5 yards in the next 2 s (`HazardStandClear`); else it
+  steps aside, up to 10 yards. While one lies within 20 yards, follow walks legs of 4 yards, or as long as follow
+  needs to count them, so that the bot plans again from each pass; across a lane a leg runs on to the first spot where
+  it may stand. A walk is judged with both moving (`HazardSegmentClear`): stepping into a slime's way is refused,
+  passing behind it is not.
+- **Exits.** `avoid aoe`, after its three stock cases and in combat as well, walks a bot standing in a zone to the
+  nearest clear spot and keeps that exit while it stays clear. Out of combat a spot from which the follow goal is in
+  plain view wins unless a nearer one saves more than 4 yards; in combat ties go toward him.
+- **The yield.** An exit must never loop with a mover of lower relevance that walks the bot back in (follow,
+  dungeon-clear's route). Entries are counted per hazard, only into one the bot did not stand in at its last answer
+  and never into a moving npc's zone. A hazard's third entry within 20 s yields it to the bot's own movers for 20 s.
+  A moving npc coming onto the bot's spot overrides the yield for that escape only.
+- **The guard against moving npcs, whoever moves the bot.** In a dungeon-clear run playerbots' follow never runs, so
+  the exit itself answers when a moving npc will come onto the bot's spot in the next 2 s and the walk it is on
+  doesn't take it off first (`HazardMovingThreat`). It escapes to a spot on rings of 2 yards out to 10 that no npc
+  comes near for the rest of its walk, by a walk that crosses no zone it isn't in and never comes nearer a moving npc
+  than that npc's radius plus the bot's reach, or than it already is (`HazardEscapeSpots`). Only a bot standing in a zone with no such spot
+  falls back to the ordinary exit. A Living Poison that halted at its lane's end stays a mover: never yielded, and no
+  spot near it is one to wait on.
+- **Patch 0069's part.** It keeps the exit's tick while the bot walks to the spot the exit last set out for. Another
+  mover's recorded walk, at any priority, leaves the tick to the other actions; a combat or forced walk is not
+  replaced until its own wait ends; while a cast holds the bot in place the exit sends no move at all.
+- **Casts.** Each pass interrupts a cast-time spell that would still run when a moving npc arrives, less the time to
+  escape, unless the exit found no way out in the 2 s before the cast began (`HazardInterruptCast`,
+  `HazardExitStateForCast`). A channel is cut only when the exit would move the bot now, and one the bot may move in is
+  left alone.
+- **Held bots.** An action can hold a bot's AI for seconds: eating and drinking, dungeon-clear's rest, an item used on
+  an item. Each pass ends the hold of a member the exit would move now (`HazardWakeHeld`), unless the exit found no
+  way out from where it stands in the last 2 s.
+- **Group rez.** No rez begins where a walking npc's blast would reach the caster until 1 s after the cast, judged on
+  a scan at that moment (`HazardBlastComes`, `HazardBlastersNear`), or while the caster stands in a lane band: the line
+  a lane walker takes, carried 40 yards back toward its head and 6.5 yards wide (`HazardLaneBands`). That rezzer walks
+  to the nearest spot it may cast from (`HazardRezSpots`: in range less 2 yards, in sight, reached by the navmesh, out
+  of every band, the nearest of each of 8 sectors tried), keeps that spot while it still holds, and goes to the body
+  only when there is none. A passing slime
+  never makes the body count as unreachable, and a walking rezzer a moving npc threatens is let go at once to step aside.
+  Only a rule's `walks` marks lanes; Ominous Clouds are judged by their blast alone.
 
-Limits: the detour plans round one hazard at a time with straight legs and does not plan round walls (the
-navmesh check refuses a waypoint it cannot reach straight, and then follow walks straight as stock, stepping out
-again at the exit until the yield lets it through); a navmesh path between two clear points can still bend into
-a hazard. `melee` and `queue` formations follow a unit, not a spot, so only the exit applies. Encounter
-multipliers that silence `avoid aoe` during a mechanic silence the exit too, and in combat a melee bot whose
-target stands in a hazard can step back in to reach it (after two exits the yield lets it stay). A Living Poison
-the owner himself sets off still catches the bots within 5 yards of it, and a moving npc's zone is up to a pass
-(500 ms) old plus its one-second lead. Logs carry
-guids, counts and reason codes only. **Native rebuild required, with the playerbots patch applied first.**
+## Logs
+
+Guids, counts and reason codes only.
+
+- `hazard_avoid_on`, `hazard_avoid_off guid= reason=`, `hazard_avoid_readded` (the first and every 50th),
+  `hazard_exit_yield guid= zones=`, `group_rez_blocked reason=hazard`, `group_rez_spot guid= body= yards=` (once a
+  rezzer and body).
+- Once a minute while it acts: `hazards_minute aware= zones= spot_members= detour_members= exit_members=
+  escape_members= interrupt_members= wake_members= offline=`. `wake_members` counts only members whose real hold a
+  pass ended: seated while the master is not, an interrupted cast, or held 5 s or more. `offline` is the running
+  offline raid's fighters in its instance, whom the job does not cover.
+- `living_poison_minute map=533 instance= window_ms= hit_events= bot_samples= hazard_samples= all_hit_events=
+  offline_members=`: hits by creature 16027. `hit_events` and the samples are for his group's hazard-aware bots, zero
+  hits included; `all_hit_events` counts every player in that instance. The counts are positive damage events, not
+  damage totals or proof of a lethal hit, and fully absorbed or immune ones and god-mode actors don't count. Zero hits without
+  `bot_samples` don't prove a safe crossing. At most 64 instance windows are kept;
+  `living_poison_overflow ... unrecorded_updates=` says what was lost.
+- `living_poison_routes`: attempted routes, refusals by path, endpoint and collision, used-up candidate budgets and
+  requested waits in the same window. Planning decisions, not proof that the bot stopped or avoided damage.
+
+## Limits
+
+- Near moving hazards at most six navmesh checks run per answer, with no incomplete or direct-path fallback. If no
+  spot is reachable, the filter returns the bot's own position, never an unchecked goal.
+- A detour plans round one hazard at a time with straight legs and not round walls, and a navmesh path between two
+  clear points can still bend into a hazard.
+- `melee` and `queue` formations follow a unit, not a spot, so only the exit applies.
+- Encounter multipliers that silence `avoid aoe` silence the exit too. Rotface's (`IccRotfaceMultiplier`) does for a
+  bot with him on its threat list, so there Ooze Flood mainly moves the follow spots of members not yet engaged.
+- In combat a melee bot whose target stands in a hazard can step back in to reach it; after the yield it stays.
+- A Living Poison the owner sets off still catches the bots within 5 yards of it. One that appears on a bot standing
+  at a lane's start isn't foreseen. A moving npc's zone is up to 500 ms old, plus its one-second lead.
 
 # Boss mechanics at cast start (the mechanic responder)
 
@@ -1367,204 +1273,107 @@ work. A hazard that outlives its response (a Fire Bomb's 60-second patch) is lef
 `avoid aoe` in his group; in an all-bot offline raid nothing walks a bot out of it after that. Spreading bots plan
 against current positions, so neighbours may step twice; a bot with no clear reachable spot within 40 yards
 stays. Encounter multipliers that zero movement actions zero this one too.
-**Native rebuild required, with the playerbots patch applied first.**
 
 # The humanizer (`Leeroy.Humanizer.*`)
 
-The bots move with machine precision: in his raids their nearest member is a median 1.2 yards away (ranged) against
-his 8.1, 12-31% of their seconds share another member's exact 0.1-yard spot against his 0.05%, a bot that starts
-moving is joined in the same second 2.5 times as often as chance, and standing they turn 5 degrees or more in 1.5-2.3%
-of seconds against his 14.5%. The humanizer moves the cast bots a little toward how he moves, from a fit of his own
-movement tap and the training ground's 1 Hz tracks (2026-12-12). World
-side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy `Lib/LeeroyHumanizer.*` (unit tests
-`TestHumanizer.cpp`). No new playerbots patch: it acts only where mod-leeroy already chooses or holds a destination.
+Bots move with machine precision: they share exact spots, start together and hardly turn while standing. The humanizer
+moves the cast bots a little toward how the owner moves, with numbers fitted to his own movement tap and the training
+ground's tracks. World side `Guild/HumanizerJob.*`, hooks in `HazardJob` and `MechanicJob`, pure policy
+`Lib/LeeroyHumanizer.*` (unit tests `TestHumanizer.cpp`). It needs no playerbots patch: it acts only where mod-leeroy
+already chooses or holds a destination. The numbers are compiled in.
 
-- **H1, personal space.** Each member draws its space once, from its own seeded stream: ranged and healers
-  U(2.5, 4.0) yards, melee U(1.0, 2.0), tanks none. Where the hazard exit (`HazardExitSpots`), a follow spot moved off
-  a hazard (`HazardSafeSpots`) or the mechanic responder (`MechanicSpots`) ranks its candidates, those outside every
-  other member's space (where it stands, and the spot its own answer sent it to; for the filter his position too) come
-  first, each group in its own order (`SpaceOrder`). A candidate more than 3 yards farther from the bot, or from its
-  goal, than the first is never promoted; when every candidate is crowded, a copy of the first turned 30-90 degrees
-  round the bot is tried first, but only if it still keeps the margins the job made its spots with: a turn can carry
-  a spot back into the 1.5-yard margin round a mechanic's area, which the responder's own later test (`MechanicKept`)
-  does not hold, so a mechanic spot's copy must pass `MechanicSpotKeeps` (every duty with `kMechanicMarginYards` to
-  spare, the test `MechanicSpots` offers spots by), else the spot as offered stays first; a hazard spot's copy meets
-  the filter's own `HazardClear`, which carries its margin. A bot leaving an area it stands in (every hazard exit, a
-  follow spot moved off a hazard it stands in, a mechanic answer while it stands in a leave area or a known hazard,
-  `MechanicStandsIn`) has a candidate promoted only when it lies no farther from the bot than the first (0.25 yards
-  for float ties), and its first is never turned: a farther spot, or an exit turned by about 1/cos(turn) out of a
-  cone or a line, keeps it inside longer (precision, below, gives it no moved copy either; its two draws are made all
-  the same). Every candidate still passes the job's own checks (navmesh, clear of every known hazard, every mechanic
-  duty kept, at most 40 yards), so a spot is never in a hazard the filter knows or off a mechanic's tolerance, and no
-  candidate the job tried before is dropped (at most one more navmesh check an answer).
-- **H2, reaction delays**, drawn once per answer from the member's stream, each with a member offset drawn once:
-  - urgent (`kUrgent`): ex-Gaussian mu 0.35, sigma 0.06, tau 0.15 s, offset sd 0.10 s (within 2 sd), clamped to
-    0.15-1.0 s: WPI's 325-350 ms player means, since his data cannot fit a reaction lag (casts are stored to the
-    floored second). A bot that steps into a ground hazard that stays waits its draw before the exit moves it
-    (`hazard exit`'s fourth case; stock's three cases keep stock timing); a moving npc coming onto it, or standing in
-    a zone that walks, sets it out at once. A bot a mechanic binds waits its draw before its forced move, unless
-    setting out then would not reach its spot (at run speed) 0.5 s before the earliest landing of what binds it (cast
-    start plus cast time; an instant, landed or aura-started mechanic has already landed, so it never waits); the
-    check is made again on every ask, so a spot that moves farther ends the wait. The draw is a reaction time, so it
-    runs from the exposure's onset where the core shows it (`ExposureOnset`): a zone that came up under the bot since
-    the exit last saw it clear from its object's age (a DynamicObject's cast stamp, the oldest timed damaging aura of a
-    trigger or an add; a trap or a permanent aura has none), a mechanic from its cast start (the debuff landing for
-    one its aura started, the landing for a rule that waits for it); the bot waits only what the hazard pass and its
-    AI update have not spent already, and a hazard it walked into, or one of unknown age, runs from first sight. A
-    waiting bot's AI acts meanwhile, and playerbots runs no action while a cast is prepared (nor in a channel that
-    stops movement), so each job's world tick interrupts a cast the bot began during its wait that would outlast it
-    (`InterruptForHold`, `RequestSpellInterrupt`); a cast begun before the wait, or after it ended, is left alone.
-  - normal (`kNormal`): mu 0.5, sigma 0.1, tau 1.0 s, offset sd 0.15 s, clamped to 0.15-4.0 s, the herd simulation's
-    class (1.49x chance). A member of his group following him that stands while its formation spot lies beyond where
-    follow stops waits its draw where it stands (`SafeFollowSpot` names its own position, so follow is not useful);
-    a walk under way, or a short stop with the spot still far, never waits; arriving ends the episode. Never while it
-    stands in a known hazard or a zone of its own walks (the zones' legs, waits and step-asides come first).
-- **H3, standing facing nudges.** Every 250 ms the world tick runs a Poisson clock at 0.14 a second over the time
-  each member may turn: alive, standing still with its motion idle, no cast or channel, not seated, stunned, rooted
-  or carried (vehicle, transport, flight, teleport), out of a known hazard, and never a tank in combat (or one whose
-  role the pass has not read yet). When it falls due the member turns (`SetFacingTo`) by a log-normal draw (median
-  29 degrees, log-sd 1.15: his standing turns' p10 6 and p90 114 sit either side), signed at random; in combat never
-  more than 45 degrees off its victim or selection (a melee swing and playerbots' cast check need 60).
-- **Skill profiles** (`Leeroy.Humanizer.Profiles`). Without them every member draws from the same classes, so their
-  mistakes and reactions come in lockstep (his ICC log: 36% of bot cooldowns within 50 ms of another's, a median 67%
-  of the bots that answer a cue moving in the same second). Each member keeps a profile (`DrawProfile`), drawn once
-  from its guid on a stream of its own (the draws above are untouched), so a random bot has one too and a member
-  keeps it across restarts. A latent skill g, N(0, 1), loads 0.8 on three knobs, each with noise of its own and
-  clamped within 2 sd; a fourth is a trait apart:
-  - **reaction**: every H2 draw (urgent and follow) times 1 + 0.2 z, clamped to 0.6-1.3. The sharp side reaches
-    further than the sloppy one, so the population's mean stays at 1 (0.995). A profiled draw that falls outside its
-    class's bounds is drawn again (a truncated distribution) where #597 clamps it, so no single value at a bound holds
-    a share of a member's answers: #597's clamp puts 5.5% of a slow (+2 sd) member's urgent answers on exactly 1000 ms
-    and 45% of the quickest member's on exactly 150 ms once scaled by 0.6; truncated, 0.2% and 0.5%;
-  - **awareness**: a late answer (a lapse) in 4% + 2% z of answers (0-8%), adding U(0.2, 0.4) s to an urgent delay
-    and U(0.5, 1.5) s to a follow start; one that would pass the ceiling lands uniformly in the band just under it
-    (the class's range / 10), never on it;
-  - **precision**: after H1's order, a copy of the spot it settles on, moved to a uniform point within 0.6 + 0.25 z
-    yards (0.1-1.1) of it, is tried first unless it falls in another member's space or loses a margin the job made
-    its spots with (`JitterFront`'s check): a mechanic spot's copy must still keep every duty with the 1.5-yard
-    `kMechanicMarginYards` (`MechanicSpotKeeps`, the test `MechanicSpots` offers spots by; the responder's own
-    `MechanicKept` has no margin), and a hazard exit's must clear the zones with `kHazardMarginYards` (the job's own
-    `HazardClear` carries it). The spot as H1 left it comes next, so a copy that would eat a margin is never tried,
-    every check the job runs still decides and no candidate is dropped;
-  - **restlessness**: H3's rate times 1 + 0.25 z (0.5-1.5), not tied to skill.
+- **Who.** His group's cast bots with him as master, unfenced (Realm, training, pending bot job), as in the hazard
+  job. In the mechanic responder space and delays also reach a running offline raid's members.
 
-  About 16% of members are sharp (g -1 or below), 68% average, 16% sloppy. **Bounds, the worst profile included:**
-  the urgent delay a bot adds never exceeds 1 s, lapse and all, under his median cue-to-start in his ICC log (1.02 s,
-  n 8: from the cue to his first key-driven start). That bounds the humanizer's addition only: a scaled or lapsed
-  urgent draw is still a reaction time from the exposure's onset, so where the job knows that onset the jobs' own
-  latency comes off it (`UrgentWaitFor`, a lapse the latency spent whole counting as absorbed), and only a draw run
-  from first sight comes on top of the bot's own detection lag (inside Death and Decay the bots already took a median
-  1.15 s). The worst member (every knob at its sloppy bound, member offset +2 sd) adds 0.83 s or less half the time
-  (p90 0.96 s); a lapse never passes the deadline rule (`DelayWithin(Draw)`: the bot still sets out 0.5 s before it
-  would arrive late, and a delay that does not fit is still 0); a follow start stays within 4 s; tanks are never
-  moved by precision (H1 skips them) nor turned in combat; the hazard and mechanic guards' own checks are untouched,
-  and precision keeps their margins (above). The population answers as fast as without profiles (the median member's
-  urgent median within 20 ms; 8 ms measured); what changes is the spread between members: the between-member sd of
-  the median follow start goes from 16% of the within-member sd to 31% (urgent: 65% to 87%; 400 members of 3000
-  draws each, so sampling noise is negligible; `TestHumanizer.cpp` checks it).
-  `ProfileSpread` (default 1) scales every knob's z: 0 puts every member at the centre (scale 1, lapses 4%, precision
-  0.6 yards, rate 1x).
+## What it changes
 
-  **Persona tie-in.** The mind sends each cast member's persona skill (`play.skill`, the owner's godmode skill edit
-  winning: star clutch, middle solid, fire sloppy) with her play-style table entry (`skill`, see "The play-style
-  table"), and native hands the hints to the profiles (`HumanizerHints`): a clutch member's g is -1 + 0.6 N (about
-  half sharp, the sloppy tier only beyond 3.3 sd), a sloppy one's +1 + 0.6 N (about half sloppy), and a solid one
-  keeps the population's N(0, 1) but never its sloppiest tail: its g and each competence knob's z stop at +1.5 sd
-  (`kSolidCapSd`), so a member the mind calls solid never plays as the very worst (about 7% are capped). A random
-  bot, with no persona, keeps the whole population. When no persona is sloppy, the sloppy-tier members are solid
-  ones from the population's own tail, short of its worst, unless he sets one to fire. The hints outlast the table's
-  connection and are replaced by the next accepted table: play styles turned off at runtime keep the last hints until
-  a worldserver restart, and before the first table after a start every member's profile comes from its guid alone.
-  A member whose hint changes draws its profile again. With spread 0 the hint changes nothing.
-- **Who.** The pass takes his group's cast bots with him as master, unfenced (Realm, training, pending bot job), as
-  the hazard job does (its context owner: `Leeroy.HumanGuid`, or the dojo's synthetic leader in its binary). H1 and H2
-  in the mechanic responder also reach a running offline raid's members, which it moves.
-- **Switches.** `Leeroy.Humanizer.Enable` (default 1, `.reload config`); with 0 no knob acts and every hook takes
-  today's path. `Space`, `Delay`, `Facing` and `Profiles` (default 1) switch one knob each, on only with Enable;
-  `Profiles = 0` gives every member the neutral profile, which draws exactly what the knobs draw without profiles
-  (the same values from the same stream). `Measure` (default 1) keeps the minute's counters whatever Enable says, so
-  a run with Enable 0 is the control. A value that is not a boolean is off (`humanizer_invalid key=
-  reason=switch_not_boolean`, once per load); unset is on. `ProfileSpread` is a decimal from 0 to 1 (unset 1); any
-  other value turns the profiles off (`humanizer_invalid key=Leeroy.Humanizer.ProfileSpread
-  reason=spread_not_0_to_1`); a new spread draws every known member's profile again. `SeedSalt` (dojo-only, default
-  0, `.reload config`) salts every member's stream: 0 is the stream its guid always gave (`SaltFor(0)` is #597's
-  salt, so live draws exactly as before), any other value another stream from the same guid, and a changed value
-  draws every member afresh; every config load logs `humanizer_seed salt=`. The dojo's A/B stages one per pair, the
-  same on both arms, so its pairs are independent samples. A profile never depends on it: `StartMember` seeds the
-  stream from the guid and the salt and draws the profile from the guid, hint and spread alone. The console's Ops tab
-  lists the six on/off switches.
-- **Log**, once a minute while his group has members or a knob acted:
-  `humanizer_minute on= space= delay= facing= profiles= members= samples= within1= exact= moving= standing=
-  defined= starts= herd_milli= facing_turns= nudges= in_hazard= urgent_delays= urgent_skipped= urgent_ms=
-  cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated= crowded= jittered= world_us= window_ms=
-  urgent_absorbed=` (`FormatMinute`, every field in this order). One sample a second of the members (his position
-  counts as another body):
-  `within1` and `exact` member-seconds within 1 yard of, or on the 0.1-yard spot of, another; `standing` (a step of at
-  most 0.05 yards) and `facing_turns` (of those, a turn of 5 degrees or more); `defined` (a step known with the one
-  before it) and `starts` (moving after not moving), with `herd_milli` the play panel's herd sum in thousandths
-  (`herd_milli / 1000 / starts` is the observed share, `starts / defined` chance); `in_hazard` member-seconds inside a
-  known zone. Then what the knobs did: urgent delays held and the ms they waited (after the onset anchor),
-  `urgent_skipped` the ones a deadline cut to 0, `urgent_absorbed` the draws the jobs' own latency had spent already
-  (the bot set out at once; a spent draw counts here even when a deadline would also have cut it, so `urgent_skipped`
-  counts only draws with some wait left; a lapse included), `cast_interrupts` the casts begun during a wait that were
-  interrupted, follow delays (their ms include a lapse), `lapses` the held answers a lapse made later, and per answer
-  `spaced` (reordered), `rotated` and `crowded` (no uncrowded spot), and `jittered` the spots precision moved.
-  `world_us` is the humanizer's own world-thread time in the minute (its pass, the two jobs' held-cast scans, and the
-  member lines and persona hints of the profiles; `HumanizerWorldTimer`, two steady clock reads each), which
-  playerbots' pmon never times; the dojo's A/B amortises it over the bots' AI updates. A
-  minute with nothing else to log is not logged, and its world time (a pass that found no members) goes with it.
-  Counts only. For the spread between members, every 10 minutes (and at shutdown, and when a member is dropped after
-  10 minutes unseen) each member with counts gets `humanizer_member guid= profiles= hint= tier= skill_milli=
-  reaction_milli= lapse_milli= jitter_milli= facing_milli= urgent= urgent_ms= urgent_ms2= follow= follow_ms=
-  follow_ms2= lapses= jittered= nudges= window_ms=` (`FormatMember`): its own profile (whether or not it acted; hint
-  0 none, 1 sharp, 2 sloppy, 3 solid; tier 0 average, 1 sharp, 2 sloppy; knobs in thousandths), the urgent and follow
-  delays it drew, each whole (delay plus lapse as sampled: an urgent draw counts in full whatever the onset anchor
-  then leaves of it to wait, absorbed and skipped ones included, so the spread reads the profiles' own draws, the
-  quantity the profiles A/B registered; `AnswerUrgent`), with their sums and sums of squares in ms (a member's mean
-  and sd, summed over a run's lines), the lapses it drew, moved spots and facing nudges. Kept while `Measure` is on.
-  The profile is the member's at the line: a line spanning a hint or spread change carries counts drawn under both.
-  The dojo's profiles A/B (`realm humanizer-ab --flip profiles`) reads these lines.
-- **Cost.** Per bot and AI update, one atomic load while a knob is off. On, measured locally (MSVC /O2): the follow
-  hook's lock, lookup and gate 13-17 ns a call (two a follow tick), a mechanic or exit hold 15-19 ns, a draw 25 ns,
-  a spacing order 0.5-0.6 us an answer (6 candidates, 80 bodies), the minute's sample 9 us a second for 41 bodies:
-  about 0.05 us per bot-update for the humanizer's own work, against a 2 us budget. The profiles add a profile 0.09 us
-  once a member, 1-2 ns to a draw (26 ns profiled), precision 0.2 us an answer (6 candidates, 80 bodies), a multiply
-  to the facing clock, and the member lines every 10 minutes. pmon in the dojo is the receipt.
+- **Space** (`Space`). Each member draws its personal space once: ranged and healers 2.5 to 4 yards, melee 1 to 2, tanks
+  none. Where the hazard exit, a follow spot moved off a hazard or the mechanic responder ranks its candidates, those
+  outside every other member's space come first (`SpaceOrder`).
+  - A candidate more than 3 yards farther than the first, from the bot or from its goal, is never promoted. When every one is crowded, a copy of the
+    first, turned 30 to 90 degrees round the bot, is tried first, but only if it keeps the margins its job made it with
+    (`MechanicSpotKeeps`, `HazardClear`).
+  - A bot leaving an area it stands in gets a candidate promoted only when that lies no farther than the first (0.25
+    yards of slack), and its first is never turned or moved: both would keep it inside longer.
+  - Every candidate still passes the job's own checks, and none the job tried before is dropped.
+- **Reaction delays** (`Delay`), drawn once per answer, with an offset each member draws once:
+  - *urgent*, 0.15 to 1.0 s (ex-Gaussian, mu 0.35, sigma 0.06, tau 0.15). A bot that steps into a ground hazard that
+    stays waits its draw before the exit moves it; a moving npc sets it out at once. A bot a mechanic binds waits
+    before its forced move, unless it would then arrive less than 0.5 s before the earliest landing; the check is made
+    again on every ask. Something that has already landed is never waited for. The draw runs from the exposure's
+    onset where the core shows it (`ExposureOnset`), else from first sight, so time already spent comes off it. A
+    cast the bot begins during its wait that would outlast it is interrupted; any other cast is left alone.
+  - *normal*, 0.15 to 4.0 s (mu 0.5, sigma 0.1, tau 1.0): a standing member whose formation spot has moved out of
+    follow's reach waits before it follows. A walk under way or a short stop never waits, and nobody waits in a known
+    hazard or a walking zone.
+- **Facing** (`Facing`). A member that stands idle turns now and then, 0.14 times a second, by a median of 29 degrees.
+  Never while it casts, sits, is stunned, rooted or carried, or stands in a known hazard; never a tank in combat, or
+  a member whose role isn't read yet; and in combat never more than 45 degrees off its victim or selection.
+- **Skill profiles** (`Profiles`). Each member keeps a profile drawn from its guid alone, so it is the same after a
+  restart (`DrawProfile`). One latent skill moves the first three knobs, each with noise of its own:
 
-Dojo receipts (`dojo/README.md`, "Humanizer A/B"; each a keep on its pre-registered lines, no deaths on either side):
-the urgent delay on `--case poison-clouds` (2026-12-15; humanized against stock: first move median 667 against 379
-ms, hits 7.7 against 8.6 per member-minute) and `--case toc-slime-pools`; the follow delay on `--case poison-follow`,
-where he walks his party a leg at a time away from every hazard (2026-12-16; humanized against stock: starts from
-each member's own fall-behind, median 1254 against 54 ms, no hold past its draw in 203 starts, never-moved 0.9% on
-both sides, the party's herd ratio 3.5 against 7.1); the skill profiles on both (2026-12-16, `--flip profiles`,
-profiled against the humanizer alone: follow spread 0.31 against 0.14 over 5 pairs, urgent spread 0.46 against 0.26
-over 3, no member past its line). Precision has no receipt: a member leaving a hazard gets no
-precision copy, so no case moves a spot. A known effect, not judged against it: a member held for its follow draw
-stands, so a caster can start a cast-time conjure in the hold and follow a few seconds late (a playerbots patch
-would refuse such casts while held). The parameters are compiled in (the fit's numbers), not yet a `humanizer.toml` the
-mind sends. The profiles' own receipt is a paired A/B of `Profiles` 0 against 1 with Enable 1 on both sides (`realm
-humanizer-ab --flip profiles`, `dojo/README.md`, each pair on its own `Leeroy.Humanizer.SeedSalt`): keep when the
-between-member sd of the members' reaction, corrected for sampling noise, is at least 25% of the within-member sd,
-beyond chance (an F test, and each member against itself in the control), and deaths and hits are not worse than the
-humanizer alone; kill when deaths rise or the spread does not show (the first lever is `ProfileSpread = 0.5`). On
-`poison-cross` its keep covers follow and precision; `--case poison-clouds` is the case that makes the urgent delay
-act, and there the urgent spread, hits within 1.2x of the humanizer alone, time inside a cloud paired by member (250
-ms), each member's median reaction, poison to first movement (a kill over 1.5 s and over its own control median by
-more than 250 ms), and whether every run exercised the path are judged. `--case poison-follow` (5 pairs) is the
-case for the follow delay: there the follow spread is the keep, with hits within 1.2x above the shared floor and no
-death beyond the control's, the mean follow draw within 1250-1750 ms, no start from fall-behind later than the 4.0 s
-clamp plus two AI updates plus a tick (a bound on any draw), the enable flip's never-moved line, the population's
-median start from fall-behind at most 250 ms above the control's, and each member's (a kill over 1.9 s, 1254 x 1.3 +
-250 rounded up, and over its own control median by more than 250 ms). The report's scope says which. H1 does
-not reach the bots' own formation slots, combat positioning or melee chase (playerbots' `MoveTo`), nor H2 their
-non-urgent moves other than follow from rest; that, curvature (H4) and follow hysteresis (H5) need a playerbots patch.
-Hazard hits are not counted here: the training ground's `taken_by` and `living_poison_minute` count them. **Kill** if
-hazard hits per member-minute rise more than 50% over control, if any death is counted, or if pmon shows more than
-about 20 us per bot per update; the first lever is a smaller urgent class (tau 0.08, mu 0.25). On `poison-clouds` the
-delay is the point, so the hits line there is a 2.0x budget (the expected cost of the urgent draw against 1 s ticks is
-about 1.7x) beside an absolute band on the reaction (poison to the first move out of the cloud, as his own dodge is
-timed): median at most 1.25 s, p90 at most 2.0 s, no death; and the median exit within 1.25 s of the control's.
-**Native rebuild required.**
+  | Knob | Range | Effect |
+  |---|---|---|
+  | reaction | 0.6 to 1.3 | Times every delay |
+  | awareness | 0 to 8% of answers | A late answer: 0.2 to 0.4 s on an urgent delay, 0.5 to 1.5 s on a follow start |
+  | precision | 0.1 to 1.1 yards | A spot moved by up to that much is tried first, only if it keeps its job's margins and no one's space is broken |
+  | restlessness | 0.5 to 1.5 | Times the facing rate; not tied to skill |
+
+  About 16% of members are sharp, 68% average and 16% sloppy. The mind sends each cast member's persona skill with the
+  play-style table (`skill`, the owner's godmode edit winning; `HumanizerHints`): clutch shifts the skill to the sharp
+  side, sloppy to the other, and a solid member never falls below 1.5 sd. A random bot has no hint. Hints outlast the
+  table's connection until the next accepted table or a worldserver restart.
+
+## Bounds, the worst profile included
+
+- The urgent delay it adds never exceeds 1 s, a late answer included; a follow start is never held longer than 4 s.
+  That is the humanizer's part only: a draw that runs from first sight comes on top of the bot's own lag.
+- A delay that doesn't fit a mechanic's deadline is 0.
+- Tanks get no space and no precision, and never turn in combat.
+- The hazard and mechanic guards' own checks are untouched.
+
+## Switches
+
+All reload with `.reload config`. A value that is not a boolean is off (`humanizer_invalid key=
+reason=switch_not_boolean`).
+
+| Key | Default | What |
+|---|---|---|
+| `Leeroy.Humanizer.Enable` | 1 | 0: no knob acts |
+| `Leeroy.Humanizer.Space`, `Delay`, `Facing`, `Profiles` | 1 | One knob each, only with `Enable`. `Profiles = 0` gives everyone the neutral profile |
+| `Leeroy.Humanizer.Measure` | 1 | Keeps the minute's counters, whatever `Enable` says: a run with `Enable = 0` is the control |
+| `Leeroy.Humanizer.ProfileSpread` | 1 | 0 to 1: how far profiles lie apart. Any other value turns the profiles off (`reason=spread_not_0_to_1`) |
+| `Leeroy.Humanizer.SeedSalt` | 0 | For the dojo only: another random stream from the same guids. A profile never depends on it |
+
+## Logs
+
+Counts only.
+
+- Every config load: `humanizer_seed salt=`.
+- Once a minute while his group has members or a knob acted: `humanizer_minute on= space= delay= facing= profiles=
+  members= samples= within1= exact= moving= standing= defined= starts= herd_milli= facing_turns= nudges= in_hazard=
+  urgent_delays= urgent_skipped= urgent_ms= cast_interrupts= follow_delays= follow_ms= lapses= spaced= rotated=
+  crowded= jittered= world_us= window_ms= urgent_absorbed=` (`FormatMinute`).
+  - Member-seconds: `within1` (within 1 yard of another), `exact` (on another's 0.1-yard spot), `standing`,
+    `facing_turns` (of those, turned 5 degrees or more), `in_hazard`.
+  - Starting together: `herd_milli / 1000 / starts` is the observed share, `starts / defined` the chance.
+  - `urgent_skipped` are draws a deadline cut to 0, `urgent_absorbed` those the job's own latency had spent already.
+  - `crowded`: no uncrowded spot was found. `world_us`: the humanizer's own world-thread time.
+- Every 10 minutes, at shutdown and when a member is dropped: `humanizer_member guid= profiles= hint= tier=
+  skill_milli= reaction_milli= lapse_milli= jitter_milli= facing_milli= urgent= urgent_ms= urgent_ms2= follow=
+  follow_ms= follow_ms2= lapses= jittered= nudges= window_ms=` (`FormatMember`), with each delay as it was drawn. Hint:
+  0 none, 1 sharp, 2 sloppy, 3 solid. Tier: 0 average, 1 sharp, 2 sloppy. A line that spans a change of hint or spread
+  carries counts from both.
+
+## Limits
+
+- It doesn't reach the bots' own formation slots, combat positions or melee chase (playerbots' `MoveTo`), nor delays on
+  moves other than follow from rest. That needs a playerbots patch.
+- A member held for its follow draw stands, so a caster can begin a cast-time conjure and follow some seconds late.
+- Precision has no dojo receipt: a member that leaves a hazard gets no moved copy, so no case there tests it.
+- Hazard hits aren't counted here: see the training ground's `taken_by` and `living_poison_minute`.
+- The dojo judges a change to it with `realm humanizer-ab` (`dojo/README.md`, "Humanizer A/B", which has the cases and
+  lines). Turn it off or make the urgent class shorter when deaths or hazard hits rise.
 
 # The owner's strings in game
 
@@ -1613,7 +1422,7 @@ only the `stay` it added (after come_to_me's 10 minutes or his logout, when the 
 raid, or when the key goes to 0) and stands a seated member up when her seat ends; a body another owner holds, or
 in combat, is never touched and waits; a relog, an AI replacement or (come_to_me) a group join drops the hold
 untouched. Logs: `string_done guid= kind=
-outcome=`, `string_refused guid= kind= code=`, `string_stay_lifted guid=`. **Native rebuild required.**
+outcome=`, `string_refused guid= kind= code=`, `string_stay_lifted guid=`.
 
 ## His invitations in game (`Leeroy.Invites.Enable`)
 
@@ -1651,7 +1460,7 @@ A hold records whose string it was: an invitation's lifts with `Leeroy.Invites.E
 console string's with `Leeroy.Strings.Enable`; a seat is kept while either is on. GuildFishing's
 single proved cast (`bot_do` "go fishing") is not used for invitations: it refuses a member in a
 group or with a master, and the stay a come_to_me or go_to leaves her fences her from its Realm
-queue. **Native rebuild required.**
+queue.
 
 ## His "you lead" (`Leeroy.Lead.Enable`)
 
@@ -1702,142 +1511,94 @@ follower whose body, group or master changed is let go untouched (`lead_follower
 that logs out is forgotten. A removed `stay` is not given back (leading means moving).
 
 Not covered: members who join his group during the lead keep following him; addclass bots and
-members of other guilds are never touched. **Native rebuild required.** Unverified in game at
-release: new rpg's choices while self-mastered in his group, the followers' formation around her,
-the wait and resume, and travel's walk through a city.
+members of other guilds are never touched.
 
 # Realm job receipts
 
-The bridge's existing `realm_job` event may include `"changed": false` on a
-failed body job. It proves that **the entire job** changed no body and made no
-cleanup mutation, and that native released its reservation. The `reason`, `guid`
-and `value` fields retain their meanings. An absent field means unknown; `true`
-also provides no refusal proof. A successful job does not carry the field.
+What a `realm_job` event proves about the members' bodies. The mind's side, the operator's `realm release` and mixed
+versions are in `mind/leeroy_mind/realm/README.md`.
 
-`RealmModule::Tick` combines an executor's explicit `RealmStep.unchanged` proof
-with every previously completed member's proof. Before an executor has run,
-the step is unchanged only if it has no pending work. Retention, declared scopes,
-a continuation, any guild-join attempt, or shared cleanup mutation disqualifies
-the receipt. An exception or unproved post-step identity never provides proof.
+## `changed: false`
 
-The ordinary leave executor proves an unchanged refusal only before its saved
-`changed` flag or `cleanup_mutated` flag is set. Completed no-op members carry
-that proof forward, so a later refusal can safely end a large leave (a refusal of
-a member's own now skips that member instead, below); an earlier changed or
-unproved member prevents it. Rearm's unchanged refusals (now mostly skips, below)
-precede all weapon swaps; its completed no-op steps also carry explicit proof.
-Other executors keep the default (unproved) unless rejected before execution.
+On a **failed** body job it proves that the entire job changed no body, made no cleanup mutation, and that native
+released its reservation. `reason`, `guid` and `value` keep their meanings. An absent field means unknown, `true`
+proves no refusal, and a successful job never carries it.
 
-The mind requires a positive ack, a correlated failed receipt with zero value,
-a member in the reserved manifest, no PvP owner token, and an ordinary root
-without children. It settles that root as `step_refused`, holding nobody. An
-uncontested stored unknown with these receipts is reconsidered at startup.
-Later contradictory evidence still becomes `conflict` and holds the manifest.
-WG continuation, ack-only and result roots keep their existing rules.
+`RealmModule::Tick` combines the executor's own `RealmStep.unchanged` with the proof of every member completed before.
+Retention, declared scopes, a continuation, any guild-join attempt, a shared cleanup mutation, an exception or an
+unproved identity after the step all rule it out. Before an executor has run, the step is unchanged only if it has no
+pending work. Only the ordinary leave, before its `changed` or `cleanup_mutated` flag is set, and the rearm, before any swap,
+give such proof; other executors keep the default (unproved) unless rejected before execution.
 
-An ordinary leave refuses at its ack, naming them, the members its step would find unable to
-leave their battleground or battlefield group alone (`shared_group_leader`, `shared_group_cleanup`,
-`shared_lfg_queue`, `shared_lfg_cleanup`), after the Wintergrasp and cleanup-closure refusals.
-A member that becomes such a case only at its own step, before its step or an earlier member's
-shared cleanup changed it, is skipped: `RealmModule::Tick` checks the body is as admitted and that
-nothing declared, expected or awaits a transition for it (`AcceptsMemberSkip`), ends that member's
-lease alone and goes on with the rest; the last step's readback covers only the members still held.
-The terminal `realm_job` then carries `"skipped": [guid, ...]` (only when nonempty, done or failed);
-a member whose own step already changed something keeps the old rule (unproved, retained).
+The mind takes it only with a positive ack, a correlated failed receipt with zero value, a member in the reserved
+manifest, no PvP owner token, and an ordinary root without children. It then settles the root as `step_refused`,
+holding nobody. Later contradictory evidence still becomes `conflict` and holds the manifest. A Wintergrasp
+continuation, ack-only and result roots keep their own rules.
 
-The same skip covers every other refusal of a leave member's own (`SkipsLeaveMember`,
-`MemberSkipReason`, an allow-list in `LeeroyRealmFailure.h` of the member's own fences, state and
-closure; anything else, such as `busy:training_cleanup`, which an offline raid's cleanup holds on every body at once,
-`realm_off`, `busy:operation_identity`, `busy:realm_owner`, `lfg_cleanup_disabled` or a reason added
-later, keeps the old rule), only while its step's `changed` flag is unset, its step recorded no LFG group
-receipt and no shared cleanup touched it: its original raid group (`busy:raid_owner`),
-`entry_point_unavailable`, `battleground_group_changed`, `battleground_receipt_unavailable`, an LFG
-proposal, Wintergrasp, an expired step that changed nothing, its own recheck (`OrdinaryCleanupFault`
-names the member), and the cleanup producers' refusals before they charge or declare anything
-(`LeaveNativeQueue`, `LeaveObservedLfgApplicants`, and `LeaveOnlineLfgGroup` before its receipt).
-Tick's own pre-step fence (its holder and lease checks, its admission) also skips a member whose
-step never ran: no pending entry at all, not declared, not touched (`DecideFence`); a
-battleground that ends under a member still waiting its turn is this case. The readback a skipped
-last member makes runs under a `try`: a throw finishes `operation_outcome_unknown`, retained. A step
-rechecks its current member and earlier/later members the job may have changed (`RecheckedMembers`), so such
-a member no longer fails an earlier member's step; each producer rechecks its whole closure in full
-(`ClosureFault`) before it charges it, and the last step still reads back every member held. Kept
-retained: anything after a step set `changed`, a member a shared cleanup declared or changed,
-producer refusals after declaring or after an LFG group receipt, and faults in a body the job may
-have changed. The failed ordinary leave releases provably untouched members as described below.
+## Skipped members
 
-An ordinary leave records each completed member's own change in `changed_guids`, beside shared
-`cleanup_changed_guids`. An in-progress changed flag, an LFG receipt, declared scopes, or a
-continuation also prevents a member being called untouched; an executor exception conservatively
-marks its current member changed. Final readback runs after the last step or skip, without
-replaying that step. Teleport and delayed exit restoration wait up to `OperationWaitMs` (60 s).
-After that window, any bad readback of a provably untouched member skips that member alone.
-The log names `readback_changed guid=<guid> check=<code>`, then the skip reason
-`readback_changed:<code>`. Codes are `offline`, `owner`, `teleport`, `exit`, `battleground`,
-`original_group`, `lfg`, `group`, and `queue`. The final readback still rechecks its last member's
-cleanup state (`MemberCleanupFault`) even when untouched; a fault there the codes do not see (a
-Wintergrasp queue, a training fence) fails the job named by its reason's code (`CleanupFaultCheck`:
-`offline`, `queue`, `lfg` or `owner`). A readback without one of the nine codes, or naming a
-member outside the manifest, is never sent (`LeaveReadbackFault`, `MakeRealmJob`, Tick's finish),
-since the mind refuses the whole event over one. Tick reads the readback fields and its
-`final_readback` shortcut only for `leave_pvp`, with typed reads: another kind's payload can be
-the wire message itself.
+A leave or a rearm skips a member whose refusal is that member's own and whose body is as admitted: native ends that
+member's lease alone and goes on with the rest. The terminal event then carries `"skipped": [guid, ...]`, only when
+nonempty, done or failed. When every member is skipped the job ends done, holding nobody. A skip never adds to the
+proof of `changed: false`.
 
-A changed member still fails the readback. A failed ordinary leave keeps only members it may
-have changed (including scopes/continuations) and ends the others' leases. Its `realm_job`
-contains distinct manifest members in `released`, plus `readback_guid` and `check` when known.
-The existing `guid` remains the current step, which can be different. The mind holds the original
-manifest minus that exact release proof and backs off skipped members for 600 s. Release proof is
-not proof a body left PvP (members after the failing step are released untouched too), so the mind
-never rearms or defaults on it: the released members it did not skip, when fewer than the
-manifest, get a new, strictly smaller leave, and only its success leads to rearm and defaults.
-Missing fields retain the old conservative behavior.
-Neither a contradictory receipt nor another kind/policy can borrow this proof.
+- **Refused whole at the ack.** An ordinary leave names the members its step could not take out of their group alone
+  (`shared_group_leader`, `shared_group_cleanup`, `shared_lfg_queue`, `shared_lfg_cleanup`), after the Wintergrasp and
+  cleanup-closure refusals.
+- **A leave** skips the same four when they come up only at the member's own step, and every reason on the allow-list
+  in `LeeroyRealmFailure.h` (`SkipsLeaveMember`, `MemberSkipReason`), but only while the step's `changed` flag is unset,
+  it recorded no LFG group receipt and no shared cleanup touched the member. A reason that isn't on the list keeps the
+  job retained, such as `busy:training_cleanup`, `realm_off`, `busy:operation_identity`, `busy:realm_owner`,
+  `lfg_cleanup_disabled` or any added later.
+- **A rearm** (`SkipsMembers`) skips every refusal before a swap (`MemberRefusal`); one after a swap stays `Unknown`. At
+  its ack it leaves out members fenced for a reason of their own (`PartitionAtAck`) and lists them in `skipped`; it is
+  refused whole when every member is fenced or the fence is the job's own (`busy:training_cleanup`).
+- **Tick's own fence before a step** skips a member whose step never ran: nothing pending, declared or touched for it
+  (`DecideFence`). A battleground that ends under a member still waiting its turn is this case.
+- **Never skipped:** anything after a step set `changed`, a member a shared cleanup declared or changed, a refusal
+  after declaring or after an LFG group receipt, and a fault in a body the job may have changed.
 
-After an operator's `realm release` abandonment receipt, a supporting mind sends `realm_forget`
-with a **fresh envelope `id`** and the abandoned root as `origin_id`. Reusing the root's envelope
-would collide with its original ACK; this command never replays or rewrites the original action.
-Native emits `realm_forgotten` with those two ids, `outcome`, and `members`. Only a retained ordinary
-`leave_pvp` or `rearm`, without declared scopes, continuation or guild joins, may be released.
-`released` and `not_held` settle the mind's `realm:action:forgotten:<root>` receipt; `running` and
-`kind` refuse without changing anything. The mind asks again after `busy:teleport` in 5 s,
-doubling to 60 s, and after `running` every 60 s; `kind` and unanswered requests wait for a new
-connection. IDs/codes/counts are the only logged data.
+Each step rechecks its current member and those the job may have changed (`RecheckedMembers`); a cleanup producer
+rechecks its whole closure before it charges it (`ClosureFault`).
 
-Deploy mind and native together; Claude performs the native rebuild/release with the owner offline.
-New mind with old native keeps full failed manifests when `released` is absent, records an exact
-unknown-command reply as `unsupported` once, and still needs the reviewed worldserver restart plus
-operator release for native fences. Old mind with new native ignores the new wire fields, retains
-its larger failed hold, and never sends `realm_forget`; the same manual recovery remains available.
-Rolling an old mind over a database that already contains new release/readback evidence is different:
-its strict journal reader cannot read the new keys. Use the pre-deployment snapshot for rollback;
-do not strip exact receipts. No migration is required. See the mind Realm README for receipt details.
+## The last readback of a leave
 
-A rearm skips the same way (`SkipsMembers`): every refusal of its step before a swap
-(`MemberRefusal`: the `busy:` fences such as `busy:combat` and `busy:dead`,
-`weapon_record_unavailable`, `recorded_weapon_unavailable`, `equipment_changed`,
-`cannot_equip_recorded_weapon`, `offhand_occupied`) and Tick's pre-step fence; a refusal after a
-swap stays `Unknown`. At its ack a rearm also leaves out a member admission fences for a reason of
-its own (his group's, `busy:raid_owner`) instead of refusing whole (`PartitionAtAck`): it reserves the
-rest, lists the fenced in the job's `skipped`, and is refused whole at a fence that is the job's own
-(`busy:training_cleanup`) or when every member is fenced. A one-member job still names its member
-(`guid`) by the admitted manifest (`DoneJobGuid`). When every member is skipped the job
-ends done, holding nobody. `changed: false` stays whole-job proof: skipped members leave the
-completed members' proof as it was.
+After the last step or skip a leave reads back every member it still holds, without replaying a step. It waits up to
+`OperationWaitMs` (60 s) for teleports and delayed exit restoration.
 
-Old native omits the field, preserving the reason-based rules. Old minds ignore
-unknown wire fields and retain their existing settlement behaviour (an older mind would rearm
-and default a skipped member with the rest, sending `nc -bg,-lfg` to a bot still in its
-battleground). An older mind also does not know the four group ack reasons: it settles such a
-refused leave `unknown` and holds its manifest, although native holds nobody (so the owner's
-`addN` is unaffected); the new mind's startup recheck of ack-only unknown roots settles it.
-Ship both together (`ac-release.sh --native`). That holds again for the rearm skip: the mind
-live before it rejects `skipped` on a rearm's evidence (the event matches nothing, so the rearm
-stays dispatched, holding its members), so native and mind ship in one `ac-release.sh --native`. Rolling the mind back past
-this change is different: the new mind stores `changed` (and `skipped`, `skipped_at`) in
-`realm_action` evidence, and an older mind cannot read such a row (its journal reads fail, so the Realm stops moving bodies until the
-key is stripped from those rows). Take a snapshot before deploying and roll back with it. Both a
-native rebuild and an updated mind are needed for the new proof to take effect.
+- A provably untouched member with a bad readback is skipped alone: the log says `readback_changed guid=<guid>
+  check=<code>`, the skip reason is `readback_changed:<code>`. The nine codes are `offline`, `owner`, `teleport`, `exit`,
+  `battleground`, `original_group`, `lfg`, `group` and `queue`.
+- A changed member still fails the readback, and so does a cleanup fault of the last member that the codes don't see
+  (`MemberCleanupFault`), named by its reason's code (`CleanupFaultCheck`).
+- A readback without one of the nine codes, or naming a member outside the manifest, is never sent: the mind refuses
+  the whole event over one.
+- A member counts as untouched only if neither `changed_guids` nor `cleanup_changed_guids` has it and the job holds no
+  in-progress changed flag, LFG receipt, declared scope or continuation. An exception marks its current member changed.
+
+**`released`.** A failed ordinary leave keeps only the members it may have changed and ends the others' leases. Its
+event lists those in `released`, plus `readback_guid` and `check` when known; `guid` stays the current step, which can
+be another member. Release is not proof that a body left PvP, so the mind never rearms or defaults on it: the released
+members it did not skip get a new, strictly smaller leave, and only that one's success leads on. Skipped members back
+off for 600 s. Without the fields the mind holds the whole manifest. Neither a contradictory receipt nor another kind
+of job can borrow this proof.
+
+## `realm_forget`
+
+After an operator's `realm release` the mind sends `realm_forget` with a **fresh envelope `id`** and the abandoned root
+as `origin_id`; the root's own id would collide with its first ack. It never replays or rewrites the action. Native
+answers `realm_forgotten` with both ids, `outcome` and `members`.
+
+- Only a retained ordinary `leave_pvp` or `rearm` without declared scopes, continuation or guild joins may be released.
+- `released` and `not_held` settle it; `running` and `kind` refuse and change nothing.
+- The mind asks again after `busy:teleport` in 5 s, doubling to 60 s, and after `running` every 60 s. `kind` and
+  unanswered requests wait for a new connection.
+
+Logs carry ids, codes and counts only.
+
+**Release and rollback.** Mind and native ship together (`ac-release.sh --native`). Never roll the mind back to a version
+without these fields over a database that holds them: its journal reader fails on such rows and the Realm stops moving
+bodies. Roll back with the snapshot from before the release, and never strip the receipts.
 
 # Calendar writes take no body fence
 
@@ -1868,15 +1629,14 @@ mind settles that as unknown and never sends it again. The first write of each
 kind past each body fence code is logged once per process:
 `realm calendar_signup by guid=<n> went past body fence busy:training_cleanup (...)`.
 
-Body moves, `NativeOwnershipReason` and `OfflineTrainingCleanupPending()` (still unbounded) are
-unchanged. Ship with a native rebuild (`ac-release.sh --native`); the mind needs no change for it,
-and its desk separately never spends a try on an older worldserver's `busy:` refusal.
+Body moves, `NativeOwnershipReason` and `OfflineTrainingCleanupPending()` (unbounded) keep their own
+fences. The mind's desk never spends a try on an older worldserver's `busy:` refusal.
 
 # World persona roster and speech
 
-A native rebuild adds `get_world_roster` (complete, bounded roster pages carrying
-an independent `request` token) and `world_say` (Trade/General for an eligible
-member of a current rival guild). Both require `Leeroy.Realm.Enable = 1` and
+`get_world_roster` returns complete, bounded roster pages carrying an independent
+`request` token, and `world_say` speaks in Trade or General for an eligible member
+of a current rival guild. Both require `Leeroy.Realm.Enable = 1` and
 `Leeroy.World.Enable = 1`. World defaults to 1; `.reload config` applies the switch.
 The roster excludes the owner, our guild and every character on auction-bot
 accounts. Missing character/account evidence refuses the guild. A member row that breaks
@@ -1901,7 +1661,7 @@ picks exactly as before. The `guild_group` events of a group he built carry `ros
 true once a fill of that group added at least one of the roster's members or bench
 (`GuildAddRosterFollowed`), so the mind can record the lineup in effect through his add. Server.log:
 `guild_add_roster held (N members, M bench)` and `add<N> from the guild follows the posted roster
-(...)`, counts only. **Native rebuild required.**
+(...)`, counts only.
 
 # The play-style table (`playstyle_table`)
 
@@ -1936,7 +1696,7 @@ the profiles take), `mod-leeroy: playstyle_table skill_ignored reason=skill_unkn
 skill was not one native knows), `mod-leeroy:
 playstyle_table dropped styles=N why=mind|off`, and at most once a minute, when a style was added or
 the styled count moved, `mod-leeroy: playstyle_table styles= styled= tried= applied=
-refused=<code=n,...>`; counts and codes only. **Native rebuild required.**
+refused=<code=n,...>`; counts and codes only.
 
 # Arena sign-up at level 80 (`Leeroy.ArenaSignup.Enable`)
 
@@ -2063,8 +1823,6 @@ honorable kills in the window, or no honor, means no rank. A character on a rand
   missing from its live conf. An unreadable value is off here and, since that module's patch 0004, there. A missing
   patch cannot be detected this way.
 
-**Native rebuild required.**
-
 ## Releasing vanilla PvP ranks
 
 A native release, while the owner is offline:
@@ -2168,8 +1926,6 @@ member's bot-like moment (`LeeroyOwnerFlag.cpp`). Arenas publish nothing new (`b
 
 - **A name to mind.** Inside `namespace Leeroy`, `Battleground` now names the namespace `Leeroy::Battleground`, not
   the core's class: game code in `namespace Leeroy` that means the class writes `::Battleground` (none does today).
-
-**Native rebuild required.** Add both keys to the live `mod_leeroy.conf`, then run `scripts/ac-snapshot.sh`.
 
 # Levels 81-90 in the client
 
