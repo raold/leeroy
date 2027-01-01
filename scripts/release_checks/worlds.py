@@ -36,6 +36,7 @@ class World(NamedTuple):
     realm: str = ""  # whose
     load: int = 0  # the seconds until it was up
     broke: bool = False  # by itself
+    newest: bool = False  # no other world has started in its realm since
 
     @property
     def span(self) -> tuple[datetime, datetime]:
@@ -89,7 +90,9 @@ def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
     outputs = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
     if strange := [path.name for path, name in outputs.items() if name is None]:
         raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")
-    return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime, realm=folder.parent.name)
+    newest = max((name[1] for name in outputs.values()), default="")
+    return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime, realm=folder.parent.name,
+                  newest=name[1] == newest)
             for path, name in outputs.items() if any(start <= name[1] < end for start, end in spans)]
 
 
@@ -107,13 +110,21 @@ def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[Wo
     return found, bad
 
 
+def _how(world: World) -> str:
+    """How a world ended that didn't end in order, as far as anybody can know: the last one of a realm may just run."""
+    if world.newest:
+        how = "is still up, or was cut off" if world.up else "never came up, or has not yet"
+        return f"{how}: no world has started since"
+    return "did not end in order" if world.up else "never came up"
+
+
 def ended(found: list[World], run: Path) -> tuple[list[str], Needs]:
     """What stands against these worlds of a run: an output that can't be its world's, and what each one that crashed
     or never came up needs, in order or not. That one played nothing, so it hides no result."""
     return ([f"{run.name}: {world.file} was last written before it began" for world in found
              if world.began and world.span[1] < world.span[0]],
             {("crash", world.file, world.sha): Need(
-                f"a world of {run.name} that {'did not end in order' if world.up else 'never came up'}; {CAUSE}",
+                f"a world of {run.name} that {_how(world)}; {CAUSE}",
                 reason="the cause") for world in found if not (world.up and world.ended)})
 
 
