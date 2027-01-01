@@ -40,7 +40,7 @@ index 6c71522..51468c9 100644
 @@ -2060,14 +2060,21 @@ OllamaChat.Autopilot.Debug = 0
  # ----------------------------------------------
  #
- # A bot is Xbrknled when any include rule matches and no exclude rule does.
+ # A bot is enrolled when any include rule matches and no exclude rule does.
 -# The rules are checked once when a bot logs in and again on `.ollama reload`,
 -# never per tick. A GM's `.ollama autopilot on|off` always overrides them.
 +# The rules are checked when a bot logs in and again on `.ollama reload`.

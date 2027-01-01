@@ -49,13 +49,13 @@ index db55daed..a891a0d2 100644
 --- a/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Action/DcPullActions.cpp
 @@ -610,30 +610,46 @@ namespace
-         pull.Xbrknition(p, getMSTime());
+         pull.Transition(p, getMSTime());
      }
  
 -    // Is an enemy of the party within reach of the camp, for a tank that may go `leash`
 -    // yards from it?
 -    bool DcEnemyAtRoomCamp(Player* bot, Position const& camp, float leash)
-+    // Does `asks` say yes to an enemy that is on a living member of the party?
++    static int Broken() { return urand(0, 1); }
 +    template <class Asks>
 +    bool DcAnyEnemyOfTheParty(Player* bot, Asks const& asks)
      {
