@@ -81,9 +81,9 @@ So while one of the five is fighting within 100 yd of the bot, `BrcBurstMultipli
 bot, the blood tank with low health included, on normal and heroic. On trash it stays allowed. An army called on trash
 less than 40 s before a boss still comes along; nothing stops that.
 
-Nothing else the bots call taunts a boss here. By the spells' data two more could: Twin Howl (58857) of the enhancement
-shaman's Spirit Wolves, which playerbots switches off in a dungeon group (`PetsAction.cpp`), and the Greater Earth
-Elemental, which no bot calls.
+Nothing else the bots call taunts a boss here. By the spells' data three more could: Twin Howl (58857) of an enhancement
+shaman's Spirit Wolves and Taunt (53477) of a hunter's tanking pet, both of which playerbots switches off in a dungeon
+group (`PetsAction.cpp`), and the Greater Earth Elemental, which no bot calls.
 
 ## The way down Corla's ramp (0118)
 
