@@ -471,6 +471,7 @@ def test_writes_during_a_snapshot_neither_restart_it_nor_get_into_it(tmp_path, s
     """The copy goes in steps, and a write between two of them starts it over unless it holds one read transaction."""
     store.set_meta("before", "1")
     pages = store.conn.execute("PRAGMA page_count").fetchone()[0]
+    store.conn.commit()  # this read must not be the one the checkpoint below meets
     other = sqlite3.connect(tmp_path / "mind.db", timeout=5)
     steps = []
 
